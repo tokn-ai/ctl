@@ -152,7 +152,7 @@ impl Workspace {
     cache_package(&directory, digest)
   }
 
-  #[cfg(test)]
+  #[cfg(all(test, target_os = "macos"))]
   fn cache(&self, package: &CachedPackage) -> io::Result<()> {
     self.cache_archive(package)?;
     self.remember_package(&package.metadata, true)

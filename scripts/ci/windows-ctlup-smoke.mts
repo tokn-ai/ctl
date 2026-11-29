@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFile, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
@@ -18,6 +18,14 @@ const execute = promisify(execFile);
 interface Status {
   active: { distribution_id: string; target_triple: string } | null;
   previous: { distribution_id: string } | null;
+}
+
+interface InstallationInventory {
+  active: string | null;
+  active_origin?: { publication_id?: string };
+  builds: { bundle_id: string; target_triple: string }[];
+  installations: { bundle_id: string; origin?: { publication_id?: string } }[];
+  previous: string | null;
 }
 
 interface HostCatalog {
@@ -68,18 +76,17 @@ export async function json(program: string, args: string[], options: { timeout_m
   });
 }
 
+async function inventory(program: string, target: string[]): Promise<InstallationInventory> {
+  return await json(program, ["status", ...target, "--json"]) as InstallationInventory;
+}
+
 async function status(program: string, target: string[]): Promise<Status> {
-  const inventory = await json(program, ["status", ...target, "--json"]) as {
-    active: string | null;
-    active_origin?: { publication_id?: string };
-    builds: { bundle_id: string; target_triple: string }[];
-    previous: string | null;
-  };
-  assert.equal(inventory.previous, null);
-  if (!inventory.active) return { active: null, previous: null };
-  const build = inventory.builds.find(({ bundle_id }) => bundle_id === inventory.active);
+  const selected = await inventory(program, target);
+  assert.equal(selected.previous, null);
+  if (!selected.active) return { active: null, previous: null };
+  const build = selected.builds.find(({ bundle_id }) => bundle_id === selected.active);
   assert.ok(build);
-  const publication_id = inventory.active_origin?.publication_id;
+  const publication_id = selected.active_origin?.publication_id;
   assert.ok(publication_id);
   return { active: { distribution_id: publication_id, target_triple: build.target_triple }, previous: null };
 }
@@ -137,7 +144,9 @@ async function main(): Promise<void> {
     });
     assert.equal(existing, undefined, `Refusing to replace existing managed state: ${entry}`);
   }
-  const fixture = await mkdtemp(join(tmpdir(), "ctlup smoke "));
+  const fixture_root = resolve("target");
+  await mkdir(fixture_root, { recursive: true });
+  const fixture = await mkdtemp(join(fixture_root, "windows-ctlup-smoke-"));
   let catalog_restore: { path: string; contents: Buffer } | undefined;
   try {
     const preview = `${build.version}-dev.${build.source_revision.slice(0, 12)}`;
@@ -153,8 +162,8 @@ async function main(): Promise<void> {
     const second_packages = join(fixture, "second packages");
     const second_options = { ...second, target: windowsAgentTarget, binary_directory, output_directory: second_packages };
     await packageAgentBundle(second_options);
-    // Give the fixture updater a new digest without changing its executable
-    // sections, so the update exercises the running manager's replacement.
+    // A distinct updater digest proves a retained install keeps the running
+    // manager. The publication transfer fixture uses these bytes separately.
     const alternate_directory = join(fixture, "alternate updater");
     await mkdir(alternate_directory);
     const alternate_manager = join(alternate_directory, "ctlup.exe");
@@ -211,25 +220,49 @@ async function main(): Promise<void> {
       pinned_target = ["--host", saved_host];
     }
 
-    const update = ["install", ...pinned_target, "--from", second_bundle, "--json"];
-    await json(installed, update);
-    await assert_digest(alternate.sha256);
-    const updated = await status(installed, pinned_target);
+    const retain = ["install", ...pinned_target, "--from", second_bundle, "--json"];
+    const assert_retained = async (): Promise<string> => {
+      const [receipt] = await json(installed, retain) as { activated: boolean; result: { bundle_id: string } }[];
+      assert.equal(receipt.activated, false);
+      const retained = await inventory(installed, pinned_target);
+      assert.notEqual(retained.active, receipt.result.bundle_id);
+      assert.ok(retained.builds.some(({ bundle_id, target_triple }) =>
+        bundle_id === receipt.result.bundle_id && target_triple === windowsAgentTarget));
+      assert.ok(retained.installations.some(({ bundle_id, origin }) =>
+        bundle_id === receipt.result.bundle_id && origin?.publication_id === second.bundle_id));
+      assert.deepEqual(await status(installed, pinned_target), initial);
+      await assert_digest(initial_digest);
+      return receipt.result.bundle_id;
+    };
+    const second_bundle_id = await assert_retained();
     assert.deepEqual(await bootstrapFiles(home), before_bootstrap);
-    assert.equal(updated.active?.distribution_id, second.bundle_id);
-    assert.equal(updated.previous, null);
     if (set_pin && account_id) {
       await set_pin(randomUUID());
       await assert.rejects(status(installed, pinned_target), /SSH account identity changed/i);
-      await assert.rejects(json(installed, update), /different remote environment/i);
-      assert.deepEqual(await status(installed, target), updated);
+      await assert.rejects(json(installed, retain), /different remote environment/i);
+      assert.deepEqual(await status(installed, target), initial);
       await set_pin(account_id);
     }
+    if (destination) assert.equal(await assert_retained(), second_bundle_id);
+
+    // The SSH fixture uses the same Windows account as this runner.
+    const selection = await json(installed, ["default", second.bundle_id, "--json"]) as {
+      selector: string;
+      runtime: { bundle_id: string };
+    };
+    assert.equal(selection.selector, second.bundle_id);
+    assert.equal(selection.runtime.bundle_id, second_bundle_id);
+    const updated = await status(installed, pinned_target);
+    assert.deepEqual(updated.active, { distribution_id: second.bundle_id, target_triple: windowsAgentTarget });
+    await assert_digest(initial_digest);
+    assert.deepEqual(await bootstrapFiles(home), before_bootstrap);
+
     if (destination) {
       assert.ok(account_id);
-      // Re-select the verified cached payload with the same updater.
-      await json(installed, update);
-      assert.deepEqual(await status(installed, pinned_target), updated);
+      // Seed the publication fixture with its exact expected updater digest.
+      // Selecting the updater separately keeps this independent of runtime retention.
+      const packaged_alternate = join(second_bundle, updaterBinaryName(second, windowsAgentTarget));
+      await execute(packaged_alternate, ["install-manager"], { timeout: 30_000 });
       await assert_digest(alternate.sha256);
       const test = "ssh_install::published::tests::windows_openssh_streams_each_cached_publication_artifact";
       const result = await execute("cargo", ["test", "--locked", "-p", "ctl-client", "--lib", test, "--", "--ignored", "--exact", "--color", "never"], {
@@ -240,7 +273,7 @@ async function main(): Promise<void> {
       assert.deepEqual(await status(installed, pinned_target), updated);
       assert.deepEqual(await bootstrapFiles(home), before_bootstrap);
     }
-    console.log(`Windows ctlup install and update passed${destination ? " over OpenSSH" : ""}.`);
+    console.log(`Windows ctlup retention and default switching passed${destination ? " over OpenSSH" : ""}.`);
   } finally {
     if (catalog_restore) await writeFile(catalog_restore.path, catalog_restore.contents);
     await rm(fixture, { recursive: true, force: true, maxRetries: 3 });

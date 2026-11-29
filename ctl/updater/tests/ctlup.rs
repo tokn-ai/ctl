@@ -773,7 +773,7 @@ fn install_from_files_provisions_the_independent_manager_and_complete_commands()
 
 #[cfg(not(target_os = "macos"))]
 #[test]
-fn dev_rebuilds_the_current_checkout_when_its_payload_is_missing() {
+fn dev_rebuilds_a_missing_checkout_without_switching_the_default() {
   let home = Home::new();
   let workspace = home.0.join("workspace");
   fs::create_dir_all(workspace.join("scripts/dev")).unwrap();
@@ -824,20 +824,29 @@ printf '{"schema_version":1,"binary_directory":"%s/bin","manager_executable":"%s
   };
   write_components('a');
   let first = dev();
+  let installations = ctl_core::installations::Installations::new(&home.0);
+  let first_default = installations.default_selection().unwrap().selector;
+  assert!(first_default.is_some());
   fs::remove_dir_all(home.payloads()).unwrap();
   write_components('b');
   let rebuilt = dev();
   assert_ne!(first["bundle_id"], rebuilt["bundle_id"]);
   assert!(Path::new(rebuilt["executables"]["ctl"].as_str().unwrap()).is_file());
+  let (active, payload) = installations.active_selection().unwrap();
+  assert_eq!(active.as_deref(), first["bundle_id"].as_str());
+  assert!(payload.is_none());
   assert_eq!(
-    ctl_core::installations::Installations::new(&home.0)
-      .active_selection()
-      .unwrap()
-      .0
-      .as_deref(),
-    rebuilt["bundle_id"].as_str(),
+    installations.default_selection().unwrap().selector,
+    first_default,
   );
-  let payload = home.payload(rebuilt["bundle_id"].as_str().unwrap());
+  let rebuilt_id = rebuilt["bundle_id"].as_str().unwrap();
+  let switched = home.command(&["default", rebuilt_id]).output().unwrap();
+  assert!(switched.status.success(), "{switched:?}");
+  assert_eq!(
+    installations.active().unwrap().unwrap().manifest.bundle_id,
+    rebuilt_id,
+  );
+  let payload = home.payload(rebuilt_id);
   assert_eq!(
     payload.file_name().unwrap(),
     ctl_core::paths::native_target()

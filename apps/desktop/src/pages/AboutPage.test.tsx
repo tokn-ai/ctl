@@ -642,8 +642,11 @@ describe("About page", () => {
       .mockResolvedValue({ active: "verified-build", build_label: "stable-v0.1.5-installed", origin: { channel: "stable" }, missing: false });
     api.update.mockResolvedValue([{ host_index: 0, state: "complete", error: null, result: { package: "full_bundle", bundle_id: "verified-build", target_triple: "test-platform", services_preserved: true } }]);
     renderPage(<AboutPage {...props()} />);
-    fireEvent.click(within(await screen.findByRole("region", { name: "This computer" })).getByRole("button", { name: "Install from…" }));
-    const dialog = screen.getByRole("dialog", { name: "Install runtime" });
+    const machine = within(await screen.findByRole("region", { name: "This computer" }));
+    const install_from = await machine.findByRole("button", { name: "Install from…" });
+    await waitFor(() => expect(install_from).toHaveProperty("disabled", false));
+    fireEvent.click(install_from);
+    const dialog = await screen.findByRole("dialog", { name: "Install runtime" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Install" }));
     expect(await within(dialog).findByText("1 of 1 hosts updated. Running services were preserved.")).toBeTruthy();
     expect(screen.queryByText("1 hosts updated. Running services were preserved; restart separately where required.")).toBeNull();

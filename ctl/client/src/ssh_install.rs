@@ -303,7 +303,7 @@ fn managed_installation(
   Ok((manifest, layout))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn updater_bootstrap_script(updater: &[u8], check_only: bool) -> Result<String, CoreError> {
   updater_bootstrap_script_with_selection(updater, check_only, false)
 }

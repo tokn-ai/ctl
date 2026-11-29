@@ -9,6 +9,7 @@ mod context;
 mod endpoint;
 mod generation;
 mod observer;
+mod rollback;
 mod transport;
 pub use authority::{Authority, Delegate};
 pub use generation::{standby, status, upgrade};

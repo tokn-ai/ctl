@@ -304,14 +304,20 @@ Run `ctream-agent daemon status` on the display host to see the running
 generation, executable, participants, turn holders and selected executable.
 The command also works while the daemon is offline. To switch builds, run
 `ctream-agent daemon upgrade` from the new installation, or pass the path to
-its executable as `ctream-agent daemon upgrade PATH`. Keep that installation
-available for the next cold start.
+its executable as `ctream-agent daemon upgrade PATH`. Install the builds
+side by side and keep the selected installation available for cold starts.
 
 During a planned upgrade, the viewer can briefly show the last frame. Open
 SDK sessions and watch iterators stay connected, participant IDs survive,
 and a control turn keeps its original expiry. The predecessor finishes
 dispatched input and hands over between gestures. If a gesture stays held
 or the standby rejects the checkpoint, the current generation resumes.
+With startup rollback support on both builds, the previous daemon stays
+alive while the candidate binds and tests the host endpoint. If the candidate
+exits before activation, the host retries it once. If both attempts fail,
+the previous daemon takes over the same viewer and SDK sessions and becomes
+the selected build again. The upgrade command reports that rollback.
+The checkpoint is consumed at activation, before the candidate serves input.
 An upgrade started from another shell keeps the running desktop's capture
 and input connections pointed at the same display and continues its audit journal.
 For the first rollout from a build without handoff support, let its sessions

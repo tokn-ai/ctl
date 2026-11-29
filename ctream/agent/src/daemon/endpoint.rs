@@ -58,6 +58,28 @@ pub(super) fn bind() -> io::Result<Endpoint> {
   })
 }
 
+pub(super) fn binding_busy(error: &io::Error) -> bool {
+  // On Windows a client may still be closing the final instance of the old
+  // named pipe after its server has released the authority lock.
+  matches!(
+    error.kind(),
+    io::ErrorKind::WouldBlock | io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+  )
+}
+
+pub(super) async fn bind_after_handoff() -> io::Result<Endpoint> {
+  let deadline = Instant::now() + super::generation::HANDOFF_TIMEOUT;
+  loop {
+    match bind() {
+      Ok(endpoint) => return Ok(endpoint),
+      Err(error) if binding_busy(&error) && Instant::now() < deadline => {
+        sleep(Duration::from_millis(15)).await
+      }
+      Err(error) => return Err(error),
+    }
+  }
+}
+
 async fn try_connect(path: &Path) -> io::Result<Stream> {
   let stream = timeout(
     Duration::from_secs(2),
@@ -108,6 +130,7 @@ fn spawn_daemon(executable: Option<&Path>) -> io::Result<()> {
     ),
   };
   let mut command = Command::new(path);
+  super::rollback::clear_retry(&mut command);
   if let Some(context) = context {
     context.apply(&mut command)?;
   }
@@ -117,7 +140,10 @@ fn spawn_daemon(executable: Option<&Path>) -> io::Result<()> {
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::null());
-  let mut child = detached(&mut command)?;
+  reap(detached(&mut command)?)
+}
+
+pub(super) fn reap(mut child: std::process::Child) -> io::Result<()> {
   thread::Builder::new()
     .name("ctream-daemon-exit".into())
     .spawn(move || {
@@ -143,7 +169,9 @@ pub(super) async fn connect_via(executable: Option<&Path>) -> io::Result<Stream>
     Err(error) if offline(&error) => {}
     result => return result,
   }
-  spawn_daemon(executable)?;
+  if !super::rollback::supervising()? {
+    spawn_daemon(executable)?;
+  }
   let deadline = Instant::now() + Duration::from_secs(4);
   loop {
     sleep(Duration::from_millis(25)).await;

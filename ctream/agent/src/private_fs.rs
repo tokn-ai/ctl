@@ -82,3 +82,26 @@ pub(crate) fn private_options() -> OpenOptions {
   }
   options
 }
+
+/// The selector and checkpoint are published by rename. On Unix an open can
+/// win the race with replacement but fstat can observe the old, unlinked inode.
+/// Reopen the name in that case, retaining the hard-link check for live files.
+pub(crate) fn open_current(path: &Path) -> io::Result<fs::File> {
+  let open = || -> io::Result<_> {
+    let file = private_options().read(true).open(path)?;
+    let metadata = file.metadata()?;
+    Ok((file, metadata))
+  };
+  let current = open()?;
+  #[cfg(unix)]
+  let current = {
+    let mut current = current;
+    while std::os::unix::fs::MetadataExt::nlink(&current.1) == 0 {
+      current = open()?;
+    }
+    current
+  };
+  let (file, metadata) = current;
+  check(&metadata, false, true)?;
+  Ok(file)
+}

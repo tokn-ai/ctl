@@ -958,6 +958,21 @@ can use the previous transport on older hosts. The external `ctream_agent`
 contract remains `1.1.19` (build 19), `ctream_sdk` remains `1.0.7`
 (build 7), and the TypeScript package remains `0.1.4`.
 
+Startup rollback advances the host-local `ctream_daemon` contract from
+`1.0.1` (build 1) to `1.0.2` (build 2). A running daemon advertises
+`upgrade_format: 2` in its status. A compatible standby requests management
+format 2, which keeps the predecessor available until activation. During
+startup the bound endpoint answers status with state `starting` and tells
+relays that their connections are pending. The host records the previous
+executable and the single retry against the handoff ticket. If the retry
+exits before activation, the host reselects the previous executable and
+restores the checkpoint. Activation consumes the checkpoint before admitting
+application requests. Lane and checkpoint formats stay at 1. A missing
+`upgrade_format` selects the original format-1 handoff, and upgraded daemons
+continue to accept format-1 standbys. The external `ctream_agent` contract
+remains `1.1.19` (build 19), `ctream_sdk` remains `1.0.7` (build 7), and
+the TypeScript package remains `0.1.4`.
+
 Every PR description must state its protocol changes, or **None** when there
 are no changes. Include the previous and new contracts and the compatibility
 impact. Keep PR titles brief; put protocol details in the description.

@@ -1,5 +1,7 @@
 #[path = "observer_control.rs"]
 mod observer_control;
+#[path = "rollback.rs"]
+mod rollback;
 #[path = "semantic_turn.rs"]
 mod semantic_turn;
 #[path = "turns.rs"]

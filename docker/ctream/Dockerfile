@@ -25,6 +25,8 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup.sh 
   && chmod 700 /run/user/1000 \
   && chmod 1777 /tmp/.X11-unix
 
+# Run the SDK source in the same display session as its native viewer peer.
+COPY --from=docker.io/oven/bun:1.3.13 /usr/local/bin/bun /usr/local/bin/bun
 # The fixture only needs the installed compiler. Avoid fetching the repository's
 # optional formatting and linting components when starting a disposable run.
 ENV PATH="/root/.cargo/bin:${PATH}" CARGO_TARGET_DIR=/build RUSTUP_TOOLCHAIN=1.99.0

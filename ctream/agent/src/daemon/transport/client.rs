@@ -178,7 +178,7 @@ pub(in crate::daemon) async fn connect(
 
 fn standby_running() -> io::Result<bool> {
   match endpoint::lock("upgrade.lock")?.try_lock_shared() {
-    Ok(()) => Ok(false),
+    Ok(()) => crate::daemon::rollback::supervising(),
     Err(std::fs::TryLockError::WouldBlock) => Ok(true),
     Err(std::fs::TryLockError::Error(error)) => Err(error),
   }

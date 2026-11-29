@@ -143,6 +143,9 @@ The display host starts `ctream-agent daemon` when the first client needs it.
 An online host upgrade keeps the same SDK session, watch iterator and participant
 identity. Screenshots can briefly show the last frame. An open `withTurn()`
 keeps its original deadline, and dispatched input keeps its original audit ID.
+When both daemon builds support startup rollback, a failed candidate is
+retried once. If it fails again, the previous daemon resumes the same SDK
+session and watch iterator. A pending click completes through that session.
 The host operator runs `ctream-agent daemon upgrade` from the desired agent
 installation. The running daemon, successor and host-side session relays must
 support handoff. For a legacy installation, activate the update after the

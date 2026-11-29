@@ -19,7 +19,7 @@ use tokio::{
   time::timeout,
 };
 
-const MAX_CONNECTIONS: usize = 256;
+pub(super) const MAX_CONNECTIONS: usize = 256;
 const QUEUE_SIZE: usize = 64;
 const IDLE_EXIT: Duration = Duration::from_secs(30);
 pub(super) mod checkpoint;
@@ -424,6 +424,30 @@ pub(super) async fn serve_opened(
 }
 
 pub(super) async fn serve() -> io::Result<()> {
+  if let Some(ticket) = super::rollback::retry_ticket()? {
+    let endpoint = endpoint::bind_after_handoff().await?;
+    // A delayed retry can outlive its supervisor. Check the ticket after
+    // acquiring the election so it cannot take over a rolled-back desktop.
+    let selected = super::generation::decision()?
+      .ok_or_else(|| invalid("startup retry has already finished"))?;
+    super::rollback::authorize_retry(&selected, ticket)?;
+    endpoint::wait_for_old_gestures()?;
+    let state = handoff::restore(ticket)?;
+    super::rollback::verify_startup(&endpoint, ticket).await?;
+    super::generation::finish_activation(ticket)?;
+    return serve_generation(endpoint, state).await;
+  }
+  if let Some(selected) = super::generation::decision()?
+    && selected.previous_executable.is_some()
+  {
+    if let Some((endpoint, state)) = super::rollback::StartupTrial::adopt(&selected)?
+      .supervise()
+      .await?
+    {
+      return serve_generation(endpoint, state).await;
+    }
+    return Ok(());
+  }
   let start = endpoint::lock("upgrade.lock")?;
   start.try_lock_shared()?;
   let endpoint = endpoint::bind()?;
@@ -435,14 +459,27 @@ pub(super) async fn serve() -> io::Result<()> {
 }
 
 pub(in crate::daemon) async fn serve_generation(
-  endpoint: endpoint::Endpoint,
-  generation: handoff::Generation,
+  mut endpoint: endpoint::Endpoint,
+  mut state: handoff::Generation,
 ) -> io::Result<()> {
-  let generation = Arc::new(generation);
-  generation.start_expiry();
-  tokio::select! {
-    result=accept(endpoint,generation.clone())=>result,
-    _=turns::expire_leases(generation.rooms.clone())=>unreachable!("expiry scheduler only stops at shutdown")
+  super::rollback::installed::remember_running_executable();
+  loop {
+    let trial = {
+      let generation = Arc::new(state);
+      generation.start_expiry();
+      tokio::select! {
+        result=accept(endpoint,generation.clone())=>result?,
+        _=turns::expire_leases(generation.rooms.clone())=>unreachable!("expiry scheduler only stops at shutdown")
+      }
+      generation.take_trial()
+    };
+    let Some(trial) = trial else {
+      return Ok(());
+    };
+    match trial.supervise().await? {
+      Some(restored) => (endpoint, state) = restored,
+      None => return Ok(()),
+    }
   }
 }
 

@@ -14,6 +14,8 @@ use tokio::{io::BufReader, time::timeout};
 use uuid::Uuid;
 
 pub(super) const FORMAT: u32 = 1;
+pub(super) const UPGRADE_FORMAT: u32 = 2;
+pub(super) const UPGRADE_TICKET_ENV: &str = "CTREAM_DAEMON_UPGRADE_TICKET";
 pub(super) const HANDOFF_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -37,31 +39,42 @@ pub(super) fn checkpoint_path(ticket: Uuid) -> io::Result<PathBuf> {
   Ok(endpoint::directory()?.join(format!("handoff-{ticket}.json")))
 }
 
-#[derive(Serialize, Deserialize)]
-struct Decision {
-  ticket: Uuid,
-  executable: PathBuf,
-  committed_at: SystemTime,
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct Decision {
+  pub(super) ticket: Uuid,
+  pub(super) executable: PathBuf,
+  pub(super) committed_at: SystemTime,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub(super) previous_executable: Option<PathBuf>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub(super) retried: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub(super) rolled_back: bool,
 }
 
 pub(super) async fn recover_disconnected() -> io::Result<()> {
-  if decision()?.is_some() {
+  if !super::rollback::supervising()? && decision()?.is_some() {
     let lock = endpoint::lock("upgrade.lock")?;
     if lock.try_lock_shared().is_ok() && decision()?.is_some() {
-      // The standby died after commit. The durable decision selects the only
-      // executable allowed to restore this one-shot checkpoint.
+      // A new launcher checks the election again. Releasing the probe lock
+      // lets an orphaned format-2 supervisor acquire the exclusive reservation.
+      drop(lock);
       drop(endpoint::connect_via(None).await?);
     }
   }
   Ok(())
 }
 
-fn read_selection() -> io::Result<Option<Decision>> {
-  match selected_path(false).and_then(|p| crate::private_fs::private_options().read(true).open(p)) {
+pub(super) fn read_selection() -> io::Result<Option<Decision>> {
+  match selected_path(false).and_then(|p| crate::private_fs::open_current(&p)) {
     Ok(file) => {
-      crate::private_fs::check(&file.metadata()?, false, true)?;
       let selected: Decision = serde_json::from_reader(file)?;
-      if !selected.executable.is_absolute() {
+      if !selected.executable.is_absolute()
+        || selected
+          .previous_executable
+          .as_ref()
+          .is_some_and(|p| !p.is_absolute())
+      {
         return Err(io::Error::other("invalid selected daemon executable"));
       }
       Ok(Some(selected))
@@ -71,7 +84,7 @@ fn read_selection() -> io::Result<Option<Decision>> {
   }
 }
 
-fn decision() -> io::Result<Option<Decision>> {
+pub(super) fn decision() -> io::Result<Option<Decision>> {
   let Some(selected) = read_selection()? else {
     return Ok(None);
   };
@@ -88,10 +101,12 @@ pub(super) fn selected_launch() -> io::Result<Option<(PathBuf, Option<LaunchCont
   let Some(selected) = read_selection()? else {
     return Ok(None);
   };
-  let context = if selected
-    .committed_at
-    .elapsed()
-    .is_ok_and(|age| age <= server::handoff::RESUME_GRACE)
+  let pending = checkpoint_path(selected.ticket)?.try_exists()?;
+  let context = if pending
+    && selected
+      .committed_at
+      .elapsed()
+      .is_ok_and(|age| age <= server::handoff::RESUME_GRACE)
   {
     match server::handoff::launch_context(selected.ticket) {
       Ok(context) => Some(context),
@@ -101,7 +116,12 @@ pub(super) fn selected_launch() -> io::Result<Option<(PathBuf, Option<LaunchCont
   } else {
     None
   };
-  Ok(Some((selected.executable, context)))
+  let executable = if pending {
+    selected.previous_executable.unwrap_or(selected.executable)
+  } else {
+    selected.executable
+  };
+  Ok(Some((executable, context)))
 }
 
 async fn launch_context() -> io::Result<Option<LaunchContext>> {
@@ -138,18 +158,22 @@ async fn launch_context() -> io::Result<Option<LaunchContext>> {
 // selector leaves the old daemon serving. The ticket only authorizes one resume
 // while its matching private checkpoint exists.
 pub(super) fn record_commit(ticket: Uuid, executable: PathBuf) -> io::Result<()> {
-  let result = store(
-    &selected_path(true)?,
-    &Decision {
-      ticket,
-      executable,
-      committed_at: SystemTime::now(),
-    },
-  );
+  persist_selection(&Decision {
+    ticket,
+    executable,
+    committed_at: SystemTime::now(),
+    previous_executable: None,
+    retried: false,
+    rolled_back: false,
+  })
+}
+
+pub(super) fn persist_selection(selected: &Decision) -> io::Result<()> {
+  let result = store(&selected_path(true)?, selected);
   // Once the rename is visible the successor can observe the decision, even
   // if syncing the directory reports a delayed filesystem error.
   match result {
-    Err(_) if decision()?.is_some_and(|decision| decision.ticket == ticket) => Ok(()),
+    Err(_) if read_selection()?.as_ref() == Some(selected) => Ok(()),
     result => result,
   }
 }
@@ -174,12 +198,14 @@ pub(super) fn discard_unused_images() -> io::Result<()> {
   Ok(())
 }
 
-fn finish_activation(ticket: Uuid) -> io::Result<()> {
+pub(super) fn finish_activation(ticket: Uuid) -> io::Result<()> {
   // The caller holds the permanent desktop election. Consume the image before
   // serving a single command so a later crash cannot resurrect a previous turn.
   fs::remove_file(checkpoint_path(ticket)?)?;
   #[cfg(unix)]
-  fs::File::open(endpoint::directory()?)?.sync_all()?;
+  // Live relays see activation as soon as unlink succeeds. A later directory
+  // sync error cannot undo it or make it safe to exit before serving.
+  let _ = fs::File::open(endpoint::directory()?).and_then(|dir| dir.sync_all());
   Ok(())
 }
 
@@ -269,47 +295,54 @@ pub(super) fn store(path: &Path, value: &impl Serialize) -> io::Result<()> {
   Ok(())
 }
 
+async fn running_status() -> io::Result<Option<serde_json::Value>> {
+  let socket = match endpoint::connect_existing().await {
+    Ok(socket) => socket,
+    Err(error) if endpoint::offline(&error) => return Ok(None),
+    Err(error) => return Err(error),
+  };
+  let mut stream = BufReader::new(socket);
+  write_json(
+    stream.get_mut(),
+    &Opening::Maintenance {
+      maintenance: Maintenance::Status,
+    },
+  )
+  .await?;
+  let status = timeout(super::IO_TIMEOUT, read_json(&mut stream, CONTROL_LIMIT))
+    .await??
+    .ok_or_else(|| {
+      io::Error::new(
+        io::ErrorKind::Unsupported,
+        "running daemon predates lifecycle status",
+      )
+    })?;
+  Ok(Some(status))
+}
+
 pub fn status() -> io::Result<()> {
-  let value = runtime()?.block_on(async {
-    let socket = match endpoint::connect_existing().await {
-      Ok(socket) => socket,
-      Err(error) if endpoint::offline(&error) => return Ok(serde_json::json!({"state":"offline"})),
-      Err(error) => return Err(error),
-    };
-    let mut stream = BufReader::new(socket);
-    write_json(
-      stream.get_mut(),
-      &Opening::Maintenance {
-        maintenance: Maintenance::Status,
-      },
-    )
-    .await?;
-    timeout(super::IO_TIMEOUT, read_json(&mut stream, CONTROL_LIMIT))
-      .await??
-      .ok_or_else(|| {
-        io::Error::new(
-          io::ErrorKind::Unsupported,
-          "running daemon predates lifecycle status",
-        )
-      })
-  })?;
-  let mut value: serde_json::Value = value;
+  let mut value = runtime()?
+    .block_on(running_status())?
+    .unwrap_or_else(|| serde_json::json!({"state":"offline"}));
   value["selected_executable"] = serde_json::to_value(selection()?)?;
   println!("{}", serde_json::to_string(&value)?);
   Ok(())
 }
 
 pub fn upgrade(candidate: Option<&str>) -> io::Result<()> {
+  let ticket = Uuid::new_v4();
   let executable = match candidate {
     Some(path) => fs::canonicalize(path)?,
     None => std::env::current_exe()?,
   };
   let mut command = Command::new(executable);
+  super::rollback::clear_retry(&mut command);
   if let Some(context) = runtime()?.block_on(launch_context())? {
     context.apply(&mut command)?;
   }
   command
     .args(["daemon", "standby"])
+    .env(UPGRADE_TICKET_ENV, ticket.to_string())
     .env_remove("CTREAM_INPUT_DELEGATION")
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
@@ -319,9 +352,18 @@ pub fn upgrade(candidate: Option<&str>) -> io::Result<()> {
   let mut line = String::new();
   std::io::BufReader::new(stdout).read_line(&mut line)?;
   if line != "active\n" {
-    let message = serde_json::from_str::<String>(&line)
-      .unwrap_or_else(|_| "candidate does not implement online upgrades".into());
     let status = standby.wait()?;
+    match super::rollback::operator_result(ticket)? {
+      Some(true) => return Ok(()),
+      Some(false) => {
+        return Err(io::Error::other(
+          "candidate failed to activate; the previous daemon was restored",
+        ));
+      }
+      None => {}
+    }
+    let message = serde_json::from_str::<String>(&line)
+      .unwrap_or_else(|_| "candidate exited before confirming activation".into());
     return Err(io::Error::other(format!(
       "successor did not activate ({status}): {message}"
     )));
@@ -342,18 +384,40 @@ pub fn standby() -> io::Result<()> {
     reservation
       .try_lock()
       .map_err(|_| io::Error::other("another daemon start or upgrade is in progress"))?;
-    let ticket = Uuid::new_v4();
+    // A supervisor can die between attempts. Its pending decision still owns
+    // the upgrade until an ordinary daemon startup adopts it.
+    if super::rollback::supervising()?
+      || decision()?.is_some_and(|s| s.previous_executable.is_some())
+    {
+      return Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "another daemon upgrade is under supervision",
+      ));
+    }
+    let ticket = match std::env::var(UPGRADE_TICKET_ENV) {
+      Ok(value) => Uuid::parse_str(&value).map_err(io::Error::other)?,
+      Err(std::env::VarError::NotPresent) => Uuid::new_v4(),
+      Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
+    };
     let executable = std::env::current_exe()?;
-    let prepared = match endpoint::connect_existing().await {
-      Ok(socket) => {
+    let prepared = match running_status().await? {
+      Some(status) => {
+        // A build-1 daemon has no upgrade_format field. Lane and checkpoint
+        // records retain format 1 whichever management handshake is used.
+        let format = if status["upgrade_format"]
+          .as_u64()
+          .is_some_and(|v| v >= u64::from(UPGRADE_FORMAT))
+        {
+          UPGRADE_FORMAT
+        } else {
+          FORMAT
+        };
+        let socket = endpoint::connect_existing().await?;
         let mut stream = BufReader::new(socket);
         write_json(
           stream.get_mut(),
           &Opening::Maintenance {
-            maintenance: Maintenance::Upgrade {
-              format: FORMAT,
-              ticket,
-            },
+            maintenance: Maintenance::Upgrade { format, ticket },
           },
         )
         .await?;
@@ -384,32 +448,14 @@ pub fn standby() -> io::Result<()> {
         }
         Some(restored)
       }
-      Err(error) if endpoint::offline(&error) => None,
-      Err(error) => return Err(error),
+      None => None,
     };
     // The old process sends its final receipts and SWITCH frames before
     // releasing the sole endpoint. Windows also waits for its pipe instances.
-    let endpoint = timeout(HANDOFF_TIMEOUT, async {
-      loop {
-        match endpoint::bind() {
-          Ok(endpoint) => return Ok(endpoint),
-          Err(error)
-            if matches!(
-              error.kind(),
-              io::ErrorKind::WouldBlock
-                | io::ErrorKind::PermissionDenied
-                | io::ErrorKind::AddrInUse
-            ) =>
-          {
-            tokio::time::sleep(Duration::from_millis(15)).await
-          }
-          Err(error) => return Err(error),
-        }
-      }
-    })
-    .await??;
+    let endpoint = endpoint::bind_after_handoff().await?;
     endpoint::wait_for_old_gestures()?;
     let state = if let Some(prepared) = prepared {
+      super::rollback::verify_startup(&endpoint, ticket).await?;
       finish_activation(ticket)?;
       prepared
     } else if let Some(restored) = recover()? {

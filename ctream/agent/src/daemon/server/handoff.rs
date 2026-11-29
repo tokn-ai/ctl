@@ -8,6 +8,7 @@ use super::{
 use crate::daemon::{
   context::LaunchContext,
   generation::{self, FORMAT, HANDOFF_TIMEOUT, Maintenance, Response},
+  rollback::StartupTrial,
   transport,
 };
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,7 @@ pub(in crate::daemon) struct Generation {
   registry: Mutex<Registry>,
   committed: watch::Sender<bool>,
   last_session: Mutex<tokio::time::Instant>,
+  trial: Mutex<Option<StartupTrial>>,
 }
 
 impl Default for Generation {
@@ -79,6 +81,7 @@ impl Default for Generation {
       registry: Mutex::default(),
       committed: watch::channel(false).0,
       last_session: Mutex::new(tokio::time::Instant::now()),
+      trial: Mutex::default(),
     }
   }
 }
@@ -90,6 +93,10 @@ impl Drop for Generation {
 }
 
 impl Generation {
+  pub(super) fn take_trial(&self) -> Option<StartupTrial> {
+    self.trial.lock().unwrap().take()
+  }
+
   pub(super) fn idle_deadline(&self) -> tokio::time::Instant {
     *self.last_session.lock().unwrap() + super::IDLE_EXIT
   }
@@ -140,7 +147,7 @@ impl Generation {
       .collect();
     Ok(serde_json::json!({
       "state": if registry.paused {"draining"} else {"running"}, "format": FORMAT,
-      "generation": self.generation, "pid": std::process::id(),
+      "generation": self.generation, "pid": std::process::id(), "upgrade_format": generation::UPGRADE_FORMAT,
       "participants":participants.len(), "controllers": desktop.controllers.len(), "turn_holders":turn_holders,
       "executable": std::env::current_exe()?,
       "active_lanes": registry.active.len(), "resuming_lanes":registry.dormant.len(),
@@ -150,11 +157,8 @@ impl Generation {
 }
 
 fn read_image(ticket: Uuid) -> io::Result<Image> {
-  let file = crate::private_fs::private_options()
-    .read(true)
-    .open(generation::checkpoint_path(ticket)?)?;
+  let file = crate::private_fs::open_current(&generation::checkpoint_path(ticket)?)?;
   let metadata = file.metadata()?;
-  crate::private_fs::check(&metadata, false, true)?;
   if metadata.len() > MAX_CHECKPOINT_BYTES {
     return Err(invalid("desktop checkpoint too large"));
   }
@@ -220,6 +224,7 @@ impl Drop for Cutover<'_> {
 
 async fn upgrade(
   generation: &Generation,
+  format: u32,
   ticket: Uuid,
   read: &mut (impl AsyncBufRead + Unpin),
   write: &mut (impl AsyncWrite + Unpin),
@@ -308,7 +313,11 @@ async fn upgrade(
   if generation.registry.lock().unwrap().active.len() != cutover.lanes.len() {
     return Err(invalid("a participant left during handoff; retry"));
   }
-  generation::record_commit(ticket, executable)?;
+  if format == generation::UPGRADE_FORMAT {
+    *generation.trial.lock().unwrap() = Some(StartupTrial::commit(ticket, executable)?);
+  } else {
+    generation::record_commit(ticket, executable)?;
+  }
   cutover.committed = true;
   for (_, _, gate) in &cutover.lanes {
     gate.set_phase(Phase::Commit);
@@ -384,8 +393,8 @@ pub(super) async fn route(
     Opening::Maintenance {
       maintenance: Maintenance::Upgrade { format, ticket },
     } => {
-      let result = if format == FORMAT {
-        upgrade(generation, ticket, &mut read, &mut write).await
+      let result = if matches!(format, FORMAT | generation::UPGRADE_FORMAT) {
+        upgrade(generation, format, ticket, &mut read, &mut write).await
       } else {
         Err(invalid("incompatible standby format"))
       };

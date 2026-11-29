@@ -11,6 +11,7 @@ target=$6
 manifest_bytes=$7
 local_updater=$8
 local_runtime=$9
+keep_default=__KEEP_DEFAULT__
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 unavailable() { printf 'ctl-published-unavailable-v1\n'; exit 12; }
 __ACCOUNT_GUARD__
@@ -78,7 +79,7 @@ copy_retained_updater() {
   (ulimit -f "$blocks" && cp "$managed" "$file") && verified || fail 'Installed ctlup size or checksum mismatch.'
 }
 manager="$file"
-if existing_updater_launcher && updater_tracks_channel; then
+if existing_updater_launcher && reuse_installed_updater; then
   manager="$updater_entrypoint"
   printf 'ctl-published-stage-v1 using-installed-updater\n'
 elif copy_retained_updater; then
@@ -139,6 +140,10 @@ if [ "$code" -ne 0 ]; then
   fail 'Remote ctlup capability check failed.'
 fi
 set -- install-publication --origin-hex "$origin" --archive-url "$archive" --target "$target" --manifest-bytes "$manifest_bytes"
+if [ "$keep_default" = 1 ]; then
+  updater_keeps_default "$manager" || fail 'Install a current ctlup on the SSH account before retaining builds there.'
+  set -- "$@" --keep-default
+fi
 if [ "$local_runtime" = 1 ]; then
   printf 'ctl-published-stage-v1 uploading-runtime\n'
   set -- "$@" --archive-stdin

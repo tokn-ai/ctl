@@ -37,8 +37,8 @@ try {
     }
   }
   $manager = Find-InstalledUpdater
-  if (!$manager -or !(Test-TrackedUpdater $manager)) {
-    if (__REQUIRE_TRACKED_UPDATER__) { throw 'The tracked ctlup changed during the update.' }
+  if (!$manager -or !(Use-InstalledUpdater $manager __KEEP_DEFAULT__)) {
+    if (__REQUIRE_INSTALLED_UPDATER__) { throw 'The installed ctlup changed during the operation.' }
     if (!$hasUpdaterPrefix -and !(Copy-RetainedUpdater $stage $size $sha)) {
       throw 'The selected ctlup changed during the update.'
     }

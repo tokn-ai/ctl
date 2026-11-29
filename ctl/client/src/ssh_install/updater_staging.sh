@@ -34,6 +34,14 @@ updater_tracks_channel() {
   "$updater_entrypoint" updater-channel-tracked </dev/null >/dev/null 2>&1
 }
 
+updater_keeps_default() {
+  [ "$("$1" keep-default-version </dev/null 2>/dev/null)" = 1 ]
+}
+
+reuse_installed_updater() {
+  updater_tracks_channel || { [ "${keep_default:-0}" = 1 ] && updater_keeps_default "$updater_entrypoint"; }
+}
+
 prepare_updater_staging() {
   updater_staging="$HOME/.tokn/ctl/ctlup/staging"
   for directory in "$HOME" "$HOME/.tokn" "$HOME/.tokn/ctl" "$HOME/.tokn/ctl/ctlup" "$updater_staging"; do

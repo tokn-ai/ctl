@@ -16,7 +16,9 @@ mod show;
 mod tests;
 mod updater;
 pub(crate) use provenance::single_target_heads;
-pub use provenance::{activate_uploaded, decode_catalog_origin, encode_catalog_origin};
+pub use provenance::{
+  activate_uploaded, decode_catalog_origin, encode_catalog_origin, retain_uploaded,
+};
 pub use remote::{
   InstallationCatalog, remote_account_id, remote_catalog, remote_runtime_source, remote_show,
   remote_status, verify_remote_activation,
@@ -24,13 +26,14 @@ pub use remote::{
 pub use show::{InstallationShow, InstalledBuild, show};
 #[cfg(target_os = "macos")]
 pub(crate) use updater::provision_runtime_signing_manager;
+pub(crate) use updater::{
+  ensure_manager_from, ensure_runtime_manager, provision_manager_bytes,
+  provision_manager_from_for_build, provision_manager_with_origin, remember_supplied_updater,
+  remember_verified_updater, supplied_updater_info,
+};
 pub use updater::{
   provision_manager, provision_manager_from, resolve_native_updater, select_published_manager,
   updater_for_bundle, updater_for_manifest,
-};
-pub(crate) use updater::{
-  provision_manager_bytes, provision_manager_from_for_build, provision_manager_with_origin,
-  remember_supplied_updater, remember_verified_updater, supplied_updater_info,
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -266,6 +269,20 @@ pub async fn install_archive_with_origin(
   manager: Option<&Path>,
   on_progress: impl Fn(crate::RemoteInstallEvent) + Send + Sync + 'static,
 ) -> io::Result<Bundle> {
+  install_archive_with_selection(home, bytes, origin, manager, false, on_progress).await
+}
+
+/// Installs a received archive, optionally preserving an established default.
+/// # Errors
+/// Reports malformed provenance, verification, staging or installation failures.
+pub async fn install_archive_with_selection(
+  home: &Path,
+  bytes: &[u8],
+  origin: Option<ctl_core::installations::CatalogOrigin>,
+  manager: Option<&Path>,
+  keep_default: bool,
+  on_progress: impl Fn(crate::RemoteInstallEvent) + Send + Sync + 'static,
+) -> io::Result<Bundle> {
   if let Some(origin) = &origin {
     origin.validate()?;
   }
@@ -299,10 +316,15 @@ pub async fn install_archive_with_origin(
     on_progress(crate::RemoteInstallEvent::Activating);
     let installations = Installations::new(&home);
     let bundle = Bundle::open(&stage.0)?;
+    if keep_default {
+      let installed = retain_uploaded(&home, &bundle, origin.as_ref())?;
+      on_progress(crate::RemoteInstallEvent::Complete);
+      return Ok(installed);
+    }
     let (installed, _lease) = activate_uploaded(&home, &bundle, origin.as_ref())?;
     // Cleanup cannot turn an already successful activation into an apparent
     // failed update. A later explicit cleanup can retry it safely.
-    if let Err(error) = installations.prune_unused() {
+    if let Err(error) = installations.prune_after_install() {
       eprintln!("ctlup: installed successfully; cleanup deferred: {error}");
     }
     on_progress(crate::RemoteInstallEvent::Complete);

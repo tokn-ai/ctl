@@ -4,6 +4,7 @@
 //! leases on immutable payloads and continue using their original installation.
 
 mod catalog;
+mod default_selection;
 mod filesystem;
 mod leases;
 #[cfg(all(test, unix))]
@@ -20,6 +21,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use catalog::{CatalogEntry, CatalogOrigin, DesktopSelection, DesktopSource, UpdaterSelection};
+pub use default_selection::{DefaultDesktopAction, DefaultSelection, RuntimeDefault};
 pub use leases::{Lease, lease_current_executable};
 
 /// Local updater capability for the installed payload layout.
@@ -67,6 +69,24 @@ pub struct Inspection {
   pub previous: Option<String>,
   pub bundles: Vec<Bundle>,
   pub missing: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+enum NativeActivation<'a> {
+  RetainOnly,
+  Activate,
+  KeepDefault,
+  Update((&'a str, &'a CatalogOrigin)),
+}
+
+impl NativeActivation<'_> {
+  fn explicit(activate: bool) -> Self {
+    if activate {
+      Self::Activate
+    } else {
+      Self::RetainOnly
+    }
+  }
 }
 
 impl Installations {
@@ -211,6 +231,70 @@ impl Installations {
     label: Option<&str>,
     publish: impl FnOnce(&Path) -> io::Result<T>,
   ) -> io::Result<T> {
+    self
+      .publish_desktop_with(
+        selection,
+        label,
+        |state| {
+          if state.desktop.as_ref() != expected {
+            return Err(io::Error::new(
+              io::ErrorKind::WouldBlock,
+              "desktop selection changed during preparation",
+            ));
+          }
+          Ok(Some((selection.source.clone(), None)))
+        },
+        |path, _| publish(path),
+      )
+      .map(|(published, _)| published)
+  }
+
+  /// Retains a desktop bundle and attaches it only to an empty matching default.
+  /// A fresh account records `initial_selector`. For an already chosen default,
+  /// `match_selector` uses verified artifact metadata to confirm the match and
+  /// return the proper tracked or pinned source. The return boolean indicates
+  /// whether `publish` installed a candidate for launching by default.
+  ///
+  /// # Errors
+  /// Reports invalid selectors or sources, unsafe storage, publication failures,
+  /// or an unsuccessful registry commit.
+  pub fn install_desktop<T>(
+    &self,
+    selection: &DesktopSelection,
+    label: Option<&str>,
+    initial_selector: &str,
+    match_selector: impl FnOnce(&str) -> Option<DesktopSource>,
+    publish: impl FnOnce(&Path, bool) -> io::Result<T>,
+  ) -> io::Result<(T, bool)> {
+    default_selection::validate_selector(initial_selector)?;
+    self.publish_desktop_with(
+      selection,
+      label,
+      |state| {
+        if state.desktop.is_some() {
+          return Ok(None);
+        }
+        if let Some(selector) = default_selection::effective_selector(state) {
+          return Ok(match_selector(selector).map(|source| (source, Some(selector.to_owned()))));
+        }
+        Ok(
+          state
+            .active_runtime
+            .is_none()
+            .then(|| (selection.source.clone(), Some(initial_selector.to_owned()))),
+        )
+      },
+      publish,
+    )
+  }
+
+  fn publish_desktop_with<T>(
+    &self,
+    selection: &DesktopSelection,
+    label: Option<&str>,
+    select: impl FnOnce(&catalog::State) -> io::Result<Option<(DesktopSource, Option<String>)>>,
+    publish: impl FnOnce(&Path, bool) -> io::Result<T>,
+  ) -> io::Result<(T, bool)> {
     selection.validate()?;
     if let Some(label) = label {
       catalog::validate_payload_label(label)?;
@@ -218,20 +302,30 @@ impl Installations {
     filesystem::ensure_root(self)?;
     let _lock = filesystem::Lock::acquire(self)?;
     let mut state = catalog::read_index(self)?;
-    if state.desktop.as_ref() != expected {
-      return Err(io::Error::new(
-        io::ErrorKind::WouldBlock,
-        "desktop selection changed during preparation",
-      ));
-    }
+    let selected = select(&state)?
+      .map(|(source, selector)| {
+        let selected = DesktopSelection {
+          content_id: selection.content_id.clone(),
+          source,
+        };
+        selected.validate()?;
+        Ok::<_, io::Error>((selected, selector))
+      })
+      .transpose()?;
     catalog::initialize(self, &state)?;
     filesystem::ensure_directory(&self.desktop_root())?;
     let path = filesystem::reserve_desktop_object(self, &mut state, &selection.content_id, label)?;
-    let published = publish(&path)?;
+    let activated = selected.is_some();
+    let published = publish(&path, activated)?;
     filesystem::directory(&path)?;
-    state.desktop = Some(selection.clone());
-    catalog::commit_metadata(self, &state)?;
-    Ok(published)
+    if let Some((selected, selector)) = selected {
+      state.desktop = Some(selected);
+      if selector.is_some() {
+        state.default_selector = selector;
+      }
+      catalog::commit_metadata(self, &state)?;
+    }
+    Ok((published, activated))
   }
 
   /// Returns the selected updater's content identity.
@@ -710,7 +804,14 @@ impl Installations {
     origin: &CatalogOrigin,
     activate_native: bool,
   ) -> io::Result<Vec<Bundle>> {
-    self.install_channel_with_snapshot(bundles, origin, activate_native, None)
+    self
+      .install_channel_with_snapshot(
+        bundles,
+        origin,
+        NativeActivation::explicit(activate_native),
+        None,
+      )
+      .map(|(bundles, _)| bundles)
   }
 
   /// Installs a prepared publication only if its channel heads still match the
@@ -727,16 +828,67 @@ impl Installations {
     activate_native: bool,
     expected_heads: &[CatalogEntry],
   ) -> io::Result<Vec<Bundle>> {
-    self.install_channel_with_snapshot(bundles, origin, activate_native, Some(expected_heads))
+    self
+      .install_channel_with_snapshot(
+        bundles,
+        origin,
+        NativeActivation::explicit(activate_native),
+        Some(expected_heads),
+      )
+      .map(|(bundles, _)| bundles)
+  }
+
+  /// Retains a verified native build without displacing the current runtime.
+  /// An account's first install selects its default. An absent runtime can
+  /// also attach to a matching global default previously set by the desktop.
+  /// The return boolean reports whether the retained runtime was activated.
+  ///
+  /// # Errors
+  /// Reports incompatible input, unsafe storage or concurrently changed heads.
+  pub fn retain_native_installation_if_unchanged(
+    &self,
+    bundles: &[Bundle],
+    origin: &CatalogOrigin,
+    expected_heads: &[CatalogEntry],
+  ) -> io::Result<(Vec<Bundle>, bool)> {
+    self.install_channel_with_snapshot(
+      bundles,
+      origin,
+      NativeActivation::KeepDefault,
+      Some(expected_heads),
+    )
+  }
+
+  /// Installs a prepared channel update if its heads and the selected runtime
+  /// still match the preparations, then activates the native build.
+  ///
+  /// # Errors
+  /// Reports the same failures as [`Self::install_channel_if_unchanged`], or
+  /// `WouldBlock` if the active runtime's identity or source changed.
+  pub fn install_channel_if_runtime_unchanged(
+    &self,
+    bundles: &[Bundle],
+    origin: &CatalogOrigin,
+    expected_heads: &[CatalogEntry],
+    expected_runtime: (&str, &CatalogOrigin),
+  ) -> io::Result<Vec<Bundle>> {
+    self
+      .install_channel_with_snapshot(
+        bundles,
+        origin,
+        NativeActivation::Update(expected_runtime),
+        Some(expected_heads),
+      )
+      .map(|(bundles, _)| bundles)
   }
 
   fn install_channel_with_snapshot(
     &self,
     bundles: &[Bundle],
     origin: &CatalogOrigin,
-    activate_native: bool,
+    activation: NativeActivation<'_>,
     expected_heads: Option<&[CatalogEntry]>,
-  ) -> io::Result<Vec<Bundle>> {
+  ) -> io::Result<(Vec<Bundle>, bool)> {
     origin.validate()?;
     if bundles.is_empty() {
       return Err(filesystem::invalid(
@@ -762,7 +914,9 @@ impl Installations {
       if !targets.insert(&bundle.manifest.target_triple) {
         return Err(filesystem::invalid("a channel contains duplicate targets"));
       }
-      if activate_native && crate::bundles::local_target(&bundle.manifest.target_triple) {
+      if !matches!(activation, NativeActivation::RetainOnly)
+        && crate::bundles::local_target(&bundle.manifest.target_triple)
+      {
         compatible.push(index);
         if bundle.manifest.target_triple == crate::paths::native_target() {
           exact = Some(index);
@@ -772,7 +926,7 @@ impl Installations {
       // archive in memory at once. Publication verifies each target again.
       drop(bundle.read_files()?);
     }
-    let native = if !activate_native {
+    let native = if matches!(activation, NativeActivation::RetainOnly) {
       None
     } else if let Some(exact) = exact {
       Some(exact)
@@ -789,18 +943,44 @@ impl Installations {
     if let Some(expected_heads) = expected_heads {
       verify_channel_heads(&state, &origin.channel, expected_heads)?;
     }
+    if let NativeActivation::Update((id, origin)) = activation
+      && state
+        .active_runtime
+        .as_ref()
+        .is_none_or(|selection| selection.bundle_id != id || &selection.origin != origin)
+    {
+      return Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "the selected runtime changed while preparing the update. Retry the update.",
+      ));
+    }
+    let selected = native
+      .map(|index| {
+        default_selection::runtime_activation(
+          &state,
+          &bundles[index].manifest,
+          origin,
+          matches!(activation, NativeActivation::KeepDefault),
+        )
+      })
+      .transpose()?
+      .flatten();
     catalog::initialize(self, &state)?;
     let installed = bundles
       .iter()
       .map(|bundle| filesystem::publish(self, &mut state, bundle, None, Some(origin)))
       .collect::<io::Result<Vec<_>>>()?;
     state.register(&installed, origin, false);
-    if let Some(index) = native {
+    let activated = selected.is_some();
+    if let Some((index, selected)) = native.zip(selected) {
       filesystem::prepare_activation(self)?;
-      state.select_runtime(&installed[index], Some(origin))?;
+      state.select_runtime(&installed[index], Some(&selected.origin))?;
+      if selected.selector.is_some() {
+        state.default_selector = selected.selector;
+      }
     }
     catalog::commit(self, &state)?;
-    Ok(installed)
+    Ok((installed, activated))
   }
 
   /// Unregisters a channel target. Active and leased payloads survive
@@ -858,7 +1038,7 @@ impl Installations {
   /// command collisions. A pending transaction is recovered before a new one.
   pub fn activate(&self, bundle: &Bundle) -> io::Result<Bundle> {
     self
-      .activate_with(bundle, None, None, |_| Ok(()), |_| Ok(()))
+      .activate_with(bundle, None, None, false, |_| Ok(()), |_| Ok(()))
       .map(|(installed, ())| installed)
   }
 
@@ -872,6 +1052,7 @@ impl Installations {
       bundle,
       None,
       None,
+      false,
       |_| Ok(()),
       |installed| leases::retain(&self.runtime_leases(), &installed.manifest.bundle_id),
     )
@@ -887,7 +1068,7 @@ impl Installations {
     origin: &CatalogOrigin,
   ) -> io::Result<Bundle> {
     self
-      .activate_with(bundle, Some(origin), None, |_| Ok(()), |_| Ok(()))
+      .activate_with(bundle, Some(origin), None, false, |_| Ok(()), |_| Ok(()))
       .map(|(bundle, ())| bundle)
   }
 
@@ -904,6 +1085,7 @@ impl Installations {
       bundle,
       Some(origin),
       None,
+      false,
       |_| Ok(()),
       |installed| leases::retain(&self.runtime_leases(), &installed.manifest.bundle_id),
     )
@@ -925,6 +1107,7 @@ impl Installations {
       bundle,
       Some(origin),
       Some(expected_heads),
+      false,
       |_| Ok(()),
       |installed| leases::retain(&self.runtime_leases(), &installed.manifest.bundle_id),
     )
@@ -943,6 +1126,32 @@ impl Installations {
     checkout_id: &str,
     expected_head: Option<&str>,
   ) -> io::Result<(Bundle, Lease)> {
+    self.record_development(bundle, origin, checkout_id, expected_head, false)
+  }
+
+  /// Retains and leases a verified development build for this checkout, filling
+  /// the native default when the account's selection allows it.
+  ///
+  /// # Errors
+  /// Reports the same failures as [`Self::activate_development`].
+  pub fn retain_development(
+    &self,
+    bundle: &Bundle,
+    origin: &CatalogOrigin,
+    checkout_id: &str,
+    expected_head: Option<&str>,
+  ) -> io::Result<(Bundle, Lease)> {
+    self.record_development(bundle, origin, checkout_id, expected_head, true)
+  }
+
+  fn record_development(
+    &self,
+    bundle: &Bundle,
+    origin: &CatalogOrigin,
+    checkout_id: &str,
+    expected_head: Option<&str>,
+    retain: bool,
+  ) -> io::Result<(Bundle, Lease)> {
     catalog::validate_checkout_id(checkout_id)?;
     if origin.channel != "local" || bundle.manifest.source != crate::bundles::Source::Local {
       return Err(filesystem::invalid(
@@ -954,6 +1163,7 @@ impl Installations {
       bundle,
       Some(origin),
       None,
+      retain,
       |state| {
         if state.development.get(&checkout_key).map(String::as_str) != expected_head {
           return Err(io::Error::new(
@@ -1056,6 +1266,7 @@ impl Installations {
     bundle: &Bundle,
     origin: Option<&CatalogOrigin>,
     expected_heads: Option<&[CatalogEntry]>,
+    retain: bool,
     update: impl FnOnce(&mut catalog::State) -> io::Result<()>,
     prepare: impl FnOnce(&Bundle) -> io::Result<T>,
   ) -> io::Result<(Bundle, T)> {
@@ -1093,6 +1304,14 @@ impl Installations {
         catalog_entry(&state, &bundle.manifest.bundle_id).and_then(|entry| entry.origin.as_ref())
       })
       .cloned();
+    let selected = default_selection::runtime_activation(
+      &state,
+      &bundle.manifest,
+      path_origin
+        .as_ref()
+        .ok_or_else(|| filesystem::invalid("runtime selection lacks installation provenance"))?,
+      retain,
+    )?;
     catalog::initialize(self, &state)?;
     update(&mut state)?;
     let installed =
@@ -1103,8 +1322,13 @@ impl Installations {
     } else if let Some(origin) = &inferred_origin {
       state.register(std::slice::from_ref(&installed), origin, true);
     }
-    filesystem::prepare_activation(self)?;
-    state.select_runtime(&installed, origin.or(inferred_origin.as_ref()))?;
+    if let Some(selected) = selected {
+      filesystem::prepare_activation(self)?;
+      state.select_runtime(&installed, Some(&selected.origin))?;
+      if selected.selector.is_some() {
+        state.default_selector = selected.selector;
+      }
+    }
     catalog::commit(self, &state)?;
     Ok((installed, retained))
   }
@@ -1164,7 +1388,16 @@ impl Installations {
   /// # Errors
   /// Reports unsafe storage, damaged existing payloads or unreadable leases.
   pub fn prune_unused(&self) -> io::Result<PruneResult> {
-    self.prune_with_options(false, false)
+    self.prune_with_options(false, false, &BTreeSet::new(), false)
+  }
+
+  /// Cleans up unregistered runtime payloads after an installation operation.
+  /// Previously installed builds remain available until the user prunes them.
+  ///
+  /// # Errors
+  /// Reports unsafe storage, damaged existing payloads or unreadable leases.
+  pub fn prune_after_install(&self) -> io::Result<PruneResult> {
+    self.prune_with_options(false, false, &BTreeSet::new(), true)
   }
 
   /// Prunes all package stores while respecting active selections and leases.
@@ -1173,18 +1406,49 @@ impl Installations {
   /// # Errors
   /// Reports unsafe storage, damaged existing payloads or unreadable leases.
   pub fn prune_all(&self, forget_missing: bool) -> io::Result<PruneResult> {
-    self.prune_with_options(forget_missing, true)
+    self.prune_all_with_desktop_pins(forget_missing, &BTreeSet::new())
   }
 
-  fn prune_with_options(&self, forget_missing: bool, desktop: bool) -> io::Result<PruneResult> {
+  /// Prunes all stores while retaining the supplied desktop channel heads.
+  /// The caller must serialize desktop launch-entry refresh with this operation.
+  ///
+  /// # Errors
+  /// Reports invalid pins, unsafe storage or damaged payloads and leases.
+  pub fn prune_all_with_desktop_pins(
+    &self,
+    forget_missing: bool,
+    desktop_pins: &BTreeSet<String>,
+  ) -> io::Result<PruneResult> {
+    if !desktop_pins
+      .iter()
+      .all(|id| crate::bundles::valid_digest(id))
+    {
+      return Err(filesystem::invalid("invalid desktop retention identity"));
+    }
+    self.prune_with_options(forget_missing, true, desktop_pins, false)
+  }
+
+  fn prune_with_options(
+    &self,
+    forget_missing: bool,
+    desktop: bool,
+    desktop_pins: &BTreeSet<String>,
+    keep_registered: bool,
+  ) -> io::Result<PruneResult> {
     if !filesystem::root_exists(self)? {
       return Ok(PruneResult::default());
     }
     let _lock = filesystem::Lock::acquire(self)?;
-    self.prune_locked(forget_missing, desktop)
+    self.prune_locked(forget_missing, desktop, desktop_pins, keep_registered)
   }
 
-  fn prune_locked(&self, forget_missing: bool, desktop: bool) -> io::Result<PruneResult> {
+  fn prune_locked(
+    &self,
+    forget_missing: bool,
+    desktop: bool,
+    desktop_pins: &BTreeSet<String>,
+    keep_registered: bool,
+  ) -> io::Result<PruneResult> {
     let mut state = catalog::read_index(self)?;
     let (_, missing_builds) = state.inspect_payloads(self)?;
     let mut retained = BTreeSet::new();
@@ -1193,11 +1457,11 @@ impl Installations {
     filesystem::clean_staging(self)?;
     filesystem::prune_managers(self, &mut state)?;
     if desktop {
-      filesystem::prune_desktops(self, &state)?;
+      filesystem::prune_desktops(self, &state, desktop_pins)?;
     }
     retained.extend(state.development.values().cloned());
     for entry in &state.entries {
-      if entry.current {
+      if keep_registered || entry.current {
         retained.insert(entry.bundle_id.clone());
       }
     }
@@ -1259,7 +1523,7 @@ impl Installations {
     }
     self.release_runtime_paths(&mut state)?;
     if desktop {
-      filesystem::release_desktop_paths(self, &mut state)?;
+      filesystem::release_desktop_paths(self, &mut state, desktop_pins)?;
     }
     Ok(result)
   }

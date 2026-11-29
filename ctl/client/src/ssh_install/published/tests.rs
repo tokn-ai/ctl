@@ -60,6 +60,7 @@ fn windows_bootstrap_keeps_pinned_metadata_off_the_command_line_and_fits_cmd() {
     RemotePlatform::Windows,
     Some("aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"),
     &args,
+    true,
   )
   .unwrap();
   let command = windows::powershell_command(&script).unwrap();
@@ -68,7 +69,8 @@ fn windows_bootstrap_keeps_pinned_metadata_off_the_command_line_and_fits_cmd() {
   assert!(script.contains("SetAccessRuleProtection($true, $false)"));
   assert!(script.contains("Copy-UpdaterOutput $manager ('export-manager --sha256 ' + $sha)"));
   assert!(script.contains("Assert-PlainUpdaterPath $path"));
-  assert!(script.contains("if ($installed -and (Test-TrackedUpdater $installed))"));
+  assert!(script.contains("if ($installed -and (Use-InstalledUpdater $installed $true))"));
+  assert!(script.contains("$start.Arguments += ' --keep-default'"));
   assert!(script.contains("Get-FileHash -LiteralPath $file"));
   assert!(script.contains("--manifest-bytes"));
 }
@@ -87,6 +89,7 @@ mod unix {
   const HELPER: &str = r#"#!/bin/sh
 set -eu
 if [ "$1" = installation-layout-version ]; then printf '__LAYOUT_VERSION__\n'; exit 0; fi
+if [ "$1" = keep-default-version ]; then printf '1\n'; exit 0; fi
 if [ "$2" = --help ]; then
   if [ -f "$HOME/old" ]; then echo "error: unrecognized subcommand 'install-publication'" >&2; exit 2; fi
   if [ -f "$HOME/broken" ]; then echo 'failed to inspect executable' >&2; exit 2; fi
@@ -154,6 +157,18 @@ cat "$HOME/managed-manifest"
       Result<Option<Manifest>, CoreError>,
       Vec<PublishedInstallStage>,
     ) {
+      self.install_with_selection(updater, runtime, false).await
+    }
+
+    async fn install_with_selection(
+      &self,
+      updater: Option<&[u8]>,
+      runtime: Option<&[u8]>,
+      keep_default: bool,
+    ) -> (
+      Result<Option<Manifest>, CoreError>,
+      Vec<PublishedInstallStage>,
+    ) {
       let helper = helper();
       let args: [&str; 9] = [
         &helper.len().to_string(),
@@ -166,7 +181,7 @@ cat "$HOME/managed-manifest"
         if updater.is_some() { "1" } else { "0" },
         if runtime.is_some() { "1" } else { "0" },
       ];
-      let script = script(RemotePlatform::Unix, None, &args).unwrap();
+      let script = script(RemotePlatform::Unix, None, &args, keep_default).unwrap();
       let mut command = tokio::process::Command::new("sh");
       command
         .arg("-c")
@@ -200,6 +215,21 @@ cat "$HOME/managed-manifest"
     fn drop(&mut self) {
       let _ = fs::remove_dir_all(&self.0);
     }
+  }
+
+  #[tokio::test]
+  async fn direct_publication_forwards_the_keep_default_flag() {
+    let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
+    let host = Host::new();
+    let (result, _) = host.install_with_selection(None, None, true).await;
+    assert!(result.unwrap().is_some());
+    let arguments = fs::read_to_string(host.0.join("arguments")).unwrap();
+    assert!(
+      arguments
+        .lines()
+        .any(|argument| argument == "--keep-default")
+    );
+    assert_eq!(fs::read(host.0.join("received")).unwrap(), MANIFEST);
   }
 
   #[tokio::test]
@@ -547,7 +577,7 @@ async fn windows_openssh_streams_each_cached_publication_artifact() {
       if supply_updater { "1" } else { "0" },
       if supply_updater { "0" } else { "1" },
     ];
-    let script = script(RemotePlatform::Windows, Some(&account), &args).unwrap();
+    let script = script(RemotePlatform::Windows, Some(&account), &args, false).unwrap();
     let command =
       windows::windows_ssh_command(&destination, &options, &SshInteraction::Batch, &script)
         .await

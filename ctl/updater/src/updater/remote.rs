@@ -124,6 +124,35 @@ impl Target {
     .await
   }
 
+  pub async fn verify_retained_manifest(
+    &self,
+    manifest: &ctl_core::bundles::Manifest,
+  ) -> io::Result<bool> {
+    if self.expected_account().is_none() {
+      self.verify_account().await?;
+    }
+    let inventory = ctl_client::installation::remote_show(
+      &self.destination,
+      &self.options,
+      &self.interaction,
+      self.expected_account(),
+    )
+    .await
+    .map_err(io::Error::other)?;
+    let expected = &manifest.components["ctl-agent"].build;
+    let verified = inventory.filter(|inventory| {
+      inventory.builds.iter().any(|build| {
+        build.bundle_id == manifest.bundle_id
+          && build.target_triple == manifest.target_triple
+          && &build.build == expected
+      })
+    });
+    let inventory = verified.ok_or_else(|| io::Error::other(
+      "Could not verify the retained runtime on the SSH account. Check its installation status before retrying.",
+    ))?;
+    Ok(inventory.active.as_ref() == Some(&manifest.bundle_id))
+  }
+
   pub async fn target_triple(&self) -> io::Result<&'static str> {
     let platform = tokio::time::timeout(std::time::Duration::from_mins(1), async {
       match self.options.remote_platform {

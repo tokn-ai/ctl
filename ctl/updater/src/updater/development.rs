@@ -77,7 +77,7 @@ pub(super) async fn run(home: &Path, options: DevelopmentArguments) -> io::Resul
     output.flush()?;
   } else {
     println!(
-      "Installed development build {} ({}). Running services were preserved; restart separately.",
+      "Installed development build {} ({}). Use ctlup default to select the build for future launches.",
       result.bundle_id, result.target_triple
     );
   }

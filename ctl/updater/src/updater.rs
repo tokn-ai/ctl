@@ -18,6 +18,7 @@ mod launcher;
 mod manager;
 mod release;
 mod remote;
+mod selection;
 mod show;
 mod sign;
 mod status;
@@ -52,7 +53,10 @@ pub(crate) fn main() {
     println!("{}", ctl_core::installations::DEVELOPMENT_LAYOUT_VERSION);
     return;
   }
-  if matches!(arguments.command, Command::UpdaterChannelVersion) {
+  if matches!(
+    arguments.command,
+    Command::UpdaterChannelVersion | Command::KeepDefaultVersion
+  ) {
     println!("1");
     return;
   }
@@ -99,13 +103,15 @@ async fn run(arguments: Arguments) -> io::Result<i32> {
   match arguments.command {
     Command::ComponentInfo
     | Command::InstallationLayoutVersion
-    | Command::UpdaterChannelVersion => {
+    | Command::UpdaterChannelVersion
+    | Command::KeepDefaultVersion => {
       unreachable!()
     }
     #[cfg(target_os = "macos")]
     Command::MacosRuntimeSigningVersion => unreachable!(),
     Command::Install(options) => run_install(&home, &options).await?,
     Command::Update(options) => run_update(&home, &options).await?,
+    Command::Default { selector, json } => selection::run(home, selector, json).await?,
     Command::Bundle { command } => component::run(&home, command).await?,
     Command::Ctream { command } => {
       return ctream::run(&home, command).await;
@@ -156,22 +162,18 @@ async fn run(arguments: Arguments) -> io::Result<i32> {
     } => {
       prune(home, forget_missing, json).await?;
     }
-    Command::InstallArchive { origin_hex } => {
-      let origin = origin_hex
-        .as_deref()
-        .map(ctl_client::installation::decode_catalog_origin)
-        .transpose()?;
-      archive::install(&home, origin).await?;
+    Command::InstallArchive {
+      origin_hex,
+      keep_default,
+    } => {
+      archive::install(&home, origin_hex.as_deref(), keep_default).await?;
     }
     Command::ActivateInstalled {
       bundle_id,
       origin_hex,
+      keep_default,
     } => {
-      let origin = origin_hex
-        .as_deref()
-        .map(ctl_client::installation::decode_catalog_origin)
-        .transpose()?;
-      return archive::activate(&home, &bundle_id, origin).await;
+      return archive::activate(&home, &bundle_id, origin_hex.as_deref(), keep_default).await;
     }
     Command::InstallPublication(request) => {
       return archive::install_publication(&home, request).await;
@@ -298,7 +300,7 @@ fn unsupported_app() -> io::Error {
 
 fn print_catalog(home: &Path) -> io::Result<()> {
   let catalog = ctl_client::installation::InstallationCatalog::new(
-    ctl_core::installations::Installations::new(home).catalog()?,
+    ctl_core::installations::Installations::new(home).catalog_index()?,
   );
   catalog.validate()?;
   print_json(&catalog)
@@ -322,11 +324,12 @@ fn print_updater_digest(executable: &Path) -> io::Result<()> {
 async fn prune(home: PathBuf, forget_missing: bool, json: bool) -> io::Result<()> {
   let (installations, cache) = tokio::task::spawn_blocking(move || {
     let store = ctl_core::installations::Installations::new(&home);
-    let collect = || store.prune_all(forget_missing);
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    let installations = app::with_current_launch_entry(&home, collect)?;
+    let installations = app::with_current_launch_entry(&home, |desktop_pins| {
+      store.prune_all_with_desktop_pins(forget_missing, desktop_pins)
+    })?;
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    let installations = collect()?;
+    let installations = store.prune_all(forget_missing)?;
     let cache = ctl_client::installation::prune_caches(&home).map_err(|error| {
       io::Error::new(
         error.kind(),

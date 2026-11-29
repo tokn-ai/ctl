@@ -32,7 +32,7 @@ pub mod ctream;
 pub mod desktop;
 mod github;
 mod host_install;
-pub use host_install::install_host_publication;
+pub use host_install::{install_host_publication, install_host_publication_with_selection};
 pub(crate) mod host_download;
 pub mod pr;
 pub mod published;

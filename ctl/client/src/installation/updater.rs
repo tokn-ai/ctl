@@ -152,7 +152,52 @@ pub(crate) async fn provision_manager_bytes(
   bytes: Vec<u8>,
   provenance: Option<(&CatalogOrigin, &ComponentBuildInfo)>,
 ) -> io::Result<()> {
-  provision_manager_candidate(home, bytes, provenance, false).await
+  provision_manager_candidate(home, bytes, provenance, false, false).await
+}
+
+pub(crate) async fn ensure_manager_from(
+  home: &Path,
+  executable: &Path,
+  provenance: Option<(&CatalogOrigin, &ComponentBuildInfo)>,
+  require_runtime_signing: bool,
+) -> io::Result<()> {
+  if !require_runtime_signing && Installations::new(home).active_manager_id()?.is_some() {
+    return Ok(());
+  }
+  provision_manager_candidate(
+    home,
+    native_updater(executable).await?,
+    provenance,
+    require_runtime_signing,
+    true,
+  )
+  .await
+}
+
+pub(crate) async fn ensure_runtime_manager(
+  home: &Path,
+  bundle: &Bundle,
+  updater: Option<&[u8]>,
+  origin: &CatalogOrigin,
+  require_runtime_signing: bool,
+) -> io::Result<()> {
+  let installations = Installations::new(home);
+  if !require_runtime_signing && installations.active_manager_id()?.is_some() {
+    return Ok(());
+  }
+  let executable = std::env::current_exe()?;
+  let provenance = Some((origin, &bundle.manifest.components["ctl-agent"].build));
+  if updater_path(&executable) {
+    // A running ctlup knows this installation's default-selection rules.
+    // A bundled updater may come from a release that predates them.
+    return ensure_manager_from(home, &executable, provenance, require_runtime_signing).await;
+  }
+  let bytes = if let Some(updater) = updater {
+    updater.to_vec()
+  } else {
+    updater_for_bundle(home, bundle).await?
+  };
+  provision_manager_candidate(home, bytes, provenance, require_runtime_signing, true).await
 }
 
 #[cfg(target_os = "macos")]
@@ -167,7 +212,7 @@ pub(crate) async fn provision_runtime_signing_manager(
   } else {
     native_updater(&std::env::current_exe()?).await?
   };
-  provision_manager_candidate(home, bytes, Some((origin, build)), true).await
+  provision_manager_candidate(home, bytes, Some((origin, build)), true, false).await
 }
 
 async fn provision_manager_candidate(
@@ -175,15 +220,17 @@ async fn provision_manager_candidate(
   bytes: Vec<u8>,
   mut provenance: Option<(&CatalogOrigin, &ComponentBuildInfo)>,
   require_runtime_signing: bool,
+  retain_existing: bool,
 ) -> io::Result<()> {
   if let Some((origin, _)) = provenance {
     origin.validate()?;
   }
   let lock = lock_manager_provisioning(home).await?;
   let installations = Installations::new(home);
-  if installations
-    .updater_selection()?
-    .is_some_and(|selection| selection.tracked_channel.is_some())
+  if (retain_existing && installations.active_manager_id()?.is_some())
+    || installations
+      .updater_selection()?
+      .is_some_and(|selection| selection.tracked_channel.is_some())
   {
     #[cfg(target_os = "macos")]
     if require_runtime_signing {
@@ -721,8 +768,13 @@ mod tests {
     let capable = manager(Some(DEVELOPMENT_LAYOUT_VERSION), "development build");
     let next = manager(Some(DEVELOPMENT_LAYOUT_VERSION), "new publication");
     let store = Installations::new(&home.0);
-    for (candidate, expected) in [(&capable, &capable), (&old, &capable), (&next, &next)] {
-      provision_manager_bytes(&home.0, candidate.clone(), None)
+    for (candidate, expected, retain_existing) in [
+      (&capable, &capable, false),
+      (&old, &capable, false),
+      (&next, &capable, true),
+      (&next, &next, false),
+    ] {
+      provision_manager_candidate(&home.0, candidate.clone(), None, false, retain_existing)
         .await
         .unwrap();
       let (installed, _lease) = store.manager_and_lease().unwrap().unwrap();
@@ -755,7 +807,7 @@ mod tests {
       .unwrap();
     assert_eq!(std::fs::read(&launcher).unwrap(), old);
     for candidate in [capable.clone(), old] {
-      provision_manager_candidate(&home.0, candidate, None, true)
+      provision_manager_candidate(&home.0, candidate, None, true, false)
         .await
         .unwrap();
       let (installed, _lease) = store.manager_and_lease().unwrap().unwrap();

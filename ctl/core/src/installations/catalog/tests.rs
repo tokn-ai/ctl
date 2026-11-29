@@ -174,6 +174,333 @@ fn origin(channel: &str, publication: &str) -> CatalogOrigin {
   }
 }
 
+#[test]
+fn default_switch_selects_both_builds_and_prefers_exact_release() {
+  use super::super::DefaultDesktopAction::{Publish, Restore};
+
+  let home = Home::new();
+  let store = home.store();
+  store
+    .install_manager(
+      b"default launcher",
+      &super::super::manager_build_fixture(),
+      None,
+    )
+    .unwrap();
+  let native = crate::paths::native_target();
+  let stable = fixture(&home, native, 1);
+  let nightly = fixture(&home, native, 2);
+  let nightly_id = "0.1.2-dev.aaaaaaaaaaaa";
+  for (bundle, source, active) in [
+    (&stable, origin("stable", "v0.1.2"), true),
+    (&nightly, origin("nightly", nightly_id), false),
+  ] {
+    store
+      .install_channel(std::slice::from_ref(bundle), &source, active)
+      .unwrap();
+  }
+
+  let desktop = |content: &str, channel: &str| DesktopSelection {
+    content_id: content.repeat(64),
+    source: DesktopSource::Channel {
+      channel: channel.into(),
+    },
+  };
+  let stable_app = desktop("a", "stable");
+  let nightly_app = desktop("b", "nightly");
+  store
+    .publish_desktop(
+      None,
+      &nightly_app,
+      Some("nightly-v0.1.2-abcdef0"),
+      filesystem::ensure_directory,
+    )
+    .unwrap();
+  store
+    .publish_desktop(
+      Some(&nightly_app),
+      &stable_app,
+      None,
+      filesystem::ensure_directory,
+    )
+    .unwrap();
+  let initial = store.default_selection().unwrap();
+  let mut actions = Vec::new();
+
+  let err = store.switch_default("nightly", &initial, Some(nightly_app.clone()), |action| {
+    actions.push(action);
+    match action {
+      Publish => Err(io::Error::other("launch entry failed")),
+      Restore => Ok(()),
+    }
+  });
+  assert!(err.is_err());
+  assert_eq!(actions, [Publish, Restore]);
+  assert_eq!(store.default_selection().unwrap(), initial);
+  assert!(
+    store
+      .switch_default("nightly", &initial, None, |_| unreachable!())
+      .is_err()
+  );
+
+  let updated = store
+    .switch_default("nightly", &initial, Some(nightly_app.clone()), |_| Ok(()))
+    .unwrap();
+  assert_eq!(updated.selector.as_deref(), Some("nightly"));
+  let runtime = updated.runtime.as_ref().unwrap();
+  assert_eq!(runtime.bundle_id, nightly.manifest.bundle_id);
+  assert_eq!(runtime.origin, origin("nightly", nightly_id));
+  assert_eq!(updated.desktop.as_ref(), Some(&nightly_app));
+  assert!(
+    store
+      .switch_default("nightly", &initial, Some(nightly_app), |_| unreachable!())
+      .is_err()
+  );
+
+  let pin = DesktopSelection {
+    source: DesktopSource::Release {
+      publication_id: "v0.1.2".into(),
+    },
+    ..stable_app
+  };
+  let selected = store
+    .switch_default("0.1.2", &updated, Some(pin.clone()), |_| Ok(()))
+    .unwrap();
+  assert_eq!(selected.selector.as_deref(), Some("0.1.2"));
+  let runtime = selected.runtime.as_ref().unwrap();
+  assert_eq!(runtime.bundle_id, stable.manifest.bundle_id);
+  assert_eq!(runtime.origin, origin("release", "v0.1.2"));
+  assert_eq!(selected.desktop, Some(pin));
+  assert_eq!(store.default_selection().unwrap(), selected);
+}
+
+#[test]
+fn retained_runtime_install_preserves_the_default_and_previous_builds() {
+  let home = Home::new();
+  let store = home.store();
+  store
+    .install_manager(
+      b"default launcher",
+      &super::super::manager_build_fixture(),
+      None,
+    )
+    .unwrap();
+  let target = crate::paths::native_target();
+  let first = fixture(&home, target, 1);
+  let second = fixture(&home, target, 2);
+  let third = fixture(&home, target, 3);
+  let (_, activated) = store
+    .retain_native_installation_if_unchanged(
+      std::slice::from_ref(&first),
+      &origin("stable", "0.1.2"),
+      &[],
+    )
+    .unwrap();
+  assert!(activated);
+  let initial = store.default_selection().unwrap();
+  assert_eq!(initial.selector.as_deref(), Some("stable"));
+  for (bundle, publication) in [(&second, "nightly-2"), (&third, "nightly-3")] {
+    let heads = store
+      .catalog()
+      .unwrap()
+      .into_iter()
+      .filter(|entry| {
+        entry.current
+          && entry
+            .origin
+            .as_ref()
+            .is_some_and(|origin| origin.channel == "nightly")
+      })
+      .collect::<Vec<_>>();
+    let (_, activated) = store
+      .retain_native_installation_if_unchanged(
+        std::slice::from_ref(bundle),
+        &origin("nightly", publication),
+        &heads,
+      )
+      .unwrap();
+    assert!(!activated);
+    store.prune_after_install().unwrap();
+  }
+  assert_eq!(store.default_selection().unwrap(), initial);
+  assert!(store.get(&second.manifest.bundle_id).is_ok());
+  let selected = store
+    .switch_default("nightly", &initial, None, |_| Ok(()))
+    .unwrap();
+  assert_eq!(selected.selector.as_deref(), Some("nightly"));
+  assert_eq!(
+    selected.runtime.unwrap().bundle_id,
+    third.manifest.bundle_id
+  );
+  let contents: serde_json::Value =
+    serde_json::from_slice(&fs::read(store.state_root().join(CATALOG)).unwrap()).unwrap();
+  assert!(contents.get("default_selector").is_none());
+}
+
+#[test]
+fn first_desktop_default_admits_only_matching_runtime_installs() {
+  let home = Home::new();
+  let store = home.store();
+  store
+    .install_manager(
+      b"default launcher",
+      &super::super::manager_build_fixture(),
+      None,
+    )
+    .unwrap();
+  let app = DesktopSelection {
+    content_id: "a".repeat(64),
+    source: DesktopSource::Channel {
+      channel: "stable".into(),
+    },
+  };
+  let ((), activated) = store
+    .install_desktop(
+      &app,
+      None,
+      "stable",
+      |_| None,
+      |object, activated| {
+        assert!(activated);
+        filesystem::ensure_directory(object)
+      },
+    )
+    .unwrap();
+  assert!(activated);
+  let target = crate::paths::native_target();
+  let nightly = fixture(&home, target, 1);
+  let stable = fixture(&home, target, 2);
+  let (_, activated) = store
+    .retain_native_installation_if_unchanged(&[nightly], &origin("nightly", "nightly-1"), &[])
+    .unwrap();
+  assert!(!activated);
+  assert!(store.default_selection().unwrap().runtime.is_none());
+  let (_, activated) = store
+    .retain_native_installation_if_unchanged(&[stable], &origin("stable", "0.1.2"), &[])
+    .unwrap();
+  assert!(activated);
+  let selected = store.default_selection().unwrap();
+  assert_eq!(selected.selector.as_deref(), Some("stable"));
+  assert_eq!(selected.desktop.as_ref(), Some(&app));
+  assert_eq!(selected.runtime.unwrap().origin.channel, "stable");
+  let alternate = DesktopSelection {
+    content_id: "b".repeat(64),
+    source: DesktopSource::Channel {
+      channel: "nightly".into(),
+    },
+  };
+  let ((), activated) = store
+    .install_desktop(
+      &alternate,
+      None,
+      "nightly",
+      |_| unreachable!(),
+      |object, activated| {
+        assert!(!activated);
+        filesystem::ensure_directory(object)
+      },
+    )
+    .unwrap();
+  assert!(!activated);
+  assert_eq!(
+    store.default_selection().unwrap().desktop.as_ref(),
+    Some(&app)
+  );
+  assert!(
+    store
+      .desktop_object_path(&alternate.content_id)
+      .unwrap()
+      .exists()
+  );
+}
+
+#[test]
+fn runtime_activation_follows_the_recorded_default() {
+  let home = Home::new();
+  let store = home.store();
+  store
+    .install_manager(
+      b"default launcher",
+      &super::super::manager_build_fixture(),
+      None,
+    )
+    .unwrap();
+  let target = crate::paths::native_target();
+  let stable = fixture(&home, target, 1);
+  let nightly = fixture(&home, target, 2);
+  let stable_source = origin("stable", "0.1.2");
+  let nightly_source = origin("nightly", "nightly-1");
+  store
+    .retain_native_installation_if_unchanged(std::slice::from_ref(&stable), &stable_source, &[])
+    .unwrap();
+  let initial = store.default_selection().unwrap();
+  assert!(
+    store
+      .activate_with_origin(&nightly, &nightly_source)
+      .is_err()
+  );
+  assert!(
+    store
+      .install_channel(std::slice::from_ref(&nightly), &nightly_source, true)
+      .is_err()
+  );
+  assert_eq!(store.default_selection().unwrap(), initial);
+  store
+    .activate_with_origin(&stable, &nightly_source)
+    .unwrap();
+  assert_eq!(store.default_selection().unwrap(), initial);
+
+  let refreshed = fixture(&home, target, 3);
+  let refreshed_source = origin("stable", "0.1.3");
+  store
+    .install_channel(std::slice::from_ref(&refreshed), &refreshed_source, true)
+    .unwrap();
+  let checked = store.default_selection().unwrap();
+  assert_eq!(checked.selector.as_deref(), Some("stable"));
+  assert_eq!(
+    checked.runtime.as_ref().unwrap().bundle_id,
+    refreshed.manifest.bundle_id
+  );
+  let pinned = store
+    .switch_default("0.1.3", &checked, None, |_| Ok(()))
+    .unwrap();
+  assert!(store.activate_with_origin(&stable, &stable_source).is_err());
+  assert_eq!(store.default_selection().unwrap(), pinned);
+}
+
+#[test]
+fn pruning_preserves_a_desktop_retention_pin_and_its_missing_registration() {
+  let home = Home::new();
+  let store = home.store();
+  let pinned = DesktopSelection {
+    content_id: "a".repeat(64),
+    source: DesktopSource::Channel {
+      channel: "nightly".into(),
+    },
+  };
+  let live = DesktopSelection {
+    content_id: "b".repeat(64),
+    source: DesktopSource::Channel {
+      channel: "stable".into(),
+    },
+  };
+  let label = "nightly-v0.1.2-abcdef0";
+  store
+    .publish_desktop(None, &pinned, Some(label), filesystem::ensure_directory)
+    .unwrap();
+  store
+    .publish_desktop(Some(&pinned), &live, None, filesystem::ensure_directory)
+    .unwrap();
+  let pins = BTreeSet::from([pinned.content_id.clone()]);
+  store.prune_all_with_desktop_pins(false, &pins).unwrap();
+  let path = store.desktop_object_path(&pinned.content_id).unwrap();
+  assert!(path.is_dir());
+  fs::remove_dir(&path).unwrap();
+  store.prune_all_with_desktop_pins(false, &pins).unwrap();
+  assert!(store.is_desktop_object_name(label).unwrap());
+  assert_eq!(store.desktop_object_path(&pinned.content_id).unwrap(), path);
+}
+
 fn foreign() -> &'static str {
   if crate::paths::native_target() == "x86_64-pc-windows-msvc" {
     "aarch64-unknown-linux-musl"
@@ -405,6 +732,7 @@ fn failed_initial_activation_leaves_an_authoritative_empty_catalog_and_collectib
     &source,
     None,
     None,
+    false,
     |_| Ok(()),
     |_| Err::<(), _>(io::Error::other("lease preparation failed")),
   );
@@ -1092,6 +1420,37 @@ fn stale_channel_preparation_cannot_remove_a_concurrently_added_target_or_activa
 }
 
 #[test]
+fn prepared_runtime_update_cannot_override_a_new_origin_for_the_same_build() {
+  let home = Home::new();
+  let store = home.store();
+  let native = crate::paths::native_target();
+  let initial = fixture(&home, native, 1);
+  let prepared = fixture(&home, native, 2);
+  let stable = origin("stable", "initial");
+  let nightly = origin("nightly", "initial");
+  store.activate_with_origin(&initial, &stable).unwrap();
+  let expected_heads = store.catalog().unwrap();
+
+  // The default can switch provenance even when both channels reference
+  // exactly the same payload and the previous channel heads stay in place.
+  store.activate_with_origin(&initial, &nightly).unwrap();
+  let before = store.catalog().unwrap();
+  let result = store.install_channel_if_runtime_unchanged(
+    std::slice::from_ref(&prepared),
+    &origin("stable", "next"),
+    &expected_heads,
+    (&initial.manifest.bundle_id, &stable),
+  );
+  assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+  assert_eq!(store.active_origin().unwrap(), Some(nightly));
+  assert_eq!(store.catalog().unwrap(), before);
+  assert_eq!(
+    store.get(&prepared.manifest.bundle_id).unwrap_err().kind(),
+    io::ErrorKind::NotFound
+  );
+}
+
+#[test]
 fn channel_snapshot_comparison_ignores_order_and_other_channels() {
   let home = Home::new();
   let store = home.store();
@@ -1177,6 +1536,37 @@ fn existing_activation_keeps_recorded_provenance_for_the_same_payload() {
   store.activate(&installed).unwrap();
   assert_eq!(store.catalog().unwrap(), before);
   assert_eq!(store.prune().unwrap().removed, Vec::<String>::new());
+}
+
+#[test]
+fn retained_checkout_build_keeps_the_default_and_leases_the_preview_payload() {
+  let home = Home::new();
+  let store = home.store();
+  let target = crate::paths::native_target();
+  let first = fixture_with_source(&home, target, 1, Source::Local);
+  let next = fixture_with_source(&home, target, 2, Source::Local);
+  store
+    .install_manager(b"launcher", &super::super::manager_build_fixture(), None)
+    .unwrap();
+  let checkout = "a".repeat(64);
+  let (first, _lease) = store
+    .retain_development(&first, &origin("local", "checkout-first"), &checkout, None)
+    .unwrap();
+  let default = store.default_selection().unwrap();
+  assert_eq!(default.selector.as_deref(), Some("checkout-first"));
+  let (next, _lease) = store
+    .retain_development(
+      &next,
+      &origin("local", "checkout-next"),
+      &checkout,
+      Some(&first.manifest.bundle_id),
+    )
+    .unwrap();
+  assert_eq!(store.default_selection().unwrap(), default);
+  assert_eq!(
+    store.development_head(&checkout).unwrap(),
+    Some(next.manifest.bundle_id)
+  );
 }
 
 #[test]

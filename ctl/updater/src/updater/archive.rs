@@ -5,7 +5,12 @@ use std::io::{self, Write as _};
 use std::path::Path;
 use tokio::io::AsyncReadExt as _;
 
-pub(super) async fn install(home: &Path, origin: Option<CatalogOrigin>) -> io::Result<()> {
+pub(super) async fn install(
+  home: &Path,
+  origin_hex: Option<&str>,
+  keep_default: bool,
+) -> io::Result<()> {
+  let origin = decode_origin(origin_hex)?;
   emit(ctl_client::RemoteInstallEvent::Receiving { received_bytes: 0 });
   let mut input = tokio::io::stdin();
   let mut bytes = Vec::new();
@@ -26,8 +31,15 @@ pub(super) async fn install(home: &Path, origin: Option<CatalogOrigin>) -> io::R
     });
   }
   let manager = std::env::current_exe()?;
-  ctl_client::installation::install_archive_with_origin(home, &bytes, origin, Some(&manager), emit)
-    .await?;
+  ctl_client::installation::install_archive_with_selection(
+    home,
+    &bytes,
+    origin,
+    Some(&manager),
+    keep_default,
+    emit,
+  )
+  .await?;
   Ok(())
 }
 
@@ -57,15 +69,17 @@ pub(super) async fn install_publication(
   } else {
     None
   };
-  let Some((installed, reused)) = ctl_client::remote_bundle::install_host_publication(
-    home,
-    &request.target,
-    &request.archive_url,
-    origin,
-    manifest,
-    archive,
-  )
-  .await?
+  let Some((installed, reused)) =
+    ctl_client::remote_bundle::install_host_publication_with_selection(
+      home,
+      &request.target,
+      &request.archive_url,
+      origin,
+      manifest,
+      archive,
+      request.keep_default,
+    )
+    .await?
   else {
     println!("ctl-published-unavailable-v1");
     return Ok(12);
@@ -83,8 +97,10 @@ pub(super) async fn install_publication(
 pub(super) async fn activate(
   home: &Path,
   bundle_id: &str,
-  origin: Option<CatalogOrigin>,
+  origin_hex: Option<&str>,
+  keep_default: bool,
 ) -> io::Result<i32> {
+  let origin = decode_origin(origin_hex)?;
   let home = home.to_owned();
   let bundle_id = bundle_id.to_owned();
   tokio::task::spawn_blocking(move || {
@@ -94,15 +110,26 @@ pub(super) async fn activate(
     let Some(bundle) = installs.get_available(&bundle_id)? else {
       return Ok(10);
     };
-    let (_, _lease) = ctl_client::installation::activate_uploaded(&home, &bundle, origin.as_ref())?;
-    if let Err(error) = installs.prune_unused() {
-      eprintln!("ctlup: activated successfully; cleanup deferred: {error}");
+    if keep_default {
+      ctl_client::installation::retain_uploaded(&home, &bundle, origin.as_ref())?;
+    } else {
+      let (_, _lease) =
+        ctl_client::installation::activate_uploaded(&home, &bundle, origin.as_ref())?;
+      if let Err(error) = installs.prune_after_install() {
+        eprintln!("ctlup: activated successfully; cleanup deferred: {error}");
+      }
     }
     emit(ctl_client::RemoteInstallEvent::Complete);
     Ok(0)
   })
   .await
   .map_err(io::Error::other)?
+}
+
+fn decode_origin(origin_hex: Option<&str>) -> io::Result<Option<CatalogOrigin>> {
+  origin_hex
+    .map(ctl_client::installation::decode_catalog_origin)
+    .transpose()
 }
 
 fn emit(event: ctl_client::RemoteInstallEvent) {

@@ -83,6 +83,19 @@ function Test-TrackedUpdater($manager) {
   } finally { $ErrorActionPreference = $preference }
 }
 
+function Test-KeepDefaultUpdater($manager) {
+  $preference = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $version = $null | & $manager keep-default-version 2>$null
+    return ($LASTEXITCODE -eq 0 -and $version -ceq '1')
+  } finally { $ErrorActionPreference = $preference }
+}
+
+function Use-InstalledUpdater($manager, $keepDefault) {
+  return ((Test-TrackedUpdater $manager) -or ($keepDefault -and (Test-KeepDefaultUpdater $manager)))
+}
+
 function Test-StagedUpdater($file, [long]$size, $sha) {
   return ((Get-Item -LiteralPath $file).Length -eq $size -and (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -eq $sha)
 }

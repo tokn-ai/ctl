@@ -49,7 +49,7 @@ async fn updater_preparation_preserves_archive_input_and_only_falls_back_for_old
         command
           .args([
             "-c",
-            &unix_updater_invocation(operation, selected_origin).unwrap(),
+            &unix_updater_invocation(operation, selected_origin, false).unwrap(),
           ])
           .env("HOME", &home)
           .env("PREPARATION_CODE", preparation_code.to_string())

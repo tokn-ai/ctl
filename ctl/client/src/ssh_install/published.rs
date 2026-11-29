@@ -56,6 +56,32 @@ pub async fn try_install_published_remote(
   cached_runtime: Option<&[u8]>,
   on_stage: impl Fn(PublishedInstallStage) + Send + Sync,
 ) -> Result<Option<Manifest>, CoreError> {
+  try_install_published_remote_with_selection(
+    destination,
+    options,
+    interaction,
+    expected_account,
+    plan,
+    cached_updater,
+    cached_runtime,
+    false,
+    on_stage,
+  )
+  .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn try_install_published_remote_with_selection(
+  destination: &str,
+  options: &SshConnectionOptions,
+  interaction: &SshInteraction,
+  expected_account: Option<&str>,
+  plan: &InstallationPlan,
+  cached_updater: Option<&[u8]>,
+  cached_runtime: Option<&[u8]>,
+  keep_default: bool,
+  on_stage: impl Fn(PublishedInstallStage) + Send + Sync,
+) -> Result<Option<Manifest>, CoreError> {
   validate_ssh_target(destination, options)?;
   let info = plan.updater_info();
   if cached_updater.is_some_and(|bytes| bytes.len() as u64 != info.size)
@@ -81,6 +107,7 @@ pub async fn try_install_published_remote(
       if cached_updater.is_some() { "1" } else { "0" },
       if cached_runtime.is_some() { "1" } else { "0" },
     ],
+    keep_default,
   )?;
   let command = match options.remote_platform {
     RemotePlatform::Unix => updater_ssh_command(destination, options, interaction, &script).await?,
@@ -122,6 +149,7 @@ fn script(
   platform: RemotePlatform,
   account: Option<&str>,
   args: &[&str; 9],
+  keep_default: bool,
 ) -> Result<String, CoreError> {
   let (template, guard, assignments) = match platform {
     RemotePlatform::Unix => {
@@ -168,6 +196,15 @@ fn script(
   };
   Ok(
     template
+      .replace(
+        "__KEEP_DEFAULT__",
+        match (platform, keep_default) {
+          (RemotePlatform::Unix, true) => "1",
+          (RemotePlatform::Unix, false) => "0",
+          (RemotePlatform::Windows, true) => "$true",
+          (RemotePlatform::Windows, false) => "$false",
+        },
+      )
       .replace("__UPDATER_STAGING__", updater_staging(platform))
       .replace(
         "__CHECKOUT_LAYOUT_GUARD__",

@@ -12,7 +12,7 @@ $file = Join-Path $dir 'ctlup.exe'
 try {
   $manager = $file
   $installed = Find-InstalledUpdater
-  if ($installed -and (Test-TrackedUpdater $installed)) {
+  if ($installed -and (Use-InstalledUpdater $installed __KEEP_DEFAULT__)) {
     $manager = $installed
     Phase 'using-installed-updater'
   } elseif (Copy-RetainedUpdater $file $size $sha) {
@@ -62,6 +62,10 @@ try {
   $start = [Diagnostics.ProcessStartInfo]::new()
   $start.FileName = $manager
   $start.Arguments = 'install-publication --origin-hex ' + $origin + ' --archive-url "' + $archive + '" --target ' + $target + ' --manifest-bytes ' + $manifestBytes
+  if (__KEEP_DEFAULT__) {
+    if (!(Test-KeepDefaultUpdater $manager)) { throw 'Install a current ctlup on the SSH account before retaining builds there.' }
+    $start.Arguments += ' --keep-default'
+  }
   if ($localRuntime -eq '1') {
     Phase 'uploading-runtime'
     $start.Arguments += ' --archive-stdin'

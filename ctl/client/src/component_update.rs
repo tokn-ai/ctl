@@ -16,6 +16,7 @@ pub use catalog::install_prepared_components;
 mod remote_publication;
 pub use remote_publication::{
   PublicationDeployment, PublicationTarget, deploy_remote_publication, deploy_remote_release,
+  deploy_remote_retained,
 };
 
 pub use ctl_core::component_update::{
@@ -73,6 +74,7 @@ pub struct PreparedUpdate {
 pub struct PreparationSnapshot {
   entries: Vec<CatalogEntry>,
   started: std::time::Instant,
+  expected_runtime: Option<(String, CatalogOrigin)>,
 }
 
 impl PreparationSnapshot {
@@ -85,7 +87,13 @@ impl PreparationSnapshot {
     Ok(Self {
       entries: Installations::new(home).catalog_index()?,
       started,
+      expected_runtime: None,
     })
+  }
+
+  /// Requires a local runtime update to verify the selection before activating.
+  pub fn require_runtime_selection(&mut self, id: &str, origin: &CatalogOrigin) {
+    self.expected_runtime = Some((id.to_owned(), origin.clone()));
   }
 }
 
@@ -93,7 +101,7 @@ impl PreparedUpdate {
   /// Extends conflict detection to an earlier operation boundary, such as a PR
   /// download that happened before preparing this target's archive.
   pub fn retain_earlier_snapshot(&mut self, snapshot: &PreparationSnapshot) {
-    if snapshot.started < self.snapshot.started {
+    if snapshot.started <= self.snapshot.started {
       self.snapshot = snapshot.clone();
     }
   }
@@ -1100,6 +1108,30 @@ pub async fn install_prepared_local(
   prepared: PreparedUpdate,
   package: Package,
 ) -> io::Result<UpdateResult> {
+  commit_prepared_local(home, prepared, package, catalog::NativeSelection::Activate)
+    .await
+    .map(|(installed, _)| installed)
+}
+
+/// Retain a verified native runtime. Select it only when the account is
+/// uninitialized or its default allows the missing runtime to be filled.
+/// The boolean reports whether this operation set a runtime selection.
+/// # Errors
+/// Reports invalid signing, an incompatible platform or failed installation.
+pub async fn retain_prepared_local(
+  home: &Path,
+  prepared: PreparedUpdate,
+  package: Package,
+) -> io::Result<(UpdateResult, bool)> {
+  commit_prepared_local(home, prepared, package, catalog::NativeSelection::Retain).await
+}
+
+async fn commit_prepared_local(
+  home: &Path,
+  prepared: PreparedUpdate,
+  package: Package,
+  selection: catalog::NativeSelection,
+) -> io::Result<(UpdateResult, bool)> {
   if package != Package::FullBundle
     || !ctl_core::bundles::local_target(&prepared.bundle.manifest.target_triple)
   {
@@ -1108,11 +1140,13 @@ pub async fn install_prepared_local(
     ));
   }
   let target = prepared.bundle.manifest.target_triple.clone();
-  install_prepared_components(home, vec![prepared], None, true)
-    .await?
+  let (installed, activated) =
+    catalog::commit_prepared_components(home, vec![prepared], None, selection).await?;
+  let native = installed
     .into_iter()
     .find(|result| result.target_triple == target)
-    .ok_or_else(|| invalid("the native component was not installed"))
+    .ok_or_else(|| invalid("the native component was not installed"))?;
+  Ok((native, activated))
 }
 
 async fn activate_local(
@@ -1130,7 +1164,7 @@ async fn activate_local(
       &origin,
       &expected_heads,
     )?;
-    if let Err(error) = installations.prune_unused() {
+    if let Err(error) = installations.prune_after_install() {
       eprintln!("ctlup: installed successfully; cleanup deferred: {error}");
     }
     Ok::<_, io::Error>(installed)
@@ -1198,6 +1232,33 @@ pub async fn install_prepared_remote_for_account(
   prepared: &PreparedUpdate,
   package: Package,
   expected_account: Option<&str>,
+  on_progress: impl Fn(crate::RemoteInstallProgress) + Send + Sync,
+) -> Result<UpdateResult, crate::CoreError> {
+  install_prepared_remote_with_selection(
+    destination,
+    options,
+    interaction,
+    prepared,
+    package,
+    expected_account,
+    false,
+    on_progress,
+  )
+  .await
+}
+
+/// Installs a verified bundle while optionally preserving the remote account's default.
+/// # Errors
+/// Reports invalid packages, account or receiver capability failures and installation errors.
+#[allow(clippy::too_many_arguments)]
+pub async fn install_prepared_remote_with_selection(
+  destination: &str,
+  options: &crate::SshConnectionOptions,
+  interaction: &crate::SshInteraction,
+  prepared: &PreparedUpdate,
+  package: Package,
+  expected_account: Option<&str>,
+  keep_default: bool,
   on_progress: impl Fn(crate::RemoteInstallProgress) + Send + Sync,
 ) -> Result<UpdateResult, crate::CoreError> {
   use crate::{RemoteInstallEvent as Event, RemoteInstallPhase as Phase, RemoteInstallProgress};
@@ -1274,6 +1335,7 @@ pub async fn install_prepared_remote_for_account(
       bundle_id: id,
       archive,
       expected_account,
+      keep_default,
     };
     crate::ssh_install::install_ssh_bundle_with_updater(
       destination,

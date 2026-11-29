@@ -1,8 +1,8 @@
 # ctlup
 
-`ctlup install` selects a source for a complete runtime bundle, the desktop
-app, or ctlup itself. `ctlup update` follows the channel recorded by the
-selected installation.
+`ctlup install` adds a runtime bundle or desktop app. The first install sets
+the account's default. `ctlup default` switches it, and `ctlup update` follows
+the selected channel or version pin.
 Use `--host` for a saved host and `--ssh` for an SSH address or alias. Each
 profile stores installed payloads and cache files under its `ctlup/` directory.
 
@@ -10,6 +10,10 @@ profile stores installed payloads and cache files under its `ctlup/` directory.
 cargo install --locked ctlup
 ctlup --help
 ```
+
+Use `ctlup default` to see which installed runtime and desktop builds the
+account launches. `ctlup default nightly` or `ctlup default 0.1.5` switches the
+public commands and desktop shortcut to the matching installed builds.
 
 Run `ctlup install updater --channel nightly` or `--channel stable` to select
 ctlup's own channel. Run `ctlup status updater` to see the selected build and

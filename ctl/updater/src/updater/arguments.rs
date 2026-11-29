@@ -37,6 +37,15 @@ pub(super) enum Command {
   Install(InstallArguments),
   /// Update the selected package from its tracked channel.
   Update(UpdateArguments),
+  /// Show or select the installed builds launched by this account's commands and app.
+  Default {
+    /// Select stable, nightly, or an exact retained version or build ID.
+    #[arg(value_name = "CHANNEL_OR_VERSION")]
+    selector: Option<String>,
+    /// Print the active runtime and desktop selections as JSON.
+    #[arg(long)]
+    json: bool,
+  },
   /// Install, update, or launch the standalone ctream tools.
   Ctream {
     #[command(subcommand)]
@@ -93,6 +102,8 @@ pub(super) enum Command {
   InstallArchive {
     #[arg(long, hide = true)]
     origin_hex: Option<String>,
+    #[arg(long)]
+    keep_default: bool,
   },
   #[command(hide = true)]
   InstallPublication(PublicationArguments),
@@ -101,6 +112,8 @@ pub(super) enum Command {
     bundle_id: String,
     #[arg(long, hide = true)]
     origin_hex: Option<String>,
+    #[arg(long)]
+    keep_default: bool,
   },
   #[command(hide = true)]
   CatalogJson,
@@ -115,6 +128,8 @@ pub(super) enum Command {
   UpdaterDigest,
   #[command(hide = true)]
   UpdaterChannelVersion,
+  #[command(hide = true)]
+  KeepDefaultVersion,
   #[command(hide = true)]
   UpdaterChannelTracked,
 }
@@ -131,6 +146,8 @@ pub(super) struct PublicationArguments {
   pub manifest_bytes: usize,
   #[arg(long)]
   pub archive_stdin: bool,
+  #[arg(long)]
+  pub keep_default: bool,
 }
 
 #[derive(Debug, Subcommand)]

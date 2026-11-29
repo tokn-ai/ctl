@@ -26,6 +26,7 @@ const INITIAL_PROGRESS_MARKER: &[u8] = b"ctl-install-progress-v1 receiving 0\n";
 
 mod progress;
 mod published;
+pub(crate) use published::try_install_published_remote_with_selection;
 pub use published::{PublishedInstallStage, try_install_published_remote};
 mod windows;
 pub use progress::{
@@ -103,6 +104,7 @@ pub(crate) struct UpdaterUpload<'a> {
   pub archive: &'a [u8],
   pub expected_account: Option<&'a str>,
   pub origin: Option<&'a ctl_core::installations::CatalogOrigin>,
+  pub keep_default: bool,
 }
 
 /// Installs a complete build through the independent target-native updater.
@@ -148,6 +150,7 @@ pub async fn install_ssh_unix_bundle_with_updater(
     archive,
     expected_account: None,
     origin: None,
+    keep_default: false,
   };
   install_unix_bundle_with_updater(destination, options, interaction, upload, on_progress).await
 }
@@ -165,6 +168,7 @@ async fn install_unix_bundle_with_updater(
     archive,
     expected_account,
     origin,
+    keep_default,
   } = upload;
   validate_ssh_target(destination, options)?;
   if options.remote_platform != RemotePlatform::Unix {
@@ -173,12 +177,18 @@ async fn install_unix_bundle_with_updater(
   // This verifies the entire managed archive before executing anything remotely.
   let (manifest, layout) = managed_installation(archive, bundle_id)?;
   let guard = unix_account_guard(expected_account)?;
-  let preflight = format!("{guard}{}", updater_bootstrap_script(updater, true)?);
+  let preflight = format!(
+    "{guard}{}",
+    updater_bootstrap_script_with_selection(updater, true, keep_default)?
+  );
   on_progress(RemoteInstallEvent::CheckingRemoteInstallation);
   let command = updater_ssh_command(destination, options, interaction, &preflight).await?;
   let (status, stdout, stderr) = run_updater_command(command, &[], |_| {}).await?;
   if status.code() == Some(10) {
-    let bootstrap = format!("{guard}{}", updater_bootstrap_script(updater, false)?);
+    let bootstrap = format!(
+      "{guard}{}",
+      updater_bootstrap_script_with_selection(updater, false, keep_default)?
+    );
     let command = updater_ssh_command(destination, options, interaction, &bootstrap).await?;
     let (status, stdout, stderr) = run_updater_command(command, updater, &on_progress).await?;
     require_updater_success(status, &stdout, &stderr, b"ctlup-bootstrap-v1\n")?;
@@ -189,6 +199,7 @@ async fn install_unix_bundle_with_updater(
   let activation = unix_updater_invocation(
     &format!("activate-installed '{}'", manifest.bundle_id),
     origin,
+    keep_default,
   )?;
   let script = format!("{guard}{activation}");
   let command = updater_ssh_command(destination, options, interaction, &script).await?;
@@ -207,7 +218,7 @@ async fn install_unix_bundle_with_updater(
     interaction,
     &format!(
       "{guard}{}",
-      unix_updater_invocation("install-archive", origin)?
+      unix_updater_invocation("install-archive", origin, keep_default)?
     ),
   )
   .await?;
@@ -217,6 +228,7 @@ async fn install_unix_bundle_with_updater(
 fn unix_updater_invocation(
   operation: &str,
   origin: Option<&ctl_core::installations::CatalogOrigin>,
+  keep_default: bool,
 ) -> Result<String, CoreError> {
   let checkout_guard = checkout_layout_guard(RemotePlatform::Unix);
   let mut script = format!(
@@ -246,6 +258,16 @@ else
   [ "$status" -eq 2 ] || exit "$status"
 fi
 "#
+    );
+  }
+  if keep_default {
+    script.push_str(
+      r#"if [ "$("$manager" keep-default-version </dev/null 2>/dev/null)" != 1 ]; then
+  printf '%s\n' 'Install a current ctlup on the SSH account before retaining builds there.' >&2
+  exit 1
+fi
+set -- "$@" --keep-default
+"#,
     );
   }
   script.push_str("exec \"$manager\" \"$@\"");
@@ -281,7 +303,16 @@ fn managed_installation(
   Ok((manifest, layout))
 }
 
+#[cfg(test)]
 fn updater_bootstrap_script(updater: &[u8], check_only: bool) -> Result<String, CoreError> {
+  updater_bootstrap_script_with_selection(updater, check_only, false)
+}
+
+fn updater_bootstrap_script_with_selection(
+  updater: &[u8],
+  check_only: bool,
+  keep_default: bool,
+) -> Result<String, CoreError> {
   use sha2::{Digest as _, Sha256};
   if updater.is_empty() || updater.len() > ctl_core::bundle_layout::MAX_FILE_BYTES {
     return Err(CoreError::InvalidComponentBundle(
@@ -296,6 +327,7 @@ fn updater_bootstrap_script(updater: &[u8], check_only: bool) -> Result<String, 
         &checkout_layout_guard(RemotePlatform::Unix),
       )
       .replace("__CHECK_ONLY__", if check_only { "yes" } else { "no" })
+      .replace("__KEEP_DEFAULT__", if keep_default { "1" } else { "0" })
       .replace("__TOKEN__", &uuid::Uuid::new_v4().to_string())
       .replace("__UPDATER_BYTES__", &updater.len().to_string())
       .replace("__UPDATER_SHA256__", &hex::encode(Sha256::digest(updater))),

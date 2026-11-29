@@ -71,7 +71,7 @@ struct BuildOutput {
   manager_executable: PathBuf,
 }
 
-/// Build, verify and activate a complete native checkout without restarting any
+/// Build, verify and retain a complete native checkout without restarting any
 /// owner. The platform recipe only produces snapshots; installation belongs to
 /// this shared engine, whether invoked by ctlup or the development launcher.
 ///
@@ -149,22 +149,22 @@ pub async fn install(home: &Path, options: DevelopmentOptions) -> io::Result<Pre
       "the checkout's installed build changed while preparing the source; retry the build",
     ));
   }
-  crate::installation::provision_manager_from_for_build(
+  crate::installation::ensure_manager_from(
     home,
     &descriptor.manager_executable,
-    Some(&origin),
-    &runtime.build,
+    Some((&origin, &runtime.build)),
+    false,
   )
   .await?;
   let (installed, lease) = tokio::task::spawn_blocking(move || {
     // Keep the verified snapshot alive even if the caller drops its future
     // while the installation transaction is running.
     let activated =
-      installations.activate_development(&bundle, &origin, &checkout_id, expected_head.as_deref());
+      installations.retain_development(&bundle, &origin, &checkout_id, expected_head.as_deref());
     drop(bundle);
     drop(output);
     let activated = activated?;
-    if let Err(error) = installations.prune_unused() {
+    if let Err(error) = installations.prune_after_install() {
       eprintln!("ctlup: installed successfully; cleanup deferred: {error}");
     }
     Ok::<_, io::Error>(activated)

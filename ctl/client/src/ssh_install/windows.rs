@@ -146,6 +146,7 @@ pub(super) async fn install(
     archive,
     expected_account,
     origin,
+    keep_default,
   } = upload;
   let (manifest, layout) = managed_installation(archive, bundle_id)?;
   if manifest.target_triple != crate::remote_bundle::WINDOWS_TARGET
@@ -158,12 +159,18 @@ pub(super) async fn install(
   }
   let digest = hex::encode(Sha256::digest(updater));
   let account_guard = account_guard(expected_account)?;
-  let preparation = updater_preparation(origin)?;
-  let preflight = preflight_script(&manifest.bundle_id, &digest, &account_guard, &preparation);
+  let preparation = updater_preparation(origin, keep_default)?;
+  let preflight = preflight_script(
+    &manifest.bundle_id,
+    &digest,
+    &account_guard,
+    &preparation,
+    keep_default,
+  );
   on_progress(RemoteInstallEvent::CheckingRemoteInstallation);
   let command = windows_ssh_command(destination, options, interaction, &preflight).await?;
   let (status, stdout, stderr) = run_updater_command(command, &[], |_| {}).await?;
-  let (prefix, require_tracked) = match status.code() {
+  let (prefix, require_installed) = match status.code() {
     Some(0) => {
       require_updater_success(status, &stdout, &stderr, b"ctl-install-v1\n")?;
       on_progress(RemoteInstallEvent::Reused);
@@ -171,7 +178,7 @@ pub(super) async fn install(
     }
     Some(10) => (&[][..], false),
     Some(11) => (updater, false),
-    // The runtime is missing, and the receiver can use its tracked updater.
+    // The runtime is missing, and the receiver can reuse its installed updater.
     Some(12) => (&[][..], true),
     _ => return require_updater_success(status, &stdout, &stderr, b"ctl-install-v1\n"),
   };
@@ -179,9 +186,10 @@ pub(super) async fn install(
     &digest,
     prefix.len(),
     updater.len(),
-    require_tracked,
+    require_installed,
     &account_guard,
     &preparation,
+    keep_default,
   );
   let command = windows_ssh_command(destination, options, interaction, &script).await?;
   run_package_install_with_prefix(command, prefix, archive, layout.names(), on_progress).await
@@ -192,16 +200,18 @@ fn preflight_script(
   digest: &str,
   account_guard: &str,
   preparation: &str,
+  keep_default: bool,
 ) -> String {
   let updater_staging = super::updater_staging(RemotePlatform::Windows);
+  let keep_default = powershell_boolean(keep_default);
   format!(
     r#"$ErrorActionPreference = 'Stop'
 {account_guard}
 {updater_staging}
 $manager = Find-InstalledUpdater
 if (!$manager) {{ exit 11 }}
-$tracked = Test-TrackedUpdater $manager
-if (!$tracked -and ((& $manager updater-digest) -ne '{digest}')) {{ exit 11 }}
+$reuse = Use-InstalledUpdater $manager {keep_default}
+if (!$reuse -and ((& $manager updater-digest) -ne '{digest}')) {{ exit 11 }}
 {preparation}
 $confirmation = & $manager activate-installed '{bundle_id}' @originArgs
 $code = $LASTEXITCODE
@@ -209,16 +219,17 @@ if ($code -eq 0) {{
   if ($confirmation -cne 'ctl-install-v1') {{ throw 'ctlup did not confirm activation.' }}
   [Console]::Out.Write("ctl-install-v1`n")
 }}
-if ($code -eq 10 -and $tracked) {{ exit 12 }}
+if ($code -eq 10 -and $reuse) {{ exit 12 }}
 exit $code"#
   )
 }
 
 fn updater_preparation(
   origin: Option<&ctl_core::installations::CatalogOrigin>,
+  keep_default: bool,
 ) -> Result<String, CoreError> {
   let checkout_guard = checkout_layout_guard(RemotePlatform::Windows);
-  let preparation = format!(
+  let mut preparation = format!(
     r#"{checkout_guard}
 Assert-CheckoutLayout $manager
 $originArgs = @()
@@ -231,6 +242,9 @@ if ($preparationCode -ne 0 -and $preparationCode -ne 2) {{
   throw ('ctlup installation preparation failed: ' + ($preparation -join "`n"))
 }}"#
   );
+  if keep_default {
+    preparation.push_str("\nif (!(Test-KeepDefaultUpdater $manager)) { throw 'Install a current ctlup on the SSH account before retaining builds there.' }\n$originArgs += '--keep-default'");
+  }
   let Some(origin) = origin else {
     return Ok(preparation);
   };
@@ -244,7 +258,7 @@ $ErrorActionPreference = 'Continue'
 $probe = & $manager catalog-json 2>&1
 $probeCode = $LASTEXITCODE
 $ErrorActionPreference = $savedPreference
-if ($probeCode -eq 0) {{ $originArgs = @('--origin-hex', $origin) }}
+if ($probeCode -eq 0) {{ $originArgs += @('--origin-hex', $origin) }}
 elseif ($probeCode -ne 2) {{ throw ('ctlup catalog probe failed: ' + ($probe -join "`n")) }}"#
   ))
 }
@@ -253,9 +267,10 @@ fn install_script(
   digest: &str,
   prefix_size: usize,
   updater_size: usize,
-  require_tracked: bool,
+  require_installed: bool,
   account_guard: &str,
   preparation: &str,
+  keep_default: bool,
 ) -> String {
   INSTALL_SCRIPT
     .replace(
@@ -266,11 +281,16 @@ fn install_script(
     .replace("__UPDATER_PREFIX_BYTES__", &prefix_size.to_string())
     .replace("__UPDATER_SIZE__", &updater_size.to_string())
     .replace("__UPDATER_SHA256__", digest)
+    .replace("__KEEP_DEFAULT__", powershell_boolean(keep_default))
     .replace(
-      "__REQUIRE_TRACKED_UPDATER__",
-      if require_tracked { "$true" } else { "$false" },
+      "__REQUIRE_INSTALLED_UPDATER__",
+      powershell_boolean(require_installed),
     )
     .replace("__UPDATE_PREPARATION__", preparation)
+}
+
+fn powershell_boolean(value: bool) -> &'static str {
+  if value { "$true" } else { "$false" }
 }
 
 #[cfg(test)]
@@ -287,7 +307,8 @@ mod tests {
       ctl_core::bundle_layout::MAX_FILE_BYTES,
       false,
       &guard,
-      &updater_preparation(None).unwrap(),
+      &updater_preparation(None, false).unwrap(),
+      false,
     );
     let command = powershell_command(&script).unwrap();
     assert!(command.len() < 8000);
@@ -303,9 +324,10 @@ mod tests {
     };
     let guard = account_guard(Some("aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa")).unwrap();
     let digest = "a".repeat(64);
-    let preparation = updater_preparation(Some(&origin)).unwrap();
-    let preflight = preflight_script(&digest, &digest, &guard, &preparation);
-    assert!(preflight.contains("if ($code -eq 10 -and $tracked) { exit 12 }"));
+    let preparation = updater_preparation(Some(&origin), true).unwrap();
+    let preflight = preflight_script(&digest, &digest, &guard, &preparation, true);
+    assert!(preflight.contains("if ($code -eq 10 -and $reuse) { exit 12 }"));
+    assert!(preflight.contains("$originArgs += '--keep-default'"));
     assert!(powershell_command(&preflight).unwrap().len() < 8000);
     let script = install_script(
       &digest,
@@ -314,10 +336,13 @@ mod tests {
       true,
       &guard,
       &preparation,
+      true,
     );
     assert!(encoded_powershell_command(&script).len() >= 8000);
     assert!(script.contains("$remaining = 0"));
-    assert!(script.contains("if ($true) { throw 'The tracked ctlup changed during the update.' }"));
+    assert!(
+      script.contains("if ($true) { throw 'The installed ctlup changed during the operation.' }")
+    );
     assert!(script.contains("Copy-RetainedUpdater $stage $size $sha"));
     let command = powershell_command(&script).unwrap();
     assert!(command.len() < 8000);

@@ -1,8 +1,8 @@
-use super::SigningRequest;
+use super::{InstallMode, RuntimeInstallation, SigningRequest};
 use crate::updater::sign::{self, SigningMode};
 use ctl_client::component_update::{
-  MacosRuntimeHelper, MacosRuntimeHelperMode, Package, PreparedUpdate, UpdateResult,
-  authorize_macos_ad_hoc, install_prepared_local, macos_runtime_helper_mode, replace_macos_helper,
+  MacosRuntimeHelper, MacosRuntimeHelperMode, PreparedUpdate, authorize_macos_ad_hoc,
+  macos_runtime_helper_mode, replace_macos_helper,
 };
 use ctl_client::installation::RuntimeSource;
 use ctl_core::bundles::Store;
@@ -74,7 +74,8 @@ pub(super) async fn install(
   home: &Path,
   mut prepared: PreparedUpdate,
   request: SigningRequest,
-) -> io::Result<UpdateResult> {
+  placement: InstallMode,
+) -> io::Result<RuntimeInstallation> {
   let mode = request.mode.unwrap_or_default();
   if request.mode.is_some() {
     prepared.require_macos_runtime_signing();
@@ -120,13 +121,15 @@ pub(super) async fn install(
       replace_macos_helper(home, &mut prepared, &stage.0, helper).await?;
     }
   }
-  let result = install_prepared_local(home, prepared, Package::FullBundle).await?;
-  if let Err(error) = remember_mode(home, &result.bundle_id, mode) {
+  let installed = placement.commit_local(home, prepared).await?;
+  if installed.activated
+    && let Err(error) = remember_mode(home, &installed.result.bundle_id, mode)
+  {
     eprintln!(
       "ctlup: installed successfully; could not save the runtime signing preference: {error}"
     );
   }
-  Ok(result)
+  Ok(installed)
 }
 
 fn remember_mode(home: &Path, bundle_id: &str, mode: SigningMode) -> io::Result<()> {

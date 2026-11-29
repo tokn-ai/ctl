@@ -676,7 +676,11 @@ pub(super) fn desktop_available(
   Ok(mapped_payload_dir(store, &store.desktop_root(), id, paths.location(id))?.is_some())
 }
 
-pub(super) fn prune_desktops(store: &Installations, state: &catalog::State) -> io::Result<()> {
+pub(super) fn prune_desktops(
+  store: &Installations,
+  state: &catalog::State,
+  retained: &BTreeSet<String>,
+) -> io::Result<()> {
   let active = state
     .desktop
     .as_ref()
@@ -687,7 +691,10 @@ pub(super) fn prune_desktops(store: &Installations, state: &catalog::State) -> i
     &store.desktop_root(),
     state.desktop_paths.locations.iter(),
   )? {
-    if active != Some(id.as_str()) && !leases::in_use_at(&leases_root, &id)? {
+    if active != Some(id.as_str())
+      && !retained.contains(&id)
+      && !leases::in_use_at(&leases_root, &id)?
+    {
       remove_installation(&path)?;
     }
   }
@@ -697,6 +704,7 @@ pub(super) fn prune_desktops(store: &Installations, state: &catalog::State) -> i
 pub(super) fn release_desktop_paths(
   store: &Installations,
   state: &mut catalog::State,
+  retained: &BTreeSet<String>,
 ) -> io::Result<()> {
   let active = state
     .desktop
@@ -706,6 +714,7 @@ pub(super) fn release_desktop_paths(
   let mut unused = BTreeSet::new();
   for id in state.desktop_paths.locations.keys() {
     if active != Some(id.as_str())
+      && !retained.contains(id)
       && !desktop_available(store, &state.desktop_paths, id)?
       && !leases::in_use_at(&leases_root, id)?
     {

@@ -28,13 +28,47 @@ struct HostResult {
   host: String,
   result: Option<UpdateResult>,
   #[serde(skip_serializing_if = "Option::is_none")]
+  activated: Option<bool>,
+  #[serde(skip_serializing_if = "Option::is_none")]
   check: Option<ChannelCheck>,
   error: Option<String>,
 }
 
 enum Outcome {
-  Installed(UpdateResult),
+  Installed(RuntimeInstallation),
   Checked(ChannelCheck),
+}
+
+struct RuntimeInstallation {
+  result: UpdateResult,
+  activated: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstallMode {
+  Retain,
+  Activate,
+}
+
+impl InstallMode {
+  async fn commit_local(
+    self,
+    home: &Path,
+    prepared: PreparedUpdate,
+  ) -> io::Result<RuntimeInstallation> {
+    let (result, activated) = match self {
+      Self::Retain => {
+        ctl_client::component_update::retain_prepared_local(home, prepared, Package::FullBundle)
+          .await?
+      }
+      Self::Activate => (
+        ctl_client::component_update::install_prepared_local(home, prepared, Package::FullBundle)
+          .await?,
+        true,
+      ),
+    };
+    Ok(RuntimeInstallation { result, activated })
+  }
 }
 
 #[derive(Serialize)]
@@ -61,7 +95,7 @@ impl CheckState {
   fn description(self) -> &'static str {
     match self {
       Self::Uninstalled => "No runtime installed. Run ctlup install.",
-      Self::Pinned => "The runtime is pinned. Use ctlup install to select a new source.",
+      Self::Pinned => "The runtime is pinned. Use ctlup default to select another installed build.",
       Self::Missing => "The active runtime is missing.",
       Self::Unavailable => "The tracked channel has no compatible runtime for this target.",
       Self::Current => "The tracked runtime is current.",
@@ -170,9 +204,19 @@ pub(super) async fn install(
       ctld_package: None,
     }
   } else {
-    BuildSource::Published {
-      channel: BundleChannel::default(),
-    }
+    let channel = if pr_builds.is_none() && !targets.iter().any(TargetOptions::remote) {
+      let selected = ctl_core::installations::Installations::new(home)
+        .default_selection()?
+        .selector;
+      match selected.as_deref() {
+        Some("stable") => BundleChannel::Stable,
+        Some("nightly") => BundleChannel::Nightly,
+        _ => BundleChannel::default(),
+      }
+    } else {
+      BundleChannel::default()
+    };
+    BuildSource::Published { channel }
   };
   run_batch(
     home,
@@ -285,13 +329,21 @@ async fn run_host(
   let mut response = HostResult {
     host: label.to_owned(),
     result: None,
+    activated: None,
     check: None,
     error: None,
   };
   match outcome {
-    Ok(Outcome::Installed(result)) => {
-      eprintln!("ctlup: {label}: installed; running services preserved. Restart separately.");
-      response.result = Some(result);
+    Ok(Outcome::Installed(installed)) => {
+      if installed.activated {
+        eprintln!("ctlup: {label}: installed; running services preserved. Restart separately.");
+      } else {
+        eprintln!(
+          "ctlup: {label}: installed alongside the default. Use ctlup default to switch builds."
+        );
+      }
+      response.activated = Some(installed.activated);
+      response.result = Some(installed.result);
     }
     Ok(Outcome::Checked(check)) => response.check = Some(check),
     Err(error) => {
@@ -364,14 +416,27 @@ async fn update_host(
       .await
       .map(Outcome::Checked);
   }
-  let snapshot = snapshot.expect("install and update capture a source snapshot");
+  let mut snapshot = snapshot.expect("install and update capture a source snapshot");
   if let Operation::Install(source) = operation {
-    return install_selected(home, &endpoint, source, &snapshot, None, signing)
-      .await
-      .map(Outcome::Installed);
+    return install_selected(
+      home,
+      &endpoint,
+      source,
+      &snapshot,
+      None,
+      signing,
+      InstallMode::Retain,
+    )
+    .await
+    .map(Outcome::Installed);
   }
 
   let tracked = endpoint.runtime_source(home).await?;
+  if endpoint.remote.is_none()
+    && let Some((id, origin)) = tracked.active.as_deref().zip(tracked.origin.as_ref())
+  {
+    snapshot.require_runtime_selection(id, origin);
+  }
   let signing_explicit = signing.mode.is_some();
   #[cfg(target_os = "macos")]
   let signing = if endpoint.remote.is_none() && !signing_explicit {
@@ -394,6 +459,7 @@ async fn update_host(
       &snapshot,
       None,
       signing,
+      InstallMode::Activate,
     )
     .await?
   } else if tracked.missing || (signing_explicit && tracked.active.is_some()) {
@@ -454,7 +520,7 @@ async fn restore_pinned(
   tracked: RuntimeSource,
   snapshot: &ctl_client::component_update::PreparationSnapshot,
   signing: SigningRequest,
-) -> io::Result<UpdateResult> {
+) -> io::Result<RuntimeInstallation> {
   let Some(active) = tracked.active else {
     return Err(io::Error::other(
       "no runtime is installed; run ctlup install first",
@@ -488,6 +554,7 @@ async fn restore_pinned(
     snapshot,
     Some((&active, origin)),
     signing,
+    InstallMode::Activate,
   )
   .await
 }
@@ -499,13 +566,15 @@ async fn install_selected(
   snapshot: &ctl_client::component_update::PreparationSnapshot,
   restore: Option<(&str, CatalogOrigin)>,
   signing: SigningRequest,
-) -> io::Result<UpdateResult> {
+  mode: InstallMode,
+) -> io::Result<RuntimeInstallation> {
   let last_download = Mutex::new(None);
   let report = |progress| report_preparation(&progress, &last_download);
   if let Some(remote) = &endpoint.remote
     && let Some(publication) = source.publication()
   {
-    return update_remote_publication(home, remote, endpoint.triple, publication, report).await;
+    return update_remote_publication(home, remote, endpoint.triple, publication, mode, report)
+      .await;
   }
   let (mut prepared, pr_number) =
     prepare(home, endpoint.triple, endpoint.purpose, source, report).await?;
@@ -531,15 +600,15 @@ async fn install_selected(
   let Some(remote) = &endpoint.remote else {
     #[cfg(target_os = "macos")]
     if !matches!(source, InstallSource::Checkout { .. }) {
-      return macos_signing::install(home, prepared, signing).await;
+      return macos_signing::install(home, prepared, signing, mode).await;
     }
     #[cfg(not(target_os = "macos"))]
     let _ = signing;
-    return ctl_client::component_update::install_prepared_local(home, prepared, package).await;
+    return mode.commit_local(home, prepared).await;
   };
-  let result = install_with_progress(remote, &prepared, package).await?;
-  verify_remote_install(remote, &prepared.bundle.manifest).await?;
-  Ok(result)
+  let result = install_with_progress(remote, &prepared, package, mode).await?;
+  let activated = verify_remote_install(remote, &prepared.bundle.manifest, mode).await?;
+  Ok(RuntimeInstallation { result, activated })
 }
 
 async fn update_remote_publication(
@@ -547,10 +616,12 @@ async fn update_remote_publication(
   remote: &super::remote::Target,
   target: &str,
   publication: Publication<'_>,
+  mode: InstallMode,
   report: impl Fn(PreparationProgress) + Send + Sync,
-) -> io::Result<UpdateResult> {
+) -> io::Result<RuntimeInstallation> {
   use ctl_client::component_update::{
     PublicationDeployment, PublicationTarget, deploy_remote_publication, deploy_remote_release,
+    deploy_remote_retained,
   };
   let target = PublicationTarget {
     destination: &remote.destination,
@@ -561,33 +632,49 @@ async fn update_remote_publication(
   };
   let last_upload = Mutex::new(None);
   let stage = |stage| report_publication(stage, &last_upload);
-  let deployed = match publication {
-    Publication::Channel(channel) => {
+  let deployed = match (mode, publication) {
+    (InstallMode::Retain, publication) => {
+      let source = match publication {
+        Publication::Channel(channel) => BuildSource::Published { channel },
+        Publication::Release(id) => BuildSource::Release {
+          publication_id: id.to_owned(),
+        },
+      };
+      deploy_remote_retained(home, &target, &source, stage, report).await?
+    }
+    (InstallMode::Activate, Publication::Channel(channel)) => {
       deploy_remote_publication(home, &target, channel, stage, report).await?
     }
-    Publication::Release(id) => deploy_remote_release(home, &target, id, stage, report).await?,
+    (InstallMode::Activate, Publication::Release(id)) => {
+      deploy_remote_release(home, &target, id, stage, report).await?
+    }
   };
   let package = Package::FullBundle;
   let manifest = match deployed {
     PublicationDeployment::Installed(manifest) => manifest,
     PublicationDeployment::Upload(prepared) => {
-      install_with_progress(remote, &prepared, package).await?;
+      install_with_progress(remote, &prepared, package, mode).await?;
       prepared.bundle.manifest
     }
   };
-  verify_remote_install(remote, &manifest).await?;
-  Ok(UpdateResult {
+  let activated = verify_remote_install(remote, &manifest, mode).await?;
+  let result = UpdateResult {
     package,
     bundle_id: manifest.bundle_id,
     target_triple: manifest.target_triple,
     services_preserved: true,
-  })
+  };
+  Ok(RuntimeInstallation { result, activated })
 }
 
 async fn verify_remote_install(
   remote: &super::remote::Target,
   manifest: &ctl_core::bundles::Manifest,
-) -> io::Result<()> {
+  mode: InstallMode,
+) -> io::Result<bool> {
+  if mode == InstallMode::Retain {
+    return remote.verify_retained_manifest(manifest).await;
+  }
   remote.verify_active_manifest(manifest).await?;
   if remote.pinned()
     && matches!(
@@ -597,7 +684,7 @@ async fn verify_remote_install(
   {
     remote.verify_activation(manifest).await?;
   }
-  Ok(())
+  Ok(true)
 }
 
 fn report_publication(
@@ -725,18 +812,20 @@ async fn install_with_progress(
   remote: &super::remote::Target,
   prepared: &PreparedUpdate,
   package: Package,
+  mode: InstallMode,
 ) -> io::Result<UpdateResult> {
   let (updates, mut receiver) = tokio::sync::watch::channel(ctl_client::RemoteInstallProgress {
     phase: ctl_client::RemoteInstallPhase::VerifyingBundle,
     ..ctl_client::RemoteInstallProgress::default()
   });
-  let upload = ctl_client::component_update::install_prepared_remote_for_account(
+  let upload = ctl_client::component_update::install_prepared_remote_with_selection(
     &remote.destination,
     &remote.options,
     &remote.interaction,
     prepared,
     package,
     remote.expected_account(),
+    mode == InstallMode::Retain,
     |progress| {
       updates.send_replace(progress);
     },

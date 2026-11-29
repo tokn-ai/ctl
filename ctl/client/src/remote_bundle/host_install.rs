@@ -19,6 +19,30 @@ pub async fn install_host_publication(
   manifest: Vec<u8>,
   supplied_archive: Option<Vec<u8>>,
 ) -> io::Result<Option<(Manifest, bool)>> {
+  install_host_publication_with_selection(
+    home,
+    target,
+    archive_url,
+    origin,
+    manifest,
+    supplied_archive,
+    false,
+  )
+  .await
+}
+
+/// Verifies an immutable publication on the receiving account and optionally retains it.
+/// # Errors
+/// Reports invalid requests, integrity failures, unsafe storage or failed installation.
+pub async fn install_host_publication_with_selection(
+  home: &Path,
+  target: &str,
+  archive_url: &str,
+  origin: CatalogOrigin,
+  manifest: Vec<u8>,
+  supplied_archive: Option<Vec<u8>>,
+  keep_default: bool,
+) -> io::Result<Option<(Manifest, bool)>> {
   let set = BundleSet::parse_intrinsic(&manifest).map_err(io::Error::other)?;
   set
     .require_remote_installation(target)
@@ -102,20 +126,31 @@ pub async fn install_host_publication(
     &bundle.manifest.components["ctl-agent"].build,
   )
   .await?;
-  let activated = tokio::task::spawn_blocking(move || {
-    let (installed, _lease) =
-      crate::installation::activate_uploaded(&home, &bundle, Some(&origin))?;
-    if let Err(error) = Installations::new(&home).prune_unused() {
-      eprintln!("ctlup: activated successfully; cleanup deferred: {error}");
-    }
-    if let Err(error) = crate::installation::prune_caches(&home) {
-      eprintln!("ctlup: cache cleanup deferred: {error}");
-    }
-    Ok::<_, io::Error>(installed.manifest)
-  })
-  .await
-  .map_err(io::Error::other)??;
-  Ok(Some((activated, reused)))
+  let installed =
+    tokio::task::spawn_blocking(move || commit_runtime(&home, &bundle, &origin, keep_default))
+      .await
+      .map_err(io::Error::other)??;
+  Ok(Some((installed, reused)))
+}
+
+fn commit_runtime(
+  home: &Path,
+  bundle: &ctl_core::bundles::Bundle,
+  origin: &CatalogOrigin,
+  keep_default: bool,
+) -> io::Result<Manifest> {
+  if keep_default {
+    return crate::installation::retain_uploaded(home, bundle, Some(origin))
+      .map(|installed| installed.manifest);
+  }
+  let (installed, _lease) = crate::installation::activate_uploaded(home, bundle, Some(origin))?;
+  if let Err(error) = Installations::new(home).prune_after_install() {
+    eprintln!("ctlup: activated successfully. Cleanup deferred ({error}).");
+  }
+  if let Err(error) = crate::installation::prune_caches(home) {
+    eprintln!("ctlup: cache cleanup deferred ({error}).");
+  }
+  Ok(installed.manifest)
 }
 
 fn validate_request(

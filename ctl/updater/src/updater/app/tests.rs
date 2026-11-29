@@ -70,6 +70,204 @@ async fn legacy_desktop_launch_entry_and_exact_repair_keep_the_digest_path() {
   verify_install_update_and_repair(&fixture_archive(&source.0), false).await;
 }
 
+#[cfg(unix)]
+#[test]
+fn default_repoints_the_desktop_and_prune_retains_channel_heads() {
+  use ctl_core::installations::DefaultDesktopAction;
+
+  let home = Home::new();
+  let store = Installations::new(&home.0);
+  let stable = install_default_desktop(&home.0, BundleChannel::Stable, "0.1.2", "a", true);
+  let nightly = install_default_desktop(
+    &home.0,
+    BundleChannel::Nightly,
+    "0.1.2-dev.bbbbbbb",
+    "b",
+    false,
+  );
+  let launch = app_destination(&home.0).unwrap();
+  let stable_payload = store
+    .desktop_object_path(&stable.content_id)
+    .unwrap()
+    .join(payload_name());
+  let nightly_payload = store
+    .desktop_object_path(&nightly.content_id)
+    .unwrap()
+    .join(payload_name());
+  assert_eq!(
+    fs::canonicalize(&launch).unwrap(),
+    fs::canonicalize(&nightly_payload).unwrap()
+  );
+
+  let expected = store.default_selection().unwrap();
+  with_default_desktop(&home.0, "stable", |current, candidate, publish| {
+    assert_eq!(current, Some(&nightly));
+    assert_eq!(candidate, Some(&stable));
+    publish(DefaultDesktopAction::Publish)?;
+    assert_eq!(
+      fs::canonicalize(&launch)?,
+      fs::canonicalize(&stable_payload)?
+    );
+    publish(DefaultDesktopAction::Restore)?;
+    assert_eq!(
+      fs::canonicalize(&launch)?,
+      fs::canonicalize(&nightly_payload)?
+    );
+    Ok(())
+  })
+  .unwrap();
+
+  let interrupted = with_default_desktop(&home.0, "stable", |_, _, publish| {
+    publish(DefaultDesktopAction::Publish)?;
+    Err::<(), _>(io::Error::other(
+      "interrupted before committing the default",
+    ))
+  });
+  assert!(interrupted.is_err());
+  assert_eq!(
+    fs::canonicalize(&launch).unwrap(),
+    fs::canonicalize(&stable_payload).unwrap()
+  );
+  recover_default_desktop(&home.0).unwrap();
+  assert_eq!(
+    fs::canonicalize(&launch).unwrap(),
+    fs::canonicalize(&nightly_payload).unwrap()
+  );
+
+  let selected = with_default_desktop(&home.0, "v0.1.2", |_, candidate, publish| {
+    store.switch_default("v0.1.2", &expected, candidate.cloned(), publish)
+  })
+  .unwrap();
+  assert_eq!(
+    selected.desktop.unwrap().source,
+    DesktopSource::Release {
+      publication_id: "0.1.2-7-1".into()
+    }
+  );
+  assert_eq!(
+    fs::canonicalize(&launch).unwrap(),
+    fs::canonicalize(&stable_payload).unwrap()
+  );
+  with_current_launch_entry(&home.0, |pins| {
+    store.prune_all_with_desktop_pins(false, pins)
+  })
+  .unwrap();
+  assert!(nightly_payload.exists());
+}
+
+#[cfg(unix)]
+fn install_default_desktop(
+  home: &Path,
+  channel: BundleChannel,
+  bundle_id: &str,
+  character: &str,
+  named: bool,
+) -> DesktopSelection {
+  let work = activation::Workspace::begin(home).unwrap();
+  let (prepared, selected) = stage_default_desktop(&work, channel, bundle_id, character);
+  let current = work.installations().desktop_selection().unwrap();
+  work
+    .activate(
+      &prepared,
+      current.as_ref(),
+      &selected,
+      named.then_some("stable-v0.1.2-aaaaaaa"),
+    )
+    .unwrap();
+  selected
+}
+
+#[cfg(unix)]
+fn stage_default_desktop(
+  work: &activation::Workspace,
+  channel: BundleChannel,
+  bundle_id: &str,
+  character: &str,
+) -> (DesktopPayload, DesktopSelection) {
+  let content_id = character.repeat(64);
+  let selected = DesktopSelection {
+    content_id: content_id.clone(),
+    source: DesktopSource::Channel {
+      channel: channel.name().to_owned(),
+    },
+  };
+  let path = work.staging().join(payload_name());
+  if cfg!(target_os = "linux") {
+    fs::write(&path, b"AppImage fixture").unwrap();
+  } else {
+    private_fs::create_directory(&path).unwrap();
+  }
+  let prepared = DesktopPayload {
+    path,
+    metadata: DesktopMetadata {
+      app_version: Some("0.1.2".to_owned()),
+      bundle_id: Some(bundle_id.to_owned()),
+      publication_id: Some(format!("{bundle_id}-7-1")),
+      content_id: Digest(content_id),
+      provenance: Some(DesktopProvenance {
+        channel: Some(channel),
+        source_revision: character.repeat(40),
+        installation_layout_version: None,
+        built_at: None,
+      }),
+      ..DesktopMetadata::provided(DesktopTarget::native().unwrap())
+    },
+  };
+  (prepared, selected)
+}
+
+#[cfg(unix)]
+#[test]
+fn subsequent_desktop_install_retains_packages_until_switching_default() {
+  let home = Home::new();
+  let store = Installations::new(&home.0);
+  let install = |channel, version, character, exact| {
+    let work = activation::Workspace::begin(&home.0).unwrap();
+    let (package, mut selected) = stage_default_desktop(&work, channel, version, character);
+    if exact {
+      selected.source = DesktopSource::Release {
+        publication_id: package.metadata.publication_id.clone().unwrap(),
+      };
+    }
+    let installed = work.install(&package, &selected, None).unwrap();
+    work.remember_package(&package.metadata, !exact).unwrap();
+    assert!(installed.payload.exists());
+    (installed, selected)
+  };
+  let (stable, stable_selection) = install(BundleChannel::Stable, "0.1.2", "a", false);
+  assert!(stable.activated);
+  let (nightly, nightly_selection) = install(BundleChannel::Nightly, "0.1.3-dev.bbbb", "b", false);
+  assert!(!nightly.activated);
+  let (older, _) = install(BundleChannel::Stable, "0.1.1", "c", true);
+  assert!(!older.activated);
+  let launch = app_destination(&home.0).unwrap();
+  assert_eq!(
+    fs::canonicalize(&launch).unwrap(),
+    fs::canonicalize(&stable.payload).unwrap()
+  );
+
+  let current = store.default_selection().unwrap();
+  assert_eq!(current.desktop, Some(stable_selection));
+  assert_eq!(current.selector.as_deref(), Some("stable"));
+  let select = |selector: &str| {
+    let expected = store.default_selection().unwrap();
+    with_default_desktop(&home.0, selector, |_, candidate, publish| {
+      store.switch_default(selector, &expected, candidate.cloned(), publish)
+    })
+    .unwrap()
+  };
+  assert_eq!(select("nightly").desktop, Some(nightly_selection));
+  assert_eq!(
+    fs::canonicalize(&launch).unwrap(),
+    fs::canonicalize(&nightly.payload).unwrap()
+  );
+  select("stable");
+  assert_eq!(
+    fs::canonicalize(&launch).unwrap(),
+    fs::canonicalize(&stable.payload).unwrap()
+  );
+}
+
 fn fixture_archive(directory: &Path) -> PathBuf {
   #[cfg(windows)]
   {
@@ -102,7 +300,14 @@ async fn verify_install_update_and_repair(archive: &Path, supports_named_leases:
     let mut package = prepare_supplied(&work, archive, metadata).unwrap();
     package.naming.installation_layout_version =
       supports_named_leases.then_some(DESKTOP_OBJECT_PATH_LAYOUT_VERSION);
-    activate(&work, None, &package, DesktopSource::Provided, false).unwrap();
+    publish_app(
+      &work,
+      &package,
+      DesktopSource::Provided,
+      DesktopOperation::Install,
+      false,
+    )
+    .unwrap();
   }
   let selected = store.desktop_selection().unwrap().unwrap();
   assert_eq!(selected.source, DesktopSource::Provided);
@@ -156,7 +361,10 @@ async fn verify_install_update_and_repair(archive: &Path, supports_named_leases:
   assert!(!store.root().join("cache").exists());
 
   fs::remove_dir_all(&object).unwrap();
-  with_current_launch_entry(&home.0, || store.prune_all(true)).unwrap();
+  with_current_launch_entry(&home.0, |pins| {
+    store.prune_all_with_desktop_pins(true, pins)
+  })
+  .unwrap();
   assert!(store.desktop_selection().unwrap().is_none());
   assert!(fs::symlink_metadata(status.launch_entry).is_err());
   assert!(!cache.exists());

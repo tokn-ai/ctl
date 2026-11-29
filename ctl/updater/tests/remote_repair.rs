@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -29,9 +29,17 @@ mod legacy_status;
 struct Fixture(PathBuf);
 
 impl Fixture {
+  fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../..")
+      .canonicalize()
+      .unwrap()
+  }
+
   fn new(observed_id: &str) -> Self {
-    // Keep Unix socket paths below the macOS path-length limit.
-    let directory = PathBuf::from("/tmp").join(format!("ctl-repair-{}", uuid::Uuid::new_v4()));
+    let root = Self::workspace().join("target/ctlup-remote-repair");
+    fs::create_dir_all(&root).unwrap();
+    let directory = root.join(uuid::Uuid::new_v4().simple().to_string());
     fs::create_dir(&directory).unwrap();
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
     let fixture = Self(directory);
@@ -72,6 +80,9 @@ for argument do last=$argument; done
 case "$last" in
   *remote-id*)
     touch "$CTL_TEST_DIR/account-id"
+    if [ -f "$CTL_TEST_DIR/upload" ] && [ -f "$CTL_TEST_DIR/changed-account" ]; then
+      cat "$CTL_TEST_DIR/changed-account" > "$HOME/.tokn/ctl/remote-id"
+    fi
     exec /bin/sh -c "$last"
     ;;
   *'exec ctl-agent inspect')
@@ -88,7 +99,14 @@ case "$last" in
     touch "$CTL_TEST_DIR/bootstrap"
     exec /bin/sh -c "$last"
     ;;
-  *ctlup-command-v1*|*ctlup-runtime-source-v1*|*ctlup-show-v2*|*ctlup-catalog-v1*)
+  *ctlup-show-v2*)
+    if [ -f "$CTL_TEST_DIR/old-inventory" ]; then
+      printf 'ctlup-show-v2\n'
+      exec cat "$CTL_TEST_DIR/old-inventory"
+    fi
+    exec /bin/sh -c "$last"
+    ;;
+  *ctlup-command-v1*|*ctlup-runtime-source-v1*|*ctlup-catalog-v1*)
     exec /bin/sh -c "$last"
     ;;
   *activate-installed*)
@@ -351,7 +369,19 @@ esac
   }
 
   fn updater_broker(&self) -> tokio::task::JoinHandle<ctl_ipc::SshTarget> {
-    let listener = tokio::net::UnixListener::bind(self.0.join("ctld.sock")).unwrap();
+    // Both ends use relative names to fit the short Unix socket address while
+    // keeping the test home and payloads in the checkout.
+    let workspace = Self::workspace();
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let mut socket_path: PathBuf = cwd
+      .strip_prefix(&workspace)
+      .unwrap()
+      .components()
+      .map(|_| "..")
+      .collect();
+    socket_path.push(self.0.strip_prefix(&workspace).unwrap());
+    socket_path.push("ctld.sock");
+    let listener = tokio::net::UnixListener::bind(socket_path).unwrap();
     let control_path = self.0.join("master");
     tokio::spawn(async move {
       tokio::time::timeout(Duration::from_secs(20), async {
@@ -403,9 +433,10 @@ esac
       command.env_remove("CTLUP_BIN");
     }
     command.env_remove("CTLUP_BUNDLES_DIR");
+    command.env_remove("CTL_DATA_DIR");
     command.env("HOME", self.0.join("home"));
     command.env("CTL_HOSTS_PATH", self.0.join("hosts.json"));
-    command.env("CTLD_SOCKET_PATH", self.0.join("ctld.sock"));
+    command.env("CTLD_SOCKET_PATH", "ctld.sock");
     command.env("CTLD_BIN", self.0.join("missing-ctld"));
     // Every fixture is offline. Only explicit test data may supply a bundle.
     command.env("HTTPS_PROXY", "http://127.0.0.1:9");

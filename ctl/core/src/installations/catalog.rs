@@ -13,6 +13,7 @@ use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 
 const CATALOG: &str = "installations.json";
+const INSTALLATION_DEFAULT: &str = "installation-default.json";
 const RUNTIME_PATHS: &str = "runtime-paths.json";
 const UPDATER_PATHS: &str = "updater-paths.json";
 const RUNTIME_BUILD_PATHS: &str = "runtime-build-paths.json";
@@ -147,6 +148,8 @@ pub(super) struct State {
   pub(super) active_runtime: Option<RuntimeSelection>,
   pub(super) desktop: Option<DesktopSelection>,
   pub(super) updater: Option<String>,
+  #[serde(skip)]
+  pub(super) default_selector: Option<String>,
   #[serde(skip)]
   pub(super) runtime_paths: PayloadPaths,
   #[serde(skip)]
@@ -337,6 +340,7 @@ impl Default for State {
       active_runtime: None,
       desktop: None,
       updater: None,
+      default_selector: None,
       runtime_paths: PayloadPaths::default(),
       updater_paths: PayloadPaths::default(),
       desktop_paths: PathIndex::default(),
@@ -622,7 +626,7 @@ impl State {
   }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RuntimeSelection {
   pub(super) bundle_id: String,
@@ -730,7 +734,69 @@ pub(super) fn read_index(store: &Installations) -> io::Result<State> {
   state.updater_paths.object = read_file(&root.join(UPDATER_OBJECT_PATHS))?.unwrap_or_default();
   state.desktop_paths = read_file(&root.join(DESKTOP_OBJECT_PATHS))?.unwrap_or_default();
   state.validate_index()?;
+  state.default_selector = read_defaults(&root)?
+    .into_iter()
+    .find(|entry| entry.matches(&state))
+    .map(|entry| entry.selector);
   Ok(state)
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultReceipt {
+  selector: String,
+  runtime: Option<RuntimeSelection>,
+  desktop: Option<DesktopSelection>,
+}
+
+impl DefaultReceipt {
+  fn matches(&self, state: &State) -> bool {
+    self.runtime == state.active_runtime && self.desktop == state.desktop
+  }
+
+  fn validate(&self) -> io::Result<()> {
+    super::default_selection::validate_selector(&self.selector)?;
+    if let Some(runtime) = &self.runtime {
+      if !filesystem::valid_id(&runtime.bundle_id) {
+        return Err(invalid("invalid installation default runtime identity"));
+      }
+      runtime.origin.validate()?;
+      super::default_selection::validate_runtime_source(&self.selector, &runtime.origin)?;
+    }
+    if let Some(desktop) = &self.desktop {
+      desktop.validate()?;
+      super::default_selection::validate_desktop_source(&self.selector, &desktop.source)?;
+    }
+    Ok(())
+  }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultReceipts {
+  schema_version: u16,
+  entries: Vec<DefaultReceipt>,
+}
+
+fn read_defaults(root: &Path) -> io::Result<Vec<DefaultReceipt>> {
+  let Some(defaults) = read_file::<DefaultReceipts>(&root.join(INSTALLATION_DEFAULT))? else {
+    return Ok(Vec::new());
+  };
+  if defaults.schema_version != 1 || defaults.entries.is_empty() || defaults.entries.len() > 2 {
+    return Err(invalid(
+      "unsupported or oversized installation default metadata",
+    ));
+  }
+  for entry in &defaults.entries {
+    entry.validate()?;
+  }
+  if let [old, next] = defaults.entries.as_slice()
+    && old.runtime == next.runtime
+    && old.desktop == next.desktop
+  {
+    return Err(invalid("duplicate installation default identity"));
+  }
+  Ok(defaults.entries)
 }
 
 pub(super) fn read_updater_selection(
@@ -840,8 +906,83 @@ pub(super) fn commit(store: &Installations, state: &State) -> io::Result<()> {
 /// The desktop and manager only change their own selection; they do not acquire
 /// or alter runtime payloads. Callers hold the same profile-wide registry lock.
 pub(super) fn commit_metadata(store: &Installations, state: &State) -> io::Result<()> {
+  stage_metadata(store, state)?.publish()?;
+  sync_directory(&store.state_root())
+}
+
+pub(super) fn stage_metadata(
+  store: &Installations,
+  state: &State,
+) -> io::Result<MetadataReplacement> {
   state.validate_index()?;
-  replace(&store.state_root().join(CATALOG), state)
+  let root = store.state_root();
+  let path = root.join(CATALOG);
+  let catalog = stage_replacement(&path, state)?;
+  let mut defaults = None;
+  let mut selection_changed = false;
+  if let Some(selector) = &state.default_selector {
+    let next = DefaultReceipt {
+      selector: selector.clone(),
+      runtime: state.active_runtime.clone(),
+      desktop: state.desktop.clone(),
+    };
+    next.validate()?;
+    let previous_catalog = read_file::<State>(&path)?;
+    let previous = read_defaults(&root)?.into_iter().find(|entry| {
+      previous_catalog
+        .as_ref()
+        .is_some_and(|state| entry.matches(state))
+    });
+    if previous.as_ref() != Some(&next) {
+      selection_changed = previous_catalog
+        .as_ref()
+        .is_none_or(|state| !next.matches(state));
+      let mut entries = Vec::with_capacity(2);
+      if selection_changed && let Some(previous) = previous {
+        entries.push(previous);
+      }
+      entries.push(next);
+      defaults = Some(stage_replacement(
+        &root.join(INSTALLATION_DEFAULT),
+        &DefaultReceipts {
+          schema_version: 1,
+          entries,
+        },
+      )?);
+    }
+  }
+  Ok(MetadataReplacement {
+    catalog,
+    defaults,
+    selection_changed,
+  })
+}
+
+pub(super) struct MetadataReplacement {
+  catalog: Replacement,
+  defaults: Option<Replacement>,
+  selection_changed: bool,
+}
+
+impl MetadataReplacement {
+  pub(super) fn publish(self) -> io::Result<()> {
+    let Some(defaults) = self.defaults else {
+      return self.catalog.publish();
+    };
+    if self.selection_changed {
+      // The receipt contains both projections so a crash before the catalog
+      // rename leaves the prior default readable by the prior launch pointers.
+      let root = defaults.path.parent().unwrap().to_owned();
+      defaults.publish()?;
+      sync_directory(&root)?;
+      self.catalog.publish()
+    } else {
+      // A selector can change while resolving to the same launch pointers.
+      // Commit that selector only after the unchanged projection succeeds.
+      self.catalog.publish()?;
+      defaults.publish()
+    }
+  }
 }
 
 fn read_file<T: for<'de> Deserialize<'de>>(path: &Path) -> io::Result<Option<T>> {
@@ -867,6 +1008,22 @@ fn read_file<T: for<'de> Deserialize<'de>>(path: &Path) -> io::Result<Option<T>>
 }
 
 pub(super) fn replace(path: &Path, value: &impl Serialize) -> io::Result<()> {
+  stage_replacement(path, value)?.publish()?;
+  sync_directory(path.parent().unwrap())
+}
+
+pub(super) struct Replacement {
+  path: std::path::PathBuf,
+  temporary: filesystem::Temporary,
+}
+
+impl Replacement {
+  pub(super) fn publish(self) -> io::Result<()> {
+    fs::rename(&self.temporary.0, &self.path)
+  }
+}
+
+fn stage_replacement(path: &Path, value: &impl Serialize) -> io::Result<Replacement> {
   let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
   if bytes.len() as u64 > MAX_BYTES {
     return Err(invalid("installation catalog exceeds its size limit"));
@@ -877,9 +1034,10 @@ pub(super) fn replace(path: &Path, value: &impl Serialize) -> io::Result<()> {
   let mut file = options().write(true).create_new(true).open(&temporary.0)?;
   file.write_all(&bytes)?;
   file.sync_all()?;
-  drop(file);
-  fs::rename(&temporary.0, path)?;
-  sync_directory(path.parent().unwrap())
+  Ok(Replacement {
+    path: path.to_owned(),
+    temporary,
+  })
 }
 
 fn validate_destination(path: &Path) -> io::Result<()> {

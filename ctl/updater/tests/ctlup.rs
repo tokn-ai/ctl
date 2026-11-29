@@ -69,8 +69,13 @@ impl Home {
   }
 
   fn install(&self, archive: &[u8]) -> Output {
+    self.install_with(archive, &[])
+  }
+
+  fn install_with(&self, archive: &[u8], options: &[&str]) -> Output {
     let mut child = self
       .command_manager(&["install-archive"])
+      .args(options)
       .stdin(Stdio::piped())
       .stdout(Stdio::piped())
       .stderr(Stdio::piped())
@@ -232,6 +237,118 @@ fn update_checks_pinned_and_uninstalled_sources_without_resolving_a_release() {
   assert!(update.status.success(), "{update:?}");
   assert!(String::from_utf8_lossy(&update.stdout).contains("runtime is pinned"));
   assert_eq!(fs::read(home.registry()).unwrap(), before);
+}
+
+#[test]
+fn default_switches_the_public_runtime_and_can_pin_an_exact_version() {
+  use ctl_core::bundles::Store;
+  use ctl_core::installations::{CatalogOrigin, Installations};
+
+  let home = Home::new();
+  let status = home.command(&["default", "--json"]).output().unwrap();
+  assert!(status.status.success(), "{status:?}");
+  assert_eq!(
+    serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap(),
+    serde_json::json!({"selector": null, "runtime": null, "desktop": null})
+  );
+  assert!(!home.registry().exists());
+
+  let store = Installations::new(&home.0);
+  for (channel, revision, build_id) in [
+    ("stable", 'a', "0.1.2"),
+    ("nightly", 'b', "0.1.2-dev.bbbbbbbbbbbb"),
+  ] {
+    let (components, files) = fixture_payload(revision);
+    let manifest = Manifest::new(
+      ctl_core::paths::native_target(),
+      Source::Ci,
+      components,
+      &files,
+    )
+    .unwrap()
+    .with_distribution_id(build_id)
+    .unwrap();
+    let bundle = Store::cache(&home.0).publish(&manifest, &files).unwrap();
+    store
+      .install_channel(
+        &[bundle],
+        &CatalogOrigin {
+          channel: channel.into(),
+          publication_id: Some(build_id.into()),
+          built_at: None,
+        },
+        false,
+      )
+      .unwrap();
+  }
+
+  let without_launcher = home.command(&["default", "nightly"]).output().unwrap();
+  assert!(!without_launcher.status.success());
+  assert!(store.active().unwrap().is_none());
+
+  let manager = home.command_manager(&["install-manager"]).output().unwrap();
+  assert!(manager.status.success(), "{manager:?}");
+
+  let bin = store.root().join("bin");
+  let launched = || {
+    let result = home.command_at(&bin.join("ctl"), &[]).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    result.stdout
+  };
+  for (selector, expected_channel, expected_output) in [
+    ("nightly", "nightly", b"b-ctl\n"),
+    ("stable", "stable", b"a-ctl\n"),
+    ("0.1.2", "release", b"a-ctl\n"),
+  ] {
+    let selected = home
+      .command_at(&bin.join("ctlup"), &["default", selector, "--json"])
+      .output()
+      .unwrap();
+    assert!(selected.status.success(), "{selected:?}");
+    let status: serde_json::Value = serde_json::from_slice(&selected.stdout).unwrap();
+    assert_eq!(status["selector"], selector);
+    assert_eq!(status["runtime"]["origin"]["channel"], expected_channel);
+    assert_eq!(launched(), expected_output);
+  }
+
+  let before = fs::read(home.registry()).unwrap();
+  let unavailable = home.command(&["default", "0.0.0"]).output().unwrap();
+  assert!(!unavailable.status.success());
+  assert_eq!(fs::read(home.registry()).unwrap(), before);
+  assert_eq!(launched(), b"a-ctl\n");
+}
+
+#[test]
+fn ssh_install_receiver_retains_an_alternate_build_until_default_is_switched() {
+  use ctl_core::installations::{CatalogOrigin, Installations};
+
+  let home = Home::new();
+  let store = Installations::new(&home.0);
+  let install = |revision, channel: &str| {
+    let (manifest, archive) = archive(revision);
+    let origin = ctl_client::installation::encode_catalog_origin(&CatalogOrigin {
+      channel: channel.into(),
+      publication_id: Some(channel.into()),
+      built_at: None,
+    })
+    .unwrap();
+    let output = home.install_with(&archive, &["--origin-hex", &origin, "--keep-default"]);
+    assert!(output.status.success(), "{output:?}");
+    manifest.bundle_id
+  };
+  let stable = install('a', "stable");
+  let before = store.default_selection().unwrap();
+  assert_eq!(before.selector.as_deref(), Some("stable"));
+  assert_eq!(before.runtime.as_ref().unwrap().bundle_id, stable);
+  let nightly = install('b', "nightly");
+  assert_eq!(store.default_selection().unwrap(), before);
+  assert!(store.get_available(&nightly).unwrap().is_some());
+
+  let output = home.command(&["default", "nightly"]).output().unwrap();
+  assert!(output.status.success(), "{output:?}");
+  let selected = store.default_selection().unwrap();
+  assert_eq!(selected.selector.as_deref(), Some("nightly"));
+  assert_eq!(selected.runtime.unwrap().bundle_id, nightly);
 }
 
 #[test]
@@ -656,7 +773,7 @@ fn install_from_files_provisions_the_independent_manager_and_complete_commands()
 
 #[cfg(not(target_os = "macos"))]
 #[test]
-fn dev_rebuilds_the_current_checkout_when_its_payload_is_missing() {
+fn dev_rebuilds_a_missing_checkout_without_switching_the_default() {
   let home = Home::new();
   let workspace = home.0.join("workspace");
   fs::create_dir_all(workspace.join("scripts/dev")).unwrap();
@@ -707,20 +824,29 @@ printf '{"schema_version":1,"binary_directory":"%s/bin","manager_executable":"%s
   };
   write_components('a');
   let first = dev();
+  let installations = ctl_core::installations::Installations::new(&home.0);
+  let first_default = installations.default_selection().unwrap().selector;
+  assert!(first_default.is_some());
   fs::remove_dir_all(home.payloads()).unwrap();
   write_components('b');
   let rebuilt = dev();
   assert_ne!(first["bundle_id"], rebuilt["bundle_id"]);
   assert!(Path::new(rebuilt["executables"]["ctl"].as_str().unwrap()).is_file());
+  let (active, payload) = installations.active_selection().unwrap();
+  assert_eq!(active.as_deref(), first["bundle_id"].as_str());
+  assert!(payload.is_none());
   assert_eq!(
-    ctl_core::installations::Installations::new(&home.0)
-      .active_selection()
-      .unwrap()
-      .0
-      .as_deref(),
-    rebuilt["bundle_id"].as_str(),
+    installations.default_selection().unwrap().selector,
+    first_default,
   );
-  let payload = home.payload(rebuilt["bundle_id"].as_str().unwrap());
+  let rebuilt_id = rebuilt["bundle_id"].as_str().unwrap();
+  let switched = home.command(&["default", rebuilt_id]).output().unwrap();
+  assert!(switched.status.success(), "{switched:?}");
+  assert_eq!(
+    installations.active().unwrap().unwrap().manifest.bundle_id,
+    rebuilt_id,
+  );
+  let payload = home.payload(rebuilt_id);
   assert_eq!(
     payload.file_name().unwrap(),
     ctl_core::paths::native_target()

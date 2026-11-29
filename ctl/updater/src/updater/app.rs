@@ -10,12 +10,14 @@ use ctl_core::installed_build_name;
 use ctl_core::private_fs;
 use serde::{Deserialize, Serialize};
 use std::{
+  collections::BTreeSet,
   fs::File,
   io::{self, Read as _, Write as _},
   path::{Path, PathBuf},
 };
 
 mod activation;
+pub(super) use activation::{recover_default_desktop, with_default_desktop};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -41,8 +43,12 @@ pub(super) async fn install(
   json: bool,
 ) -> io::Result<()> {
   let work = activation::Workspace::begin(home)?;
-  let current = work.installations().desktop_selection()?;
   let target = DesktopTarget::native()?;
+  let default = if channel.is_none() && release.is_none() && pr.is_none() && from.is_none() {
+    work.installations().default_selection()?.selector
+  } else {
+    None
+  };
   let (package, source) = if let Some(path) = from {
     let metadata = DesktopMetadata::provided(target);
     (
@@ -56,20 +62,29 @@ pub(super) async fn install(
       DesktopSource::PullRequest { number },
     )
   } else if let Some(publication_id) = release {
-    let publication = published::view_retained_release(publication_id)
-      .await
-      .map_err(io::Error::other)?
-      .release;
-    let channel = publication.channel;
-    let release = desktop::resolve(publication, target, work.staging()).await?;
-    (
-      prepare_published(&work, release, target, Some(channel)).await?,
-      DesktopSource::Release {
-        publication_id: publication_id.to_owned(),
-      },
-    )
+    prepare_release(&work, target, publication_id).await?
+  } else if let Some(selector) = default
+    .as_deref()
+    .filter(|value| parse_channel(value).is_err())
+  {
+    if let Some(retained) = work.cached_default(selector)? {
+      retained
+    } else {
+      prepare_release(&work, target, selector).await.map_err(|error| {
+        io::Error::new(error.kind(), format!(
+          "could not find the desktop for the default {selector} ({error}). Use --release or --from to install a matching desktop build."
+        ))
+      })?
+    }
   } else {
-    let channel = channel.map_or_else(BundleChannel::configured_default, Into::into);
+    let channel = channel
+      .map(Into::into)
+      .or_else(|| {
+        default
+          .as_deref()
+          .and_then(|value| parse_channel(value).ok())
+      })
+      .unwrap_or_else(BundleChannel::configured_default);
     let release = desktop::latest(channel, target, work.staging()).await?;
     (
       prepare_published(&work, release, target, Some(channel)).await?,
@@ -78,8 +93,38 @@ pub(super) async fn install(
       },
     )
   };
-  let package = prepare_signing(home, &work, package, signing.unwrap_or_default(), !json).await?;
-  activate(&work, current.as_ref(), &package, source, json)
+  let is_retained_supplied = default
+    .as_deref()
+    .is_some_and(|selector| parse_channel(selector).is_err())
+    && package.metadata.signing == Signing::Provided;
+  let mode = signing
+    .or(package.metadata.signing_mode)
+    .unwrap_or_default();
+  let package = if is_retained_supplied && signing.is_none() {
+    package
+  } else {
+    prepare_signing(home, &work, package, mode, !json).await?
+  };
+  publish_app(&work, &package, source, DesktopOperation::Install, json)
+}
+
+async fn prepare_release(
+  work: &activation::Workspace,
+  target: DesktopTarget,
+  publication_id: &str,
+) -> io::Result<(CachedPackage, DesktopSource)> {
+  let publication = published::view_retained_release(publication_id)
+    .await
+    .map_err(io::Error::other)?
+    .release;
+  let channel = publication.channel;
+  let release = desktop::resolve(publication, target, work.staging()).await?;
+  Ok((
+    prepare_published(work, release, target, Some(channel)).await?,
+    DesktopSource::Release {
+      publication_id: publication_id.to_owned(),
+    },
+  ))
 }
 
 pub(super) async fn update(
@@ -138,7 +183,13 @@ pub(super) async fn update(
   let package = prepare_published(&work, release, target, Some(channel)).await?;
   let package = prepare_signing(home, &work, package, mode, !json).await?;
   let source = selected.source.clone();
-  activate(&work, Some(&selected), &package, source, json)
+  publish_app(
+    &work,
+    &package,
+    source,
+    DesktopOperation::Update(&selected),
+    json,
+  )
 }
 
 fn report_inactive_check(installed: AppStatus, state: CheckState, json: bool) -> io::Result<()> {
@@ -152,7 +203,7 @@ fn report_inactive_check(installed: AppStatus, state: CheckState, json: bool) ->
   }
   report_status(installed, false)?;
   if matches!(state, CheckState::Pinned) {
-    println!("Use ctlup install app to select a new desktop source.");
+    println!("Install another build, then use ctlup default to switch.");
   }
   Ok(())
 }
@@ -166,17 +217,17 @@ pub(super) fn status(home: &Path, json: bool) -> io::Result<()> {
 
 pub(super) fn with_current_launch_entry<T>(
   home: &Path,
-  operation: impl FnOnce() -> io::Result<T>,
+  operation: impl FnOnce(&BTreeSet<String>) -> io::Result<T>,
 ) -> io::Result<T> {
-  if Installations::new(home).desktop_selection()?.is_none() {
-    return operation();
+  if !activation::has_desktop_storage(home)? {
+    return operation(&BTreeSet::new());
   }
   let work = activation::Workspace::begin(home)?;
   let before = work.installations().desktop_selection()?;
   if let Some(selection) = before.as_ref() {
     work.refresh(selection)?;
   }
-  let result = operation()?;
+  let result = operation(&work.retained_channel_heads()?)?;
   let after = work.installations().desktop_selection()?;
   if before.is_some() && after.is_none() {
     work.clear_launch_entry()?;
@@ -192,7 +243,6 @@ pub(super) async fn install_development(
   json: bool,
 ) -> io::Result<()> {
   let work = activation::Workspace::begin(home)?;
-  let current = work.installations().desktop_selection()?;
   eprintln!("Building the ctmux desktop app from local source…");
   let built =
     ctl_client::development::build_desktop(workspace, &work.staging().join("local-build"), signing)
@@ -206,11 +256,11 @@ pub(super) async fn install_development(
     source_revision: built.source_revision,
     built_at: built.built_at,
   };
-  activate(
+  publish_app(
     &work,
-    current.as_ref(),
     &package,
     DesktopSource::Checkout,
+    DesktopOperation::Install,
     json,
   )
 }
@@ -255,20 +305,26 @@ async fn ensure_selected(
   } else {
     prepare_signing(home, work, cached, mode, !json).await?
   };
-  activate(
+  publish_app(
     work,
-    Some(selected),
     &package,
     selected.source.clone(),
+    DesktopOperation::Update(selected),
     json,
   )
 }
 
-fn activate(
+#[derive(Clone, Copy)]
+enum DesktopOperation<'a> {
+  Install,
+  Update(&'a DesktopSelection),
+}
+
+fn publish_app(
   work: &activation::Workspace,
-  current: Option<&DesktopSelection>,
   package: &CachedPackage,
   source: DesktopSource,
+  operation: DesktopOperation<'_>,
   json: bool,
 ) -> io::Result<()> {
   if package_digest(&package.archive)? != package.metadata.content_id {
@@ -278,7 +334,7 @@ fn activate(
   }
   let prepared = prepare_payload(work.staging(), package)?;
   let label = package.naming.label(&source, &prepared.metadata);
-  work.cache(&CachedPackage {
+  work.cache_archive(&CachedPackage {
     metadata: prepared.metadata.clone(),
     archive: package.archive.clone(),
     naming: DesktopNaming::default(),
@@ -287,13 +343,43 @@ fn activate(
     content_id: package.metadata.content_id.0.clone(),
     source,
   };
-  let reused = work.activate(&prepared, current, &selected, label.as_deref())?;
-  let action = match current {
-    Some(current) if current == &selected && reused => Action::AlreadyInstalled,
-    Some(_) => Action::Updated,
-    None => Action::Installed,
+  let (action, destination) = match operation {
+    DesktopOperation::Install => {
+      let installed = work.install(&prepared, &selected, label.as_deref())?;
+      let action = if installed.activated {
+        Action::Installed
+      } else if work
+        .installations()
+        .desktop_selection()?
+        .as_ref()
+        .is_some_and(|item| item.content_id == selected.content_id)
+      {
+        Action::AlreadyInstalled
+      } else {
+        Action::Retained
+      };
+      let path = if matches!(action, Action::Retained) {
+        installed.payload
+      } else {
+        work.destination().to_owned()
+      };
+      (action, path)
+    }
+    DesktopOperation::Update(current) => {
+      let reused = work.activate(&prepared, Some(current), &selected, label.as_deref())?;
+      let action = if current == &selected && reused {
+        Action::AlreadyInstalled
+      } else {
+        Action::Updated
+      };
+      (action, work.destination().to_owned())
+    }
   };
-  report_activation(work.destination(), &prepared.metadata, action, json)
+  work.remember_package(
+    &prepared.metadata,
+    matches!(selected.source, DesktopSource::Channel { .. }),
+  )?;
+  report_activation(&destination, &prepared.metadata, action, json)
 }
 
 async fn check_updates(
@@ -379,6 +465,8 @@ struct AppStatus {
   #[serde(skip)]
   signing_mode: Option<SigningMode>,
   bundle_id: Option<String>,
+  #[serde(skip)]
+  app_version: Option<String>,
   publication_id: Option<String>,
   source: Option<DesktopSource>,
   payload: Option<PathBuf>,
@@ -395,6 +483,7 @@ fn app_status(home: &Path, selected: Option<DesktopSelection>) -> io::Result<App
       signing: None,
       signing_mode: None,
       bundle_id: None,
+      app_version: None,
       publication_id: None,
       source: None,
       payload: None,
@@ -423,8 +512,14 @@ fn app_status(home: &Path, selected: Option<DesktopSelection>) -> io::Result<App
     .as_ref()
     .and_then(|metadata| cfg!(target_os = "macos").then_some(metadata.signing));
   let signing_mode = metadata.as_ref().and_then(|metadata| metadata.signing_mode);
-  let (bundle_id, publication_id) = metadata
-    .map(|metadata| (metadata.bundle_id, metadata.publication_id))
+  let (bundle_id, app_version, publication_id) = metadata
+    .map(|metadata| {
+      (
+        metadata.bundle_id,
+        metadata.app_version,
+        metadata.publication_id,
+      )
+    })
     .unwrap_or_default();
   Ok(AppStatus {
     content_id: Some(selected.content_id),
@@ -432,12 +527,43 @@ fn app_status(home: &Path, selected: Option<DesktopSelection>) -> io::Result<App
     signing,
     signing_mode,
     bundle_id,
+    app_version,
     publication_id,
     source: Some(selected.source),
     payload,
     launch_entry,
     missing,
   })
+}
+
+#[derive(Serialize)]
+pub(super) struct DesktopDefault {
+  pub(super) content_id: String,
+  pub(super) source: DesktopSource,
+  pub(super) version: Option<String>,
+  pub(super) bundle_id: Option<String>,
+  pub(super) publication_id: Option<String>,
+  pub(super) missing: bool,
+}
+
+pub(super) fn default_display(
+  home: &Path,
+  selected: Option<DesktopSelection>,
+) -> io::Result<Option<DesktopDefault>> {
+  let Some(selected) = selected else {
+    return Ok(None);
+  };
+  let content_id = selected.content_id.clone();
+  let source = selected.source.clone();
+  let status = app_status(home, Some(selected))?;
+  Ok(Some(DesktopDefault {
+    content_id,
+    source,
+    version: status.app_version,
+    bundle_id: status.bundle_id,
+    publication_id: status.publication_id,
+    missing: status.missing,
+  }))
 }
 
 fn report_status(status: AppStatus, json: bool) -> io::Result<()> {
@@ -683,7 +809,7 @@ async fn prepare_published(
       bundle_id: Some(release.bundle_id),
       publication_id: release.publication_id,
       signing: signing.into(),
-      provenance: cfg!(target_os = "macos").then_some(provenance),
+      provenance: Some(provenance),
       ..DesktopMetadata::provided(target)
     },
   };
@@ -868,6 +994,7 @@ enum Action {
   Installed,
   Updated,
   AlreadyInstalled,
+  Retained,
 }
 
 #[derive(Serialize)]
@@ -901,6 +1028,9 @@ fn report_activation(
     Action::Installed => println!("Installed ctmux {build} at {destination}."),
     Action::Updated => println!("Updated ctmux {build} at {destination}."),
     Action::AlreadyInstalled => println!("ctmux {build} is already installed at {destination}."),
+    Action::Retained => println!(
+      "Installed ctmux {build} at {destination}. Use ctlup default to switch to its channel or version."
+    ),
   }
   if metadata.signing == Signing::AdHoc {
     println!(

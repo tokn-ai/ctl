@@ -1,5 +1,6 @@
 set -eu
 umask 077
+keep_default=__KEEP_DEFAULT__
 fail() {
   printf 'ctlup bootstrap: %s\n' "$1" >&2
   exit 1
@@ -12,7 +13,7 @@ updater_hash() {
 }
 if [ '__CHECK_ONLY__' = yes ]; then
   existing_updater_launcher || exit 10
-  if ! updater_tracks_channel; then
+  if ! reuse_installed_updater; then
     if [ "$updater_entrypoint" != "$updater_launcher" ]; then
       digest=$("$updater_entrypoint" updater-digest </dev/null 2>/dev/null) || exit 10
     else
@@ -36,7 +37,7 @@ received=$(wc -c < "$temporary" | tr -d '[:space:]')
 test "$received" -eq __UPDATER_BYTES__ || fail 'incomplete updater upload'
 test "$(updater_hash "$temporary")" = '__UPDATER_SHA256__' || fail 'updater checksum mismatch'
 # A channel may have been selected since the upload preflight.
-if existing_updater_launcher && updater_tracks_channel; then
+if existing_updater_launcher && reuse_installed_updater; then
   require_checkout_layout "$updater_entrypoint"
 else
   chmod 700 "$temporary"
@@ -48,6 +49,9 @@ else
     *) fail 'uploaded executable is not ctlup' ;;
   esac
   require_checkout_layout "$temporary"
+  if [ "$keep_default" = 1 ] && ! updater_keeps_default "$temporary"; then
+    fail 'Install a current ctlup on the SSH account before retaining builds there.'
+  fi
   "$temporary" install-manager </dev/null
 fi
 printf 'ctlup-bootstrap-v1\n'

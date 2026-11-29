@@ -6,9 +6,7 @@ use super::{Signing, SigningMode};
 #[cfg(target_os = "macos")]
 use ctl_client::remote_bundle::desktop::DesktopTarget;
 use ctl_core::component_update::BundleChannel;
-#[cfg(target_os = "macos")]
-use ctl_core::installations::DesktopSource;
-use ctl_core::installations::{DesktopSelection, Installations};
+use ctl_core::installations::{DesktopSelection, DesktopSource, Installations};
 use ctl_core::private_fs;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -20,6 +18,11 @@ use std::{
 
 const CACHE_REFERENCES: &str = "references.json";
 const SIGNED_REFERENCE: &str = "signed.json";
+const INSTALLED_SOURCE: &str = "source.json";
+
+mod defaults;
+pub(super) use defaults::has_desktop_storage;
+pub(in crate::updater) use defaults::{recover_default_desktop, with_default_desktop};
 
 fn signing_reference(signing: super::Signing) -> &'static str {
   match signing {
@@ -59,6 +62,11 @@ pub(super) struct Workspace {
   staging: PathBuf,
   destination: PathBuf,
   _lock: DesktopLock,
+}
+
+pub(super) struct DesktopInstallation {
+  pub(super) payload: PathBuf,
+  pub(super) activated: bool,
 }
 
 struct DesktopLock(File);
@@ -111,14 +119,16 @@ impl Workspace {
     let staging = staging_root.join(format!("desktop-{}", uuid::Uuid::new_v4()));
     private_fs::create_directory(&staging)?;
     let destination = app_destination(home)?;
-    Ok(Self {
+    let work = Self {
       installations,
       store,
       downloads,
       staging,
       destination,
       _lock: lock,
-    })
+    };
+    work.recover_default_launch()?;
+    Ok(work)
   }
 
   pub(super) fn installations(&self) -> &Installations {
@@ -142,12 +152,13 @@ impl Workspace {
     cache_package(&directory, digest)
   }
 
-  pub(super) fn cache(&self, package: &CachedPackage) -> io::Result<()> {
-    self.cache_package(package)?;
-    self.remember_package(&package.metadata)
+  #[cfg(all(test, target_os = "macos"))]
+  fn cache(&self, package: &CachedPackage) -> io::Result<()> {
+    self.cache_archive(package)?;
+    self.remember_package(&package.metadata, true)
   }
 
-  fn cache_package(&self, package: &CachedPackage) -> io::Result<()> {
+  pub(super) fn cache_archive(&self, package: &CachedPackage) -> io::Result<()> {
     let directory = self.downloads.join(package.metadata.content_id.as_str());
     let cached = self.cached(&package.metadata.content_id)?;
     if let Some(existing) = cached.as_ref() {
@@ -239,30 +250,36 @@ impl Workspace {
     Ok(Some(signed))
   }
 
-  fn remember_package(&self, metadata: &DesktopMetadata) -> io::Result<()> {
+  pub(super) fn remember_package(
+    &self,
+    metadata: &DesktopMetadata,
+    track_channel: bool,
+  ) -> io::Result<()> {
     if let Some(source) = &metadata.signed_from {
       let reference = signing_reference(metadata.signing);
-      if self.signed_reference(source, reference)?.as_ref() == Some(&metadata.content_id) {
-        return Ok(());
-      }
       let directory = self.downloads.join(source.as_str());
-      if directory.is_dir() {
-        return self.write_reference(&directory, reference, &metadata.content_id);
+      if directory.is_dir()
+        && self.signed_reference(source, reference)?.as_ref() != Some(&metadata.content_id)
+      {
+        self.write_reference(&directory, reference, &metadata.content_id)?;
       }
-      // A signed archive is still usable for repair if its original input was removed.
-      return Ok(());
     }
-    if let Some(channel) = metadata
-      .provenance
-      .as_ref()
-      .and_then(|provenance| provenance.channel)
+    if track_channel
+      && let Some(channel) = metadata
+        .provenance
+        .as_ref()
+        .and_then(|provenance| provenance.channel)
     {
       let mut references = self.references()?;
       let selected = references.channel_mut(channel);
-      if selected.as_ref() == Some(&metadata.content_id) {
+      let source = metadata
+        .signed_from
+        .as_ref()
+        .unwrap_or(&metadata.content_id);
+      if selected.as_ref() == Some(source) {
         return Ok(());
       }
-      *selected = Some(metadata.content_id.clone());
+      *selected = Some(source.clone());
       self.write_reference(&self.downloads, CACHE_REFERENCES, &references)?;
     }
     Ok(())
@@ -472,23 +489,69 @@ impl Workspace {
       self
         .installations
         .publish_desktop(expected, selected, label, |object| {
-          self.publish_payload(prepared, object)
+          let reused = self.publish_payload(prepared, object, &selected.source)?;
+          Ok((
+            self.prepare_launch_entry(&object.join(super::payload_name()))?,
+            reused,
+          ))
         })?;
     launch.publish()?;
     Ok(reused)
+  }
+
+  pub(super) fn install(
+    &self,
+    prepared: &DesktopPayload,
+    selected: &DesktopSelection,
+    label: Option<&str>,
+  ) -> io::Result<DesktopInstallation> {
+    // Inspect the current shortcut before entering the registry lock. A
+    // retained build can still be installed if the public path is occupied.
+    let current_launch = self.managed_entry();
+    let selector = defaults::initial_selector(&prepared.metadata, &selected.source);
+    let ((payload, launch), activated) = self.installations.install_desktop(
+      selected,
+      label,
+      selector,
+      |selector| defaults::attached_source(selector, &prepared.metadata, &selected.source, label),
+      |object, activate| {
+        if activate {
+          current_launch?;
+        }
+        self.publish_payload(prepared, object, &selected.source)?;
+        let payload = object.join(super::payload_name());
+        let launch = if activate {
+          let launch = self.prepare_launch_entry(&payload)?;
+          let marker = defaults::mark_pending(&self.installations)?;
+          Some((launch, marker))
+        } else {
+          None
+        };
+        Ok((payload, launch))
+      },
+    )?;
+    if let Some((launch, marker)) = launch {
+      launch.publish()?;
+      defaults::clear_pending(&marker)?;
+    }
+    Ok(DesktopInstallation { payload, activated })
   }
 
   fn publish_payload(
     &self,
     prepared: &DesktopPayload,
     object: &Path,
-  ) -> io::Result<(LaunchEntry, bool)> {
+    source: &DesktopSource,
+  ) -> io::Result<bool> {
     let payload = object.join(super::payload_name());
     let previous = self.staging.join("replaced-payload");
     if object_payload(object)?.is_some() && super::payload_matches(&payload, &prepared.path)? {
       let metadata = read_metadata(object, &prepared.metadata.content_id)?;
       self.refresh_metadata(object, &prepared.metadata, &metadata)?;
-      return Ok((self.prepare_launch_entry(&payload)?, true));
+      if read_installed_source(object)?.is_none() {
+        self.write_reference(object, INSTALLED_SOURCE, source)?;
+      }
+      return Ok(true);
     }
     // Prepare the complete object privately. A damaged object may be repaired
     // only after its owner has released it. If publication fails, restore the
@@ -497,6 +560,7 @@ impl Workspace {
     private_fs::create_directory(&staged)?;
     fs::rename(&prepared.path, staged.join(super::payload_name()))?;
     write_metadata(&staged, &prepared.metadata)?;
+    write_private_json(&staged.join(INSTALLED_SOURCE), source)?;
     private_fs::sync_directory(&staged)?;
     let replaced = if let Some(info) = metadata(object)? {
       if !private_fs::is_directory(&info) {
@@ -520,7 +584,7 @@ impl Workspace {
       return Err(error);
     }
     private_fs::sync_directory(&self.store)?;
-    Ok((self.prepare_launch_entry(&payload)?, false))
+    Ok(false)
   }
 
   pub(super) fn refresh(&self, selected: &DesktopSelection) -> io::Result<()> {
@@ -616,7 +680,7 @@ impl Workspace {
     desired: &DesktopMetadata,
     current: &DesktopMetadata,
   ) -> io::Result<()> {
-    if desired == current {
+    if desired == current || (desired.provenance.is_none() && current.provenance.is_some()) {
       return Ok(());
     }
     let temporary = self
@@ -629,14 +693,12 @@ impl Workspace {
 
   fn prepare_launch_entry(&self, payload: &Path) -> io::Result<LaunchEntry> {
     let destination = self.destination();
-    let staged = if cfg!(windows) {
-      self.staging.join("ctmux.lnk")
-    } else {
-      // The archive may still contain the named desktop payload in staging.
-      self
-        .staging
-        .join(format!(".ctmux-{}", uuid::Uuid::new_v4()))
-    };
+    // The archive and a backup entry can already exist in this staging directory.
+    let staged = self.staging.join(format!(
+      ".ctmux-{}{}",
+      uuid::Uuid::new_v4(),
+      if cfg!(windows) { ".lnk" } else { "" }
+    ));
     let entry = LaunchEntry {
       destination: destination.to_owned(),
       staged,
@@ -653,6 +715,14 @@ impl Workspace {
       super::shortcut::create(&entry.staged, &payload.join("ctmux-app.exe"))?;
     }
     Ok(entry)
+  }
+}
+
+fn read_installed_source(directory: &Path) -> io::Result<Option<DesktopSource>> {
+  match read_private_json(&directory.join(INSTALLED_SOURCE)) {
+    Ok(source) => Ok(Some(source)),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+    Err(error) => Err(error),
   }
 }
 

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use cache::PruneCacheResult;
+pub(crate) use filesystem::read_manifest;
 
 /// The original four services. Use the manifest schema to list its executables.
 pub use crate::bundle_layout::SERVICES as COMPONENTS;

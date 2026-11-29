@@ -18,10 +18,33 @@ use std::path::Path;
 /// concurrent channel changes before changing the channel's installed heads.
 pub async fn install_prepared_components(
   home: &Path,
-  mut prepared: Vec<PreparedUpdate>,
+  prepared: Vec<PreparedUpdate>,
   origin_override: Option<CatalogOrigin>,
   activate_native: bool,
 ) -> io::Result<Vec<UpdateResult>> {
+  let selection = if activate_native {
+    NativeSelection::Activate
+  } else {
+    NativeSelection::ComponentsOnly
+  };
+  commit_prepared_components(home, prepared, origin_override, selection)
+    .await
+    .map(|(results, _)| results)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NativeSelection {
+  ComponentsOnly,
+  Retain,
+  Activate,
+}
+
+pub(super) async fn commit_prepared_components(
+  home: &Path,
+  mut prepared: Vec<PreparedUpdate>,
+  origin_override: Option<CatalogOrigin>,
+  selection: NativeSelection,
+) -> io::Result<(Vec<UpdateResult>, bool)> {
   if prepared.is_empty() {
     return Err(invalid("choose at least one target component"));
   }
@@ -75,22 +98,29 @@ pub async fn install_prepared_components(
   }
 
   verify_updaters(&prepared)?;
-  provision_native(home, &prepared, &origin, activate_native).await?;
+  let native = native_component(&prepared, selection != NativeSelection::ComponentsOnly)?;
+  if let Some(index) = native {
+    provision_native(
+      home,
+      &prepared[index],
+      &origin,
+      selection == NativeSelection::Retain || snapshot.expected_runtime.is_some(),
+    )
+    .await?;
+  }
   let bundles = prepared
     .iter()
     .map(|component| component.bundle.clone())
     .collect::<Vec<_>>();
-  let account = home.to_owned();
-  let installed = tokio::task::spawn_blocking(move || {
-    Installations::new(&account).install_channel_if_unchanged(
-      &bundles,
-      &origin,
-      activate_native,
-      &expected_heads,
-    )
-  })
-  .await
-  .map_err(io::Error::other)??;
+  let (installed, activated) = commit_channel(
+    home,
+    bundles,
+    origin,
+    expected_heads,
+    snapshot.expected_runtime,
+    selection,
+  )
+  .await?;
 
   // Installation references are durable before republishing updater records.
   // Cache GC holds the installation lock while collecting its protected set.
@@ -106,16 +136,57 @@ pub async fn install_prepared_components(
       )))?;
     }
   }
-  if let Err(error) = store.prune_unused() {
+  if let Err(error) = store.prune_after_install() {
     eprintln!("ctlup: installed successfully; cleanup deferred: {error}");
   }
   super::prune_after_update(home).await;
-  Ok(
+  Ok((
     installed
       .iter()
       .map(|bundle| super::result(bundle, Package::FullBundle))
       .collect(),
-  )
+    activated,
+  ))
+}
+
+async fn commit_channel(
+  home: &Path,
+  bundles: Vec<Bundle>,
+  origin: CatalogOrigin,
+  expected_heads: Vec<CatalogEntry>,
+  expected_runtime: Option<(String, CatalogOrigin)>,
+  selection: NativeSelection,
+) -> io::Result<(Vec<Bundle>, bool)> {
+  let account = home.to_owned();
+  tokio::task::spawn_blocking(move || {
+    let installations = Installations::new(&account);
+    if selection == NativeSelection::Retain {
+      return installations.retain_native_installation_if_unchanged(
+        &bundles,
+        &origin,
+        &expected_heads,
+      );
+    }
+    let activate_native = selection == NativeSelection::Activate;
+    let installed = if activate_native && let Some((id, source)) = &expected_runtime {
+      installations.install_channel_if_runtime_unchanged(
+        &bundles,
+        &origin,
+        &expected_heads,
+        (id, source),
+      )
+    } else {
+      installations.install_channel_if_unchanged(
+        &bundles,
+        &origin,
+        activate_native,
+        &expected_heads,
+      )
+    }?;
+    Ok((installed, activate_native))
+  })
+  .await
+  .map_err(io::Error::other)?
 }
 
 fn check_preparation_heads(
@@ -157,14 +228,10 @@ fn verify_updaters(prepared: &[PreparedUpdate]) -> io::Result<()> {
 
 async fn provision_native(
   home: &Path,
-  prepared: &[PreparedUpdate],
+  component: &PreparedUpdate,
   origin: &CatalogOrigin,
-  activate: bool,
+  keep_updater: bool,
 ) -> io::Result<()> {
-  let Some(index) = native_component(prepared, activate)? else {
-    return Ok(());
-  };
-  let component = &prepared[index];
   #[cfg(target_os = "macos")]
   let allow_ad_hoc =
     component.authorized_ad_hoc_bundle.as_ref() == Some(&component.bundle.manifest.bundle_id);
@@ -181,6 +248,20 @@ async fn provision_native(
     } else {
       Err(error)
     };
+  }
+  if keep_updater {
+    #[cfg(target_os = "macos")]
+    let require_runtime_signing = component.require_runtime_signing;
+    #[cfg(not(target_os = "macos"))]
+    let require_runtime_signing = false;
+    return crate::installation::ensure_runtime_manager(
+      home,
+      &component.bundle,
+      component.updater.as_deref(),
+      origin,
+      require_runtime_signing,
+    )
+    .await;
   }
   #[cfg(target_os = "macos")]
   if component.require_runtime_signing {

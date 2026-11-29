@@ -1,4 +1,4 @@
-//! Explicit updates bootstrap an old agent through its persistent account ID.
+//! Remote installs verify the account and preserve its chosen default.
 use super::*;
 use std::path::Path;
 
@@ -6,6 +6,7 @@ fn run_published_receiver(
   fixture: &Fixture,
   archive_name: &str,
   supplied: Option<&[u8]>,
+  keep_default: bool,
 ) -> std::process::Output {
   use std::io::Write as _;
   use std::process::Stdio;
@@ -46,6 +47,9 @@ fn run_published_receiver(
   if supplied.is_some() {
     command.arg("--archive-stdin");
   }
+  if keep_default {
+    command.arg("--keep-default");
+  }
   let mut child = command.spawn().unwrap();
   let mut stdin = child.stdin.take().unwrap();
   stdin.write_all(&manifest).unwrap();
@@ -69,7 +73,7 @@ fn published_receiver_verifies_reuses_and_repairs_a_build() {
   let publication = fixture.compatible_bundle(&build);
   let target = fixture_target();
   let name = format!("ctl-agent-bundle-{publication}-{target}.tar.gz");
-  let run = |supplied: Option<&[u8]>| run_published_receiver(&fixture, &name, supplied);
+  let run = |supplied: Option<&[u8]>| run_published_receiver(&fixture, &name, supplied, false);
   fixture.script("curl", "exit 7");
   fixture.script("wget", "exit 4");
   let unavailable = run(None);
@@ -143,6 +147,25 @@ fn published_receiver_verifies_reuses_and_repairs_a_build() {
   );
   assert!(payload.is_dir());
   assert_eq!(installations.active().unwrap().unwrap().manifest, installed);
+}
+
+#[test]
+fn published_receiver_retains_an_alternate_build_with_keep_default() {
+  use ctl_core::installations::Installations;
+
+  let fixture = Fixture::new(EXPECTED_ID);
+  let previous = catalogued_agent_without_inspect(&fixture, Some(EXPECTED_ID));
+  fixture.prepare_updater();
+  let bundle_id = source(&fixture);
+  let target = fixture_target();
+  let name = format!("ctl-agent-bundle-{bundle_id}-{target}.tar.gz");
+  let archive = fs::read(fixture.0.join("bundles").join(&name)).unwrap();
+  let retained = run_published_receiver(&fixture, &name, Some(&archive), true);
+  assert!(retained.status.success(), "{retained:?}");
+  assert!(retained.stdout.starts_with(b"ctl-published-install-v1\n"));
+  let installations = Installations::new(&fixture.0.join("home"));
+  assert_eq!(installations.active().unwrap().unwrap().directory, previous);
+  assert_runtime_bundle(&fixture, &bundle_id, false);
 }
 
 const OTHER_ID: &str = "0c9247af-580a-4e90-9a88-45a4f76c0ca7";
@@ -311,7 +334,7 @@ fn source(fixture: &Fixture) -> String {
   fixture.compatible_bundle(&build)
 }
 
-async fn update(fixture: &Fixture) -> std::process::Output {
+async fn install(fixture: &Fixture) -> std::process::Output {
   fixture.prepare_updater();
   fixture
     .command(
@@ -328,7 +351,7 @@ async fn update(fixture: &Fixture) -> std::process::Output {
     .await
 }
 
-fn assert_update_channels(fixture: &Fixture) {
+fn assert_install_channels(fixture: &Fixture) {
   fixture.assert_managed_channels(8);
   for (index, command) in [
     (1, "remote-id"),
@@ -337,24 +360,45 @@ fn assert_update_channels(fixture: &Fixture) {
     (4, "ctlup-bootstrap-v1"),
     (5, "activate-installed"),
     (6, "install-archive"),
-    (7, "inspect-runtime --json"),
-    (8, "exec ctl-agent inspect"),
+    (7, "remote-id"),
+    (8, "status --json"),
   ] {
     assert!(fixture.arguments(index).join("\n").contains(command));
   }
+  for index in [3, 4] {
+    assert!(
+      fixture
+        .arguments(index)
+        .join("\n")
+        .contains("keep_default=1")
+    );
+  }
+  for index in [5, 6] {
+    assert!(
+      fixture
+        .arguments(index)
+        .join("\n")
+        .contains("--keep-default")
+    );
+  }
+  assert!(!fixture.0.join("inspect").exists());
   assert!(!fixture.0.join("builder-called").exists());
   assert!(!fixture.0.join("service-opens").exists());
 }
 
-fn assert_installed_bundle(fixture: &Fixture, bundle_id: &str) {
+fn assert_runtime_bundle(fixture: &Fixture, bundle_id: &str, active: bool) {
   let account = fixture.0.join("home/.tokn/ctl");
-  let installed = ctl_core::installations::Installations::new(&fixture.0.join("home"))
-    .active()
-    .unwrap()
+  let inventory = ctl_core::installations::Installations::new(&fixture.0.join("home"))
+    .inspect()
+    .unwrap();
+  let installed = inventory
+    .bundles
+    .iter()
+    .find(|bundle| bundle.manifest.distribution_id.as_deref() == Some(bundle_id))
     .unwrap();
   assert_eq!(
-    installed.manifest.distribution_id.as_deref(),
-    Some(bundle_id)
+    inventory.active.as_deref() == Some(&installed.manifest.bundle_id),
+    active
   );
   assert_eq!(
     installed.directory.file_name().unwrap(),
@@ -363,7 +407,10 @@ fn assert_installed_bundle(fixture: &Fixture, bundle_id: &str) {
   let build = installed.directory.parent().unwrap();
   assert_eq!(build.parent().unwrap(), account.join("ctlup/store/runtime"));
   let name = build.file_name().unwrap().to_str().unwrap();
-  assert!(name.starts_with("provided-"), "{name}");
+  assert!(
+    name.starts_with("provided-") || name.starts_with("nightly-"),
+    "{name}"
+  );
   assert!(name.contains("-v0.0.9-"), "{name}");
   assert_eq!(
     fs::read_to_string(account.join("remote-id")).unwrap(),
@@ -422,7 +469,7 @@ async fn install_bootstraps_an_unsaved_ssh_address_without_reading_the_host_cata
     fs::read(fixture.0.join("hosts.json")).unwrap(),
     invalid_catalog
   );
-  assert_installed_bundle(&fixture, &bundle_id);
+  assert_runtime_bundle(&fixture, &bundle_id, true);
 }
 
 #[cfg(target_os = "macos")]
@@ -430,7 +477,7 @@ async fn install_bootstraps_an_unsaved_ssh_address_without_reading_the_host_cata
 async fn a_downloaded_manager_filename_can_deploy_offline_to_its_native_target() {
   let _guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
   let fixture = Fixture::new(EXPECTED_ID);
-  source(&fixture);
+  let bundle_id = source(&fixture);
   catalogued_agent_without_inspect(&fixture, Some(EXPECTED_ID));
   fixture.prepare_updater();
   let executable = fixture.0.join("ctlup-fixture-manager");
@@ -453,7 +500,8 @@ async fn a_downloaded_manager_filename_can_deploy_offline_to_its_native_target()
     "{}",
     String::from_utf8_lossy(&output.stderr)
   );
-  assert_update_channels(&fixture);
+  assert_install_channels(&fixture);
+  assert_runtime_bundle(&fixture, &bundle_id, false);
   assert_eq!(
     Sha256::digest(
       fs::read(
@@ -471,7 +519,7 @@ async fn a_downloaded_manager_filename_can_deploy_offline_to_its_native_target()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn old_agent_without_inspect_can_update_the_complete_build_and_verify_activation() {
+async fn old_agent_without_inspect_can_retain_an_alternate_runtime() {
   let _guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
   {
     let fixture = Fixture::new(EXPECTED_ID);
@@ -485,12 +533,20 @@ async fn old_agent_without_inspect_can_update_the_complete_build_and_verify_acti
     assert_eq!(old_inspect.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&old_inspect.stderr).contains("unrecognized subcommand"));
     let broker = fixture.updater_broker();
-    let output = update(&fixture).await;
+    let output = install(&fixture).await;
     let diagnostics = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{diagnostics}");
-    assert!(diagnostics.contains("installed; running services preserved"));
-    assert_update_channels(&fixture);
-    assert_installed_bundle(&fixture, &bundle_id);
+    assert!(diagnostics.contains("installed alongside the default"));
+    assert_install_channels(&fixture);
+    assert_runtime_bundle(&fixture, &bundle_id, false);
+    assert_eq!(
+      ctl_core::installations::Installations::new(&fixture.0.join("home"))
+        .active()
+        .unwrap()
+        .unwrap()
+        .directory,
+      legacy,
+    );
     assert_eq!(
       fs::read(fixture.0.join("hosts.json")).unwrap(),
       original_hosts
@@ -498,12 +554,12 @@ async fn old_agent_without_inspect_can_update_the_complete_build_and_verify_acti
     assert_selection(&fixture, None);
     broker.await.unwrap();
 
-    // Repeat the update through the same saved route. The remote account
+    // Repeat the install through the same saved route. The remote account
     // already has both the target updater and the verified installation.
     fs::remove_file(fixture.0.join("ctld.sock")).unwrap();
     fs::remove_file(fixture.0.join("allow-upload")).unwrap();
     let broker = fixture.updater_broker();
-    let output = update(&fixture).await;
+    let output = install(&fixture).await;
     let diagnostics = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{diagnostics}");
     assert!(
@@ -524,7 +580,7 @@ async fn missing_or_changed_account_id_blocks_before_platform_source_or_upload()
     let legacy = catalogued_agent_without_inspect(&fixture, remote_id);
     let original_hosts = fs::read(fixture.0.join("hosts.json")).unwrap();
     let broker = fixture.updater_broker();
-    let output = update(&fixture).await;
+    let output = install(&fixture).await;
     let diagnostics = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{diagnostics}");
     if remote_id.is_some() {
@@ -553,36 +609,78 @@ async fn missing_or_changed_account_id_blocks_before_platform_source_or_upload()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn newly_installed_agent_must_still_report_the_saved_account_and_exact_activation() {
+async fn remote_install_verifies_the_saved_account_and_exact_retained_build() {
   let _guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
   for changed_account in [true, false] {
     let fixture = Fixture::new(EXPECTED_ID);
     source(&fixture);
     catalogued_agent_without_inspect(&fixture, Some(EXPECTED_ID));
-    let path = fixture.0.join("upgraded-identity");
-    let mut identity: serde_json::Value =
-      serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     if changed_account {
-      identity["remote_id"] = json!(OTHER_ID);
+      fs::write(fixture.0.join("changed-account"), OTHER_ID).unwrap();
     } else {
-      identity["bundle"]["bundle_id"] = json!("different-installed-bundle");
+      let old_inventory = ctl_client::installation::show(&fixture.0.join("home")).unwrap();
+      fs::write(
+        fixture.0.join("old-inventory"),
+        serde_json::to_vec(&old_inventory).unwrap(),
+      )
+      .unwrap();
     }
-    fs::write(path, serde_json::to_vec(&identity).unwrap()).unwrap();
     let broker = fixture.updater_broker();
-    let output = update(&fixture).await;
+    let output = install(&fixture).await;
     let diagnostics = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{diagnostics}");
     let expected = if changed_account {
       "different remote environment"
     } else {
-      "activation could not be verified"
+      "Could not verify the retained runtime"
     };
     assert!(diagnostics.contains(expected), "{diagnostics}");
-    assert_update_channels(&fixture);
+    if changed_account {
+      fixture.assert_managed_channels(7);
+    } else {
+      assert_install_channels(&fixture);
+    }
     assert!(fixture.0.join("upload").exists());
-    assert!(!diagnostics.contains("installed; running services preserved"));
+    assert!(!diagnostics.contains("installed alongside the default"));
     broker.await.unwrap();
   }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_update_still_verifies_activation_after_repairing_the_default() {
+  let _guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
+  let fixture = Fixture::new(EXPECTED_ID);
+  let bundle_id = source(&fixture);
+  let broker = fixture.updater_broker();
+  let initial = install(&fixture).await;
+  assert!(initial.status.success(), "{initial:?}");
+  broker.await.unwrap();
+  let installations = ctl_core::installations::Installations::new(&fixture.0.join("home"));
+  let active = installations.active().unwrap().unwrap();
+  fs::rename(active.directory, fixture.0.join("missing-runtime")).unwrap();
+  fs::remove_file(fixture.0.join("ctld.sock")).unwrap();
+
+  let path = fixture.0.join("upgraded-identity");
+  let mut identity: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+  identity["bundle"]["bundle_id"] = json!("different-installed-bundle");
+  fs::write(path, serde_json::to_vec(&identity).unwrap()).unwrap();
+  let broker = fixture.updater_broker();
+  let output = fixture
+    .command(
+      &["update", "-H", "work"],
+      Path::new(env!("CARGO_BIN_EXE_ctlup")),
+      Some(&fixture.0.join("ctlup-fixture-manager")),
+    )
+    .await;
+  let diagnostics = String::from_utf8_lossy(&output.stderr);
+  assert!(!output.status.success(), "{diagnostics}");
+  assert!(
+    diagnostics.contains("activation could not be verified"),
+    "{diagnostics}"
+  );
+  assert!(fixture.0.join("inspect").is_file());
+  assert_runtime_bundle(&fixture, &bundle_id, true);
+  broker.await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -598,9 +696,9 @@ async fn fresh_ssh_install_leaves_legacy_installation_data_intact() {
   let original_hosts = fs::read(fixture.0.join("hosts.json")).unwrap();
   let broker = fixture.updater_broker();
 
-  let output = update(&fixture).await;
+  let output = install(&fixture).await;
   assert!(output.status.success(), "{output:?}");
-  assert_installed_bundle(&fixture, &bundle_id);
+  assert_runtime_bundle(&fixture, &bundle_id, true);
   assert_eq!(fs::read_link(account.join("current")).unwrap(), current);
   for (name, bytes) in old_payloads {
     assert_eq!(fs::read(legacy.join(name)).unwrap(), bytes);
@@ -618,7 +716,7 @@ async fn malformed_provided_bundle_is_rejected_before_bootstrap_or_upload() {
   let fixture = Fixture::new(EXPECTED_ID);
   let original_hosts = fs::read(fixture.0.join("hosts.json")).unwrap();
   let broker = fixture.updater_broker();
-  let output = update(&fixture).await;
+  let output = install(&fixture).await;
   let diagnostics = String::from_utf8_lossy(&output.stderr);
   assert!(!output.status.success(), "{diagnostics}");
   assert!(
@@ -651,21 +749,21 @@ async fn malformed_provided_bundle_is_rejected_before_bootstrap_or_upload() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn explicit_update_preserves_older_cached_and_selected_sources() {
+async fn first_install_preserves_older_cached_and_selected_sources() {
   let _guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
   let fixture = Fixture::new(EXPECTED_ID);
   let previous = fixture.stale_sources();
   let bundle_id = source(&fixture);
   let original_hosts = fs::read(fixture.0.join("hosts.json")).unwrap();
   let broker = fixture.updater_broker();
-  let output = update(&fixture).await;
+  let output = install(&fixture).await;
   assert!(
     output.status.success(),
     "{}",
     String::from_utf8_lossy(&output.stderr)
   );
-  assert_update_channels(&fixture);
-  assert_installed_bundle(&fixture, &bundle_id);
+  assert_install_channels(&fixture);
+  assert_runtime_bundle(&fixture, &bundle_id, true);
   assert_selection(&fixture, Some(&previous.manifest.bundle_id));
   let cache = ctl_client::remote_bundle::BundleCacheEntry::new(
     &fixture.0.join("home/.tokn/ctl/ctlup/agent-bundles"),

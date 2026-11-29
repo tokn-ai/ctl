@@ -70,7 +70,7 @@ pub(super) async fn prepare_signing(
   if package_digest(&package.archive)? != package.metadata.content_id {
     return Err(invalid("unsigned desktop archive checksum mismatch"));
   }
-  work.cache(&package)?;
+  work.cache_archive(&package)?;
   if let Some(mut signed) = work.cached_signed_derivative(&package, mode)?
     && verified_for_reuse(work, &signed, mode, team.as_deref())?
   {
@@ -155,7 +155,8 @@ pub(in crate::updater) async fn sign_cached(
   let mode = mode.or(package.metadata.signing_mode).unwrap_or_default();
   if mode != SigningMode::DeveloperId {
     let signed = prepare_signing(home, &work, package, mode, !json).await?;
-    work.cache(&signed)?;
+    work.cache_archive(&signed)?;
+    work.remember_package(&signed.metadata, false)?;
     let cached = work
       .cached(&signed.metadata.content_id)?
       .ok_or_else(|| invalid("signed desktop archive is missing from the cache"))?;

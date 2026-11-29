@@ -17,6 +17,30 @@ pub fn activate_uploaded(
   bundle: &ctl_core::bundles::Bundle,
   origin: Option<&CatalogOrigin>,
 ) -> io::Result<(ctl_core::bundles::Bundle, ctl_core::installations::Lease)> {
+  let (origin, heads) = uploaded_source(home, bundle, origin)?;
+  ctl_core::installations::Installations::new(home)
+    .activate_and_lease_with_origin_if_unchanged(bundle, &origin, &heads)
+}
+
+/// Retains a verified upload, activating it only if it can initialize or fill the default.
+/// # Errors
+/// Rejects a mixed target cohort, unsafe storage or concurrent channel changes.
+pub fn retain_uploaded(
+  home: &Path,
+  bundle: &ctl_core::bundles::Bundle,
+  origin: Option<&CatalogOrigin>,
+) -> io::Result<ctl_core::bundles::Bundle> {
+  let (origin, heads) = uploaded_source(home, bundle, origin)?;
+  let (mut installed, _) = ctl_core::installations::Installations::new(home)
+    .retain_native_installation_if_unchanged(std::slice::from_ref(bundle), &origin, &heads)?;
+  Ok(installed.swap_remove(0))
+}
+
+fn uploaded_source(
+  home: &Path,
+  bundle: &ctl_core::bundles::Bundle,
+  origin: Option<&CatalogOrigin>,
+) -> io::Result<(CatalogOrigin, Vec<ctl_core::installations::CatalogEntry>)> {
   if bundle.manifest.target_triple.ends_with("-apple-darwin") && bundle.macos_ad_hoc_helper()? {
     return Err(io::Error::new(
       io::ErrorKind::InvalidData,
@@ -46,7 +70,7 @@ pub fn activate_uploaded(
       })
   };
   let heads = single_target_heads(home, bundle, &resolved_origin)?;
-  installations.activate_and_lease_with_origin_if_unchanged(bundle, &resolved_origin, &heads)
+  Ok((resolved_origin, heads))
 }
 
 pub(crate) fn single_target_heads(

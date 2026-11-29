@@ -163,19 +163,49 @@ ctlup status --host work --json
 ctlup prune --forget-missing
 ```
 
-`install` chooses the source and can provision an account that has no ctl
-components yet. Supply an SSH address or OpenSSH alias with `--ssh`, or select a
-saved ctl account with `--host`. No selector means this computer. The explicit
-sources are a published channel, an immutable release ID, a PR build, or files
-from this computer. Each channel or pin is recorded on the destination for the
-selected package.
+`install` adds a build from a published channel, an immutable release ID, a PR,
+or local files. The first runtime or desktop install establishes the account's
+default. Later installs retain builds alongside it. If a package has yet to be
+installed, a build matching the default can fill that slot. Supply an SSH
+address or OpenSSH alias with `--ssh`, or select a saved account with `--host`.
+Run `ctlup default` on the destination account to change what it launches.
 
-`update` follows the recorded channel. Explicitly pinned builds stay on the
-selected build. If a recorded bundle directory disappears, `status` shows the
+`update` advances the runtime within the default channel. Use `update app` to
+advance the desktop within that same channel. With a version pin, either command
+can restore its selected build. If a recorded bundle directory disappears, `status` shows the
 missing build and `update` can repair it from the exact verified cache when
-available. Install from an explicit source to select a replacement. Ordinary
+available. Add a replacement with `install` and select it with `default`. Ordinary
 pruning keeps records and available recovery copies for missing builds.
 `prune --forget-missing` clears those records.
+
+### Select the default installation
+
+```sh
+ctlup default
+ctlup default nightly
+ctlup default 0.1.5
+```
+
+`ctlup default` shows what the account's `bin/` commands and `apps/` desktop
+entry will launch. Pass `stable` or `nightly` to select the retained build for
+that channel and follow it on future updates. Pass a version to pin the
+matching builds. When multiple builds share a version, use an exact build or
+publication ID.
+
+The switch uses builds already installed on this computer. Install the desired
+builds first with `ctlup install` and `ctlup install app`. If a selected package
+has no matching build, the switch leaves the existing selection in place. The
+new default applies to future launches. Saved hosts, settings, running services,
+and the independently selected updater are shared across installations.
+Pruning keeps the installed stable and nightly channel heads.
+
+To install nightly alongside stable, run `ctlup install --channel nightly`
+and `ctlup install app --channel nightly`. Run `ctlup default nightly` when
+you want both launchers to use nightly.
+
+SSH installs require a receiving ctlup that supports retaining builds. When an
+older updater is selected on the SSH account, upgrade that updater before
+installing an alternate build.
 
 On Windows SSH, use `--remote-platform windows` for a temporary destination.
 Saved hosts use the platform on the connection method. Use the default
@@ -278,12 +308,13 @@ registrations, choose a publication or supplied build with a compatible updater.
 The SSH installer checks for layout support before replacing the target updater
 or activating the build.
 
-Only a successful complete build becomes active; compilation, signing or
-verification failure leaves the previous installation and running services
-intact. `ctlup status` then reports that development installation.
+`ctlup dev` retains the completed build. It sets the default on the first
+install. Use the build identity printed by `ctlup dev` with `ctlup default`
+to select it later. `ctlup status` lists retained runtime builds.
 
 `ctlup dev --app` builds and installs the native desktop app, including its
-frontend and bundled daemons. It preserves the saved publication channel.
+frontend and bundled daemons. It uses the same default rules as a runtime
+development build.
 Install the checkout's frontend dependencies with `pnpm install --frozen-lockfile`
 using the Node and pnpm versions in [Tests and CI](testing.md). Windows app
 builds also require the matching Rust MSVC toolchain, Visual Studio C++ build

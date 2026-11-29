@@ -129,7 +129,7 @@ async fn activate(
     drop(output);
     let (installed, lease) = activated?;
     if installed.manifest.bundle_id != expected
-      && let Err(error) = installations.prune_unused()
+      && let Err(error) = installations.prune_after_install()
     {
       eprintln!("ctlup: renewed ctld signing successfully; cleanup deferred: {error}");
     }

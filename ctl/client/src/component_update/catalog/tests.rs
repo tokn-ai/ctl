@@ -119,7 +119,7 @@ async fn adding_a_target_restores_its_missing_matching_cached_sibling() {
 }
 
 #[tokio::test]
-async fn a_complete_new_cohort_replaces_all_targets_and_removes_old_payloads() {
+async fn a_complete_new_cohort_replaces_all_heads_and_preserves_installed_payloads() {
   let home = Home::new();
   let targets = ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"];
   let old = targets.map(|target| prepared(&home, target, 'a', "one"));
@@ -136,9 +136,19 @@ async fn a_complete_new_cohort_replaces_all_targets_and_removes_old_payloads() {
     .unwrap();
   let store = Installations::new(&home.0);
   let catalog = store.catalog().unwrap();
-  assert_eq!(catalog.len(), 2);
-  assert!(catalog.iter().all(|entry| entry.current
-    && entry.origin.as_ref().unwrap().publication_id.as_deref() == Some("two")));
+  assert_eq!(catalog.len(), 4);
+  let heads = catalog
+    .iter()
+    .filter(|entry| entry.current)
+    .collect::<Vec<_>>();
+  assert_eq!(heads.len(), 2);
+  assert!(
+    heads
+      .iter()
+      .all(|entry| entry.origin.as_ref().unwrap().publication_id.as_deref() == Some("two"))
+  );
+  assert!(old_ids.iter().all(|id| store.get(id).is_ok()));
+  store.prune_all(false).unwrap();
   assert!(old_ids.iter().all(|id| store.get(id).is_err()));
 }
 

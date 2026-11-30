@@ -21,6 +21,9 @@ use uuid::Uuid;
 const LIMIT: Duration = Duration::from_secs(20);
 const AGENT: &str = env!("CARGO_BIN_EXE_ctream-agent");
 
+#[path = "online_upgrade.rs"]
+mod online_upgrade;
+
 struct Daemon(Child);
 
 impl Drop for Daemon {
@@ -253,16 +256,17 @@ fn recovery_daemon() -> io::Result<()> {
     return Ok(());
   }
   let runtime = std::env::var_os("CTREAM_TEST_DAEMON_RUNTIME").unwrap();
-  let parent = fs::File::open(Path::new(&runtime).join("rescue-parent.lock"))?;
+  let directory = Path::new(&runtime);
+  let parent = fs::File::open(directory.join("rescue-parent.lock"))?;
   std::thread::spawn(move || {
     let result = parent.lock();
     std::process::exit(if result.is_ok() { 0 } else { 1 });
   });
-  ctream_agent::daemon::run_daemon()
+  online_upgrade::run_fixture_build(directory)
 }
 
 #[test]
-fn online_upgrade_rescues_a_committed_image_once_if_the_standby_dies() -> io::Result<()> {
+fn online_upgrade_rescues_a_committed_image_once_if_the_successor_dies() -> io::Result<()> {
   let host = Host::new()?;
   let parent = fs::File::create_new(host.directory.join("rescue-parent.lock"))?;
   parent.lock()?;

@@ -103,7 +103,12 @@ try {
   run("cargo", [
     "clean", "--target-dir", target, ...packages.flatMap((pkg) => ["--package", pkg.name]), ...offline,
   ], directory);
-  run("cargo", ["test", "--workspace", "--all-features", "--target-dir", target, ...offline], directory);
+  // Match the workspace manifest's SHA-256 optimization for the generated
+  // workspace. The repair tests repeatedly verify the installed updater binary.
+  run("cargo", [
+    "--config", "profile.dev.package.sha2.opt-level=3",
+    "test", "--workspace", "--all-features", "--target-dir", target, ...offline,
+  ], directory);
   console.log(`Verified archives and tests for ${packages.length} crates.`);
 } finally {
   rmSync(directory, { recursive: true, force: true });

@@ -100,11 +100,14 @@ fn exercise_startup(startup: Startup) -> io::Result<()> {
   if !retry_succeeds {
     stable.env("CTREAM_TEST_DAEMON_FAIL_STARTUP", &candidate);
   }
+  let original_log_path = host.directory.join("original.log");
+  let original_log = fs::File::create_new(&original_log_path)?;
   // The offline upgrade path establishes a known-good selection.
   let mut original = Daemon(
     stable
       .args(["daemon", "standby"])
-      .stdout(Stdio::null())
+      .stdout(original_log.try_clone()?)
+      .stderr(original_log)
       .spawn()?,
   );
   let initial = host.wait_for(|s| s["pid"] == original.0.id())?;
@@ -208,10 +211,17 @@ fn exercise_startup(startup: Startup) -> io::Result<()> {
     fs::canonicalize(active["executable"].as_str().unwrap())?,
     *expected
   );
-  assert_eq!(
-    active["pid"] == original.0.id(),
-    matches!(startup, Startup::CrashLoop)
-  );
+  let same_pid = active["pid"] == original.0.id();
+  let expect_same_pid = matches!(startup, Startup::CrashLoop);
+  if same_pid != expect_same_pid {
+    panic!(
+      "expected same daemon PID: {expect_same_pid}; original PID: {}, status: {:?}; active PID: {}; original output:\n{}",
+      original.0.id(),
+      original.0.try_wait()?,
+      active["pid"],
+      fs::read_to_string(&original_log_path)?
+    );
+  }
   for event in [click, movement] {
     assert_eq!(alice.next(), event);
     assert_eq!(bob.next(), event);

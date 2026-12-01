@@ -286,9 +286,28 @@ pub(super) fn store(path: &Path, value: &impl Serialize) -> io::Result<()> {
     builder.mode(0o700);
   }
   builder.recursive(true).create(dir)?;
+  // A regular Windows staging file can be flushed and renamed directly
+  // without tempfile's FILE_ATTRIBUTE_TEMPORARY handling.
+  #[cfg(windows)]
+  let mut temp = tempfile::Builder::new().make_in(dir, |path| {
+    fs::OpenOptions::new()
+      .write(true)
+      .create_new(true)
+      .open(path)
+  })?;
+  #[cfg(not(windows))]
   let mut temp = tempfile::NamedTempFile::new_in(dir)?;
   serde_json::to_writer(temp.as_file_mut(), value)?;
   temp.as_file().sync_all()?;
+  #[cfg(windows)]
+  {
+    // The operator can be reading the selector while the supervisor replaces
+    // it. std's rename supports POSIX replacement of an open destination.
+    let mut temp = temp.into_temp_path();
+    fs::rename(&temp, path)?;
+    temp.disable_cleanup(true);
+  }
+  #[cfg(not(windows))]
   temp.persist(path).map_err(|e| e.error)?;
   #[cfg(unix)]
   fs::File::open(dir)?.sync_all()?;
@@ -471,4 +490,25 @@ pub fn standby() -> io::Result<()> {
     let _ = writeln!(io::stdout().lock(), "active");
     server::serve_generation(endpoint, state).await
   })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn store_replaces_the_selector_while_a_reader_is_open() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("selected.json");
+    store(&path, &"candidate")?;
+    let old_reader = crate::private_fs::open_current(&path)?;
+
+    store(&path, &"previous")?;
+
+    let old_choice: String = serde_json::from_reader(old_reader)?;
+    let new_choice: String = serde_json::from_reader(crate::private_fs::open_current(&path)?)?;
+    assert_eq!(old_choice, "candidate");
+    assert_eq!(new_choice, "previous");
+    Ok(())
+  }
 }

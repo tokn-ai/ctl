@@ -1168,6 +1168,40 @@ exit 17
 }
 
 #[test]
+fn noninteractive_bare_command_prints_help_successfully() {
+  let home = Home::new();
+  let bare = home.command(&[]).stdin(Stdio::null()).output().unwrap();
+  let help = home.command(&["--help"]).output().unwrap();
+  assert!(bare.status.success(), "{bare:?}");
+  assert!(help.status.success(), "{help:?}");
+  assert_eq!(bare.stdout, help.stdout);
+  assert!(bare.stderr.is_empty(), "{bare:?}");
+  let help = String::from_utf8(bare.stdout).unwrap();
+  assert!(
+    help
+      .lines()
+      .any(|line| line.split_whitespace().next() == Some("init"))
+  );
+  assert!(fs::read_dir(&home.0).unwrap().next().is_none());
+}
+
+#[test]
+fn noninteractive_init_suggests_scripted_install() {
+  let home = Home::new();
+  let output = home
+    .command(&["init"])
+    .stdin(Stdio::null())
+    .output()
+    .unwrap();
+  let diagnostics = String::from_utf8_lossy(&output.stderr);
+  assert!(!output.status.success(), "{output:?}");
+  assert!(output.stdout.is_empty(), "{output:?}");
+  assert!(diagnostics.contains("ctlup install"), "{diagnostics}");
+  assert!(!diagnostics.contains("Release channel"), "{diagnostics}");
+  assert!(fs::read_dir(&home.0).unwrap().next().is_none());
+}
+
+#[test]
 fn update_help_omits_removed_options() {
   let home = Home::new();
   let help = home.command(&["update", "--help"]).output().unwrap();

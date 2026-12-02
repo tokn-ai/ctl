@@ -216,10 +216,15 @@ describe("retained terminal content", () => {
 });
 
 describe("terminal links", () => {
-  it("detects wrapped file paths after wide characters and uses the shared modifier gesture", async () => {
+  function enableFileLinks() {
     renderer.dispose();
     const on_file = vi.fn();
     renderer = new XtermRenderer(container, on_input, size, on_open_link, on_copy_text, on_file);
+    return on_file;
+  }
+
+  it("detects wrapped file paths after wide characters and uses the shared modifier gesture", async () => {
+    const on_file = enableFileLinks();
     await renderer.write(encoder.encode("界 (src/terminal/main.rs:12:3),"), "1", "0");
     const terminal = activeTerminal();
     for (const row of [1, 2]) expect(linksAt(terminal, row).map(({ text, range }) => ({ text, range }))).toEqual([
@@ -233,10 +238,93 @@ describe("terminal links", () => {
     expect(on_open_link).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["src/", "terminal/", "src/terminal/main.rs"],
+    ["C:\\src\\", "terminal\\", "C:\\src\\terminal\\main.rs"],
+  ])("previews one path across padded hard lines starting with %s", async (start, middle, path) => {
+    const on_file = enableFileLinks();
+    const output = [`  ${start}  `, `    ${middle}  `, "    main.rs:12:3  "].join("\r\n");
+    await renderer.write(encoder.encode(output), "1", "0");
+
+    const terminal = activeTerminal();
+    for (const line of [1, 2, 3]) {
+      expect(terminal.buffer.active.getLine(line - 1)?.isWrapped).toBe(false);
+      expect(linksAt(terminal, line).map((link) => link.text)).toEqual([`${path}:12:3`]);
+    }
+    const mouse = terminalMouse(terminal);
+    // The middle and final rows are visible. Their margins belong to the terminal.
+    for (const [column, row] of [[15, 1], [3, 2]]) {
+      mouse("mousemove", column, row);
+      mouse("mousedown", column, row, { metaKey: true, buttons: 1 });
+      mouse("mouseup", column, row, { metaKey: true });
+    }
+    expect(on_file).not.toHaveBeenCalled();
+    mouse("mousemove", 6, 2);
+    mouse("mousedown", 6, 2, { metaKey: true, buttons: 1 });
+    mouse("mouseup", 6, 2, { metaKey: true });
+    expect(on_file).toHaveBeenCalledExactlyOnceWith({ path, line: 12, column: 3 });
+  });
+
+  it.each([
+    {
+      name: "a printed break after a filename separator without padding",
+      output: "src/terminal-\r\nselection.ts",
+      path: "src/terminal-selection.ts", wraps: [false, false],
+    },
+    {
+      name: "a soft wrap padded on both sides",
+      output: "src/components/".padEnd(size.columns) + "  main.rs:2",
+      path: "src/components/main.rs:2", wraps: [false, true],
+    },
+    {
+      name: "a basename split by a padded newline between two soft-wrapped fragments",
+      output: "src/terminal-selection-render  \r\n  er-regression-test.ts:9",
+      path: "src/terminal-selection-renderer-regression-test.ts:9", wraps: [false, true, false, true],
+    },
+  ])("recovers $name", async ({ output, path, wraps }) => {
+    enableFileLinks();
+    await renderer.write(encoder.encode(output), "1", "0");
+    const terminal = activeTerminal();
+    for (const [index, wrapped] of wraps.entries()) {
+      expect(terminal.buffer.active.getLine(index)?.isWrapped).toBe(wrapped);
+      expect(linksAt(terminal, index + 1).map((link) => link.text)).toEqual([path]);
+    }
+  });
+
+  it("keeps independent file paths separate and stops at blank lines and prose", async () => {
+    enableFileLinks();
+    const lines = ["src/first.rs", "  src/second.rs", "src/", "", "  after.md", "src/", "  build completed", "  report.md",
+      "src/", "  ~/docs/readme.md", "src/Makefile", "  other.md"];
+    await renderer.write(encoder.encode(lines.join("\r\n")), "1", "0");
+
+    const terminal = activeTerminal();
+    const links = lines.map((_, index) => linksAt(terminal, index + 1).map((link) => link.text));
+    expect(links).toEqual([["src/first.rs"], ["src/second.rs"], ["src/"], [], ["after.md"], ["src/"], [], ["report.md"],
+      ["src/"], ["~/docs/readme.md"], ["src/Makefile"], ["other.md"]]);
+  });
+
+  it("stops at the ends of a full scrollback buffer", async () => {
+    enableFileLinks();
+    const terminal = activeTerminal();
+    terminal.options.scrollback = 1;
+    await renderer.write(encoder.encode("discard\r\n  oldest.md\r\nprose\r\nnewest/"), "1", "0");
+    expect(terminal.buffer.active.length).toBe(3);
+    expect(linksAt(terminal, 1).map((link) => link.text)).toEqual(["oldest.md"]);
+    expect(linksAt(terminal, 3).map((link) => link.text)).toEqual(["newest/"]);
+  });
+
+  it("preserves spaces inside a quoted filename at a natural wrap", async () => {
+    enableFileLinks();
+    const path = "src/long_directory  spaces.md";
+    await renderer.write(encoder.encode(`"${path}"`), "1", "0");
+
+    const terminal = activeTerminal();
+    expect(terminal.buffer.active.getLine(1)?.isWrapped).toBe(true);
+    for (const line of [1, 2]) expect(linksAt(terminal, line).map((link) => link.text)).toEqual([path]);
+  });
+
   it("previews OSC 8 file URLs on the owning terminal without sending them to a browser", async () => {
-    renderer.dispose();
-    const on_file = vi.fn();
-    renderer = new XtermRenderer(container, on_input, size, on_open_link, on_copy_text, on_file);
+    const on_file = enableFileLinks();
     await renderer.write(encoder.encode("\u001b]8;;file://terminal-host/work/a%20b.rs#L9\u0007Open source\u001b]8;;\u0007"), "1", "0");
     const terminal = activeTerminal();
     const mouse = terminalMouse(terminal);

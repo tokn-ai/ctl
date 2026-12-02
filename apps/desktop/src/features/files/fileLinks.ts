@@ -1,5 +1,8 @@
 import type { FileLink } from "../../lib/types";
 
+const named_file = /^(?:README|LICENSE|COPYING|NOTICE|Makefile|Dockerfile|Containerfile|Gemfile|Justfile)$/i;
+const token_delimiter = /[\s<>"'`|()[\]{}]+/;
+
 function positive(value: string | undefined): number | null {
   if (!value) return null;
   const parsed = Number(value);
@@ -47,6 +50,25 @@ export interface DetectedFileLink {
   file: FileLink;
 }
 
+/** Some tools print their own line breaks inside paths. Require a path-shaped
+ * continuation before discarding the break and its surrounding padding. */
+export function looksLikePathContinuation(before: string, after: string): boolean {
+  const left = before.trimEnd().split(token_delimiter).pop();
+  const right = after.trimStart().split(token_delimiter, 1)[0]?.replace(/[.,;!]+$/, "");
+  if (!left || !right || !/[/\\]/.test(left) || !parseFileLink(left + right)) return false;
+  // An absolute or explicitly relative path starts a new reference.
+  if (/^(?:[/\\]|(?:~|\.{1,2})[/\\]|[A-Za-z]:[/\\]|[A-Za-z][\w+.-]*:\/\/)/.test(right)) return false;
+  if (/[/\\]$/.test(left)) {
+    return /[/\\.]/.test(right) || /^[\p{L}\p{N}_-]+$/u.test(right) && after.trim() === right;
+  }
+  // Inside a basename, indentation or end padding and a filename suffix
+  // distinguish a likely continuation from two complete paths or prose.
+  const basename = left.split(/[/\\]/).pop()!;
+  if (named_file.test(basename) || /[.:]/.test(basename) || /[/\\]/.test(right)) return false;
+  return /\.\w+(?::\d+(?::\d+)?)?$/.test(right) &&
+    (before.endsWith(" ") || /^\s/.test(after) || /[-_]$/.test(basename));
+}
+
 /** Conservative candidates; the file service confirms existence before preview. */
 export function detectFileLinks(text: string): DetectedFileLink[] {
   const found: DetectedFileLink[] = [];
@@ -56,7 +78,7 @@ export function detectFileLinks(text: string): DetectedFileLink[] {
     const token = (quoted ?? match[0]).replace(/[.,;!]+$/, "");
     if (!token || /^(?:https?:\/\/|[\w.+-]+@)/i.test(token)) continue;
     const file = parseFileLink(token);
-    if (!file || !(/[/\\]/.test(file.path) || /(?:^|\.)[\w-]+\.[\w-]+$/.test(file.path) || /^\.[\w-]+$/.test(file.path) || /^(?:README|LICENSE|COPYING|NOTICE|Makefile|Dockerfile|Containerfile|Gemfile|Justfile)$/i.test(file.path))) continue;
+    if (!file || !(/[/\\]/.test(file.path) || /(?:^|\.)[\w-]+\.[\w-]+$/.test(file.path) || /^\.[\w-]+$/.test(file.path) || named_file.test(file.path))) continue;
     const start = match.index! + (quoted === undefined ? 0 : 1);
     found.push({ text: token, start, end: start + token.length, file });
     if (found.length === 32) break;

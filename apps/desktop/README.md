@@ -658,8 +658,11 @@ Cmd-click on macOS or Ctrl-click elsewhere opens terminal file paths in a
 floating, draggable, resizable preview. Paths may include `:line:column`, and
 OSC 8 `file://` links use the same gesture. Files are checked on the originating
 pane's host, with relative paths resolved against that pane's raw shell-reported
-working directory. Missing, unreadable, and unsupported files show an inline
-error. Web links continue opening in the system browser.
+working directory. You can click either part of a wrapped path. For example,
+when a tool prints `src/terminal/` and an indented `main.rs:12` on the next
+line, both fragments open `src/terminal/main.rs` at line 12. Recovery from
+printed line breaks is best effort. Missing, unreadable, and unsupported files
+show an inline error. Web links continue opening in the system browser.
 
 Previews support UTF-8 text/code, rendered Markdown with a source toggle, and
 raster images. Text is limited to the first 1 MiB with a visible notice; images

@@ -156,7 +156,7 @@ fn activity(state: &Path) -> io::Result<Vec<Activity>> {
   Ok(serde_json::from_slice(&output.stdout)?)
 }
 
-fn fixture_window(
+pub(super) fn fixture_window(
   conn: &x11rb::rust_connection::RustConnection,
   screen: &x11rb::protocol::xproto::Screen,
   target: Target,

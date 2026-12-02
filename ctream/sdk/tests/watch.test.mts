@@ -102,6 +102,25 @@ test("watch 1.0.9 rejects a fractional motion delta without reopening the observ
   await watch.close();
 });
 
+test("watch 1.0.10 receives held-button edges and relative motion in order", async (t) => {
+  const {client, calls} = setup(t, "button_edges");
+  const events: LiveEvent[] = [];
+  for await (const event of client.watch(":1", undefined, {protocol: "1.0.10"})) events.push(event);
+  assert.deepEqual(calls()[0].args.slice(-2), ["--protocol", "1.0.10"]);
+  assert.deepEqual(events.slice(2).map(event => event.type === "action" && event.action), [
+    {operation: "button_down", button: "right"}, {operation: "move_relative", dx: 2, dy: -5}, {operation: "button_up", button: "right"},
+  ]);
+});
+
+test("watch rejects unknown buttons and button edges that the observer did not negotiate", async (t) => {
+  for (const [mode, protocol] of [["bad_button", "1.0.10"], ["button_edges", "1.0.9"]] as const) {
+    const {client} = setup(t, mode);
+    const watch = client.watch(":1", undefined, {protocol});
+    await assert.rejects(async () => { for await (const _event of watch) {} }, /invalid ctream watch action/);
+    await watch.close();
+  }
+});
+
 test("closing before iteration never starts a watch", async (t) => {
   const {client, calls} = setup(t, "quiet");
   const watch = client.watch(":1");

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, {type TestContext} from "node:test";
 import { fileURLToPath } from "node:url";
-import { Ctream, CtreamTurnError, type CtreamOptions, type CtreamTurn } from "@tokn-ai/ctream-sdk";
+import { Ctream, CtreamTurnError, type CtreamMouseButton, type CtreamOptions, type CtreamTurn } from "@tokn-ai/ctream-sdk";
 
 const fixture = fileURLToPath(new URL("./fixture.mts", import.meta.url));
 function setup(t: TestContext, mode = "ok", options: CtreamOptions = {}) {
@@ -87,6 +87,207 @@ test("a synchronous turn callback revokes its handle before a later microtask ru
     assert.ok(late);
     await late;
     assert.deepEqual(calls().map(call => call.request.operation), ["acquire_turn", "release_turn"]);
+  } finally { await session.close(); }
+});
+
+test("mouse button scopes bind motion and release to one gesture while screenshots stay available", async (t) => {
+  for (const mode of ["default", "turn-enabled", "inside-turn"]) {
+    const {client, calls} = setup(t, "ok", {turns: mode !== "default"});
+    const session = client.session(":3");
+    try {
+      const sequence = (input: CtreamTurn) => input.withMouseButton("middle", async held => {
+        await assert.rejects(input.pressKeys("Tab"), /callback handle/);
+        await assert.rejects(session.moveRelative(1, 2), /callback handle/);
+        await assert.rejects(input.withMouseButton("left", () => {}), /already has/);
+        if (mode !== "default") await assert.rejects(session.withTurn(() => {}), /already has/);
+        const receipt = await held.moveRelative(-7, 11);
+        assert.match(receipt?.action_id ?? "", /^[0-9a-f-]{36}$/);
+        assert.equal((await held.screenshot({source: "original"})).width, 2);
+        return (await session.screenshot()).width;
+      });
+      const result = mode === "inside-turn" ? await session.withTurn(sequence) : await sequence(session);
+      assert.equal(result, 1);
+      const requests = calls().map(row => row.request);
+      const edges = mode === "inside-turn" ? requests.slice(1, -1) : requests;
+      const id = edges[0].gesture_id;
+      assert.match(id, /^[0-9a-f-]{36}$/);
+      const scope = mode === "inside-turn" ? {turn_id: "turn-1"} : {};
+      assert.deepEqual(edges, [
+        {operation: "button_down", button: "middle", protocol: "1.0.10", gesture_id: id, ...scope},
+        {operation: "button_move_relative", dx: -7, dy: 11, protocol: "1.0.10", gesture_id: id, ...scope},
+        {operation: "original_screenshot", protocol: "1.0.8"}, {operation: "screenshot"},
+        {operation: "button_up", button: "middle", protocol: "1.0.10", gesture_id: id, ...scope},
+      ]);
+    } finally { await session.close(); }
+  }
+});
+
+test("button handles expire synchronously and queue admitted motion ahead of their release", async (t) => {
+  const {client, calls, lifecycle} = setup(t);
+  const session = client.session(":0");
+  await assert.rejects(Reflect.apply(session.withMouseButton, session, ["bad", () => {}]), TypeError);
+  await assert.rejects(Reflect.apply(session.withMouseButton, session, ["left", null]), TypeError);
+  assert.deepEqual(lifecycle(), []);
+  let old!: CtreamMouseButton;
+  let late!: Promise<void>;
+  let admitted!: Promise<unknown>;
+  try {
+    const holding = session.withMouseButton("right", held => {
+      old = held;
+      admitted = held.moveRelative(0, -1);
+      queueMicrotask(() => { late = assert.rejects(held.moveRelative(1, 0), /scope has ended/); });
+      return 42;
+    });
+    await assert.rejects(session.pressKeys("Tab"), /callback handle/);
+    assert.equal(await holding, 42);
+    await Promise.all([admitted, late]);
+    await session.withMouseButton("left", async () => {
+      await assert.rejects(old.screenshot({source: "original"}), /scope has ended/);
+      await assert.rejects(old.moveRelative(1, 1), /scope has ended/);
+    });
+    const records = calls().map(call => call.request);
+    assert.deepEqual(records.map(event => event.operation), ["button_down", "button_move_relative", "button_up", "button_down", "button_up"]);
+    assert.notEqual(records[0].gesture_id, records[3].gesture_id);
+  } finally { await session.close(); }
+});
+
+test("a failed press skips the callback and cleans up only its gesture without replaying input", async (t) => {
+  for (const mode of ["old_gestures", "uncertain_down"]) {
+    const {client, calls} = setup(t, mode);
+    const session = client.session(":0");
+    try {
+      await assert.rejects(session.withMouseButton("right", () => assert.fail("unexpected callback")),
+        mode === "old_gestures" ? /unknown operation/ : /down outcome unknown/);
+      await session.pressKeys("Tab");
+      const requests = calls().map(call => call.request);
+      assert.deepEqual(requests.map(r => r.operation), ["button_down", "button_up", "press_keys"]);
+      assert.equal(requests[0].gesture_id, requests[1].gesture_id);
+    } finally { await session.close(); }
+  }
+});
+
+test("a disconnected press cannot reopen the transport to release or replay input", async (t) => {
+  const {client, calls, lifecycle} = setup(t, "exit");
+  const session = client.session(":0");
+  await assert.rejects(session.withMouseButton("left", () => assert.fail("unacknowledged press")), /window disappeared/);
+  await assert.rejects(session.moveRelative(1, 1), /window disappeared/);
+  await assert.rejects(session.close(), /window disappeared/);
+  assert.deepEqual(calls().map(row => row.request.operation), ["button_down"]);
+  assert.equal(lifecycle().filter(line => line.startsWith("start")).length, 1);
+});
+
+test("each acknowledged button operation requires a host action ID even without an explicit turn", async (t) => {
+  const sequence = ["button_down", "button_move_relative", "button_up"];
+  for (const [index, operation] of sequence.entries()) {
+    const {client, calls} = setup(t, `missing_id_${operation}`);
+    const session = client.session(":0");
+    await assert.rejects(session.withMouseButton("left", async held => {
+      const receipt = await held.moveRelative(1, -1);
+      assert.match(receipt.action_id, /^[0-9a-f-]{36}$/);
+    }), /action ID from the desktop daemon/);
+    await assert.rejects(session.close(), /action ID from the desktop daemon/);
+    assert.deepEqual(calls().map(row => row.request.operation), sequence.slice(0, index + 1));
+  }
+});
+
+test("ending an enclosing turn while the press is pending revokes the callback and keeps its release bound", async (t) => {
+  const {client, calls} = setup(t, "ok", {turns: true});
+  const session = client.session(":0");
+  let pending!: Promise<void>;
+  try {
+    await session.withTurn(turn => {
+      pending = assert.rejects(turn.withMouseButton("right", () => assert.fail("turn already ended")),
+        error => error instanceof CtreamTurnError && error.code === "stale_turn");
+    });
+    await pending;
+    const requests = calls().map(row => row.request);
+    assert.deepEqual(requests.map(r => r.operation), ["acquire_turn", "button_down", "release_turn", "button_up"]);
+    assert.equal(requests[3].gesture_id, requests[1].gesture_id);
+    assert.equal(requests[3].turn_id, requests[1].turn_id);
+    await session.capabilities();
+  } finally { await session.close(); }
+});
+
+test("callback exceptions release once, and an unconfirmed release closes its connection", async (t) => {
+  for (const [mode, asyncFailure] of [["ok", false], ["uncertain_up", true]] as const) {
+    const {client, calls, lifecycle} = setup(t, mode);
+    const session = client.session(":0");
+    const failure = new Error("callback failed");
+    try {
+      await assert.rejects(session.withMouseButton("left", () => {
+        if (asyncFailure) return Promise.reject(failure);
+        throw failure;
+      }), error => error === failure);
+      assert.deepEqual(calls().map(call => call.request.operation), ["button_down", "button_up"]);
+      if (mode === "uncertain_up") {
+        assert.equal(lifecycle().length, 2);
+        await assert.rejects(session.capabilities(), /closed/);
+      } else {
+        await session.capabilities();
+      }
+    } finally { await session.close(); }
+  }
+  const session = setup(t, "uncertain_up").client.session(":0");
+  await assert.rejects(session.withMouseButton("right", () => 1), /release outcome unknown/);
+  await session.close();
+});
+
+test("a stale release after host takeover preserves the session and never moves the resumed pointer", async (t) => {
+  const {client, calls} = setup(t, "revoked_button");
+  const session = client.session(":0");
+  let old!: CtreamMouseButton;
+  try {
+    await assert.rejects(session.withMouseButton("left", held => {
+      old = held;
+      return held.moveRelative(1, 2);
+    }), e => e instanceof CtreamTurnError && e.code === "input_stopped");
+    await session.withMouseButton("left", async held => {
+      await assert.rejects(old.moveRelative(9, 9), /scope has ended/);
+      await held.moveRelative(3, 4);
+    });
+    const requests = calls().map(call => call.request);
+    assert.deepEqual(requests.map(r => r.operation), ["button_down", "button_move_relative", "button_up",
+      "button_down", "button_move_relative", "button_up"]);
+    assert.notEqual(requests[2].gesture_id, requests[3].gesture_id);
+    assert.deepEqual(requests.map(r => r.gesture_id), [0, 0, 0, 3, 3, 3].map(index => requests[index].gesture_id));
+  } finally { await session.close(); }
+});
+
+test("closing while a mouse button callback waits releases by EOF and a late callback cannot send input", async (t) => {
+  const {client, calls, lifecycle} = setup(t);
+  const session = client.session(":0");
+  let start!: () => void;
+  let finish!: () => void;
+  const started = new Promise<void>(resolve => { start = resolve; });
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const holding = session.withMouseButton("left", async held => {
+    start();
+    await pending;
+    await held.moveRelative(1, 1);
+  });
+  await started;
+  await session.close();
+  assert.equal(lifecycle().length, 2);
+  finish();
+  await assert.rejects(holding, /closed/);
+  assert.deepEqual(calls().map(call => call.request.operation), ["button_down"]);
+});
+
+test("closing sends EOF past a missing button-release acknowledgement and cancels queued work", async (t) => {
+  const {client, calls, lifecycle} = setup(t, "withhold_up", {timeout_ms: 10_000});
+  const session = client.session(":0");
+  let pressed!: () => void;
+  const started = new Promise<void>(resolve => { pressed = resolve; });
+  const holding = assert.rejects(session.withMouseButton("right", pressed), /session is closed/);
+  try {
+    await started;
+    const deadline = Date.now() + 2_000;
+    while (calls().length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(calls()[1]?.request.operation, "button_up");
+    const queued = assert.rejects(session.capabilities(), /session is closed/);
+    await Promise.all([session.close(), holding, queued]);
+    assert.equal(lifecycle().length, 2);
+    assert.deepEqual(calls().map(row => row.request.operation), ["button_down", "button_up"]);
   } finally { await session.close(); }
 });
 

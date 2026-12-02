@@ -1,5 +1,6 @@
-use super::{Join, Membership, Mode, Participant, QUEUE_SIZE, Room, Rooms, checkpoint};
+use super::{Join, Membership, Participant, QUEUE_SIZE, Room, Rooms, checkpoint};
 use crate::daemon::{invalid, observer, write_json};
+use crate::protocol::ObserverEvents;
 use ctream_proto::live::LiveEvent;
 use std::{
   io,
@@ -182,14 +183,14 @@ pub(super) fn subscribe(
   rooms: Rooms,
   sources: Vec<Room>,
   agent_id: String,
-  relative_motion: bool,
+  events: ObserverEvents,
   lane: Option<uuid::Uuid>,
 ) -> io::Result<Observer> {
   observer::validate(&sources, &agent_id)?;
   if let Some(ready) = checkpoint::claim(
     &rooms,
     lane,
-    |saved| matches!(saved, checkpoint::Lane::Observer { sources: old, participant, relative_motion: motion, .. } if *motion == relative_motion && old == &sources && participant.agent_id == agent_id),
+    |saved| matches!(saved, checkpoint::Lane::Observer { sources: old, participant, relative_motion, mouse_buttons, .. } if ObserverEvents::from_flags(*relative_motion, *mouse_buttons) == events && old == &sources && participant.agent_id == agent_id),
   )? {
     let checkpoint::Prepared::Observer(subscription) = ready else {
       unreachable!()
@@ -205,7 +206,7 @@ pub(super) fn subscribe(
     sources,
     participant,
     uuid::Uuid::new_v4().to_string(),
-    relative_motion,
+    events,
     lane,
     false,
   )
@@ -216,12 +217,12 @@ pub(super) fn prepare_observer(
   sources: Vec<Room>,
   participant: Participant,
   capability: String,
-  relative_motion: bool,
+  events: ObserverEvents,
   lane: Option<uuid::Uuid>,
   restoring: bool,
 ) -> io::Result<Observer> {
   observer::validate(&sources, &participant.agent_id)?;
-  let (output, events) = mpsc::channel(QUEUE_SIZE);
+  let (output, receiver) = mpsc::channel(QUEUE_SIZE);
   let evicted = Arc::new(Notify::new());
   let mut memberships = Vec::with_capacity(sources.len());
   for (source, room) in sources.iter().enumerate() {
@@ -231,11 +232,7 @@ pub(super) fn prepare_observer(
         room: room.clone(),
         participant: participant.clone(),
         subscribe: true,
-        mode: if relative_motion {
-          Mode::ObservedMotion
-        } else {
-          Mode::Observed
-        },
+        mode: events.into(),
       },
       Events::Multiple {
         source,
@@ -252,9 +249,10 @@ pub(super) fn prepare_observer(
       sources,
       participant,
       capability,
-      relative_motion,
+      relative_motion: events != ObserverEvents::Basic,
+      mouse_buttons: events == ObserverEvents::MouseButtons,
     })?;
-  Ok((owner, events, evicted))
+  Ok((owner, receiver, evicted))
 }
 
 #[cfg(test)]
@@ -269,7 +267,7 @@ async fn serve(
     rooms,
     sources,
     agent_id,
-    false,
+    ObserverEvents::Basic,
     read,
     write,
     &super::lane::Gate::legacy(),
@@ -281,14 +279,13 @@ pub(super) async fn serve_lane(
   rooms: Rooms,
   sources: Vec<Room>,
   agent_id: String,
-  relative_motion: bool,
+  events: ObserverEvents,
   mut read: impl AsyncRead + Unpin,
   mut write: impl AsyncWrite + Unpin,
   gate: &super::lane::Gate,
 ) -> io::Result<()> {
   use super::lane::Phase;
-  let (owner, mut events, evicted) =
-    subscribe(rooms, sources, agent_id, relative_motion, gate.id())?;
+  let (owner, mut events, evicted) = subscribe(rooms, sources, agent_id, events, gate.id())?;
   let send = async {
     if !gate.resumed() {
       write_json(&mut write, &owner.capability).await?;
@@ -326,6 +323,7 @@ pub(super) async fn serve_lane(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::daemon::Mode;
   use crate::daemon::{EVENT_LIMIT, read_json};
   use ctream_proto::{Target, live::LiveAction};
   use tokio::{

@@ -70,7 +70,7 @@ export function cli(options: CtreamOptions) {
     },
 
     watch(target: string, window_id?: string, {protocol = turns ? "1.0.7" : "1.0.5"}: WatchOptions = {}): CtreamWatch {
-      if (protocol !== "1.0.5" && protocol !== "1.0.7" && protocol !== "1.0.9") {
+      if (protocol !== "1.0.5" && protocol !== "1.0.7" && protocol !== "1.0.9" && protocol !== "1.0.10") {
         throw new TypeError("unsupported ctream watch protocol");
       }
       const args = ["watch", target, "--agent-id", agentId];

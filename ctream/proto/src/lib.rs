@@ -9,7 +9,16 @@ pub use video::{
   VideoCapabilities, VideoCodec, VideoInfo, VideoOptions, VideoQuality, VideoRequest, VideoStarted,
 };
 
-pub const VERSION: &str = EXTENDED_INPUT_VERSION;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+  Left = 1,
+  Middle = 2,
+  Right = 3,
+}
+
+pub const VERSION: &str = MOUSE_GESTURE_VERSION;
+pub const MOUSE_GESTURE_VERSION: &str = "1.1.22";
 pub const EXTENDED_INPUT_VERSION: &str = "1.1.21";
 pub const ORIGINAL_SCREENSHOT_VERSION: &str = "1.1.20";
 pub const DAEMON_VERSION: &str = "1.1.19";

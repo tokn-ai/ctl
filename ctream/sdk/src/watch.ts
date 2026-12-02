@@ -9,7 +9,7 @@ const SHUTDOWN_MS = 5_000;
 const BUN_BACKLOG_LIMIT = 1024 * 1024;
 
 export interface WatchOptions {
-  /** Defaults to 1.0.5, or 1.0.7 with turns enabled. Select 1.0.9 for relative pointer actions and turn notifications. */
+  /** Defaults to 1.0.5, or 1.0.7 with turns enabled. 1.0.9 adds relative motion. 1.0.10 also reports held mouse button edges. */
   protocol?: WatchProtocol;
 }
 

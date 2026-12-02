@@ -304,6 +304,7 @@ fn host_session_dispatches_typed_requests_and_negotiates_action_receipts() {
     fn dispatch(&mut self, _: Option<&str>, action: Mutation) -> io::Result<String> {
       match action {
         Mutation::PressKeys { keys } if keys == ["a"] => Ok("applied".to_owned()),
+        Mutation::ButtonDown { .. } => Ok("pressed".to_owned()),
         Mutation::TypeText { text } if text == "private" => Err(io::Error::other(ActionFailure {
           action_id: "refused".to_owned(),
           source: io::Error::new(
@@ -319,7 +320,11 @@ fn host_session_dispatches_typed_requests_and_negotiates_action_receipts() {
     }
   }
 
-  let input = b"{\"operation\":\"press_keys\",\"keys\":[\"a\"]}\n{\"operation\":\"type_text\",\"text\":\"private\"}\n";
+  let input = br#"{"operation":"press_keys","keys":["a"]}
+{"operation":"type_text","text":"private"}
+{"operation":"button_down","button":"left","protocol":"1.0.10","gesture_id":"00000000-0000-4000-8000-000000000001"}
+{"operation":"press_keys","keys":["a"]}
+"#;
   for protocol in [
     SessionProtocol::Attributed,
     SessionProtocol::Turns,
@@ -359,6 +364,8 @@ fn host_session_dispatches_typed_requests_and_negotiates_action_receipts() {
       replies[1].get("action_id").and_then(Value::as_str),
       receipts.then_some("refused")
     );
+    assert_eq!(replies[2]["action_id"], "pressed");
+    assert_eq!(replies[3], replies[0]);
     assert!(!String::from_utf8(output).unwrap().contains("private"));
   }
 }
@@ -398,6 +405,50 @@ fn extended_input_requires_the_request_version_and_a_host_authority() {
       .kind(),
       io::ErrorKind::Unsupported
     );
+  }
+}
+
+#[test]
+fn mouse_button_requests_require_an_identified_scope_and_redact_it_from_watch() {
+  let id = uuid::Uuid::new_v4();
+  for (operation, fields, public) in [
+    (
+      "button_down",
+      json!({"button":"right"}),
+      json!({"operation":"button_down","button":"right"}),
+    ),
+    (
+      "button_move_relative",
+      json!({"dx":-4,"dy":3}),
+      json!({"operation":"move_relative","dx":-4,"dy":3}),
+    ),
+    (
+      "button_up",
+      json!({"button":"right"}),
+      json!({"operation":"button_up","button":"right"}),
+    ),
+  ] {
+    let mut wire = fields;
+    wire["operation"] = json!(operation);
+    wire["protocol"] = json!("1.0.10");
+    wire["gesture_id"] = json!(id);
+    let mutation: Mutation = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(mutation.overlay()).unwrap(), public);
+    assert_eq!(serde_json::to_value(&mutation).unwrap(), wire);
+    let error = run(
+      &Client::new(Agent::default()),
+      Target::X11(1),
+      None,
+      serde_json::to_vec(&wire).unwrap().as_slice(),
+      io::sink(),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    let mut older = wire.clone();
+    older["protocol"] = json!("1.0.9");
+    assert!(serde_json::from_value::<Request>(older).is_err());
+    wire["gesture_id"] = json!("wrong");
+    assert!(serde_json::from_value::<Request>(wire).is_err());
   }
 }
 

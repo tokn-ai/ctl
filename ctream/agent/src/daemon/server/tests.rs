@@ -510,31 +510,52 @@ fn extended_watchers_track_desktop_leases_and_legacy_watchers_keep_prior_records
 }
 
 #[test]
-fn only_negotiated_observers_receive_relative_motion_and_old_observers_stay_connected() {
+fn observers_receive_only_the_pointer_events_negotiated_on_their_lane() {
   let rooms = Rooms::default();
   let actor = controller(&rooms, "windows-1", None);
   let (_old, mut old) = observer(&rooms, "windows-1", None, Mode::Observed);
-  let (_new, mut new) = observer(&rooms, "windows-1", None, Mode::ObservedMotion);
+  let (_motion, mut relative) = observer(&rooms, "windows-1", None, Mode::ObservedMotion);
+  let (_buttons, mut buttons) = observer(&rooms, "windows-1", None, Mode::ObservedButtons);
   while old.try_recv().is_ok() {}
-  while new.try_recv().is_ok() {}
+  while relative.try_recv().is_ok() {}
+  while buttons.try_recv().is_ok() {}
   let motion = LiveAction::MoveRelative { dx: -42, dy: 17 };
   assert!(actor.publish(motion).is_err());
   let id = Uuid::new_v4().to_string();
   actor.publish_recorded(motion, Some(id.clone())).unwrap();
-  assert!(
-    matches!(new.try_recv().unwrap().as_ref(), LiveEvent::Action { action, action_id: Some(receipt), .. } if *action == motion && receipt == &id)
-  );
-  assert!(old.try_recv().is_err());
+  for watcher in [&mut relative, &mut buttons] {
+    assert!(
+      matches!(watcher.try_recv().unwrap().as_ref(), LiveEvent::Action { action, action_id: Some(receipt), .. } if *action == motion && receipt == &id)
+    );
+  }
+  for edge in [
+    LiveAction::ButtonDown {
+      button: ctream_proto::MouseButton::Left,
+    },
+    LiveAction::ButtonUp {
+      button: ctream_proto::MouseButton::Left,
+    },
+  ] {
+    assert!(actor.publish(edge).is_err());
+    let id = Uuid::new_v4().to_string();
+    actor.publish_recorded(edge, Some(id.clone())).unwrap();
+    assert!(
+      matches!(buttons.try_recv().unwrap().as_ref(), LiveEvent::Action { action, action_id: Some(receipt), .. } if *action == edge && receipt == &id)
+    );
+  }
+  assert!(old.try_recv().is_err() && relative.try_recv().is_err());
   actor
     .publish_recorded(LiveAction::PressKeys {}, Some(Uuid::new_v4().to_string()))
     .unwrap();
-  assert!(matches!(
-    old.try_recv().unwrap().as_ref(),
-    LiveEvent::Action {
-      action: LiveAction::PressKeys {},
-      ..
-    }
-  ));
+  for watcher in [&mut old, &mut relative, &mut buttons] {
+    assert!(matches!(
+      watcher.try_recv().unwrap().as_ref(),
+      LiveEvent::Action {
+        action: LiveAction::PressKeys {},
+        ..
+      }
+    ));
+  }
 }
 
 #[test]

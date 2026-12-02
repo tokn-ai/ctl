@@ -52,6 +52,27 @@ impl Peer {
 fn child() -> io::Result<()> {
   match std::env::var("CTREAM_TEST_TURN_ROLE").as_deref() {
     Ok("daemon") => run_daemon(),
+    Ok("probe-old-daemon") => {
+      use crate::desktop_input::InputRequest;
+      use ctream_client::sdk::{MouseGestureProtocol, Mutation};
+      let mut owner =
+        Authority::connect(Target::X11(0), None, "agent", &Uuid::new_v4().to_string())?;
+      let turn = owner.acquire(30_000)?;
+      let request = InputRequest::Sdk {
+        action: Mutation::ButtonDown {
+          protocol: MouseGestureProtocol::V1_0_10,
+          button: ctream_proto::MouseButton::Left,
+          gesture_id: Uuid::new_v4(),
+        },
+      };
+      assert_eq!(
+        owner.execute(Some(&turn), request).unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+      );
+      // This capability belongs to the same live (pre-probe) controller.
+      owner.release(&turn)?;
+      owner.close()
+    }
     Ok("driver") => {
       let target = Target::MacosDesktop;
       let window = Some("macos-42-9");
@@ -76,6 +97,32 @@ fn child() -> io::Result<()> {
     Ok(role) => linux::child(role),
     _ => Ok(()),
   }
+}
+
+#[tokio::test]
+async fn an_old_daemon_rejects_only_the_probe_and_keeps_the_original_control_lane() -> io::Result<()>
+{
+  let dir = tempfile::Builder::new().prefix("mouse-").tempdir()?;
+  use std::os::unix::fs::PermissionsExt;
+  fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+  let listener = tokio::net::UnixListener::bind(dir.path().join("v2.sock"))?;
+  let mut client = Peer::spawn(dir.path(), "probe-old-daemon")?;
+  let (socket, _) = timeout(IO_TIMEOUT, listener.accept()).await??;
+  let service = tokio::spawn(async move {
+    let generation = handoff::Generation::default();
+    handoff::route(socket, &generation).await
+  });
+  let (probe, _) = timeout(IO_TIMEOUT, listener.accept()).await??;
+  let mut probe = BufReader::new(probe);
+  let opening: serde_json::Value = timeout(IO_TIMEOUT, read_json(&mut probe, CONTROL_LIMIT))
+    .await??
+    .unwrap();
+  assert_eq!(opening["maintenance"]["operation"], "enable_mouse_buttons");
+  // An earlier daemon's strict maintenance decoder closes this socket.
+  drop(probe);
+  timeout(IO_TIMEOUT, service).await?.unwrap()?;
+  assert!(client.0.wait()?.success());
+  Ok(())
 }
 
 fn until<T>(mut check: impl FnMut() -> Option<T>) -> io::Result<T> {

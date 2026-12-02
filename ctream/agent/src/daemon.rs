@@ -11,7 +11,7 @@ mod generation;
 mod observer;
 mod rollback;
 mod transport;
-pub use authority::{Authority, Delegate};
+pub use authority::{Authority, Delegate, DisconnectGuard};
 pub use generation::{set_input_stopped, standby, status, upgrade};
 pub use observer::{SourceControl, SourceEvent, SourceObserver};
 #[cfg(target_os = "linux")]
@@ -84,12 +84,27 @@ enum Mode {
   Turns,
   Observed,
   ObservedMotion,
+  ObservedButtons,
   Authority,
+}
+
+impl From<crate::protocol::ObserverEvents> for Mode {
+  fn from(events: crate::protocol::ObserverEvents) -> Self {
+    use crate::protocol::ObserverEvents;
+    match events {
+      ObserverEvents::Basic => Self::Observed,
+      ObserverEvents::RelativeMotion => Self::ObservedMotion,
+      ObserverEvents::MouseButtons => Self::ObservedButtons,
+    }
+  }
 }
 
 impl Mode {
   fn confirmed(&self) -> bool {
-    matches!(self, Self::Observed | Self::ObservedMotion)
+    matches!(
+      self,
+      Self::Observed | Self::ObservedMotion | Self::ObservedButtons
+    )
   }
 
   fn turns(&self) -> bool {
@@ -124,6 +139,8 @@ enum Opening {
     observe_sources: Vec<Room>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     relative_motion: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mouse_buttons: bool,
     agent_id: String,
   },
   AttachControl {
@@ -369,6 +386,28 @@ pub fn serve_motion_observer(
       true,
       Mode::ObservedMotion,
     )?,
+    input,
+    output,
+  )
+}
+
+pub fn serve_room(
+  protocol: crate::protocol::RoomProtocol,
+  target: Target,
+  window: Option<&str>,
+  agent_id: &str,
+  session_id: &str,
+  input: impl Read + Send + 'static,
+  output: impl Write,
+) -> io::Result<()> {
+  use crate::protocol::RoomProtocol;
+  let mode = match protocol {
+    RoomProtocol::Legacy => Mode::Legacy,
+    RoomProtocol::Turns => Mode::Turns,
+    RoomProtocol::Confirmed(events) => events.into(),
+  };
+  serve_mode(
+    Join::new(target, window, agent_id, session_id, true, mode)?,
     input,
     output,
   )

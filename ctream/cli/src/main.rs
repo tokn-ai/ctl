@@ -32,7 +32,9 @@ Operations: capabilities, screenshot, move, click, drag, scroll, press_keys,
 Named sessions also accept original_screenshot with the request field
 protocol set to 1.0.8 for a native-resolution PNG. Request protocol 1.0.9 adds
 move_relative (dx, dy) and hold_keys (keys, duration_ms). Start watch with
---protocol 1.0.9 to receive relative motion events.
+--protocol 1.0.9 to receive relative motion events. Request protocol 1.0.10
+adds button_down, button_move_relative and button_up with a gesture_id. Watch
+with --protocol 1.0.10 to receive confirmed mouse button events as well.
 
 Use :DISPLAY for X11, wayland-N for Wayland, windows-N for one Windows display,
 windows for the Windows desktop, or macos for windows in a macOS session.";
@@ -74,6 +76,10 @@ fn invalid(message: &str) -> io::Error {
 
 fn sdk_mode(command: &str, protocol: Option<&str>, agent_id: Option<String>) -> io::Result<Mode> {
   match (command, protocol, agent_id) {
+    ("watch", Some("1.0.10"), id) => Ok(Mode::TurnWatch(
+      id.unwrap_or_else(generate_agent_id),
+      ctream_proto::MOUSE_GESTURE_VERSION,
+    )),
     ("watch", Some("1.0.9"), id) => Ok(Mode::TurnWatch(
       id.unwrap_or_else(generate_agent_id),
       ctream_proto::EXTENDED_INPUT_VERSION,
@@ -503,6 +509,24 @@ mod tests {
     assert!(matches!(named.operation, Operation::Sdk(Mode::Named(id), ..) if id == "Worker_1"));
     let once = parse(args(&["do", ":1"])).unwrap().unwrap();
     assert!(matches!(once.operation, Operation::Sdk(Mode::Once, ..)));
+  }
+
+  #[test]
+  fn mouse_button_watch_selects_the_new_host_observer_contract() {
+    let options = parse(args(&[
+      "watch",
+      ":1",
+      "--agent-id",
+      "observer",
+      "--protocol",
+      "1.0.10",
+    ]))
+    .unwrap()
+    .unwrap();
+    assert!(matches!(options.operation,
+      Operation::Sdk(Mode::TurnWatch(id, ctream_proto::MOUSE_GESTURE_VERSION), Target::X11(1), None)
+        if id == "observer"
+    ));
   }
 
   #[test]

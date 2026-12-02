@@ -43,10 +43,32 @@ pub enum InputProtocol {
   V1_0_9,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub enum MouseGestureProtocol {
+  #[serde(rename = "1.0.10")]
+  V1_0_10,
+}
+
 /// A complete input request for a selected display or window.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Mutation {
+  ButtonDown {
+    protocol: MouseGestureProtocol,
+    gesture_id: uuid::Uuid,
+    button: MouseButton,
+  },
+  ButtonMoveRelative {
+    protocol: MouseGestureProtocol,
+    gesture_id: uuid::Uuid,
+    dx: i32,
+    dy: i32,
+  },
+  ButtonUp {
+    protocol: MouseGestureProtocol,
+    gesture_id: uuid::Uuid,
+    button: MouseButton,
+  },
   MoveRelative {
     protocol: InputProtocol,
     dx: i32,
@@ -287,6 +309,13 @@ fn normalized(point: Point, [width, height]: [u32; 2]) -> [f32; 2] {
 }
 
 impl Mutation {
+  pub fn is_mouse_gesture(&self) -> bool {
+    matches!(
+      self,
+      Self::ButtonDown { .. } | Self::ButtonMoveRelative { .. } | Self::ButtonUp { .. }
+    )
+  }
+
   pub fn operation(&self) -> &'static str {
     match self {
       Self::HoldKeys { .. } => "hold_keys",
@@ -297,7 +326,11 @@ impl Mutation {
   /// Public overlay metadata. Text, key names, and accessibility arguments stay private.
   pub fn overlay(&self) -> LiveAction {
     match self {
-      Self::MoveRelative { dx, dy, .. } => LiveAction::MoveRelative { dx: *dx, dy: *dy },
+      Self::ButtonDown { button, .. } => LiveAction::ButtonDown { button: *button },
+      Self::ButtonUp { button, .. } => LiveAction::ButtonUp { button: *button },
+      Self::MoveRelative { dx, dy, .. } | Self::ButtonMoveRelative { dx, dy, .. } => {
+        LiveAction::MoveRelative { dx: *dx, dy: *dy }
+      }
       Self::Move { point, size } => LiveAction::Move {
         point: normalized(*point, *size),
       },
@@ -338,7 +371,19 @@ impl Mutation {
     check: impl Fn() -> io::Result<()>,
   ) -> io::Result<()> {
     match self {
-      Self::MoveRelative { dx, dy, .. } => execution.with_controls(|c| c.move_relative(dx, dy)),
+      Self::ButtonDown { button, .. } => execution.with_controls(|c| {
+        check()?;
+        c.set_mouse_button(button, true)
+      }),
+      Self::ButtonUp { button, .. } => execution.with_controls(|c| {
+        check()?;
+        c.set_mouse_button(button, false)
+      }),
+      Self::MoveRelative { dx, dy, .. } | Self::ButtonMoveRelative { dx, dy, .. } => execution
+        .with_controls(|c| {
+          check()?;
+          c.move_relative(dx, dy)
+        }),
       Self::HoldKeys {
         keys, duration_ms, ..
       } => execution.with_controls(|c| c.hold_keys_interruptible(&keys, duration_ms, check)),
@@ -377,12 +422,16 @@ fn execute<T: Transport>(
 ) -> io::Result<Response> {
   match request {
     Request::Observe(read) => observe(execution, read),
-    Request::Input(Mutation::MoveRelative { .. } | Mutation::HoldKeys { .. }) => {
-      Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "extended input requires a host-attributed session",
-      ))
-    }
+    Request::Input(
+      Mutation::MoveRelative { .. }
+      | Mutation::HoldKeys { .. }
+      | Mutation::ButtonDown { .. }
+      | Mutation::ButtonMoveRelative { .. }
+      | Mutation::ButtonUp { .. },
+    ) => Err(io::Error::new(
+      io::ErrorKind::Unsupported,
+      "extended input requires a host-attributed session",
+    )),
     Request::Input(action) => mutation(record, action.overlay(), || {
       action.apply_to(execution, || Ok(()))
     }),
@@ -480,7 +529,7 @@ pub fn run_host_session<T: Transport>(
     input,
     output,
     protocol,
-    |automation, line| {
+    |automation, line, reply_protocol| {
       let mut value: serde_json::Value = serde_json::from_slice(line)?;
       if protocol != SessionProtocol::Attributed
         && matches!(
@@ -524,7 +573,16 @@ pub fn run_host_session<T: Transport>(
         }
         Request::Observe(read) => observe(&mut Execution::Live(automation), read),
         Request::Input(action) => {
-          automation.prepare_remote_action()?;
+          if action.is_mouse_gesture() {
+            // These requests opt in individually, even on the default named session.
+            *reply_protocol = SessionProtocol::Daemon;
+          }
+          if matches!(action, Mutation::ButtonUp { .. }) {
+            // A failed capture must not prevent release of a physical button.
+            automation.after_action();
+          } else {
+            automation.prepare_remote_action()?;
+          }
           authority
             .dispatch(turn_id.as_deref(), action)
             .map(Response::Applied)
@@ -577,7 +635,7 @@ pub fn run_participant_session<T: Transport>(
     input,
     output,
     SessionProtocol::Attributed,
-    |automation, line| {
+    |automation, line, _| {
       execute(
         &mut Execution::Live(automation),
         serde_json::from_slice(line)?,
@@ -594,7 +652,7 @@ fn session_loop<T: Transport>(
   input: impl Read,
   mut output: impl Write,
   protocol: SessionProtocol,
-  mut process: impl FnMut(&mut Automation<T>, &[u8]) -> io::Result<Response>,
+  mut process: impl FnMut(&mut Automation<T>, &[u8], &mut SessionProtocol) -> io::Result<Response>,
 ) -> io::Result<()> {
   let mut automation = select(client, target, window_id).automation()?;
   let mut reader = BufReader::new(input);
@@ -615,12 +673,13 @@ fn session_loop<T: Transport>(
         "expected a newline after at most 64 KiB",
       ));
     }
-    let result = process(&mut automation, &line);
+    let mut reply_protocol = protocol;
+    let result = process(&mut automation, &line, &mut reply_protocol);
     let reply = match result {
       Ok(Response::Applied(id)) => Reply::Success {
         ok: true,
         result: Response::Done,
-        action_id: (protocol == SessionProtocol::Daemon).then_some(id),
+        action_id: (reply_protocol == SessionProtocol::Daemon).then_some(id),
       },
       Ok(result) => Reply::Success {
         ok: true,
@@ -636,14 +695,14 @@ fn session_loop<T: Transport>(
           .unwrap_or(&error)
           .get_ref()
           .and_then(|e| e.downcast_ref::<ctream_proto::live::TurnError>())
-          .filter(|_| protocol != SessionProtocol::Attributed);
+          .filter(|_| reply_protocol != SessionProtocol::Attributed);
         Reply::Failure {
           ok: false,
           error: error.to_string(),
           code: turn.map(|e| e.code.clone()),
           owner_id: turn.and_then(|e| e.owner_id.clone()),
           action_id: failure
-            .filter(|_| protocol == SessionProtocol::Daemon)
+            .filter(|_| reply_protocol == SessionProtocol::Daemon)
             .map(|failure| failure.action_id.clone()),
         }
       }

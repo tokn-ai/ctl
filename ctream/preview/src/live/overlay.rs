@@ -50,6 +50,8 @@ impl Member {
 
   fn apply(&mut self, action: LiveAction, now: Instant) {
     let activity = match action {
+      LiveAction::ButtonDown { .. } => "Pressed mouse button",
+      LiveAction::ButtonUp { .. } => "Released mouse button",
       LiveAction::MoveRelative { .. } => {
         self.point = None;
         "Moved pointer"
@@ -433,6 +435,23 @@ mod tests {
     assert_eq!(roster.members.len(), 1);
     roster.apply(snapshot, now);
     assert!(roster.holder.is_none());
+  }
+
+  #[test]
+  fn a_positionless_button_action_is_transient_activity() {
+    let mut member = Member::new(Participant {
+      agent_id: "operator".into(),
+      participant_id: "session".into(),
+    });
+    let now = Instant::now();
+    let button = ctream_proto::MouseButton::Left;
+    member.apply(LiveAction::ButtonDown { button }, now);
+    assert_eq!(member.activity, Some(("Pressed mouse button", now)));
+    assert!(!member.down);
+    assert!(member.point.is_none());
+    member.apply(LiveAction::ButtonUp { button }, now);
+    assert_eq!(member.activity, Some(("Released mouse button", now)));
+    assert!(member.pulse.is_none());
   }
 
   #[test]

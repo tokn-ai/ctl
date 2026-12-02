@@ -51,6 +51,8 @@ pub(in crate::daemon) enum Stream {
 }
 
 pub(in crate::daemon) struct Lane {
+  id: Uuid,
+  mouse_buttons: bool,
   io: DuplexStream,
   pump: JoinHandle<()>,
   failure: Failure,
@@ -63,6 +65,27 @@ impl Drop for Lane {
 }
 
 impl Stream {
+  pub(in crate::daemon) async fn enable_mouse_buttons(&mut self) -> io::Result<()> {
+    let Self::Lane(lane) = self else {
+      return Err(generation::mouse_buttons_unsupported());
+    };
+    if !lane.mouse_buttons {
+      generation::enable_mouse_buttons(lane.id).await?;
+      lane.mouse_buttons = true;
+    }
+    Ok(())
+  }
+
+  pub(in crate::daemon) fn abort_handle(&self) -> io::Result<tokio::task::AbortHandle> {
+    match self {
+      Self::Lane(lane) => Ok(lane.pump.abort_handle()),
+      Self::Legacy(_) => Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "held mouse buttons require a daemon with resumable control lanes",
+      )),
+    }
+  }
+
   pub(in crate::daemon) fn reply_deadline(&self, normal: Duration) -> ReplyDeadline {
     let epoch = match self {
       Self::Legacy(_) => None,
@@ -225,6 +248,8 @@ async fn open(executable: Option<PathBuf>, existing_only: bool) -> io::Result<St
           }
         });
         return Ok(Stream::Lane(Lane {
+          id: lane,
+          mouse_buttons: false,
           io: client,
           pump,
           failure,

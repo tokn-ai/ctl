@@ -48,13 +48,7 @@ impl Point {
   }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MouseButton {
-  Left = 1,
-  Middle = 2,
-  Right = 3,
-}
+pub use ctream_proto::MouseButton;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -161,6 +155,18 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Controls<R, W> {
   pub fn move_relative(&mut self, dx: i32, dy: i32) -> io::Result<()> {
     self.require_synchronized()?;
     self.send(|input| input.move_relative(dx, dy))
+  }
+
+  /// Press or release at the current host pointer on a synchronized worker.
+  pub fn set_mouse_button(&mut self, button: MouseButton, pressed: bool) -> io::Result<()> {
+    self.require_synchronized()?;
+    self.send(|input| {
+      if pressed {
+        // Window drivers need a target-local position even for a first press.
+        input.move_relative(0, 0)?;
+      }
+      input.button(button as u8, pressed)
+    })
   }
 
   fn require_synchronized(&self) -> io::Result<()> {

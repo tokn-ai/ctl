@@ -78,6 +78,7 @@ impl Controller {
     Ok(LaneState {
       driver: Some(self.driver.park()?),
       expired_hold: self.expired_hold,
+      ..LaneState::default()
     })
   }
 
@@ -91,10 +92,12 @@ impl Controller {
 
   fn expire(&mut self) -> io::Result<()> {
     if self.deadline().is_some_and(|t| t <= Instant::now()) {
-      let held = self.driver.raw_held();
-      self.driver.reset_raw()?;
+      let raw_held = self.driver.raw_held();
+      self.driver.release_held()?;
       self.held_until = None;
-      self.expired_hold |= held && self.turn.is_none();
+      // Legacy viewer batches lack scope IDs. Discard the next delayed
+      // batch. A scoped SDK continuation is always checked against its UUID.
+      self.expired_hold |= raw_held && self.turn.is_none();
       if self
         .turn
         .as_ref()
@@ -119,8 +122,8 @@ impl Controller {
       }
       Command::Release { turn_id } => {
         if self.turn.as_ref().is_some_and(|t| t.token == turn_id) {
-          if self.driver.raw_held() {
-            self.driver.reset_raw()?;
+          if self.driver.input_held() {
+            self.driver.release_held()?;
           }
           self.held_until = None;
           self.turn = None;
@@ -163,6 +166,10 @@ impl Controller {
         code: "stale_turn".into(),
         owner_id: None,
       }
+    } else if let Some(TurnError { code, owner_id }) =
+      self.driver.scope_conflict(&request, &self.member.id)
+    {
+      Reply::Conflict { code, owner_id }
     } else {
       self.member.admit_at(turn_id.clone(), epoch)
     };
@@ -187,14 +194,25 @@ impl Controller {
         .start(label, self.target, window, operation, turn_ref)?;
       let overlay = self.driver.overlay(&request);
       let key = self.member.key.as_deref().expect("registered controller");
+      let held_until = self.held_until;
       let result = self.driver.execute(request, || {
         self
           .member
           .rooms
-          .check_input(key, epoch, turn_id.as_deref())
+          .check_input(key, epoch, turn_id.as_deref())?;
+        if held_until.is_some_and(|end| end <= Instant::now()) {
+          return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            TurnError {
+              code: "stale_turn".into(),
+              owner_id: None,
+            },
+          ));
+        }
+        Ok(())
       });
       let outcome = Outcome::from_result(&result);
-      if self.driver.raw_held() {
+      if self.driver.input_held() {
         self
           .held_until
           .get_or_insert_with(|| Instant::now() + Duration::from_millis(MAX_TURN_MS));
@@ -221,6 +239,12 @@ impl Controller {
         Err(error) => Ok(Reply::action_error(action_id, error)),
       }
     })();
+    if !matches!(&result, Ok(Reply::Ok { .. })) {
+      let _ = self.driver.abort_sdk_hold();
+      if !self.driver.input_held() {
+        self.held_until = None;
+      }
+    }
     self.member.command(Command::Finish {});
     result
   }
@@ -270,7 +294,7 @@ pub(super) async fn serve(
         loop {
           let (deadline, can_park) = {
             let state = controller.lock().unwrap();
-            (state.deadline(), !state.driver.raw_held())
+            (state.deadline(), !state.driver.input_held())
           };
           let expiry = async {
             match deadline {
@@ -316,6 +340,14 @@ pub(super) async fn serve(
         close_requested = true;
         break;
       }
+      if command.needs_mouse_buttons() && !gate.mouse_buttons() {
+        write_json(
+          writer,
+          &Reply::invalid("mouse buttons require a negotiated controller lane"),
+        )
+        .await?;
+        continue;
+      }
       // Private control lanes are request/response: until the reply, the next
       // read can only be an EOF, transport failure, or a protocol violation.
       // Wake queued admission immediately. Work already admitted retains its
@@ -360,7 +392,7 @@ pub(super) async fn serve(
       .map_err(|_| invalid("controller still executing"))?
       .into_inner()
       .unwrap();
-    owner.driver.reset_raw()
+    owner.driver.stop_input()
   })
   .await;
   result.and(cleanup)?;

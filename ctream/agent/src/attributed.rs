@@ -1,6 +1,6 @@
 //! Host-side SDK adapter. The daemon owns all input and its audit lifecycle.
 use ctream_agent::{
-  daemon::Authority,
+  daemon::{Authority, DisconnectGuard},
   desktop_input::{DesktopTransport, InputRequest},
 };
 use ctream_client::{
@@ -8,7 +8,13 @@ use ctream_client::{
   sdk::{self, Mutation, SessionAuthority, SessionProtocol},
 };
 use ctream_proto::Target;
-use std::io;
+use std::{
+  io,
+  sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  },
+};
 use tokio::sync::watch;
 
 mod input;
@@ -41,6 +47,8 @@ pub(super) fn serve_with(
   let mut controller = Controller {
     authority,
     input_saturated: input.saturated,
+    held_button: None,
+    input_interrupted: Arc::default(),
   };
   let session = sdk::run_host_session(
     &client,
@@ -51,7 +59,24 @@ pub(super) fn serve_with(
     protocol,
     &mut controller,
   );
-  session.and(controller.authority.close())?;
+  // A public EOF can already have closed the private lane while stdout was
+  // blocked. This is a successful caller-initiated disconnect.
+  let closed = controller.authority.close().or_else(|error| {
+    if controller.input_interrupted.load(Ordering::Acquire)
+      && matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof
+          | io::ErrorKind::BrokenPipe
+          | io::ErrorKind::ConnectionReset
+          | io::ErrorKind::NotConnected
+      )
+    {
+      Ok(())
+    } else {
+      Err(error)
+    }
+  });
+  session.and(closed)?;
   input
     .reader
     .join()
@@ -62,6 +87,8 @@ pub(super) fn serve_with(
 struct Controller {
   authority: Authority,
   input_saturated: watch::Receiver<bool>,
+  held_button: Option<(uuid::Uuid, DisconnectGuard)>,
+  input_interrupted: Arc<AtomicBool>,
 }
 
 impl SessionAuthority for Controller {
@@ -76,10 +103,36 @@ impl SessionAuthority for Controller {
     self.authority.acquire(ttl_ms)
   }
   fn release(&mut self, token: &str) -> io::Result<()> {
-    self.authority.release(token)
+    self.authority.release(token)?;
+    self.held_button.take();
+    Ok(())
   }
   fn dispatch(&mut self, token: Option<&str>, action: Mutation) -> io::Result<String> {
-    if matches!(action, Mutation::HoldKeys { .. }) {
+    if let Mutation::ButtonDown { gesture_id, .. } = action {
+      let mut input = self.input_saturated.clone();
+      let interrupted = self.input_interrupted.clone();
+      let guard = self.authority.interrupt_on_disconnect(async move {
+        let _ = input.wait_for(|full| *full).await;
+        interrupted.store(true, Ordering::Release);
+      })?;
+      let receipt = self
+        .authority
+        .execute(token, InputRequest::Sdk { action })?;
+      self.held_button = Some((gesture_id, guard));
+      Ok(receipt)
+    } else if let Mutation::ButtonUp { gesture_id, .. } = action {
+      let receipt = self
+        .authority
+        .execute(token, InputRequest::Sdk { action })?;
+      if self
+        .held_button
+        .as_ref()
+        .is_some_and(|(id, _)| *id == gesture_id)
+      {
+        self.held_button.take();
+      }
+      Ok(receipt)
+    } else if matches!(action, Mutation::HoldKeys { .. }) {
       self
         .authority
         .execute_until(token, InputRequest::Sdk { action }, async {

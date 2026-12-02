@@ -1,6 +1,6 @@
-import { isInt32, record, validAgentId } from "./model.js";
+import { type Button, isButton, isInt32, record, validAgentId } from "./model.js";
 
-export type WatchProtocol = "1.0.5" | "1.0.7" | "1.0.9";
+export type WatchProtocol = "1.0.5" | "1.0.7" | "1.0.9" | "1.0.10";
 
 export interface LiveParticipant {
   participant_id: string;
@@ -13,6 +13,7 @@ type LivePoint = [x: number, y: number];
 export type LiveAction =
   | {operation: "move" | "click" | "scroll" | "pointer_down" | "pointer_up"; point: LivePoint}
   | {operation: "move_relative"; dx: number; dy: number}
+  | {operation: "button_down" | "button_up"; button: Button}
   | {operation: "drag"; from: LivePoint; to: LivePoint}
   | {operation: "press_keys" | "type_text" | "invoke" | "set_text"};
 
@@ -50,9 +51,12 @@ function action(value: unknown, protocol: WatchProtocol): LiveAction {
       case "move": case "click": case "scroll": case "pointer_down": case "pointer_up":
         return {operation, point: point(value.point)};
       case "move_relative":
-        if (protocol === "1.0.9" && isInt32(value.dx) && isInt32(value.dy)) {
+        if ((protocol === "1.0.9" || protocol === "1.0.10") && isInt32(value.dx) && isInt32(value.dy)) {
           return {operation, dx: value.dx, dy: value.dy};
         }
+        break;
+      case "button_down": case "button_up":
+        if (protocol === "1.0.10" && isButton(value.button)) return {operation, button: value.button};
         break;
       case "drag":
         return {operation, from: point(value.from), to: point(value.to)};

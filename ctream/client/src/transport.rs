@@ -328,6 +328,7 @@ pub fn unsupported_operation(error: &io::Error) -> bool {
       line.strip_prefix("ctream-agent: ").unwrap_or(line),
       "usage: ctream-agent VERSION OPERATION [DISPLAY [WINDOW]]"
         | "usage: ctream-agent VERSION OPERATION"
+        | ctream_proto::live::OBSERVER_EVENTS_UNAVAILABLE
     )
   })
 }

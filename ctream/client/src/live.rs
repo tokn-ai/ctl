@@ -155,18 +155,23 @@ impl<T: Transport> Session<T> {
   }
 
   pub fn viewer_observer(&self, label: &str) -> io::Result<LiveChannel<T::Reader, T::Writer>> {
-    self.open_live(label, ctream_proto::DAEMON_VERSION, "viewer-observe")
+    self.viewer_observer_at_version(label, ctream_proto::DAEMON_VERSION)
   }
 
   pub fn viewer_observer_with_motion(
     &self,
     label: &str,
   ) -> io::Result<LiveChannel<T::Reader, T::Writer>> {
-    self.open_live(
-      label,
-      ctream_proto::EXTENDED_INPUT_VERSION,
-      "viewer-observe",
-    )
+    self.viewer_observer_at_version(label, ctream_proto::EXTENDED_INPUT_VERSION)
+  }
+
+  /// Subscribe to viewer actions using the selected host observer contract.
+  pub fn viewer_observer_at_version(
+    &self,
+    label: &str,
+    version: &str,
+  ) -> io::Result<LiveChannel<T::Reader, T::Writer>> {
+    self.open_live(label, version, "viewer-observe")
   }
 
   fn open_live(

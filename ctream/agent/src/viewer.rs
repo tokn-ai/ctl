@@ -14,14 +14,11 @@ pub(super) fn run(
   lane: ViewerLane,
 ) -> ctream_driver::Result<()> {
   let lease = match lane {
-    ViewerLane::Observe {
-      label,
-      relative_motion,
-    } => {
+    ViewerLane::Observe { label, events } => {
       let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-      return Ok(runtime.block_on(observe(target, window, label, relative_motion))?);
+      return Ok(runtime.block_on(observe(target, window, label, events))?);
     }
     ViewerLane::Control { lease } => lease,
     ViewerLane::Semantic => None,
@@ -52,16 +49,11 @@ async fn observe(
   target: Target,
   window: Option<&str>,
   label: &str,
-  relative_motion: bool,
+  events: ctream_agent::protocol::ObserverEvents,
 ) -> io::Result<()> {
   let source = [(target, window.map(str::to_owned))];
-  let mut observer = SourceObserver::connect_with_relative_motion(
-    &std::env::current_exe()?,
-    label,
-    &source,
-    relative_motion,
-  )
-  .await?;
+  let mut observer =
+    SourceObserver::connect_with_events(&std::env::current_exe()?, label, &source, events).await?;
   let (left, mut closed) = tokio::sync::oneshot::channel();
   std::thread::Builder::new()
     .name("ctream-viewer-observer".into())

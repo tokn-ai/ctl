@@ -260,6 +260,11 @@ used by the Wayland helper. The test covers display discovery, display and
 window frames, input initialization, and capture cancellation. Geometry unit
 tests cover the common overlay and pointer transform when the preview resizes.
 
+The same Xvfb fixture opens a real WebRTC connection to the browser gateway,
+decodes its H.264 track, and checks the original PNG against the display size.
+It also verifies pointer delivery, action receipts, turn conflicts with a native
+participant, and observer departure when the browser control channel closes.
+
 The AV1 frame-rate regression requests 30 FPS and then 8 FPS through the normal
 client for both X11 display and window capture. An animated fixture paints frame
 IDs, and five-second samples report delivered frames and fresh marker changes

@@ -435,6 +435,12 @@ impl<T: Transport> Session<T> {
   }
 
   pub fn capture_with_driver(&self, driver: &str) -> io::Result<Capture<T::Reader, T::Writer>> {
+    let arguments = self.capture_driver_arguments(driver)?;
+    Capture::started(self.client.transport.open(&arguments)?, driver)
+  }
+
+  /// Build the validated capture request for transports that read frames asynchronously.
+  pub fn capture_driver_arguments(&self, driver: &str) -> io::Result<Vec<String>> {
     self.require_window_for_desktop()?;
     if !valid_capture_driver(driver) {
       return Err(io::Error::new(
@@ -452,7 +458,7 @@ impl<T: Transport> Session<T> {
       validate_window_id(self.target, &window.id)?;
       arguments.push(window.id.clone());
     }
-    Capture::started(self.client.transport.open(&arguments)?, driver)
+    Ok(arguments)
   }
 
   pub fn supports_input(&self) -> bool {

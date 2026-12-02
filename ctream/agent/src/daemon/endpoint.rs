@@ -129,14 +129,14 @@ fn spawn_daemon(executable: Option<&Path>) -> io::Result<()> {
       None,
     ),
   };
-  let mut command = Command::new(path);
+  let local = ctream_client::transport::Local { agent: path };
+  let mut command = local.command(&local.agent)?;
   super::rollback::clear_retry(&mut command);
   if let Some(context) = context {
     context.apply(&mut command)?;
   }
   command
     .arg("daemon")
-    .env_remove("CTREAM_INPUT_DELEGATION")
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::null());

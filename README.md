@@ -293,6 +293,11 @@ read-only viewers. Use `client.watch(target, window_id)` to draw the same overla
 in a custom viewer. Run `ctream-agent activity` on the host for action history. See the
 [ctream TypeScript SDK and AUV migration guide](ctream/sdk/README.md).
 
+A browser on the LAN or VPN can join the same source using WebRTC. The
+reference viewer and browser SDK use paired signaling, a live video track,
+and separate channels for input, participant events, and original PNGs.
+[Run the browser viewer or integrate the SDK](ctream/browser/README.md).
+
 On the display host, `ctream-agent daemon` starts on demand and serves local
 and SSH clients through a private socket or named pipe. It admits input,
 dispatches it to the platform driver, and records the outcome. Compatible

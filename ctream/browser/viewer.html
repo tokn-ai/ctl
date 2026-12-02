@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ctream · Browser viewer</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 15px/1.45 system-ui, sans-serif;
+      color: #192926;
+      background: #f5f7f4;
+    }
+    header {
+      height: 60px;
+      padding: 0 24px;
+      background: #172d28;
+      color: white;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    h1 { font-size: 21px; letter-spacing: -.05em; margin: 0; }
+    h2 { font-size: 15px; margin: 0 0 12px; }
+    main {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 265px;
+      gap: 18px;
+      padding: 20px;
+    }
+    .screen {
+      position: relative;
+      overflow: hidden;
+      display: grid;
+      place-items: center;
+      min-height: 55vh;
+      background: #10201d;
+      border-radius: 8px;
+    }
+    video {
+      display: block;
+      width: 100%;
+      height: min(78vh, 850px);
+      object-fit: contain;
+      touch-action: none;
+      outline-offset: -3px;
+    }
+    .screen p { position: absolute; color: #bdd0ca; pointer-events: none; }
+    #markers { position: absolute; pointer-events: none; overflow: hidden; }
+    #markers span {
+      position: absolute;
+      background: #173c34;
+      color: white;
+      font-size: 12px;
+      line-height: 1.2;
+      border-radius: 0 6px 6px 6px;
+      padding: 4px 6px;
+      border-left: 3px solid #84f1c0;
+    }
+    .panel {
+      padding: 18px;
+      background: white;
+      border: 1px solid #d1dbd5;
+      border-radius: 8px;
+      margin-bottom: 12px;
+    }
+    label { display: block; margin-bottom: 12px; }
+    input, select, button {
+      font: inherit;
+      width: 100%;
+      padding: 8px;
+      border: 1px solid #95a69d;
+      border-radius: 5px;
+    }
+    input, select { display: block; margin-top: 3px; background: white; }
+    button { cursor: pointer; background: #245d4d; border: 0; color: white; font-weight: 600; }
+    button:disabled { opacity: .48; cursor: default; }
+    ul { padding-left: 18px; margin: 0; overflow-wrap: anywhere; }
+    #status { font-size: 14px; }
+    #message { overflow-wrap: anywhere; color: #78432b; }
+    #save { margin-top: 9px; background: #e2eae5; color: #24473a; }
+    @media (max-width: 720px) {
+      main { grid-template-columns: 1fr; padding: 10px; }
+      .screen { min-height: 25vh; }
+      video { height: 44vh; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>ctream</h1>
+    <span id="status" role="status">Disconnected</span>
+  </header>
+  <main>
+    <section>
+      <div class="screen">
+        <video id="screen" autoplay muted playsinline tabindex="0" aria-label="Remote display"></video>
+        <div id="markers" aria-hidden="true"></div>
+        <p id="placeholder">No display connected</p>
+      </div>
+      <p id="message" role="alert"></p>
+    </section>
+    <aside>
+      <form id="connection" class="panel">
+        <h2>Connection</h2>
+        <label>Display
+          <input id="target" required placeholder=":0" spellcheck="false">
+        </label>
+        <label>Window ID (optional)
+          <input id="window" spellcheck="false">
+        </label>
+        <label>Agent ID (optional)
+          <input id="agent" maxlength="64" spellcheck="false">
+        </label>
+        <label>Access
+          <select id="access">
+            <option value="view">View only</option>
+            <option value="control">View and control</option>
+          </select>
+        </label>
+        <label>Pairing token
+          <input id="token" type="password" required autocomplete="off" spellcheck="false">
+        </label>
+        <button type="submit">Connect</button>
+      </form>
+      <div class="panel" id="tools" hidden>
+        <button id="disconnect" type="button">Disconnect</button>
+        <button id="save" type="button">Save original PNG</button>
+      </div>
+      <div class="panel" id="room" hidden>
+        <h2>Participants</h2>
+        <ul id="roster"></ul>
+        <p id="activity" aria-live="polite"></p>
+      </div>
+    </aside>
+  </main>
+  <script type="module" src="/viewer.js"></script>
+</body>
+</html>

@@ -141,26 +141,32 @@ enum Response {
 }
 
 fn screenshot(frame: &Frame) -> io::Result<Response> {
-  let [width, height] = frame.size;
-  let dimension = |size| {
-    u32::try_from(size)
-      .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "frame exceeds PNG dimensions"))
-  };
-  let (width, height) = (dimension(width)?, dimension(height)?);
   let mut png = Vec::new();
-  let mut encoder = png::Encoder::new(&mut png, width, height);
-  encoder.set_color(png::ColorType::Rgb);
-  encoder.set_depth(png::BitDepth::Eight);
-  encoder.set_compression(png::Compression::Fast);
-  let mut writer = encoder.write_header()?;
-  writer.write_image_data(&frame.pixels)?;
-  writer.finish()?;
+  let (width, height) = write_png(frame, &mut png)?;
   Ok(Response::Screenshot {
     width,
     height,
     mime_type: "image/png",
     data: STANDARD.encode(png),
   })
+}
+
+/// Encode a lossless RGB screenshot directly to a binary transport or bounded buffer.
+pub fn write_png(frame: &Frame, output: impl Write) -> io::Result<(u32, u32)> {
+  let [width, height] = frame.size;
+  let dimension = |size| {
+    u32::try_from(size)
+      .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "frame exceeds PNG dimensions"))
+  };
+  let (width, height) = (dimension(width)?, dimension(height)?);
+  let mut encoder = png::Encoder::new(output, width, height);
+  encoder.set_color(png::ColorType::Rgb);
+  encoder.set_depth(png::BitDepth::Eight);
+  encoder.set_compression(png::Compression::Fast);
+  let mut writer = encoder.write_header()?;
+  writer.write_image_data(&frame.pixels)?;
+  writer.finish()?;
+  Ok((width, height))
 }
 
 enum Execution<'a, T: Transport> {
@@ -490,9 +496,10 @@ pub trait SessionAuthority {
   fn dispatch(&mut self, turn_id: Option<&str>, action: Mutation) -> io::Result<String>;
 }
 
+/// A request to acquire or release a turn on the attached desktop.
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-enum TurnCommand {
+pub enum TurnCommand {
   AcquireTurn {
     #[serde(default = "default_ttl")]
     ttl_ms: u64,

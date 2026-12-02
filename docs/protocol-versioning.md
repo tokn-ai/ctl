@@ -1028,6 +1028,37 @@ enabled. A standby that cannot restore a checkpoint rejects the handoff
 before the predecessor switches its sessions. Upgrading an offline stopped host
 requires starting the current daemon so it can validate this handoff.
 
+Scoped mouse gestures advance `ctream_sdk` from `1.0.9` (build 9) to `1.0.10`
+(build 10), `ctream_agent` from `1.1.21` (build 21) to `1.1.22` (build 22),
+and host-local `ctream_daemon` from `1.0.4` (build 4) to `1.0.5` (build 5).
+The TypeScript package is `@tokn-ai/ctream-sdk` 0.1.7.
+
+On an attributed or turn session, `button_down` and `button_up` take a
+`button` and a gesture UUID in `gesture_id`. Between them,
+`button_move_relative` takes that UUID and signed 32-bit `dx` and `dy`.
+Each request opts in with `protocol: "1.0.10"` and can include the turn’s
+`turn_id` on a turn session. The public reply for these operations includes
+the daemon action ID on a journaled success or failure and the conflict code
+on a refused admission. Other requests retain the session’s existing reply
+envelope. The host pins the selected worker across requests and releases
+the physical button on explicit release, disconnect, expiry or emergency stop.
+An open hold delays a planned handoff until released or expired.
+
+SDK `watch --protocol 1.0.10` and host build-22 `turn-room` and
+`viewer-observe` add confirmed `button_down` and `button_up` actions containing
+only the button name. Scoped motion uses the build-21 `move_relative` event.
+Older observer contracts continue to receive only their negotiated events.
+Build 5 records the observer’s event vocabulary across handoff and accepts
+the new scoped input commands. Existing SDK requests and raw input workers
+keep their previous contracts.
+
+Before sending its first scoped input command, the host relay negotiates
+`enable_mouse_buttons` for its controller lane on a separate local connection.
+An older daemon can reject this probe while the session continues to serve
+existing requests. After negotiation, the checkpoint records the lane’s
+required support. A standby that cannot restore it declines the handoff
+before the predecessor switches sessions.
+
 Every PR description must state its protocol changes, or **None** when there
 are no changes. Include the previous and new contracts and the compatibility
 impact. Keep PR titles brief; put protocol details in the description.

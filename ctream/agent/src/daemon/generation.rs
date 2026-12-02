@@ -22,10 +22,74 @@ pub(super) const HANDOFF_TIMEOUT: Duration = Duration::from_secs(12);
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Maintenance {
   Status,
+  EnableMouseButtons { lane: Uuid },
   StopInput,
   ResumeInput,
   LaunchContext,
   Upgrade { format: u32, ticket: Uuid },
+}
+
+pub(super) fn mouse_buttons_unsupported() -> io::Error {
+  io::Error::new(
+    io::ErrorKind::Unsupported,
+    "the running ctream daemon does not support scoped mouse buttons",
+  )
+}
+
+pub(super) async fn enable_mouse_buttons(lane: Uuid) -> io::Result<()> {
+  // Probe on a disposable socket. An older daemon disconnects on an
+  // unknown command; no byte of the new mutation reaches the control lane.
+  let mut transferring = false;
+  timeout(server::handoff::RESUME_GRACE, async {
+    loop {
+      let result = timeout(super::IO_TIMEOUT, async {
+        probe_mouse_buttons(endpoint::connect_existing().await?, lane).await
+      })
+      .await?;
+      match result {
+        Ok(true) => return Ok(()),
+        Ok(false) => transferring = true,
+        Err(error) if transferring && endpoint::offline(&error) => {}
+        Err(error) => return Err(error),
+      }
+      tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+  })
+  .await?
+}
+
+pub(super) async fn probe_mouse_buttons(
+  socket: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+  lane: Uuid,
+) -> io::Result<bool> {
+  let mut socket = BufReader::new(socket);
+  let probe = async {
+    write_json(
+      socket.get_mut(),
+      &Opening::Maintenance {
+        maintenance: Maintenance::EnableMouseButtons { lane },
+      },
+    )
+    .await?;
+    read_json::<super::authority::Reply>(&mut socket, CONTROL_LIMIT).await
+  };
+  match probe.await {
+    Ok(Some(reply)) => match reply.result()?.as_deref() {
+      None => Ok(true),
+      Some("pending") => Ok(false),
+      _ => Err(super::invalid("invalid mouse button negotiation reply")),
+    },
+    Ok(None) => Err(mouse_buttons_unsupported()),
+    Err(error)
+      if matches!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::UnexpectedEof
+      ) =>
+    {
+      Err(mouse_buttons_unsupported())
+    }
+    Err(error) => Err(error),
+  }
 }
 
 #[derive(Serialize, Deserialize)]

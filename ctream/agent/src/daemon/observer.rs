@@ -4,6 +4,7 @@ use super::transport::{self, Stream};
 use super::{
   CONTROL_LIMIT, EVENT_LIMIT, IO_TIMEOUT, Opening, Room, invalid, read_json, write_json,
 };
+use crate::protocol::ObserverEvents;
 use ctream_client::sdk::Mutation;
 use ctream_proto::{Target, live::LiveEvent, valid_agent_id};
 use std::{collections::BTreeSet, io, path::Path};
@@ -63,6 +64,21 @@ impl SourceObserver {
     sources: &[(Target, Option<String>)],
     relative_motion: bool,
   ) -> io::Result<Self> {
+    Self::connect_with_events(
+      agent,
+      agent_id,
+      sources,
+      ObserverEvents::from_flags(relative_motion, false),
+    )
+    .await
+  }
+
+  pub async fn connect_with_events(
+    agent: &Path,
+    agent_id: &str,
+    sources: &[(Target, Option<String>)],
+    events: ObserverEvents,
+  ) -> io::Result<Self> {
     let rooms: Vec<_> = sources
       .iter()
       .map(|(target, window)| Room::new(*target, window.as_deref()))
@@ -73,18 +89,28 @@ impl SourceObserver {
       stream.get_mut(),
       &Opening::ObserveSources {
         observe_sources: rooms,
-        relative_motion,
+        relative_motion: events != ObserverEvents::Basic,
+        mouse_buttons: events == ObserverEvents::MouseButtons,
         agent_id: agent_id.to_owned(),
       },
     )
     .await?;
-    let attachment = stream
+    let reply = stream
       .get_ref()
       .reply_deadline(IO_TIMEOUT)
       .wait(read_json::<String>(&mut stream, CONTROL_LIMIT))
-      .await??
-      .filter(|value| uuid::Uuid::try_parse(value).is_ok())
-      .ok_or_else(|| invalid("desktop daemon rejected observed sources"))?;
+      .await?;
+    let attachment = match reply {
+      Ok(Some(value)) if uuid::Uuid::try_parse(&value).is_ok() => value,
+      Ok(None) if events != ObserverEvents::Basic => {
+        return Err(io::Error::new(
+          io::ErrorKind::Unsupported,
+          ctream_proto::live::OBSERVER_EVENTS_UNAVAILABLE,
+        ));
+      }
+      Ok(_) => return Err(invalid("desktop daemon rejected observed sources")),
+      Err(error) => return Err(error),
+    };
     Ok(Self {
       sources: sources.to_owned(),
       stream,
@@ -173,6 +199,7 @@ pub struct SourceControl {
 
 impl SourceControl {
   async fn request(&mut self, command: Command) -> io::Result<Option<String>> {
+    command.preflight(&mut self.stream).await?;
     // Cancellation, EOF or a lost reply must prevent reuse of the stream. A
     // response to an earlier command can never be mistaken for a new result.
     let mut stream = self

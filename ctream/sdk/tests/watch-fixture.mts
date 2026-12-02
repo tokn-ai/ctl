@@ -21,7 +21,16 @@ if (mode === "reject") {
 // for the flood case, as a real host would when its pipe fills.
 const eof = once(process.stdin, "end").then(() => appendFileSync(log, line({left: self_id})));
 process.stdin.resume();
-if (mode === "turns" || mode === "bad_delta") {
+if (mode === "button_edges" || mode === "bad_button") {
+  const free = {type: "turn", holder: null, expires_at_ms: null};
+  const events = [
+    snapshot, free,
+    action({operation: "button_down", button: mode === "bad_button" ? "unknown" : "right"}),
+    action({operation: "move_relative", dx: 2, dy: -5}), action({operation: "button_up", button: "right"}),
+  ];
+  await write(events.map(line).join(""));
+  process.exit(0);
+} else if (mode === "turns" || mode === "bad_delta") {
   const held = {type: "turn", holder: peer, expires_at_ms: 12345};
   const free = {type: "turn", holder: null, expires_at_ms: null};
   const publicAction = {...action({operation: "press_keys"}), action_id: "12345678-1234-1234-1234-123456789abc"};

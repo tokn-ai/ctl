@@ -62,6 +62,7 @@ export class SessionTransport {
   #tail = Promise.resolve();
   #closing?: Promise<void>;
   #ending = false;
+  #interrupted = false;
   #failure?: Error;
   #pending?: Reply;
   #stderr: Buffer = Buffer.alloc(0);
@@ -79,6 +80,7 @@ export class SessionTransport {
     if (this.#closing) return Promise.reject(new Error("ctream session is closed"));
     const run = this.#tail.then(async () => {
       if (this.#failure) throw this.#failure;
+      if (this.#interrupted) throw new Error("ctream session is closed");
       const body = typeof request === "function" ? request() : request;
       const payload = JSON.stringify(body);
       if (Buffer.byteLength(payload) > REQUEST_LIMIT) throw new RangeError("ctream request exceeds 64 KiB");
@@ -94,8 +96,8 @@ export class SessionTransport {
     return run;
   }
 
-  close(): Promise<void> {
-    this.#closing ??= this.#finish();
+  close(mode: "drain" | "interrupt" = "drain"): Promise<void> {
+    this.#closing ??= this.#finish(mode);
     return this.#closing;
   }
 
@@ -103,10 +105,16 @@ export class SessionTransport {
     return this.#closing !== undefined;
   }
 
-  async #finish(): Promise<void> {
-    // Each admitted request keeps its configured deadline. The shutdown deadline
-    // bounds the subsequent wait for cleanup and exit after the last reply.
-    await this.#tail;
+  async #finish(mode: "drain" | "interrupt"): Promise<void> {
+    if (mode === "interrupt") {
+      // Deliver EOF promptly while the client may own a physical button, even
+      // if a dispatched request has no deadline and its reply never arrives.
+      this.#interrupted = true;
+      this.#pending?.reject(new Error("ctream session is closed"));
+      this.#pending = undefined;
+    } else {
+      await this.#tail;
+    }
     this.#ending = true;
     const child = this.#child;
     if (!child) {
@@ -218,7 +226,7 @@ export class SessionTransport {
   }
 
   #receive(chunk: Buffer): void {
-    if (this.#failure) return;
+    if (this.#failure || this.#interrupted) return;
     const pending = this.#pending;
     if (!pending) {
       this.#fail(new Error("unexpected ctream session output"));

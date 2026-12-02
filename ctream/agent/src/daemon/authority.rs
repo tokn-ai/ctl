@@ -36,6 +36,28 @@ pub(super) enum Command {
   },
   Close {},
 }
+
+impl Command {
+  pub(super) fn needs_mouse_buttons(&self) -> bool {
+    use crate::desktop_input::InputRequest;
+    matches!(
+      self,
+      Self::Execute { request: InputRequest::Sdk { action }, .. } if action.is_mouse_gesture()
+    )
+  }
+
+  pub(super) async fn preflight(&self, stream: &mut Option<BufReader<Stream>>) -> io::Result<()> {
+    if self.needs_mouse_buttons() {
+      stream
+        .as_mut()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "control lane disconnected"))?
+        .get_mut()
+        .enable_mouse_buttons()
+        .await?;
+    }
+    Ok(())
+  }
+}
 // Bound wire diagnostics independently of how much stderr a platform worker
 // produced. A long error must not hide the action ID or its delivery outcome.
 fn diagnostic(message: &str) -> String {
@@ -210,6 +232,7 @@ impl Connection {
         "turn authority disconnected",
       ));
     }
+    self.runtime.block_on(command.preflight(&mut self.stream))?;
     let mut stream = self
       .stream
       .take()
@@ -359,7 +382,35 @@ pub struct Authority {
   #[cfg(test)]
   key: String,
 }
+/// While armed, loss of the public input stream closes the physical control lane
+/// independently of screenshot encoding, output backpressure, and the next request.
+pub struct DisconnectGuard(tokio::task::JoinHandle<()>);
+
+impl Drop for DisconnectGuard {
+  fn drop(&mut self) {
+    self.0.abort();
+  }
+}
+
 impl Authority {
+  pub fn interrupt_on_disconnect(
+    &self,
+    disconnected: impl Future<Output = ()> + Send + 'static,
+  ) -> io::Result<DisconnectGuard> {
+    let stream = self
+      .connection
+      .stream
+      .as_ref()
+      .ok_or(io::ErrorKind::NotConnected)?;
+    let lane = stream.get_ref().abort_handle()?;
+    Ok(DisconnectGuard(transport::background()?.spawn(
+      async move {
+        disconnected.await;
+        lane.abort();
+      },
+    )))
+  }
+
   /// Pair an existing observer with a control stream for one of its exact sources.
   pub fn attach(target: Target, window: Option<&str>, secret: &str) -> io::Result<Self> {
     if uuid::Uuid::try_parse(secret).is_err() {

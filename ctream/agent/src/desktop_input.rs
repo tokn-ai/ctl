@@ -2,12 +2,15 @@
 use crate::native_input;
 use ctream_client::{
   Client,
-  automation::Automation,
+  automation::{Automation, MouseButton},
   input::{Input, InputFormat},
   sdk::Mutation,
   transport::{Channel, Local, Transport},
 };
-use ctream_proto::{Target, Window, live::LiveAction};
+use ctream_proto::{
+  Target, Window,
+  live::{LiveAction, TurnError},
+};
 use serde::{Deserialize, Serialize};
 use std::{
   collections::BTreeSet,
@@ -213,6 +216,9 @@ pub struct DesktopDriver {
   window: Option<String>,
   delegation: String,
   automation: Option<Automation<DesktopTransport>>,
+  // The acknowledged down lives on this automation's synchronized input
+  // channel, including its exact macOS capture lease. Never checkpoint it.
+  sdk_button: Option<(uuid::Uuid, MouseButton)>,
   raw: Option<RawInput>,
   route: RawRoute,
   state: RawState,
@@ -225,18 +231,50 @@ impl DesktopDriver {
       window,
       delegation: delegation_key,
       automation: None,
+      sdk_button: None,
       raw: None,
       route: RawRoute::default(),
       state: RawState::default(),
     }
   }
 
+  pub(crate) fn input_held(&self) -> bool {
+    self.sdk_button.is_some() || !self.state.held.is_empty()
+  }
+
   pub fn raw_held(&self) -> bool {
     !self.state.held.is_empty()
   }
 
+  /// Only the holder's scoped move and matching up may run while its
+  /// button is pressed. Keep the original gesture intact on a bad request.
+  pub(crate) fn scope_conflict(&self, request: &InputRequest, owner: &str) -> Option<TurnError> {
+    let stale = || TurnError {
+      code: "stale_turn".into(),
+      owner_id: None,
+    };
+    let busy = || TurnError {
+      code: "busy".into(),
+      owner_id: Some(owner.to_owned()),
+    };
+    match request {
+      InputRequest::Sdk {
+        action: Mutation::ButtonMoveRelative { gesture_id, .. },
+      } => (self.sdk_button.map(|(id, _)| id) != Some(*gesture_id)).then(stale),
+      InputRequest::Sdk {
+        action: Mutation::ButtonUp {
+          gesture_id, button, ..
+        },
+      } => (self.sdk_button != Some((*gesture_id, *button))).then(stale),
+      InputRequest::Sdk {
+        action: Mutation::ButtonDown { .. },
+      } => self.input_held().then(busy),
+      _ => self.sdk_button.is_some().then(busy),
+    }
+  }
+
   pub(crate) fn park(&mut self) -> io::Result<DriverCheckpoint> {
-    if self.raw_held() {
+    if self.input_held() {
       return Err(io::Error::new(io::ErrorKind::WouldBlock, "input is held"));
     }
     self.reset_raw()?;
@@ -367,8 +405,31 @@ impl DesktopDriver {
 
   pub(crate) fn stop_input(&mut self) -> io::Result<()> {
     let raw = self.reset_raw();
-    let automation = self.automation.take().map(Automation::finish).transpose();
-    raw.and(automation.map(drop))
+    raw.and(self.close_sdk())
+  }
+
+  pub(crate) fn release_held(&mut self) -> io::Result<()> {
+    let raw = self.reset_raw();
+    raw.and(self.abort_sdk_hold())
+  }
+
+  pub(crate) fn abort_sdk_hold(&mut self) -> io::Result<()> {
+    if self.sdk_button.is_some() {
+      self.close_sdk()?;
+    }
+    Ok(())
+  }
+
+  fn close_sdk(&mut self) -> io::Result<()> {
+    // Closing the writer releases every held native edge. The delegated
+    // worker owns its desktop pin until the backend completes that cleanup.
+    self.sdk_button = None;
+    self
+      .automation
+      .take()
+      .map(Automation::finish)
+      .transpose()
+      .map(drop)
   }
 
   pub fn execute(
@@ -380,6 +441,13 @@ impl DesktopDriver {
     check()?;
     match request {
       InputRequest::Sdk { action } => {
+        let next_button = match &action {
+          Mutation::ButtonDown {
+            gesture_id, button, ..
+          } => Some((*gesture_id, *button)),
+          Mutation::ButtonUp { .. } => None,
+          _ => self.sdk_button,
+        };
         if self.automation.is_none() {
           let client = Client::new(DesktopTransport::new(Some(self.delegation.clone()))?);
           let window = self.window.clone().map(|id| Window {
@@ -388,7 +456,23 @@ impl DesktopDriver {
           });
           self.automation = Some(client.session(self.target, window).automation()?);
         }
-        action.apply_interruptible(self.automation.as_mut().expect("opened SDK worker"), check)
+        let result = action
+          .apply_interruptible(self.automation.as_mut().expect("opened SDK worker"), &check)
+          .and_then(|()| {
+            if next_button.is_some() {
+              check()
+            } else {
+              Ok(())
+            }
+          });
+        if result.is_ok() {
+          self.sdk_button = next_button;
+        } else if self.sdk_button.is_some() || next_button.is_some() {
+          // A down or up may have reached the desktop before its ack was
+          // lost. Close this exact worker before admitting another gesture.
+          let _ = self.close_sdk();
+        }
+        result
       }
       InputRequest::Raw { commands } => {
         let delivered = self.open_raw()?.send_native_batch(&commands);
@@ -426,6 +510,81 @@ impl Drop for PickerWriter {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_held_sdk_button_accepts_only_its_own_samples_and_matching_release() {
+    use ctream_client::sdk::{InputProtocol::V1_0_9, MouseGestureProtocol::V1_0_10};
+
+    let id = uuid::Uuid::new_v4();
+    let other = uuid::Uuid::new_v4();
+    let mut driver = DesktopDriver::new(Target::X11(0), None, String::new());
+    let move_button = |gesture_id| InputRequest::Sdk {
+      action: Mutation::ButtonMoveRelative {
+        protocol: V1_0_10,
+        gesture_id,
+        dx: -9,
+        dy: 2,
+      },
+    };
+    let up = |gesture_id, button| InputRequest::Sdk {
+      action: Mutation::ButtonUp {
+        protocol: V1_0_10,
+        gesture_id,
+        button,
+      },
+    };
+    let ordinary = InputRequest::Sdk {
+      action: Mutation::MoveRelative {
+        protocol: V1_0_9,
+        dx: 0,
+        dy: 2,
+      },
+    };
+    let owner = "owner";
+    driver.sdk_button = Some((id, MouseButton::Left));
+    assert!(driver.park().is_err());
+    for request in [
+      move_button(other),
+      up(other, MouseButton::Left),
+      up(id, MouseButton::Right),
+    ] {
+      let conflict = driver.scope_conflict(&request, owner).unwrap();
+      assert_eq!(conflict.code, "stale_turn");
+      assert!(conflict.owner_id.is_none());
+    }
+    for request in [
+      &ordinary,
+      &InputRequest::Raw {
+        commands: vec!["reset\n".into()],
+      },
+    ] {
+      let conflict = driver.scope_conflict(request, owner).unwrap();
+      assert_eq!(conflict.code, "busy");
+      assert_eq!(conflict.owner_id.as_deref(), Some(owner));
+    }
+    assert!(driver.scope_conflict(&move_button(id), owner).is_none());
+    assert!(
+      driver
+        .scope_conflict(&up(id, MouseButton::Left), owner)
+        .is_none()
+    );
+    driver.release_held().unwrap();
+    assert!(driver.scope_conflict(&ordinary, owner).is_none());
+    assert_eq!(
+      driver.scope_conflict(&move_button(id), owner).unwrap().code,
+      "stale_turn"
+    );
+    driver.state.delivered(&["button 1 1\n".into()]);
+    assert!(driver.scope_conflict(&ordinary, owner).is_none());
+    let down = InputRequest::Sdk {
+      action: Mutation::ButtonDown {
+        protocol: V1_0_10,
+        gesture_id: id,
+        button: MouseButton::Left,
+      },
+    };
+    assert_eq!(driver.scope_conflict(&down, owner).unwrap().code, "busy");
+  }
 
   #[test]
   fn raw_overlay_uses_confirmed_source_coordinates_across_batches() {

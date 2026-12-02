@@ -54,7 +54,7 @@ impl<T: Transport> Automation<T> {
     self.capture()?.screenshot()
   }
 
-  fn after_action(&mut self) {
+  pub(crate) fn after_action(&mut self) {
     if let Some(capture) = self.capture.as_mut() {
       capture.after_action();
     }

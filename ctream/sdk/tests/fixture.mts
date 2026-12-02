@@ -16,6 +16,8 @@ function record(request: unknown) {
 
 let currentTurn: string | undefined;
 let turnCount = 0;
+let gesture: {id: string; button: string} | undefined;
+let tookOver = false;
 function handleTurn(request: {operation: string; turn_id?: string}): boolean {
   const busy = {ok: false, error: "desktop is busy", code: "busy", owner_id: "session-owner"};
   if (request.operation === "acquire_turn") {
@@ -55,6 +57,35 @@ if (args.includes("session")) {
       continue;
     }
     if (args.includes("1.0.7") && handleTurn(request)) continue;
+    if (Object.hasOwn(request, "gesture_id")) {
+      if (mode === "old_gestures") {
+        console.log(JSON.stringify({ok: false, error: "unknown operation"}));
+        continue;
+      }
+      if (request.operation === "button_down") {
+        gesture = {id: request.gesture_id, button: request.button};
+        if (mode === "uncertain_down") {
+          console.log(JSON.stringify({ok: false, error: "down outcome unknown", action_id: randomUUID()}));
+          continue;
+        }
+      } else if (mode === "revoked_button" && request.operation === "button_move_relative" && !tookOver) {
+        tookOver = true;
+        gesture = undefined;
+        console.log(JSON.stringify({ok: false, code: "input_stopped", error: "input is stopped"}));
+        continue;
+      } else if (!gesture || gesture.id !== request.gesture_id ||
+                 (request.operation === "button_up" && gesture.button !== request.button)) {
+        console.log(JSON.stringify({ok: false, code: "stale_turn", error: "mouse button scope expired"}));
+        continue;
+      } else if (request.operation === "button_up") {
+        if (mode === "withhold_up") continue;
+        gesture = undefined;
+        if (mode === "uncertain_up") {
+          console.log(JSON.stringify({ok: false, error: "release outcome unknown", action_id: randomUUID()}));
+          continue;
+        }
+      }
+    }
     if (mode === "hang") continue;
     if (mode === "slow") await new Promise((resolve) => setTimeout(resolve, 150));
     if (mode === "exit") {
@@ -89,7 +120,8 @@ if (args.includes("session")) {
       case "elements": result = [{...element, name: mode === "chunked" ? "保存" : element.name}]; break;
       default: result = null;
     }
-    const action_id = args.includes("1.0.7") && result === null && request.operation !== "release_turn"
+    const action_id = (args.includes("1.0.7") || request.protocol === "1.0.10") && result === null
+        && request.operation !== "release_turn" && mode !== `missing_id_${request.operation}`
       ? randomUUID() : undefined;
     const message = JSON.stringify({ok: true, action_id, result: mode === "bad_shape" ? {} : result}) + "\n";
     if (mode === "exit_after_reply") {

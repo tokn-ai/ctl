@@ -1,6 +1,9 @@
 //! Live overlay messages. Points are fractions of the selected source's image.
 use serde::{Deserialize, Serialize};
 
+/// A host relay could open the daemon but could not register this observer vocabulary.
+pub const OBSERVER_EVENTS_UNAVAILABLE: &str =
+  "desktop daemon declined the requested observer events";
 pub const RECORD_LIMIT: usize = 64 * 1024;
 pub const DEFAULT_TURN_MS: u64 = 10_000;
 pub const MAX_TURN_MS: u64 = 30_000;
@@ -55,6 +58,8 @@ pub struct Participant {
 pub enum LiveAction {
   Move { point: [f32; 2] },
   MoveRelative { dx: i32, dy: i32 },
+  ButtonDown { button: crate::MouseButton },
+  ButtonUp { button: crate::MouseButton },
   Click { point: [f32; 2] },
   Drag { from: [f32; 2], to: [f32; 2] },
   Scroll { point: [f32; 2] },
@@ -84,6 +89,8 @@ impl LiveAction {
     match self {
       Self::Move { .. } => "move",
       Self::MoveRelative { .. } => "move_relative",
+      Self::ButtonDown { .. } => "button_down",
+      Self::ButtonUp { .. } => "button_up",
       Self::Click { .. } => "click",
       Self::Drag { .. } => "drag",
       Self::Scroll { .. } => "scroll",

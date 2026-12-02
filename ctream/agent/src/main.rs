@@ -86,14 +86,8 @@ fn live_room(
   protocol: ctream_agent::protocol::RoomProtocol,
 ) -> ctream_driver::Result<()> {
   let participant_id = uuid::Uuid::new_v4().to_string();
-  use ctream_agent::{daemon, protocol::RoomProtocol};
-  let serve = match protocol {
-    RoomProtocol::Legacy => daemon::serve_peer,
-    RoomProtocol::Turns => daemon::serve_turn_peer,
-    RoomProtocol::Confirmed => daemon::serve_observer,
-    RoomProtocol::RelativeMotion => daemon::serve_motion_observer,
-  };
-  Ok(serve(
+  Ok(ctream_agent::daemon::serve_room(
+    protocol,
     target,
     window,
     agent_id,

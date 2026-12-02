@@ -1,6 +1,6 @@
 {
   "name": "@tokn-ai/ctream-sdk",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Observe and control ctream displays and windows from Node.js or Bun",
   "type": "module",
   "license": "MIT",

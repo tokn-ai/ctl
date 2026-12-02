@@ -96,16 +96,20 @@ fn broadcast(members: &mut Members, event: LiveEvent) {
     })),
     _ => Some(event.clone()),
   };
-  let relative = matches!(
-    &*event,
-    LiveEvent::Action {
-      action: LiveAction::MoveRelative { .. },
-      ..
-    }
-  );
   for member in members.values_mut() {
-    if relative && member.mode != Mode::ObservedMotion {
-      continue;
+    if let LiveEvent::Action { action, .. } = &*event {
+      let supported = match action {
+        LiveAction::MoveRelative { .. } => {
+          matches!(member.mode, Mode::ObservedMotion | Mode::ObservedButtons)
+        }
+        LiveAction::ButtonDown { .. } | LiveAction::ButtonUp { .. } => {
+          member.mode == Mode::ObservedButtons
+        }
+        _ => true,
+      };
+      if !supported {
+        continue;
+      }
     }
     if member.mode.confirmed()
       && matches!(
@@ -226,8 +230,13 @@ impl Membership {
   }
 
   fn publish(&self, action: LiveAction) -> io::Result<()> {
-    if matches!(action, LiveAction::MoveRelative { .. }) {
-      return Err(invalid("relative motion requires a confirmed host action"));
+    if matches!(
+      action,
+      LiveAction::MoveRelative { .. } | LiveAction::ButtonDown { .. } | LiveAction::ButtonUp { .. }
+    ) {
+      return Err(invalid(
+        "this pointer event requires a confirmed host action",
+      ));
     }
     self.publish_recorded(action, None)
   }
@@ -320,13 +329,14 @@ pub(super) async fn serve_opened(
     Opening::ObserveSources {
       observe_sources,
       relative_motion,
+      mouse_buttons,
       agent_id,
     } => {
       return subscriptions::serve_lane(
         rooms,
         observe_sources,
         agent_id,
-        relative_motion,
+        crate::protocol::ObserverEvents::from_flags(relative_motion, mouse_buttons),
         reader,
         write,
         gate,

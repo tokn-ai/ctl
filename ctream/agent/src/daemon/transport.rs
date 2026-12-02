@@ -4,7 +4,6 @@
 mod client;
 mod records;
 
-#[cfg(any(target_os = "linux", windows))]
 pub(super) use client::runtime as background;
 pub(super) use client::{Stream, connect};
 pub(super) use records::server;

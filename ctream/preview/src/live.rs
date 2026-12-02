@@ -208,8 +208,7 @@ pub(super) struct Live {
 
 #[derive(Clone, Copy)]
 enum RoomProtocol {
-  RelativeMotion,
-  Daemon,
+  Observer(&'static str),
   Turns,
   Overlay,
 }
@@ -225,8 +224,7 @@ fn visit_room<T: Transport>(
   refresh: &impl Fn(),
 ) -> std::io::Result<Duration> {
   let channel = match protocol {
-    RoomProtocol::RelativeMotion => session.viewer_observer_with_motion(label),
-    RoomProtocol::Daemon => session.viewer_observer(label),
+    RoomProtocol::Observer(version) => session.viewer_observer_at_version(label, version),
     RoomProtocol::Turns => session.live_with_turns(label),
     RoomProtocol::Overlay => session.live(label),
   }?;
@@ -236,10 +234,7 @@ fn visit_room<T: Transport>(
   }
   let (mut reader, mut writer) = channel.split();
   let result = (|| {
-    let attachment = if matches!(
-      protocol,
-      RoomProtocol::RelativeMotion | RoomProtocol::Daemon
-    ) {
+    let attachment = if matches!(protocol, RoomProtocol::Observer(_)) {
       Some(reader.viewer_attachment()?)
     } else {
       None
@@ -256,7 +251,7 @@ fn visit_room<T: Transport>(
     // A daemon room only receives host events. Keep the writer attached for
     // its connection lifetime; older rooms additionally accept viewer hints.
     let _receive_only = match protocol {
-      RoomProtocol::RelativeMotion | RoomProtocol::Daemon => Some(writer),
+      RoomProtocol::Observer(_) => Some(writer),
       _ => {
         outbox.queue.lock().unwrap().joined = true;
         let sending = outbox.clone();
@@ -279,10 +274,7 @@ fn visit_room<T: Transport>(
   })();
   outbox.close();
   subscription.state.lock().unwrap().active.take();
-  if matches!(
-    protocol,
-    RoomProtocol::RelativeMotion | RoomProtocol::Daemon
-  ) {
+  if matches!(protocol, RoomProtocol::Observer(_)) {
     subscription.binding(Binding::Connecting);
   }
   result
@@ -317,8 +309,9 @@ impl Live {
       let mut delay = INITIAL_DELAY;
       while !subscription.state.lock().unwrap().stopped {
         for protocol in [
-          RoomProtocol::RelativeMotion,
-          RoomProtocol::Daemon,
+          RoomProtocol::Observer(ctream_proto::MOUSE_GESTURE_VERSION),
+          RoomProtocol::Observer(ctream_proto::EXTENDED_INPUT_VERSION),
+          RoomProtocol::Observer(ctream_proto::DAEMON_VERSION),
           RoomProtocol::Turns,
           RoomProtocol::Overlay,
         ] {
@@ -326,16 +319,16 @@ impl Live {
           if let Err(error) = &visit
             && ctream_client::transport::unsupported_operation(error)
           {
-            if matches!(protocol, RoomProtocol::Daemon) {
+            if matches!(
+              protocol,
+              RoomProtocol::Observer(ctream_proto::DAEMON_VERSION)
+            ) {
               subscription.binding(Binding::Standalone);
             }
             continue;
           }
           if let Err(error) = &visit
-            && matches!(
-              protocol,
-              RoomProtocol::RelativeMotion | RoomProtocol::Daemon
-            )
+            && matches!(protocol, RoomProtocol::Observer(_))
             && !joined_before
           {
             subscription.binding(Binding::Failed(error.to_string()));

@@ -22,7 +22,7 @@ In the downstream project, install the resulting tarball. Adjust the relative
 path to your checkout.
 
 ```sh
-pnpm add ../ctl/ctream/sdk/tokn-ai-ctream-sdk-0.1.6.tgz
+pnpm add ../ctl/ctream/sdk/tokn-ai-ctream-sdk-0.1.7.tgz
 ```
 
 Install `ctream-agent` on the display host with
@@ -292,6 +292,10 @@ CLI and display host to receive relative pointer actions. They carry signed
 `dx` and `dy` in host pointer units. The initial snapshot is followed by the
 current desktop turn. Earlier watch versions continue receiving their existing
 events. A completed key hold appears as `press_keys` on all watch versions.
+Select `protocol: "1.0.10"` to also receive confirmed `button_down` and
+`button_up` actions with the button name. Moves during a hold appear as
+`move_relative`. A forced release during takeover, expiry, or disconnect
+can end a hold without a final `button_up` event.
 
 Leaving the loop with `break` closes the watch and waits for the CLI to exit.
 You can also call `await watch.close()` from another task to interrupt a
@@ -323,6 +327,7 @@ with the issuing connection.
 | Read a screenshot from the stream | `await session.screenshot()` |
 | Move, click or drag | `move(point)`, `click(point, { button: "right" })`, `drag(from, to)` |
 | Move from the current pointer position | `moveRelative(20, -5)` |
+| Move and observe while a button stays pressed | `withMouseButton("left", async mouse => { … })` |
 | Scroll at a point | `scroll(point, "down", { steps: 3 })` |
 | Enter text or press a shortcut | `typeText("Hello!")`, `pressKeys("ctrl+a")`, `pressKeys(["Super_L", "Return"])` |
 | Hold physical keys for a duration | `holdKeys(["Shift_L", "w"], 300)` |
@@ -345,6 +350,33 @@ for 1–30,000 milliseconds on the display host, then releases it. Both work on
 the session and inside `withTurn`. Allow enough time in the turn and request
 timeout for the desired hold. These operations require `ctream_sdk` 1.0.9
 and display-host `ctream_agent` 1.1.21.
+
+Use `withMouseButton(button, callback)` when the next move depends on what the
+agent sees during a drag. Position the pointer first if the gesture must start
+at a particular pixel. The host presses at the current pointer within the
+selected target and keeps the
+same input worker through release.
+
+```ts
+await session.move({ x: 120, y: 80 }, [800, 600]);
+const frame = await session.withMouseButton("left", async mouse => {
+  await mouse.moveRelative(32, -8);
+  const frame = await mouse.screenshot({ source: "original" });
+  await mouse.moveRelative(-4, 0);
+  return frame;
+});
+```
+
+The callback starts after the press is acknowledged. Its handle supports
+relative motion and screenshots. On success the promise returns the callback
+value after release. A thrown callback also releases the button. Other agents
+can still observe while the host reserves input for the gesture. The host
+releases held input on disconnect, emergency stop, or after 30 seconds.
+Inside `turn.withMouseButton(...)`, the turn’s earlier expiry also ends the
+hold. A late move or release receives `stale_turn`. Takeover can return
+`input_stopped`. Create a new scope if further input is appropriate.
+This API requires `@tokn-ai/ctream-sdk` 0.1.7, host `ctream_agent` 1.1.22,
+and host-local `ctream_daemon` 1.0.5.
 
 The TypeScript SDK sends one request at a time. A direct CLI client should
 keep stdin open and read the reply to a timed hold before sending more input.
@@ -458,6 +490,8 @@ printf '%s\n' '{"operation":"screenshot"}' | ctream do :0 --window x11-7 --proto
 | `original_screenshot` | `protocol: "1.0.8"` on a host-attributed session | `{width,height,mime_type,data}` |
 | `move` | `point,size` | `null` |
 | `move_relative` | `protocol: "1.0.9", dx, dy` on a host-attributed session | `null` |
+| `button_down` / `button_up` | `protocol: "1.0.10", gesture_id, button` on a host-attributed session | `null` with an action receipt |
+| `button_move_relative` | `protocol: "1.0.10", gesture_id, dx, dy` on the same session | `null` with an action receipt |
 | `click` | `point,size,button` | `null` |
 | `drag` | `from,to,size,button` | `null` |
 | `scroll` | `point,size,direction,steps` | `null` |
@@ -467,6 +501,10 @@ printf '%s\n' '{"operation":"screenshot"}' | ctream do :0 --window x11-7 --proto
 | `elements` | — | Array of window controls |
 | `invoke` | `path,index,name` | `null` |
 | `set_text` | `path,text` | `null` |
+
+Each button scope uses a fresh UUID for `gesture_id`. Use the same UUID for
+its press, moves and release. A turn-bound scope also sends its `turn_id`
+with each input request.
 
 A point is `{"x":10,"y":15}`, a size is `[width,height]`, a button is
 `left`, `middle`, or `right`, and a direction is `up`, `down`, `left`, or

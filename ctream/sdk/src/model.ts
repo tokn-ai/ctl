@@ -6,6 +6,10 @@ export type Size = readonly [width: number, height: number];
 export type Button = "left" | "middle" | "right";
 export type Direction = "up" | "down" | "left" | "right";
 
+export function isButton(value: unknown): value is Button {
+  return value === "left" || value === "middle" || value === "right";
+}
+
 export function isInt32(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff;
 }

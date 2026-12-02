@@ -6,6 +6,8 @@ mod attribution;
 mod capture_pool;
 #[path = "linux_session/host.rs"]
 mod host;
+#[path = "linux_session/mouse_button.rs"]
+mod mouse_button;
 #[path = "linux_session/original_wayland.rs"]
 mod original_wayland;
 #[path = "linux_session/takeover.rs"]

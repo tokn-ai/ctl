@@ -5,7 +5,7 @@ use super::{
   subscriptions::{self, Events},
   turns::SavedLease,
 };
-use crate::daemon::Opening;
+use crate::{daemon::Opening, protocol::ObserverEvents};
 use ctream_proto::live::LiveEvent;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -26,6 +26,8 @@ pub(super) enum Lane {
   Observer {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     relative_motion: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mouse_buttons: bool,
     sources: Vec<Room>,
     participant: Participant,
     capability: String,
@@ -156,6 +158,7 @@ impl Checkpoint {
         (
           Some(Lane::Observer {
             relative_motion,
+            mouse_buttons,
             sources,
             participant,
             ..
@@ -163,10 +166,12 @@ impl Checkpoint {
           Opening::ObserveSources {
             observe_sources,
             relative_motion: requested,
+            mouse_buttons: requested_buttons,
             agent_id,
           },
         ) => {
-          relative_motion == requested
+          ObserverEvents::from_flags(*relative_motion, *mouse_buttons)
+            == ObserverEvents::from_flags(*requested, *requested_buttons)
             && sources == observe_sources
             && &participant.agent_id == agent_id
         }
@@ -274,12 +279,13 @@ impl Checkpoint {
           participant,
           capability,
           relative_motion,
+          mouse_buttons,
         } => Prepared::Observer(subscriptions::prepare_observer(
           rooms.clone(),
           sources.clone(),
           participant.clone(),
           capability.clone(),
-          *relative_motion,
+          ObserverEvents::from_flags(*relative_motion, *mouse_buttons),
           Some(id),
           true,
         )?),
@@ -439,7 +445,7 @@ mod tests {
       sources.clone(),
       viewer.clone(),
       capability.clone(),
-      false,
+      ObserverEvents::Basic,
       Some(obs_id),
       false,
     )
@@ -501,7 +507,7 @@ mod tests {
       successor.clone(),
       sources.clone(),
       viewer.agent_id.clone(),
-      false,
+      ObserverEvents::Basic,
       Some(obs_id),
     )
     .unwrap();

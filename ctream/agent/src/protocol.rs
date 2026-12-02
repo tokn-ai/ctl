@@ -19,10 +19,38 @@ pub enum TargetOperation<'a> {
   InputWindow(&'a str),
 }
 
+/// Confirmed action vocabulary negotiated by a viewer or SDK watch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObserverEvents {
+  Basic,
+  RelativeMotion,
+  MouseButtons,
+}
+
+impl ObserverEvents {
+  fn for_version(version: &str) -> Self {
+    match version {
+      ctream_proto::MOUSE_GESTURE_VERSION => Self::MouseButtons,
+      ctream_proto::EXTENDED_INPUT_VERSION => Self::RelativeMotion,
+      _ => Self::Basic,
+    }
+  }
+
+  pub(crate) fn from_flags(relative_motion: bool, mouse_buttons: bool) -> Self {
+    if mouse_buttons {
+      Self::MouseButtons
+    } else if relative_motion {
+      Self::RelativeMotion
+    } else {
+      Self::Basic
+    }
+  }
+}
+
 pub enum ViewerLane<'a> {
   Observe {
     label: &'a str,
-    relative_motion: bool,
+    events: ObserverEvents,
   },
   Control {
     lease: Option<&'a str>,
@@ -33,8 +61,7 @@ pub enum ViewerLane<'a> {
 pub enum RoomProtocol {
   Legacy,
   Turns,
-  Confirmed,
-  RelativeMotion,
+  Confirmed(ObserverEvents),
 }
 
 pub enum Request<'a> {
@@ -213,7 +240,10 @@ pub fn parse(args: &[String]) -> Result<Request<'_>> {
         (
           ctream_proto::DAEMON_VERSION,
           "viewer-observe" | "viewer-control" | "viewer-session"
-        ) | (ctream_proto::EXTENDED_INPUT_VERSION, "viewer-observe")
+        ) | (
+          ctream_proto::EXTENDED_INPUT_VERSION | ctream_proto::MOUSE_GESTURE_VERSION,
+          "viewer-observe"
+        )
       ) =>
     {
       let target = Target::parse(target)?;
@@ -224,7 +254,7 @@ pub fn parse(args: &[String]) -> Result<Request<'_>> {
           (
             ViewerLane::Observe {
               label,
-              relative_motion: version == ctream_proto::EXTENDED_INPUT_VERSION,
+              events: ObserverEvents::for_version(version),
             },
             window.first(),
           )
@@ -257,7 +287,10 @@ pub fn parse(args: &[String]) -> Result<Request<'_>> {
             ATTRIBUTED_SESSION_VERSION | TAGGED_AGENT_ID_VERSION,
             "attributed-session"
           ) | (ctream_proto::LIVE_VERSION, "live-room")
-            | (ctream_proto::EXTENDED_INPUT_VERSION, "turn-room")
+            | (
+              ctream_proto::EXTENDED_INPUT_VERSION | ctream_proto::MOUSE_GESTURE_VERSION,
+              "turn-room"
+            )
             | (
               ctream_proto::TURN_VERSION | ctream_proto::DAEMON_VERSION,
               "turn-session" | "turn-room"
@@ -274,8 +307,11 @@ pub fn parse(args: &[String]) -> Result<Request<'_>> {
       if matches!(operation.as_str(), "live-room" | "turn-room") {
         return Ok(Request::LiveRoom {
           protocol: match version.as_str() {
-            ctream_proto::EXTENDED_INPUT_VERSION => RoomProtocol::RelativeMotion,
-            ctream_proto::DAEMON_VERSION => RoomProtocol::Confirmed,
+            ctream_proto::MOUSE_GESTURE_VERSION
+            | ctream_proto::EXTENDED_INPUT_VERSION
+            | ctream_proto::DAEMON_VERSION => {
+              RoomProtocol::Confirmed(ObserverEvents::for_version(version))
+            }
             ctream_proto::TURN_VERSION => RoomProtocol::Turns,
             _ => RoomProtocol::Legacy,
           },

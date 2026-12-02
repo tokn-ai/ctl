@@ -19,6 +19,8 @@ pub(in crate::daemon) enum Phase {
 pub(in crate::daemon) struct LaneState {
   pub(super) driver: Option<DriverCheckpoint>,
   pub(super) expired_hold: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub(super) mouse_buttons: bool,
 }
 
 #[derive(Clone)]
@@ -28,6 +30,7 @@ struct Status {
   saved: LaneState,
   closed: bool,
   cycle: u64,
+  mouse_buttons: bool,
 }
 
 #[derive(Clone)]
@@ -39,6 +42,7 @@ pub(in crate::daemon) struct Gate {
 
 impl Gate {
   fn with_id(id: Option<Uuid>, resumed: Option<LaneState>) -> Self {
+    let mouse_buttons = resumed.as_ref().is_some_and(|state| state.mouse_buttons);
     Self {
       id,
       resumed,
@@ -48,6 +52,7 @@ impl Gate {
         saved: LaneState::default(),
         closed: false,
         cycle: 0,
+        mouse_buttons,
       })
       .0,
     }
@@ -71,6 +76,14 @@ impl Gate {
 
   pub(super) fn saved(&self) -> Option<&LaneState> {
     self.resumed.as_ref()
+  }
+
+  pub(super) fn enable_mouse_buttons(&self) {
+    self.status.send_modify(|state| state.mouse_buttons = true);
+  }
+
+  pub(super) fn mouse_buttons(&self) -> bool {
+    self.status.borrow().mouse_buttons
   }
 
   pub(in crate::daemon) fn phase(&self) -> Phase {
@@ -100,7 +113,9 @@ impl Gate {
         "handoff lane closed",
       ))
     } else {
-      Ok(state.saved.clone())
+      let mut saved = state.saved.clone();
+      saved.mouse_buttons = state.mouse_buttons;
+      Ok(saved)
     }
   }
 

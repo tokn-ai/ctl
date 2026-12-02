@@ -394,6 +394,37 @@ pub(super) async fn route(
   };
   let (lane, resume) = match opening {
     Opening::Maintenance {
+      maintenance: Maintenance::EnableMouseButtons { lane },
+    } => {
+      let reply = {
+        let registry = generation.registry.lock().unwrap();
+        if registry.paused
+          || registry.dormant.contains_key(&lane)
+          || registry.starting.contains(&lane)
+        {
+          super::Reply::value("pending".into())
+        } else {
+          match registry.active.get(&lane) {
+            Some((
+              Opening::Join(super::Join {
+                mode: super::Mode::Authority,
+                ..
+              })
+              | Opening::AttachControl { .. },
+              gate,
+            )) => {
+              gate.enable_mouse_buttons();
+              super::Reply::done()
+            }
+            _ => super::Reply::invalid("mouse buttons require an active controller lane"),
+          }
+        }
+      };
+      write_json(&mut write, &reply).await?;
+      peer_closed(&mut read).await;
+      return Ok(());
+    }
+    Opening::Maintenance {
       maintenance: operation @ (Maintenance::StopInput | Maintenance::ResumeInput),
     } => {
       let result = tokio::select! {
@@ -575,6 +606,66 @@ pub(super) async fn route(
     read.confirm_switch().await?;
   }
   result
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn negotiating_mouse_buttons_requires_that_capability_in_the_controller_checkpoint() {
+  #[derive(Deserialize)]
+  #[serde(deny_unknown_fields)]
+  struct PreviousLaneState {
+    #[serde(rename = "driver")]
+    _driver: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "expired_hold")]
+    _expired_hold: bool,
+  }
+  let generation = Arc::new(Generation::default());
+  let id = Uuid::new_v4();
+  let gate = Gate::new(id, None);
+  let opening = super::Join::new(
+    ctream_proto::Target::X11(0),
+    None,
+    "agent",
+    &Uuid::new_v4().to_string(),
+    false,
+    super::Mode::Authority,
+  )
+  .unwrap();
+  generation
+    .registry
+    .lock()
+    .unwrap()
+    .active
+    .insert(id, (Opening::Join(opening), gate.clone()));
+  let before = serde_json::to_value(LaneState::default()).unwrap();
+  serde_json::from_value::<PreviousLaneState>(before).unwrap();
+  for paused in [true, false] {
+    generation.registry.lock().unwrap().paused = paused;
+    let (server, client) = tokio::io::duplex(1024);
+    let serving = generation.clone();
+    let handler = tokio::spawn(async move { route(server, &serving).await });
+    assert_eq!(
+      generation::probe_mouse_buttons(client, id).await.unwrap(),
+      !paused
+    );
+    handler.await.unwrap().unwrap();
+    assert_eq!(gate.mouse_buttons(), !paused);
+  }
+  assert!(gate.mouse_buttons());
+  gate.set_phase(Phase::DrainInput);
+  let parking = gate.clone();
+  let parked = tokio::spawn(async move {
+    parking
+      .park(Phase::DrainInput, Phase::Freeze, Some(LaneState::default()))
+      .await
+  });
+  let saved = gate.wait_paused(Phase::Freeze).await.unwrap();
+  let image = serde_json::to_value(&saved).unwrap();
+  assert_eq!(image["mouse_buttons"], true);
+  assert!(serde_json::from_value::<PreviousLaneState>(image).is_err());
+  assert!(Gate::new(id, Some(saved)).mouse_buttons());
+  gate.set_phase(Phase::Commit);
+  assert!(parked.await.unwrap());
 }
 
 #[cfg(all(test, any(target_os = "linux", windows)))]

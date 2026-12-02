@@ -1,8 +1,9 @@
-import { CtreamTurnError, type Request, type SessionTransport } from "./session-transport.js";
+import { randomUUID } from "node:crypto";
+import { CtreamActionError, CtreamTurnError, type Request, type SessionTransport } from "./session-transport.js";
 import { cli, type CtreamOptions } from "./command.js";
 import type { CtreamWatch, WatchOptions } from "./watch.js";
 import {
-  displaySession, expectShape, isCapabilities, isElement, isInt32, isScreenshot, isWindow, record,
+  displaySession, expectShape, isButton, isCapabilities, isElement, isInt32, isScreenshot, isWindow, record,
   type Button, type Capabilities, type Direction, type DisplaySession, type Element,
   type Point, type Screenshot, type Size, type Window,
 } from "./model.js";
@@ -71,6 +72,11 @@ function coordinates({x, y}: Point): Point {
   return {x, y};
 }
 
+function deltas(dx: number, dy: number): {dx: number; dy: number} {
+  if (!isInt32(dx) || !isInt32(dy)) throw new RangeError("dx and dy must be signed 32-bit integers");
+  return {dx, dy};
+}
+
 const keyAliases = new Map(Object.entries({
   cmd: "Super_L", command: "Super_L", super: "Super_L", meta: "Super_L",
   ctrl: "Control_L", control: "Control_L", alt: "Alt_L", option: "Alt_L", shift: "Shift_L",
@@ -105,8 +111,28 @@ function chordKeys(keys: string | readonly string[]): string[] {
 export interface ActionReceipt { readonly action_id: string }
 export interface ScreenshotOptions { source?: "stream" | "original" }
 
-type SessionState = {transport: SessionTransport; turns: boolean; last_size?: Size};
+export interface CtreamMouseButton {
+  moveRelative(dx: number, dy: number): Promise<ActionReceipt>;
+  screenshot(options?: ScreenshotOptions): Promise<Screenshot>;
+}
+
+type SessionState = {transport: SessionTransport; turns: boolean; last_size?: Size; gesture_id?: string};
 type TurnScope = {turn_id?: string};
+
+async function runScoped<T>(run: () => T | PromiseLike<T>, release: () => Promise<unknown>): Promise<T> {
+  let completed = false;
+  try {
+    const value = run();
+    // Revoke a synchronous callback's handle before queued microtasks can use it.
+    const result = value != null && typeof (value as PromiseLike<T>).then === "function" ? await value : value;
+    completed = true;
+    return result;
+  } finally {
+    const cleanup = release();
+    if (completed) await cleanup;
+    else await cleanup.catch(() => {}); // Preserve the callback's error.
+  }
+}
 
 /** Operations bound to one target and, inside withTurn, one control turn. */
 class SessionOperations {
@@ -118,15 +144,16 @@ class SessionOperations {
     this.#scope = scope;
   }
 
-  #request<T>(request: Request | (() => Request), decode: (value: unknown, action_id?: string) => T, mutates = false): Promise<T> {
-    if (this.#scope) {
-      const id = this.#scope.turn_id;
-      if (!id) return Promise.reject(new CtreamTurnError("this control turn scope has ended", "stale_turn"));
-      if (mutates) {
-        return this.#state.transport.request(() => ({
-          ...(typeof request === "function" ? request() : request), turn_id: id,
-        }), decode);
-      }
+  #request<T>(request: Request | (() => Request), decode: (value: unknown, action_id?: string) => T,
+      mutates = false, gesture_id?: string, turn_id = this.#scope?.turn_id): Promise<T> {
+    if (this.#scope && !turn_id) return Promise.reject(new CtreamTurnError("this control turn scope has ended", "stale_turn"));
+    if (mutates && this.#state.gesture_id !== gesture_id) {
+      return Promise.reject(new Error("use the withMouseButton callback handle while its button is held"));
+    }
+    if (mutates && turn_id) {
+      return this.#state.transport.request(() => ({
+        ...(typeof request === "function" ? request() : request), turn_id,
+      }), decode);
     }
     return this.#state.transport.request(request, decode);
   }
@@ -153,12 +180,14 @@ class SessionOperations {
     });
   }
 
-  #act(request: Request | (() => Request)): Promise<ActionReceipt | undefined> {
+  #act(request: Request | (() => Request)): Promise<ActionReceipt | undefined>;
+  #act(request: Request, gesture_id: string, turn_id?: string): Promise<ActionReceipt>;
+  #act(request: Request | (() => Request), gesture_id?: string, turn_id?: string): Promise<ActionReceipt | undefined> {
     return this.#request(request, (reply, action_id) => {
       expectShape(reply === null, "null after applying the action");
-      expectShape(!this.#state.turns || action_id !== undefined, "action ID from the desktop daemon");
+      if (this.#state.turns || gesture_id) expectShape(action_id !== undefined, "action ID from the desktop daemon");
       return action_id ? {action_id} : undefined;
-    }, true);
+    }, true, gesture_id, turn_id);
   }
 
   #pointer(action: Request, size?: Size): Promise<ActionReceipt | undefined> {
@@ -176,10 +205,60 @@ class SessionOperations {
 
   /** Move from the current pointer in host pointer units. Positive deltas move right and down. */
   async moveRelative(dx: number, dy: number): Promise<ActionReceipt | undefined> {
-    if (!isInt32(dx) || !isInt32(dy)) {
-      throw new RangeError("dx and dy must be signed 32-bit integers");
+    return this.#act({operation: "move_relative", protocol: "1.0.9", ...deltas(dx, dy)});
+  }
+
+  /** Hold a button at the current pointer while the callback moves and observes the selected source. */
+  async withMouseButton<T>(button: Button, callback: (held: CtreamMouseButton) => T | PromiseLike<T>): Promise<T> {
+    if (!isButton(button)) throw new TypeError("invalid mouse button");
+    if (typeof callback !== "function") throw new TypeError("withMouseButton requires a callback");
+    if (this.#state.gesture_id) throw new Error("this session already has a withMouseButton scope");
+    const turn_id = this.#scope?.turn_id;
+    const gesture_id = randomUUID();
+    const edge = (operation: "button_down" | "button_up") =>
+      this.#act({operation, protocol: "1.0.10", button, gesture_id}, gesture_id, turn_id);
+    this.#state.gesture_id = gesture_id;
+    try {
+      try {
+        await edge("button_down");
+      } catch (error) {
+        // A driver can fail after dispatch. Only this gesture can be released.
+        if (error instanceof CtreamActionError && !(error instanceof CtreamTurnError)) {
+          await edge("button_up").catch(() => {});
+        }
+        throw error;
+      }
+      let active = true;
+      const check = () => {
+        if (!active) throw new Error("this mouse button scope has ended");
+        if (this.#scope && !this.#scope.turn_id) throw new CtreamTurnError("this control turn scope has ended", "stale_turn");
+        if (this.#state.transport.closing) throw new Error("ctream session closed during mouse button scope");
+      };
+      return await runScoped(() => {
+        check();
+        return callback({
+          moveRelative: async (dx, dy) => {
+            check();
+            return this.#act({operation: "button_move_relative", protocol: "1.0.10", gesture_id, ...deltas(dx, dy)}, gesture_id);
+          },
+          screenshot: async (options) => { check(); return this.screenshot(options); },
+        });
+      }, async () => {
+        active = false;
+        try {
+          await edge("button_up");
+        } catch (error) {
+          // After an acknowledged press, loss of its release acknowledgement
+          // makes EOF the remaining way to release this connection's input.
+          if (!(error instanceof CtreamTurnError) || error.code === "busy") {
+            await this.#state.transport.close("interrupt").catch(() => {});
+          }
+          throw error;
+        }
+      });
+    } finally {
+      this.#state.gesture_id = undefined;
     }
-    return this.#act({operation: "move_relative", protocol: "1.0.9", dx, dy});
   }
 
   async click(point: Point, {button = "left", size}: PointerOptions = {}): Promise<ActionReceipt | undefined> {
@@ -240,6 +319,7 @@ class CtreamSession extends SessionOperations {
   /** Run reads and mutations while holding the display host's control turn. */
   async withTurn<T>(callback: (turn: CtreamTurn) => T | PromiseLike<T>, {ttl_ms}: {ttl_ms?: number} = {}): Promise<T> {
     if (!this.#state.turns) throw new Error("construct Ctream with {turns: true} to acquire a control turn");
+    if (this.#state.gesture_id) throw new Error("this session already has a withMouseButton scope");
     if (typeof callback !== "function") throw new TypeError("withTurn requires a callback");
     if (ttl_ms !== undefined && (!Number.isSafeInteger(ttl_ms) || ttl_ms < 1 || ttl_ms > 30_000)) {
       throw new RangeError("ttl_ms must be an integer from 1 to 30000");
@@ -252,28 +332,17 @@ class CtreamSession extends SessionOperations {
     // EOF releases even a grant that arrived after the caller requested close.
     if (transport.closing) throw new Error("ctream session closed while acquiring a control turn");
     const scope: TurnScope = {turn_id};
-    let completed = false;
-    try {
-      const value = callback(new SessionOperations(this.#state, scope));
-      // Revoke a synchronous callback's handle before queued microtasks can use it.
-      const result = value != null && typeof (value as PromiseLike<T>).then === "function" ? await value : value;
-      completed = true;
-      return result;
-    } finally {
+    return runScoped(() => callback(new SessionOperations(this.#state, scope)), () => {
       scope.turn_id = undefined;
-      const release = transport.request({operation: "release_turn", turn_id}, (reply) => {
+      return transport.request({operation: "release_turn", turn_id}, (reply) => {
         expectShape(reply === null, "null after releasing the control turn");
       });
-      // Keep the callback's actionable error if a failed or expired connection
-      // also rejects release. A successful callback still reports a failed release.
-      if (completed) await release;
-      else await release.catch(() => {});
-    }
+    });
   }
 
-  /** Drain admitted requests and release this session's capture and input resources. */
+  /** Close immediately during a button scope to release input, or drain admitted requests otherwise. */
   close(): Promise<void> {
-    return this.#state.transport.close();
+    return this.#state.transport.close(this.#state.gesture_id ? "interrupt" : "drain");
   }
 
   [Symbol.asyncDispose](): Promise<void> {

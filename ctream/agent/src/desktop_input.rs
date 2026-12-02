@@ -24,7 +24,7 @@ pub enum InputRequest {
 impl InputRequest {
   pub fn operation(&self) -> &'static str {
     match self {
-      Self::Sdk { action } => action.overlay().operation(),
+      Self::Sdk { action } => action.operation(),
       Self::Raw { commands } => native_input::operation(commands),
     }
   }
@@ -365,8 +365,19 @@ impl DesktopDriver {
     Ok(())
   }
 
-  pub fn execute(&mut self, request: InputRequest) -> io::Result<()> {
+  pub(crate) fn stop_input(&mut self) -> io::Result<()> {
+    let raw = self.reset_raw();
+    let automation = self.automation.take().map(Automation::finish).transpose();
+    raw.and(automation.map(drop))
+  }
+
+  pub fn execute(
+    &mut self,
+    request: InputRequest,
+    check: impl Fn() -> io::Result<()>,
+  ) -> io::Result<()> {
     request.validate()?;
+    check()?;
     match request {
       InputRequest::Sdk { action } => {
         if self.automation.is_none() {
@@ -377,7 +388,7 @@ impl DesktopDriver {
           });
           self.automation = Some(client.session(self.target, window).automation()?);
         }
-        action.apply(self.automation.as_mut().expect("opened SDK worker"))
+        action.apply_interruptible(self.automation.as_mut().expect("opened SDK worker"), check)
       }
       InputRequest::Raw { commands } => {
         let delivered = self.open_raw()?.send_native_batch(&commands);

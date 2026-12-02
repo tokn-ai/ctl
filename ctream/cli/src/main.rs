@@ -29,6 +29,10 @@ By default, session assigns a word#hhhh agent ID when --agent-id is omitted.
 Select 1.0.2 explicitly for an anonymous session.
 Operations: capabilities, screenshot, move, click, drag, scroll, press_keys,
             type_text, elements, invoke, set_text.
+Named sessions also accept original_screenshot with the request field
+protocol set to 1.0.8 for a native-resolution PNG. Request protocol 1.0.9 adds
+move_relative (dx, dy) and hold_keys (keys, duration_ms). Start watch with
+--protocol 1.0.9 to receive relative motion events.
 
 Use :DISPLAY for X11, wayland-N for Wayland, windows-N for one Windows display,
 windows for the Windows desktop, or macos for windows in a macOS session.";
@@ -70,6 +74,10 @@ fn invalid(message: &str) -> io::Error {
 
 fn sdk_mode(command: &str, protocol: Option<&str>, agent_id: Option<String>) -> io::Result<Mode> {
   match (command, protocol, agent_id) {
+    ("watch", Some("1.0.9"), id) => Ok(Mode::TurnWatch(
+      id.unwrap_or_else(generate_agent_id),
+      ctream_proto::EXTENDED_INPUT_VERSION,
+    )),
     ("session" | "watch", Some(wire @ (TURN_PROTOCOL | DAEMON_PROTOCOL)), id) => {
       let host = if wire == DAEMON_PROTOCOL {
         ctream_proto::DAEMON_VERSION

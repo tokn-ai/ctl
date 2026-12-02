@@ -10,6 +10,7 @@ use std::{
 pub(super) trait Backend {
   fn validate_target(&mut self) -> io::Result<()>;
   fn move_pointer(&mut self, point: [u32; 2], size: [u32; 2]) -> io::Result<()>;
+  fn move_relative(&mut self, delta: [i32; 2]) -> io::Result<()>;
   fn key(&mut self, key: Key, pressed: bool) -> io::Result<()>;
   fn button(&mut self, code: u8, pressed: bool) -> io::Result<()>;
 }
@@ -43,6 +44,10 @@ impl<B: Backend> Held<B> {
       Event::Move { point, size } => {
         self.backend.validate_target()?;
         self.backend.move_pointer(point, size)
+      }
+      Event::MoveRelative(delta) => {
+        self.backend.validate_target()?;
+        self.backend.move_relative(delta)
       }
       Event::Key(key, pressed) => {
         if self.keys.contains(&key) == pressed {
@@ -206,6 +211,10 @@ mod tests {
     }
     fn move_pointer(&mut self, point: [u32; 2], size: [u32; 2]) -> io::Result<()> {
       self.events.borrow_mut().push(Event::Move { point, size });
+      Ok(())
+    }
+    fn move_relative(&mut self, delta: [i32; 2]) -> io::Result<()> {
+      self.events.borrow_mut().push(Event::MoveRelative(delta));
       Ok(())
     }
     fn key(&mut self, key: Key, pressed: bool) -> io::Result<()> {

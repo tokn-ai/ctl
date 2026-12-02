@@ -141,7 +141,10 @@ impl Journal {
     turn_ref: Option<&str>,
     conflict: &TurnError,
   ) -> io::Result<String> {
-    if !matches!(conflict.code.as_str(), "busy" | "stale_turn")
+    if !matches!(
+      conflict.code.as_str(),
+      "busy" | "stale_turn" | "input_stopped"
+    ) || (conflict.code == "input_stopped" && conflict.owner_id.is_some())
       || conflict
         .owner_id
         .as_deref()
@@ -302,6 +305,21 @@ fn initialize_writer(db: &mut Connection) -> io::Result<()> {
       .map_err(io::Error::other)?;
   }
   // Side tables keep the existing 'activity' rows and read-only clients compatible.
+  let old_refusals: bool = tx
+    .query_row(
+      "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='action_refusals'
+       AND instr(sql, '''input_stopped''')=0)",
+      [],
+      |row| row.get(0),
+    )
+    .map_err(io::Error::other)?;
+  if old_refusals {
+    tx.execute_batch(
+      "DROP TRIGGER IF EXISTS prune_action_refusals;
+       ALTER TABLE action_refusals RENAME TO old_action_refusals;",
+    )
+    .map_err(io::Error::other)?;
+  }
   tx.execute_batch(
     "CREATE TABLE IF NOT EXISTS action_context (
        action_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, turn_ref TEXT
@@ -310,12 +328,18 @@ fn initialize_writer(db: &mut Connection) -> io::Result<()> {
      BEGIN DELETE FROM action_context WHERE action_id = OLD.action_id; END;
      CREATE TABLE IF NOT EXISTS action_refusals (
        action_id TEXT PRIMARY KEY, refusal_code TEXT NOT NULL
-         CHECK(refusal_code IN ('busy','stale_turn')), owner_id TEXT
+         CHECK(refusal_code IN ('busy','stale_turn','input_stopped')), owner_id TEXT
      ) STRICT;
      CREATE TRIGGER IF NOT EXISTS prune_action_refusals AFTER DELETE ON actions
      BEGIN DELETE FROM action_refusals WHERE action_id = OLD.action_id; END;",
   )
   .map_err(io::Error::other)?;
+  if old_refusals {
+    tx.execute_batch(
+      "INSERT INTO action_refusals SELECT action_id, refusal_code, owner_id FROM old_action_refusals;
+       DROP TABLE old_action_refusals;",
+    ).map_err(io::Error::other)?;
+  }
   tx.commit().map_err(io::Error::other)
 }
 

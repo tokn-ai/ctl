@@ -191,6 +191,14 @@ pub(super) fn gesture_fence() -> io::Result<std::fs::File> {
   Ok(file)
 }
 
+pub(super) fn gestures_drained() -> io::Result<bool> {
+  match platform::fence_file()?.try_lock() {
+    Ok(()) => Ok(true),
+    Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+    Err(std::fs::TryLockError::Error(error)) => Err(error),
+  }
+}
+
 pub(super) fn wait_for_old_gestures() -> io::Result<()> {
   // Controllers and native drivers retain shared handles through completion or
   // held-input cleanup. A replacement daemon must drain these process-owned

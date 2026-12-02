@@ -182,13 +182,14 @@ pub(super) fn subscribe(
   rooms: Rooms,
   sources: Vec<Room>,
   agent_id: String,
+  relative_motion: bool,
   lane: Option<uuid::Uuid>,
 ) -> io::Result<Observer> {
   observer::validate(&sources, &agent_id)?;
   if let Some(ready) = checkpoint::claim(
     &rooms,
     lane,
-    |saved| matches!(saved, checkpoint::Lane::Observer { sources: old, participant, .. } if old == &sources && participant.agent_id == agent_id),
+    |saved| matches!(saved, checkpoint::Lane::Observer { sources: old, participant, relative_motion: motion, .. } if *motion == relative_motion && old == &sources && participant.agent_id == agent_id),
   )? {
     let checkpoint::Prepared::Observer(subscription) = ready else {
       unreachable!()
@@ -204,6 +205,7 @@ pub(super) fn subscribe(
     sources,
     participant,
     uuid::Uuid::new_v4().to_string(),
+    relative_motion,
     lane,
     false,
   )
@@ -214,6 +216,7 @@ pub(super) fn prepare_observer(
   sources: Vec<Room>,
   participant: Participant,
   capability: String,
+  relative_motion: bool,
   lane: Option<uuid::Uuid>,
   restoring: bool,
 ) -> io::Result<Observer> {
@@ -228,7 +231,11 @@ pub(super) fn prepare_observer(
         room: room.clone(),
         participant: participant.clone(),
         subscribe: true,
-        mode: Mode::Observed,
+        mode: if relative_motion {
+          Mode::ObservedMotion
+        } else {
+          Mode::Observed
+        },
       },
       Events::Multiple {
         source,
@@ -245,6 +252,7 @@ pub(super) fn prepare_observer(
       sources,
       participant,
       capability,
+      relative_motion,
     })?;
   Ok((owner, events, evicted))
 }
@@ -261,6 +269,7 @@ async fn serve(
     rooms,
     sources,
     agent_id,
+    false,
     read,
     write,
     &super::lane::Gate::legacy(),
@@ -272,12 +281,14 @@ pub(super) async fn serve_lane(
   rooms: Rooms,
   sources: Vec<Room>,
   agent_id: String,
+  relative_motion: bool,
   mut read: impl AsyncRead + Unpin,
   mut write: impl AsyncWrite + Unpin,
   gate: &super::lane::Gate,
 ) -> io::Result<()> {
   use super::lane::Phase;
-  let (owner, mut events, evicted) = subscribe(rooms, sources, agent_id, gate.id())?;
+  let (owner, mut events, evicted) =
+    subscribe(rooms, sources, agent_id, relative_motion, gate.id())?;
   let send = async {
     if !gate.resumed() {
       write_json(&mut write, &owner.capability).await?;

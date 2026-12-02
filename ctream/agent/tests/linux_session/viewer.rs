@@ -225,6 +225,30 @@ fn native_viewers_fence_drags_turn_expiry_and_disconnect() -> Result<(), Box<dyn
   holder.ok("take-turn 10000\n")?;
   holder.ok("release-turn\n")?;
   peer.ok("batch 1\nmove 5 5 80 60\n")?;
+  holder.ok("batch 1\nbutton 1 1\n")?;
+  assert!(pressed()?);
+  assert!(
+    host
+      .command()
+      .args(["daemon", "stop-input"])
+      .status()?
+      .success()
+  );
+  assert!(
+    !pressed()?,
+    "takeover returned with the remote mouse button down"
+  );
+  let stopped: serde_json::Value = serde_json::from_str(&holder.request("batch 1\nbutton 1 1\n")?)?;
+  assert_eq!(stopped["error"]["code"], "input_stopped");
+  assert!(!pressed()?);
+  assert!(
+    host
+      .command()
+      .args(["daemon", "resume-input"])
+      .status()?
+      .success()
+  );
+  holder.ok("batch 2\nbutton 1 1\nbutton 1 0\n")?;
   holder.close()?;
   peer.close()?;
   Ok(())

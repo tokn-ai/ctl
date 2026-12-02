@@ -25,13 +25,38 @@ enum Request {
 enum Observation {
   Capabilities {},
   Screenshot {},
+  OriginalScreenshot { protocol: ScreenshotProtocol },
   Elements {},
+}
+
+// This read negotiates its version per request on an existing attributed channel.
+#[derive(Deserialize)]
+enum ScreenshotProtocol {
+  #[serde(rename = "1.0.8")]
+  V1_0_8,
+}
+
+/// Input extensions are negotiated on each request on an attributed connection.
+#[derive(Debug, Deserialize, Serialize)]
+pub enum InputProtocol {
+  #[serde(rename = "1.0.9")]
+  V1_0_9,
 }
 
 /// A complete input request for a selected display or window.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Mutation {
+  MoveRelative {
+    protocol: InputProtocol,
+    dx: i32,
+    dy: i32,
+  },
+  HoldKeys {
+    protocol: InputProtocol,
+    keys: Vec<String>,
+    duration_ms: u64,
+  },
   Move {
     point: Point,
     size: [u32; 2],
@@ -262,9 +287,17 @@ fn normalized(point: Point, [width, height]: [u32; 2]) -> [f32; 2] {
 }
 
 impl Mutation {
+  pub fn operation(&self) -> &'static str {
+    match self {
+      Self::HoldKeys { .. } => "hold_keys",
+      action => action.overlay().operation(),
+    }
+  }
+
   /// Public overlay metadata. Text, key names, and accessibility arguments stay private.
   pub fn overlay(&self) -> LiveAction {
     match self {
+      Self::MoveRelative { dx, dy, .. } => LiveAction::MoveRelative { dx: *dx, dy: *dy },
       Self::Move { point, size } => LiveAction::Move {
         point: normalized(*point, *size),
       },
@@ -278,7 +311,7 @@ impl Mutation {
       Self::Scroll { point, size, .. } => LiveAction::Scroll {
         point: normalized(*point, *size),
       },
-      Self::PressKeys { .. } => LiveAction::PressKeys {},
+      Self::PressKeys { .. } | Self::HoldKeys { .. } => LiveAction::PressKeys {},
       Self::TypeText { .. } => LiveAction::TypeText {},
       Self::Invoke { .. } => LiveAction::Invoke {},
       Self::SetText { .. } => LiveAction::SetText {},
@@ -287,11 +320,28 @@ impl Mutation {
 
   /// Execute on the selected desktop worker, reusing its input channel.
   pub fn apply<T: Transport>(self, automation: &mut Automation<T>) -> io::Result<()> {
-    self.apply_to(&mut Execution::Live(automation))
+    self.apply_interruptible(automation, || Ok(()))
   }
 
-  fn apply_to<T: Transport>(self, execution: &mut Execution<'_, T>) -> io::Result<()> {
+  pub fn apply_interruptible<T: Transport>(
+    self,
+    automation: &mut Automation<T>,
+    check: impl Fn() -> io::Result<()>,
+  ) -> io::Result<()> {
+    check()?;
+    self.apply_to(&mut Execution::Live(automation), check)
+  }
+
+  fn apply_to<T: Transport>(
+    self,
+    execution: &mut Execution<'_, T>,
+    check: impl Fn() -> io::Result<()>,
+  ) -> io::Result<()> {
     match self {
+      Self::MoveRelative { dx, dy, .. } => execution.with_controls(|c| c.move_relative(dx, dy)),
+      Self::HoldKeys {
+        keys, duration_ms, ..
+      } => execution.with_controls(|c| c.hold_keys_interruptible(&keys, duration_ms, check)),
       Self::Move { point, size } => execution.with_controls(|c| c.move_to(point, size)),
       Self::Click {
         point,
@@ -327,7 +377,15 @@ fn execute<T: Transport>(
 ) -> io::Result<Response> {
   match request {
     Request::Observe(read) => observe(execution, read),
-    Request::Input(action) => mutation(record, action.overlay(), || action.apply_to(execution)),
+    Request::Input(Mutation::MoveRelative { .. } | Mutation::HoldKeys { .. }) => {
+      Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "extended input requires a host-attributed session",
+      ))
+    }
+    Request::Input(action) => mutation(record, action.overlay(), || {
+      action.apply_to(execution, || Ok(()))
+    }),
   }
 }
 fn observe<T: Transport>(
@@ -341,6 +399,10 @@ fn observe<T: Transport>(
       semantics: execution.selection().supports_semantics(),
     }),
     Observation::Screenshot {} => execution.observe(),
+    Observation::OriginalScreenshot { .. } => Err(io::Error::new(
+      io::ErrorKind::Unsupported,
+      "original screenshots require a host-attributed session",
+    )),
     Observation::Elements {} => execution.selection().elements().map(Response::Elements),
   }
 }
@@ -366,8 +428,14 @@ enum Reply {
   },
 }
 
-/// Connection-bound authority for the opt-in turn protocol. Reads never enter admission.
+/// Host callbacks for a selected session. Native capture bypasses input admission.
 pub trait SessionAuthority {
+  fn original_frame(&self, _target: Target, _window: Option<&str>) -> io::Result<Frame> {
+    Err(io::Error::new(
+      io::ErrorKind::Unsupported,
+      "native screenshot unavailable",
+    ))
+  }
   fn acquire(&mut self, ttl_ms: u64) -> io::Result<String>;
   fn release(&mut self, turn_id: &str) -> io::Result<()>;
   fn dispatch(&mut self, turn_id: Option<&str>, action: Mutation) -> io::Result<String>;
@@ -445,6 +513,15 @@ pub fn run_host_session<T: Transport>(
           io::ErrorKind::InvalidInput,
           "turn_id is only valid on input operations",
         )),
+        Request::Observe(Observation::OriginalScreenshot {
+          protocol: ScreenshotProtocol::V1_0_8,
+        }) => {
+          let selection = automation.selection();
+          screenshot(&authority.original_frame(
+            selection.target,
+            selection.window.as_ref().map(|window| window.id.as_str()),
+          )?)
+        }
         Request::Observe(read) => observe(&mut Execution::Live(automation), read),
         Request::Input(action) => {
           automation.prepare_remote_action()?;

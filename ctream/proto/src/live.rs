@@ -32,6 +32,7 @@ impl std::fmt::Display for TurnError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match (&*self.code, &self.owner_id) {
       ("busy", Some(owner)) => write!(f, "desktop input is busy (participant {owner})"),
+      ("input_stopped", _) => f.write_str("the display host has stopped remote input"),
       ("stale_turn", _) => {
         f.write_str("the turn is expired, released or belongs to another connection")
       }
@@ -53,6 +54,7 @@ pub struct Participant {
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LiveAction {
   Move { point: [f32; 2] },
+  MoveRelative { dx: i32, dy: i32 },
   Click { point: [f32; 2] },
   Drag { from: [f32; 2], to: [f32; 2] },
   Scroll { point: [f32; 2] },
@@ -81,6 +83,7 @@ impl LiveAction {
   pub fn operation(&self) -> &'static str {
     match self {
       Self::Move { .. } => "move",
+      Self::MoveRelative { .. } => "move_relative",
       Self::Click { .. } => "click",
       Self::Drag { .. } => "drag",
       Self::Scroll { .. } => "scroll",

@@ -132,6 +132,65 @@ fn conflict(reply: Reply, expected: &str, owner: Option<&str>) {
   assert_eq!(owner_id.as_deref(), owner);
 }
 
+#[test]
+fn input_stop_revokes_turns_and_pins_and_fences_queued_gestures_across_resume() {
+  let rooms = Rooms::default();
+  let owner = controller(&rooms, ":0", None);
+  let other = controller(&rooms, ":1", None);
+  let old_epoch = rooms.state.lock().unwrap().input_epoch;
+  let turn_id = token(owner.acquire_at(30_000, old_epoch));
+  token(owner.admit_at(Some(turn_id.clone()), old_epoch));
+  let mut pin = turns::Pin::attach(
+    rooms.clone(),
+    owner.room.clone(),
+    owner.key.clone().unwrap(),
+  )
+  .unwrap();
+  token(pin.begin());
+
+  rooms.update_input(true);
+  assert!(owner.turn_lease().is_none());
+  conflict(pin.check(), "input_stopped", None);
+  conflict(
+    other.command(Command::Acquire { ttl_ms: 1000 }),
+    "input_stopped",
+    None,
+  );
+  conflict(
+    owner.admit_at(Some(turn_id.clone()), old_epoch),
+    "input_stopped",
+    None,
+  );
+  assert!(matches!(pin.finish(), Reply::Ok { .. }));
+  assert!(matches!(
+    owner.command(Command::Finish {}),
+    Reply::Ok { .. }
+  ));
+
+  rooms.update_input(false);
+  let new_epoch = rooms.state.lock().unwrap().input_epoch;
+  conflict(other.admit_at(None, old_epoch), "input_stopped", None);
+  conflict(owner.acquire_at(1000, old_epoch), "input_stopped", None);
+  conflict(owner.admit_at(Some(turn_id), new_epoch), "stale_turn", None);
+  token(other.admit_at(None, new_epoch));
+}
+
+#[test]
+fn stopped_checkpoints_require_a_stop_aware_successor() {
+  let rooms = Rooms::default();
+  let open = serde_json::to_value(checkpoint::Checkpoint::capture(&rooms).unwrap()).unwrap();
+  assert!(open.get("input_stopped").is_none());
+  rooms.update_input(true);
+  let snapshot = checkpoint::Checkpoint::capture(&rooms).unwrap();
+  assert_eq!(
+    serde_json::to_value(&snapshot).unwrap()["input_stopped"],
+    true
+  );
+  let successor = Rooms::default();
+  snapshot.restore(&successor).unwrap();
+  assert!(successor.state.lock().unwrap().input_stopped);
+}
+
 fn observer(
   rooms: &Rooms,
   target: &str,
@@ -445,6 +504,34 @@ fn extended_watchers_track_desktop_leases_and_legacy_watchers_keep_prior_records
     legacy_same.try_recv().unwrap().as_ref(),
     LiveEvent::Action {
       action_id: None,
+      ..
+    }
+  ));
+}
+
+#[test]
+fn only_negotiated_observers_receive_relative_motion_and_old_observers_stay_connected() {
+  let rooms = Rooms::default();
+  let actor = controller(&rooms, "windows-1", None);
+  let (_old, mut old) = observer(&rooms, "windows-1", None, Mode::Observed);
+  let (_new, mut new) = observer(&rooms, "windows-1", None, Mode::ObservedMotion);
+  while old.try_recv().is_ok() {}
+  while new.try_recv().is_ok() {}
+  let motion = LiveAction::MoveRelative { dx: -42, dy: 17 };
+  assert!(actor.publish(motion).is_err());
+  let id = Uuid::new_v4().to_string();
+  actor.publish_recorded(motion, Some(id.clone())).unwrap();
+  assert!(
+    matches!(new.try_recv().unwrap().as_ref(), LiveEvent::Action { action, action_id: Some(receipt), .. } if *action == motion && receipt == &id)
+  );
+  assert!(old.try_recv().is_err());
+  actor
+    .publish_recorded(LiveAction::PressKeys {}, Some(Uuid::new_v4().to_string()))
+    .unwrap();
+  assert!(matches!(
+    old.try_recv().unwrap().as_ref(),
+    LiveEvent::Action {
+      action: LiveAction::PressKeys {},
       ..
     }
   ));

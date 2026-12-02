@@ -38,6 +38,11 @@ enum PointerEvent {
 unsafe extern "C" {
   fn ctream_macos_input_has_access() -> bool;
   fn ctream_macos_input_bind(target: &mut Target) -> bool;
+  fn ctream_macos_input_window_pointer(
+    target: &Target,
+    size: &mut [f64; 2],
+    cursor: *mut f64,
+  ) -> bool;
   fn ctream_macos_input_key(
     target: &Target,
     code: u16,
@@ -83,6 +88,17 @@ impl FramePoint {
       let extent = f64::from(self.size[axis].max(other.size[axis]));
       (self.fraction[axis] - other.fraction[axis]).abs() * extent <= 4.0
     })
+  }
+
+  fn relative(previous: Option<Self>, cursor: [f64; 2], size: [f64; 2], delta: [i32; 2]) -> Self {
+    let fraction = std::array::from_fn(|axis| {
+      let current = previous.map_or(cursor[axis], |point| point.fraction[axis] * size[axis]);
+      ((current + f64::from(delta[axis])) / size[axis]).clamp(0.0, 1.0_f64.next_down())
+    });
+    Self {
+      fraction,
+      size: size.map(|points| points.ceil() as u32),
+    }
   }
 }
 
@@ -160,6 +176,10 @@ impl WindowInput {
         let value = |s: &str| s.parse::<u32>().map_err(|_| invalid());
         self.move_pointer(value(x)?, value(y)?, [value(width)?, value(height)?])
       }
+      ["move-relative", dx, dy] => {
+        let delta = |value: &str| value.parse::<i32>().map_err(|_| invalid());
+        self.move_relative([delta(dx)?, delta(dy)?])
+      }
       ["button", code, pressed @ ("0" | "1")] => {
         self.button(code.parse().map_err(|_| invalid())?, *pressed == "1")
       }
@@ -171,6 +191,28 @@ impl WindowInput {
 
   pub fn move_pointer(&mut self, x: u32, y: u32, size: [u32; 2]) -> io::Result<()> {
     let point = FramePoint::new([x, y], size)?;
+    self.move_to(point)
+  }
+
+  fn move_relative(&mut self, delta: [i32; 2]) -> io::Result<()> {
+    let mut size = [0.0; 2];
+    let mut cursor = [0.0; 2];
+    let seed = if self.pointer.is_none() {
+      cursor.as_mut_ptr()
+    } else {
+      std::ptr::null_mut()
+    };
+    // The helper validates the same process/window as pointer posting and
+    // writes two finite Quartz point coordinates when a cursor seed is needed.
+    if !unsafe { ctream_macos_input_window_pointer(&self.target, &mut size, seed) } {
+      return Err(io::Error::other(
+        "cannot locate the pointer on the selected macOS window",
+      ));
+    }
+    self.move_to(FramePoint::relative(self.pointer, cursor, size, delta))
+  }
+
+  fn move_to(&mut self, point: FramePoint) -> io::Result<()> {
     self.pointer = Some(point);
     if self.buttons.iter().all(Option::is_none) {
       self.post_pointer(
@@ -376,5 +418,17 @@ mod tests {
     assert_eq!(last.fraction, [799.0 / 800.0, 1199.0 / 1200.0]);
     assert!(FramePoint::new([400, 0], [400, 600]).is_err());
     assert!(FramePoint::new([0, 0], [0, 600]).is_err());
+  }
+
+  #[test]
+  fn relative_motion_tracks_window_points_after_a_scaled_capture_or_first_cursor_sample() {
+    let size = [200.0, 100.0];
+    let sampled = FramePoint::relative(None, [40.0, 30.0], size, [-10, 20]);
+    assert_eq!(sampled.fraction, [0.15, 0.5]);
+    let from_capture = FramePoint::new([99, 49], [400, 200]).unwrap();
+    let offset = FramePoint::relative(Some(from_capture), [0.0, 0.0], size, [20, -5]);
+    assert_eq!(offset.fraction, [69.75 / 200.0, 19.75 / 100.0]);
+    let clipped = FramePoint::relative(Some(offset), [0.0, 0.0], size, [i32::MIN, i32::MAX]);
+    assert_eq!(clipped.fraction, [0.0, 1.0_f64.next_down()]);
   }
 }

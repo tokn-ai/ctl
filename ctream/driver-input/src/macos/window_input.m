@@ -168,6 +168,27 @@ static bool route(const CtreamInputTarget *target, const double *fraction, CGRec
   return true;
 }
 
+// A PID-scoped mouse event does not move the system cursor. Seed a new
+// synthetic pointer from Quartz, then subsequent deltas follow that window.
+bool ctream_macos_input_window_pointer(const CtreamInputTarget *target, double *size,
+                                       double *cursor) {
+  @autoreleasepool {
+    CGRect window;
+    if (!route(target, NULL, &window)) return false;
+    size[0] = window.size.width;
+    size[1] = window.size.height;
+    if (cursor) {
+      CGEventRef event = CGEventCreate(NULL);
+      if (!event) return false;
+      CGPoint location = CGEventGetLocation(event);
+      CFRelease(event);
+      cursor[0] = location.x - window.origin.x;
+      cursor[1] = location.y - window.origin.y;
+    }
+    return true;
+  }
+}
+
 static int post(CGEventRef event, const CtreamInputTarget *target, uint64_t flags) {
   if (!event) {
     return -1;

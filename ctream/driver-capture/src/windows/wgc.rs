@@ -1,4 +1,4 @@
-//! Captures selected window surfaces with Windows Graphics Capture.
+//! Captures selected window and monitor surfaces with Windows Graphics Capture.
 
 use super::{
   pixels::{self, Rotation},
@@ -29,7 +29,7 @@ use windows::{
     SizeInt32,
   },
   Win32::{
-    Graphics::{Direct3D11::ID3D11Texture2D, Dxgi::IDXGIDevice},
+    Graphics::{Direct3D11::ID3D11Texture2D, Dxgi::IDXGIDevice, Gdi::HMONITOR},
     System::WinRT::{
       Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
       Graphics::Capture::IGraphicsCaptureItemInterop,
@@ -69,7 +69,7 @@ impl CaptureWindow for Session {
 
   fn capture_window_with_options(&self, id: &str, options: CaptureOptions) -> Result<WgcCapture> {
     Ok(WgcCapture {
-      target: WindowTarget::open(self.display, id)?,
+      target: CaptureTarget::Window(WindowTarget::open(self.display, id)?),
       frame_interval: options.interval(),
     })
   }
@@ -96,14 +96,35 @@ struct CaptureItem {
   closed: Arc<AtomicBool>,
 }
 
+enum CaptureTarget {
+  Window(WindowTarget),
+  Monitor(HMONITOR),
+}
+
+impl CaptureTarget {
+  fn validate(&self) -> Result<()> {
+    match self {
+      Self::Window(window) => window.validate(),
+      Self::Monitor(_) => Ok(()), // The capture item's Closed event tracks monitor removal.
+    }
+  }
+
+  fn window_gone(&self) -> bool {
+    matches!(self, Self::Window(window) if window.is_gone().unwrap_or(false))
+  }
+}
+
 impl CaptureItem {
-  fn new(target: &WindowTarget) -> Result<Self> {
+  fn new(target: &CaptureTarget) -> Result<Self> {
     let interop: IGraphicsCaptureItemInterop = unsafe {
       RoGetActivationFactory(&HSTRING::from(
         "Windows.Graphics.Capture.GraphicsCaptureItem",
       ))
     }?;
-    let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(target.hwnd()) }?;
+    let item: GraphicsCaptureItem = match target {
+      CaptureTarget::Window(window) => unsafe { interop.CreateForWindow(window.hwnd()) }?,
+      CaptureTarget::Monitor(monitor) => unsafe { interop.CreateForMonitor(*monitor) }?,
+    };
     let closed = Arc::new(AtomicBool::new(false));
     let notification = closed.clone();
     let token = item.Closed(&TypedEventHandler::new(move |_, _| {
@@ -238,20 +259,28 @@ fn poll_frame<'a>(
   Ok(update)
 }
 
-/// Captures a selected window's compositor surface, independent of its occlusion.
+/// Captures the compositor surface of a selected monitor or window.
 pub struct WgcCapture {
-  target: WindowTarget,
+  target: CaptureTarget,
   frame_interval: Duration,
 }
 
 impl WgcCapture {
+  /// A fresh monitor capture can coexist with the live viewer's DXGI duplicator.
+  pub fn open_monitor(display: u32) -> Result<Self> {
+    Ok(Self {
+      target: CaptureTarget::Monitor(ctream_windows::monitor(display)?),
+      frame_interval: CaptureOptions::default().interval(),
+    })
+  }
+
   pub fn open_desktop(id: &str) -> Result<Self> {
     Self::open_desktop_with_options(id, CaptureOptions::default())
   }
 
   pub fn open_desktop_with_options(id: &str, options: CaptureOptions) -> Result<Self> {
     Ok(Self {
-      target: WindowTarget::open_desktop(id)?,
+      target: CaptureTarget::Window(WindowTarget::open_desktop(id)?),
       frame_interval: options.interval(),
     })
   }
@@ -299,14 +328,14 @@ impl CaptureSource for WgcCapture {
               )
             })
             .unwrap_or_default();
-          return Err(format!("Windows window capture produced no complete frame after startup or resize{details}; content may be protected or unavailable").into());
+          return Err(format!("Windows capture produced no complete frame after startup or resize{details}; content may be protected or unavailable").into());
         }
         poll_frame(&pool.0, &device, &mut size, &mut reader)
       });
       delay = POLL_INTERVAL.min(self.frame_interval);
       match update {
         // Win32 and WGC can observe destruction before the Closed callback.
-        Err(_) if item.is_closed() || self.target.is_gone().unwrap_or(false) => break,
+        Err(_) if item.is_closed() || self.target.window_gone() => break,
         Err(error) => return Err(error),
         Ok(FrameUpdate::Empty) => {}
         Ok(FrameUpdate::Resized) => {

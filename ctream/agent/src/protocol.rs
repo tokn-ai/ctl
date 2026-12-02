@@ -20,16 +20,28 @@ pub enum TargetOperation<'a> {
 }
 
 pub enum ViewerLane<'a> {
-  Observe(&'a str),
-  Control { lease: Option<&'a str> },
+  Observe {
+    label: &'a str,
+    relative_motion: bool,
+  },
+  Control {
+    lease: Option<&'a str>,
+  },
   Semantic,
 }
 
+pub enum RoomProtocol {
+  Legacy,
+  Turns,
+  Confirmed,
+  RelativeMotion,
+}
+
 pub enum Request<'a> {
+  OriginalScreenshot(Target, Option<&'a str>),
   ViewerLane(Target, Option<&'a str>, ViewerLane<'a>),
   LiveRoom {
-    turns: bool,
-    authoritative: bool,
+    protocol: RoomProtocol,
     target: Target,
     agent_id: &'a str,
     window: Option<&'a str>,
@@ -185,19 +197,37 @@ fn validate_input_target(target: Target, window: Option<&str>) -> Result<()> {
 
 pub fn parse(args: &[String]) -> Result<Request<'_>> {
   match args {
+    [version, operation, target, windows @ ..]
+      if version == ctream_proto::ORIGINAL_SCREENSHOT_VERSION
+        && operation == "original-screenshot"
+        && windows.len() <= 1 =>
+    {
+      let target = Target::parse(target)?;
+      let window = windows.first().map(String::as_str);
+      validate_source(target, window)?;
+      Ok(Request::OriginalScreenshot(target, window))
+    }
     [version, operation, target, rest @ ..]
-      if version == ctream_proto::DAEMON_VERSION
-        && matches!(
-          operation.as_str(),
+      if matches!(
+        (version.as_str(), operation.as_str()),
+        (
+          ctream_proto::DAEMON_VERSION,
           "viewer-observe" | "viewer-control" | "viewer-session"
-        ) =>
+        ) | (ctream_proto::EXTENDED_INPUT_VERSION, "viewer-observe")
+      ) =>
     {
       let target = Target::parse(target)?;
       let (lane, window) = match (operation.as_str(), rest) {
         ("viewer-observe", [label, window @ ..])
           if window.len() <= 1 && ctream_proto::valid_agent_id(label) =>
         {
-          (ViewerLane::Observe(label), window.first())
+          (
+            ViewerLane::Observe {
+              label,
+              relative_motion: version == ctream_proto::EXTENDED_INPUT_VERSION,
+            },
+            window.first(),
+          )
         }
         ("viewer-control", [window, lease]) if target == Target::MacosDesktop => {
           validate_capture_lease(lease)?;
@@ -227,6 +257,7 @@ pub fn parse(args: &[String]) -> Result<Request<'_>> {
             ATTRIBUTED_SESSION_VERSION | TAGGED_AGENT_ID_VERSION,
             "attributed-session"
           ) | (ctream_proto::LIVE_VERSION, "live-room")
+            | (ctream_proto::EXTENDED_INPUT_VERSION, "turn-room")
             | (
               ctream_proto::TURN_VERSION | ctream_proto::DAEMON_VERSION,
               "turn-session" | "turn-room"
@@ -242,11 +273,12 @@ pub fn parse(args: &[String]) -> Result<Request<'_>> {
       validate_source(target, window)?;
       if matches!(operation.as_str(), "live-room" | "turn-room") {
         return Ok(Request::LiveRoom {
-          authoritative: version == ctream_proto::DAEMON_VERSION,
-          turns: matches!(
-            version.as_str(),
-            ctream_proto::TURN_VERSION | ctream_proto::DAEMON_VERSION
-          ),
+          protocol: match version.as_str() {
+            ctream_proto::EXTENDED_INPUT_VERSION => RoomProtocol::RelativeMotion,
+            ctream_proto::DAEMON_VERSION => RoomProtocol::Confirmed,
+            ctream_proto::TURN_VERSION => RoomProtocol::Turns,
+            _ => RoomProtocol::Legacy,
+          },
           target,
           agent_id,
           window,
@@ -558,6 +590,27 @@ mod tests {
     r#"{"options":{"codec":"av1","quality":"low","max_fps":45},"codecs":["av1","h264"]}"#;
 
   #[test]
+  fn original_screenshot_requires_its_version_and_an_exact_source() {
+    let version = ctream_proto::ORIGINAL_SCREENSHOT_VERSION;
+    assert!(matches!(
+      parse(&args(&[version, "original-screenshot", ":2", "x11-7"])),
+      Ok(Request::OriginalScreenshot(Target::X11(2), Some("x11-7")))
+    ));
+    assert!(matches!(
+      parse(&args(&[version, "original-screenshot", "wayland-0"])),
+      Ok(Request::OriginalScreenshot(Target::Wayland(0), None))
+    ));
+    for invalid in [
+      vec![ctream_proto::DAEMON_VERSION, "original-screenshot", ":2"],
+      vec![version, "original-screenshot", "macos"],
+      vec![version, "original-screenshot", ":2", "x11-0"],
+      vec![version, "original-screenshot", ":2", "x11-7", "extra"],
+    ] {
+      assert!(parse(&args(&invalid)).is_err());
+    }
+  }
+
+  #[test]
   fn named_sessions_bind_one_label_and_target_under_their_contract() {
     assert!(matches!(
       parse(&args(&[
@@ -624,8 +677,7 @@ mod tests {
         target: Target::X11(3),
         agent_id: "otter#7c2a",
         window: Some("x11-a"),
-        turns: false,
-        authoritative: false
+        protocol: RoomProtocol::Legacy
       })
     ));
     for invalid in [

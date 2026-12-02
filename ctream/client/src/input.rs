@@ -265,7 +265,7 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Input<R, W> {
       let response: serde_json::Value = serde_json::from_str(&reply)?;
       let code = response["error"]["code"].as_str();
       let error = match code {
-        Some(code @ ("busy" | "stale_turn")) => Some(io::Error::new(
+        Some(code @ ("busy" | "stale_turn" | "input_stopped")) => Some(io::Error::new(
           io::ErrorKind::WouldBlock,
           ctream_proto::live::TurnError {
             code: code.into(),
@@ -316,6 +316,10 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Input<R, W> {
 
   pub fn button(&mut self, code: u8, pressed: bool) -> io::Result<()> {
     self.send(format_args!("button {code} {}\n", u8::from(pressed)))
+  }
+
+  pub(crate) fn move_relative(&mut self, dx: i32, dy: i32) -> io::Result<()> {
+    self.send(format_args!("move-relative {dx} {dy}\n"))
   }
 
   pub fn key(&mut self, name: &str, pressed: bool) -> io::Result<()> {

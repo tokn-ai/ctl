@@ -1,15 +1,15 @@
 import { CtreamTurnError, type Request, type SessionTransport } from "./session-transport.js";
 import { cli, type CtreamOptions } from "./command.js";
-import type { CtreamWatch } from "./watch.js";
+import type { CtreamWatch, WatchOptions } from "./watch.js";
 import {
-  displaySession, expectShape, isCapabilities, isElement, isScreenshot, isWindow, record,
+  displaySession, expectShape, isCapabilities, isElement, isInt32, isScreenshot, isWindow, record,
   type Button, type Capabilities, type Direction, type DisplaySession, type Element,
   type Point, type Screenshot, type Size, type Window,
 } from "./model.js";
 
 export type { CtreamOptions } from "./command.js";
 export { CtreamTurnError, CtreamActionError } from "./session-transport.js";
-export type { CtreamWatch } from "./watch.js";
+export type { CtreamWatch, WatchOptions } from "./watch.js";
 export type { LiveAction, LiveEvent, LiveParticipant } from "./live-event.js";
 export { findText, type TextMatch, type OcrOptions } from "./ocr.js";
 export type {
@@ -59,8 +59,8 @@ export class Ctream {
   }
 
   /** Follow live presence and actions. The first read joins as a separate participant. */
-  watch(target: string, window_id?: string): CtreamWatch {
-    return this.#cli.watch(target, window_id);
+  watch(target: string, window_id?: string, options?: WatchOptions): CtreamWatch {
+    return this.#cli.watch(target, window_id, options);
   }
 }
 
@@ -103,6 +103,7 @@ function chordKeys(keys: string | readonly string[]): string[] {
 }
 
 export interface ActionReceipt { readonly action_id: string }
+export interface ScreenshotOptions { source?: "stream" | "original" }
 
 type SessionState = {transport: SessionTransport; turns: boolean; last_size?: Size};
 type TurnScope = {turn_id?: string};
@@ -137,8 +138,15 @@ class SessionOperations {
     });
   }
 
-  async screenshot(): Promise<Screenshot> {
-    return this.#request({operation: "screenshot"}, (reply) => {
+  /** Read a streamed frame by default, or capture fresh pixels at the target's native size. */
+  async screenshot({source = "stream"}: ScreenshotOptions = {}): Promise<Screenshot> {
+    if (source !== "stream" && source !== "original") {
+      throw new TypeError('screenshot source must be "stream" or "original"');
+    }
+    const request = source === "original"
+      ? {operation: "original_screenshot", protocol: "1.0.8"}
+      : {operation: "screenshot"};
+    return this.#request(request, (reply) => {
       expectShape(isScreenshot(reply), "PNG screenshot");
       this.#state.last_size = [reply.width, reply.height];
       return reply;
@@ -166,6 +174,14 @@ class SessionOperations {
     return this.#pointer({operation: "move", point: coordinates(point)}, size);
   }
 
+  /** Move from the current pointer in host pointer units. Positive deltas move right and down. */
+  async moveRelative(dx: number, dy: number): Promise<ActionReceipt | undefined> {
+    if (!isInt32(dx) || !isInt32(dy)) {
+      throw new RangeError("dx and dy must be signed 32-bit integers");
+    }
+    return this.#act({operation: "move_relative", protocol: "1.0.9", dx, dy});
+  }
+
   async click(point: Point, {button = "left", size}: PointerOptions = {}): Promise<ActionReceipt | undefined> {
     return this.#pointer({operation: "click", point: coordinates(point), button}, size);
   }
@@ -181,6 +197,14 @@ class SessionOperations {
   /** A simultaneous chord such as "cmd+a" or "cmd++" (US physical keys). */
   async pressKeys(keys: string | readonly string[]): Promise<ActionReceipt | undefined> {
     return this.#act({operation: "press_keys", keys: chordKeys(keys)});
+  }
+
+  /** Hold a physical key or chord on the display host for 1–30,000 milliseconds. */
+  async holdKeys(keys: string | readonly string[], durationMs: number): Promise<ActionReceipt | undefined> {
+    if (!Number.isInteger(durationMs) || durationMs < 1 || durationMs > 30_000) {
+      throw new RangeError("durationMs must be an integer from 1 to 30000");
+    }
+    return this.#act({operation: "hold_keys", protocol: "1.0.9", keys: chordKeys(keys), duration_ms: durationMs});
   }
 
   async typeText(text: string): Promise<ActionReceipt | undefined> {

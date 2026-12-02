@@ -12,7 +12,7 @@ mod watch;
 #[cfg(windows)]
 pub use id::display_number;
 #[cfg(windows)]
-pub use monitors::{DisplayInfo, display, list_displays};
+pub use monitors::{DisplayInfo, display, list_displays, monitor};
 #[cfg(windows)]
 pub use native::{PhysicalPixels, WindowTarget, list_desktop_windows, list_windows};
 

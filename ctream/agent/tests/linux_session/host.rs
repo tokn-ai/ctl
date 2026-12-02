@@ -5,8 +5,9 @@ use ctream_client::{
 use serde_json::Value;
 use std::{
   fs, io,
+  os::unix::process::CommandExt as _,
   path::{Path, PathBuf},
-  process::Command,
+  process::{Child, Command},
 };
 use uuid::Uuid;
 
@@ -25,6 +26,26 @@ exec sh -c "$3"
 pub(super) struct HostFixture {
   root: PathBuf,
   state: PathBuf,
+}
+
+pub(super) struct Process(pub(super) Child);
+
+impl Process {
+  pub(super) fn start(command: &mut Command) -> io::Result<Self> {
+    Ok(Self(command.process_group(0).spawn()?))
+  }
+}
+
+impl Drop for Process {
+  fn drop(&mut self) {
+    if self.0.try_wait().is_ok_and(|status| status.is_some()) {
+      return;
+    }
+    if let Some(group) = rustix::process::Pid::from_raw(self.0.id() as i32) {
+      let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
+    let _ = self.0.wait();
+  }
 }
 
 impl HostFixture {
@@ -52,6 +73,14 @@ impl HostFixture {
 
   pub(super) fn command(&self) -> Command {
     self.command_for(Path::new(AGENT))
+  }
+
+  pub(super) fn daemon(&self) -> Result<Process, Box<dyn std::error::Error>> {
+    let daemon = Process::start(self.command().arg("daemon"))?;
+    super::wait_for("owned daemon endpoint", || {
+      Ok(self.state.join("daemon/v2.sock").exists().then_some(()))
+    })?;
+    Ok(daemon)
   }
 
   pub(super) fn command_for(&self, executable: &Path) -> Command {

@@ -54,8 +54,7 @@ unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data:
   BOOL(1)
 }
 
-/// Discover physical monitor geometry without creating a GPU device or capture session.
-pub fn list_displays() -> Result<Vec<DisplayInfo>> {
+fn monitors() -> Result<BTreeMap<u32, (HMONITOR, DisplayInfo)>> {
   let _physical = PhysicalPixels::enter()?;
   let mut enumeration = Enumeration {
     handles: Vec::new(),
@@ -76,20 +75,33 @@ pub fn list_displays() -> Result<Vec<DisplayInfo>> {
   let mut displays = BTreeMap::new();
   for monitor in enumeration.handles {
     let info = monitor_info(monitor)?;
-    if displays.insert(info.number, info).is_some() {
+    if displays.insert(info.number, (monitor, info)).is_some() {
       return Err("duplicate Windows display identifier".into());
     }
   }
-  Ok(displays.into_values().collect())
+  Ok(displays)
+}
+
+/// Discover physical monitor geometry without creating a GPU device or capture session.
+pub fn list_displays() -> Result<Vec<DisplayInfo>> {
+  Ok(monitors()?.into_values().map(|(_, info)| info).collect())
+}
+
+fn selected(number: u32) -> Result<(HMONITOR, DisplayInfo)> {
+  if number == 0 {
+    return Err("invalid Windows display identifier".into());
+  }
+  monitors()?
+    .remove(&number)
+    .ok_or_else(|| format!("Windows display windows-{number} is not attached").into())
 }
 
 /// Resolve a display scope using the native monitor catalog.
 pub fn display(number: u32) -> Result<DisplayInfo> {
-  if number == 0 {
-    return Err("invalid Windows display identifier".into());
-  }
-  list_displays()?
-    .into_iter()
-    .find(|display| display.number == number)
-    .ok_or_else(|| format!("Windows display windows-{number} is not attached").into())
+  selected(number).map(|(_, info)| info)
+}
+
+/// Resolve the selected monitor handle for Windows Graphics Capture.
+pub fn monitor(number: u32) -> Result<HMONITOR> {
+  selected(number).map(|(monitor, _)| monitor)
 }

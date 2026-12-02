@@ -25,6 +25,7 @@ pub(super) enum Command {
     turn_id: Option<String>,
   },
   Finish {},
+  CheckPin {},
   PrepareRaw {
     picker: Option<String>,
     lease: Option<String>,
@@ -101,7 +102,12 @@ impl Reply {
   }
   pub(super) fn action_error(action_id: String, error: io::Error) -> Self {
     let message = diagnostic(&error.to_string());
-    let failure = if ctream_driver::UnconfirmedDelivery::is(&error) {
+    let failure = if let Some(refusal) = error
+      .get_ref()
+      .and_then(|source| source.downcast_ref::<TurnError>())
+    {
+      Failure::Conflict(refusal.clone())
+    } else if ctream_driver::UnconfirmedDelivery::is(&error) {
       Failure::Unknown(message)
     } else if error
       .get_ref()
@@ -190,6 +196,14 @@ impl Connection {
     ))
   }
   fn request(&mut self, command: Command) -> io::Result<Option<String>> {
+    self.request_until(command, std::future::pending())
+  }
+
+  fn request_until(
+    &mut self,
+    command: Command,
+    disconnected: impl Future<Output = ()>,
+  ) -> io::Result<Option<String>> {
     if self.failed {
       return Err(io::Error::new(
         io::ErrorKind::NotConnected,
@@ -203,7 +217,13 @@ impl Connection {
     // Platform workers have their own startup/delivery timeouts. Never retry an
     // execute after losing its reply: the journal may already contain delivery.
     let execution = matches!(command, Command::Execute { .. });
-    let result = self.runtime.block_on(exchange(&mut stream, &command));
+    let result = self.runtime.block_on(async {
+      tokio::select! {
+        biased;
+        _ = disconnected => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "input participant disconnected")),
+        reply = exchange(&mut stream, &command) => reply,
+      }
+    });
     match result {
       Ok(reply) => {
         self.stream = Some(stream);
@@ -445,12 +465,26 @@ impl Authority {
     turn_id: Option<&str>,
     request: crate::desktop_input::InputRequest,
   ) -> io::Result<String> {
+    self.execute_until(turn_id, request, std::future::pending())
+  }
+
+  /// A timed hold belongs to the connected participant. Dropping the private
+  /// control stream interrupts its desktop worker and fences further input.
+  pub fn execute_until(
+    &mut self,
+    turn_id: Option<&str>,
+    request: crate::desktop_input::InputRequest,
+    disconnected: impl Future<Output = ()>,
+  ) -> io::Result<String> {
     self
       .connection
-      .request(Command::Execute {
-        turn_id: turn_id.map(str::to_owned),
-        request,
-      })?
+      .request_until(
+        Command::Execute {
+          turn_id: turn_id.map(str::to_owned),
+          request,
+        },
+        disconnected,
+      )?
       .ok_or_else(|| invalid("missing action ID"))
   }
 
@@ -472,28 +506,41 @@ impl Authority {
 /// A host-local driver connection pinned to an authority's selected source.
 /// Hold a pin from before the first event until the driver has applied its batch
 /// (and released held input on cancellation). It survives parent disconnect/TTL.
-pub struct Delegate(Connection);
+pub struct Delegate {
+  connection: Connection,
+  checks_pins: bool,
+}
 impl Delegate {
   #[cfg(target_os = "linux")]
   pub(crate) fn helper_handles(&mut self) -> io::Result<super::HelperHandles> {
-    self.0.helper_handles()
+    self.connection.helper_handles()
   }
   pub fn connect(target: Target, window: Option<&str>, key: &str) -> io::Result<Self> {
     let room = Room::new(target, window);
-    let (connection, _) = Connection::open(
+    let (connection, capability) = Connection::open(
       Opening::Delegate {
         room,
         delegation_key: key.to_owned(),
       },
       None,
     )?;
-    Ok(Self(connection))
+    Ok(Self {
+      connection,
+      checks_pins: capability.as_deref() == Some("check_pin"),
+    })
   }
   pub fn begin(&mut self) -> io::Result<()> {
-    self.0.begin(None).map(drop)
+    self.connection.begin(None).map(drop)
   }
   pub fn finish(&mut self) -> io::Result<()> {
-    self.0.finish()
+    self.connection.finish()
+  }
+
+  pub(crate) fn check(&mut self) -> io::Result<()> {
+    if self.checks_pins {
+      self.connection.request(Command::CheckPin {})?;
+    }
+    Ok(())
   }
 }
 

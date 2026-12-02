@@ -362,3 +362,102 @@ fn host_session_dispatches_typed_requests_and_negotiates_action_receipts() {
     assert!(!String::from_utf8(output).unwrap().contains("private"));
   }
 }
+
+#[test]
+fn extended_input_requires_the_request_version_and_a_host_authority() {
+  let delta = json!({"operation":"move_relative","protocol":"1.0.9","dx":-8,"dy":19});
+  let hold =
+    json!({"operation":"hold_keys","protocol":"1.0.9","keys":["Shift_L","a"],"duration_ms":200});
+  let client = Client::new(Agent::default());
+  for (wire, operation, overlay) in [
+    (
+      delta,
+      "move_relative",
+      LiveAction::MoveRelative { dx: -8, dy: 19 },
+    ),
+    (hold, "hold_keys", LiveAction::PressKeys {}),
+  ] {
+    let action: Mutation = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(action.operation(), operation);
+    assert_eq!(action.overlay(), overlay);
+    assert_eq!(serde_json::to_value(&action).unwrap(), wire);
+    for protocol in [Value::Null, json!("1.0.8"), json!("1.0.10")] {
+      let mut request = wire.clone();
+      request["protocol"] = protocol;
+      assert!(serde_json::from_value::<Request>(request).is_err());
+    }
+    assert_eq!(
+      run(
+        &client,
+        Target::X11(1),
+        None,
+        serde_json::to_vec(&wire).unwrap().as_slice(),
+        io::sink()
+      )
+      .unwrap_err()
+      .kind(),
+      io::ErrorKind::Unsupported
+    );
+  }
+}
+
+#[test]
+fn original_screenshot_is_a_versioned_read_of_the_selected_window() {
+  struct Desktop;
+  impl SessionAuthority for Desktop {
+    fn original_frame(&self, target: Target, window: Option<&str>) -> io::Result<Frame> {
+      assert_eq!((target, window), (Target::X11(1), Some("x11-7")));
+      Ok(Frame {
+        size: [2, 1],
+        pixels: b"abcdef".to_vec(),
+      })
+    }
+    fn acquire(&mut self, _: u64) -> io::Result<String> {
+      unreachable!()
+    }
+    fn release(&mut self, _: &str) -> io::Result<()> {
+      unreachable!()
+    }
+    fn dispatch(&mut self, _: Option<&str>, _: Mutation) -> io::Result<String> {
+      unreachable!()
+    }
+  }
+  let input = br#"{"operation":"original_screenshot"}
+{"operation":"original_screenshot","protocol":"1.0.7"}
+{"operation":"original_screenshot","protocol":"1.0.8","window":"x11-1"}
+{"operation":"original_screenshot","protocol":"1.0.8","turn_id":"unused"}
+{"operation":"original_screenshot","protocol":"1.0.8"}
+"#;
+  let mut output = Vec::new();
+  run_host_session(
+    &Client::new(Agent::default()),
+    Target::X11(1),
+    Some("x11-7".into()),
+    input.as_slice(),
+    &mut output,
+    SessionProtocol::Daemon,
+    &mut Desktop,
+  )
+  .unwrap();
+  let replies = serde_json::Deserializer::from_slice(&output)
+    .into_iter::<Value>()
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap();
+  assert_eq!(replies.len(), 5);
+  assert!(replies[..4].iter().all(|reply| reply["ok"] == false));
+  assert_eq!(replies[4]["ok"], true);
+  assert!(replies[4].get("action_id").is_none());
+  let image = &replies[4]["result"];
+  assert_eq!(
+    (image["width"].as_u64(), image["height"].as_u64()),
+    (Some(2), Some(1))
+  );
+  let png = STANDARD.decode(image["data"].as_str().unwrap()).unwrap();
+  let mut pixels = [0; 6];
+  png::Decoder::new(Cursor::new(png))
+    .read_info()
+    .unwrap()
+    .next_frame(&mut pixels)
+    .unwrap();
+  assert_eq!(&pixels, b"abcdef");
+}

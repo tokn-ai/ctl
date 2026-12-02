@@ -47,6 +47,8 @@ struct ControllerRoute {
 
 #[derive(Default)]
 struct State {
+  input_stopped: bool,
+  input_epoch: u64,
   rooms: BTreeMap<Room, Members>,
   turns: BTreeMap<turns::Domain, turns::Turns>,
   controllers: BTreeMap<String, ControllerRoute>,
@@ -70,6 +72,8 @@ impl State {
 
 #[derive(Default)]
 pub(super) struct Desktop {
+  input_changes: tokio::sync::watch::Sender<u64>,
+  input_management: tokio::sync::Mutex<()>,
   journal: Arc<crate::activity::Store>,
   state: Mutex<State>,
   available: std::sync::Condvar,
@@ -92,8 +96,18 @@ fn broadcast(members: &mut Members, event: LiveEvent) {
     })),
     _ => Some(event.clone()),
   };
+  let relative = matches!(
+    &*event,
+    LiveEvent::Action {
+      action: LiveAction::MoveRelative { .. },
+      ..
+    }
+  );
   for member in members.values_mut() {
-    if member.mode == Mode::Observed
+    if relative && member.mode != Mode::ObservedMotion {
+      continue;
+    }
+    if member.mode.confirmed()
       && matches!(
         &*event,
         LiveEvent::Action {
@@ -104,7 +118,7 @@ fn broadcast(members: &mut Members, event: LiveEvent) {
     {
       continue;
     }
-    let chosen = if matches!(member.mode, Mode::Turns | Mode::Observed) {
+    let chosen = if member.mode.turns() {
       Some(&event)
     } else {
       legacy.as_ref()
@@ -156,8 +170,7 @@ impl Membership {
     let id = request.participant.participant_id.clone();
     let mut state = rooms.state.lock().unwrap();
     state.expire(tokio::time::Instant::now());
-    let turn_event =
-      matches!(request.mode, Mode::Turns | Mode::Observed).then(|| state.turn_event(&room));
+    let turn_event = request.mode.turns().then(|| state.turn_event(&room));
     let members = state.rooms.entry(room.clone()).or_default();
     if members.contains_key(&id) {
       return Err(invalid("live session is already registered"));
@@ -213,6 +226,9 @@ impl Membership {
   }
 
   fn publish(&self, action: LiveAction) -> io::Result<()> {
+    if matches!(action, LiveAction::MoveRelative { .. }) {
+      return Err(invalid("relative motion requires a confirmed host action"));
+    }
     self.publish_recorded(action, None)
   }
   fn publish_recorded(&self, action: LiveAction, action_id: Option<String>) -> io::Result<()> {
@@ -290,6 +306,12 @@ pub(super) async fn serve_opened(
 ) -> io::Result<()> {
   use lane::Phase;
   let request = match opening {
+    #[cfg(any(target_os = "linux", windows))]
+    Opening::OriginalScreenshot { .. } => {
+      return Err(invalid(
+        "original screenshots require a one-shot connection",
+      ));
+    }
     Opening::Lane { .. } | Opening::Maintenance { .. } => {
       return Err(invalid("a lane requires an application operation"));
     }
@@ -297,10 +319,19 @@ pub(super) async fn serve_opened(
     Opening::Capture { source } => return super::capture::serve(source, reader, write, gate).await,
     Opening::ObserveSources {
       observe_sources,
+      relative_motion,
       agent_id,
     } => {
-      return subscriptions::serve_lane(rooms, observe_sources, agent_id, reader, write, gate)
-        .await;
+      return subscriptions::serve_lane(
+        rooms,
+        observe_sources,
+        agent_id,
+        relative_motion,
+        reader,
+        write,
+        gate,
+      )
+      .await;
     }
     Opening::AttachControl { attachment, source } => {
       let attached = subscriptions::attach_lane(rooms, &attachment, &source, gate.id());
@@ -317,7 +348,7 @@ pub(super) async fn serve_opened(
       let mut pin = turns::Pin::attach(rooms, room, delegation_key)?;
       let mut active = false;
       if !gate.resumed() {
-        write_json(write, &Reply::done()).await?;
+        write_json(write, &Reply::value("check_pin".into())).await?;
       }
       loop {
         // Controllers may still be dispatching through a delegated driver
@@ -334,6 +365,7 @@ pub(super) async fn serve_opened(
           return Ok(());
         };
         let result = match command {
+          Command::CheckPin {} => pin.check(),
           Command::Begin { turn_id: None } => {
             let result = pin.begin();
             if matches!(result, Reply::Ok { .. }) {
@@ -355,7 +387,7 @@ pub(super) async fn serve_opened(
     }
   };
   let subscribe = request.subscribe;
-  let confirmed_only = request.mode == Mode::Observed;
+  let confirmed_only = request.mode.confirmed();
   let (participant, mut events, evicted) = checkpoint::join(rooms, request, gate.id())?;
   if participant.key.is_some() {
     return controller::serve(participant, reader, write, gate).await;
@@ -465,6 +497,13 @@ pub(in crate::daemon) async fn serve_generation(
   super::rollback::installed::remember_running_executable();
   loop {
     let trial = {
+      // The on-disk decision belongs to the host, across idle exit, crash,
+      // planned cutover and startup rollback. Never admit on unreadable state.
+      let stopped = super::generation::input_stopped().unwrap_or_else(|error| {
+        eprintln!("desktop input remains stopped because its stored latch is unreadable: {error}");
+        true
+      }) || state.rooms.state.lock().unwrap().input_stopped;
+      state.rooms.update_input(stopped);
       let generation = Arc::new(state);
       generation.start_expiry();
       tokio::select! {

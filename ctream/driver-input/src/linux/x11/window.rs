@@ -112,14 +112,30 @@ impl WindowInput {
     let size = [geometry.width, geometry.height];
 
     match command {
-      Command::Move(pointer) => {
-        self.pointer = Some(pointer);
-        let point = pointer.in_window(size)?;
-        let window = match self.buttons.values().next() {
-          Some(&window) => window,
-          None => self.route(point, EventMask::POINTER_MOTION)?,
+      Command::Move(pointer) => self.move_pointer(pointer, size)?,
+      Command::MoveRelative(delta) => {
+        let current = match self.pointer {
+          Some(pointer) => pointer.in_window(size)?,
+          None => {
+            let pointer = self.conn.query_pointer(self.window)?.reply()?;
+            if !pointer.same_screen {
+              return Err("X11 pointer is on another screen".into());
+            }
+            [pointer.win_x, pointer.win_y]
+          }
         };
-        self.send(window, point, InputEvent::Motion)?;
+        let point = std::array::from_fn(|axis| {
+          i32::from(current[axis])
+            .saturating_add(delta[axis])
+            .clamp(0, i32::from(size[axis]) - 1) as u32
+        });
+        self.move_pointer(
+          FramePoint {
+            point,
+            size: size.map(u32::from),
+          },
+          size,
+        )?;
       }
       Command::Button(code, pressed) => {
         if pressed && !self.buttons.contains_key(&code) {
@@ -172,6 +188,17 @@ impl WindowInput {
         self.pointer = None;
       }
     }
+    Ok(())
+  }
+
+  fn move_pointer(&mut self, pointer: FramePoint, size: [u16; 2]) -> Result<()> {
+    let point = pointer.in_window(size)?;
+    let window = match self.buttons.values().next() {
+      Some(&window) => window,
+      None => self.route(point, EventMask::POINTER_MOTION)?,
+    };
+    self.send(window, point, InputEvent::Motion)?;
+    self.pointer = Some(pointer);
     Ok(())
   }
 
@@ -470,7 +497,7 @@ impl FramePoint {
   fn in_window(self, [window_width, window_height]: [u16; 2]) -> Result<[i16; 2]> {
     fn scale(point: u32, frame: u32, window: u16) -> Result<i16> {
       // The captured pixel's center keeps edges aligned when the target resizes.
-      let coordinate = (2 * point + 1) * u32::from(window) / (2 * frame);
+      let coordinate = (2 * u64::from(point) + 1) * u64::from(window) / (2 * u64::from(frame));
       Ok(i16::try_from(coordinate)?)
     }
     Ok([
@@ -482,6 +509,7 @@ impl FramePoint {
 
 enum Command<'a> {
   Move(FramePoint),
+  MoveRelative([i32; 2]),
   Button(u8, bool),
   Key(&'a str, bool),
   Reset,
@@ -492,6 +520,7 @@ impl<'a> Command<'a> {
     let fields = line.split_ascii_whitespace().collect::<Vec<_>>();
     match fields.as_slice() {
       ["reset"] => Ok(Self::Reset),
+      ["move-relative", dx, dy] => Ok(Self::MoveRelative([dx.parse()?, dy.parse()?])),
       ["move", x, y, width, height] => {
         let [x, y, width, height] = [
           x.parse::<u32>()?,

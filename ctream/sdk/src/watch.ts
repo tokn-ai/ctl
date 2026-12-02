@@ -1,12 +1,17 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { PassThrough, type Readable } from "node:stream";
-import { liveEvent, type LiveEvent } from "./live-event.js";
+import { liveEvent, type LiveEvent, type WatchProtocol } from "./live-event.js";
 import { reference } from "./session-transport.js";
 
 const RECORD_LIMIT = 64 * 1024;
 const STDERR_LIMIT = 8 * 1024;
 const SHUTDOWN_MS = 5_000;
 const BUN_BACKLOG_LIMIT = 1024 * 1024;
+
+export interface WatchOptions {
+  /** Defaults to 1.0.5, or 1.0.7 with turns enabled. Select 1.0.9 for relative pointer actions and turn notifications. */
+  protocol?: WatchProtocol;
+}
 
 // Bun's subprocess pipes keep collecting stdout even while their Node Readable
 // is paused. Keep draining the native pipe and disconnect a stalled subscriber
@@ -32,7 +37,7 @@ function watchOutput(stdout: Readable, overflow: (error: Error) => void): Readab
   return output;
 }
 
-async function* records(stream: Readable, turns: boolean): AsyncGenerator<LiveEvent> {
+async function* records(stream: Readable, protocol: WatchProtocol): AsyncGenerator<LiveEvent> {
   const decoder = new TextDecoder("utf-8", {fatal: true});
   let parts: Buffer[] = [];
   let size = 0;
@@ -57,7 +62,7 @@ async function* records(stream: Readable, turns: boolean): AsyncGenerator<LiveEv
       } catch (cause) {
         throw new Error("invalid JSON in ctream watch record", {cause});
       }
-      yield liveEvent(value, turns);
+      yield liveEvent(value, protocol);
     }
   }
   if (size) throw new Error("truncated ctream watch record");
@@ -65,7 +70,7 @@ async function* records(stream: Readable, turns: boolean): AsyncGenerator<LiveEv
 
 export class CtreamWatch implements AsyncIterableIterator<LiveEvent, undefined> {
   readonly #launch: () => ChildProcessWithoutNullStreams;
-  readonly #turns: boolean;
+  readonly #protocol: WatchProtocol;
   readonly #reader: AsyncGenerator<LiveEvent, undefined>;
   #child?: ChildProcessWithoutNullStreams;
   #exit?: Promise<Error | undefined>;
@@ -75,9 +80,9 @@ export class CtreamWatch implements AsyncIterableIterator<LiveEvent, undefined> 
   #reading = false;
   #referenced = true;
 
-  constructor(launch: () => ChildProcessWithoutNullStreams, turns: boolean) {
+  constructor(launch: () => ChildProcessWithoutNullStreams, protocol: WatchProtocol) {
     this.#launch = launch;
-    this.#turns = turns;
+    this.#protocol = protocol;
     this.#reader = this.#events();
   }
 
@@ -141,21 +146,21 @@ export class CtreamWatch implements AsyncIterableIterator<LiveEvent, undefined> 
     });
 
     let first = true;
-    let awaitingTurn = this.#turns;
+    let awaitingTurn = this.#protocol !== "1.0.5";
     const output = watchOutput(child.stdout, (error) => {
       failure = error;
       this.#stop().catch(() => {});
     });
     if (output instanceof PassThrough) this.#output = output;
     try {
-      for await (const event of records(output, this.#turns)) {
+      for await (const event of records(output, this.#protocol)) {
         if (this.#closing) break;
         if (first !== (event.type === "snapshot")) throw new Error("expected exactly one initial ctream watch snapshot");
         if (!first && awaitingTurn) {
           if (event.type !== "turn") throw new Error("expected initial control turn after ctream watch snapshot");
           awaitingTurn = false;
         }
-        if (event.type === "turn" && !this.#turns) throw new Error("unexpected control turn on ctream watch");
+        if (event.type === "turn" && this.#protocol === "1.0.5") throw new Error("unexpected control turn on ctream watch");
         first = false;
         yield event;
       }

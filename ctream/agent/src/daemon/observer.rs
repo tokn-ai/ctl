@@ -54,6 +54,15 @@ impl SourceObserver {
     agent_id: &str,
     sources: &[(Target, Option<String>)],
   ) -> io::Result<Self> {
+    Self::connect_with_relative_motion(agent, agent_id, sources, false).await
+  }
+
+  pub async fn connect_with_relative_motion(
+    agent: &Path,
+    agent_id: &str,
+    sources: &[(Target, Option<String>)],
+    relative_motion: bool,
+  ) -> io::Result<Self> {
     let rooms: Vec<_> = sources
       .iter()
       .map(|(target, window)| Room::new(*target, window.as_deref()))
@@ -64,6 +73,7 @@ impl SourceObserver {
       stream.get_mut(),
       &Opening::ObserveSources {
         observe_sources: rooms,
+        relative_motion,
         agent_id: agent_id.to_owned(),
       },
     )

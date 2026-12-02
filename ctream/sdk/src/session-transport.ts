@@ -23,12 +23,12 @@ export class CtreamActionError extends Error {
   }
 }
 
-/** A recoverable host control-turn error. owner_id identifies the current holder when available. */
+/** The host refused control because input is stopped or a turn is busy or stale. */
 export class CtreamTurnError extends CtreamActionError {
-  readonly code: "busy" | "stale_turn";
+  readonly code: "busy" | "stale_turn" | "input_stopped";
   readonly owner_id?: string;
 
-  constructor(message: string, code: "busy" | "stale_turn", owner_id?: string, action_id?: string) {
+  constructor(message: string, code: CtreamTurnError["code"], owner_id?: string, action_id?: string) {
     super(message, action_id);
     this.name = "CtreamTurnError";
     this.code = code;
@@ -82,7 +82,8 @@ export class SessionTransport {
       const body = typeof request === "function" ? request() : request;
       const payload = JSON.stringify(body);
       if (Buffer.byteLength(payload) > REQUEST_LIMIT) throw new RangeError("ctream request exceeds 64 KiB");
-      const reply = await this.#exchange(payload, body.operation === "screenshot" ? SCREENSHOT_LIMIT : JSON_LIMIT);
+      const image = body.operation === "screenshot" || body.operation === "original_screenshot";
+      const reply = await this.#exchange(payload, image ? SCREENSHOT_LIMIT : JSON_LIMIT);
       try {
         return decode(reply.result, reply.action_id);
       } catch (cause) {
@@ -247,11 +248,11 @@ export class SessionTransport {
       if (envelope?.ok === true && Object.hasOwn(envelope, "result")) {
         pending.resolve({result: envelope.result, action_id});
       } else if (envelope?.ok === false && typeof envelope.error === "string") {
-        if (envelope.code === "busy" || envelope.code === "stale_turn") {
-          if (envelope.owner_id !== undefined && typeof envelope.owner_id !== "string") {
+        if (envelope.code === "busy" || envelope.code === "stale_turn" || envelope.code === "input_stopped") {
+          if (envelope.owner_id != null && typeof envelope.owner_id !== "string") {
             throw new Error("invalid turn owner ID");
           }
-          pending.reject(new CtreamTurnError(envelope.error, envelope.code, envelope.owner_id, action_id));
+          pending.reject(new CtreamTurnError(envelope.error, envelope.code, envelope.owner_id ?? undefined, action_id));
         } else {
           pending.reject(new CtreamActionError(envelope.error, action_id));
         }

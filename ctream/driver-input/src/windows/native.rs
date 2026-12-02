@@ -1,5 +1,5 @@
 use super::{
-  protocol::{Key, Topology, absolute_position},
+  protocol::{Key, Topology, absolute_position, normalize_position, relative_position},
   state::{self, Backend},
   window::{self, Capture, Routing, WindowBackend},
 };
@@ -344,6 +344,15 @@ impl Backend for Native {
     )
   }
 
+  fn move_relative(&mut self, delta: [i32; 2]) -> io::Result<()> {
+    let physical = relative_position(cursor_position()?, delta, self.topology.monitor)?;
+    mouse(
+      MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+      0,
+      normalize_position(physical, self.topology.desktop)?,
+    )
+  }
+
   fn key(&mut self, key: Key, pressed: bool) -> io::Result<()> {
     inject_key(key, pressed)
   }
@@ -351,6 +360,12 @@ impl Backend for Native {
   fn button(&mut self, code: u8, pressed: bool) -> io::Result<()> {
     inject_button(code, pressed)
   }
+}
+
+fn cursor_position() -> io::Result<[i32; 2]> {
+  let mut point = POINT::default();
+  unsafe { GetCursorPos(&mut point) }.map_err(io::Error::other)?;
+  Ok([point.x, point.y])
 }
 
 fn inject_key(key: Key, pressed: bool) -> io::Result<()> {
@@ -508,6 +523,10 @@ impl WindowBackend for NativeWindow {
     Ok(root(unsafe { WindowFromPoint(POINT { x, y }) }) == self.target.hwnd())
   }
 
+  fn cursor(&mut self) -> io::Result<[i32; 2]> {
+    cursor_position()
+  }
+
   fn move_pointer(&mut self, absolute: [i32; 2]) -> io::Result<()> {
     mouse(
       MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
@@ -519,9 +538,7 @@ impl WindowBackend for NativeWindow {
   fn wait_pointer(&mut self, physical: [i32; 2]) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_millis(50);
     loop {
-      let mut point = POINT::default();
-      unsafe { GetCursorPos(&mut point) }.map_err(io::Error::other)?;
-      if [point.x, point.y] == physical {
+      if cursor_position()? == physical {
         return Ok(());
       }
       if Instant::now() >= deadline {

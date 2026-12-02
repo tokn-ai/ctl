@@ -24,6 +24,8 @@ pub(super) enum Lane {
     key: Option<String>,
   },
   Observer {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    relative_motion: bool,
     sources: Vec<Room>,
     participant: Participant,
     capability: String,
@@ -132,6 +134,10 @@ fn prepare_join(
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::daemon) struct Checkpoint {
+  // Older candidates reject unknown checkpoint fields. A stopped host can
+  // therefore hand off only to a candidate which understands the input latch.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  input_stopped: bool,
   lanes: BTreeMap<Uuid, Lane>,
   leases: Vec<SavedLease>,
 }
@@ -149,15 +155,21 @@ impl Checkpoint {
         (Some(Lane::Join { request, .. }), Opening::Join(original)) => request == original,
         (
           Some(Lane::Observer {
+            relative_motion,
             sources,
             participant,
             ..
           }),
           Opening::ObserveSources {
             observe_sources,
+            relative_motion: requested,
             agent_id,
           },
-        ) => sources == observe_sources && &participant.agent_id == agent_id,
+        ) => {
+          relative_motion == requested
+            && sources == observe_sources
+            && &participant.agent_id == agent_id
+        }
         (
           Some(Lane::Attached {
             capability, source, ..
@@ -222,6 +234,7 @@ impl Checkpoint {
       ));
     }
     Ok(Self {
+      input_stopped: state.input_stopped,
       lanes: state.lanes.clone(),
       leases: state.save_leases()?,
     })
@@ -242,6 +255,10 @@ impl Checkpoint {
       }
     }
     self.validate()?;
+    if self.input_stopped && !self.leases.is_empty() {
+      return Err(invalid("stopped input checkpoint contains active turns"));
+    }
+    rooms.update_input(self.input_stopped);
     let mut prepared = BTreeMap::new();
     for (&id, lane) in &self.lanes {
       let subscription = match lane {
@@ -256,11 +273,13 @@ impl Checkpoint {
           sources,
           participant,
           capability,
+          relative_motion,
         } => Prepared::Observer(subscriptions::prepare_observer(
           rooms.clone(),
           sources.clone(),
           participant.clone(),
           capability.clone(),
+          *relative_motion,
           Some(id),
           true,
         )?),
@@ -311,6 +330,7 @@ impl Checkpoint {
           sources,
           participant,
           capability,
+          ..
         } => {
           crate::daemon::observer::validate(sources, &participant.agent_id)?;
           if !uuid(&participant.participant_id)
@@ -419,6 +439,7 @@ mod tests {
       sources.clone(),
       viewer.clone(),
       capability.clone(),
+      false,
       Some(obs_id),
       false,
     )
@@ -480,6 +501,7 @@ mod tests {
       successor.clone(),
       sources.clone(),
       viewer.agent_id.clone(),
+      false,
       Some(obs_id),
     )
     .unwrap();

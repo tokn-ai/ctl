@@ -1,6 +1,6 @@
 //! Window capture from the macOS content-sharing picker or window catalog.
 
-use ctream_driver::CaptureOptions;
+use ctream_driver::{CaptureOptions, Frame};
 use std::{
   ffi::{CStr, c_char, c_void},
   io,
@@ -65,6 +65,31 @@ pub fn list_windows(
   }
   // A rejected query does not transfer context ownership to the bridge.
   unsafe { drop(Box::from_raw(list)) };
+  Err(native_error(status))
+}
+
+type ScreenshotCallback = Box<dyn FnOnce(io::Result<Frame>) + Send>;
+
+/// Starts one backing-pixel screenshot on the GUI main thread. Existing
+/// capture streams and their input leases have independent lifetimes.
+///
+/// # Errors
+/// Returns an error if the OS, access, selected window or its native extent
+/// cannot support the request. The callback reports errors reading the sample.
+pub fn original_window(
+  window: &Window,
+  callback: impl FnOnce(io::Result<Frame>) + Send + 'static,
+) -> io::Result<()> {
+  let callback: ScreenshotCallback = Box::new(callback);
+  let context = Box::into_raw(Box::new(callback));
+  // The bridge takes ownership of the callback only when it accepts the request.
+  let status = unsafe {
+    ctream_sck_original_window(window.native.0.as_ptr(), context.cast(), finish_screenshot)
+  };
+  if status == 0 {
+    return Ok(());
+  }
+  unsafe { drop(Box::from_raw(context)) };
   Err(native_error(status))
 }
 
@@ -207,6 +232,10 @@ fn native_error(status: i32) -> io::Error {
       io::ErrorKind::NotFound,
       "the selected window is no longer available",
     ),
+    6 => io::Error::new(
+      io::ErrorKind::InvalidData,
+      "native window dimensions exceed the original screenshot limit",
+    ),
     _ => io::Error::other("could not start macOS window capture"),
   }
 }
@@ -262,9 +291,9 @@ impl Drop for Capture {
 
 fn rgb_from_bgra(size: [usize; 2], stride: usize, data: &[u8]) -> Option<Vec<u8>> {
   let [width, height] = size;
+  let count = ctream_proto::video::pixel_count(size).ok()?;
   let row_bytes = width.checked_mul(4)?;
-  let count = width.checked_mul(height)?;
-  if width == 0 || height == 0 || count > 16 * 1024 * 1024 || stride < row_bytes {
+  if stride < row_bytes {
     return None;
   }
   let last_byte = (height - 1).checked_mul(stride)?.checked_add(row_bytes)?;
@@ -275,6 +304,37 @@ fn rgb_from_bgra(size: [usize; 2], stride: usize, data: &[u8]) -> Option<Vec<u8>
     }
   }
   Some(rgb)
+}
+
+unsafe extern "C" fn finish_screenshot(
+  context: *mut c_void,
+  bytes: *const u8,
+  len: usize,
+  width: usize,
+  height: usize,
+  stride: usize,
+  message: *const c_char,
+) {
+  // The single completion transfers the callback back to Rust. The bridge
+  // owns the error string or holds the pixel buffer lock for this call.
+  let callback = unsafe { Box::from_raw(context.cast::<ScreenshotCallback>()) };
+  let _ = catch_unwind(AssertUnwindSafe(|| {
+    let result = if !message.is_null() {
+      Err(io::Error::other(
+        unsafe { CStr::from_ptr(message) }
+          .to_string_lossy()
+          .into_owned(),
+      ))
+    } else {
+      let size = [width, height];
+      (!bytes.is_null() && len <= isize::MAX as usize)
+        .then(|| unsafe { slice::from_raw_parts(bytes, len) })
+        .and_then(|bgra| rgb_from_bgra(size, stride, bgra))
+        .map(|pixels| Frame { size, pixels })
+        .ok_or_else(|| io::Error::other("invalid macOS screenshot pixels"))
+    };
+    callback(result);
+  }));
 }
 
 unsafe extern "C" fn frame(
@@ -335,6 +395,19 @@ unsafe extern "C" {
     completion: unsafe extern "C" fn(*mut c_void, *const c_char),
   ) -> i32;
   fn ctream_sck_release_window(window: *mut c_void);
+  fn ctream_sck_original_window(
+    window: *mut c_void,
+    context: *mut c_void,
+    completion: unsafe extern "C" fn(
+      *mut c_void,
+      *const u8,
+      usize,
+      usize,
+      usize,
+      usize,
+      *const c_char,
+    ),
+  ) -> i32;
   fn ctream_sck_start(
     window: *mut c_void,
     max_fps: i32,
@@ -352,6 +425,22 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
   use super::rgb_from_bgra;
+
+  #[test]
+  fn original_extent_uses_native_backing_pixels_or_rejects_the_source() {
+    unsafe extern "C" {
+      fn ctream_sck_original_extent(width: f64, height: f64, scale: f64) -> u32;
+    }
+    let size = |w, h, s| {
+      let extent = unsafe { ctream_sck_original_extent(w, h, s) };
+      [extent >> 16, extent & 0xffff]
+    };
+    assert_eq!(size(1500., 900., 2.), [3000, 1800]);
+    assert_eq!(size(3008., 1692., 2.), [6016, 3384]);
+    assert_eq!(size(5000., 1800., 2.), [0, 0]);
+    assert_eq!(size(16385., 1., 1.), [0, 0]);
+    assert_eq!(size(f64::NAN, 1., 1.), [0, 0]);
+  }
 
   #[test]
   fn converts_bgra_using_row_stride_and_rejects_truncation() {

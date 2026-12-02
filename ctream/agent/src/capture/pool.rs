@@ -177,6 +177,29 @@ impl Subscription {
   pub async fn next(&mut self) -> io::Result<Option<Arc<Frame>>> {
     self.latest.next().await
   }
+
+  /// Observe an update after the request if one arrives. A damage-driven
+  /// compositor leaves its last full native buffer current on a static window.
+  #[cfg(target_os = "linux")]
+  pub(crate) async fn native_snapshot(&mut self) -> io::Result<Arc<Frame>> {
+    let previous = self.latest.0.borrow_and_update().clone();
+    let next =
+      async {
+        self.latest.next().await?.ok_or_else(|| {
+          io::Error::new(io::ErrorKind::UnexpectedEof, "native window capture ended")
+        })
+      };
+    match previous {
+      None => next.await,
+      Some(Err(error)) => Err(io::Error::other(error.to_string())),
+      Some(Ok(frame)) => {
+        match tokio::time::timeout(std::time::Duration::from_millis(250), next).await {
+          Ok(update) => update,
+          Err(_) => Ok(frame),
+        }
+      }
+    }
+  }
 }
 
 #[derive(Clone)]
@@ -202,6 +225,44 @@ mod tests {
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
   };
+
+  #[cfg(target_os = "linux")]
+  #[tokio::test]
+  async fn native_snapshot_waits_for_damage_and_only_reuses_a_live_idle_source() {
+    let (publish, queued) = mpsc::channel();
+    let mut source = Pool::default()
+      .subscribe(1, move |frames, _| {
+        for frame in queued {
+          frames.publish(frame);
+        }
+        Ok(())
+      })
+      .unwrap();
+    let mut last = None;
+    for value in [1, 2] {
+      let snapshot = source.native_snapshot();
+      tokio::pin!(snapshot);
+      tokio::select! {
+        biased;
+        _ = &mut snapshot => panic!("snapshot completed before fresh damage"),
+        () = std::future::ready(()) => {}
+      }
+      publish
+        .send(Frame {
+          size: [1, 1],
+          pixels: vec![value; 3],
+        })
+        .unwrap();
+      let image = snapshot.await.unwrap();
+      assert_eq!(image.pixels, [value; 3]);
+      last = Some(image);
+    }
+    let idle = source.native_snapshot().await.unwrap();
+    assert!(Arc::ptr_eq(&last.unwrap(), &idle));
+    drop(publish);
+    let error = source.native_snapshot().await.err().expect("ended source");
+    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+  }
 
   #[tokio::test]
   async fn viewers_share_one_source_and_skip_to_the_latest_without_starving_each_other() {

@@ -9,6 +9,14 @@ use ctream_client::{
 };
 use ctream_proto::Target;
 use std::io;
+use tokio::sync::watch;
+
+mod input;
+
+#[cfg(target_os = "macos")]
+use crate::macos::original_frame;
+#[cfg(any(target_os = "linux", windows))]
+use ctream_agent::daemon::original_frame;
 
 pub(super) fn serve(
   target: Target,
@@ -18,7 +26,7 @@ pub(super) fn serve(
 ) -> ctream_driver::Result<()> {
   let session_id = uuid::Uuid::new_v4().to_string();
   let authority = Authority::connect(target, window, agent_id, &session_id)?;
-  serve_with(authority, target, window, protocol, io::stdin().lock())
+  serve_with(authority, target, window, protocol, io::stdin())
 }
 
 pub(super) fn serve_with(
@@ -26,33 +34,61 @@ pub(super) fn serve_with(
   target: Target,
   window: Option<&str>,
   protocol: SessionProtocol,
-  input: impl io::Read,
+  input: impl io::Read + Send + 'static,
 ) -> ctream_driver::Result<()> {
   let client = Client::new(DesktopTransport::new(None)?);
-  let mut controller = Controller(authority);
+  let input = input::monitor(input)?;
+  let mut controller = Controller {
+    authority,
+    input_saturated: input.saturated,
+  };
   let session = sdk::run_host_session(
     &client,
     target,
     window.map(str::to_owned),
-    input,
+    input.requests,
     io::stdout().lock(),
     protocol,
     &mut controller,
   );
-  session.and(controller.0.close())?;
+  session.and(controller.authority.close())?;
+  input
+    .reader
+    .join()
+    .map_err(|_| io::Error::other("SDK input reader stopped"))??;
   Ok(())
 }
 
-struct Controller(Authority);
+struct Controller {
+  authority: Authority,
+  input_saturated: watch::Receiver<bool>,
+}
 
 impl SessionAuthority for Controller {
+  fn original_frame(
+    &self,
+    target: Target,
+    window: Option<&str>,
+  ) -> io::Result<ctream_driver::Frame> {
+    original_frame(target, window)
+  }
   fn acquire(&mut self, ttl_ms: u64) -> io::Result<String> {
-    self.0.acquire(ttl_ms)
+    self.authority.acquire(ttl_ms)
   }
   fn release(&mut self, token: &str) -> io::Result<()> {
-    self.0.release(token)
+    self.authority.release(token)
   }
   fn dispatch(&mut self, token: Option<&str>, action: Mutation) -> io::Result<String> {
-    self.0.execute(token, InputRequest::Sdk { action })
+    if matches!(action, Mutation::HoldKeys { .. }) {
+      self
+        .authority
+        .execute_until(token, InputRequest::Sdk { action }, async {
+          // Saturation can hide an upstream EOF until the hold releases.
+          // Dropping the sender is EOF even when no backlog formed.
+          let _ = self.input_saturated.wait_for(|full| *full).await;
+        })
+    } else {
+      self.authority.execute(token, InputRequest::Sdk { action })
+    }
   }
 }

@@ -11,14 +11,17 @@ use std::io::{self, Read, Write};
 
 pub(super) fn run(args: &[String]) -> Result<()> {
   match parse(args)? {
+    Request::OriginalScreenshot(target, window) => Ok(ctream_driver_codec::raw::write_ppm(
+      io::stdout().lock(),
+      &ctream_agent::daemon::original_frame(target, window)?,
+    )?),
     Request::ViewerLane(target, window, lane) => crate::viewer::run(target, window, lane),
     Request::LiveRoom {
-      turns,
-      authoritative,
+      protocol,
       target,
       agent_id,
       window,
-    } => crate::live_room(target, agent_id, window, turns, authoritative),
+    } => crate::live_room(target, agent_id, window, protocol),
     Request::AttributedSession {
       protocol,
       target,

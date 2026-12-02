@@ -107,6 +107,7 @@ impl<T: Transport> Session<T> {
     Ok(Controls {
       input: Some(input),
       capture,
+      synchronized: false,
     })
   }
 }
@@ -118,6 +119,7 @@ pub struct Controls<R: Read + Send + 'static, W: Write + Send + 'static> {
   // Release input before the capture that authorizes it on macOS.
   input: Option<Input<R, W>>,
   capture: Option<ActiveCapture<W>>,
+  synchronized: bool,
 }
 
 impl<R: Read + Send + 'static, W: Write + Send + 'static> Controls<R, W> {
@@ -153,6 +155,23 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Controls<R, W> {
     let native = self.dimensions(size)?;
     let point = point.mapped(size, native)?;
     self.send(|input| input.move_pointer(point.x, point.y, native))
+  }
+
+  /// Move from the host's current pointer in native units, within the target.
+  pub fn move_relative(&mut self, dx: i32, dy: i32) -> io::Result<()> {
+    self.require_synchronized()?;
+    self.send(|input| input.move_relative(dx, dy))
+  }
+
+  fn require_synchronized(&self) -> io::Result<()> {
+    if self.synchronized {
+      Ok(())
+    } else {
+      Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "this operation requires synchronized input",
+      ))
+    }
   }
 
   pub fn click(&mut self, point: Point, size: [u32; 2], button: MouseButton) -> io::Result<()> {
@@ -216,6 +235,49 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Controls<R, W> {
       }
       Ok(())
     })
+  }
+
+  /// Hold an acknowledged chord on the desktop worker. The callback may interrupt
+  /// the wait, in which case releases still run before returning its error.
+  pub fn hold_keys_interruptible(
+    &mut self,
+    keys: &[String],
+    duration_ms: u64,
+    check: impl Fn() -> io::Result<()>,
+  ) -> io::Result<()> {
+    use std::time::{Duration, Instant};
+
+    keyboard::validate_chord(keys)?;
+    if !(1..=30_000).contains(&duration_ms) {
+      return Err(invalid("a key hold requires 1 to 30000 milliseconds"));
+    }
+    self.require_synchronized()?;
+    check()?;
+    self.send(|input| {
+      for key in keys {
+        input.key(key, true)?;
+      }
+      // The delegated worker reads the down edges as one batch at this fence.
+      input.synchronize()
+    })?;
+    let end = Instant::now() + Duration::from_millis(duration_ms);
+    let held = loop {
+      if let Err(error) = check() {
+        break Err(error);
+      }
+      let remaining = end.saturating_duration_since(Instant::now());
+      if remaining.is_zero() {
+        break Ok(());
+      }
+      std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    };
+    self.send(|input| {
+      for key in keys.iter().rev() {
+        input.key(key, false)?;
+      }
+      Ok(())
+    })?;
+    held
   }
 
   /// Type printable ASCII, tab, and line breaks as physical US-layout key

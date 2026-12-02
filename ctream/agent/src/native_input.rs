@@ -73,7 +73,24 @@ impl Gate {
     commands: &[String],
     dispatch: &mut impl FnMut(&[String]) -> io::Result<()>,
   ) -> io::Result<()> {
-    self.begin()?;
+    if self.active {
+      // A revoked worker can release its own held inputs. Any other edge
+      // still needs permission, including an up for a key it never pressed.
+      if !commands.iter().all(|line| {
+        let mut words = line.split_ascii_whitespace();
+        match (words.next(), words.next(), words.next()) {
+          (Some("reset"), None, None) => true,
+          (Some(kind @ ("button" | "key")), Some(code), Some("0")) => {
+            self.held.contains(&(kind == "key", code.to_owned()))
+          }
+          _ => false,
+        }
+      }) {
+        self.controller.check()?;
+      }
+    } else {
+      self.begin()?;
+    }
     dispatch(commands)?;
     update_held(&mut self.held, commands);
     if self.held.is_empty() {
@@ -81,7 +98,12 @@ impl Gate {
       self.finish()?;
     } else {
       self.held_until.get_or_insert_with(|| {
-        Instant::now() + Duration::from_millis(ctream_proto::live::MAX_TURN_MS)
+        // The authority enforces the public hold/turn deadline. This inner
+        // orphan watchdog also allows time for the down acknowledgement and
+        // the final release batch on a maximum-duration synchronized hold.
+        Instant::now()
+          + Duration::from_millis(ctream_proto::live::MAX_TURN_MS)
+          + Duration::from_secs(2)
       });
     }
     Ok(())
@@ -142,6 +164,10 @@ fn line(input: &mut impl BufRead) -> io::Result<Option<String>> {
 }
 
 pub(crate) fn validate_event(command: &str) -> io::Result<()> {
+  validate_worker_event(command, false)
+}
+
+fn validate_worker_event(command: &str, relative_motion: bool) -> io::Result<()> {
   if command.len() > LINE_LIMIT
     || !command.ends_with('\n')
     || command[..command.len() - 1].contains(['\r', '\n'])
@@ -154,6 +180,11 @@ pub(crate) fn validate_event(command: &str) -> io::Result<()> {
   let mut words = command.split_ascii_whitespace();
   let valid = match words.next() {
     Some("reset") => words.next().is_none(),
+    Some("move-relative") if relative_motion => {
+      words.next().is_some_and(|v| v.parse::<i32>().is_ok())
+        && words.next().is_some_and(|v| v.parse::<i32>().is_ok())
+        && words.next().is_none()
+    }
     Some("move") => {
       let coords: Vec<_> = words.collect();
       matches!(coords.len(), 2 | 4) && coords.iter().all(|s| s.parse::<u32>().is_ok())
@@ -205,7 +236,7 @@ fn read_packet(
     return Ok(Some(Packet::Sync));
   }
   if !matches!(mode, Mode::Viewer { .. }) {
-    validate_event(&command)?;
+    validate_worker_event(&command, delegated && mode == Mode::Synchronized)?;
     let mut commands = vec![command];
     // SDKs fence complete actions. Avoid requesting admission and a
     // backend round-trip for each individual key in an already-admitted batch.
@@ -217,7 +248,7 @@ fn read_packet(
           acknowledge = true;
           break;
         }
-        validate_event(&next)?;
+        validate_worker_event(&next, true)?;
         commands.push(next);
       }
     }

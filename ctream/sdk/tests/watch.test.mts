@@ -84,6 +84,24 @@ test("an opted-in watch rejects a missing initial control turn", async (t) => {
   await watch.close();
 });
 
+test("watch 1.0.9 receives relative pointer deltas, redacted key events, and host receipts", async (t) => {
+  const {client, calls} = setup(t, "turns");
+  const events: LiveEvent[] = [];
+  for await (const event of client.watch(":1", undefined, {protocol: "1.0.9"})) events.push(event);
+  assert.deepEqual(calls()[0].args.slice(-2), ["--protocol", "1.0.9"]);
+  assert.deepEqual(events.map(event => event.type), ["snapshot", "turn", "joined", "action", "action", "turn"]);
+  assert.deepEqual(events[4], {type: "action", participant_id: "other-session",
+    action: {operation: "move_relative", dx: -23, dy: 10}, action_id: "87654321-1234-1234-1234-123456789abc"});
+});
+
+test("watch 1.0.9 rejects a fractional motion delta without reopening the observer", async (t) => {
+  const {client, calls} = setup(t, "bad_delta");
+  const watch = client.watch(":1", undefined, {protocol: "1.0.9"});
+  await assert.rejects(async () => { for await (const _event of watch) {} }, /invalid ctream watch action/);
+  assert.equal(calls().filter(call => call.started).length, 1);
+  await watch.close();
+});
+
 test("closing before iteration never starts a watch", async (t) => {
   const {client, calls} = setup(t, "quiet");
   const watch = client.watch(":1");

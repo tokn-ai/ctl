@@ -189,6 +189,41 @@ fn refusal_is_durable_while_another_request_is_in_flight() {
 }
 
 #[test]
+fn upgrading_refusal_storage_retains_history_and_remains_readable_after_rollback() {
+  let mut db = Connection::open_in_memory().unwrap();
+  initialize_writer(&mut db).unwrap();
+  db.execute_batch("DROP TRIGGER prune_action_refusals;
+    DROP TABLE action_refusals;
+    CREATE TABLE action_refusals (
+      action_id TEXT PRIMARY KEY, refusal_code TEXT NOT NULL CHECK(refusal_code IN ('busy','stale_turn')), owner_id TEXT
+    ) STRICT;
+    INSERT INTO action_refusals VALUES ('previous','busy','holder');").unwrap();
+  initialize_writer(&mut db).unwrap();
+  db.execute(
+    "INSERT INTO action_refusals VALUES ('next','input_stopped',NULL)",
+    [],
+  )
+  .unwrap();
+  initialize_writer(&mut db).unwrap();
+  let count: u32 = db
+    .query_row("SELECT count(*) FROM action_refusals", [], |r| r.get(0))
+    .unwrap();
+  assert_eq!(count, 2);
+  assert_eq!(
+    db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+      .unwrap(),
+    1
+  );
+  assert!(
+    db.execute(
+      "INSERT INTO action_refusals VALUES ('bad','unrecognized',NULL)",
+      []
+    )
+    .is_err()
+  );
+}
+
+#[test]
 fn refusal_metadata_rejects_arbitrary_messages_and_owner_ids() {
   let fixture = Fixture::new();
   let journal = fixture.journal();

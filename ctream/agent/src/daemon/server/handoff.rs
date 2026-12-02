@@ -53,13 +53,19 @@ struct Registry {
   starting: BTreeSet<Uuid>,
   legacy: usize,
   delegates: usize,
+  reads: usize,
   paused: bool,
   delegates_frozen: bool,
 }
 
 impl Registry {
   fn full(&self) -> bool {
-    self.active.len() + self.dormant.len() + self.starting.len() + self.legacy + self.delegates
+    self.active.len()
+      + self.dormant.len()
+      + self.starting.len()
+      + self.legacy
+      + self.delegates
+      + self.reads
       >= super::MAX_CONNECTIONS
   }
 }
@@ -150,6 +156,7 @@ impl Generation {
       "generation": self.generation, "pid": std::process::id(), "upgrade_format": generation::UPGRADE_FORMAT,
       "participants":participants.len(), "controllers": desktop.controllers.len(), "turn_holders":turn_holders,
       "executable": std::env::current_exe()?,
+      "input_stopped":desktop.input_stopped,
       "active_lanes": registry.active.len(), "resuming_lanes":registry.dormant.len(),
       "legacy_connections": registry.legacy,
     }))
@@ -229,6 +236,7 @@ async fn upgrade(
   read: &mut (impl AsyncBufRead + Unpin),
   write: &mut (impl AsyncWrite + Unpin),
 ) -> io::Result<()> {
+  let input_epoch = generation.rooms.state.lock().unwrap().input_epoch;
   let mut cutover = {
     let mut registry = generation.registry.lock().unwrap();
     if registry.paused
@@ -313,6 +321,11 @@ async fn upgrade(
   if generation.registry.lock().unwrap().active.len() != cutover.lanes.len() {
     return Err(invalid("a participant left during handoff; retry"));
   }
+  if generation.rooms.state.lock().unwrap().input_epoch != input_epoch {
+    return Err(invalid(
+      "input latch changed during handoff; retry with the new host state",
+    ));
+  }
   if format == generation::UPGRADE_FORMAT {
     *generation.trial.lock().unwrap() = Some(StartupTrial::commit(ticket, executable)?);
   } else {
@@ -339,6 +352,8 @@ enum GuardKind {
   Active(Uuid, Gate),
   Legacy,
   Delegate,
+  #[cfg(any(target_os = "linux", windows))]
+  Read,
 }
 
 struct Guard<'a> {
@@ -361,6 +376,8 @@ impl Drop for Guard<'_> {
       }
       GuardKind::Legacy => reg.legacy -= 1,
       GuardKind::Delegate => reg.delegates -= 1,
+      #[cfg(any(target_os = "linux", windows))]
+      GuardKind::Read => reg.reads -= 1,
     }
   }
 }
@@ -377,10 +394,66 @@ pub(super) async fn route(
   };
   let (lane, resume) = match opening {
     Opening::Maintenance {
+      maintenance: operation @ (Maintenance::StopInput | Maintenance::ResumeInput),
+    } => {
+      let result = tokio::select! {
+        biased;
+        () = generation.commit_signal() => Err(io::Error::other("desktop has transferred authority; retry on its successor")),
+        result = generation.rooms.manage_input(matches!(operation, Maintenance::StopInput)) => result,
+      };
+      let reply = match result {
+        Ok(()) => super::Reply::done(),
+        Err(error) => super::Reply::invalid(&error.to_string()),
+      };
+      write_json(&mut write, &reply).await?;
+      peer_closed(&mut read).await;
+      return Ok(());
+    }
+    #[cfg(any(target_os = "linux", windows))]
+    Opening::OriginalScreenshot {
+      original_screenshot,
+    } => {
+      let admission = {
+        let mut registry = generation.registry.lock().unwrap();
+        if registry.paused {
+          Err(io::Error::other("desktop handoff in progress"))
+        } else if registry.full() {
+          Err(io::Error::other("desktop connection limit reached"))
+        } else {
+          registry.reads += 1;
+          Ok(Guard {
+            generation,
+            kind: GuardKind::Read,
+          })
+        }
+      };
+      // A one-shot read owns no transferable state. End just its socket at
+      // commit so even a slow capture cannot hold the listener during cutover.
+      let serve = async {
+        match admission {
+          Ok(_guard) => {
+            super::super::capture::serve_original(original_screenshot, &mut write).await?
+          }
+          Err(error) => super::super::capture::send_error(&mut write, error).await?,
+        }
+        peer_closed(&mut read).await;
+        Ok(())
+      };
+      return tokio::select! {
+        biased;
+        () = generation.commit_signal() => Ok(()),
+        result = serve => result,
+      };
+    }
+    Opening::Maintenance {
       maintenance: Maintenance::LaunchContext,
     } => {
       write_json(&mut write, &LaunchContext::current()).await?;
-      peer_closed(&mut read).await;
+      let mut eof = [0u8];
+      tokio::select! {
+        () = generation.commit_signal() => {},
+        _ = read.read(&mut eof) => {},
+      }
       return Ok(());
     }
     Opening::Maintenance {
@@ -502,4 +575,36 @@ pub(super) async fn route(
     read.confirm_switch().await?;
   }
   result
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+#[tokio::test]
+async fn interrupted_original_read_never_pins_or_transfers_a_desktop_session() {
+  let generation = Arc::new(Generation::default());
+  // Hold the error payload in the socket so the request is still active
+  // when the predecessor commits. No real display is needed.
+  let (server, mut client) = tokio::io::duplex(4);
+  let serving = generation.clone();
+  let handler = tokio::spawn(async move { route(server, &serving).await });
+  let opening = Opening::OriginalScreenshot {
+    original_screenshot: crate::daemon::Room {
+      target: "unavailable".into(),
+      window: None,
+    },
+  };
+  write_json(&mut client, &opening).await.unwrap();
+  assert_eq!(client.read_u32_le().await.unwrap(), 0);
+  {
+    let registry = generation.registry.lock().unwrap();
+    assert_eq!(registry.reads, 1);
+    assert_eq!(registry.legacy, 0);
+    assert!(registry.active.is_empty());
+  }
+  generation.committed.send_replace(true);
+  timeout(Duration::from_secs(1), handler)
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+  assert_eq!(generation.registry.lock().unwrap().reads, 0);
 }

@@ -89,7 +89,7 @@ impl<R: Read, W: Write> Wire<R, W> {
       && let Some(message) = reply["error"].as_str()
     {
       return Ok(Err(match reply["code"].as_str() {
-        Some(code @ ("busy" | "stale_turn")) => io::Error::new(
+        Some(code @ ("busy" | "stale_turn" | "input_stopped")) => io::Error::new(
           io::ErrorKind::WouldBlock,
           TurnError {
             code: code.to_owned(),

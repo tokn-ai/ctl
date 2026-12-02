@@ -113,6 +113,12 @@ fn stale() -> Reply {
     owner_id: None,
   }
 }
+pub(super) fn input_stopped() -> Reply {
+  Reply::Conflict {
+    code: "input_stopped".into(),
+    owner_id: None,
+  }
+}
 
 impl State {
   pub(super) fn save_leases(&self) -> io::Result<Vec<SavedLease>> {
@@ -261,6 +267,118 @@ pub(super) async fn expire_leases(rooms: Rooms) {
 }
 
 impl super::Desktop {
+  pub(super) fn update_input(&self, stopped: bool) {
+    let mut state = self.state.lock().unwrap();
+    if state.input_stopped == stopped {
+      return;
+    }
+    state.input_stopped = stopped;
+    state.input_epoch = state.input_epoch.wrapping_add(1);
+    if stopped {
+      let changed: Vec<_> = state
+        .turns
+        .iter_mut()
+        .filter_map(|(domain, turns)| turns.lease.take().map(|_| *domain))
+        .collect();
+      for domain in changed {
+        state.notify_turn(domain);
+      }
+    }
+    self.input_changes.send_replace(state.input_epoch);
+    self.available.notify_all();
+  }
+
+  pub(super) async fn manage_input(&self, stopped: bool) -> io::Result<()> {
+    let _management = self.input_management.lock().await;
+    if stopped {
+      self.update_input(true);
+    }
+    let cold = crate::daemon::endpoint::lock("cold-upgrade.lock")?;
+    tokio::time::timeout(crate::daemon::IO_TIMEOUT, async {
+      loop {
+        match cold.try_lock_shared() {
+          Ok(()) => return Ok::<(), io::Error>(()),
+          Err(std::fs::TryLockError::WouldBlock) => {
+            tokio::time::sleep(Duration::from_millis(10)).await
+          }
+          Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+      }
+    })
+    .await
+    .map_err(|_| {
+      io::Error::new(
+        io::ErrorKind::TimedOut,
+        "a cold daemon upgrade is in progress; retry the input command on the active host",
+      )
+    })??;
+    if stopped {
+      crate::daemon::generation::persist_input(true)?;
+    }
+    // Pin::finish acknowledges the native release. A disconnected helper can
+    // still own the cross-process cleanup fence after its pin is removed.
+    if self.state.lock().unwrap().input_stopped {
+      tokio::time::timeout(crate::daemon::IO_TIMEOUT, async {
+        loop {
+          if self
+            .state
+            .lock()
+            .unwrap()
+            .turns
+            .values()
+            .all(|turn| turn.gesture.is_none())
+            && crate::daemon::endpoint::gestures_drained()?
+          {
+            return Ok::<(), io::Error>(());
+          }
+          tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+      })
+      .await
+      .map_err(|_| {
+        io::Error::new(
+          io::ErrorKind::TimedOut,
+          "input remains stopped while a native input worker releases its gesture",
+        )
+      })??;
+    }
+    if !stopped {
+      crate::daemon::generation::persist_input(false)?;
+      self.update_input(false);
+    }
+    Ok(())
+  }
+
+  pub(super) fn check_input(&self, key: &str, epoch: u64, turn_id: Option<&str>) -> io::Result<()> {
+    let state = self.state.lock().unwrap();
+    let code = if state.input_stopped || state.input_epoch != epoch {
+      Some("input_stopped")
+    } else if let Some(route) = state.controllers.get(key).filter(|route| route.accepting) {
+      turn_id
+        .filter(|id| {
+          !state
+            .turns
+            .get(&route.source.domain())
+            .and_then(|turn| turn.lease.as_ref())
+            .is_some_and(|lease| {
+              lease.key == key && lease.token == *id && lease.end > Instant::now()
+            })
+        })
+        .map(|_| "stale_turn")
+    } else {
+      Some("stale_turn")
+    };
+    if let Some(code) = code {
+      return Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        ctream_proto::live::TurnError {
+          code: code.into(),
+          owner_id: None,
+        },
+      ));
+    }
+    Ok(())
+  }
   /// Close admission without invalidating the driver of an already-admitted
   /// action. The same mutex guards the predicate and the condvar wait.
   pub(super) fn stop_admitting(&self, key: &str) {
@@ -285,10 +403,27 @@ impl Membership {
 
   // Only independent implicit gestures may wait for one another. Explicit
   // reservations and held buttons report their owner immediately.
+  pub(super) fn acquire_at(&self, ttl_ms: u64, epoch: u64) -> Reply {
+    let mut state = self.rooms.state.lock().unwrap();
+    if state.input_epoch != epoch {
+      return input_stopped();
+    }
+    self.command_locked(&mut state, Command::Acquire { ttl_ms })
+  }
+
+  #[cfg(test)]
   pub(super) fn admit(&self, turn_id: Option<String>) -> Reply {
+    let epoch = self.rooms.state.lock().unwrap().input_epoch;
+    self.admit_at(turn_id, epoch)
+  }
+
+  pub(super) fn admit_at(&self, turn_id: Option<String>, epoch: u64) -> Reply {
     let deadline = std::time::Instant::now() + crate::daemon::IO_TIMEOUT;
     let mut state = self.rooms.state.lock().unwrap();
     loop {
+      if epoch != state.input_epoch {
+        return input_stopped();
+      }
       let reply = self.command_locked(
         &mut state,
         Command::Begin {
@@ -312,6 +447,9 @@ impl Membership {
   fn command_locked(&self, state: &mut State, command: Command) -> Reply {
     let key = self.key.as_ref().expect("controller key");
     if matches!(command, Command::Acquire { .. } | Command::Begin { .. }) {
+      if state.input_stopped {
+        return input_stopped();
+      }
       let connected = state
         .controllers
         .get(key)
@@ -425,6 +563,24 @@ pub(super) struct Pin {
   admitted: Option<String>,
 }
 impl Pin {
+  pub(super) fn check(&self) -> Reply {
+    let state = self.rooms.state.lock().unwrap();
+    if state.input_stopped {
+      return input_stopped();
+    }
+    let active = state
+      .turns
+      .get(&self.room.domain())
+      .and_then(|turns| turns.gesture.as_ref());
+    if self.admitted.is_some()
+      && active
+        .is_some_and(|g| self.admitted.as_deref() == Some(&g.id) && g.open && g.key == self.key)
+    {
+      Reply::done()
+    } else {
+      stale()
+    }
+  }
   pub(super) fn attach(rooms: Rooms, room: Room, key: String) -> io::Result<Self> {
     if key.len() != 36
       || !rooms
@@ -449,6 +605,9 @@ impl Pin {
       return Reply::invalid("driver already admitted");
     }
     let mut state = self.rooms.state.lock().unwrap();
+    if state.input_stopped {
+      return input_stopped();
+    }
     let Some(gesture) = state
       .turns
       .get_mut(&self.room.domain())

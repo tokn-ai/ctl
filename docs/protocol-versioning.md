@@ -973,6 +973,61 @@ continue to accept format-1 standbys. The external `ctream_agent` contract
 remains `1.1.19` (build 19), `ctream_sdk` remains `1.0.7` (build 7), and
 the TypeScript package remains `0.1.4`.
 
+Native screenshots advance `ctream_sdk` from `1.0.7` (build 7) to
+`1.0.8` (build 8) and `ctream_agent` from `1.1.19` (build 19) to
+`1.1.20` (build 20). Package `@tokn-ai/ctream-sdk` 0.1.5 selects build 8
+for a single read by sending `{"operation":"original_screenshot","protocol":"1.0.8"}`
+on its existing attributed or turn session. The operation takes its target
+from the session and returns a fresh native-size PNG in the usual screenshot
+envelope. It accepts no input, target override or turn token. The standalone
+host command `1.1.20 original-screenshot TARGET [WINDOW]` returns one P6 RGB24
+image with the same frame bounds as raw capture.
+
+The CLI relays this read transparently. Streamed screenshots use the existing
+request and session versions, including on older hosts. Older hosts reject
+the new operation and can serve subsequent requests on the same connection.
+On Linux and Windows, host-local `ctream_daemon` advances from `1.0.2`
+(build 2) to `1.0.3` (build 3). A read-only `original_screenshot` opening
+sends the selected target and optional window to the desktop daemon and
+returns one bounded RGB24 frame or a capture error. This uses the desktop
+session's permissions when the caller connects over SSH. On macOS the
+permissioned GUI worker handles the read. All earlier contracts remain supported.
+
+Timed chords, relative movement and human takeover advance `ctream_sdk` from
+`1.0.8` (build 8) to `1.0.9` (build 9), `ctream_agent` from `1.1.20`
+(build 20) to `1.1.21` (build 21), and the host-local `ctream_daemon` from
+`1.0.3` (build 3) to `1.0.4` (build 4). The TypeScript SDK package is
+`@tokn-ai/ctream-sdk` 0.1.6.
+
+An attributed or turn session accepts `hold_keys` with `keys` and integer
+`duration_ms` (1–30,000), and `move_relative` with signed 32-bit `dx` and
+`dy`. Each request selects `protocol: "1.0.9"` and takes the usual optional
+turn token on a turn session. Older hosts reject these requests in their
+existing failure envelope. Delegated synchronized input workers accept
+`move-relative DX DY`; the public raw input vocabulary stays compatible.
+The journal records the operation and its public action ID. Key names stay
+private. A completed hold broadcasts the existing `press_keys` overlay.
+Build-21 `turn-room` and `viewer-observe` also deliver confirmed
+`move_relative` overlays with the requested deltas. The SDK selects this
+through `watch --protocol 1.0.9`. Older watch contracts omit this event
+and continue receiving the actions they support.
+
+Host management adds `stop_input` and `resume_input` and reports the
+`input_stopped` latch in status. The daemon invalidates turns when stopped
+and reports `input_stopped` on turn-aware refusals. A request already waiting
+for admission when the stop occurs stays invalid after resume. An implicit
+request first received by the daemon after resume is eligible for admission.
+Capture and observation stay available.
+The delegated driver can negotiate a check of its in-flight input permission.
+Revocation allows the release of keys and buttons already held. Closing the
+participant's input stream also interrupts a timed hold.
+The desktop saves a stopped latch across restart and handoff. The private
+observer opening and checkpoint can also carry a relative-motion subscription.
+The optional checkpoint fields are omitted for retained sessions with input
+enabled. A standby that cannot restore a checkpoint rejects the handoff
+before the predecessor switches its sessions. Upgrading an offline stopped host
+requires starting the current daemon so it can validate this handoff.
+
 Every PR description must state its protocol changes, or **None** when there
 are no changes. Include the previous and new contracts and the compatibility
 impact. Keep PR titles brief; put protocol details in the description.

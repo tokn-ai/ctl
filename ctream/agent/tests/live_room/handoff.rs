@@ -44,11 +44,17 @@ impl Host {
   fn new() -> io::Result<Self> {
     // Keep the Unix socket under the platform's sockaddr_un path limit.
     #[cfg(unix)]
-    let temp = tempfile::tempdir_in("/tmp")?;
+    let temp = tempfile::tempdir_in(
+      std::env::var_os("CTREAM_TEST_HANDOFF_ROOT").unwrap_or_else(|| "/tmp".into()),
+    )?;
     #[cfg(windows)]
     let temp = tempfile::tempdir()?;
+    #[cfg(windows)]
     let id = Uuid::new_v4();
+    #[cfg(windows)]
     let directory = temp.path().join(id.to_string());
+    #[cfg(unix)]
+    let directory = temp.path().join("host");
     #[cfg(unix)]
     {
       use std::os::unix::fs::DirBuilderExt as _;
@@ -145,6 +151,129 @@ fn publish(watcher: &mut Watcher, action: LiveAction) -> io::Result<LiveEvent> {
     participant_id: watcher.me.participant_id.clone(),
     action,
   })
+}
+
+#[test]
+fn stopped_input_survives_online_handoff_and_cold_restart_until_host_resume() -> io::Result<()> {
+  let host = Host::new()?;
+  let mut old = Daemon(host.agent(AGENT.as_ref()).arg("daemon").spawn()?);
+  let before = host.wait_for(|s| s["pid"] == old.0.id())?;
+  let mut viewer = Watcher::open_with(
+    host.agent(AGENT.as_ref()),
+    Target::X11(12),
+    "x11-a",
+    "viewer",
+  );
+  viewer.snapshot();
+  let set_input = |operation: &str, stopped: bool| -> io::Result<()> {
+    let reply = host.cli(&["daemon", operation])?;
+    assert!(
+      reply.status.success(),
+      "{}",
+      String::from_utf8_lossy(&reply.stderr)
+    );
+    assert_eq!(
+      serde_json::from_slice::<Value>(&reply.stdout)?,
+      json!({"input_stopped":stopped})
+    );
+    Ok(())
+  };
+  // An offline selector may have been admitted just as the desktop started.
+  // Input freezes immediately, while success waits for the durable decision.
+  let cold_lock = tempfile::NamedTempFile::new_in(&host.directory)?
+    .persist(host.directory.join("cold-upgrade.lock"))
+    .map_err(|error| error.error)?;
+  cold_lock.lock()?;
+  let mut stopping = Daemon(
+    host
+      .agent(AGENT.as_ref())
+      .args(["daemon", "stop-input"])
+      .stdout(Stdio::null())
+      .spawn()?,
+  );
+  host.wait_for(|s| s["input_stopped"] == true)?;
+  assert!(stopping.0.try_wait()?.is_none());
+  drop(cold_lock);
+  assert!(stopping.0.wait()?.success());
+
+  // The frozen checkpoint type used by pre-latch standbys rejects unknown
+  // fields. Exercise that decoder on the actual, on-disk prepared image.
+  let ticket = Uuid::new_v4();
+  let (proposed, prepared) = host
+    .private_request(json!({"maintenance":{"operation":"upgrade","format":1,"ticket":ticket}}))?;
+  assert_eq!(prepared["state"], "prepared");
+  #[derive(serde::Deserialize)]
+  #[serde(deny_unknown_fields)]
+  struct PreLatchDesktop {
+    #[serde(rename = "lanes")]
+    _lanes: Value,
+    #[serde(rename = "leases")]
+    _leases: Value,
+  }
+  let image: Value = serde_json::from_slice(&fs::read(
+    host.directory.join(format!("handoff-{ticket}.json")),
+  )?)?;
+  let rejection = serde_json::from_value::<PreLatchDesktop>(image["desktop"].clone())
+    .err()
+    .expect("a pre-latch candidate must reject this checkpoint");
+  assert!(rejection.to_string().contains("input_stopped"));
+  drop(proposed);
+  let rolled_back = host.wait_for(|s| s["state"] == "running")?;
+  assert_eq!(rolled_back["generation"], before["generation"]);
+  assert_eq!(rolled_back["input_stopped"], true);
+
+  let successor = Daemon(
+    host
+      .agent(AGENT.as_ref())
+      .args(["daemon", "standby"])
+      .stdout(Stdio::null())
+      .spawn()?,
+  );
+  let after = host.wait_for(|s| s["state"] == "running" && s["pid"] == successor.0.id())?;
+  assert_eq!(after["input_stopped"], true);
+  assert!(old.0.wait()?.success());
+  let mut other = Watcher::open_with(
+    host.agent(AGENT.as_ref()),
+    Target::X11(12),
+    "x11-a",
+    "second",
+  );
+  assert!(other.snapshot().contains(&viewer.me));
+  assert_eq!(
+    viewer.next(),
+    LiveEvent::Joined {
+      participant: other.me.clone()
+    }
+  );
+  other.close();
+  viewer.close();
+  drop(successor);
+  assert_eq!(host.status()?["input_stopped"], true);
+  let unsafe_cold_upgrade = host.cli(&["daemon", "upgrade", AGENT])?;
+  assert!(!unsafe_cold_upgrade.status.success());
+  assert!(String::from_utf8_lossy(&unsafe_cold_upgrade.stderr).contains("input is stopped"));
+  assert_eq!(host.status()?["state"], "offline");
+
+  let cold = Daemon(host.agent(AGENT.as_ref()).arg("daemon").spawn()?);
+  let fresh = host.wait_for(|s| s["pid"] == cold.0.id())?;
+  assert_eq!(fresh["input_stopped"], true);
+  let (mut controller, _) = host.private_request(json!({
+    "room":{"target":":12"}, "participant":{"participant_id":Uuid::new_v4(),"agent_id":"reader"},
+    "subscribe":false, "mode":"authority"
+  }))?;
+  let acquire = || json!({"command":"acquire","ttl_ms":1000});
+  let refused = host
+    .runtime
+    .block_on(exchange(&mut controller, acquire()))?;
+  assert_eq!(refused["code"], "input_stopped");
+  set_input("resume-input", false)?;
+  assert_eq!(
+    host
+      .runtime
+      .block_on(exchange(&mut controller, acquire()))?["status"],
+    "ok"
+  );
+  Ok(())
 }
 
 #[test]

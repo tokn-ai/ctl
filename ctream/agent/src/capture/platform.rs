@@ -6,18 +6,23 @@ use ctream_driver::{
 };
 use ctream_driver_codec::raw::{pixel_count, ppm_dimensions};
 use ctream_proto::{CaptureFormat, Target};
-use std::io::{self, Write};
+use std::{
+  io::{self, Write},
+  sync::mpsc,
+  thread,
+  time::Duration,
+};
 
-struct FrameSink {
-  publish: Frames,
+struct FrameSink<'a> {
+  publish: &'a mut (dyn FnMut(Frame) -> Vec<u8> + Send),
   format: CaptureFormat,
   header: Vec<u8>,
   size: Option<[usize; 2]>,
   pixels: Vec<u8>,
 }
 
-impl FrameSink {
-  fn new(publish: Frames, format: CaptureFormat) -> Self {
+impl<'a> FrameSink<'a> {
+  fn new(publish: &'a mut (dyn FnMut(Frame) -> Vec<u8> + Send), format: CaptureFormat) -> Self {
     Self {
       publish,
       format,
@@ -37,7 +42,7 @@ impl FrameSink {
   }
 }
 
-impl Write for FrameSink {
+impl Write for FrameSink<'_> {
   fn write(&mut self, mut bytes: &[u8]) -> io::Result<usize> {
     let length = bytes.len();
     while !bytes.is_empty() {
@@ -65,7 +70,7 @@ impl Write for FrameSink {
       self.pixels.extend_from_slice(&bytes[..take]);
       bytes = &bytes[take..];
       if self.pixels.len() == frame_bytes {
-        self.pixels = self.publish.publish(Frame {
+        self.pixels = (self.publish)(Frame {
           size,
           pixels: std::mem::take(&mut self.pixels),
         });
@@ -91,7 +96,8 @@ pub(crate) fn capture(
   frames: Frames,
   lifetime: CaptureLifetime,
 ) -> io::Result<()> {
-  let mut sink = FrameSink::new(frames, provider.format);
+  let mut publish = |frame| frames.publish(frame);
+  let mut sink = FrameSink::new(&mut publish, provider.format);
   let options = fps
     .map(CaptureOptions::new)
     .transpose()
@@ -107,10 +113,66 @@ pub(crate) fn capture(
   Ok(())
 }
 
+/// Take a fresh RGB24 snapshot. The selected native driver stops and releases
+/// its resources before returning, including on timeout and partial frames.
+pub(crate) fn original_frame(target: Target, window: Option<&str>) -> io::Result<Frame> {
+  #[cfg(target_os = "linux")]
+  if let (Target::X11(display), None) = (target, window) {
+    return ctream_driver_capture::linux::x11::root_frame(display)
+      .map_err(|error| io::Error::other(error.to_string()));
+  }
+  let provider = super::select(target, "auto", window.is_some())
+    .map_err(|error| io::Error::other(error.to_string()))?;
+  let (stop, closed) = mpsc::channel();
+  let (send, first) = mpsc::channel();
+  let lifetime = CaptureLifetime::from_receiver(closed);
+  thread::scope(|scope| {
+    let worker = thread::Builder::new()
+      .name("ctream-original-frame".into())
+      .spawn_scoped(scope, move || {
+        let mut send = Some(send);
+        let mut publish = |frame| {
+          if let Some(send) = send.take() {
+            let _ = send.send(frame);
+          }
+          Vec::new()
+        };
+        let mut sink = FrameSink::new(&mut publish, provider.format);
+        #[cfg(windows)]
+        if let (Target::Windows(display), None) = (target, window) {
+          // DXGI permits only one duplicator per output in a process. A
+          // concurrent desktop stream can keep that duplicator open.
+          let capture = ctream_driver_capture::windows::wgc::WgcCapture::open_monitor(display)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+          return capture
+            .run(&mut sink, &lifetime)
+            .map_err(|error| io::Error::other(error.to_string()));
+        }
+        run_driver(target, provider.id, window, None, &mut sink, &lifetime)
+          .map_err(|error| io::Error::other(error.to_string()))
+      })?;
+    let frame = first.recv_timeout(Duration::from_secs(30));
+    drop(stop);
+    worker
+      .join()
+      .map_err(|_| io::Error::other("snapshot worker panicked"))??;
+    frame.map_err(|error| match error {
+      mpsc::RecvTimeoutError::Timeout => io::Error::new(
+        io::ErrorKind::TimedOut,
+        "timed out waiting for an original frame",
+      ),
+      mpsc::RecvTimeoutError::Disconnected => io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "capture ended before an original frame",
+      ),
+    })
+  })
+}
+
 fn display(
   source: impl CaptureDisplay,
   options: Option<CaptureOptions>,
-  sink: &mut FrameSink,
+  sink: &mut FrameSink<'_>,
   lifetime: &CaptureLifetime,
 ) -> Result<()> {
   match options {
@@ -124,7 +186,7 @@ fn window(
   source: impl CaptureWindow,
   id: &str,
   options: Option<CaptureOptions>,
-  sink: &mut FrameSink,
+  sink: &mut FrameSink<'_>,
   lifetime: &CaptureLifetime,
 ) -> Result<()> {
   match options {
@@ -140,7 +202,7 @@ fn run_driver(
   driver: &str,
   id: Option<&str>,
   options: Option<CaptureOptions>,
-  sink: &mut FrameSink,
+  sink: &mut FrameSink<'_>,
   lifetime: &CaptureLifetime,
 ) -> Result<()> {
   use ctream_driver_capture::linux::{wayland, x11};
@@ -175,7 +237,7 @@ fn run_driver(
   driver: &str,
   id: Option<&str>,
   options: Option<CaptureOptions>,
-  sink: &mut FrameSink,
+  sink: &mut FrameSink<'_>,
   lifetime: &CaptureLifetime,
 ) -> Result<()> {
   use ctream_driver_capture::windows::{dxgi, wgc};

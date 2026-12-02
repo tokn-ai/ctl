@@ -22,6 +22,8 @@ pub(super) const HANDOFF_TIMEOUT: Duration = Duration::from_secs(12);
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Maintenance {
   Status,
+  StopInput,
+  ResumeInput,
   LaunchContext,
   Upgrade { format: u32, ticket: Uuid },
 }
@@ -124,11 +126,14 @@ pub(super) fn selected_launch() -> io::Result<Option<(PathBuf, Option<LaunchCont
   Ok(Some((executable, context)))
 }
 
-async fn launch_context() -> io::Result<Option<LaunchContext>> {
+async fn launch_context() -> io::Result<(
+  Option<LaunchContext>,
+  Option<interprocess::local_socket::tokio::Stream>,
+)> {
   let socket = match endpoint::connect_existing().await {
     Ok(socket) => socket,
     Err(error) if endpoint::offline(&error) => {
-      return Ok(selected_launch()?.and_then(|(_, context)| context));
+      return Ok((selected_launch()?.and_then(|(_, context)| context), None));
     }
     Err(error) => return Err(error),
   };
@@ -151,7 +156,7 @@ async fn launch_context() -> io::Result<Option<LaunchContext>> {
       "running daemon cannot hand off; let its existing sessions finish",
     )
   })?;
-  Ok(Some(context))
+  Ok((Some(context), Some(stream.into_inner())))
 }
 
 // Changing the selected build *is* the commit point. A failure to write the
@@ -234,9 +239,13 @@ pub(super) fn recover() -> io::Result<Option<server::handoff::Generation>> {
 }
 
 fn selected_path(create: bool) -> io::Result<PathBuf> {
+  state_path("selected.json", create)
+}
+
+fn state_path(name: &str, create: bool) -> io::Result<PathBuf> {
   #[cfg(any(test, all(debug_assertions, feature = "test-fixtures")))]
   if let Some(dir) = std::env::var_os("CTREAM_TEST_DAEMON_RUNTIME") {
-    return Ok(PathBuf::from(dir).join("selected.json"));
+    return Ok(PathBuf::from(dir).join(name));
   }
   #[cfg(windows)]
   let directory = {
@@ -252,7 +261,7 @@ fn selected_path(create: bool) -> io::Result<PathBuf> {
       Some(user) if user.dir.is_absolute() => {
         if !create {
           // With no selection, ordinary on-demand startup needs no storage.
-          fs::symlink_metadata(user.dir.join(".tokn/ctl/ctream/daemon/selected.json"))?;
+          fs::symlink_metadata(user.dir.join(".tokn/ctl/ctream/daemon").join(name))?;
         }
         crate::private_fs::prepare(
           &user.dir,
@@ -268,7 +277,58 @@ fn selected_path(create: bool) -> io::Result<PathBuf> {
       _ => endpoint::directory()?,
     }
   };
-  Ok(directory.join("selected.json"))
+  Ok(directory.join(name))
+}
+
+pub(super) fn input_stopped() -> io::Result<bool> {
+  match state_path("input-stopped.json", false)
+    .and_then(|path| crate::private_fs::open_current(&path))
+  {
+    Ok(file) if file.metadata()?.len() <= 32 => Ok(serde_json::from_reader(file)?),
+    Ok(_) => Err(io::Error::new(
+      io::ErrorKind::InvalidData,
+      "invalid desktop input latch",
+    )),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+    Err(error) => Err(error),
+  }
+}
+
+pub(super) fn persist_input(stopped: bool) -> io::Result<()> {
+  store(&state_path("input-stopped.json", true)?, &stopped)
+}
+
+/// Change the display host's durable input latch using the local management endpoint.
+pub fn set_input_stopped(stopped: bool) -> io::Result<()> {
+  runtime()?.block_on(async {
+    let mut peer = BufReader::new(endpoint::connect().await?);
+    let operation = if stopped {
+      Maintenance::StopInput
+    } else {
+      Maintenance::ResumeInput
+    };
+    write_json(
+      peer.get_mut(),
+      &Opening::Maintenance {
+        maintenance: operation,
+      },
+    )
+    .await?;
+    let reply = timeout(
+      HANDOFF_TIMEOUT,
+      read_json::<super::authority::Reply>(&mut peer, CONTROL_LIMIT),
+    )
+    .await??
+    .ok_or_else(|| {
+      io::Error::new(
+        io::ErrorKind::Unsupported,
+        "the active desktop daemon could not confirm the input latch",
+      )
+    })?;
+    reply.result()?;
+    println!("{}", serde_json::json!({"input_stopped":stopped}));
+    Ok(())
+  })
 }
 
 pub(super) fn selection() -> io::Result<Option<PathBuf>> {
@@ -343,6 +403,9 @@ pub fn status() -> io::Result<()> {
   let mut value = runtime()?
     .block_on(running_status())?
     .unwrap_or_else(|| serde_json::json!({"state":"offline"}));
+  if value["state"] == "offline" {
+    value["input_stopped"] = input_stopped()?.into();
+  }
   value["selected_executable"] = serde_json::to_value(selection()?)?;
   println!("{}", serde_json::to_string(&value)?);
   Ok(())
@@ -356,7 +419,28 @@ pub fn upgrade(candidate: Option<&str>) -> io::Result<()> {
   };
   let mut command = Command::new(executable);
   super::rollback::clear_retry(&mut command);
-  if let Some(context) = runtime()?.block_on(launch_context())? {
+  let cold = endpoint::lock("cold-upgrade.lock")?;
+  cold
+    .try_lock()
+    .map_err(|_| io::Error::other("desktop input or upgrade management is busy"))?;
+  let (context, predecessor) = runtime()?.block_on(launch_context())?;
+  // With a live predecessor, its context socket prevents idle exit while the
+  // candidate starts. Without one, even old candidates can cold-select
+  // themselves. Serialize that entire path with durable stop/resume and
+  // require an online, checkpoint-validated transition on a stopped host.
+  let _cold = if predecessor.is_none() {
+    if input_stopped()? {
+      return Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "input is stopped; start the current daemon before upgrading",
+      ));
+    }
+    Some(cold)
+  } else {
+    drop(cold);
+    None
+  };
+  if let Some(context) = context {
     context.apply(&mut command)?;
   }
   command

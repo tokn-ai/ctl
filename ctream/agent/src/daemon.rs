@@ -4,7 +4,7 @@ mod authority;
 mod capture;
 mod server;
 #[cfg(any(target_os = "linux", windows))]
-pub use capture::stream as capture_stream;
+pub use capture::{original_frame, stream as capture_stream};
 mod context;
 mod endpoint;
 mod generation;
@@ -12,7 +12,7 @@ mod observer;
 mod rollback;
 mod transport;
 pub use authority::{Authority, Delegate};
-pub use generation::{standby, status, upgrade};
+pub use generation::{set_input_stopped, standby, status, upgrade};
 pub use observer::{SourceControl, SourceEvent, SourceObserver};
 #[cfg(target_os = "linux")]
 pub(crate) struct HelperHandles {
@@ -83,10 +83,19 @@ enum Mode {
   Legacy,
   Turns,
   Observed,
+  ObservedMotion,
   Authority,
 }
 
 impl Mode {
+  fn confirmed(&self) -> bool {
+    matches!(self, Self::Observed | Self::ObservedMotion)
+  }
+
+  fn turns(&self) -> bool {
+    self.confirmed() || *self == Self::Turns
+  }
+
   fn legacy(&self) -> bool {
     *self == Self::Legacy
   }
@@ -107,8 +116,14 @@ enum Opening {
   Capture {
     source: capture::SourceKey,
   },
+  #[cfg(any(target_os = "linux", windows))]
+  OriginalScreenshot {
+    original_screenshot: Room,
+  },
   ObserveSources {
     observe_sources: Vec<Room>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    relative_motion: bool,
     agent_id: String,
   },
   AttachControl {
@@ -156,7 +171,7 @@ impl Join {
   fn validate(&self) -> io::Result<()> {
     self.room.validate()?;
     if !valid_agent_id(&self.participant.agent_id)
-      || (matches!(self.mode, Mode::Turns | Mode::Observed) && !self.subscribe)
+      || (self.mode.turns() && !self.subscribe)
       || (self.mode == Mode::Authority && self.subscribe)
       || !uuid::Uuid::try_parse(&self.participant.participant_id)
         .is_ok_and(|id| id.to_string() == self.participant.participant_id)
@@ -332,6 +347,28 @@ pub fn serve_observer(
 ) -> io::Result<()> {
   serve_mode(
     Join::new(target, window, agent_id, session_id, true, Mode::Observed)?,
+    input,
+    output,
+  )
+}
+
+pub fn serve_motion_observer(
+  target: Target,
+  window: Option<&str>,
+  agent_id: &str,
+  session_id: &str,
+  input: impl Read + Send + 'static,
+  output: impl Write,
+) -> io::Result<()> {
+  serve_mode(
+    Join::new(
+      target,
+      window,
+      agent_id,
+      session_id,
+      true,
+      Mode::ObservedMotion,
+    )?,
     input,
     output,
   )

@@ -119,6 +119,7 @@ impl<T: Transport> Automation<T> {
         Controls {
           input: Some(input),
           capture: None,
+          synchronized: self.mode == InputMode::Synchronized,
         }
       }
     };

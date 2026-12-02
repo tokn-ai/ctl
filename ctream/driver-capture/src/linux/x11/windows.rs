@@ -1,4 +1,4 @@
-use ctream_driver::{CaptureOptions, FramePacer};
+use ctream_driver::{CaptureOptions, Frame, FramePacer};
 use ctream_proto::Window;
 use std::{
   error::Error,
@@ -13,7 +13,7 @@ use x11rb::{
     ErrorKind, Event,
     composite::{ConnectionExt as _, Redirect},
     xproto::{
-      Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, MapState,
+      Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, MapState, Screen,
       VisualClass, Visualtype, WindowClass,
     },
   },
@@ -116,6 +116,47 @@ pub fn list(display: &str) -> Result<Vec<Window>, Box<dyn Error>> {
   Ok(windows)
 }
 
+fn visual(screen: &Screen, id: u32) -> Result<&Visualtype, Box<dyn Error>> {
+  screen
+    .allowed_depths
+    .iter()
+    .flat_map(|depth| &depth.visuals)
+    .find(|visual| visual.visual_id == id && visual.class == VisualClass::TRUE_COLOR)
+    .ok_or_else(|| "X11 capture requires a TrueColor visual".into())
+}
+
+fn read_drawable(
+  conn: &impl Connection,
+  drawable: u32,
+  layout: PixelLayout,
+  rgb32: Option<[usize; 3]>,
+  rgb: &mut Vec<u8>,
+) -> Result<[usize; 2], Box<dyn Error>> {
+  let geometry = conn.get_geometry(drawable)?.reply()?;
+  let size = [usize::from(geometry.width), usize::from(geometry.height)];
+  ctream_proto::video::pixel_count(size)?;
+  let (image, _) = Image::get(conn, drawable, 0, 0, geometry.width, geometry.height)?;
+  convert_rgb(&image, layout, rgb32, rgb);
+  Ok(size)
+}
+
+/// Read the root drawable at its current dimensions, independently of any
+/// FFmpeg display stream and its fixed-size output contract.
+pub fn root_frame(display: u32) -> ctream_driver::Result<Frame> {
+  let (conn, screen) = x11rb::connect(Some(&format!(":{display}")))?;
+  let screen = &conn.setup().roots[screen];
+  let visual = visual(screen, screen.root_visual)?;
+  let mut pixels = Vec::new();
+  let size = read_drawable(
+    &conn,
+    screen.root,
+    PixelLayout::from_visual_type(*visual)?,
+    rgb32_channels(visual),
+    &mut pixels,
+  )?;
+  Ok(Frame { size, pixels })
+}
+
 pub fn capture_to(
   display: &str,
   id: &str,
@@ -137,12 +178,7 @@ pub fn capture_to(
   if attrs.class != WindowClass::INPUT_OUTPUT || attrs.override_redirect {
     return Err("selected X11 window is not capturable".into());
   }
-  let visual = screen
-    .allowed_depths
-    .iter()
-    .flat_map(|depth| &depth.visuals)
-    .find(|visual| visual.visual_id == attrs.visual && visual.class == VisualClass::TRUE_COLOR)
-    .ok_or("X11 window capture requires a TrueColor visual")?;
+  let visual = visual(screen, attrs.visual)?;
   let layout = PixelLayout::from_visual_type(*visual)?;
   let rgb32 = rgb32_channels(visual);
 
@@ -175,17 +211,8 @@ pub fn capture_to(
       let pixmap = conn.generate_id()?;
       match conn.composite_name_window_pixmap(window, pixmap)?.check() {
         Ok(()) => {
-          let geometry = conn.get_geometry(pixmap)?.reply()?;
-          let (width, height) = (geometry.width, geometry.height);
-          if width > 16384
-            || height > 16384
-            || u32::from(width) * u32::from(height) > 32 * 1024 * 1024
-          {
-            return Err("X11 window exceeds the capture size limit".into());
-          }
-          let (image, _) = Image::get(&conn, pixmap, 0, 0, width, height)?;
+          let [width, height] = read_drawable(&conn, pixmap, layout, rgb32, &mut rgb)?;
           conn.free_pixmap(pixmap)?.check()?;
-          convert_rgb(&image, layout, rgb32, &mut rgb);
           write!(out, "P6\n{width} {height}\n255\n")?;
           out.write_all(&rgb)?;
           out.flush()?;

@@ -3,7 +3,7 @@ import { randomBytes, randomInt } from "node:crypto";
 import agentWords from "./agent-words.json" with { type: "json" };
 import { validAgentId } from "./model.js";
 import { SessionTransport } from "./session-transport.js";
-import { CtreamWatch } from "./watch.js";
+import { CtreamWatch, type WatchOptions } from "./watch.js";
 
 export interface CtreamOptions {
   /** Path to ctream, or a program and fixed arguments. Defaults to ctream on PATH. */
@@ -69,11 +69,14 @@ export function cli(options: CtreamOptions) {
       });
     },
 
-    watch(target: string, window_id?: string): CtreamWatch {
+    watch(target: string, window_id?: string, {protocol = turns ? "1.0.7" : "1.0.5"}: WatchOptions = {}): CtreamWatch {
+      if (protocol !== "1.0.5" && protocol !== "1.0.7" && protocol !== "1.0.9") {
+        throw new TypeError("unsupported ctream watch protocol");
+      }
       const args = ["watch", target, "--agent-id", agentId];
       if (window_id !== undefined) args.push("--window", window_id);
-      args.push("--protocol", turns ? "1.0.7" : "1.0.5");
-      return new CtreamWatch(() => spawn(program, [...prefix, ...args], {stdio: "pipe", windowsHide: true}), turns);
+      args.push("--protocol", protocol);
+      return new CtreamWatch(() => spawn(program, [...prefix, ...args], {stdio: "pipe", windowsHide: true}), protocol);
     },
 
     session(target: string, window_id?: string): SessionTransport {

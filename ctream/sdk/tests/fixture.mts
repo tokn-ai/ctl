@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 
 const [log, mode, ...args] = process.argv.slice(2);
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12NgYGAAAAAEAAEnNCcKAAAAAElFTkSuQmCC";
+const nativePng = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==";
 const element = {
   path: "0/1", role: "button", name: "Save", editable: false, actions: ["press"],
   bounds: {x: 0.1, y: 0.2, width: 0.3, height: 0.4},
@@ -30,7 +31,7 @@ function handleTurn(request: {operation: string; turn_id?: string}): boolean {
     return true;
   }
   if (request.operation === "release_turn") currentTurn = undefined;
-  if (currentTurn && !request.turn_id && !["capabilities", "screenshot", "elements"].includes(request.operation)) {
+  if (currentTurn && !request.turn_id && !["capabilities", "screenshot", "original_screenshot", "elements"].includes(request.operation)) {
     console.log(JSON.stringify({ok: false, code: "stale_turn", error: "the owner must supply its turn ID", action_id: randomUUID()}));
     return true;
   }
@@ -48,6 +49,11 @@ if (args.includes("session")) {
   for await (const line of createInterface({input: process.stdin, crlfDelay: Infinity})) {
     const request = JSON.parse(line);
     record(request);
+    if (mode === "input_stopped" && ["hold_keys", "move_relative", "acquire_turn"].includes(request.operation)) {
+      const action_id = request.operation === "acquire_turn" ? undefined : randomUUID();
+      console.log(JSON.stringify({ok: false, error: "desktop input is stopped", code: "input_stopped", owner_id: null, action_id}));
+      continue;
+    }
     if (args.includes("1.0.7") && handleTurn(request)) continue;
     if (mode === "hang") continue;
     if (mode === "slow") await new Promise((resolve) => setTimeout(resolve, 150));
@@ -67,10 +73,19 @@ if (args.includes("session")) {
       process.stdout.write(JSON.stringify({ok: false, error: "the selected element is stale"}) + "\n");
       continue;
     }
+    if (mode === "stream_only" && request.operation === "original_screenshot") {
+      console.log(JSON.stringify({ok: false, error: "unsupported screenshot operation"}));
+      continue;
+    }
+    if (mode === "classic_input" && ["hold_keys", "move_relative"].includes(request.operation)) {
+      console.log(JSON.stringify({ok: false, error: "unsupported input operation"}));
+      continue;
+    }
     let result;
     switch (request.operation) {
       case "capabilities": result = {capture: true, input: true, semantics: false}; break;
       case "screenshot": result = {width: 1, height: 1, mime_type: "image/png", data: mode === "large" ? png.repeat(12_000) : png}; break;
+      case "original_screenshot": result = {width: 2, height: 1, mime_type: "image/png", data: mode === "large" ? nativePng.repeat(24_000) : nativePng}; break;
       case "elements": result = [{...element, name: mode === "chunked" ? "保存" : element.name}]; break;
       default: result = null;
     }

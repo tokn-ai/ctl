@@ -1,5 +1,5 @@
 use super::{
-  protocol::{Key, frame_position, normalize_position},
+  protocol::{Key, frame_position, normalize_position, relative_position},
   state::Backend,
 };
 use std::io;
@@ -23,6 +23,7 @@ pub(super) trait WindowBackend {
   fn routing(&mut self) -> io::Result<Routing>;
   fn activate(&mut self) -> io::Result<()>;
   fn hit_target(&mut self, physical: [i32; 2]) -> io::Result<bool>;
+  fn cursor(&mut self) -> io::Result<[i32; 2]>;
   fn move_pointer(&mut self, absolute: [i32; 2]) -> io::Result<()>;
   fn wait_pointer(&mut self, physical: [i32; 2]) -> io::Result<()>;
   fn key(&mut self, key: Key, pressed: bool) -> io::Result<()>;
@@ -89,6 +90,14 @@ impl<B: WindowBackend> Backend for Window<B> {
       self.backend.move_pointer(absolute)?;
     }
     Ok(())
+  }
+
+  fn move_relative(&mut self, delta: [i32; 2]) -> io::Result<()> {
+    let (bounds, _) = self.backend.geometry()?;
+    let destination = relative_position(self.backend.cursor()?, delta, bounds)?;
+    let point = std::array::from_fn(|axis| destination[axis].abs_diff(bounds[axis]));
+    let size = std::array::from_fn(|axis| bounds[axis + 2].abs_diff(bounds[axis]));
+    self.move_pointer(point, size)
   }
 
   fn key(&mut self, key: Key, pressed: bool) -> io::Result<()> {
@@ -200,6 +209,9 @@ mod tests {
     fn hit_target(&mut self, _: [i32; 2]) -> io::Result<bool> {
       Ok(!self.0.borrow().covered)
     }
+    fn cursor(&mut self) -> io::Result<[i32; 2]> {
+      Ok([-500, 200])
+    }
     fn move_pointer(&mut self, position: [i32; 2]) -> io::Result<()> {
       let mut state = self.0.borrow_mut();
       state.events.push("move");
@@ -269,6 +281,25 @@ mod tests {
     assert_eq!(
       state.borrow().positions,
       [normalize_position(physical, [-1000, 0, 1000, 1000]).unwrap()]
+    );
+  }
+
+  #[test]
+  fn relative_motion_samples_the_physical_pointer_and_respects_window_routing() {
+    let (mut window, state) = setup();
+    state.borrow_mut().foreground = true;
+    let desktop = [-1000, 0, 1000, 1000];
+    window.move_relative([-25, 15]).unwrap();
+    window.move_relative([i32::MAX, i32::MIN]).unwrap();
+    state.borrow_mut().covered = true;
+    window.move_relative([3, 4]).unwrap();
+    assert_eq!(state.borrow().events, ["move", "move"]);
+    assert_eq!(
+      state.borrow().positions,
+      [
+        normalize_position([-525, 215], desktop).unwrap(),
+        normalize_position([-401, 100], desktop).unwrap(),
+      ]
     );
   }
 

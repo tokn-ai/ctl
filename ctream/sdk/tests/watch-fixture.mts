@@ -21,11 +21,14 @@ if (mode === "reject") {
 // for the flood case, as a real host would when its pipe fills.
 const eof = once(process.stdin, "end").then(() => appendFileSync(log, line({left: self_id})));
 process.stdin.resume();
-if (mode === "turns") {
+if (mode === "turns" || mode === "bad_delta") {
   const held = {type: "turn", holder: peer, expires_at_ms: 12345};
   const free = {type: "turn", holder: null, expires_at_ms: null};
   const publicAction = {...action({operation: "press_keys"}), action_id: "12345678-1234-1234-1234-123456789abc"};
-  await write([snapshot, held, joined, publicAction, free].map(line).join(""));
+  const motion = {...action({operation: "move_relative", dx: mode === "bad_delta" ? 0.5 : -23, dy: 10}),
+    action_id: "87654321-1234-1234-1234-123456789abc"};
+  const actions = args.includes("1.0.9") || mode === "bad_delta" ? [publicAction, motion] : [publicAction];
+  await write([snapshot, held, joined, ...actions, free].map(line).join(""));
   process.exit(0);
 } else if (mode === "batch") {
   const batch = [

@@ -14,6 +14,7 @@ typedef void (*EndCallback)(void *, int32_t, const char *);
 typedef void (*ReleaseCallback)(void *);
 typedef void (*WindowCallback)(void *, void *, uint32_t, int32_t, const char *, const char *);
 typedef void (*WindowListCallback)(void *, const char *);
+typedef void (*ScreenshotCallback)(void *, const uint8_t *, size_t, size_t, size_t, size_t, const char *);
 
 typedef NS_ENUM(int32_t, CaptureStatus) {
   CaptureStatusReady,
@@ -22,6 +23,7 @@ typedef NS_ENUM(int32_t, CaptureStatus) {
   CaptureStatusOccupied,
   CaptureStatusUnauthorized,
   CaptureStatusWindowUnavailable,
+  CaptureStatusSizeLimit,
 };
 
 typedef NS_ENUM(int32_t, CaptureEnd) {
@@ -59,6 +61,13 @@ static NSString *contentRectKey;
 static NSString *contentScaleKey;
 static NSString *scaleFactorKey;
 static NSString *streamErrorDomain;
+
+static BOOL hasFramePixels(NSDictionary *metadata) API_AVAILABLE(macos(14.0));
+
+static BOOL hasFramePixels(NSDictionary *metadata) {
+  NSNumber *status = frameStatusKey ? metadata[frameStatusKey] : nil;
+  return !status || status.integerValue == SCFrameStatusComplete || status.integerValue == SCFrameStatusStarted;
+}
 
 static NSString *frameworkString(void *framework, const char *symbol) {
   CFStringRef const *value = dlsym(framework, symbol);
@@ -224,6 +233,78 @@ static SCStreamConfiguration *configuration(uint32_t extent, int32_t maxFPS) {
     config.includeChildWindows = NO;
   }
   return config;
+}
+
+// Still images use the RGB frame protocol's size limit. A source outside it
+// must fail before allocating a surface or silently reducing its resolution.
+uint32_t ctream_sck_original_extent(double pointsWide, double pointsHigh, double backingScale) {
+  if (!isfinite(backingScale) || backingScale <= 0) return 0;
+  double width = round(pointsWide * backingScale);
+  double height = round(pointsHigh * backingScale);
+  if (!(width >= 1 && width <= 16384 && height >= 1 && height <= 16384 &&
+        width * height <= 32 * 1024 * 1024)) return 0;
+  return ((uint32_t)width << 16) | (uint32_t)height;
+}
+
+int32_t ctream_sck_original_window(void *window, void *context, ScreenshotCallback completion) {
+  if (@available(macOS 14.0, *)) {
+    if (!NSThread.isMainThread) return CaptureStatusWrongThread;
+    if (!ctream_sck_is_supported()) return CaptureStatusUnsupported;
+    Class manager = NSClassFromString(@"SCScreenshotManager");
+    if (!manager) return CaptureStatusUnsupported;
+    if (!ctream_sck_has_screen_recording_access()) return CaptureStatusUnauthorized;
+    SCWindow *selected = (__bridge SCWindow *)window;
+    if (selectedWindowState(selected.windowID, selected.owningApplication.processID) != SelectedWindowPresent) {
+      return CaptureStatusWindowUnavailable;
+    }
+    SCContentFilter *filter = [[NSClassFromString(@"SCContentFilter") alloc] initWithDesktopIndependentWindow:selected];
+    CGSize size = filter.contentRect.size;
+    uint32_t extent = ctream_sck_original_extent(size.width, size.height, filter.pointPixelScale);
+    if (!extent) return CaptureStatusSizeLimit;
+    SCStreamConfiguration *config = configuration(extent, 1);
+    config.captureResolution = SCCaptureResolutionBest;
+    config.scalesToFit = NO;
+    [manager captureSampleBufferWithFilter:filter configuration:config completionHandler:^(CMSampleBufferRef sample, NSError *error) {
+      if (error || !sample || !CMSampleBufferIsValid(sample)) {
+        completion(context, NULL, 0, 0, 0, 0, error.localizedDescription.UTF8String ?: "Could not capture the macOS window");
+        return;
+      }
+      NSDictionary *metadata = [(__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, false) firstObject];
+      if (!hasFramePixels(metadata)) {
+        completion(context, NULL, 0, 0, 0, 0, "The macOS window has no current frame");
+        return;
+      }
+      NSNumber *scale = contentScaleKey ? metadata[contentScaleKey] : nil;
+      CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
+      if (!image || CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_32BGRA ||
+          CVPixelBufferGetWidth(image) != (extent >> 16) || CVPixelBufferGetHeight(image) != (extent & UINT16_MAX) ||
+          (scale && !(fabs(scale.doubleValue - 1) <= 0.000001))) {
+        completion(context, NULL, 0, 0, 0, 0, "Window changed size during the original screenshot");
+        return;
+      }
+      // A shrinking window can occupy a subset of the original surface
+      // without resampling. Never return the padded surface as a native still.
+      if (contentRectKey && scaleFactorKey && metadata[contentRectKey] && metadata[scaleFactorKey]) {
+        CGRect rect;
+        double factor = [metadata[scaleFactorKey] doubleValue];
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)metadata[contentRectKey], &rect) ||
+            ctream_sck_original_extent(rect.size.width, rect.size.height, factor) != extent ||
+            !(fabs(rect.origin.x * factor) < 0.5 && fabs(rect.origin.y * factor) < 0.5)) {
+          completion(context, NULL, 0, 0, 0, 0, "Window changed size during the original screenshot");
+          return;
+        }
+      }
+      if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+        completion(context, NULL, 0, 0, 0, 0, "Could not read the macOS screenshot pixels");
+        return;
+      }
+      completion(context, CVPixelBufferGetBaseAddress(image), CVPixelBufferGetDataSize(image),
+                 CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image), CVPixelBufferGetBytesPerRow(image), NULL);
+      CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+    }];
+    return CaptureStatusReady;
+  }
+  return CaptureStatusUnsupported;
 }
 
 @implementation CtreamScreenCapture {
@@ -453,8 +534,7 @@ static SCStreamConfiguration *configuration(uint32_t extent, int32_t maxFPS) {
   }
   CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, false);
   NSDictionary *metadata = [(__bridge NSArray *)attachments firstObject];
-  NSNumber *status = frameStatusKey ? metadata[frameStatusKey] : nil;
-  if (status && status.integerValue != SCFrameStatusComplete && status.integerValue != SCFrameStatusStarted) {
+  if (!hasFramePixels(metadata)) {
     return;
   }
   CVImageBufferRef image = CMSampleBufferGetImageBuffer(sample);

@@ -1,4 +1,6 @@
-import { record, validAgentId } from "./model.js";
+import { isInt32, record, validAgentId } from "./model.js";
+
+export type WatchProtocol = "1.0.5" | "1.0.7" | "1.0.9";
 
 export interface LiveParticipant {
   participant_id: string;
@@ -10,6 +12,7 @@ type LivePoint = [x: number, y: number];
 
 export type LiveAction =
   | {operation: "move" | "click" | "scroll" | "pointer_down" | "pointer_up"; point: LivePoint}
+  | {operation: "move_relative"; dx: number; dy: number}
   | {operation: "drag"; from: LivePoint; to: LivePoint}
   | {operation: "press_keys" | "type_text" | "invoke" | "set_text"};
 
@@ -40,12 +43,17 @@ function point(value: unknown): LivePoint {
   return [value[0], value[1]];
 }
 
-function action(value: unknown): LiveAction {
+function action(value: unknown, protocol: WatchProtocol): LiveAction {
   if (record(value)) {
     const {operation} = value;
     switch (operation) {
       case "move": case "click": case "scroll": case "pointer_down": case "pointer_up":
         return {operation, point: point(value.point)};
+      case "move_relative":
+        if (protocol === "1.0.9" && isInt32(value.dx) && isInt32(value.dy)) {
+          return {operation, dx: value.dx, dy: value.dy};
+        }
+        break;
       case "drag":
         return {operation, from: point(value.from), to: point(value.to)};
       case "press_keys": case "type_text": case "invoke": case "set_text":
@@ -55,7 +63,7 @@ function action(value: unknown): LiveAction {
   throw new Error("invalid ctream watch action");
 }
 
-export function liveEvent(value: unknown, turns: boolean): LiveEvent {
+export function liveEvent(value: unknown, protocol: WatchProtocol): LiveEvent {
   if (record(value)) {
     switch (value.type) {
       case "snapshot":
@@ -74,8 +82,8 @@ export function liveEvent(value: unknown, turns: boolean): LiveEvent {
         break;
       case "action":
         if (validId(value.participant_id)) {
-          const event = {type: "action" as const, participant_id: value.participant_id, action: action(value.action)};
-          if (!turns || value.action_id === undefined) return event;
+          const event = {type: "action" as const, participant_id: value.participant_id, action: action(value.action, protocol)};
+          if (protocol === "1.0.5" || value.action_id === undefined) return event;
           if (typeof value.action_id === "string" &&
               /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value.action_id)) {
             return {...event, action_id: value.action_id};

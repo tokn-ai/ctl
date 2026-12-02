@@ -24,6 +24,7 @@ extension = bind(xtst, "XTestQueryExtension", num, ptr, *([c.POINTER(num)] * 4))
 if not extension(display, *(c.byref(num()) for _ in range(4))):
   sys.exit("Selected display does not support XTEST")
 motion = bind(xtst, "XTestFakeMotionEvent", num, ptr, num, num, num, ulong)
+relative_motion = bind(xtst, "XTestFakeRelativeMotionEvent", num, ptr, num, num, ulong)
 button = bind(xtst, "XTestFakeButtonEvent", num, ptr, c.c_uint, num, ulong)
 key = bind(xtst, "XTestFakeKeyEvent", num, ptr, c.c_uint, num, ulong)
 keysym = bind(x11, "XStringToKeysym", ulong, c.c_char_p)
@@ -76,6 +77,12 @@ try:
       sent = motion(display, screen, x, y, 0)
       if synchronized and not sent:
         raise RuntimeError("XTEST rejected pointer motion")
+    elif op == "move-relative":
+      dx, dy = map(int, args)
+      # The XTEST wire fields are signed 16-bit even on a 64-bit host.
+      sent = relative_motion(display, max(-32768, min(dx, 32767)), max(-32768, min(dy, 32767)), 0)
+      if synchronized and not sent:
+        raise RuntimeError("XTEST rejected relative pointer motion")
     elif op in ("button", "key"):
       name, state = args
       if op == "button":

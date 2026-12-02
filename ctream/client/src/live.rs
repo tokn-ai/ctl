@@ -158,6 +158,17 @@ impl<T: Transport> Session<T> {
     self.open_live(label, ctream_proto::DAEMON_VERSION, "viewer-observe")
   }
 
+  pub fn viewer_observer_with_motion(
+    &self,
+    label: &str,
+  ) -> io::Result<LiveChannel<T::Reader, T::Writer>> {
+    self.open_live(
+      label,
+      ctream_proto::EXTENDED_INPUT_VERSION,
+      "viewer-observe",
+    )
+  }
+
   fn open_live(
     &self,
     agent_id: &str,

@@ -208,6 +208,7 @@ pub(super) struct Live {
 
 #[derive(Clone, Copy)]
 enum RoomProtocol {
+  RelativeMotion,
   Daemon,
   Turns,
   Overlay,
@@ -224,6 +225,7 @@ fn visit_room<T: Transport>(
   refresh: &impl Fn(),
 ) -> std::io::Result<Duration> {
   let channel = match protocol {
+    RoomProtocol::RelativeMotion => session.viewer_observer_with_motion(label),
     RoomProtocol::Daemon => session.viewer_observer(label),
     RoomProtocol::Turns => session.live_with_turns(label),
     RoomProtocol::Overlay => session.live(label),
@@ -234,7 +236,10 @@ fn visit_room<T: Transport>(
   }
   let (mut reader, mut writer) = channel.split();
   let result = (|| {
-    let attachment = if matches!(protocol, RoomProtocol::Daemon) {
+    let attachment = if matches!(
+      protocol,
+      RoomProtocol::RelativeMotion | RoomProtocol::Daemon
+    ) {
       Some(reader.viewer_attachment()?)
     } else {
       None
@@ -251,7 +256,7 @@ fn visit_room<T: Transport>(
     // A daemon room only receives host events. Keep the writer attached for
     // its connection lifetime; older rooms additionally accept viewer hints.
     let _receive_only = match protocol {
-      RoomProtocol::Daemon => Some(writer),
+      RoomProtocol::RelativeMotion | RoomProtocol::Daemon => Some(writer),
       _ => {
         outbox.queue.lock().unwrap().joined = true;
         let sending = outbox.clone();
@@ -274,7 +279,10 @@ fn visit_room<T: Transport>(
   })();
   outbox.close();
   subscription.state.lock().unwrap().active.take();
-  if matches!(protocol, RoomProtocol::Daemon) {
+  if matches!(
+    protocol,
+    RoomProtocol::RelativeMotion | RoomProtocol::Daemon
+  ) {
     subscription.binding(Binding::Connecting);
   }
   result
@@ -309,6 +317,7 @@ impl Live {
       let mut delay = INITIAL_DELAY;
       while !subscription.state.lock().unwrap().stopped {
         for protocol in [
+          RoomProtocol::RelativeMotion,
           RoomProtocol::Daemon,
           RoomProtocol::Turns,
           RoomProtocol::Overlay,
@@ -323,7 +332,10 @@ impl Live {
             continue;
           }
           if let Err(error) = &visit
-            && matches!(protocol, RoomProtocol::Daemon)
+            && matches!(
+              protocol,
+              RoomProtocol::RelativeMotion | RoomProtocol::Daemon
+            )
             && !joined_before
           {
             subscription.binding(Binding::Failed(error.to_string()));

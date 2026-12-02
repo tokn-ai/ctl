@@ -24,6 +24,8 @@ fn run() -> ctream_driver::Result<()> {
     use ctream_agent::daemon;
     match &args[1..] {
       [op] if op == "status" => daemon::status()?,
+      [op] if op == "stop-input" => daemon::set_input_stopped(true)?,
+      [op] if op == "resume-input" => daemon::set_input_stopped(false)?,
       [op] if op == "upgrade" => daemon::upgrade(None)?,
       [op, path] if op == "upgrade" => daemon::upgrade(Some(path))?,
       [op] if op == "standby" => {
@@ -32,7 +34,12 @@ fn run() -> ctream_driver::Result<()> {
           return Err(error.into());
         }
       }
-      _ => return Err("usage: ctream-agent daemon [status | upgrade [EXECUTABLE]]".into()),
+      _ => {
+        return Err(
+          "usage: ctream-agent daemon [status | stop-input | resume-input | upgrade [EXECUTABLE]]"
+            .into(),
+        );
+      }
     }
     return Ok(());
   }
@@ -76,16 +83,15 @@ fn live_room(
   target: ctream_proto::Target,
   agent_id: &str,
   window: Option<&str>,
-  turns: bool,
-  authoritative: bool,
+  protocol: ctream_agent::protocol::RoomProtocol,
 ) -> ctream_driver::Result<()> {
   let participant_id = uuid::Uuid::new_v4().to_string();
-  let serve = if authoritative {
-    ctream_agent::daemon::serve_observer
-  } else if turns {
-    ctream_agent::daemon::serve_turn_peer
-  } else {
-    ctream_agent::daemon::serve_peer
+  use ctream_agent::{daemon, protocol::RoomProtocol};
+  let serve = match protocol {
+    RoomProtocol::Legacy => daemon::serve_peer,
+    RoomProtocol::Turns => daemon::serve_turn_peer,
+    RoomProtocol::Confirmed => daemon::serve_observer,
+    RoomProtocol::RelativeMotion => daemon::serve_motion_observer,
   };
   Ok(serve(
     target,

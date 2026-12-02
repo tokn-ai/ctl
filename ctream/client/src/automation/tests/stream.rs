@@ -131,6 +131,89 @@ fn macos(sync: bool, reject_batch: bool) -> (Automation<Arc<Host>>, Arc<Host>) {
 }
 
 #[test]
+fn interrupted_hold_fences_the_chord_then_releases_in_reverse_before_the_next_action() {
+  let (mut session, host) = macos(true, false);
+  let keys = ["Control_L".to_owned(), "a".to_owned()];
+  let result = session.with_controls(|controls| {
+    controls.hold_keys_interruptible(&keys, 30_000, || {
+      if host.count("key a 1") > 0 {
+        Err(io::Error::new(io::ErrorKind::Interrupted, "takeover"))
+      } else {
+        Ok(())
+      }
+    })
+  });
+  assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+  session
+    .with_controls(|controls| controls.move_relative(-7, 11))
+    .unwrap();
+  session.finish().unwrap();
+  let events = host.events.lock().unwrap();
+  let first = events
+    .iter()
+    .position(|event| event == "key Control_L 1")
+    .unwrap();
+  assert_eq!(
+    &events[first..first + 8],
+    [
+      "key Control_L 1",
+      "key a 1",
+      "sync",
+      "key a 0",
+      "key Control_L 0",
+      "sync",
+      "move-relative -7 11",
+      "sync",
+    ]
+  );
+}
+
+#[test]
+fn key_hold_validates_and_checks_cancellation_before_dispatch() {
+  let (mut session, host) = macos(true, false);
+  let keys = ["a".to_owned()];
+  for duration in [0, 30_001] {
+    assert!(
+      session
+        .with_controls(|c| c.hold_keys_interruptible(&keys, duration, || Ok(())))
+        .is_err()
+    );
+  }
+  assert!(
+    session
+      .with_controls(
+        |c| c.hold_keys_interruptible(&keys, 200, || Err(io::ErrorKind::Interrupted.into()))
+      )
+      .is_err()
+  );
+  assert_eq!(host.count("key a 1"), 0);
+  let start = std::time::Instant::now();
+  session
+    .with_controls(|c| c.hold_keys_interruptible(&keys, 15, || Ok(())))
+    .unwrap();
+  assert!(start.elapsed() >= Duration::from_millis(15));
+  assert_eq!(host.count("key a 0"), 1);
+  session.finish().unwrap();
+}
+
+#[test]
+fn unsynchronized_hosts_reject_new_gestures_without_sending_edges() {
+  let (mut session, host) = macos(false, false);
+  for error in [
+    session
+      .with_controls(|c| c.move_relative(-1, 1))
+      .unwrap_err(),
+    session
+      .with_controls(|c| c.hold_keys_interruptible(&["a".into()], 1, || Ok(())))
+      .unwrap_err(),
+  ] {
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+  }
+  assert_eq!(host.count("key a 1"), 0);
+  assert_eq!(host.count("move-relative -1 1"), 0);
+}
+
+#[test]
 fn persistent_macos_uses_one_capture_and_one_acknowledged_input_stream() {
   let (mut session, host) = macos(true, false);
   assert!(host.events.lock().unwrap().is_empty());

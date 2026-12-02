@@ -9,7 +9,9 @@ pub use video::{
   VideoCapabilities, VideoCodec, VideoInfo, VideoOptions, VideoQuality, VideoRequest, VideoStarted,
 };
 
-pub const VERSION: &str = DAEMON_VERSION;
+pub const VERSION: &str = EXTENDED_INPUT_VERSION;
+pub const EXTENDED_INPUT_VERSION: &str = "1.1.21";
+pub const ORIGINAL_SCREENSHOT_VERSION: &str = "1.1.20";
 pub const DAEMON_VERSION: &str = "1.1.19";
 pub const TURN_VERSION: &str = "1.1.18";
 pub const LIVE_VERSION: &str = "1.1.17";

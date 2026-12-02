@@ -50,6 +50,10 @@ impl Member {
 
   fn apply(&mut self, action: LiveAction, now: Instant) {
     let activity = match action {
+      LiveAction::MoveRelative { .. } => {
+        self.point = None;
+        "Moved pointer"
+      }
       LiveAction::Move { point } => {
         self.point = Some(point);
         if self.down {

@@ -2,8 +2,8 @@
 
 `@tokn-ai/ctream-sdk` lets a Node.js or Bun agent observe and control a selected
 display or window on the local machine or over SSH. A screenshot contains the
-PNG and its dimensions. A pointer action uses pixel coordinates from that
-screenshot. The SDK also exposes keyboard shortcuts, OCR, and Wayland
+PNG and its dimensions. Pointer actions accept screenshot coordinates or
+relative movement from the current pointer. The SDK also exposes keyboard shortcuts, OCR, and Wayland
 accessibility controls. A live watch reports who is connected to that source
 and which actions they take.
 
@@ -22,7 +22,7 @@ In the downstream project, install the resulting tarball. Adjust the relative
 path to your checkout.
 
 ```sh
-pnpm add ../ctl/ctream/sdk/tokn-ai-ctream-sdk-0.1.4.tgz
+pnpm add ../ctl/ctream/sdk/tokn-ai-ctream-sdk-0.1.6.tgz
 ```
 
 Install `ctream-agent` on the display host with
@@ -48,7 +48,7 @@ if (!target || !title) throw new Error("supply a display target and a window tit
 const window = await ctream.resolveWindow(target, { title });
 try {
   const capabilities = await window.capabilities();
-  const frame = await window.screenshot();
+  const frame = await window.screenshot({ source: "original" });
 
   if (capabilities.input) {
     const matches = await findText(frame, "Continue");
@@ -86,11 +86,40 @@ German model. A vision agent can consume `frame.data` directly and call
   field or both and requires exactly one match. Discover the window again
   if the application recreates it.
 
+### Screenshot sources
+
+`await session.screenshot()` returns a PNG from the live capture. For fine
+text, OCR, or pixel comparisons, request a fresh capture at the selected
+display's or window's native dimensions. This works inside `withTurn` too.
+
+```ts
+const image = await session.screenshot({ source: "original" });
+const png = Buffer.from(image.data, "base64");
+```
+
+Both sources return `width`, `height`, `mime_type` and base64 `data`.
+Absolute pointer input uses the most recent successful screenshot's dimensions.
+When acting on an earlier image, pass its `[width, height]` explicitly.
+`screenshot({ source: "stream" })` selects the default again for that call.
+
+Original captures support up to 16,384 pixels per side and 33,554,432 pixels
+in total. A larger native image returns an error.
+Wayland window capture uses the compositor's full-resolution buffer. When a
+window stays idle, the compositor can keep the same buffer until its next repaint.
+For a Wayland display spanning multiple outputs, the image dimensions refer
+to grim's combined desktop canvas.
+
+Original capture requires display-host `ctream_agent` 1.1.20. Update the
+running desktop daemon on Linux and Windows, or the GUI worker on macOS.
+Windows originals use Windows Graphics Capture in the interactive desktop session.
+A capture failure or an older host returns an error. The same session can
+continue using streamed screenshots.
+
 ### Session lifetime
 
 Keep the object returned by `session()` or `resolveWindow()` for the whole
 task. Its first operation starts one local `ctream session` process. The first
-screenshot opens a capture stream, which keeps receiving complete frames until
+streamed screenshot opens a capture stream, which keeps receiving complete frames until
 the session closes. On updated agents, the first physical input opens a second
 channel to the same target. Subsequent pointer and keyboard calls reuse it.
 Accessibility operations still issue individual agent requests.
@@ -198,6 +227,7 @@ try {
   if (!(error instanceof CtreamTurnError)) throw error;
   if (error.code === "busy") console.log("Input is held by", error.owner_id);
   if (error.code === "stale_turn") console.log("The turn ended before completion");
+  if (error.code === "input_stopped") console.log("The display host has paused agent input");
 }
 ```
 
@@ -252,10 +282,16 @@ for await (const event of client.watch(":0", "x11-7")) {
 ```
 
 The initial snapshot includes the observer. Subsequent events report joins,
-leaves, and live actions. Pointer events contain normalized `[x, y]`
+leaves, and live actions. Absolute pointer events contain normalized `[x, y]`
 coordinates in `[0, 1]`, measured from the top left of the selected source.
 A drag carries `from` and `to`. Keyboard, text, and accessibility actions
 carry only the operation name. Use `client.session()` to dispatch input.
+
+Use `client.watch(target, window_id, { protocol: "1.0.9" })` with an updated
+CLI and display host to receive relative pointer actions. They carry signed
+`dx` and `dy` in host pointer units. The initial snapshot is followed by the
+current desktop turn. Earlier watch versions continue receiving their existing
+events. A completed key hold appears as `press_keys` on all watch versions.
 
 Leaving the loop with `break` closes the watch and waits for the CLI to exit.
 You can also call `await watch.close()` from another task to interrupt a
@@ -286,17 +322,42 @@ with the issuing connection.
 | --- | --- |
 | Read a screenshot from the stream | `await session.screenshot()` |
 | Move, click or drag | `move(point)`, `click(point, { button: "right" })`, `drag(from, to)` |
+| Move from the current pointer position | `moveRelative(20, -5)` |
 | Scroll at a point | `scroll(point, "down", { steps: 3 })` |
 | Enter text or press a shortcut | `typeText("Hello!")`, `pressKeys("ctrl+a")`, `pressKeys(["Super_L", "Return"])` |
+| Hold physical keys for a duration | `holdKeys(["Shift_L", "w"], 300)` |
 | Inspect a window’s controls | `const controls = await session.elements()` |
 | Invoke an advertised action | `invoke(control.path, index, control.actions[index])` |
 | Replace an editable control’s contents | `setText(control.path, text)` |
 
-Pointer coordinates are integers from the top-left pixel of the selected
+Absolute pointer coordinates are integers from the top-left pixel of the selected
 image. By default the session uses the dimensions of its most recent
 screenshot. Supply the source dimensions explicitly for an earlier frame or
 after processing an image asynchronously. Map points from a resized model
 image back to the source image first. Scrolling accepts 1–256 steps.
+
+`moveRelative(dx, dy)` uses signed 32-bit integer deltas. The host measures
+them in pixels on X11 and Windows, logical points on macOS, and compositor
+coordinates on Wayland. Positive values move right and down. The selected
+source and the native driver bound the motion. It works before the first
+screenshot. `holdKeys(keys, durationMs)` holds one physical key or a chord
+for 1–30,000 milliseconds on the display host, then releases it. Both work on
+the session and inside `withTurn`. Allow enough time in the turn and request
+timeout for the desired hold. These operations require `ctream_sdk` 1.0.9
+and display-host `ctream_agent` 1.1.21.
+
+The TypeScript SDK sends one request at a time. A direct CLI client should
+keep stdin open and read the reply to a timed hold before sending more input.
+If stdin closes or queued input fills the host's read buffer during a hold,
+the host closes that control lane and releases the keys.
+
+From a terminal on the display host, run `ctream-agent daemon stop-input`
+to take over. The command waits for ctream to release held input. Connected
+agents can still observe the display. The host rejects new input and reports
+`input_stopped` to turn-aware sessions. Run `ctream-agent daemon resume-input` on the host to
+allow input again. Agents can use their existing sessions and acquire fresh turns.
+Stop and resume use the host user's daemon management endpoint. A shell
+running as that OS user can issue either command.
 
 `pressKeys` sends a simultaneous chord of up to 32 physical keys, then releases
 them in reverse order. `typeText` sends US keyboard positions for printable
@@ -352,6 +413,12 @@ top-level field on every mutation within that turn and finish with
 `{"operation":"release_turn","turn_id":"…"}`. A successful release returns
 null. Busy and stale requests use the error envelope with a machine-readable
 `code` of `busy` or `stale_turn` and an optional `owner_id`.
+While the host has stopped input, a refused request carries `code: "input_stopped"`.
+
+On a named or turn-enabled session, send
+`{"operation":"original_screenshot","protocol":"1.0.8"}` for one native PNG.
+The request selects SDK build 8 for this read only. It uses the existing
+relay and returns the same screenshot result as `{"operation":"screenshot"}`.
 
 Other languages can open `ctream session TARGET [--window ID] [--agent-id ID]`.
 The default contract, `ctream_sdk` 1.0.4 (build 4), generates an ID when the
@@ -388,11 +455,14 @@ printf '%s\n' '{"operation":"screenshot"}' | ctream do :0 --window x11-7 --proto
 | --- | --- | --- |
 | `capabilities` | — | `{capture,input,semantics}` booleans |
 | `screenshot` | — | `{width,height,mime_type,data}` |
+| `original_screenshot` | `protocol: "1.0.8"` on a host-attributed session | `{width,height,mime_type,data}` |
 | `move` | `point,size` | `null` |
+| `move_relative` | `protocol: "1.0.9", dx, dy` on a host-attributed session | `null` |
 | `click` | `point,size,button` | `null` |
 | `drag` | `from,to,size,button` | `null` |
 | `scroll` | `point,size,direction,steps` | `null` |
 | `press_keys` | `keys` array of native ctream key names | `null` |
+| `hold_keys` | `protocol: "1.0.9", keys, duration_ms` on a host-attributed session | `null` |
 | `type_text` | `text` | `null` |
 | `elements` | — | Array of window controls |
 | `invoke` | `path,index,name` | `null` |

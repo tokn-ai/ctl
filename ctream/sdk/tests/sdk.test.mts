@@ -252,6 +252,75 @@ test("sends keyboard and semantic actions in JSON and returns structured control
   ]);
 });
 
+test("key holds and relative motion share the session input queue and turn receipts", async (t) => {
+  for (const turns of [false, true]) {
+    const {client, calls, lifecycle} = setup(t, "ok", {turns});
+    const session = client.session(":3", "x11-1a");
+    try {
+      const act = (input: CtreamTurn) => Promise.all([
+        input.holdKeys("ctrl++", 30_000),
+        input.moveRelative(-2_147_483_648, 2_147_483_647),
+      ]);
+      const receipts = turns ? await session.withTurn(act) : await act(session);
+      const scope = turns ? {turn_id: "turn-1"} : {};
+      assert.deepEqual(calls().map(({request}) => request), [
+        ...(turns ? [{operation: "acquire_turn"}] : []),
+        {operation: "hold_keys", protocol: "1.0.9", keys: ["Control_L", "Shift_L", "equal"], duration_ms: 30_000, ...scope},
+        {operation: "move_relative", protocol: "1.0.9", dx: -2_147_483_648, dy: 2_147_483_647, ...scope},
+        ...(turns ? [{operation: "release_turn", ...scope}] : []),
+      ]);
+      if (turns) {
+        for (const receipt of receipts) assert.match(receipt?.action_id ?? "", /^[0-9a-f-]{36}$/);
+        assert.notEqual(receipts[0]?.action_id, receipts[1]?.action_id);
+      } else {
+        assert.deepEqual(receipts, [undefined, undefined]);
+      }
+      assert.equal(lifecycle().length, 1);
+    } finally { await session.close(); }
+  }
+});
+
+test("key hold durations and relative motion bounds are validated before opening a session", async (t) => {
+  const {client, lifecycle} = setup(t);
+  const session = client.session(":3");
+  for (const duration of [0, -1, 30_001, 1.5, NaN, Infinity]) {
+    await assert.rejects(session.holdKeys("Tab", duration), RangeError);
+  }
+  await assert.rejects(session.holdKeys([], 1), /nonempty/);
+  for (const delta of [-2_147_483_649, 2_147_483_648, 0.5, NaN, Infinity]) {
+    await assert.rejects(session.moveRelative(delta, 0), RangeError);
+    await assert.rejects(session.moveRelative(0, delta), RangeError);
+  }
+  await session.close();
+  assert.deepEqual(lifecycle(), []);
+});
+
+test("a host rejection leaves the session usable and sends no fallback key or pointer events", async (t) => {
+  const {client, calls} = setup(t, "classic_input");
+  const session = client.session(":3");
+  try {
+    await assert.rejects(session.holdKeys(["Tab"], 1), /unsupported input/);
+    await assert.rejects(session.moveRelative(0, -1), /unsupported input/);
+    assert.ok((await session.capabilities()).input);
+    assert.deepEqual(calls().map(({request}) => request.operation), ["hold_keys", "move_relative", "capabilities"]);
+  } finally { await session.close(); }
+});
+
+test("a host input stop rejects actions and turn acquisition while keeping observation available", async (t) => {
+  const {client, calls} = setup(t, "input_stopped", {turns: true});
+  const session = client.session(":3");
+  try {
+    const stopped = (receipt: boolean) => (error: unknown) =>
+      error instanceof CtreamTurnError && error.code === "input_stopped" && error.owner_id === undefined &&
+      (receipt ? /^[0-9a-f-]{36}$/.test(error.action_id ?? "") : error.action_id === undefined);
+    await assert.rejects(session.holdKeys("w", 100), stopped(true));
+    await assert.rejects(session.moveRelative(1, 1), stopped(true));
+    await assert.rejects(session.withTurn(() => assert.fail("host granted a stopped turn")), stopped(false));
+    assert.ok(await session.screenshot());
+    assert.deepEqual(calls().map(({request}) => request.operation), ["hold_keys", "move_relative", "acquire_turn", "screenshot"]);
+  } finally { await session.close(); }
+});
+
 test("resolves an exact window and translates shortcuts while keeping native keys", async (t) => {
   const {client, calls} = setup(t);
   await assert.rejects(client.resolveWindow(":3", {}), /nonempty/);
@@ -288,7 +357,43 @@ test("reports CLI failure, malformed output and excessive request size", async (
 test("accepts screenshots exceeding the default subprocess buffer", async (t) => {
   const session = setup(t, "large").client.session(":0");
   assert.ok((await session.screenshot()).data.length > 1024 * 1024);
+  assert.ok((await session.screenshot({source: "original"})).data.length > 2 * 1024 * 1024);
   await session[Symbol.asyncDispose]();
+});
+
+test("original and streamed captures share a session and set the next input's dimensions", async (t) => {
+  const {client, calls, lifecycle} = setup(t, "ok", {turns: true});
+  const session = client.session(":3", "x11-1a");
+  try {
+    await session.withTurn(async turn => {
+      const [native] = await Promise.all([turn.screenshot({source: "original"}), turn.click({x: 1, y: 0})]);
+      assert.equal(native.width, 2);
+      await turn.screenshot({source: "stream"});
+      await turn.move({x: 0, y: 0});
+    });
+    assert.deepEqual(calls().map(call => call.request).slice(1, -1), [
+      {operation: "original_screenshot", protocol: "1.0.8"},
+      {operation: "click", point: {x: 1, y: 0}, size: [2, 1], button: "left", turn_id: "turn-1"},
+      {operation: "screenshot"},
+      {operation: "move", point: {x: 0, y: 0}, size: [1, 1], turn_id: "turn-1"},
+    ]);
+    assert.equal(lifecycle().length, 1);
+  } finally { await session.close(); }
+});
+
+test("a failed original capture preserves the last screenshot size and the connection", async (t) => {
+  const {client, calls} = setup(t, "stream_only");
+  const session = client.session(":0");
+  try {
+    await session.screenshot();
+    await assert.rejects(session.screenshot({source: "original"}), /unsupported screenshot/);
+    await assert.rejects(Reflect.apply(session.screenshot, session, [{source: "bad"}]), TypeError);
+    await session.click({x: 0, y: 0});
+    assert.deepEqual(calls().map(call => call.request), [
+      {operation: "screenshot"}, {operation: "original_screenshot", protocol: "1.0.8"},
+      {operation: "click", point: {x: 0, y: 0}, button: "left", size: [1, 1]},
+    ]);
+  } finally { await session.close(); }
 });
 
 test("opens lazily, orders concurrent requests, and drains admitted work on close", async (t) => {
@@ -358,7 +463,9 @@ test("a dead or stalled session rejects queued actions without replay", async (t
   for (const mode of ["exit", "hang"]) {
     const {client, calls, lifecycle} = setup(t, mode, {timeout_ms: mode === "hang" ? 800 : 0});
     const session = client.session(":0");
-    const results = await Promise.allSettled([session.typeText("one"), session.typeText("two")]);
+    const hold = () => session.holdKeys("Tab", 10);
+    const move = () => session.moveRelative(-4, 3);
+    const results = await Promise.allSettled(mode === "exit" ? [hold(), move()] : [move(), hold()]);
     const diagnostic = mode === "hang" ? /timed out/ : /window disappeared/;
     for (const result of results) {
       assert.equal(result.status, "rejected");
@@ -366,7 +473,7 @@ test("a dead or stalled session rejects queued actions without replay", async (t
     }
     await assert.rejects(session.typeText("three"), diagnostic);
     await assert.rejects(session.close(), diagnostic);
-    assert.deepEqual(calls().map(({request}) => request.text), ["one"]);
+    assert.deepEqual(calls().map(({request}) => request.operation), [mode === "exit" ? "hold_keys" : "move_relative"]);
     assert.equal(lifecycle().filter((event) => event.startsWith("start")).length, 1);
   }
 });

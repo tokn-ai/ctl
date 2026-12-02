@@ -206,7 +206,7 @@ fn serve_connection(
     .finish(result)
 }
 
-pub fn relay(arguments: &[String]) -> io::Result<()> {
+fn open_request(arguments: &[String]) -> io::Result<(UnixStream, bool)> {
   let mut stream = connect()?;
   // Older GUI workers cannot validate desktop admission. Use a distinct
   // private envelope for every mutation so such workers fail before delivery.
@@ -226,12 +226,49 @@ pub fn relay(arguments: &[String]) -> io::Result<()> {
     return Err(io::Error::other("ctream agent request exceeds size limit"));
   }
   stream.write_all(&request)?;
+  Ok((stream, mutating))
+}
+
+pub fn relay(arguments: &[String]) -> io::Result<()> {
+  let (mut stream, mutating) = open_request(arguments)?;
+  if arguments
+    .get(1)
+    .is_some_and(|op| op == "original-screenshot")
+  {
+    stream.shutdown(Shutdown::Write)?;
+    return receive(BufReader::new(stream), io::stdout().lock(), false);
+  }
   let incoming = stream.try_clone()?;
   thread::spawn(move || {
     let _ = io::copy(&mut io::stdin().lock(), &mut stream);
     let _ = stream.shutdown(Shutdown::Write);
   });
   receive(BufReader::new(incoming), io::stdout().lock(), mutating)
+}
+
+pub(super) fn original_frame(window: &str) -> io::Result<ctream_driver::Frame> {
+  let (stream, _) = open_request(&[
+    ctream_proto::ORIGINAL_SCREENSHOT_VERSION.into(),
+    "original-screenshot".into(),
+    ctream_proto::Target::MacosDesktop.to_string(),
+    window.into(),
+  ])?;
+  stream.shutdown(Shutdown::Write)?;
+  stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+  read_frame(Body::new(BufReader::new(stream), false))
+}
+
+fn read_frame(input: impl Read) -> io::Result<ctream_driver::Frame> {
+  use ctream_driver_codec::raw::{pixel_count, ppm_dimensions};
+  let mut input = BufReader::new(input);
+  let size = ppm_dimensions(&mut input)?;
+  let mut pixels = vec![0; 3 * pixel_count(size)?];
+  input.read_exact(&mut pixels)?;
+  // Read the GUI worker's terminal status even when all pixels arrived.
+  if !input.fill_buf()?.is_empty() {
+    return Err(io::Error::other("trailing data after original screenshot"));
+  }
+  Ok(ctream_driver::Frame { size, pixels })
 }
 
 // The private socket carries stdout bytes and a terminal result separately.
@@ -275,49 +312,88 @@ impl Write for Reply {
   }
 }
 
-fn receive(mut input: impl Read, mut output: impl Write, mutating: bool) -> io::Result<()> {
-  // The parent SDK decides whether a mutation was in flight. Preserve a
-  // transport loss across this private hop, distinct from a GUI worker refusal.
-  let lost = |error| {
-    if mutating {
-      ctream_driver::UnconfirmedDelivery::error(error)
-    } else {
-      error
+struct Body<R> {
+  input: R,
+  remaining: usize,
+  ended: bool,
+  mutating: bool,
+}
+
+impl<R> Body<R> {
+  fn new(input: R, mutating: bool) -> Self {
+    Self {
+      input,
+      remaining: 0,
+      ended: false,
+      mutating,
     }
-  };
-  let mut bytes = vec![0; MAX_CHUNK];
-  loop {
-    let mut header = [0; 5];
-    input.read_exact(&mut header).map_err(|error| {
-      lost(if error.kind() == io::ErrorKind::UnexpectedEof {
-        io::Error::other("desktop ctream agent closed the request without a result")
+  }
+}
+
+impl<R: Read> Read for Body<R> {
+  fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+    // Preserve transport loss across this private hop, distinct from an
+    // explicit GUI worker refusal of a mutation.
+    let lost = |error| {
+      if self.mutating {
+        ctream_driver::UnconfirmedDelivery::error(error)
       } else {
         error
-      })
-    })?;
-    let [tag, a, b, c, d] = header;
-    let count = u32::from_be_bytes([a, b, c, d]) as usize;
-    let chunk = bytes
-      .get_mut(..count)
-      .ok_or_else(|| lost(io::Error::other("oversized ctream agent response chunk")))?;
-    input.read_exact(chunk).map_err(lost)?;
-    match tag {
-      DATA => {
-        output.write_all(chunk)?;
-        output.flush()?;
       }
-      DONE if count == 0 => return Ok(()),
-      FAILED => {
-        return Err(io::Error::other(
-          String::from_utf8_lossy(chunk).into_owned(),
-        ));
+    };
+    while !output.is_empty() && !self.ended {
+      if self.remaining != 0 {
+        let count = self.remaining.min(output.len());
+        self.input.read_exact(&mut output[..count]).map_err(lost)?;
+        self.remaining -= count;
+        return Ok(count);
       }
-      _ => {
+      let mut header = [0; 5];
+      self.input.read_exact(&mut header).map_err(|error| {
+        lost(if error.kind() == io::ErrorKind::UnexpectedEof {
+          io::Error::other("desktop ctream agent closed the request without a result")
+        } else {
+          error
+        })
+      })?;
+      let [tag, a, b, c, d] = header;
+      let count = u32::from_be_bytes([a, b, c, d]) as usize;
+      if count > MAX_CHUNK {
         return Err(lost(io::Error::other(
-          "unknown ctream agent response chunk",
+          "oversized ctream agent response chunk",
         )));
       }
+      match tag {
+        DATA => self.remaining = count,
+        DONE if count == 0 => self.ended = true,
+        FAILED => {
+          let mut message = vec![0; count];
+          self.input.read_exact(&mut message).map_err(lost)?;
+          return Err(io::Error::other(
+            String::from_utf8_lossy(&message).into_owned(),
+          ));
+        }
+        _ => {
+          return Err(lost(io::Error::other(
+            "unknown ctream agent response chunk",
+          )));
+        }
+      }
     }
+    Ok(0)
+  }
+}
+
+fn receive(input: impl Read, mut output: impl Write, mutating: bool) -> io::Result<()> {
+  let mut body = Body::new(input, mutating);
+  let mut bytes = vec![0; MAX_CHUNK];
+  loop {
+    let count = body.read(&mut bytes)?;
+    if count == 0 {
+      return Ok(());
+    }
+    output.write_all(&bytes[..count])?;
+    output.flush()?;
   }
 }
 
@@ -357,5 +433,26 @@ mod tests {
   fn a_missing_terminal_result_is_a_failure() {
     let error = receive([].as_slice(), io::sink(), true).unwrap_err();
     assert!(ctream_driver::UnconfirmedDelivery::is(&error));
+  }
+
+  #[test]
+  fn original_screenshot_checks_exactly_one_frame_and_terminal_status() {
+    let (client, server) = UnixStream::pair().unwrap();
+    let mut reply = Reply(server);
+    reply.chunk(DATA, b"P6\n2 1\n255\nabc").unwrap();
+    reply.chunk(DATA, b"def").unwrap();
+    reply.finish(Ok(())).unwrap();
+    let frame = read_frame(Body::new(client, false)).unwrap();
+    assert_eq!(frame.size, [2, 1]);
+    assert_eq!(frame.pixels, b"abcdef");
+
+    let (client, server) = UnixStream::pair().unwrap();
+    let mut reply = Reply(server);
+    reply.chunk(DATA, b"P6\n1 1\n255\nrgb").unwrap();
+    reply.finish(Err("capture failed".into())).unwrap();
+    let error = read_frame(Body::new(client, false)).err().unwrap();
+    assert_eq!(error.to_string(), "capture failed");
+    assert!(read_frame(b"P6\n1 1\n255\nrgbextra".as_slice()).is_err());
+    assert!(read_frame(b"P6\n16000 16000\n255\n".as_slice()).is_err());
   }
 }

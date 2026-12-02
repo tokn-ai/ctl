@@ -121,6 +121,15 @@ impl Devices {
         self.pointer.motion_absolute(self.time(), x, y, w, h);
         self.pointer.frame();
       }
+      ["move-relative", dx, dy] => {
+        // Wayland motion is signed 24.8 fixed point.
+        let delta = |s: &str| {
+          s.parse::<i32>()
+            .map(|d| f64::from(d.clamp(-8388608, 8388607)))
+        };
+        self.pointer.motion(self.time(), delta(dx)?, delta(dy)?);
+        self.pointer.frame();
+      }
       ["key", name, state @ ("0" | "1")] => {
         let symbol = xkb::keysym_from_name(name, xkb::KEYSYM_NO_FLAGS);
         match self.keycodes.get(&symbol) {

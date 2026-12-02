@@ -45,12 +45,11 @@ pub fn run(arguments: &[String]) -> Result<()> {
   match parse(arguments)? {
     Request::ViewerLane(target, window, lane) => crate::viewer::run(target, window, lane),
     Request::LiveRoom {
-      turns,
-      authoritative,
+      protocol,
       target,
       agent_id,
       window,
-    } => crate::live_room(target, agent_id, window, turns, authoritative),
+    } => crate::live_room(target, agent_id, window, protocol),
     Request::AttributedSession {
       protocol,
       target,
@@ -120,6 +119,10 @@ fn handle(
   match parse(arguments)? {
     Request::Ping => ping(input, output),
     Request::InputCapabilities => input_capabilities(output),
+    Request::OriginalScreenshot(Target::MacosDesktop, Some(id)) => {
+      let frame = original_window(id)?;
+      Ok(ctream_driver_codec::raw::write_ppm(output, &frame)?)
+    }
     Request::ViewerInput {
       target: Target::MacosDesktop,
       label,
@@ -303,6 +306,43 @@ fn window_identity(id: &str) -> io::Result<WindowIdentity> {
   Ok(WindowIdentity { id, pid })
 }
 
+/// Original capture is a read-only request to the permissioned GUI process.
+pub(crate) fn original_frame(target: Target, window: Option<&str>) -> io::Result<Frame> {
+  let (Target::MacosDesktop, Some(id)) = (target, window) else {
+    return Err(io::Error::new(
+      io::ErrorKind::Unsupported,
+      "select a macOS window for an original screenshot",
+    ));
+  };
+  window_identity(id)?;
+  socket::original_frame(id)
+}
+
+fn selected_window(identity: WindowIdentity) -> io::Result<screen_capture_kit::Window> {
+  list_windows()?
+    .into_iter()
+    .find(|window| window.id == identity.id && window.pid == identity.pid)
+    .ok_or_else(|| {
+      io::Error::new(
+        io::ErrorKind::NotFound,
+        "the selected macOS window is no longer available",
+      )
+    })
+}
+
+fn original_window(id: &str) -> io::Result<Frame> {
+  let window = selected_window(window_identity(id)?)?;
+  let (completed, result) = mpsc::sync_channel(1);
+  run_on_main(move |_| {
+    screen_capture_kit::original_window(&window, move |frame| {
+      let _ = completed.send(frame);
+    })
+  })?;
+  result
+    .recv_timeout(Duration::from_secs(10))
+    .map_err(|_| io::Error::other("ScreenCaptureKit did not return an original screenshot"))?
+}
+
 static CAPTURES: CaptureRegistry = CaptureRegistry::new();
 
 // ScreenCaptureKit handles stay in the permissioned GUI host. A subscriber owns
@@ -360,10 +400,7 @@ fn stream_window(
     WindowStream::Video(_, request) => Some(CaptureOptions::new(request.options.max_fps)?),
     _ => None,
   };
-  let window = list_windows()?
-    .into_iter()
-    .find(|window| window.id == identity.id && window.pid == identity.pid)
-    .ok_or("the selected macOS window is no longer available")?;
+  let window = selected_window(identity)?;
 
   let subscriber = SOURCES.subscribe(
     (

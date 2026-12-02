@@ -2,7 +2,23 @@
 
 use ctream_driver::Frame;
 use ctream_proto::CaptureFormat;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
+
+/// Write one bounded, self-delimiting RGB24 frame.
+///
+/// # Errors
+/// Returns an error if the frame dimensions or buffer length are invalid, or writing fails.
+pub fn write_ppm(mut output: impl Write, frame: &Frame) -> io::Result<()> {
+  let [width, height] = frame.size;
+  if frame.pixels.len() != pixel_count(frame.size)? * 3 {
+    return Err(io::Error::new(
+      io::ErrorKind::InvalidData,
+      "incomplete RGB frame",
+    ));
+  }
+  write!(output, "P6\n{width} {height}\n255\n")?;
+  output.write_all(&frame.pixels)
+}
 
 pub struct FrameReader<R: Read> {
   reader: BufReader<R>,

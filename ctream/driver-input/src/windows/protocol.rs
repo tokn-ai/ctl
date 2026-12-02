@@ -95,6 +95,7 @@ pub(super) fn key(name: &str) -> Option<Key> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Event {
   Move { point: [u32; 2], size: [u32; 2] },
+  MoveRelative([i32; 2]),
   Key(Key, bool),
   Button(u8, bool),
   Reset,
@@ -122,6 +123,13 @@ fn parse(line: &str) -> io::Result<Event> {
   match fields.as_slice() {
     ["sync"] => Ok(Event::Sync),
     ["reset"] => Ok(Event::Reset),
+    ["move-relative", dx, dy] => {
+      let delta = |s: &str| {
+        s.parse::<i32>()
+          .map_err(|_| invalid("invalid relative movement"))
+      };
+      Ok(Event::MoveRelative([delta(dx)?, delta(dy)?]))
+    }
     ["move", x, y, width, height] => {
       let number = |text: &str| {
         text
@@ -230,6 +238,22 @@ pub(super) fn normalize_position(point: [i32; 2], desktop: [i32; 4]) -> io::Resu
   Ok(absolute)
 }
 
+/// Offset the real cursor, clipping to the selected monitor or window's pixel bounds.
+pub(super) fn relative_position(
+  current: [i32; 2],
+  delta: [i32; 2],
+  bounds: [i32; 4],
+) -> io::Result<[i32; 2]> {
+  if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
+    return Err(invalid("target has invalid physical bounds"));
+  }
+  Ok(std::array::from_fn(|axis| {
+    current[axis]
+      .saturating_add(delta[axis])
+      .clamp(bounds[axis], bounds[axis + 2] - 1)
+  }))
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -280,7 +304,13 @@ mod tests {
     );
     assert_eq!(read_event(&mut input).unwrap(), Some(Event::Reset));
     assert_eq!(read_event(&mut input).unwrap(), None);
+    assert_eq!(
+      read_event(&mut &b"move-relative -17 2\n"[..]).unwrap(),
+      Some(Event::MoveRelative([-17, 2]))
+    );
     for bad in [
+      "move-relative 2147483648 0\n",
+      "move-relative 0\n",
       "move 800 0 800 600\n",
       "move -1 0 1 1\n",
       "move 0 0 16384 16384\n",

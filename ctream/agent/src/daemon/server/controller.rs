@@ -106,11 +106,11 @@ impl Controller {
     Ok(())
   }
 
-  fn handle(&mut self, command: Command) -> io::Result<Reply> {
+  fn handle(&mut self, command: Command, epoch: u64) -> io::Result<Reply> {
     self.expire()?;
     match command {
       Command::Acquire { ttl_ms } => {
-        let reply = self.member.command(Command::Acquire { ttl_ms });
+        let reply = self.member.acquire_at(ttl_ms, epoch);
         if matches!(&reply, Reply::Ok { value: Some(_) }) {
           self.turn = Self::turn(&self.member);
           self.expired_hold = false;
@@ -133,7 +133,7 @@ impl Controller {
           .raw_header(picker.as_deref(), lease.as_deref())?;
         Ok(Reply::value(header))
       }
-      Command::Execute { turn_id, request } => self.execute(turn_id, request),
+      Command::Execute { turn_id, request } => self.execute(turn_id, request, epoch),
       #[cfg(test)]
       Command::Begin { .. } | Command::Finish {} => Ok(self.member.command(command)),
       _ => Ok(Reply::invalid(
@@ -142,7 +142,12 @@ impl Controller {
     }
   }
 
-  fn execute(&mut self, turn_id: Option<String>, request: InputRequest) -> io::Result<Reply> {
+  fn execute(
+    &mut self,
+    turn_id: Option<String>,
+    request: InputRequest,
+    epoch: u64,
+  ) -> io::Result<Reply> {
     let operation = request.operation();
     let label = &self.member.participant.agent_id;
     let window = self.member.room.window.as_deref();
@@ -151,13 +156,15 @@ impl Controller {
       .as_ref()
       .filter(|t| Some(&t.token) == turn_id.as_ref())
       .map(|t| t.reference.as_str());
-    let admission = if std::mem::take(&mut self.expired_hold) {
+    let admission = if self.member.rooms.state.lock().unwrap().input_stopped {
+      super::turns::input_stopped()
+    } else if std::mem::take(&mut self.expired_hold) {
       Reply::Conflict {
         code: "stale_turn".into(),
         owner_id: None,
       }
     } else {
-      self.member.admit(turn_id.clone())
+      self.member.admit_at(turn_id.clone(), epoch)
     };
     match admission {
       Reply::Conflict { code, owner_id } => {
@@ -179,7 +186,13 @@ impl Controller {
         .journal
         .start(label, self.target, window, operation, turn_ref)?;
       let overlay = self.driver.overlay(&request);
-      let result = self.driver.execute(request);
+      let key = self.member.key.as_deref().expect("registered controller");
+      let result = self.driver.execute(request, || {
+        self
+          .member
+          .rooms
+          .check_input(key, epoch, turn_id.as_deref())
+      });
       let outcome = Outcome::from_result(&result);
       if self.driver.raw_held() {
         self
@@ -226,6 +239,7 @@ pub(super) async fn serve(
   gate: &Gate,
 ) -> io::Result<()> {
   let rooms = member.rooms.clone();
+  let mut input_changes = rooms.input_changes.subscribe();
   let key = member.key.clone().expect("registered controller");
   // Only worker processes launched by the daemon get a delegation key.
   #[cfg(test)]
@@ -267,6 +281,17 @@ pub(super) async fn serve(
           tokio::select! {
             biased;
             _ = &mut revoked => break 'commands,
+            result = input_changes.changed() => {
+              result.map_err(io::Error::other)?;
+              let state = controller.clone();
+              blocking(move || {
+                let mut state = state.lock().unwrap();
+                state.turn = Controller::turn(&state.member);
+                state.held_until = None;
+                state.expired_hold = false;
+                state.driver.stop_input()
+              }).await?;
+            }
             _ = gate.requested(Phase::DrainInput), if can_park => {
               // Parking releases idle delegated workers. Input held across
               // requests gets its ordinary release/expiry path before this.
@@ -296,7 +321,8 @@ pub(super) async fn serve(
       // Wake queued admission immediately. Work already admitted retains its
       // capability and finishes its driver call and durable audit.
       let state = controller.clone();
-      let work = blocking(move || state.lock().unwrap().handle(command));
+      let epoch = *input_changes.borrow();
+      let work = blocking(move || state.lock().unwrap().handle(command, epoch));
       tokio::pin!(work);
       let disconnected = async {
         tokio::select! {

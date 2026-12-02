@@ -323,6 +323,14 @@ and input connections pointed at the same display and continues its audit journa
 For the first rollout from a build without handoff support, let its sessions
 close and its 30-second idle timer expire before activating the new build.
 
+To take over at the display, run `ctream-agent daemon stop-input` on the
+host. It revokes active turns, interrupts held keys, and waits for the native
+input worker to release the keys and buttons it holds. SDK and viewer sessions
+can continue watching. Use `ctream-agent daemon status` to check
+`input_stopped` and `ctream-agent daemon resume-input` to admit fresh input.
+If the stopped daemon has exited while idle, start the current daemon before
+running an upgrade. It verifies that the candidate can preserve the stop.
+
 When several agents share a desktop, a short control turn can protect a
 multi-step interaction such as opening a menu and choosing an item. Use
 **Take turn** and **Release turn** in the viewer, or enable `turns: true`

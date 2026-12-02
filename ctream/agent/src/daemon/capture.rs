@@ -1,7 +1,7 @@
 //! Frame transport on a dedicated daemon connection. Control/event streams
 //! never carry pixel data. Encoding and delivery are independent per viewer.
 use super::server::lane::{Gate, Phase};
-use super::{Opening, runtime, transport, write_json};
+use super::{Opening, Room, endpoint, runtime, transport, write_json};
 use crate::capture::{
   self,
   pool::{Frames, Pool},
@@ -11,7 +11,7 @@ use ctream_proto::{CaptureFormat, Target, VideoRequest, valid_window_id};
 use serde::{Deserialize, Serialize};
 use std::{
   io::{self, Write},
-  sync::LazyLock,
+  sync::{Arc, LazyLock},
   time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -55,8 +55,12 @@ static SOURCES: LazyLock<Pool<SourceKey>> = LazyLock::new(Pool::default);
 
 const ERROR_LIMIT: usize = 4096;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const ORIGINAL_CAPTURE_TIMEOUT: Duration = Duration::from_secs(35);
 
-async fn send_error(output: &mut (impl AsyncWrite + Unpin), error: io::Error) -> io::Result<()> {
+pub(super) async fn send_error(
+  output: &mut (impl AsyncWrite + Unpin),
+  error: io::Error,
+) -> io::Result<()> {
   let message = error.to_string();
   let bytes = &message.as_bytes()[..message.len().min(ERROR_LIMIT)];
   tokio::time::timeout(WRITE_TIMEOUT, async {
@@ -65,6 +69,89 @@ async fn send_error(output: &mut (impl AsyncWrite + Unpin), error: io::Error) ->
     output.write_all(bytes).await
   })
   .await?
+}
+
+async fn send_frame(output: &mut (impl AsyncWrite + Unpin), frame: &Frame) -> io::Result<()> {
+  let [width, height] = frame.size;
+  if ctream_proto::video::pixel_count(frame.size)? * 3 != frame.pixels.len() {
+    return Err(io::Error::other("incomplete capture frame"));
+  }
+  tokio::time::timeout(WRITE_TIMEOUT, async {
+    output.write_u32_le(width as u32).await?;
+    output.write_u32_le(height as u32).await?;
+    output.write_all(&frame.pixels).await
+  })
+  .await?
+}
+
+pub(super) async fn serve_original(
+  source: Room,
+  output: &mut (impl AsyncWrite + Unpin),
+) -> io::Result<()> {
+  // Keep a stalled native desktop from building up an unbounded queue of
+  // blocking tasks across client timeouts. A worker owns its slot until exit.
+  static WORKERS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(super::server::MAX_CONNECTIONS);
+  let capture = async {
+    source.validate()?;
+    let target = Target::parse(&source.target).map_err(super::invalid)?;
+    let slot = WORKERS
+      .try_acquire()
+      .map_err(|_| io::Error::other("desktop capture workers are busy"))?;
+    #[cfg(target_os = "linux")]
+    if matches!(target, Target::Wayland(_)) && source.window.is_some() {
+      // Concurrent ext-image-copy sessions on an idle toplevel can wait
+      // indefinitely for damage. Read its single native, pre-encoder source.
+      let mut subscription = subscribe(SourceKey {
+        target: source.target,
+        driver: "linux.wayland.image_copy".into(),
+        window: source.window,
+        fps: None,
+      })?;
+      return subscription.native_snapshot().await;
+    }
+    tokio::task::spawn_blocking(move || {
+      let _slot = slot;
+      capture::platform::original_frame(target, source.window.as_deref()).map(Arc::new)
+    })
+    .await?
+  };
+  match tokio::time::timeout(ORIGINAL_CAPTURE_TIMEOUT, capture)
+    .await
+    .map_err(io::Error::from)
+    .and_then(|result| result)
+  {
+    Ok(frame) => send_frame(output, &frame).await,
+    Err(error) => send_error(output, error).await,
+  }
+}
+
+/// Request one native RGB frame from the daemon which owns the desktop.
+/// A read interrupted by a generation change leaves the caller's other lanes
+/// untouched. A subsequent request starts a fresh capture.
+///
+/// # Errors
+/// Returns an error when the host is unavailable, rejects the source, or
+/// cannot deliver a complete bounded frame.
+pub fn original_frame(target: Target, window: Option<&str>) -> io::Result<Frame> {
+  let source = Room::new(target, window);
+  source.validate()?;
+  runtime()?.block_on(async {
+    let mut stream = endpoint::connect().await?;
+    let opening = Opening::OriginalScreenshot {
+      original_screenshot: source,
+    };
+    write_json(&mut stream, &opening).await?;
+    let mut frame = Frame::default();
+    let received = receive_frame(&mut stream, CaptureFormat::Ppm, &mut frame);
+    if !tokio::time::timeout(ORIGINAL_CAPTURE_TIMEOUT + WRITE_TIMEOUT, received).await?? {
+      return Err(io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "desktop daemon ended the screenshot request; a running ctream_daemon 1.0.3 or later is required",
+      ));
+    }
+    Ok(frame)
+  })
 }
 
 fn subscribe(source: SourceKey) -> io::Result<capture::pool::Subscription> {
@@ -121,12 +208,7 @@ async fn frames(
     };
     // A failed partial frame must terminate the channel. Sending an error
     // record here would be indistinguishable from the remaining pixel bytes.
-    tokio::time::timeout(WRITE_TIMEOUT, async {
-      output.write_u32_le(frame.size[0] as u32).await?;
-      output.write_u32_le(frame.size[1] as u32).await?;
-      output.write_all(&frame.pixels).await
-    })
-    .await??;
+    send_frame(output, &frame).await?;
   }
 }
 
@@ -148,40 +230,53 @@ struct ClientSource {
   format: CaptureFormat,
 }
 
+async fn receive_frame(
+  stream: &mut (impl AsyncRead + Unpin),
+  format: CaptureFormat,
+  frame: &mut Frame,
+) -> io::Result<bool> {
+  let mut header = [0_u8; 8];
+  if stream.read(&mut header[..1]).await? == 0 {
+    return Ok(false);
+  }
+  stream.read_exact(&mut header[1..]).await?;
+  let width = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+  let height = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+  if width == 0 {
+    if height > ERROR_LIMIT {
+      return Err(io::Error::other("invalid capture error"));
+    }
+    let mut error = vec![0; height];
+    stream.read_exact(&mut error).await?;
+    return Err(io::Error::other(
+      String::from_utf8_lossy(&error).into_owned(),
+    ));
+  }
+  let size = [width, height];
+  let bytes = ctream_proto::video::pixel_count(size)? * 3;
+  if let CaptureFormat::FixedRgb { size: expected } = format
+    && expected != size
+  {
+    return Err(io::Error::other("unexpected fixed frame dimensions"));
+  }
+  frame
+    .pixels
+    .try_reserve(bytes.saturating_sub(frame.pixels.len()))
+    .map_err(io::Error::other)?;
+  frame.pixels.resize(bytes, 0);
+  stream.read_exact(&mut frame.pixels).await?;
+  frame.size = size;
+  Ok(true)
+}
+
 async fn receive_frames(
   mut stream: impl AsyncRead + Unpin,
   format: CaptureFormat,
   frames: &Frames,
 ) -> io::Result<()> {
-  let mut header = [0_u8; 8];
-  let mut pixels = Vec::new();
-  while stream.read(&mut header[..1]).await? != 0 {
-    stream.read_exact(&mut header[1..]).await?;
-    let width = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
-    let height = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
-    if width == 0 {
-      if height > ERROR_LIMIT {
-        return Err(io::Error::other("invalid capture error"));
-      }
-      let mut error = vec![0; height];
-      stream.read_exact(&mut error).await?;
-      return Err(io::Error::other(
-        String::from_utf8_lossy(&error).into_owned(),
-      ));
-    }
-    let size = [width, height];
-    let bytes = ctream_proto::video::pixel_count(size)? * 3;
-    if let CaptureFormat::FixedRgb { size: expected } = format
-      && expected != size
-    {
-      return Err(io::Error::other("unexpected fixed frame dimensions"));
-    }
-    pixels
-      .try_reserve(bytes.saturating_sub(pixels.len()))
-      .map_err(io::Error::other)?;
-    pixels.resize(bytes, 0);
-    stream.read_exact(&mut pixels).await?;
-    pixels = frames.publish(Frame { size, pixels });
+  let mut frame = Frame::default();
+  while receive_frame(&mut stream, format, &mut frame).await? {
+    frame.pixels = frames.publish(std::mem::take(&mut frame));
   }
   Ok(())
 }

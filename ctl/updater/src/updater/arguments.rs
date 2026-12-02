@@ -33,6 +33,8 @@ pub(super) struct DestinationArguments {
 pub(super) enum Command {
   #[command(long_flag = "component-info", hide = true)]
   ComponentInfo,
+  /// Open the interactive setup wizard.
+  Init,
   /// Select a source and install the runtime, desktop app or updater.
   Install(InstallArguments),
   /// Update the selected package from its tracked channel.
@@ -286,6 +288,15 @@ pub(super) struct SigningArguments {
 }
 
 impl SigningArguments {
+  #[cfg(target_os = "macos")]
+  pub(super) fn for_local_install(mode: super::sign::SigningMode) -> Self {
+    use super::sign::SigningMode;
+    Self {
+      provision: mode == SigningMode::Provision,
+      ad_hoc: mode == SigningMode::AdHoc,
+    }
+  }
+
   pub(super) fn mode(&self) -> Option<super::sign::SigningMode> {
     use super::sign::SigningMode;
     if self.provision {
@@ -298,7 +309,7 @@ impl SigningArguments {
   }
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 #[command(group(ArgGroup::new("source").args(["channel", "release", "pr", "from"])))]
 pub(super) struct InstallArguments {
   #[command(flatten)]

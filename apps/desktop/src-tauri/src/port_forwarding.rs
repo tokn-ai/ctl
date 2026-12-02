@@ -63,13 +63,17 @@ mod tests {
   use tokio::net::{TcpListener, UdpSocket};
 
   async fn reserve_tcp_and_udp() -> (TcpListener, UdpSocket) {
-    // A kernel-assigned TCP port may already be occupied by UDP.
+    const WSAEACCES: i32 = 10013;
+    // A kernel-assigned TCP port may already be occupied or reserved for UDP.
+    // Windows can return WSAEACCES for that candidate.
     for _ in 0..16 {
       let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
       let address = tcp.local_addr().unwrap();
       match UdpSocket::bind(address).await {
         Ok(udp) => return (tcp, udp),
-        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {}
+        Err(error)
+          if error.kind() == std::io::ErrorKind::AddrInUse
+            || (cfg!(windows) && error.raw_os_error() == Some(WSAEACCES)) => {}
         Err(error) => panic!("could not reserve UDP test socket: {error}"),
       }
     }

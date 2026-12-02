@@ -8,8 +8,18 @@ profile stores installed payloads and cache files under its `ctlup/` directory.
 
 ```sh
 cargo install --locked ctlup
-ctlup --help
+ctlup init
 ```
+
+`ctlup init` opens the setup wizard in a terminal. Bare `ctlup` opens the
+same wizard on a fresh interactive profile and prints help otherwise. Use
+`ctlup install` for scripted installs.
+
+The wizard asks for a release channel and install folder before installing the
+runtime. On Windows ARM64, it installs the desktop app. The default folder is
+`~/.tokn/ctl`. For an alternate folder, set `CTL_DATA_DIR` to that folder
+when using the installation. Use a short path on Unix so daemon socket paths
+fit. Add the install folder's `bin` directory to `PATH` for runtime commands.
 
 Use `ctlup default` to see which installed runtime and desktop builds the
 account launches. `ctlup default nightly` or `ctlup default 0.1.5` switches the

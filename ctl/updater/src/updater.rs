@@ -23,6 +23,7 @@ mod show;
 mod sign;
 mod status;
 pub(crate) mod update;
+mod wizard;
 
 use arguments::{Arguments, Command};
 use ctl_client::remote_bundle::published;
@@ -48,7 +49,16 @@ pub(crate) fn main() {
   if let Some(code) = ctl_client::cli::openssh::run_transport_helper(crate::bundled::register) {
     std::process::exit(code);
   }
-  let arguments = Arguments::parse();
+  let arguments = if std::env::args_os().len() != 1 {
+    Arguments::parse()
+  } else if wizard::first_interactive_run().unwrap_or(false) {
+    Arguments {
+      command: Command::Init,
+    }
+  } else {
+    // Keep help available when the installation state cannot be read.
+    Arguments::parse_from(["ctlup", "--help"])
+  };
   if matches!(arguments.command, Command::InstallationLayoutVersion) {
     println!("{}", ctl_core::installations::DEVELOPMENT_LAYOUT_VERSION);
     return;
@@ -109,6 +119,7 @@ async fn run(arguments: Arguments) -> io::Result<i32> {
     }
     #[cfg(target_os = "macos")]
     Command::MacosRuntimeSigningVersion => unreachable!(),
+    Command::Init => wizard::run(&home).await?,
     Command::Install(options) => run_install(&home, &options).await?,
     Command::Update(options) => run_update(&home, &options).await?,
     Command::Default { selector, json } => selection::run(home, selector, json).await?,

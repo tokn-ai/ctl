@@ -1,16 +1,17 @@
 #![cfg(windows)]
 
 use ctl_client::SshTransport as Stream;
+use ctl_core::protocol::ProtocolVersion;
 use ctmux_proto::{
   ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, ServerMessage, TerminalSize,
-  protocol_offer, read_frame, write_frame,
+  read_server_frame, write_frame,
 };
 use std::time::Duration;
 use tokio::time::{Instant, timeout};
 
 struct Gateway;
 impl Gateway {
-  async fn connect(&self) -> Stream {
+  async fn connect(&self) -> (Stream, ProtocolVersion) {
     let host = std::env::var("CTL_TEST_SSH_HOST").expect("set CTL_TEST_SSH_HOST");
     let options = ctl_client::SshConnectionOptions {
       remote_platform: ctl_client::RemotePlatform::Windows,
@@ -23,24 +24,23 @@ impl Gateway {
     .await
     .expect("SSH connection timed out")
     .expect("open authenticated gateway");
-    write_frame(
-      &mut stream,
-      &ClientMessage::Handshake {
-        protocol: protocol_offer(),
-        client_name: "windows-ssh-test".into(),
-        client_version: "test".into(),
-      },
+    let handshake = timeout(
+      Duration::from_secs(15),
+      ctmux_client::handshake(
+        &mut stream,
+        &ctmux_client::ClientIdentity {
+          name: "windows-ssh-test".into(),
+          version: "test".into(),
+        },
+      ),
     )
     .await
+    .expect("protocol timed out")
     .unwrap();
-    assert!(matches!(
-      message(&mut stream).await,
-      ServerMessage::HandshakeAccepted { .. }
-    ));
-    stream
+    (stream, handshake.protocol_version)
   }
   async fn create(&self) -> String {
-    let mut stream = self.connect().await;
+    let (mut stream, protocol_version) = self.connect().await;
     write_frame(
       &mut stream,
       &ClientMessage::CreateSession {
@@ -55,13 +55,14 @@ impl Gateway {
     )
     .await
     .unwrap();
-    let ServerMessage::SessionCreated { session } = message(&mut stream).await else {
+    let ServerMessage::SessionCreated { session } = message(&mut stream, protocol_version).await
+    else {
       panic!("session not created")
     };
     session.session_id
   }
-  async fn attach(&self, session: &str) -> (Stream, String) {
-    let mut stream = self.connect().await;
+  async fn attach(&self, session: &str) -> (Stream, ProtocolVersion, String) {
+    let (mut stream, protocol_version) = self.connect().await;
     write_frame(
       &mut stream,
       &ClientMessage::AttachSession {
@@ -77,8 +78,8 @@ impl Gateway {
     )
     .await
     .unwrap();
-    let token = attached(&mut stream).await;
-    (stream, token)
+    let token = attached(&mut stream, protocol_version).await;
+    (stream, protocol_version, token)
   }
 }
 fn size() -> TerminalSize {
@@ -89,24 +90,27 @@ fn size() -> TerminalSize {
     pixel_height: 0,
   }
 }
-async fn message(stream: &mut Stream) -> ServerMessage {
-  let message = timeout(Duration::from_secs(15), read_frame(stream))
-    .await
-    .expect("protocol timed out")
-    .unwrap()
-    .expect("unexpected EOF");
+async fn message(stream: &mut Stream, protocol_version: ProtocolVersion) -> ServerMessage {
+  let message = timeout(
+    Duration::from_secs(15),
+    read_server_frame(stream, protocol_version),
+  )
+  .await
+  .expect("protocol timed out")
+  .unwrap()
+  .expect("unexpected EOF");
   assert!(
     !matches!(message, ServerMessage::Error { .. }),
     "{message:?}"
   );
   message
 }
-async fn attached(stream: &mut Stream) -> String {
+async fn attached(stream: &mut Stream, protocol_version: ProtocolVersion) -> String {
   let ServerMessage::Attached {
     attachment_token,
     checkpoint,
     ..
-  } = message(stream).await
+  } = message(stream, protocol_version).await
   else {
     panic!("not attached")
   };
@@ -132,7 +136,7 @@ async fn input(stream: &mut Stream, command: &str) {
   .await
   .unwrap();
 }
-async fn output_until(stream: &mut Stream, marker: &str) -> u64 {
+async fn output_until(stream: &mut Stream, protocol_version: ProtocolVersion, marker: &str) -> u64 {
   let deadline = Instant::now() + Duration::from_secs(15);
   let mut output = Vec::new();
   loop {
@@ -140,7 +144,7 @@ async fn output_until(stream: &mut Stream, marker: &str) -> u64 {
       Instant::now() < deadline,
       "output marker missing: {output:?}"
     );
-    match message(stream).await {
+    match message(stream, protocol_version).await {
       ServerMessage::Output {
         data, sequence_end, ..
       } => {
@@ -177,13 +181,18 @@ async fn output_until(stream: &mut Stream, marker: &str) -> u64 {
 // Final-output fixtures must fit within one presentation window and stay below
 // the checkpoint threshold. The SSH channel may already have closed its input,
 // so drain without acknowledgements and require the final SessionEnded.
-async fn assert_final_output(stream: &mut Stream, marker: &str, expected_exit_code: u32) {
+async fn assert_final_output(
+  stream: &mut Stream,
+  protocol_version: ProtocolVersion,
+  marker: &str,
+  expected_exit_code: u32,
+) {
   let deadline = Instant::now() + Duration::from_secs(15);
   let mut output = Vec::new();
   let mut marker_seen = false;
   loop {
     assert!(Instant::now() < deadline, "session did not end: {output:?}");
-    match message(stream).await {
+    match message(stream, protocol_version).await {
       ServerMessage::Output { data, .. } => output.extend(data),
       ServerMessage::Checkpoint { checkpoint, .. } => output = checkpoint.payload,
       ServerMessage::SessionEnded { exit_code, .. } => {
@@ -202,11 +211,11 @@ async fn assert_final_output(stream: &mut Stream, marker: &str, expected_exit_co
 async fn authenticated_ssh_survives_disconnect_resizes_and_drains_exit_output() {
   let daemon = Gateway;
   let session = daemon.create().await;
-  let (mut first, token) = daemon.attach(&session).await;
+  let (mut first, first_version, token) = daemon.attach(&session).await;
   input(&mut first, "echo BEFORE_DISCONNECT\r").await;
-  let sequence = output_until(&mut first, "BEFORE_DISCONNECT").await;
+  let sequence = output_until(&mut first, first_version, "BEFORE_DISCONNECT").await;
   drop(first);
-  let mut resumed = daemon.connect().await;
+  let (mut resumed, resumed_version) = daemon.connect().await;
   write_frame(
     &mut resumed,
     &ClientMessage::ResumeAttachment {
@@ -221,7 +230,7 @@ async fn authenticated_ssh_survives_disconnect_resizes_and_drains_exit_output() 
   )
   .await
   .unwrap();
-  attached(&mut resumed).await;
+  attached(&mut resumed, resumed_version).await;
   let resized = TerminalSize {
     columns: 100,
     rows: 30,
@@ -236,8 +245,8 @@ async fn authenticated_ssh_survives_disconnect_resizes_and_drains_exit_output() 
   .await
   .unwrap();
   input(&mut resumed, "echo AFTER_RESUME\r").await;
-  output_until(&mut resumed, "AFTER_RESUME").await;
+  output_until(&mut resumed, resumed_version, "AFTER_RESUME").await;
   input(&mut resumed, "echo FINAL_TAIL& exit /b 7\r").await;
-  assert_final_output(&mut resumed, "FINAL_TAIL", 7).await;
+  assert_final_output(&mut resumed, resumed_version, "FINAL_TAIL", 7).await;
   drop(resumed);
 }

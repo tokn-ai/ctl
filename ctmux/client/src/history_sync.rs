@@ -1,9 +1,10 @@
 //! Assemble one immutable transfer of a replaceable remote history window.
 //! The transfer position never advances the live renderer or its resume cursor.
 use crate::{AttachmentEvent, ClientError};
+use ctl_core::protocol::ProtocolVersion;
 use ctmux_proto::{
-  ClientMessage, MAX_ENCODED_HISTORY_BYTES, MAX_HISTORY_PAGE_BYTES, TerminalCheckpoint,
-  TerminalHistoryManifest, TerminalHistoryRow, TerminalHistorySnapshot, normalize_history_rows,
+  ClientMessage, MAX_ENCODED_HISTORY_BYTES, TerminalCheckpoint, TerminalHistoryManifest,
+  TerminalHistoryRow, TerminalHistorySnapshot, history_page_bytes, normalize_history_rows,
 };
 use sha2::{Digest, Sha256};
 
@@ -12,6 +13,7 @@ pub(crate) struct HistoryTransfer {
   checkpoint: TerminalCheckpoint,
   history: TerminalHistorySnapshot,
   history_gap: bool,
+  max_page_bytes: usize,
   bytes: Vec<u8>,
 }
 
@@ -25,6 +27,7 @@ impl HistoryTransfer {
     checkpoint: TerminalCheckpoint,
     history: TerminalHistorySnapshot,
     history_gap: bool,
+    protocol_version: ProtocolVersion,
   ) -> Result<Self, ClientError> {
     if manifest.snapshot_id.is_empty()
       || manifest.sequence != checkpoint.sequence
@@ -47,6 +50,7 @@ impl HistoryTransfer {
       checkpoint,
       history,
       history_gap,
+      max_page_bytes: history_page_bytes(protocol_version),
       bytes: Vec::new(),
     })
   }
@@ -63,7 +67,7 @@ impl HistoryTransfer {
     ClientMessage::HistoryRequest {
       snapshot_id: self.manifest.snapshot_id.clone(),
       offset: self.bytes.len() as u64,
-      max_bytes: MAX_HISTORY_PAGE_BYTES as u64,
+      max_bytes: self.max_page_bytes as u64,
     }
   }
 
@@ -79,7 +83,7 @@ impl HistoryTransfer {
   ) -> Result<(), ClientError> {
     let end = offset.checked_add(data.len() as u64);
     if offset != self.bytes.len() as u64
-      || data.len() > MAX_HISTORY_PAGE_BYTES
+      || data.len() > self.max_page_bytes
       || end.is_none_or(|end| end > self.manifest.total_bytes)
       || (data.is_empty() && !self.is_complete())
       || next_offset != end.filter(|end| *end < self.manifest.total_bytes)
@@ -136,6 +140,7 @@ impl HistoryTransfer {
 #[cfg(test)]
 pub(crate) mod tests {
   use super::*;
+  use ctmux_proto::PROTOCOL_VERSION;
 
   pub(crate) fn fixture(
     sequence: u64,
@@ -220,7 +225,8 @@ pub(crate) mod tests {
       first_line: 2,
       ..manifest
     };
-    let mut transfer = HistoryTransfer::new(manifest, checkpoint, history, false).unwrap();
+    let mut transfer =
+      HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
     for (index, byte) in bytes.iter().enumerate() {
       transfer
         .accept_page(
@@ -250,8 +256,14 @@ pub(crate) mod tests {
       wrapped: false,
     }];
     let (manifest, checkpoint, history, bytes) = fixture(9, "snap", &rows);
-    let mut transfer =
-      HistoryTransfer::new(manifest.clone(), checkpoint.clone(), history.clone(), false).unwrap();
+    let mut transfer = HistoryTransfer::new(
+      manifest.clone(),
+      checkpoint.clone(),
+      history.clone(),
+      false,
+      PROTOCOL_VERSION,
+    )
+    .unwrap();
     assert!(transfer.accept_page(1, &bytes, None).is_err());
     assert!(transfer.accept_page(0, &[], None).is_err());
     assert!(
@@ -263,7 +275,8 @@ pub(crate) mod tests {
       content_hash: "0".repeat(64),
       ..manifest
     };
-    let mut transfer = HistoryTransfer::new(bad, checkpoint, history, false).unwrap();
+    let mut transfer =
+      HistoryTransfer::new(bad, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
     transfer.accept_page(0, &bytes, None).unwrap();
     assert!(transfer.finish().is_err());
   }
@@ -271,7 +284,8 @@ pub(crate) mod tests {
   #[test]
   fn empty_snapshot_completes_without_a_page_request() {
     let (manifest, checkpoint, history, _) = fixture(9, "snap", &[]);
-    let transfer = HistoryTransfer::new(manifest, checkpoint, history, false).unwrap();
+    let transfer =
+      HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
     assert!(transfer.is_complete());
     assert!(
       matches!(transfer.finish().unwrap(), AttachmentEvent::HistorySynced { rows, .. } if rows.is_empty())
@@ -287,7 +301,8 @@ pub(crate) mod tests {
         wrapped: false,
       }];
       let (manifest, checkpoint, history, bytes) = fixture(9, "snap", &rows);
-      let mut transfer = HistoryTransfer::new(manifest, checkpoint, history, false).unwrap();
+      let mut transfer =
+        HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
       transfer.accept_page(0, &bytes, None).unwrap();
       assert!(transfer.finish().is_err());
     }
@@ -309,7 +324,8 @@ pub(crate) mod tests {
       }],
     }];
     let (manifest, checkpoint, history, bytes) = fixture(9, "snap", &rows);
-    let mut transfer = HistoryTransfer::new(manifest, checkpoint, history, false).unwrap();
+    let mut transfer =
+      HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
     transfer.accept_page(0, &bytes, None).unwrap();
     assert!(transfer.finish().is_err());
   }

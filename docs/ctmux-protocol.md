@@ -1,10 +1,29 @@
-# ctmux published protocol 1.2.22
+# ctmux published protocol 1.4.24
 
 The protocol is independent of local IPC and future remote transport. Internal build
-11 introduced length-prefixed JSON frames for debuggability. Each frame begins with a
-four-byte unsigned big-endian payload length.
+11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
+unsigned big-endian payload length.
 
 The maximum encoded frame size is 8 MiB.
+
+### Raw output and history frames in 1.4.24
+
+After negotiation selects 1.4.24, attachment output and history pages use raw
+bytes after a compact header. The four-byte length includes the entire payload
+below, including the tag and excluding the length itself.
+
+| Tag | Payload after the tag |
+| --- | --- |
+| `0x01` | Eight-byte unsigned big-endian `sequence_start`, then the raw PTY bytes. The receiver derives `sequence_end` by adding the number of PTY bytes. |
+| `0x02` | Eight-byte unsigned big-endian `offset`, a continuation byte (0 for final, 1 for more), a one-byte snapshot ID length, the UTF-8 snapshot ID (1–255 bytes), then the raw history bytes. When the continuation byte is 1, `next_offset` is `offset` plus the number of history bytes. |
+
+The daemon caps live output at 64 KiB of PTY bytes per frame. The selected
+contract raises the history page limit to 64 KiB of snapshot bytes. Empty final
+history pages are valid. Offsets, renderer acknowledgements, and presentation
+credit still count the same bytes. All other messages, including handshakes,
+checkpoints, and client requests, continue to use JSON. A 1.4.24 reader also
+accepts the JSON form of output and history pages. Earlier selected contracts
+use JSON for both messages and retain the 16 KiB history page limit.
 
 ### Internal build 7 attachment reconnect
 
@@ -607,7 +626,8 @@ the screen immediately and acknowledge it independently of history transfer.
 
 `history_request { snapshot_id, offset, max_bytes }` is valid only on an
 attachment stream and requires no lease. `offset` is a JSONL byte offset;
-`max_bytes` must be nonzero and is capped at 16 KiB. The reply is
+`max_bytes` must be nonzero. The cap is 64 KiB under selected contract 1.4.24
+and 16 KiB under earlier paged-history contracts. The reply is
 `history_page { snapshot_id, offset, data, next_offset }`. Chunks may split JSON
 rows or UTF-8 characters; assemble them before decoding. `next_offset: null`
 marks the final chunk. Validate byte count, row count, and content hash before
@@ -621,7 +641,7 @@ previous job when adopting the new checkpoint. Requests for expired or replaced
 IDs return `history_snapshot_expired { snapshot_id }`; ignore expiration for a
 job already superseded by another manifest. Invalid offsets or
 zero page sizes return `invalid_request`. At most one page request is pending.
-Small pages follow bounded output/control turns so neither screen delivery nor
+History pages follow bounded output/control turns so neither screen delivery nor
 background history starves the other.
 
 `request_checkpoint` queues a fresh authoritative screen/history replacement

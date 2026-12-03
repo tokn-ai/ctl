@@ -1,7 +1,8 @@
 #![cfg(unix)]
 use ctl_core::observability::{Component, Event, Level, Outcome, Store, Stream as HistoryStream};
 use ctmux_proto::{
-  ClientMessage, CommandSpec, ServerMessage, TerminalSize, read_frame, write_frame,
+  ClientMessage, CommandSpec, PROTOCOL_VERSION, ServerMessage, TerminalSize, read_server_frame,
+  write_frame,
 };
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -121,11 +122,14 @@ impl Drop for Daemon {
 }
 
 async fn message(stream: &mut UnixStream) -> ServerMessage {
-  timeout(Duration::from_secs(10), read_frame(stream))
-    .await
-    .unwrap()
-    .unwrap()
-    .unwrap()
+  timeout(
+    Duration::from_secs(10),
+    read_server_frame(stream, PROTOCOL_VERSION),
+  )
+  .await
+  .unwrap()
+  .unwrap()
+  .unwrap()
 }
 
 fn command() -> CommandSpec {

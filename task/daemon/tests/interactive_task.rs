@@ -274,11 +274,14 @@ async fn managed(
 }
 
 async fn ctmux_message(stream: &mut ctmux_ipc::Stream) -> ctmux_proto::ServerMessage {
-  timeout(Duration::from_secs(15), ctmux_proto::read_frame(stream))
-    .await
-    .unwrap()
-    .unwrap()
-    .unwrap()
+  timeout(
+    Duration::from_secs(15),
+    ctmux_proto::read_server_frame(stream, ctmux_proto::PROTOCOL_VERSION),
+  )
+  .await
+  .unwrap()
+  .unwrap()
+  .unwrap()
 }
 
 async fn attach(fixture: &Fixture, session: &str) -> ctmux_ipc::Stream {

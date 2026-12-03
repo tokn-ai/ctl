@@ -3,7 +3,8 @@
 use ctmux_ipc::{control_socket_path, request_local_daemon_restart};
 use ctmux_proto::{
   ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, ErrorCode, LeaseKind, LeaseStatus,
-  PROTOCOL_VERSION, ServerMessage, SessionInfo, ShellState, TerminalSize, read_frame, write_frame,
+  PROTOCOL_VERSION, ServerMessage, SessionInfo, ShellState, TerminalSize, read_frame,
+  read_server_frame, write_frame,
 };
 use ctmuxd::{DEFAULT_ATTACHMENT_LIVENESS_TIMEOUT, DaemonConfig, run};
 use std::error::Error;
@@ -1709,7 +1710,7 @@ async fn reconnect_token_rebinds_the_attachment_and_preserves_both_leases() -> T
 
   timeout(Duration::from_secs(1), async {
     loop {
-      if read_frame::<_, ServerMessage>(&mut stale_attachment)
+      if read_server_frame(&mut stale_attachment, PROTOCOL_VERSION)
         .await?
         .is_none()
       {
@@ -2841,7 +2842,7 @@ async fn layout_lease_expiry_notifies_waiting_observer_without_polling() -> Test
   };
   let receive = async {
     loop {
-      let Some(message) = read_frame(&mut reader).await? else {
+      let Some(message) = read_server_frame(&mut reader, PROTOCOL_VERSION).await? else {
         return Err("observer disconnected before layout lease expired".into());
       };
       if let ServerMessage::LeaseStatus {
@@ -2926,9 +2927,12 @@ async fn wait_for_session_end(stream: &mut UnixStream) -> TestResult<Vec<u8>> {
 
 async fn wait_for_session_end_or_connection_close(stream: &mut UnixStream) -> TestResult {
   loop {
-    let message: Option<ServerMessage> = timeout(Duration::from_secs(3), read_frame(stream))
-      .await
-      .map_err(|_| "timed out waiting for ctmuxd to end or close the attachment")??;
+    let message = timeout(
+      Duration::from_secs(3),
+      read_server_frame(stream, PROTOCOL_VERSION),
+    )
+    .await
+    .map_err(|_| "timed out waiting for ctmuxd to end or close the attachment")??;
     let Some(message) = message else {
       return Ok(());
     };
@@ -3010,10 +3014,13 @@ async fn handshake(stream: &mut UnixStream) -> TestResult {
 }
 
 async fn raw_message(stream: &mut UnixStream) -> TestResult<ServerMessage> {
-  timeout(Duration::from_secs(3), read_frame(stream))
-    .await
-    .map_err(|_| "timed out waiting for ctmuxd")??
-    .ok_or_else(|| "ctmuxd closed the connection unexpectedly".into())
+  timeout(
+    Duration::from_secs(3),
+    read_server_frame(stream, PROTOCOL_VERSION),
+  )
+  .await
+  .map_err(|_| "timed out waiting for ctmuxd")??
+  .ok_or_else(|| "ctmuxd closed the connection unexpectedly".into())
 }
 
 async fn required_message(stream: &mut UnixStream) -> TestResult<ServerMessage> {
@@ -3033,7 +3040,7 @@ async fn required_message(stream: &mut UnixStream) -> TestResult<ServerMessage> 
           &ClientMessage::HistoryRequest {
             snapshot_id: manifest.snapshot_id.clone(),
             offset: 0,
-            max_bytes: ctmux_proto::MAX_HISTORY_PAGE_BYTES as u64,
+            max_bytes: ctmux_proto::history_page_bytes(PROTOCOL_VERSION) as u64,
           },
         )
         .await?;
@@ -3049,7 +3056,7 @@ async fn required_message(stream: &mut UnixStream) -> TestResult<ServerMessage> 
             &ClientMessage::HistoryRequest {
               snapshot_id: snapshot_id.clone(),
               offset: *offset,
-              max_bytes: ctmux_proto::MAX_HISTORY_PAGE_BYTES as u64,
+              max_bytes: ctmux_proto::history_page_bytes(PROTOCOL_VERSION) as u64,
             },
           )
           .await?;
@@ -5273,7 +5280,7 @@ async fn assert_view_precedes_control_barrier(
   loop {
     let message = timeout(
       Duration::from_secs(3),
-      read_frame::<_, ServerMessage>(reader),
+      read_server_frame(reader, PROTOCOL_VERSION),
     )
     .await
     .map_err(|_| "view update starved behind ready control traffic")??

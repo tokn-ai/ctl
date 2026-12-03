@@ -313,7 +313,7 @@ mod tests {
         write_server_frame(&mut bytes, &message, CONTRACT_V1_4_24).await,
         Err(CodecError::InvalidBinaryFrame(_))
       ));
-      assert!(bytes.is_empty());
+      assert_eq!(bytes, [] as [u8; 0]);
     }
   }
 

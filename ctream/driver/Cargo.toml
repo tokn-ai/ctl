@@ -9,3 +9,7 @@ publish = false
 
 [dependencies]
 ctream-proto.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["net"] }
+x11rb = "0.14.0"

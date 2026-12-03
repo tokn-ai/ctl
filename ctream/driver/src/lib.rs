@@ -10,6 +10,8 @@
 
 mod lifetime;
 mod pacing;
+#[cfg(target_os = "linux")]
+pub mod x11;
 
 pub use lifetime::{CaptureCancellation, CaptureLifetime};
 pub use pacing::FramePacer;

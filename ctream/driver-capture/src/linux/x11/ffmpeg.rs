@@ -66,7 +66,7 @@ impl CaptureDisplay for Session {
   }
 
   fn capture_display_with_options(&self, options: CaptureOptions) -> Result<ProcessCapture> {
-    let (connection, screen) = x11rb::connect(Some(&self.display))?;
+    let (connection, screen) = ctream_driver::x11::connect(&self.display)?;
     let root = connection.setup().roots[screen].root;
     let geometry = connection.get_geometry(root)?.reply()?;
     let (width, height) = (geometry.width, geometry.height);

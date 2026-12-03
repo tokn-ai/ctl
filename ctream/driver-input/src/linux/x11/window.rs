@@ -38,7 +38,7 @@ pub struct WindowInput {
 impl WindowInput {
   pub(super) fn open(display: &str, id: &str) -> Result<Self> {
     let window = WindowId::x11_xid(id).ok_or("invalid X11 window ID")?;
-    let (conn, screen) = x11rb::connect(Some(display))?;
+    let (conn, screen) = ctream_driver::x11::connect(display)?;
     let root = conn.setup().roots[screen].root;
     let client_list = conn.intern_atom(true, b"_NET_CLIENT_LIST")?.reply()?.atom;
     let clients = if client_list == 0 {

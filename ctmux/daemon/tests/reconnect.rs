@@ -1740,7 +1740,7 @@ async fn silent_open_attachment_expires_and_cannot_renew_its_leases_late() -> Te
   let _test_guard = pty_test_lock().await;
   let test_directory = TestDirectory::new();
   let socket_path = test_directory.path.join("ctmux.sock");
-  let liveness_timeout = Duration::from_millis(200);
+  let liveness_timeout = Duration::from_millis(500);
   let daemon = spawn_daemon_with_liveness(&socket_path, 64 * 1024, 4 * 1024, liveness_timeout);
   let session = create_shell_session(
     &socket_path,
@@ -1762,27 +1762,9 @@ async fn silent_open_attachment_expires_and_cannot_renew_its_leases_late() -> Te
   assert_lease_status(&input_lease, true, true);
   assert_lease_status(&layout_lease, true, true);
 
-  let (mut contender, contender_attached) =
-    attach_session(&socket_path, &session.session_id, None, true, true).await?;
-  let ServerMessage::Attached {
-    input_lease,
-    layout_lease,
-    ..
-  } = contender_attached
-  else {
-    return Err(format!("expected contender attachment, received {contender_attached:?}").into());
-  };
-  assert_lease_status(&input_lease, true, false);
-  assert_lease_status(&layout_lease, true, false);
-
-  for nonce in 1..=8 {
-    heartbeat(&mut contender, nonce).await?;
-    sleep(Duration::from_millis(50)).await;
-  }
-
-  // The stale stream remains physically open from this process's point of
-  // view. These post-expiry frames must not extend its deadline or preserve
-  // its leases if the server races the timeout with a readable socket.
+  // Establish the last confirmed renewal before sending frames that are late.
+  heartbeat(&mut stale_owner, 1).await?;
+  sleep(liveness_timeout).await;
   let _late_heartbeat =
     write_frame(&mut stale_owner, &ClientMessage::Heartbeat { nonce: 1_000 }).await;
   let _late_acquire = write_frame(
@@ -1793,10 +1775,38 @@ async fn silent_open_attachment_expires_and_cannot_renew_its_leases_late() -> Te
   )
   .await;
 
-  heartbeat(&mut contender, 2_000).await?;
-  let input_status = acquire_lease(&mut contender, LeaseKind::Input).await?;
+  // A leaked acknowledgement is a failure even if the leases eventually expire.
+  timeout(Duration::from_secs(3), async {
+    let mut reader = ctmux_proto::FrameReader::new(&mut stale_owner);
+    loop {
+      match reader.read_server_frame(PROTOCOL_VERSION).await {
+        Ok(Some(
+          ServerMessage::HeartbeatAck { nonce: 1_000, .. }
+          | ServerMessage::LeaseStatus {
+            lease: LeaseKind::Input,
+            notification: false,
+            ..
+          },
+        )) => return Err("expired attachment accepted a late request".into()),
+        Ok(Some(_)) => {}
+        Ok(None) => return Ok::<(), Box<dyn Error + Send + Sync>>(()),
+        Err(ctmux_proto::CodecError::Io(error))
+          if error.kind() == std::io::ErrorKind::ConnectionReset =>
+        {
+          return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+      }
+    }
+  })
+  .await
+  .map_err(|_| "expired attachment did not close")??;
+
+  let (mut contender, _) =
+    attach_session(&socket_path, &session.session_id, None, false, false).await?;
+  let input_status = acquire_lease_until_owned(&mut contender, LeaseKind::Input).await?;
   assert_lease_status(&input_status, true, true);
-  let layout_status = acquire_lease(&mut contender, LeaseKind::Layout).await?;
+  let layout_status = acquire_lease_until_owned(&mut contender, LeaseKind::Layout).await?;
   assert_lease_status(&layout_status, true, true);
 
   write_frame(

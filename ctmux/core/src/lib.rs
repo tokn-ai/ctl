@@ -144,6 +144,14 @@ pub struct JournalSnapshot {
   pub chunks: Vec<OutputChunk>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JournalBounds {
+  pub earliest_sequence: u64,
+  pub next_sequence: u64,
+  pub replay_from: u64,
+  pub history_gap: bool,
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum JournalError {
   #[error("requested sequence {requested} is ahead of the next sequence {next}")]
@@ -205,6 +213,34 @@ impl OutputJournal {
   /// Returns [`JournalError::SequenceAhead`] when the requested sequence is
   /// beyond output produced by the session.
   pub fn snapshot_from(&self, requested: Option<u64>) -> Result<JournalSnapshot, JournalError> {
+    let JournalBounds {
+      earliest_sequence,
+      next_sequence,
+      replay_from,
+      history_gap,
+    } = self.bounds_from(requested)?;
+    let chunks = self
+      .chunks
+      .range(self.chunk_index(replay_from)..)
+      .filter_map(|chunk| slice_chunk_from(chunk, replay_from))
+      .collect();
+
+    Ok(JournalSnapshot {
+      earliest_sequence,
+      next_sequence,
+      replay_from,
+      history_gap,
+      chunks,
+    })
+  }
+
+  /// Reports the retained sequence bounds for a cursor without copying output.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`JournalError::SequenceAhead`] when the requested sequence is
+  /// beyond output produced by the session.
+  pub fn bounds_from(&self, requested: Option<u64>) -> Result<JournalBounds, JournalError> {
     if let Some(sequence) = requested
       && sequence > self.next_sequence
     {
@@ -218,19 +254,44 @@ impl OutputJournal {
     let requested_sequence = requested.unwrap_or(earliest_sequence);
     let history_gap = requested_sequence < earliest_sequence;
     let replay_from = requested_sequence.max(earliest_sequence);
-    let chunks = self
-      .chunks
-      .iter()
-      .filter_map(|chunk| slice_chunk_from(chunk, replay_from))
-      .collect();
-
-    Ok(JournalSnapshot {
+    Ok(JournalBounds {
       earliest_sequence,
       next_sequence: self.next_sequence,
       replay_from,
       history_gap,
-      chunks,
     })
+  }
+
+  /// Copies at most one frame of contiguous output from a retained cursor.
+  /// Returns `None` when the cursor has no retained output or the limit is zero.
+  #[must_use]
+  pub fn read_frame(&self, sequence: u64, max_bytes: usize) -> Option<OutputChunk> {
+    if sequence < self.earliest_sequence() || sequence >= self.next_sequence || max_bytes == 0 {
+      return None;
+    }
+
+    let pending_bytes = usize::try_from(self.next_sequence - sequence).unwrap_or(usize::MAX);
+    let frame_bytes = max_bytes.min(pending_bytes);
+    let mut data = Vec::with_capacity(frame_bytes);
+    for chunk in self.chunks.range(self.chunk_index(sequence)..) {
+      let offset = usize::try_from(sequence.saturating_sub(chunk.sequence_start)).ok()?;
+      let bytes = &chunk.data[offset..];
+      let take = bytes.len().min(frame_bytes - data.len());
+      data.extend_from_slice(&bytes[..take]);
+      if data.len() == frame_bytes {
+        break;
+      }
+    }
+    Some(OutputChunk {
+      sequence_start: sequence,
+      data,
+    })
+  }
+
+  fn chunk_index(&self, sequence: u64) -> usize {
+    self
+      .chunks
+      .partition_point(|chunk| chunk.sequence_end() <= sequence)
   }
 
   fn enforce_capacity(&mut self) {
@@ -342,6 +403,24 @@ mod tests {
     assert!(!snapshot.history_gap);
     assert_eq!(snapshot.chunks[0].sequence_start, 3);
     assert_eq!(snapshot.chunks[0].data, b"def");
+  }
+
+  #[test]
+  fn bounded_read_starts_inside_a_chunk_and_leaves_the_remaining_output() {
+    let mut journal = OutputJournal::new(10);
+    for data in [b"abcd", b"efgh", b"ijkl"] {
+      journal.append(data);
+    }
+
+    assert_eq!(journal.read_frame(1, 5), None);
+    assert_eq!(journal.read_frame(3, 0), None);
+    let first = journal.read_frame(3, 3).unwrap();
+    assert_eq!(first.sequence_start, 3);
+    assert_eq!(first.data, b"def");
+    let second = journal.read_frame(first.sequence_end(), 16).unwrap();
+    assert_eq!(second.sequence_start, 6);
+    assert_eq!(second.data, b"ghijkl");
+    assert_eq!(journal.read_frame(second.sequence_end(), 16), None);
   }
 
   #[test]

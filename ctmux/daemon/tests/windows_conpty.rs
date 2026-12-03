@@ -4,8 +4,8 @@ use ctmux_ipc::{
   Stream, connect_existing_daemon, control_socket_path, request_local_daemon_restart,
 };
 use ctmux_proto::{
-  ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, ServerMessage, TerminalSize,
-  read_frame, write_frame,
+  ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, PROTOCOL_VERSION, ServerMessage,
+  TerminalSize, history_page_bytes, read_server_frame, write_frame,
 };
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
@@ -131,11 +131,14 @@ fn size() -> TerminalSize {
 }
 async fn message(stream: &mut Stream) -> ServerMessage {
   loop {
-    let message = timeout(Duration::from_secs(15), read_frame(stream))
-      .await
-      .expect("protocol timed out")
-      .unwrap()
-      .expect("unexpected EOF");
+    let message = timeout(
+      Duration::from_secs(15),
+      read_server_frame(stream, PROTOCOL_VERSION),
+    )
+    .await
+    .expect("protocol timed out")
+    .unwrap()
+    .expect("unexpected EOF");
     assert!(
       !matches!(message, ServerMessage::Error { .. }),
       "{message:?}"
@@ -154,7 +157,7 @@ async fn message(stream: &mut Stream) -> ServerMessage {
           &ClientMessage::HistoryRequest {
             snapshot_id: manifest.snapshot_id.clone(),
             offset: 0,
-            max_bytes: ctmux_proto::MAX_HISTORY_PAGE_BYTES as u64,
+            max_bytes: history_page_bytes(PROTOCOL_VERSION) as u64,
           },
         )
         .await
@@ -171,7 +174,7 @@ async fn message(stream: &mut Stream) -> ServerMessage {
             &ClientMessage::HistoryRequest {
               snapshot_id: snapshot_id.clone(),
               offset: *offset,
-              max_bytes: ctmux_proto::MAX_HISTORY_PAGE_BYTES as u64,
+              max_bytes: history_page_bytes(PROTOCOL_VERSION) as u64,
             },
           )
           .await

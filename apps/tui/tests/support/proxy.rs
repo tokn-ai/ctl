@@ -1,5 +1,8 @@
 use super::{Result, TestDaemon};
-use ctmux_proto::{ClientMessage, ErrorCode, ServerMessage, read_frame, write_frame};
+use ctl_core::protocol::ProtocolVersion;
+use ctmux_proto::{
+  ClientMessage, ErrorCode, FrameReader, ServerMessage, read_frame, write_frame, write_server_frame,
+};
 use std::{
   collections::VecDeque,
   os::unix::fs::PermissionsExt,
@@ -224,6 +227,12 @@ async fn forward(
     .await?
     .ok_or("proxy daemon closed before accepting handshake")?;
   write_frame(&mut stream, &welcome).await?;
+  let ServerMessage::HandshakeAccepted {
+    protocol_version, ..
+  } = welcome
+  else {
+    return Ok(());
+  };
   let request = read_frame::<_, ClientMessage>(&mut stream)
     .await?
     .ok_or("proxy client closed before request")?;
@@ -248,7 +257,7 @@ async fn forward(
     progress.resume_rejections.fetch_add(1, Ordering::Release);
     progress.changed.notify_waiters();
   }
-  relay_messages(stream, daemon, state, progress).await
+  relay_messages(stream, daemon, state, progress, protocol_version).await
 }
 
 async fn relay_messages(
@@ -256,9 +265,10 @@ async fn relay_messages(
   daemon: UnixStream,
   mut state: watch::Receiver<State>,
   progress: Arc<Progress>,
+  protocol_version: ProtocolVersion,
 ) -> Result<()> {
   let (mut client_reader, mut client_writer) = stream.into_split();
-  let (mut daemon_reader, mut daemon_writer) = daemon.into_split();
+  let (daemon_reader, mut daemon_writer) = daemon.into_split();
   let client_to_daemon = async move {
     while let Some(message) = read_frame::<_, ClientMessage>(&mut client_reader).await? {
       write_frame(&mut daemon_writer, &message).await?;
@@ -266,16 +276,15 @@ async fn relay_messages(
     Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
   };
   let daemon_to_client = async move {
+    let mut daemon_reader = FrameReader::new(daemon_reader);
     let mut held = VecDeque::new();
     loop {
       if !state.borrow().hold_move_results {
         while let Some(message) = held.pop_front() {
-          write_frame(&mut client_writer, &message).await?;
+          write_server_frame(&mut client_writer, &message, protocol_version).await?;
         }
       }
-      // Keep an in-progress frame read alive when hold/release state changes;
-      // cancelling read_frame after its length prefix would corrupt the stream.
-      let reading = read_frame::<_, ServerMessage>(&mut daemon_reader);
+      let reading = daemon_reader.read_server_frame(protocol_version);
       tokio::pin!(reading);
       let message = loop {
         tokio::select! {
@@ -284,7 +293,7 @@ async fn relay_messages(
             if changed.is_err() { return Ok(()); }
             if !state.borrow().hold_move_results {
               while let Some(message) = held.pop_front() {
-                write_frame(&mut client_writer, &message).await?;
+                write_server_frame(&mut client_writer, &message, protocol_version).await?;
               }
             }
           }
@@ -302,7 +311,7 @@ async fn relay_messages(
         progress.held_move_results.fetch_add(1, Ordering::Release);
         progress.changed.notify_waiters();
       } else {
-        write_frame(&mut client_writer, &message).await?;
+        write_server_frame(&mut client_writer, &message, protocol_version).await?;
       }
     }
     Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())

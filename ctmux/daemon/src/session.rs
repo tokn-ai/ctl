@@ -8,8 +8,9 @@ use crate::process_monitor::ProcessMonitor;
 #[cfg(unix)]
 use crate::shell_reporter::{ShellReport, ShellReporter, ShellReporterError};
 use ctmux_core::{
-  AttachmentLeaseRegistry, AttachmentLeases, JournalError, JournalSnapshot, OutputJournal,
-  alternate_screen::AlternateScreenTracker, mouse::TerminalInputModes, validate_session_name,
+  AttachmentLeaseRegistry, AttachmentLeases, JournalBounds, JournalError, OutputChunk,
+  OutputJournal, alternate_screen::AlternateScreenTracker, mouse::TerminalInputModes,
+  validate_session_name,
 };
 use ctmux_proto::{
   CommandSpec, CwdSource, ForegroundProcess, LeaseKind, LeaseStatus, PromptPhase,
@@ -309,7 +310,7 @@ pub struct AttachSnapshot {
   pub checkpoint_keyboard_prefix_bytes: usize,
   /// Internal event ordering state for the checkpoint sent with this snapshot.
   pub checkpoint_geometry_revision: Option<u64>,
-  pub journal: JournalSnapshot,
+  pub journal: JournalBounds,
   pub history_gap: bool,
   /// Normalized logical lines that are completely outside the live grid.
   /// Present whenever the attachment also receives a replacing checkpoint.
@@ -320,6 +321,11 @@ pub struct AttachSnapshot {
   /// Callers must apply their own attachment visibility policy before sending
   /// it to a client.
   pub shell_state: ShellState,
+}
+
+pub(crate) enum LiveDelivery {
+  Output(OutputChunk),
+  Checkpoint(Box<AttachSnapshot>),
 }
 
 /// Couples shell-state revision assignment with terminal-event publication.
@@ -668,7 +674,7 @@ impl Terminal {
     if requested.is_none() {
       return self.fresh_snapshot();
     }
-    self.snapshot_for_delivery(requested, None)
+    self.snapshot_for_delivery(&lock(&self.state), requested, None)
   }
 
   /// Size of the pending raw output, or None when a delivery snapshot must
@@ -687,26 +693,48 @@ impl Terminal {
     terminal.journal.next_sequence().checked_sub(sequence)
   }
 
-  pub fn snapshot_for_delivery(
+  /// Selects a replacement checkpoint or copies a single raw-output frame.
+  /// Both decisions share the terminal lock so a geometry or history reset
+  /// cannot move the checkpoint boundary between selection and the read.
+  pub(crate) fn read_delivery(
     &self,
+    sequence: u64,
+    checkpoint_geometry_revision: Option<u64>,
+    max_bytes: usize,
+    allow_checkpoint: bool,
+  ) -> Result<Option<LiveDelivery>, JournalError> {
+    let terminal = lock(&self.state);
+    let journal = terminal.journal.bounds_from(Some(sequence))?;
+    if journal.history_gap
+      || terminal.needs_geometry_checkpoint(sequence, checkpoint_geometry_revision)
+    {
+      if !allow_checkpoint {
+        return Ok(None);
+      }
+      let snapshot =
+        self.snapshot_for_delivery(&terminal, Some(sequence), checkpoint_geometry_revision)?;
+      return Ok(Some(LiveDelivery::Checkpoint(Box::new(snapshot))));
+    }
+
+    Ok(
+      terminal
+        .journal
+        .read_frame(sequence, max_bytes)
+        .map(LiveDelivery::Output),
+    )
+  }
+
+  fn snapshot_for_delivery(
+    &self,
+    terminal: &TerminalState,
     requested: Option<u64>,
     checkpoint_geometry_revision: Option<u64>,
   ) -> Result<AttachSnapshot, JournalError> {
-    let terminal = lock(&self.state);
-    let earliest_sequence = terminal.journal.earliest_sequence();
-    if let Some(sequence) = requested
-      && sequence > terminal.journal.next_sequence()
-    {
-      return Err(JournalError::SequenceAhead {
-        requested: sequence,
-        next: terminal.journal.next_sequence(),
-      });
-    }
-
+    let mut journal = terminal.journal.bounds_from(requested)?;
     let geometry_checkpoint_required = requested.is_some_and(|sequence| {
       terminal.needs_geometry_checkpoint(sequence, checkpoint_geometry_revision)
     });
-    let journal_checkpoint_required = requested.is_none_or(|sequence| sequence < earliest_sequence);
+    let journal_checkpoint_required = requested.is_none() || journal.history_gap;
     let (
       checkpoint,
       checkpoint_keyboard_prefix_bytes,
@@ -728,7 +756,7 @@ impl Terminal {
       let geometry_checkpoint = terminal
         .last_geometry_checkpoint
         .as_ref()
-        .filter(|checkpoint| checkpoint.checkpoint.sequence >= earliest_sequence)
+        .filter(|checkpoint| checkpoint.checkpoint.sequence >= journal.earliest_sequence)
         .cloned()
         .unwrap_or_else(|| GeometryCheckpoint {
           checkpoint: terminal.checkpoint.clone(),
@@ -747,11 +775,9 @@ impl Terminal {
     } else {
       (None, 0, None, None, None)
     };
-    let replay_from = checkpoint.as_ref().map_or_else(
-      || requested.unwrap_or(earliest_sequence),
-      |checkpoint| checkpoint.sequence,
-    );
-    let journal = terminal.journal.snapshot_from(Some(replay_from))?;
+    if let Some(checkpoint) = &checkpoint {
+      journal = terminal.journal.bounds_from(Some(checkpoint.sequence))?;
+    }
     let history_gap = requested.is_some_and(|sequence| sequence < journal.replay_from)
       || checkpoint_history
         .as_ref()
@@ -796,7 +822,7 @@ impl Terminal {
       let mut terminal = lock(&self.state);
       refresh_checkpoint(&mut terminal);
     }
-    self.snapshot_for_delivery(None, None)
+    self.snapshot_for_delivery(&lock(&self.state), None, None)
   }
 
   pub fn write_input(&self, attachment_id: &str, data: &[u8]) -> Result<(), SessionControlError> {
@@ -3236,10 +3262,28 @@ mod tests {
       terminal.pending_output_bytes(captured.sequence, Some(u64::MAX)),
       Some(current_sequence - captured.sequence)
     );
-    let snapshot = terminal.snapshot_for_delivery(Some(0), None).unwrap();
+    assert!(terminal.read_delivery(0, None, 3, false).unwrap().is_none());
+    let Some(LiveDelivery::Checkpoint(snapshot)) =
+      terminal.read_delivery(0, None, 3, true).unwrap()
+    else {
+      panic!("a delivery before the geometry boundary should replace the checkpoint");
+    };
     assert_eq!(snapshot.checkpoint.as_ref(), Some(&captured));
     assert_eq!(snapshot.checkpoint_keyboard_prefix_bytes, prefix_bytes);
     assert_eq!(&captured.payload[..prefix_bytes], b"\x1b[>4;2m");
+    let Some(LiveDelivery::Output(frame)) = terminal
+      .read_delivery(
+        captured.sequence,
+        snapshot.checkpoint_geometry_revision,
+        3,
+        true,
+      )
+      .unwrap()
+    else {
+      panic!("delivery after the geometry checkpoint should resume with raw output");
+    };
+    assert_eq!(frame.sequence_start, captured.sequence);
+    assert_eq!(frame.data, b"\x1b[>");
     let latest = terminal.fresh_snapshot().unwrap();
     let checkpoint = latest.checkpoint.unwrap();
     assert_eq!(
@@ -3247,7 +3291,7 @@ mod tests {
       b"\x1b[>4;0m"
     );
     let resumed = terminal
-      .snapshot_for_delivery(Some(current_sequence), Some(u64::MAX))
+      .snapshot_for_attach(Some(current_sequence))
       .unwrap();
     assert!(resumed.checkpoint.is_none());
     assert_eq!(resumed.checkpoint_keyboard_prefix_bytes, 0);

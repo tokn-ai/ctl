@@ -8,9 +8,9 @@ pub mod view;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, size};
 pub use ctmux_proto::DEFAULT_PRESENTATION_WINDOW_BYTES;
 use ctmux_proto::{
-  ClientMessage, CodecError, ErrorCode, LeaseKind, LeaseStatus, ResizeDirection, ServerMessage,
-  SessionInfo, ShellState, TerminalCheckpoint, TerminalHistoryManifest, TerminalHistoryRow,
-  TerminalHistorySnapshot, TerminalSize, read_frame, write_frame,
+  ClientMessage, CodecError, ErrorCode, FrameReader, LeaseKind, LeaseStatus, ResizeDirection,
+  ServerMessage, SessionInfo, ShellState, TerminalCheckpoint, TerminalHistoryManifest,
+  TerminalHistoryRow, TerminalHistorySnapshot, TerminalSize, read_frame, write_frame,
 };
 pub use metrics::AttachmentStatistics;
 use std::collections::VecDeque;
@@ -1330,6 +1330,7 @@ impl<S> AttachmentController<S> {
             .clone()
             .ok_or(ClientError::CheckpointHistoryPresenceMismatch)?,
           attached.history_gap,
+          attached.handshake_info.protocol_version,
         )
       })
       .transpose()?;
@@ -1771,6 +1772,7 @@ impl<S> AttachmentController<S> {
           checkpoint.clone(),
           history.clone(),
           history_gap,
+          self.protocol_version,
         )
       })
       .transpose()?;
@@ -2534,7 +2536,7 @@ where
 }
 
 async fn read_server_messages<R>(
-  mut reader: R,
+  reader: R,
   sender: mpsc::Sender<IncomingServerMessage>,
   peer_activity: Arc<Mutex<Instant>>,
   metrics: metrics::Metrics,
@@ -2542,8 +2544,9 @@ async fn read_server_messages<R>(
 ) where
   R: AsyncRead + Unpin,
 {
+  let mut reader = FrameReader::new(reader);
   loop {
-    let message = match read_frame::<_, ServerMessage>(&mut reader).await {
+    let message = match reader.read_server_frame(protocol_version).await {
       Ok(Some(message)) => {
         if let ServerMessage::HeartbeatAck {
           nonce,
@@ -4760,66 +4763,93 @@ mod tests {
 
   #[tokio::test]
   async fn history_waits_for_checkpoint_ack_and_never_advances_the_live_cursor() {
-    let rows = [TerminalHistoryRow {
-      styles: Vec::new(),
-      text: "retained".into(),
-      wrapped: false,
-    }];
-    let (attached, bytes) = paged_attachment(5, "initial", &rows);
-    let (client, mut daemon) = tokio::io::duplex(4096);
-    let (controller, control, mut events) =
-      AttachmentController::new(client, &attached, controller_options()).unwrap();
-    let runner = tokio::spawn(controller.run());
-    assert!(matches!(
-      next_attachment_event(&mut events).await,
-      AttachmentEvent::Checkpoint { .. }
-    ));
-    assert!(
-      tokio::time::timeout(
-        Duration::from_millis(10),
-        read_frame::<_, ClientMessage>(&mut daemon)
+    let rows = vec![
+      TerminalHistoryRow {
+        styles: Vec::new(),
+        text: "retained".repeat(10),
+        wrapped: false,
+      };
+      200
+    ];
+    for (version, page_bytes) in [
+      (ctmux_proto::CONTRACT_V1_3_23, 16 * 1024),
+      (ctmux_proto::CONTRACT_V1_4_24, 64 * 1024),
+    ] {
+      let (mut attached, bytes) = paged_attachment(5, "initial", &rows);
+      assert!((16 * 1024..64 * 1024).contains(&bytes.len()));
+      attached.handshake_info.protocol_version = version;
+      let (client, mut daemon) = tokio::io::duplex(4096);
+      let (controller, control, mut events) =
+        AttachmentController::new(client, &attached, controller_options()).unwrap();
+      let runner = tokio::spawn(controller.run());
+      assert!(matches!(
+        next_attachment_event(&mut events).await,
+        AttachmentEvent::Checkpoint { .. }
+      ));
+      assert!(
+        tokio::time::timeout(
+          Duration::from_millis(10),
+          read_frame::<_, ClientMessage>(&mut daemon)
+        )
+        .await
+        .is_err()
+      );
+      control.acknowledge_checkpoint(5).await.unwrap();
+      assert_eq!(
+        next_client_message(&mut daemon).await,
+        ClientMessage::PresentationApplied { sequence: 5 }
+      );
+
+      ctmux_proto::write_server_frame(
+        &mut daemon,
+        &ServerMessage::Output {
+          sequence_start: 5,
+          sequence_end: 8,
+          data: vec![0, 128, 255],
+        },
+        version,
       )
       .await
-      .is_err()
-    );
-    control.acknowledge_checkpoint(5).await.unwrap();
-    expect_history_request(&mut daemon, "initial", 5).await;
+      .unwrap();
+      assert!(matches!(
+        next_attachment_event(&mut events).await,
+        AttachmentEvent::Output { sequence_start: 5, sequence_end: 8, data }
+          if data == [0, 128, 255]
+      ));
 
-    write_frame(
-      &mut daemon,
-      &ServerMessage::Output {
-        sequence_start: 5,
-        sequence_end: 8,
-        data: b"new".to_vec(),
-      },
-    )
-    .await
-    .unwrap();
-    write_frame(
-      &mut daemon,
-      &ServerMessage::HistoryPage {
-        snapshot_id: "initial".into(),
-        offset: 0,
-        data: bytes,
-        next_offset: None,
-      },
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-      next_attachment_event(&mut events).await,
-      AttachmentEvent::Output {
-        sequence_end: 8,
-        ..
+      for (index, page) in bytes.chunks(page_bytes).enumerate() {
+        let offset = index * page_bytes;
+        let end = offset + page.len();
+        assert_eq!(
+          next_client_message(&mut daemon).await,
+          ClientMessage::HistoryRequest {
+            snapshot_id: "initial".into(),
+            offset: offset as u64,
+            max_bytes: page_bytes as u64,
+          }
+        );
+        ctmux_proto::write_server_frame(
+          &mut daemon,
+          &ServerMessage::HistoryPage {
+            snapshot_id: "initial".into(),
+            offset: offset as u64,
+            data: page.to_vec(),
+            next_offset: (end < bytes.len()).then_some(end as u64),
+          },
+          version,
+        )
+        .await
+        .unwrap();
       }
-    ));
-    control.acknowledge_output(8).await.unwrap();
-    assert!(matches!(next_attachment_event(&mut events).await,
-      AttachmentEvent::HistorySynced { checkpoint, rows: actual, .. } if checkpoint.sequence == 5 && actual == rows));
-    assert_eq!(control.state().received_sequence(), 8);
-    assert_eq!(control.state().resume_sequence(), Some(8));
-    drop(daemon);
-    assert_eq!(runner.await.unwrap().unwrap().next_sequence, Some(8));
+      assert!(matches!(next_attachment_event(&mut events).await,
+        AttachmentEvent::HistorySynced { checkpoint, rows: actual, .. } if checkpoint.sequence == 5 && actual == rows));
+      assert_eq!(control.state().received_sequence(), 8);
+      assert_eq!(control.state().resume_sequence(), Some(5));
+      control.acknowledge_output(8).await.unwrap();
+      assert_eq!(control.state().resume_sequence(), Some(8));
+      drop(daemon);
+      assert_eq!(runner.await.unwrap().unwrap().next_sequence, Some(8));
+    }
   }
 
   #[tokio::test]

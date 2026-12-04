@@ -3,7 +3,8 @@
 Use Node 24 LTS (24.15 or later) or Node 26 or newer. Use pnpm 10 and the
 Rust toolchain pinned in `rust-toolchain.toml`.
 On Linux, install the system dependencies listed in `.github/workflows/ci.yml`,
-including `libxkbcommon-dev` for the ctream Wayland helpers.
+including `libxkbcommon-dev` for the ctream Wayland helpers and `libpulse-dev`
+and CMake for native preview audio.
 
 On Linux or macOS, run the shared check entry point from the repository root:
 
@@ -92,7 +93,7 @@ Run the shared driver API, official driver, client, and agent tests with:
 
 ```sh
 cargo test --locked -p ctream-driver -p ctream-driver-capture \
-  -p ctream-driver-input -p ctream-client -p ctream-agent
+  -p ctream-driver-input -p ctream-driver-audio -p ctream-client -p ctream-agent
 ```
 
 `ctream/driver/tests/user_driver.rs` exercises the public API from a separate
@@ -249,6 +250,14 @@ Sway sessions. The script uses a local Docker-compatible engine, builds the
 Linux binaries, and runs the driver, platform, client, and agent tests. It then
 runs the opt-in `ctream-agent` integration test through local stdio IPC,
 including accessible controls in a GTK fixture.
+
+The container starts a private PulseAudio server with synthetic outputs. The
+`linux_audio` client test captures system audio and two processes concurrently,
+closes one capture, and checks that the other follows newly added playback streams.
+It also checks that each viewer gets an independent virtual microphone.
+The `native_device` test records the preview's output through the null sink's
+monitor and checks for both tones, the remaining tone, and finally silence as
+the playback channels close.
 
 The fixture lives in `ctream/agent/tests/linux_session.rs`, so Cargo supplies
 the current agent executable directly to the test. It uses `ctream-client`

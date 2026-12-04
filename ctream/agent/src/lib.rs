@@ -1,6 +1,8 @@
 //! Wire request validation reusable by agents composed with ctream drivers.
 
 pub mod activity;
+#[cfg(target_os = "linux")]
+pub mod audio;
 pub mod capture;
 pub mod daemon;
 pub mod desktop_input;

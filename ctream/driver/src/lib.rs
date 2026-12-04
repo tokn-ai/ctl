@@ -8,6 +8,7 @@
 //! These are Rust composition interfaces. The host application chooses drivers
 //! and adapts their capabilities to its transport and supported wire targets.
 
+pub mod audio;
 mod lifetime;
 mod pacing;
 #[cfg(target_os = "linux")]

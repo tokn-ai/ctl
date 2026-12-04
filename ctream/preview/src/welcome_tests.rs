@@ -162,6 +162,7 @@ struct Config {
   per_target_catalog_only: bool,
   catalog: Option<String>,
   displays: Option<String>,
+  audio_applications: Vec<ctream_proto::AudioApplication>,
   capture_failure: bool,
   first_window_closed: bool,
   wait_input: bool,
@@ -246,6 +247,9 @@ impl Transport for Mock {
     let target = arguments.get(2).map(String::as_str).unwrap_or("");
     let mut config = self.0.config.lock().unwrap();
     let (mut incoming, eof) = match operation {
+      "audio-applications" => (serde_json::to_vec(&config.audio_applications)?, true),
+      // Hold the startup handshake so this fixture never opens a physical audio device.
+      "audio-capture" | "audio-microphone" => (Vec::new(), false),
       "discover" => (
         config
           .displays
@@ -425,6 +429,169 @@ fn poll_until(
 
 fn ready(viewer: &Viewer<Mock>) -> bool {
   viewer.preview.as_ref().is_some_and(Preview::ready)
+}
+
+#[test]
+fn viewer_audio_supports_zero_or_more_sources_with_independent_lifetimes() {
+  let mock = Mock::default();
+  let app = |name: &str, process_id| ctream_proto::AudioApplication {
+    process_id,
+    name: name.into(),
+  };
+  {
+    let mut config = mock.0.config.lock().unwrap();
+    config.displays = Some(r#"[{"display":{"x11":0},"class":null,"selectable":true}]"#.into());
+    config.audio_applications = vec![app("Player", 42), app("Music", 77)];
+  }
+  let ctx = egui::Context::default();
+  let mut viewer = Viewer::new(
+    mock.clone(),
+    Some(Target::X11(0)),
+    false,
+    None,
+    "auto".into(),
+    &ctx,
+  );
+  poll_until(&mut viewer, &ctx, ready);
+  viewer.start(&ctx);
+  assert!(mock.records("audio-applications").is_empty());
+  viewer.audio.as_mut().unwrap().toggle(&ctx);
+  let wait_for_label = |viewer: &mut Viewer<Mock>, label: &str| {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+      if let Some(at) = rendered_label(&render(viewer, &ctx, vec![]), label) {
+        return at;
+      }
+      assert!(
+        Instant::now() < deadline,
+        "audio control {label:?} did not appear"
+      );
+      thread::sleep(Duration::from_millis(2));
+    }
+  };
+  let click = |viewer: &mut Viewer<Mock>, label: &str| {
+    let at = wait_for_label(viewer, label);
+    render(viewer, &ctx, vec![egui::Event::PointerMoved(at)]);
+    render(viewer, &ctx, vec![primary_button(at, true)]);
+    render(viewer, &ctx, vec![primary_button(at, false)]);
+  };
+  let capture = mock.captures().pop().unwrap();
+  let start_lane = |viewer: &mut Viewer<Mock>, label: &str, operation: &str, args: &[&str]| {
+    let index = mock.records(operation).len();
+    click(viewer, label);
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+      if let Some(record) = mock.records(operation).get(index)
+        && record.wire.lock().unwrap().waiting
+      {
+        assert_eq!(&record.arguments[2..], args);
+        return record.clone();
+      }
+      assert!(Instant::now() < deadline, "no handshake for {label}");
+      thread::sleep(Duration::from_millis(2));
+    }
+  };
+  let listen = |viewer: &mut Viewer<Mock>, label: &str, args: &[&str]| {
+    start_lane(viewer, label, "audio-capture", args)
+  };
+  let send_mic = |viewer: &mut Viewer<Mock>| {
+    start_lane(viewer, "Send microphone to host", "audio-microphone", &[])
+  };
+  assert!(mock.records("audio-capture").is_empty());
+  assert!(mock.records("audio-microphone").is_empty());
+  let system = listen(&mut viewer, "System output", &["system"]);
+  let player = listen(&mut viewer, "Player (PID 42)", &["application", "42"]);
+  let music = listen(&mut viewer, "Music (PID 77)", &["application", "77"]);
+  assert!(mock.records("audio-microphone").is_empty());
+  let mic = send_mic(&mut viewer);
+  assert!(
+    [&system, &player, &music, &mic]
+      .iter()
+      .all(|lane| !lane.cancelled())
+  );
+
+  // A selected process may temporarily have no playing streams.
+  mock.0.config.lock().unwrap().audio_applications = vec![app("Radio", 90), app("Music", 77)];
+  click(&mut viewer, "Refresh");
+  wait_for_label(&mut viewer, "Radio (PID 90)");
+  assert!(!player.cancelled());
+  click(&mut viewer, "Player (PID 42)");
+  assert!(player.cancelled());
+  assert_eq!(mock.records("audio-capture").len(), 3);
+  assert!([&system, &music, &mic].iter().all(|lane| !lane.cancelled()));
+
+  system.finish();
+  let deadline = Instant::now() + DEADLINE;
+  loop {
+    let frame = render(&mut viewer, &ctx, vec![]);
+    if frame.shapes.iter().any(|s| {
+      matches!(&s.shape,
+      egui::epaint::Shape::Text(text) if text.galley.text().contains("capture startup handshake"))
+    }) {
+      break;
+    }
+    assert!(
+      Instant::now() < deadline,
+      "expected the failed capture to report its error"
+    );
+    thread::sleep(Duration::from_millis(2));
+  }
+  assert!(system.cancelled());
+  assert!(!music.cancelled());
+  click(&mut viewer, "Music (PID 77)");
+  assert!(music.cancelled());
+  assert!(!mic.cancelled());
+  click(&mut viewer, "Send microphone to host");
+  assert!(mic.cancelled());
+  assert!(!capture.cancelled());
+
+  // Restart from a completely silent viewer, then close multiple active channels.
+  let system = listen(&mut viewer, "System output", &["system"]);
+  let music = listen(&mut viewer, "Music (PID 77)", &["application", "77"]);
+  let mic = send_mic(&mut viewer);
+  viewer.close_viewer(&ctx);
+  assert!([&system, &music, &mic].iter().all(|lane| lane.cancelled()));
+  assert!(!capture.cancelled(), "the setup preview keeps its video");
+}
+
+#[test]
+fn local_viewer_skips_host_playback_but_can_forward_microphone() {
+  let mock = Mock::default();
+  mock.0.config.lock().unwrap().displays =
+    Some(r#"[{"display":{"x11":0},"class":null,"selectable":true}]"#.into());
+  let ctx = egui::Context::default();
+  let mut viewer = Viewer::new(
+    mock.clone(),
+    Some(Target::X11(0)),
+    false,
+    None,
+    "auto".into(),
+    &ctx,
+  )
+  .with_connection(Connection::Local);
+  poll_until(&mut viewer, &ctx, ready);
+  viewer.start(&ctx);
+  viewer.audio.as_mut().unwrap().toggle(&ctx);
+  render(&mut viewer, &ctx, vec![]);
+  let frame = render(&mut viewer, &ctx, vec![]);
+  label_center(&frame, "Host playback requires a separate sound server.");
+  assert!(rendered_label(&frame, "System output").is_none());
+  assert!(rendered_label(&frame, "Playing applications").is_none());
+  let at = label_center(&frame, "Send microphone to host");
+  render(&mut viewer, &ctx, vec![egui::Event::PointerMoved(at)]);
+  render(&mut viewer, &ctx, vec![primary_button(at, true)]);
+  render(&mut viewer, &ctx, vec![primary_button(at, false)]);
+  poll_until(&mut viewer, &ctx, |_| {
+    mock
+      .records("audio-microphone")
+      .first()
+      .is_some_and(|record| record.wire.lock().unwrap().waiting)
+  });
+  let mic = mock.records("audio-microphone").pop().unwrap();
+  viewer.close_viewer(&ctx);
+  assert!(mic.cancelled());
+  assert!(mock.records("audio-applications").is_empty());
+  assert!(mock.records("audio-capture").is_empty());
 }
 
 fn create(mock: &Mock, ctx: &egui::Context, window: bool, driver: &str) -> Viewer<Mock> {
@@ -2807,6 +2974,8 @@ fn live_participants_paint_on_idle_read_only_capture_then_share_viewer_input() {
   assert_eq!(room.target(), Some("windows-1"));
   assert_eq!(room.arguments.last().unwrap(), "window-1");
   assert!(mock.inputs().is_empty());
+  // Lay out the first frame before starting the short-lived click animation.
+  render(&mut viewer, &ctx, Vec::new());
   room.push_frame_bytes(b"{\"type\":\"action\",\"participant_id\":\"remote\",\"action\":{\"operation\":\"click\",\"point\":[0.25,0.5]}}\n");
   let deadline = Instant::now() + DEADLINE;
   let frame = loop {

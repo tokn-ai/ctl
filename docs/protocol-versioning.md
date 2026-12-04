@@ -1079,6 +1079,24 @@ sessions reuse the existing desktop contracts: `ctream_agent` 1.1.22
 (build 5). Existing native clients keep their negotiated behavior.
 [Browser wire contract](../ctream/browser/README.md#wire-contract)
 
+Native audio advances `ctream_agent` from **1.1.22 (build 22)** to
+**1.1.23 (build 23)** with three independent Linux audio operations.
+
+| Arguments after version | Result |
+| --- | --- |
+| `audio-applications` | A JSON array of playing applications with numeric `process_id` and string `name`. |
+| `audio-capture system` or `audio-capture application PID` | A newline-terminated JSON header followed by raw PCM on stdout. Closing stdin ends capture. |
+| `audio-microphone` | A newline-terminated JSON header on stdout includes the new virtual input's `source_name`. Write raw PCM to stdin and close it to release the source. |
+
+Both headers declare `format: "s16le"`, `sample_rate_hz: 48000`, and
+`channels: 2`. Samples alternate left and right. Application selection uses
+the audio server's process ID independently of a video target or window ID.
+A viewer opens one `audio-capture` operation per selected source. Each capture
+can run and close independently of other captures and the microphone stream.
+Clients request build 23 only for audio. Earlier operations and deployed
+video-only clients retain their negotiated behavior. The `ctream_sdk`,
+`ctream_daemon`, and `ctream_browser` contracts retain their existing versions.
+
 Every PR description must state its protocol changes, or **None** when there
 are no changes. Include the previous and new contracts and the compatibility
 impact. Keep PR titles brief; put protocol details in the description.

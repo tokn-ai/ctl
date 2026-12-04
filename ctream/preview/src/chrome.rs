@@ -11,6 +11,7 @@ pub(super) const BAR_HEIGHT: f32 = 34.0;
 pub(super) const BUTTON_WIDTH: f32 = 40.0;
 const BUTTON_STRIP_WIDTH: f32 = 3.0 * BUTTON_WIDTH;
 const DEBUG_BUTTON_WIDTH: f32 = BUTTON_WIDTH;
+const AUDIO_BUTTON_WIDTH: f32 = 58.0;
 const TURN_BUTTON_WIDTH: f32 = 85.0;
 const CONTROL_SEPARATOR_WIDTH: f32 = 12.0;
 #[cfg(target_os = "macos")]
@@ -27,6 +28,7 @@ pub(super) struct Status<'a> {
   pub error: bool,
   pub driver: Option<&'a str>,
   pub debug: Option<bool>,
+  pub audio: Option<bool>,
   pub turn: Option<bool>,
 }
 
@@ -43,6 +45,11 @@ impl Status<'_> {
       } else {
         0.0
       }
+      + if self.audio.is_some() {
+        AUDIO_BUTTON_WIDTH
+      } else {
+        0.0
+      }
   }
 }
 
@@ -50,6 +57,7 @@ pub(super) struct Frame {
   pub pointer_regions: [Rect; 2],
   pub close: bool,
   pub toggle_debug: bool,
+  pub toggle_audio: bool,
   pub toggle_turn: bool,
 }
 
@@ -59,6 +67,7 @@ impl Frame {
       pointer_regions: [toolbar, resize],
       close: false,
       toggle_debug: false,
+      toggle_audio: false,
       toggle_turn: false,
     }
   }
@@ -67,6 +76,7 @@ impl Frame {
     self.close = action.is_some_and(|action| action.apply(ctx));
     self.toggle_turn = matches!(action, Some(Action::ToggleTurn));
     self.toggle_debug = matches!(action, Some(Action::ToggleDebug));
+    self.toggle_audio = matches!(action, Some(Action::ToggleAudio));
     self
   }
 }
@@ -245,6 +255,7 @@ enum Action {
   Minimize,
   Maximize(bool),
   ToggleDebug,
+  ToggleAudio,
   ToggleTurn,
   Close,
 }
@@ -255,7 +266,7 @@ impl Action {
       Self::Drag => ViewportCommand::StartDrag,
       Self::Minimize => ViewportCommand::Minimized(true),
       Self::Maximize(maximized) => ViewportCommand::Maximized(maximized),
-      Self::ToggleDebug | Self::ToggleTurn => return false,
+      Self::ToggleAudio | Self::ToggleDebug | Self::ToggleTurn => return false,
       Self::Close => return true,
     };
     ctx.send_viewport_cmd(command);
@@ -386,6 +397,22 @@ fn title_bar(
     if button.clicked() {
       button.surrender_focus();
       return Some(Action::ToggleTurn);
+    }
+  }
+  if let Some(enabled) = status.audio {
+    let left = buttons_left
+      + if status.turn.is_some() {
+        TURN_BUTTON_WIDTH
+      } else {
+        0.0
+      };
+    let button = ui.put(
+      button_slot(bounds, left + AUDIO_BUTTON_WIDTH, AUDIO_BUTTON_WIDTH),
+      egui::Button::new("Audio").selected(enabled),
+    );
+    if button.clicked() {
+      button.surrender_focus();
+      return Some(Action::ToggleAudio);
     }
   }
   dragging.then_some(Action::Drag)

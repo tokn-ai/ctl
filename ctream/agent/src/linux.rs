@@ -11,6 +11,10 @@ use std::io::{self, Read, Write};
 
 pub(super) fn run(args: &[String]) -> Result<()> {
   match parse(args)? {
+    Request::Audio(request) => Ok(ctream_agent::audio::run(
+      &ctream_driver_audio::linux::PulseAudio,
+      request,
+    )?),
     Request::OriginalScreenshot(target, window) => Ok(ctream_driver_codec::raw::write_ppm(
       io::stdout().lock(),
       &ctream_agent::daemon::original_frame(target, window)?,

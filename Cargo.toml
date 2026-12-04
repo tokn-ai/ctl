@@ -24,6 +24,7 @@ members = [
   "ctream/proto",
   "ctream/client",
   "ctream/driver",
+  "ctream/driver-audio",
   "ctream/driver-capture",
   "ctream/driver-input",
   "ctream/driver-codec",
@@ -54,6 +55,7 @@ repository = "https://github.com/tokn-ai/ctl"
 ctream-proto = { path = "ctream/proto" }
 ctream-client = { path = "ctream/client" }
 ctream-driver = { path = "ctream/driver" }
+ctream-driver-audio = { path = "ctream/driver-audio" }
 ctream-driver-capture = { path = "ctream/driver-capture" }
 ctream-driver-input = { path = "ctream/driver-input" }
 ctream-driver-codec = { path = "ctream/driver-codec" }

@@ -12,6 +12,7 @@ ab_glyph = "0.2"
 ctl-bundle = { workspace = true, features = ["install"] }
 ctl-core.workspace = true
 ctream-client.workspace = true
+ctream-driver-audio = { workspace = true, features = ["native-device"] }
 ctream-proto.workspace = true
 eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "clipboard", "links", "wgpu_no_default_features", "x11", "wayland"] }
 serde.workspace = true

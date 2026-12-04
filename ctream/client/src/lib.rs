@@ -1,5 +1,6 @@
 //! Typed session operations, transports, and media handling for ctream clients.
 
+pub mod audio;
 pub mod automation;
 pub mod geometry;
 pub mod input;
@@ -836,6 +837,53 @@ mod tests {
     assert_eq!(
       broken.sample().unwrap_err().kind(),
       io::ErrorKind::NotConnected,
+    );
+  }
+
+  #[test]
+  fn independent_audio_lanes_negotiate_format_and_preserve_buffered_samples() {
+    use ctream_proto::{AUDIO_VERSION, AudioCaptureSource, AudioStarted};
+    let capture = format!(
+      "{}\nabcd",
+      serde_json::to_string(&AudioStarted::new(None)).unwrap()
+    );
+    let mic = format!(
+      "{}\n",
+      serde_json::to_string(&AudioStarted::new(Some("test-mic".into()))).unwrap()
+    );
+    let (client, observed) = client(&[
+      r#"[{"process_id":42,"name":"Player"}]"#,
+      &capture,
+      &mic,
+      r#"{"format":"s16le","sample_rate_hz":44100,"channels":2}
+"#,
+    ]);
+    let session = client.session(Target::Wayland(1), Some(window()));
+    assert_eq!(session.audio_applications().unwrap()[0].process_id, 42);
+    let mut audio = session
+      .audio_capture(AudioCaptureSource::Application { process_id: 42 })
+      .unwrap();
+    let mut samples = [0; 4];
+    audio.read_exact(&mut samples).unwrap();
+    assert_eq!(&samples, b"abcd");
+    let mut microphone = session.audio_microphone().unwrap();
+    assert_eq!(microphone.source_name(), "test-mic");
+    microphone.write_all(&samples).unwrap();
+    assert_eq!(*observed.payloads.lock().unwrap(), b"abcd");
+    assert!(session.audio_capture(AudioCaptureSource::System).is_err());
+    assert!(
+      session
+        .audio_capture(AudioCaptureSource::Application { process_id: 0 })
+        .is_err()
+    );
+    assert_eq!(
+      *observed.requests.lock().unwrap(),
+      [
+        vec![AUDIO_VERSION, "audio-applications"],
+        vec![AUDIO_VERSION, "audio-capture", "application", "42"],
+        vec![AUDIO_VERSION, "audio-microphone"],
+        vec![AUDIO_VERSION, "audio-capture", "system"]
+      ]
     );
   }
 

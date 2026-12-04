@@ -34,16 +34,17 @@ viewer uses the same client for discovery, capture, input, and semantic actions.
 | `ctream-driver` | `ctream/driver` | Client and display host processes | `ctream-proto` | Platform-neutral driver and capability traits, with shared RGB frames and capture cancellation |
 | `ctream-driver-capture` | `ctream/driver-capture` | Display host, or the local macOS viewer process | `ctream-driver`, `ctream-proto`, `ctream-windows` (Windows) | Official capture drivers, window enumeration, and macOS system picker capture |
 | `ctream-driver-codec` | `ctream/driver-codec` | Agent and viewer processes | `ctream-driver`, `ctream-proto` | Bounded raw frame reading and FFmpeg video encoding and decoding |
+| `ctream-driver-audio` | `ctream/driver-audio` | Linux display host and native viewer | `ctream-driver`, `ctream-proto` | Host playback capture and virtual microphone, plus optional local speaker and microphone devices |
 | `ctream-driver-input` | `ctream/driver-input` | Display host | `ctream-driver`, `ctream-windows` (Windows) | Official input drivers |
 | `ctream-windows` | `ctream/windows` | Windows interactive session | `ctream-proto` | Shared window identity, enumeration, and physical geometry for native drivers |
 | `ctream-platform` | `ctream/platform` | Agent or local CLI on the display host | `ctream-driver`, `ctream-proto`, `ctream-driver-capture` (Linux/Windows) | Display discovery, window-query dispatch, and AT-SPI controls |
 | `ctream-cli` | `ctream/cli` | Display host for local queries; client machine for SSH queries | `ctream-client`, `ctream-platform`, `ctream-proto` | The `ctream` command |
-| `ctream-agent` | `ctream/agent` | Linux or macOS display host, or Windows interactive session | `ctream-driver`, `ctream-driver-codec`, `ctream-proto`, `ctream-driver-capture`, `ctream-driver-input`, `ctream-platform` (Linux/Windows) | Reusable request validation, stdio hosting, and stock-agent operation routing |
-| `ctream-preview` | `ctream/preview` | Viewer machine | `ctream-client`, `ctream-proto` | Native wgpu setup and viewer windows, view-only source preview, controls, and overlays |
+| `ctream-agent` | `ctream/agent` | Linux or macOS display host, or Windows interactive session | `ctream-driver`, `ctream-driver-codec`, `ctream-proto`, `ctream-driver-capture`, `ctream-driver-input`, `ctream-driver-audio` (Linux), `ctream-platform` (Linux/Windows) | Reusable request validation, stdio hosting, and stock-agent operation routing |
+| `ctream-preview` | `ctream/preview` | Viewer machine | `ctream-client`, `ctream-proto`, `ctream-driver-audio` | Native wgpu viewer, local audio devices, controls, and overlays |
 | `ctream-wayland-input` | `ctream/wayland-input` | Linux display host | `ctream-proto` (Linux) | Wayland input and window capture helper binaries |
 
-The dependency direction keeps native drivers out of the client library and
-viewer. `Client<T>` selects wire contracts, validates requests, and decodes typed
+The client library handles the transport, and the native viewer opens its local
+devices through the audio driver. `Client<T>` selects wire contracts, validates requests, and decodes typed
 replies. `Session<T>` binds operations to a selected display or window. The
 client's `media` module reads bounded raw frames or decodes compressed video,
 while `geometry` supplies the shared transform used by the preview image,
@@ -414,11 +415,39 @@ and secure desktops. Display reconfiguration or desktop access loss requires
 reconnecting; input rejects a changed display layout before sending new events.
 WSL restart, Windows sign-out, and session switching require further live checks.
 
-The current implementation covers display and window capabilities. Audio,
-broader capability negotiation, and a shared remote session runtime are
-future additions. The current client session groups a target selection across
-independent agent operations. The existing protocol adapter supports deployed
-agents during development.
+### Native viewer audio on Linux hosts
+
+Open **Audio** in the active viewer toolbar. Each source has its own checkbox.
+Select any number of playing applications by name and process ID.
+**System output** captures the Linux account's default output when you check it.
+The viewer plays the selected sources together. If an application already plays
+through that system output, checking both plays its audio twice. Clear every
+source to stop listening. Selection is independent of the displayed window.
+
+Capture and playback must use separate sound servers to avoid feedback. This
+also applies when SSH points back to the viewer's own machine. The preview's
+local connection offers microphone forwarding.
+
+**Send microphone to host** works with any playback selection, including an
+empty one. Enable it and choose the displayed `ctream_mic_…` input in the
+receiving application. Disabling it or closing the viewer removes that input.
+Playback and microphone forwarding start off.
+
+The stock Linux driver connects to PulseAudio or PipeWire-Pulse in the desktop
+account. System capture stays attached to the chosen output. Application
+capture follows playback streams added or removed by the selected process.
+The host needs `pactl` with JSON support (PulseAudio 16 or later), Python 3,
+`libpulse.so.0`, and standard shell utilities. Microphone forwarding also needs
+the server's `module-pipe-source`. For an SSH connection, the agent must be
+able to reach the same account's sound server. The local viewer uses cubeb for
+its default playback and recording devices.
+
+`ctream_driver::audio` defines the host driver interfaces. The native client
+opens a separate stream for each selected source and for microphone forwarding
+on the existing local or SSH transport. Each stream carries 48 kHz stereo
+16-bit PCM (about 1.54 Mbit/s before transport overhead) and closes independently.
+
+### Connecting to a desktop session
 
 The first milestone is read-only discovery of both X11 and Wayland from an SSH
 login. An initial Linux host check found a reachable Xorg display with both

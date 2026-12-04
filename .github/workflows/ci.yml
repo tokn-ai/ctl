@@ -60,7 +60,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
+            cmake \
             libayatana-appindicator3-dev \
+            libpulse-dev \
             librsvg2-dev \
             libssl-dev \
             libwebkit2gtk-4.1-dev \
@@ -103,7 +105,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
+            cmake \
             libayatana-appindicator3-dev \
+            libpulse-dev \
             librsvg2-dev \
             libssl-dev \
             libwebkit2gtk-4.1-dev \

@@ -43,6 +43,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
   // SSH sessions submit input to the desktop daemon. ScreenCaptureKit and
   // native delivery run in the permission-bearing GUI worker.
   match parse(arguments)? {
+    Request::Audio(_) => Err("this audio driver requires a Linux host".into()),
     Request::ViewerLane(target, window, lane) => crate::viewer::run(target, window, lane),
     Request::LiveRoom {
       protocol,

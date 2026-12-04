@@ -427,6 +427,13 @@ runtime directory. Report the two X11 listeners as one display. Label a
 greeter separately when session metadata identifies it, and distinguish an
 observed listener from a display that accepted a client connection.
 
+For a local X11 target such as `:0`, the Linux agent can also open a display
+whose socket is visible only in the abstract namespace. Before sending X11
+authorization data over that socket, the agent checks that the peer runs as
+root or as the agent's effective user. The Rust connection serves screenshots,
+window discovery and capture, per-window input, and the geometry probe for
+FFmpeg display capture. FFmpeg opens its own display connection for streaming.
+
 From the repository root on the remote Linux host, install `ctream-agent` with
 `cargo install --locked --path ctream/agent --root ~/.local`.
 Install the CLI separately with

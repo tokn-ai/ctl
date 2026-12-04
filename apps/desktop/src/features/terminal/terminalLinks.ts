@@ -2,7 +2,8 @@ import { translate, type Locale } from "../i18n/messages";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import type { IBufferRange, IDisposable, Terminal } from "@xterm/xterm";
 import { installTerminalMouse } from "./terminalMouse";
-import { detectFileLinks, parseFileLink } from "../files/fileLinks";
+import { parseFileLink } from "../files/fileLinks";
+import { terminalFileLinks } from "./terminalFileLinks";
 import type { FileLink } from "../../lib/types";
 import { validWebUrl } from "../../lib/links";
 
@@ -59,38 +60,9 @@ export function installTerminalLinks(
   const addon = new WebLinksAddon(activate, { hover, leave });
   terminal.loadAddon(addon);
   const files = on_open_file ? terminal.registerLinkProvider({
-    provideLinks: (line, callback) => {
-      const buffer = terminal.buffer.active;
-      let first = line - 1;
-      while (first > 0 && line - first < 32 && buffer.getLine(first)?.isWrapped) first -= 1;
-      let text = "";
-      const cells: { x: number; y: number; end_x: number }[] = [];
-      for (let row = first; row < Math.min(buffer.length, first + 32); row += 1) {
-        const current = buffer.getLine(row);
-        if (!current || row !== first && !current.isWrapped) break;
-        const wrapped = buffer.getLine(row + 1)?.isWrapped;
-        let row_text = "";
-        const row_cells: typeof cells = [];
-        for (let x = 0; x < terminal.cols && text.length + row_text.length < 16_384; x += 1) {
-          const cell = current.getCell(x);
-          if (!cell || cell.getWidth() === 0) continue;
-          const chars = cell.getChars() || " ";
-          row_text += chars;
-          for (let index = 0; index < chars.length; index += 1) row_cells.push({ x: x + 1, y: row + 1, end_x: x + cell.getWidth() });
-        }
-        if (!wrapped) row_text = row_text.trimEnd();
-        text += row_text;
-        cells.push(...row_cells.slice(0, row_text.length));
-        if (!wrapped || text.length >= 16_384) break;
-      }
-      callback(detectFileLinks(text).flatMap((link) => {
-        const start = cells[link.start];
-        const end = cells[link.end - 1];
-        if (!start || !end || line < start.y || line > end.y) return [];
-        const range: IBufferRange = { start: { x: start.x, y: start.y }, end: { x: end.end_x, y: end.y } };
-        return [{ text: link.text, range, activate, hover: (event: MouseEvent) => hover(event, link.text, range), leave }];
-      }));
-    },
+    provideLinks: (line, callback) => callback(terminalFileLinks(terminal, line).map(({ text, range }) => ({
+      text, range, activate, hover: (event: MouseEvent) => hover(event, text, range), leave,
+    }))),
   }) : null;
 
   const mouse = installTerminalMouse(terminal, is_mac, {

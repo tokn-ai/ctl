@@ -10,6 +10,8 @@
 
 mod lifetime;
 mod pacing;
+#[cfg(target_os = "linux")]
+pub mod x11;
 
 pub use lifetime::{CaptureCancellation, CaptureLifetime};
 pub use pacing::FramePacer;
@@ -27,6 +29,26 @@ use std::{
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// Open a command for one Wayland display. Bundled ctream helpers share the
+/// agent's directory, including when the daemon starts from a different shell.
+#[cfg(target_os = "linux")]
+pub fn wayland_command(display: u32, name: &str) -> std::process::Command {
+  use std::{path::Path, process::Command};
+
+  let companion = match name {
+    "ctream-wayland-input" | "ctream-wayland-window" => std::env::current_exe()
+      .ok()
+      .and_then(|executable| executable.parent().map(|directory| directory.join(name)))
+      .filter(|path| path.is_file()),
+    _ => None,
+  };
+  let mut command = Command::new(companion.as_deref().unwrap_or_else(|| Path::new(name)));
+  command
+    .env_remove("WAYLAND_SOCKET")
+    .env("WAYLAND_DISPLAY", format!("wayland-{display}"));
+  command
+}
 
 /// A delegated child agent explicitly reported failure. Other exit codes,
 /// including a launcher's general failure, cannot attest to a driver's result.

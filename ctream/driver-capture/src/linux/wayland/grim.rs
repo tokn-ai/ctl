@@ -1,9 +1,8 @@
 //! Wayland display snapshots through grim, streamed as PPM frames.
 
-use super::helper;
 use crate::process::ProcessCapture;
-use ctream_driver::{CaptureDisplay, CaptureOptions, Result};
-use std::{process::Command, time::Duration};
+use ctream_driver::{CaptureDisplay, CaptureOptions, Result, wayland_command};
+use std::{env, process::Command, time::Duration};
 
 pub struct Driver;
 
@@ -22,7 +21,14 @@ impl ctream_driver::Driver for Driver {
 
 impl Session {
   fn screenshot_command(&self) -> Command {
-    let mut command = helper(self.display, "grim");
+    let mut command = wayland_command(self.display, "grim");
+    if let Some(home) = env::home_dir().filter(|path| path.is_absolute()) {
+      let inherited = env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
+      let directories = env::split_paths(&inherited).chain([home.join(".local/bin")]);
+      if let Ok(path) = env::join_paths(directories) {
+        command.env("PATH", path);
+      }
+    }
     command.args(["-t", "ppm", "-"]);
     command
   }

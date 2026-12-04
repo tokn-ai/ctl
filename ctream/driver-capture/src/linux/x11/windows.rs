@@ -55,7 +55,7 @@ fn composite_version(conn: &impl Connection) -> Result<(), Box<dyn Error>> {
 }
 
 pub fn list(display: &str) -> Result<Vec<Window>, Box<dyn Error>> {
-  let (conn, screen) = x11rb::connect(Some(display))?;
+  let (conn, screen) = ctream_driver::x11::connect(display)?;
   composite_version(&conn)?;
   let root = conn.setup().roots[screen].root;
   let net_name = conn.intern_atom(true, b"_NET_WM_NAME")?.reply()?.atom;
@@ -143,7 +143,7 @@ fn read_drawable(
 /// Read the root drawable at its current dimensions, independently of any
 /// FFmpeg display stream and its fixed-size output contract.
 pub fn root_frame(display: u32) -> ctream_driver::Result<Frame> {
-  let (conn, screen) = x11rb::connect(Some(&format!(":{display}")))?;
+  let (conn, screen) = ctream_driver::x11::connect(&format!(":{display}"))?;
   let screen = &conn.setup().roots[screen];
   let visual = visual(screen, screen.root_visual)?;
   let mut pixels = Vec::new();
@@ -168,7 +168,7 @@ pub fn capture_to(
     .strip_prefix("x11-")
     .ok_or("invalid X11 window identifier")?;
   let window = u32::from_str_radix(id, 16)?;
-  let (conn, screen) = x11rb::connect(Some(display))?;
+  let (conn, screen) = ctream_driver::x11::connect(display)?;
   composite_version(&conn)?;
   let screen = &conn.setup().roots[screen];
   if !top_levels(&conn, screen.root)?.contains(&window) {

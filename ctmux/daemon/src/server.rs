@@ -1,17 +1,17 @@
 use crate::history_snapshot::PhysicalHistory;
 use crate::session::{
-  AttachSnapshot, AttachmentRegistration, PaneMoveError, SessionControlError, SessionEvent,
-  SessionManager, SessionManagerError, Terminal,
+  AttachSnapshot, AttachmentRegistration, LiveDelivery, PaneMoveError, SessionControlError,
+  SessionEvent, SessionManager, SessionManagerError, Terminal,
 };
-use ctmux_core::{JournalError, OutputChunk};
+use ctmux_core::JournalError;
 use ctmux_ipc::{
   LOCAL_CONTROL_SUPPORTED_PROTOCOL_VERSIONS, LocalControlClientMessage, LocalControlErrorCode,
   LocalControlServerMessage, read_local_control_frame, write_local_control_frame,
 };
 use ctmux_proto::{
-  ClientMessage, CodecError, ErrorCode, FrameReader, LeaseKind, MAX_HISTORY_PAGE_BYTES,
-  PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, ServerMessage, ShellState,
-  TerminalHistoryManifest, TerminalHistorySnapshot, read_frame, write_frame,
+  ClientMessage, CodecError, ErrorCode, FrameReader, LeaseKind, PROTOCOL_VERSION,
+  SUPPORTED_PROTOCOL_VERSIONS, ServerMessage, ShellState, TerminalHistoryManifest,
+  TerminalHistorySnapshot, history_page_bytes, read_frame, write_frame, write_server_frame,
 };
 use std::collections::VecDeque;
 use std::io;
@@ -29,7 +29,6 @@ use ctmux_ipc::windows::Listener;
 use tokio::net::UnixListener as Listener;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::{Instant, sleep_until, timeout_at};
-#[cfg(test)]
 #[cfg(all(test, unix))]
 use uuid::Uuid;
 
@@ -1780,7 +1779,11 @@ impl PinnedHistory {
     self.served_end == self.data.len()
   }
 
-  fn page(&mut self, request: &HistoryRequest) -> Result<ServerMessage, ErrorCode> {
+  fn page(
+    &mut self,
+    request: &HistoryRequest,
+    page_limit: usize,
+  ) -> Result<ServerMessage, ErrorCode> {
     if self.expired() || request.snapshot_id != self.manifest.snapshot_id {
       return Ok(ServerMessage::HistorySnapshotExpired {
         snapshot_id: request.snapshot_id.clone(),
@@ -1792,7 +1795,7 @@ impl PinnedHistory {
     }
     let max_bytes = usize::try_from(request.max_bytes)
       .unwrap_or(usize::MAX)
-      .min(MAX_HISTORY_PAGE_BYTES);
+      .min(page_limit);
     let end = offset.saturating_add(max_bytes).min(self.data.len());
     if offset <= self.served_end {
       self.served_end = self.served_end.max(end);
@@ -2197,21 +2200,27 @@ impl AttachmentDriver {
     let Some(request) = self.attachment.pending_history.take() else {
       return Ok(true);
     };
+    let protocol_version = self.attachment.protocol_version;
     let response = self.attachment.pinned_history.as_mut().map_or_else(
       || {
         Ok(ServerMessage::HistorySnapshotExpired {
           snapshot_id: request.snapshot_id.clone(),
         })
       },
-      |history| history.page(&request),
+      |history| history.page(&request, history_page_bytes(protocol_version)),
     );
     let message = response.unwrap_or_else(|code| ServerMessage::Error {
       message: "invalid history page offset or size".into(),
       code,
     });
-    write_before_deadline(&mut self.attachment.writer, &message, self.deadline)
-      .await
-      .map(|written| written.is_some())
+    write_server_before_deadline(
+      &mut self.attachment.writer,
+      &message,
+      protocol_version,
+      self.deadline,
+    )
+    .await
+    .map(|written| written.is_some())
   }
 
   fn renew_liveness(&mut self) {
@@ -2351,33 +2360,25 @@ impl AttachmentDriver {
         }
       }
 
-      let mut snapshot = self.session.snapshot_for_delivery(
-        Some(self.attachment.sent_sequence),
-        self.attachment.checkpoint_geometry_revision,
-      )?;
-      if let Some(checkpoint) = snapshot.checkpoint {
-        if !self.attachment.in_flight_output.is_empty() {
-          return Ok(true);
-        }
-        snapshot.checkpoint = Some(checkpoint);
-        return self.send_checkpoint(snapshot).await;
-      }
-
       let frame_limit = usize::try_from(available_bytes)
         .unwrap_or(usize::MAX)
         .min(MAX_OUTPUT_FRAME_BYTES);
-      let Some(chunk) = coalesce_output_chunks(
-        snapshot.journal.chunks,
+      let chunk = match self.session.read_delivery(
         self.attachment.sent_sequence,
+        self.attachment.checkpoint_geometry_revision,
         frame_limit,
-      ) else {
-        return Ok(true);
+        self.attachment.in_flight_output.is_empty(),
+      )? {
+        Some(LiveDelivery::Output(chunk)) => chunk,
+        Some(LiveDelivery::Checkpoint(snapshot)) => return self.send_checkpoint(*snapshot).await,
+        None => return Ok(true),
       };
       let sequence_end = chunk.sequence_end();
       let charge_bytes = output_frame_charge(chunk.data.len(), window_bytes);
-      if write_before_deadline(
+      if write_server_before_deadline(
         &mut self.attachment.writer,
         &chunk.into_server_message(),
+        self.attachment.protocol_version,
         self.deadline,
       )
       .await?
@@ -2581,6 +2582,25 @@ where
     }
     Err(_) => Ok(None),
   }
+}
+
+async fn write_server_before_deadline<W>(
+  writer: &mut W,
+  message: &ServerMessage,
+  protocol_version: ctl_core::protocol::ProtocolVersion,
+  deadline: Instant,
+) -> Result<Option<()>, ConnectionError>
+where
+  W: tokio::io::AsyncWrite + Unpin,
+{
+  timeout_at(
+    deadline,
+    write_server_frame(writer, message, protocol_version),
+  )
+  .await
+  .ok()
+  .transpose()
+  .map_err(ConnectionError::from)
 }
 
 async fn send_attached<W>(
@@ -2961,54 +2981,6 @@ fn output_frame_charge(data_len: usize, presentation_window_bytes: u64) -> u64 {
     .max(minimum_charge)
 }
 
-fn coalesce_output_chunks(
-  chunks: Vec<OutputChunk>,
-  sequence: u64,
-  max_bytes: usize,
-) -> Option<OutputChunk> {
-  if max_bytes == 0 {
-    return None;
-  }
-
-  let mut data = Vec::with_capacity(max_bytes.min(MAX_OUTPUT_FRAME_BYTES));
-  let mut next_sequence = sequence;
-  for chunk in chunks {
-    let Some(chunk) = chunk_after(chunk, next_sequence) else {
-      continue;
-    };
-    if chunk.sequence_start != next_sequence {
-      break;
-    }
-    let remaining = max_bytes - data.len();
-    let take = remaining.min(chunk.data.len());
-    data.extend_from_slice(&chunk.data[..take]);
-    next_sequence += take as u64;
-    if data.len() == max_bytes {
-      break;
-    }
-  }
-
-  (!data.is_empty()).then_some(OutputChunk {
-    sequence_start: sequence,
-    data,
-  })
-}
-
-fn chunk_after(chunk: OutputChunk, sequence: u64) -> Option<OutputChunk> {
-  if chunk.sequence_end() <= sequence {
-    return None;
-  }
-  if chunk.sequence_start >= sequence {
-    return Some(chunk);
-  }
-
-  let offset = usize::try_from(sequence - chunk.sequence_start).ok()?;
-  Some(OutputChunk {
-    sequence_start: sequence,
-    data: chunk.data[offset..].to_vec(),
-  })
-}
-
 fn geometry_event_is_stale(
   checkpoint_geometry_revision: Option<u64>,
   sent_sequence: u64,
@@ -3273,8 +3245,10 @@ impl Drop for SocketGuard {
 #[cfg(all(test, unix))]
 mod tests {
   use super::*;
-  use ctmux_core::JournalSnapshot;
-  use ctmux_proto::{LeaseStatus, SessionStatus, TerminalHistoryRow, normalize_history_rows};
+  use ctmux_core::JournalBounds;
+  use ctmux_proto::{
+    LeaseStatus, MAX_HISTORY_PAGE_BYTES, SessionStatus, TerminalHistoryRow, normalize_history_rows,
+  };
   use sha2::{Digest, Sha256};
   use tokio::time::timeout;
 
@@ -3323,12 +3297,11 @@ mod tests {
       }),
       checkpoint_keyboard_prefix_bytes: prefix.len(),
       checkpoint_geometry_revision: Some(3),
-      journal: JournalSnapshot {
+      journal: JournalBounds {
         earliest_sequence: 0,
         next_sequence: 42,
         replay_from: 42,
         history_gap: false,
-        chunks: Vec::new(),
       },
       history_gap: false,
       history: Some(history_fixture(&rows)),
@@ -3396,11 +3369,14 @@ mod tests {
       assert!(new.manifest.truncated);
       assert_eq!(new.manifest.scrollback_limit, 250);
       old
-        .page(&HistoryRequest {
-          snapshot_id: old.manifest.snapshot_id.clone(),
-          offset: 0,
-          max_bytes: 5,
-        })
+        .page(
+          &HistoryRequest {
+            snapshot_id: old.manifest.snapshot_id.clone(),
+            offset: 0,
+            max_bytes: 5,
+          },
+          MAX_HISTORY_PAGE_BYTES,
+        )
         .unwrap();
       assert_eq!(new.served_end, 0);
       old.last_access = Instant::now() - HISTORY_SNAPSHOT_IDLE_TTL;
@@ -3504,44 +3480,48 @@ mod tests {
       recent.lines.is_empty(),
       "a huge recent line must not block the screen frame"
     );
-    let mut data = Vec::new();
-    let mut offset = 0;
-    loop {
-      let request = HistoryRequest {
-        snapshot_id: pinned.manifest.snapshot_id.clone(),
-        offset,
-        max_bytes: u64::MAX,
-      };
-      let ServerMessage::HistoryPage {
-        offset: actual,
-        data: page,
-        next_offset,
-        ..
-      } = pinned.page(&request).unwrap()
-      else {
-        panic!("expected history page")
-      };
-      assert_eq!(actual, offset);
-      assert!(page.len() <= MAX_HISTORY_PAGE_BYTES);
-      data.extend(page);
-      if let Some(next) = next_offset {
-        offset = next;
-      } else {
-        break;
+    for version in [ctmux_proto::CONTRACT_V1_3_23, PROTOCOL_VERSION] {
+      let page_limit = history_page_bytes(version);
+      let mut data = Vec::new();
+      let mut offset = 0;
+      pinned.served_end = 0;
+      loop {
+        let request = HistoryRequest {
+          snapshot_id: pinned.manifest.snapshot_id.clone(),
+          offset,
+          max_bytes: u64::MAX,
+        };
+        let ServerMessage::HistoryPage {
+          offset: actual,
+          data: page,
+          next_offset,
+          ..
+        } = pinned.page(&request, page_limit).unwrap()
+        else {
+          panic!("expected history page")
+        };
+        assert_eq!(actual, offset);
+        assert_eq!(page.len(), page_limit.min(pinned.data.len() - data.len()));
+        data.extend(page);
+        if let Some(next) = next_offset {
+          offset = next;
+        } else {
+          break;
+        }
       }
+      assert!(pinned.complete());
+      assert_eq!(data.len() as u64, pinned.manifest.total_bytes);
+      assert_eq!(
+        hex::encode(Sha256::digest(&data)),
+        pinned.manifest.content_hash
+      );
+      let decoded: Vec<TerminalHistoryRow> = data
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect();
+      assert_eq!(decoded, rows);
     }
-    assert!(pinned.complete());
-    assert_eq!(data.len() as u64, pinned.manifest.total_bytes);
-    assert_eq!(
-      hex::encode(Sha256::digest(&data)),
-      pinned.manifest.content_hash
-    );
-    let decoded: Vec<TerminalHistoryRow> = data
-      .split(|byte| *byte == b'\n')
-      .filter(|line| !line.is_empty())
-      .map(|line| serde_json::from_slice(line).unwrap())
-      .collect();
-    assert_eq!(decoded, rows);
   }
 
   #[test]
@@ -3564,23 +3544,23 @@ mod tests {
       max_bytes: 1,
     };
     pinned.last_access = Instant::now() - HISTORY_SNAPSHOT_IDLE_TTL / 2;
-    pinned.page(&request).unwrap();
+    pinned.page(&request, MAX_HISTORY_PAGE_BYTES).unwrap();
     assert!(pinned.last_access.elapsed() < Duration::from_secs(1));
     request.offset = pinned.manifest.total_bytes + 1;
     assert_eq!(
-      pinned.page(&request).unwrap_err(),
+      pinned.page(&request, MAX_HISTORY_PAGE_BYTES).unwrap_err(),
       ErrorCode::InvalidRequest
     );
     request.offset = 0;
     request.max_bytes = 0;
     assert_eq!(
-      pinned.page(&request).unwrap_err(),
+      pinned.page(&request, MAX_HISTORY_PAGE_BYTES).unwrap_err(),
       ErrorCode::InvalidRequest
     );
     request.max_bytes = 1;
     request.snapshot_id = "replaced".into();
     assert_eq!(
-      pinned.page(&request).unwrap(),
+      pinned.page(&request, MAX_HISTORY_PAGE_BYTES).unwrap(),
       ServerMessage::HistorySnapshotExpired {
         snapshot_id: request.snapshot_id.clone()
       }
@@ -3588,7 +3568,7 @@ mod tests {
     request.snapshot_id.clone_from(&pinned.manifest.snapshot_id);
     pinned.last_access = Instant::now() - HISTORY_SNAPSHOT_IDLE_TTL;
     assert_eq!(
-      pinned.page(&request).unwrap(),
+      pinned.page(&request, MAX_HISTORY_PAGE_BYTES).unwrap(),
       ServerMessage::HistorySnapshotExpired {
         snapshot_id: request.snapshot_id.clone()
       }
@@ -3610,7 +3590,7 @@ mod tests {
       offset: pinned.manifest.total_bytes - 1,
       max_bytes: 1,
     };
-    pinned.page(&request).unwrap();
+    pinned.page(&request, MAX_HISTORY_PAGE_BYTES).unwrap();
     assert!(!pinned.complete());
   }
 
@@ -3662,8 +3642,7 @@ mod tests {
 
   #[tokio::test]
   async fn initial_delivery_defers_replay_until_presentation_credit() {
-    let replay = vec![b'x'; 4 * 1024];
-    let next_sequence = u64::try_from(replay.len()).expect("test replay fits in u64");
+    let next_sequence = 4 * 1024;
     let snapshot = AttachSnapshot {
       session: ctmux_proto::SessionInfo {
         view_id: "view-test".into(),
@@ -3678,15 +3657,11 @@ mod tests {
       checkpoint: None,
       checkpoint_keyboard_prefix_bytes: 0,
       checkpoint_geometry_revision: None,
-      journal: JournalSnapshot {
+      journal: JournalBounds {
         earliest_sequence: 0,
         next_sequence,
         replay_from: 0,
         history_gap: false,
-        chunks: vec![OutputChunk {
-          sequence_start: 0,
-          data: replay,
-        }],
       },
       history_gap: false,
       history: None,
@@ -3765,22 +3740,9 @@ mod tests {
   }
 
   #[test]
-  fn fragmented_output_is_coalesced_into_a_bounded_frame() {
-    let chunks = (0..512)
-      .map(|sequence_start| OutputChunk {
-        sequence_start,
-        data: b"x".to_vec(),
-      })
-      .collect();
-
-    let frame = coalesce_output_chunks(chunks, 0, MAX_OUTPUT_FRAME_BYTES)
-      .expect("fragmented output produced a frame");
-
-    assert_eq!(frame.sequence_start, 0);
-    assert_eq!(frame.sequence_end(), 512);
-    assert_eq!(frame.data, vec![b'x'; 512]);
+  fn small_output_frames_receive_the_minimum_presentation_charge() {
     assert_eq!(
-      output_frame_charge(frame.data.len(), 256 * 1024),
+      output_frame_charge(512, 256 * 1024),
       MIN_OUTPUT_FRAME_CHARGE_BYTES
     );
   }

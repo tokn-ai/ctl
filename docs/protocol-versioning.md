@@ -534,6 +534,16 @@ Product release `v0.1.3` freezes `ctmux` `1.3.23` (build 23), `ctld` `1.2.18`
 build. The [v0.1.3 protocol map](releases/v0.1.3.md#protocol-contracts) records
 all named contracts and their supported versions.
 
+Raw attachment payloads advance `ctmux` from frozen `1.3.23` (build 23) to
+`1.4.24` (build 24), retaining every previous published major-1 contract.
+Under selected `1.4.24`, the daemon sends `output` and `history_page` with a
+binary header and raw bytes inside the existing length-prefixed framing.
+It allows up to 64 KiB of snapshot data per history page. Earlier selected
+contracts retain JSON output and history pages and the 16 KiB history page cap.
+Sequence numbers, history offsets, checkpoints, acknowledgements, other
+messages, and the independent `ctmux_control` contract retain their existing
+semantics. See the [ctmux attachment framing](ctmux-protocol.md#raw-output-and-history-frames-in-1424).
+
 Read-only file browsing opens the development cycle after `v0.1.3`. It advances
 `ctld` from `1.2.18` (build 18) to `1.3.19` (build 19), retaining every prior
 published contract. The existing `open_service` request adds the `files` service

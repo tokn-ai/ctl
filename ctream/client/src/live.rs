@@ -19,8 +19,8 @@ pub fn generate_agent_id() -> String {
 }
 
 pub struct LiveChannel<R, W> {
-  reader: LiveReader<R>,
   writer: LiveWriter<W>,
+  reader: LiveReader<R>,
 }
 
 pub struct LiveReader<R> {
@@ -30,8 +30,17 @@ pub struct LiveReader<R> {
 }
 
 pub struct LiveWriter<W> {
+  // Fields drop in declaration order. Close stdin before requesting cleanup.
   output: W,
-  cancel: Cancellation,
+  cancel: CancelOnDrop,
+}
+
+struct CancelOnDrop(Cancellation);
+
+impl Drop for CancelOnDrop {
+  fn drop(&mut self) {
+    self.0.cancel();
+  }
 }
 
 /// Private capability issued to a viewer's observation channel. Send it only to
@@ -67,7 +76,7 @@ impl ViewerAttachment {
 
 impl<R, W> LiveChannel<R, W> {
   pub fn cancellation(&self) -> Cancellation {
-    self.writer.cancel.clone()
+    self.writer.cancellation()
   }
 
   pub fn split(self) -> (LiveReader<R>, LiveWriter<W>) {
@@ -115,11 +124,13 @@ impl<R: Read> LiveReader<R> {
   }
 }
 
-impl<W: Write> LiveWriter<W> {
+impl<W> LiveWriter<W> {
   pub fn cancellation(&self) -> Cancellation {
-    self.cancel.clone()
+    self.cancel.0.clone()
   }
+}
 
+impl<W: Write> LiveWriter<W> {
   pub fn publish(&mut self, action: &LiveAction) -> io::Result<()> {
     if !action.valid() {
       return Err(io::Error::new(
@@ -131,12 +142,6 @@ impl<W: Write> LiveWriter<W> {
     line.push(b'\n');
     self.output.write_all(&line)?;
     self.output.flush()
-  }
-}
-
-impl<W> Drop for LiveWriter<W> {
-  fn drop(&mut self) {
-    self.cancel.cancel();
   }
 }
 
@@ -202,14 +207,14 @@ impl<T: Transport> Session<T> {
       cancellation,
     } = self.client.transport.open(&arguments)?;
     Ok(LiveChannel {
+      writer: LiveWriter {
+        output: writer,
+        cancel: CancelOnDrop(cancellation),
+      },
       reader: LiveReader {
         input: BufReader::new(reader),
         buffer: Vec::new(),
         joined: false,
-      },
-      writer: LiveWriter {
-        output: writer,
-        cancel: cancellation,
       },
     })
   }

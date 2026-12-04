@@ -8,6 +8,7 @@ pids=()
 cleanup() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+  rm -rf "$logs"
 }
 trap cleanup EXIT
 
@@ -27,6 +28,38 @@ window_manager_ready() {
 listed_window_ready() {
   ctream windows "$1" --json | python3 -c \
     'import json, sys; sys.exit(not any(w["title"] == sys.argv[1] for w in json.load(sys.stdin)))' "$2"
+}
+
+# Exercise each local X11 transport alone. A display with both sockets would
+# also work if the agent accidentally stopped using the abstract socket.
+check_x11_socket() {
+  local display=$1 disabled=$2 authority="$logs/$2.xauth"
+  local socket="/tmp/.X11-unix/X${display#:}"
+  touch "$authority"
+  xauth -f "$authority" add "$display" . "$(mcookie)"
+  Xvfb "$display" -screen 0 160x120x24 -nolisten tcp -nolisten "$disabled" \
+    -auth "$authority" -noreset >"$logs/xvfb-$disabled" 2>&1 &
+  pids+=("$!")
+  wait_for env XAUTHORITY="$authority" xdpyinfo -display "$display" || {
+    cat "$logs/xvfb-$disabled" >&2
+    return 1
+  }
+  awk -v socket="$socket" -v disabled="$disabled" '
+    $8 == socket { pathname = 1 }
+    $8 == "@" socket { abstract = 1 }
+    END {
+      if (disabled == "unix") exit !(abstract && !pathname)
+      exit !(pathname && !abstract)
+    }
+  ' /proc/net/unix || {
+    echo "Xvfb $display did not isolate the expected X11 socket" >&2
+    return 1
+  }
+  XAUTHORITY="$authority" ctream-agent 1.0.3 windows "$display" >/dev/null
+  if XAUTHORITY=/dev/null ctream-agent 1.0.3 windows "$display" >/dev/null 2>&1; then
+    echo "Window discovery on $display succeeded without the fixture cookie" >&2
+    return 1
+  fi
 }
 
 Xvfb "$DISPLAY" -screen 0 1280x720x24 -nolisten tcp -ac +extension Composite >"$logs/xvfb" 2>&1 &
@@ -77,3 +110,7 @@ timeout 90 "$1" --ignored --nocapture --test-threads=1 || {
 }
 CTREAM_TEST_AGENT="$CARGO_TARGET_DIR/debug/ctream-agent" \
   timeout 90 "$2" --ignored --exact desktop::xvfb::desktop_over_webrtc --nocapture
+
+# In Xvfb, "unix" selects the pathname socket and "local" the abstract socket.
+check_x11_socket :96 unix
+check_x11_socket :97 local

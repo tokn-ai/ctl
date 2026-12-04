@@ -2,15 +2,17 @@ use ctl_core::protocol::{ProtocolOffer, ProtocolVersion};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod history_style;
 mod layout;
+mod server_frame;
 pub use history_style::{
   TerminalColor, TerminalHistoryStyleSpan, TerminalStyle, validate_history_row,
 };
+pub use server_frame::write_server_frame;
 use std::io;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Internal protocol build; incrementing this does not publish a new contract.
-pub const PROTOCOL_BUILD: u16 = 23;
+pub const PROTOCOL_BUILD: u16 = 24;
 /// First published wire contract. Keep this identity immutable.
 pub const CONTRACT_V1_0_13: ProtocolVersion = ProtocolVersion::new(1, 0, 13);
 /// Published compatible addition: paged history and checkpoint recovery.
@@ -33,7 +35,9 @@ pub const CONTRACT_V1_2_21: ProtocolVersion = ProtocolVersion::new(1, 2, 21);
 pub const CONTRACT_V1_2_22: ProtocolVersion = ProtocolVersion::new(1, 2, 22);
 /// Per-session client presence, including optional process identity on attach and resume.
 pub const CONTRACT_V1_3_23: ProtocolVersion = ProtocolVersion::new(1, 3, 23);
-pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_3_23;
+/// Binary terminal output and history pages with a larger page limit.
+pub const CONTRACT_V1_4_24: ProtocolVersion = ProtocolVersion::new(1, 4, 24);
+pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_4_24;
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_0_13,
   CONTRACT_V1_1_14,
@@ -46,6 +50,7 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_2_21,
   CONTRACT_V1_2_22,
   CONTRACT_V1_3_23,
+  CONTRACT_V1_4_24,
 ];
 
 #[must_use]
@@ -61,6 +66,7 @@ pub const fn supports_view_zoom(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_2_21
       | CONTRACT_V1_2_22
       | CONTRACT_V1_3_23
+      | CONTRACT_V1_4_24
   )
 }
 
@@ -76,6 +82,7 @@ pub const fn supports_pane_resize(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_2_21
       | CONTRACT_V1_2_22
       | CONTRACT_V1_3_23
+      | CONTRACT_V1_4_24
   )
 }
 
@@ -90,6 +97,7 @@ pub const fn supports_divider_resize(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_2_21
       | CONTRACT_V1_2_22
       | CONTRACT_V1_3_23
+      | CONTRACT_V1_4_24
   )
 }
 
@@ -104,6 +112,7 @@ pub const fn supports_layout_lease_notifications(version: ProtocolVersion) -> bo
       | CONTRACT_V1_2_21
       | CONTRACT_V1_2_22
       | CONTRACT_V1_3_23
+      | CONTRACT_V1_4_24
   )
 }
 
@@ -117,6 +126,7 @@ pub const fn supports_extended_keys(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_2_21
       | CONTRACT_V1_2_22
       | CONTRACT_V1_3_23
+      | CONTRACT_V1_4_24
   )
 }
 
@@ -124,7 +134,12 @@ pub const fn supports_extended_keys(version: ProtocolVersion) -> bool {
 pub const fn supports_pane_moves(version: ProtocolVersion) -> bool {
   matches!(
     version,
-    CONTRACT_V1_1_19 | CONTRACT_V1_1_20 | CONTRACT_V1_2_21 | CONTRACT_V1_2_22 | CONTRACT_V1_3_23
+    CONTRACT_V1_1_19
+      | CONTRACT_V1_1_20
+      | CONTRACT_V1_2_21
+      | CONTRACT_V1_2_22
+      | CONTRACT_V1_3_23
+      | CONTRACT_V1_4_24
   )
 }
 
@@ -132,7 +147,7 @@ pub const fn supports_pane_moves(version: ProtocolVersion) -> bool {
 pub const fn supports_session_rename(version: ProtocolVersion) -> bool {
   matches!(
     version,
-    CONTRACT_V1_1_20 | CONTRACT_V1_2_21 | CONTRACT_V1_2_22 | CONTRACT_V1_3_23
+    CONTRACT_V1_1_20 | CONTRACT_V1_2_21 | CONTRACT_V1_2_22 | CONTRACT_V1_3_23 | CONTRACT_V1_4_24
   )
 }
 
@@ -140,18 +155,25 @@ pub const fn supports_session_rename(version: ProtocolVersion) -> bool {
 pub const fn supports_styled_history(version: ProtocolVersion) -> bool {
   matches!(
     version,
-    CONTRACT_V1_2_21 | CONTRACT_V1_2_22 | CONTRACT_V1_3_23
+    CONTRACT_V1_2_21 | CONTRACT_V1_2_22 | CONTRACT_V1_3_23 | CONTRACT_V1_4_24
   )
 }
 
 #[must_use]
 pub const fn supports_session_statistics(version: ProtocolVersion) -> bool {
-  matches!(version, CONTRACT_V1_2_22 | CONTRACT_V1_3_23)
+  matches!(
+    version,
+    CONTRACT_V1_2_22 | CONTRACT_V1_3_23 | CONTRACT_V1_4_24
+  )
 }
 
 #[must_use]
 pub const fn supports_client_presence(version: ProtocolVersion) -> bool {
-  matches!(version, CONTRACT_V1_3_23)
+  matches!(version, CONTRACT_V1_3_23 | CONTRACT_V1_4_24)
+}
+
+const fn uses_binary_server_frames(version: ProtocolVersion) -> bool {
+  matches!(version, CONTRACT_V1_4_24)
 }
 
 #[must_use]
@@ -185,7 +207,17 @@ pub const TERMINAL_CHECKPOINT_FORMAT: &str = "ctmux_vt_state";
 pub const TERMINAL_CHECKPOINT_FORMAT_VERSION: u16 = 1;
 pub const TERMINAL_HISTORY_FORMAT: &str = "ctmux_logical_lines";
 pub const TERMINAL_HISTORY_FORMAT_VERSION: u16 = 1;
+/// Largest history page for contracts before 1.4.24.
 pub const MAX_HISTORY_PAGE_BYTES: usize = 16 * 1024;
+
+#[must_use]
+pub const fn history_page_bytes(version: ProtocolVersion) -> usize {
+  if uses_binary_server_frames(version) {
+    64 * 1024
+  } else {
+    MAX_HISTORY_PAGE_BYTES
+  }
+}
 /// Maximum encoded physical history retained in a snapshot or local projection.
 pub const MAX_ENCODED_HISTORY_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_NORMALIZED_HISTORY_BYTES: usize = 4 * 1024 * 1024;
@@ -1188,6 +1220,8 @@ pub enum CodecError {
   FrameTooLarge { actual: usize, maximum: usize },
   #[error("invalid JSON frame: {0}")]
   Json(#[from] serde_json::Error),
+  #[error("invalid binary server frame: {0}")]
+  InvalidBinaryFrame(&'static str),
 }
 
 /// Serializes and writes one length-prefixed protocol frame.
@@ -1202,17 +1236,30 @@ where
   T: Serialize,
 {
   let payload = serde_json::to_vec(message)?;
-  if payload.len() > MAX_FRAME_SIZE {
+  write_frame_parts(writer, &mut [0; 4], &payload).await
+}
+
+async fn write_frame_parts<W>(
+  writer: &mut W,
+  prefix: &mut [u8],
+  data: &[u8],
+) -> Result<(), CodecError>
+where
+  W: AsyncWrite + Unpin,
+{
+  let length = (prefix.len() - 4) + data.len();
+  if length > MAX_FRAME_SIZE {
     return Err(CodecError::FrameTooLarge {
-      actual: payload.len(),
+      actual: length,
       maximum: MAX_FRAME_SIZE,
     });
   }
 
   #[allow(clippy::cast_possible_truncation)]
-  let length = payload.len() as u32;
-  writer.write_all(&length.to_be_bytes()).await?;
-  writer.write_all(&payload).await?;
+  let length = length as u32;
+  prefix[..4].copy_from_slice(&length.to_be_bytes());
+  writer.write_all(prefix).await?;
+  writer.write_all(data).await?;
   writer.flush().await?;
   Ok(())
 }
@@ -1233,6 +1280,23 @@ where
   T: DeserializeOwned,
 {
   FrameReader::new(reader).read_frame().await
+}
+
+/// Reads one server message with the selected contract's framing.
+/// A clean end of stream before a new frame returns `Ok(None)`.
+/// Do not cancel this function and reuse the stream: use
+/// [`FrameReader::read_server_frame`] when reads compete with other events.
+/// # Errors
+/// Returns an error when the transport fails mid-frame, the declared frame is
+/// too large, or its payload cannot be decoded under the selected contract.
+pub async fn read_server_frame<R>(
+  reader: &mut R,
+  version: ProtocolVersion,
+) -> Result<Option<ServerMessage>, CodecError>
+where
+  R: AsyncRead + Unpin,
+{
+  FrameReader::new(reader).read_server_frame(version).await
 }
 
 /// A framed reader that retains partial headers and bodies across cancellation.
@@ -1264,6 +1328,32 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
   /// Returns errors for incomplete, oversized, or invalid frames. Callers should
   /// close the connection on an error.
   pub async fn read_frame<T: DeserializeOwned>(&mut self) -> Result<Option<T>, CodecError> {
+    self
+      .read_payload()
+      .await?
+      .map(|payload| serde_json::from_slice(&payload).map_err(CodecError::from))
+      .transpose()
+  }
+
+  /// Reads a server message, preserving consumed bytes if the future is cancelled.
+  /// # Errors
+  /// Returns errors for incomplete, oversized, or invalid frames. Callers should
+  /// close the connection on an error.
+  pub async fn read_server_frame(
+    &mut self,
+    version: ProtocolVersion,
+  ) -> Result<Option<ServerMessage>, CodecError> {
+    if !uses_binary_server_frames(version) {
+      return self.read_frame().await;
+    }
+    self
+      .read_payload()
+      .await?
+      .map(|payload| server_frame::decode(payload, version))
+      .transpose()
+  }
+
+  async fn read_payload(&mut self) -> Result<Option<Vec<u8>>, CodecError> {
     while self.header_read < self.header.len() {
       let count = self
         .reader
@@ -1298,8 +1388,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
     }
     self.header_read = 0;
     self.payload_read = 0;
-    let payload = std::mem::take(&mut self.payload);
-    Ok(Some(serde_json::from_slice(&payload)?))
+    Ok(Some(std::mem::take(&mut self.payload)))
   }
 }
 
@@ -1771,9 +1860,9 @@ mod tests {
   }
 
   #[test]
-  fn presence_contract_retains_historical_features() {
-    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 3, 23));
-    assert_eq!(PROTOCOL_BUILD, 23);
+  fn binary_server_frame_contract_retains_historical_features() {
+    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 4, 24));
+    assert_eq!(PROTOCOL_BUILD, 24);
     assert_eq!(
       SUPPORTED_PROTOCOL_VERSIONS,
       &[
@@ -1788,6 +1877,7 @@ mod tests {
         CONTRACT_V1_2_21,
         CONTRACT_V1_2_22,
         CONTRACT_V1_3_23,
+        CONTRACT_V1_4_24,
       ]
     );
     for (version, zoom, pane, divider, keys, moves) in [
@@ -1802,6 +1892,7 @@ mod tests {
       (CONTRACT_V1_2_21, true, true, true, true, true),
       (CONTRACT_V1_2_22, true, true, true, true, true),
       (CONTRACT_V1_3_23, true, true, true, true, true),
+      (CONTRACT_V1_4_24, true, true, true, true, true),
       (
         ProtocolVersion::new(1, 1, 21),
         false,
@@ -1813,7 +1904,7 @@ mod tests {
     ] {
       assert_eq!(
         supports_client_presence(version),
-        version == CONTRACT_V1_3_23
+        matches!(version, CONTRACT_V1_3_23 | CONTRACT_V1_4_24)
       );
       assert_eq!(supports_view_zoom(version), zoom);
       assert_eq!(supports_pane_resize(version), pane);
@@ -1825,18 +1916,25 @@ mod tests {
         supports_session_rename(version),
         matches!(
           version,
-          CONTRACT_V1_1_20 | CONTRACT_V1_2_21 | CONTRACT_V1_2_22 | CONTRACT_V1_3_23
+          CONTRACT_V1_1_20
+            | CONTRACT_V1_2_21
+            | CONTRACT_V1_2_22
+            | CONTRACT_V1_3_23
+            | CONTRACT_V1_4_24
         )
       );
       assert_eq!(
         supports_session_statistics(version),
-        matches!(version, CONTRACT_V1_2_22 | CONTRACT_V1_3_23)
+        matches!(
+          version,
+          CONTRACT_V1_2_22 | CONTRACT_V1_3_23 | CONTRACT_V1_4_24
+        )
       );
       assert_eq!(
         supports_styled_history(version),
         matches!(
           version,
-          CONTRACT_V1_2_21 | CONTRACT_V1_2_22 | CONTRACT_V1_3_23
+          CONTRACT_V1_2_21 | CONTRACT_V1_2_22 | CONTRACT_V1_3_23 | CONTRACT_V1_4_24
         )
       );
     }

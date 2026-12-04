@@ -2,7 +2,7 @@ FROM docker.io/library/debian:trixie-slim
 
 RUN apt-get update && apt-get install --yes --no-install-recommends \
   ca-certificates curl build-essential pkg-config libxkbcommon-dev libwayland-dev \
-  xvfb x11-apps x11-utils xdotool openbox grim ffmpeg dbus dbus-x11 \
+  xvfb x11-apps x11-utils xauth xdotool openbox grim ffmpeg dbus dbus-x11 \
   python3 python3-gi python3-pyatspi gir1.2-gtk-3.0 libxtst6 fonts-dejavu-core \
   && rm -rf /var/lib/apt/lists/*
 

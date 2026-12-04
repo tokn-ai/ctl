@@ -3,9 +3,8 @@
 //! The compositor completes one frame request at a time and can wait for the
 //! contents to change. The encoder enforces the outgoing stream's frame cap.
 
-use super::helper;
 use crate::process::ProcessCapture;
-use ctream_driver::{CaptureWindow, DiscoverWindows, Result};
+use ctream_driver::{CaptureWindow, DiscoverWindows, Result, wayland_command};
 use ctream_proto::{Window, valid_window_id};
 use std::process::Stdio;
 
@@ -26,7 +25,7 @@ impl ctream_driver::Driver for Driver {
 
 impl DiscoverWindows for Session {
   fn windows(&self) -> Result<Vec<Window>> {
-    let output = helper(self.display, "ctream-wayland-window")
+    let output = wayland_command(self.display, "ctream-wayland-window")
       .arg("list")
       .stdin(Stdio::null())
       .output()?;
@@ -52,7 +51,7 @@ impl CaptureWindow for Session {
     if !valid_window_id(id) {
       return Err("invalid window identifier".into());
     }
-    let mut command = helper(self.display, "ctream-wayland-window");
+    let mut command = wayland_command(self.display, "ctream-wayland-window");
     command.args(["capture", id]);
     Ok(ProcessCapture::stream(command))
   }

@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use ctl_core::protocol::ProtocolVersion;
 use ctl_proto::forwarding::{self, Frame, Request, Response};
 use ctl_proto::transport::{Client, Service, Stream};
 use ctmux_client::session::{CreateSessionRequest, SessionClient};
 use ctmux_client::{
   AttachRequest, ClientIdentity, DEFAULT_PRESENTATION_WINDOW_BYTES, begin_attach,
 };
-use ctmux_proto::{ClientMessage, ServerMessage, TerminalSize, read_frame, write_frame};
+use ctmux_proto::{ClientMessage, ServerMessage, TerminalSize, read_server_frame, write_frame};
 use tokio::io::AsyncReadExt as _;
 use tokio::net::{UdpSocket, UnixStream};
 use tokio::process::{Child, Command};
@@ -155,14 +156,17 @@ async fn assert_udp_active(rules: &mut UdpRules, payload: &[u8]) {
   }
 }
 
-async fn assert_views_active(views: &mut [Stream]) {
-  for (index, view) in views.iter_mut().enumerate() {
+async fn assert_views_active(views: &mut [(Stream, ProtocolVersion)]) {
+  for (index, (view, protocol_version)) in views.iter_mut().enumerate() {
     let nonce = u64::try_from(index).unwrap();
     write_frame(view, &ClientMessage::Heartbeat { nonce })
       .await
       .unwrap();
     loop {
-      let response: ServerMessage = read_frame(view).await.unwrap().unwrap();
+      let response = read_server_frame(view, *protocol_version)
+        .await
+        .unwrap()
+        .unwrap();
       if matches!(response, ServerMessage::HeartbeatAck { nonce: acknowledged, .. } if acknowledged == nonce)
       {
         break;
@@ -174,7 +178,7 @@ async fn assert_views_active(views: &mut [Stream]) {
 struct LiveServices {
   session_id: String,
   remote_id: String,
-  views: Vec<Stream>,
+  views: Vec<(Stream, ProtocolVersion)>,
   udp: UdpRules,
 }
 
@@ -218,7 +222,7 @@ async fn open_services(control: &Client, udp: &Client) -> LiveServices {
     )
     .await
     .unwrap();
-    views.push(stream);
+    views.push((stream, attached.handshake_info.protocol_version));
   }
   let mut udp = open_udp_rules(udp).await;
   assert_udp_active(&mut udp, b"initial request").await;
@@ -277,7 +281,11 @@ async fn verify_and_terminate_session(socket: &Path, session_id: String) {
   let marker = b"ctl-daemon-shell-survived";
   let mut output = Vec::new();
   while !output.windows(marker.len()).any(|bytes| bytes == marker) {
-    match read_frame(&mut attachment).await.unwrap().unwrap() {
+    match read_server_frame(&mut attachment, attached.handshake_info.protocol_version)
+      .await
+      .unwrap()
+      .unwrap()
+    {
       ServerMessage::Output { data, .. } => {
         output.extend_from_slice(&data);
         assert!(output.len() <= 64 * 1024);

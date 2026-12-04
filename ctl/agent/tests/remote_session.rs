@@ -1,11 +1,13 @@
 #![cfg(unix)]
 
+use ctl_core::protocol::ProtocolVersion;
 use ctmux_client::{
   AttachRequest, ClientIdentity, DEFAULT_PRESENTATION_WINDOW_BYTES, begin_attach, request,
   resume_attach,
 };
 use ctmux_proto::{
-  ClientMessage, CommandSpec, ServerMessage, SessionStatus, TerminalSize, read_frame, write_frame,
+  ClientMessage, CommandSpec, PROTOCOL_VERSION, ServerMessage, SessionStatus, TerminalSize,
+  read_server_frame, write_frame, write_server_frame,
 };
 use std::error::Error;
 use std::os::unix::fs::PermissionsExt;
@@ -130,7 +132,11 @@ async fn ssh_scoped_gateway_disconnect_does_not_end_the_remote_session() -> Test
     b"received:through-reconnect",
   )
   .await?;
-  wait_for_session_end(&mut resumed).await?;
+  wait_for_session_end(
+    &mut resumed,
+    resumed_attachment.handshake_info.protocol_version,
+  )
+  .await?;
   drop(resumed);
 
   timeout(TEST_TIMEOUT, daemon)
@@ -139,9 +145,12 @@ async fn ssh_scoped_gateway_disconnect_does_not_end_the_remote_session() -> Test
   Ok(())
 }
 
-async fn wait_for_session_end(stream: &mut DuplexStream) -> TestResult {
+async fn wait_for_session_end(
+  stream: &mut DuplexStream,
+  protocol_version: ProtocolVersion,
+) -> TestResult {
   loop {
-    let message = timeout(TEST_TIMEOUT, read_frame::<_, ServerMessage>(stream))
+    let message = timeout(TEST_TIMEOUT, read_server_frame(stream, protocol_version))
       .await
       .map_err(|_| "timed out waiting for session end")??
       .ok_or("attachment closed before session end")?;
@@ -205,6 +214,7 @@ async fn read_attached_output_until(
   }
   read_output_until(
     stream,
+    attached.handshake_info.protocol_version,
     marker,
     attached
       .checkpoint
@@ -216,6 +226,7 @@ async fn read_attached_output_until(
 
 async fn read_output_until(
   stream: &mut DuplexStream,
+  protocol_version: ProtocolVersion,
   marker: &[u8],
   initial_output: &[u8],
 ) -> TestResult {
@@ -229,7 +240,7 @@ async fn read_output_until(
     }
     let message = timeout(
       deadline.saturating_duration_since(Instant::now()),
-      read_frame::<_, ServerMessage>(stream),
+      read_server_frame(stream, protocol_version),
     )
     .await
     .map_err(|_| "timed out waiting for terminal output")??
@@ -272,13 +283,14 @@ async fn acknowledge_output(stream: &mut DuplexStream, sequence: u64) -> TestRes
 #[tokio::test]
 async fn final_output_is_drained_after_the_gateway_closes() -> TestResult {
   let (mut client, mut gateway) = tokio::io::duplex(1024);
-  write_frame(
+  write_server_frame(
     &mut gateway,
     &ServerMessage::Output {
       sequence_start: 0,
       sequence_end: 5,
       data: b"final".to_vec(),
     },
+    PROTOCOL_VERSION,
   )
   .await?;
   write_frame(
@@ -291,8 +303,8 @@ async fn final_output_is_drained_after_the_gateway_closes() -> TestResult {
   .await?;
   drop(gateway);
 
-  read_output_until(&mut client, b"final", &[]).await?;
-  wait_for_session_end(&mut client).await?;
+  read_output_until(&mut client, PROTOCOL_VERSION, b"final", &[]).await?;
+  wait_for_session_end(&mut client, PROTOCOL_VERSION).await?;
   Ok(())
 }
 

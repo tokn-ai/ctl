@@ -88,7 +88,16 @@ fn run_child<W: Write + Send>(
       command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .spawn()?,
+        .spawn()
+        .map_err(|error| {
+          io::Error::new(
+            error.kind(),
+            format!(
+              "could not start capture backend {} ({error})",
+              command.get_program().to_string_lossy(),
+            ),
+          )
+        })?,
     );
     let reader = child.0.stdout.take().expect("piped capture output");
     let (copied, finished) = mpsc::channel();
@@ -207,6 +216,22 @@ mod tests {
     frame_bytes: NonZeroUsize::new(5).unwrap(),
     interval: Duration::from_millis(125),
   };
+
+  #[test]
+  fn a_missing_capture_backend_names_the_executable() {
+    let name = "ctream-test-missing-capture-backend";
+    let executable = std::env::current_exe().unwrap().with_file_name(name);
+    let capture = ProcessCapture::stream(Command::new(&executable));
+    let (_keep_open, closed) = mpsc::channel();
+    let error = capture
+      .run(&mut io::sink(), &CaptureLifetime::from_receiver(closed))
+      .unwrap_err();
+    assert_eq!(
+      error.downcast_ref::<io::Error>().unwrap().kind(),
+      io::ErrorKind::NotFound,
+    );
+    assert!(error.to_string().contains(name));
+  }
 
   #[cfg(target_os = "linux")]
   #[test]

@@ -1,3 +1,9 @@
+// The next handoff stage will connect this state boundary to daemon startup.
+#[cfg_attr(
+  not(test),
+  expect(dead_code, reason = "private checkpoint has no activation path yet")
+)]
+mod checkpoint;
 mod diagnostics;
 mod path;
 pub(crate) mod presence;
@@ -160,6 +166,8 @@ struct HistoryStatisticsCache {
   retained_bytes: u64,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TerminalHistory {
   generation: u64,
   revision: u64,
@@ -170,6 +178,59 @@ struct TerminalHistory {
 }
 
 impl TerminalState {
+  fn resize(&mut self, size: TerminalSize) -> bool {
+    if self.terminal_size == size {
+      return false;
+    }
+    // AVT reflows only its active buffer. The hidden primary buffer will
+    // adopt this geometry when the application returns from alternate mode.
+    self.primary_reflow_pending |= self.history_alternate_screen;
+    self
+      .terminal
+      .resize(usize::from(size.columns), usize::from(size.rows));
+    self.terminal_size = size;
+    self.geometry_revision = self
+      .geometry_revision
+      .checked_add(1)
+      .expect("PTY geometry revision exhausted");
+    refresh_checkpoint(self);
+    self.record_replacement_boundary();
+    true
+  }
+
+  fn append_output(
+    &mut self,
+    data: &[u8],
+    checkpoint_interval_bytes: u64,
+  ) -> (bool, Option<ShellState>) {
+    let history_generation = self.history.generation;
+    let alternate_screen = feed_terminal_output(self, data);
+    let appended = self.journal.append(data).is_some();
+    let shell_state = alternate_screen.and_then(|tui_hint| {
+      (self.shell_state.tui_hint != tui_hint).then(|| {
+        self.shell_state.tui_hint = tui_hint;
+        revise_shell_state(self)
+      })
+    });
+    refresh_checkpoint_after_output(self, history_generation, checkpoint_interval_bytes);
+    (appended, shell_state)
+  }
+
+  fn delivery_checkpoint(&self) -> GeometryCheckpoint {
+    GeometryCheckpoint {
+      checkpoint: self.checkpoint.clone(),
+      checkpoint_keyboard_prefix_bytes: self.checkpoint_keyboard_prefix_bytes,
+      history: self.checkpoint_history.clone(),
+      history_rows: self.checkpoint_history_rows.clone(),
+      geometry_revision: self.checkpoint_geometry_revision,
+    }
+  }
+
+  fn record_replacement_boundary(&mut self) {
+    self.last_geometry_change_sequence = Some(self.journal.next_sequence());
+    self.last_geometry_checkpoint = Some(self.delivery_checkpoint());
+  }
+
   fn needs_geometry_checkpoint(&self, sequence: u64, revision: Option<u64>) -> bool {
     revision.is_none_or(|revision| revision < self.geometry_revision)
       && self
@@ -234,16 +295,8 @@ impl TerminalHistory {
   }
 
   fn replace(&mut self, lines: &[String], source_truncated: bool) {
-    let mut retained_bytes = lines.iter().map(|line| line.len() + 1).sum::<usize>();
-    let mut first_line = 0;
-    let mut truncated = self.truncated || source_truncated;
-    while retained_bytes > self.capacity_bytes {
-      let line = &lines[first_line];
-      first_line += 1;
-      retained_bytes = retained_bytes.saturating_sub(line.len() + 1);
-      truncated = true;
-    }
-    let retained = &lines[first_line..];
+    let (retained, retained_bytes) = retained_history_suffix(lines, self.capacity_bytes);
+    let truncated = self.truncated || source_truncated || retained.len() < lines.len();
 
     let lines_changed = self.lines.iter().ne(retained);
     if !lines_changed && self.truncated == truncated {
@@ -287,6 +340,16 @@ impl TerminalHistory {
       lines: self.lines.iter().cloned().collect(),
     }
   }
+}
+
+fn retained_history_suffix(lines: &[String], capacity_bytes: usize) -> (&[String], usize) {
+  let mut retained_bytes = lines.iter().map(|line| line.len() + 1).sum::<usize>();
+  let mut retained = lines;
+  while retained_bytes > capacity_bytes {
+    retained_bytes -= retained[0].len() + 1;
+    retained = &retained[1..];
+  }
+  (retained, retained_bytes)
 }
 
 #[derive(Debug, Clone)]
@@ -758,13 +821,7 @@ impl Terminal {
         .as_ref()
         .filter(|checkpoint| checkpoint.checkpoint.sequence >= journal.earliest_sequence)
         .cloned()
-        .unwrap_or_else(|| GeometryCheckpoint {
-          checkpoint: terminal.checkpoint.clone(),
-          checkpoint_keyboard_prefix_bytes: terminal.checkpoint_keyboard_prefix_bytes,
-          history: terminal.checkpoint_history.clone(),
-          history_rows: terminal.checkpoint_history_rows.clone(),
-          geometry_revision: terminal.checkpoint_geometry_revision,
-        });
+        .unwrap_or_else(|| terminal.delivery_checkpoint());
       (
         Some(geometry_checkpoint.checkpoint),
         geometry_checkpoint.checkpoint_keyboard_prefix_bytes,
@@ -1107,33 +1164,10 @@ impl Terminal {
       .resize(to_pty_size(&terminal_size))
       .map_err(|error| SessionControlError::Pty(error.to_string()))?;
 
-    if terminal.terminal_size != terminal_size {
-      // AVT reflows only its active buffer. The hidden primary buffer will
-      // adopt this geometry when the application returns from alternate mode.
-      terminal.primary_reflow_pending |= terminal.history_alternate_screen;
-      terminal.terminal.resize(
-        usize::from(terminal_size.columns),
-        usize::from(terminal_size.rows),
-      );
-      terminal.terminal_size = terminal_size.clone();
-      terminal.geometry_revision = terminal
-        .geometry_revision
-        .checked_add(1)
-        .expect("PTY geometry revision exhausted");
-      refresh_checkpoint(&mut terminal);
-
-      let observed_sequence = terminal.journal.next_sequence();
-      terminal.last_geometry_change_sequence = Some(observed_sequence);
-      terminal.last_geometry_checkpoint = Some(GeometryCheckpoint {
-        checkpoint: terminal.checkpoint.clone(),
-        checkpoint_keyboard_prefix_bytes: terminal.checkpoint_keyboard_prefix_bytes,
-        history: terminal.checkpoint_history.clone(),
-        history_rows: terminal.checkpoint_history_rows.clone(),
-        geometry_revision: terminal.geometry_revision,
-      });
+    if terminal.resize(terminal_size.clone()) {
       let _ignored = self.events.send(SessionEvent::PtyGeometryChanged {
         terminal_size,
-        observed_sequence,
+        observed_sequence: terminal.journal.next_sequence(),
         geometry_revision: terminal.geometry_revision,
       });
     }
@@ -1157,25 +1191,9 @@ impl Terminal {
 
   fn append_output(&self, data: &[u8]) {
     let publication = self.shell_state_publisher.begin();
-    let (chunk, shell_state) = {
-      let mut terminal = lock(&self.state);
-      let history_generation = terminal.history.generation;
-      let alternate_screen = feed_terminal_output(&mut terminal, data);
-      let chunk = terminal.journal.append(data);
-      let shell_state = alternate_screen.and_then(|tui_hint| {
-        (terminal.shell_state.tui_hint != tui_hint).then(|| {
-          terminal.shell_state.tui_hint = tui_hint;
-          revise_shell_state(&mut terminal)
-        })
-      });
-      refresh_checkpoint_after_output(
-        &mut terminal,
-        history_generation,
-        self.checkpoint_interval_bytes,
-      );
-      (chunk, shell_state)
-    };
-    if chunk.is_some() {
+    let (appended, shell_state) =
+      lock(&self.state).append_output(data, self.checkpoint_interval_bytes);
+    if appended {
       let _ignored = self.events.send(SessionEvent::Output);
     }
     if let Some(shell_state) = shell_state {
@@ -2179,14 +2197,7 @@ fn refresh_checkpoint_after_output(
   }
   if replacement_required {
     terminal.primary_reflow_pending &= terminal.history_alternate_screen;
-    terminal.last_geometry_change_sequence = Some(terminal.journal.next_sequence());
-    terminal.last_geometry_checkpoint = Some(GeometryCheckpoint {
-      checkpoint: terminal.checkpoint.clone(),
-      checkpoint_keyboard_prefix_bytes: terminal.checkpoint_keyboard_prefix_bytes,
-      history: terminal.checkpoint_history.clone(),
-      history_rows: terminal.checkpoint_history_rows.clone(),
-      geometry_revision: terminal.geometry_revision,
-    });
+    terminal.record_replacement_boundary();
   }
 }
 

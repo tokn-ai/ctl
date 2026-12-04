@@ -2,7 +2,7 @@
 use crate::line::Line;
 use crate::parser::{self, Parser};
 use crate::state::{StateError, StateLimits, VtState};
-use crate::terminal::{Cursor, Terminal};
+use crate::terminal::{BufferType, Cursor, Terminal};
 
 #[derive(Debug)]
 pub struct Vt {
@@ -61,6 +61,11 @@ impl Vt {
 
     pub fn size(&self) -> (usize, usize) {
         self.terminal.size()
+    }
+
+    /// Returns the active buffer, including after restoring emulator state.
+    pub fn active_buffer_type(&self) -> BufferType {
+        self.terminal.active_buffer_type()
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) -> Changes<'_> {

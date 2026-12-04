@@ -334,6 +334,21 @@ driver allows 60 seconds for a whole actor run to accommodate debug image hashin
 and snapshots on virtualized Linux; individual actor I/O deadlines remain five
 seconds. These tests remain isolated from production daemons and connections.
 
+### Implemented single-terminal runtime checkpoint
+
+Ctmuxd can encode and restore the private state of one terminal at a committed
+output boundary. The checkpoint includes the emulator, terminal observers,
+incomplete UTF-8, the retained raw journal and its absolute cursor, physical
+scrollback and logical history, both frozen delivery checkpoints, and the latest
+shell metadata. Restore validates the encoded size, emulator and journal limits,
+and the sequence boundaries used by clients. The tests compare restored state
+with uninterrupted processing through journal eviction, incomplete controls,
+and deferred primary-history clearing during alternate-screen resize.
+
+The bytes can contain terminal output and unredacted shell metadata. A future
+handoff coordinator must protect the private transport that carries them and
+wait for the PTY reader to commit all bytes already read before exporting.
+
 ### Coverage required before production
 
 Start with an isolated Unix PTY proof, not a production reload command:
@@ -350,12 +365,12 @@ The inherited-FD/child adapter is a safety boundary. The workspace forbids unsaf
 code; use an audited abstraction rather than weakening that rule globally.
 Current portable-pty/std Child APIs do not provide the required reconstruction.
 
-Next, extend component export/import to the daemon's physical/logical history,
-output journal and sequences, session/view registry, attachment tokens and lease
-deadlines, managed-task associations, and shell-reporter FIFO/parser state. Prove
-committed reader/writer/waiter quiescence and native ownership adoption before
-adding ctmuxd activation, lease supersession and client reattachment. Separately
-prove checkpointable ctld forwarding and helper streams, VPN interest adoption,
+Next, compose terminal checkpoints with the session/view registry, attachment
+tokens and lease deadlines, managed-task associations, and shell-reporter
+FIFO/parser state. Prove committed reader/writer/waiter quiescence and native
+ownership adoption before adding ctmuxd activation, lease supersession and
+client reattachment. Separately prove checkpointable ctld forwarding and
+helper streams, VPN interest adoption,
 unchanged master identity, credential policy and actual broker/helper image
 replacement. Publish command
 capabilities only after these proofs pass.

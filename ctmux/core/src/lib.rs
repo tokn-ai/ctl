@@ -1,8 +1,10 @@
 pub mod alternate_screen;
 pub mod history;
+mod journal_state;
 pub mod mouse;
 mod observer_state;
 
+pub use journal_state::{OutputJournalState, OutputJournalStateError};
 pub use observer_state::ObserverStateError;
 
 use ctmux_proto::{LeaseKind, LeaseStatus, ServerMessage};

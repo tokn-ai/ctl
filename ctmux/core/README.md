@@ -28,7 +28,12 @@ parser fragments, and observer invariants, returning `ObserverStateError` for
 invalid state. Restoration does not replay control sequences or discard a
 pending fragment.
 
-These exports cover the observers. Output journals, attachment leases, and
-session registries still need separate state exports for full daemon hotreload.
+## Output journal checkpoints
+
+`OutputJournal::export_state()` captures the journal's capacity, retained
+chunks and absolute next-byte sequence. `OutputJournal::from_state()` checks
+the capacity limit and contiguous retained suffix before restoring it. Its
+private representation starts at version 1. Callers must also bound the
+encoded input before deserializing.
 
 Licensed under MIT.

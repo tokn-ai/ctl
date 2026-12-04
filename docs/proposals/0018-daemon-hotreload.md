@@ -58,13 +58,14 @@ including partial controls, inactive screen buffers, resize, and deferred histor
 cleanup. Import validates invariants and tunable resource bounds; encoded input
 must also be bounded by its caller before deserialization.
 
-The A/B proof now carries these state exports and separate pending UTF-8 bytes
+The A/B proof carries these state exports and separate pending UTF-8 bytes
 through executable replacement, checking continuation against uninterrupted raw
-output replay. This proves the emulator/observer boundary only. Full daemon
-physical/logical history and journal, session registry, attachment tokens and
-leases/deadlines, shell-reporter FIFO state, managed tasks, and multithreaded
+output replay. Ctmuxd also has a bounded private checkpoint for one terminal's
+runtime state, including physical and logical history, raw journal, frozen
+delivery checkpoints, and shell metadata. Session registries, attachment tokens
+and lease deadlines, shell-reporter FIFO state, managed tasks, and multithreaded
 quiescence remain future work. Ctld's forwarding, SSH, VPN and helper resource
-handoff is also unimplemented. The proposal remains Proposed.
+handoff remains future work. The proposal remains Proposed.
 
 The composed state-transfer proof passes on macOS and Linux, including six actual
 image replacements. Existing daemon observer tests, AVT/core tests, strict
@@ -123,11 +124,10 @@ and reload generation independently of PID and installed bytes.
 
 ## Protocol impact
 
-Protocol changes: none. No named client/daemon contract, internal protocol build,
-or product release changes. AVT emulator/parser and ctmux-core observer state
-representations each start at version 1; the isolated A/B proof uses private
-schema 2. These checkpoint formats are separate from wire protocols and do not
-introduce a production persistence format or hotreload capability.
+Protocol changes: none. AVT emulator/parser state, ctmux-core observer and journal
+state, and the single-terminal runtime checkpoint each start at version 1. The
+isolated A/B proof uses private schema 2. These formats are internal to the
+experiments, and production hotreload remains pending.
 
 Future control operations would extend `ctld_lifecycle` (currently 1.0.1/build 1)
 and `ctmux_control` (1.0.1/build 1). Remote hotreload would extend

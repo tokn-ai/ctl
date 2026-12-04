@@ -364,7 +364,7 @@ impl Live {
         if !joined_before {
           break;
         }
-        *state.lock().unwrap() = overlay::Roster::reconnecting();
+        state.lock().unwrap().reconnecting();
         refresh();
         if !subscription.wait_for_retry(delay) {
           break;

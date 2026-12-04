@@ -3,7 +3,7 @@ use ctream_client::geometry::ImageGeometry;
 use ctream_proto::live::{LiveAction, LiveEvent, Participant};
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Stroke};
 use std::{
-  collections::{BTreeMap, VecDeque},
+  collections::{BTreeMap, HashSet, VecDeque},
   time::{Duration, Instant},
 };
 
@@ -15,6 +15,7 @@ type Point = [f32; 2];
 
 struct Member {
   info: Participant,
+  color: Color32,
   point: Option<Point>,
   down: bool,
   trail: VecDeque<Point>,
@@ -25,9 +26,10 @@ struct Member {
 }
 
 impl Member {
-  fn new(info: Participant) -> Self {
+  fn new(info: Participant, color: Color32) -> Self {
     Self {
       info,
+      color,
       point: None,
       down: false,
       trail: VecDeque::new(),
@@ -117,10 +119,61 @@ pub(super) struct Roster {
 }
 
 impl Roster {
-  pub(super) fn reconnecting() -> Self {
-    Self {
-      reconnecting: true,
-      ..Self::default()
+  pub(super) fn reconnecting(&mut self) {
+    self.reconnecting = true;
+    self.holder = None;
+  }
+
+  fn replace_members(&mut self, mut participants: Vec<Participant>) {
+    let previous = std::mem::take(&mut self.members);
+    let mut previous_colors = BTreeMap::new();
+    for member in previous.values() {
+      previous_colors
+        .entry(member.info.agent_id.as_str())
+        .and_modify(|color| *color = None)
+        .or_insert(Some(member.color));
+    }
+    participants.sort_unstable_by(|a, b| {
+      (&a.agent_id, &a.participant_id).cmp(&(&b.agent_id, &b.participant_id))
+    });
+
+    let mut occupied = HashSet::new();
+    let mut pending = Vec::new();
+    let groups = participants.chunk_by(|a, b| a.agent_id == b.agent_id);
+    for (info, unique_label) in
+      groups.flat_map(|group| group.iter().map(move |info| (info, group.len() == 1)))
+    {
+      let same_participant = previous
+        .get(&info.participant_id)
+        .filter(|member| member.info.agent_id == info.agent_id);
+      // A reconnect can replace the participant ID. Reuse an old color by
+      // label only when it identifies exactly one participant on both sides.
+      let prior_color = same_participant.map(|member| member.color).or_else(|| {
+        if unique_label {
+          previous_colors
+            .get(info.agent_id.as_str())
+            .copied()
+            .flatten()
+        } else {
+          None
+        }
+      });
+      if let Some(color) = prior_color.filter(|color| occupied.insert(*color)) {
+        self.members.insert(
+          info.participant_id.clone(),
+          Member::new(info.clone(), color),
+        );
+      } else {
+        pending.push(info);
+      }
+    }
+    for info in pending {
+      let color = available_color(&info.agent_id, &occupied);
+      occupied.insert(color);
+      self.members.insert(
+        info.participant_id.clone(),
+        Member::new(info.clone(), color),
+      );
     }
   }
 
@@ -133,15 +186,23 @@ impl Roster {
         self.own_id = self_id;
         self.holder = None;
         self.reconnecting = false;
-        self.members = participants
-          .into_iter()
-          .map(|p| (p.participant_id.clone(), Member::new(p)))
-          .collect();
+        self.replace_members(participants);
       }
       LiveEvent::Joined { participant } => {
-        self
-          .members
-          .insert(participant.participant_id.clone(), Member::new(participant));
+        let previous = self.members.remove(&participant.participant_id);
+        let color = previous
+          .filter(|member| member.info.agent_id == participant.agent_id)
+          .map_or_else(
+            || {
+              let occupied = self.members.values().map(|member| member.color).collect();
+              available_color(&participant.agent_id, &occupied)
+            },
+            |member| member.color,
+          );
+        self.members.insert(
+          participant.participant_id.clone(),
+          Member::new(participant, color),
+        );
       }
       LiveEvent::Left { participant_id } => {
         self.members.remove(&participant_id);
@@ -167,7 +228,7 @@ impl Roster {
     }
     let painter = ui.painter().with_clip_rect(clip);
     for (id, member) in &self.members {
-      if id != &self.own_id {
+      if !self.reconnecting && id != &self.own_id {
         paint_cursor(ui.ctx(), &painter, video, member, now);
       }
     }
@@ -179,7 +240,7 @@ impl Roster {
     let open = ui
       .data(|data| data.get_temp::<bool>(expanded))
       .unwrap_or(true);
-    let rows_height = if open {
+    let rows_height = if open && !self.reconnecting {
       (self.members.len() as f32 * 20.0 + 2.0).min(available * 0.35)
     } else {
       0.0
@@ -264,10 +325,11 @@ impl Roster {
               egui::vec2(list.available_width(), 20.0),
               egui::Sense::hover(),
             );
-            let color = color(id);
-            list
-              .painter()
-              .circle_filled(row.left_center() + egui::vec2(4.0, 0.0), 3.5, color);
+            list.painter().circle_filled(
+              row.left_center() + egui::vec2(4.0, 0.0),
+              3.5,
+              member.color,
+            );
             let activity = member.activity.and_then(|(label, start)| {
               let remaining = ACTIVITY.checked_sub(now.saturating_duration_since(start))?;
               ui.ctx().request_repaint_after(remaining);
@@ -303,11 +365,34 @@ impl Roster {
   }
 }
 
-fn color(id: &str) -> Color32 {
-  let hash = id.bytes().fold(2_166_136_261u32, |hash, byte| {
+fn available_color(agent_id: &str, occupied: &HashSet<Color32>) -> Color32 {
+  const HUES: u32 = 24;
+  // FNV-1a gives the same preferred hue across viewers and restarts.
+  let hash = agent_id.bytes().fold(2_166_136_261u32, |hash, byte| {
     (hash ^ u32::from(byte)).wrapping_mul(16_777_619)
   });
-  egui::ecolor::Hsva::new((hash % 360) as f32 / 360.0, 0.58, 1.0, 1.0).into()
+  let preferred = hash % HUES;
+  let shade = |hue, saturation, brightness| {
+    Color32::from(egui::ecolor::Hsva::new(
+      hue as f32 / HUES as f32,
+      saturation,
+      brightness,
+      1.0,
+    ))
+  };
+  for brightness in [1.0, 0.87, 0.75, 0.64] {
+    for saturation in [0.58, 0.81, 0.96] {
+      for offset in 0..HUES {
+        // Jump almost halfway around the wheel, visiting every hue once.
+        let hue = (preferred + offset * 11) % HUES;
+        let color = shade(hue, saturation, brightness);
+        if !occupied.contains(&color) {
+          return color;
+        }
+      }
+    }
+  }
+  shade(preferred, 0.58, 1.0)
 }
 
 fn pos(rect: Rect, [x, y]: Point) -> Pos2 {
@@ -317,7 +402,7 @@ fn pos(rect: Rect, [x, y]: Point) -> Pos2 {
 fn paint_cursor(ctx: &egui::Context, painter: &Painter, rect: Rect, member: &Member, now: Instant) {
   let Some(point) = member.point else { return };
   let tip = pos(rect, point);
-  let color = color(&member.info.participant_id);
+  let color = member.color;
   if let Some(elapsed) = member.last_drag.map(|at| now.saturating_duration_since(at))
     && member.trail.len() > 1
     && (member.down || elapsed < TRAIL)
@@ -407,6 +492,89 @@ fn paint_cursor(ctx: &egui::Context, painter: &Painter, rect: Rect, member: &Mem
 mod tests {
   use super::*;
 
+  fn participant(id: &str, label: &str) -> Participant {
+    Participant {
+      participant_id: id.into(),
+      agent_id: label.into(),
+    }
+  }
+
+  #[test]
+  fn collisions_leave_existing_colors_stable_across_joins_leaves_and_reconnects() {
+    let now = Instant::now();
+    let mut roster = Roster::default();
+    let preferred = available_color("writer", &HashSet::new());
+    assert_eq!(preferred, available_color("gamma", &HashSet::new()));
+    roster.apply(
+      LiveEvent::Snapshot {
+        self_id: "local".into(),
+        participants: vec![
+          participant("local", "alpha"),
+          participant("first", "writer"),
+        ],
+      },
+      now,
+    );
+    roster.apply(
+      LiveEvent::Joined {
+        participant: participant("second", "gamma"),
+      },
+      now,
+    );
+    let alternative = roster.members["second"].color;
+    assert_eq!(roster.members["first"].color, preferred);
+    assert_ne!(alternative, preferred);
+
+    roster.reconnecting();
+    roster.apply(
+      LiveEvent::Snapshot {
+        self_id: "local2".into(),
+        participants: vec![
+          participant("second2", "gamma"),
+          participant("first2", "writer"),
+          participant("local2", "alpha"),
+        ],
+      },
+      now,
+    );
+    assert_eq!(roster.members["first2"].color, preferred);
+    assert_eq!(roster.members["second2"].color, alternative);
+    roster.apply(
+      LiveEvent::Left {
+        participant_id: "first2".into(),
+      },
+      now,
+    );
+    assert_eq!(roster.members["second2"].color, alternative);
+  }
+
+  #[test]
+  fn snapshot_colors_are_order_independent_even_when_many_participants_share_a_label() {
+    let now = Instant::now();
+    let mut participants = (0..256)
+      .map(|id| participant(&id.to_string(), "shared-agent"))
+      .collect::<Vec<_>>();
+    let colors = |participants| {
+      let mut roster = Roster::default();
+      roster.apply(
+        LiveEvent::Snapshot {
+          self_id: "0".into(),
+          participants,
+        },
+        now,
+      );
+      roster
+        .members
+        .into_iter()
+        .map(|(id, member)| (id, member.color))
+        .collect::<BTreeMap<_, _>>()
+    };
+    let forward = colors(participants.clone());
+    participants.reverse();
+    assert_eq!(forward, colors(participants));
+    assert_eq!(forward.values().collect::<HashSet<_>>().len(), 256);
+  }
+
   #[test]
   fn turn_owner_can_come_from_another_window_and_new_snapshots_clear_it() {
     let now = Instant::now();
@@ -439,10 +607,7 @@ mod tests {
 
   #[test]
   fn a_positionless_button_action_is_transient_activity() {
-    let mut member = Member::new(Participant {
-      agent_id: "operator".into(),
-      participant_id: "session".into(),
-    });
+    let mut member = Member::new(participant("session", "operator"), Color32::WHITE);
     let now = Instant::now();
     let button = ctream_proto::MouseButton::Left;
     member.apply(LiveAction::ButtonDown { button }, now);
@@ -497,7 +662,7 @@ mod tests {
     assert_eq!(b.scroll.unwrap().0, end);
     assert_eq!(b.activity.unwrap().0, "Edited text");
     assert!(b.trail.is_empty());
-    assert_ne!(color("a"), color("b"));
+    assert_ne!(a.color, b.color);
     roster.apply(
       LiveEvent::Left {
         participant_id: "a".into(),

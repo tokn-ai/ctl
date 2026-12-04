@@ -108,6 +108,8 @@ timeout 90 "$1" --ignored --nocapture --test-threads=1 || {
   cat "$logs/sway" "$logs/gtk"
   exit 1
 }
+CTREAM_TEST_AGENT="$CARGO_TARGET_DIR/debug/ctream-agent" \
+  timeout 90 "$2" --ignored --exact desktop::xvfb::desktop_over_webrtc --nocapture
 
 # In Xvfb, "unix" selects the pathname socket and "local" the abstract socket.
 check_x11_socket :96 unix

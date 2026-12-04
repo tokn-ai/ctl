@@ -7,7 +7,10 @@ import test, { before, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Ctream } from "@tokn-ai/ctream-sdk";
 import { isScreenshot } from "../src/model.ts";
-import { SessionTransport, type Request } from "../src/session-transport.ts";
+import type { Request } from "../src/session-transport.js";
+
+const transportEntry = new URL("../dist/session-transport.js", import.meta.url);
+const {SessionTransport} = await import(transportEntry.href) as typeof import("../src/session-transport.js");
 
 const requestTimeoutMs = 10_000;
 let executable: string;

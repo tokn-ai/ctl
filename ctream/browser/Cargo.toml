@@ -1,0 +1,30 @@
+[package]
+name = "ctream-browser"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+bytes = "1"
+clap.workspace = true
+ctream-agent = { path = "../agent" }
+ctream-client.workspace = true
+ctream-driver.workspace = true
+ctream-driver-codec.workspace = true
+ctream-proto.workspace = true
+hex.workspace = true
+hmac = "0.13"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["fs"] }
+uuid.workspace = true
+webrtc = "0.14.0"
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+if-addrs = { version = "0.14", features = ["link-local"] }

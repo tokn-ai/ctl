@@ -643,6 +643,24 @@ impl Transport for Local {
 }
 
 impl Local {
+  /// Construct an agent or helper process with the transport's host environment.
+  /// The managed Linux agent ships its tools together in a platform directory.
+  pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> io::Result<Command> {
+    let mut command = Command::new(program);
+    command.env_remove("CTREAM_INPUT_DELEGATION");
+    #[cfg(target_os = "linux")]
+    if let Some(tools) = packaged_tools(&self.agent) {
+      let inherited = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
+      let paths = std::iter::once(tools.to_path_buf())
+        .chain(std::env::split_paths(&inherited).filter(|path| path != tools));
+      command.env(
+        "PATH",
+        std::env::join_paths(paths).map_err(io::Error::other)?,
+      );
+    }
+    Ok(command)
+  }
+
   /// Open a host-owned child. A delegated child still obtains admission from
   /// the desktop daemon before touching the selected input backend.
   pub fn open_delegated(
@@ -684,20 +702,10 @@ impl Local {
       // closing its first participant cannot terminate everyone else's room.
       prepare_desktop_daemon(&self.agent)?;
     }
-    let mut command = Command::new(&self.agent);
+    let mut command = self.command(&self.agent)?;
     command.args(arguments);
-    command.env_remove("CTREAM_INPUT_DELEGATION");
     if let Some(key) = delegation {
       command.env("CTREAM_INPUT_DELEGATION", key);
-    }
-    #[cfg(target_os = "linux")]
-    if let Some(tools) = packaged_tools(&self.agent) {
-      let inherited = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
-      let paths = std::iter::once(tools.to_path_buf()).chain(std::env::split_paths(&inherited));
-      command.env(
-        "PATH",
-        std::env::join_paths(paths).map_err(io::Error::other)?,
-      );
     }
     let mut channel = spawn(command)?;
     channel.reader.delegated = delegation.is_some();
@@ -733,6 +741,30 @@ mod tests {
   use super::*;
   #[cfg(unix)]
   use std::io::Write;
+
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn packaged_agent_and_encoder_commands_use_the_same_tool_directory() {
+    let target = AgentTarget::native().unwrap();
+    let tools = target.directory(&std::env::current_dir().unwrap());
+    let local = Local {
+      agent: tools.join(target.agent()),
+    };
+    for program in [local.agent.as_os_str(), std::ffi::OsStr::new("ffmpeg")] {
+      let command = local.command(program).unwrap();
+      let path = command
+        .get_envs()
+        .find_map(|(key, value)| (key == "PATH").then_some(value))
+        .unwrap()
+        .unwrap();
+      assert_eq!(std::env::split_paths(path).next().unwrap(), tools);
+      assert!(
+        command
+          .get_envs()
+          .any(|(key, value)| key == "CTREAM_INPUT_DELEGATION" && value.is_none())
+      );
+    }
+  }
 
   #[test]
   fn local_agent_prefers_a_sibling_then_the_native_bundle_then_path() {

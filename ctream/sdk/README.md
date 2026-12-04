@@ -7,6 +7,11 @@ relative movement from the current pointer. The SDK also exposes keyboard shortc
 accessibility controls. A live watch reports who is connected to that source
 and which actions they take.
 
+For a browser viewer or browser-based agent, use the `@tokn-ai/ctream-sdk/browser`
+entry point and a WebRTC gateway on the display host. It supports LAN/VPN HTTP
+signaling, live video, native-resolution PNGs, and daemon-arbitrated control.
+[Browser setup and SDK example](../browser/README.md)
+
 ## Install from this checkout
 
 Build the CLI on the machine running your TypeScript application and pack the
@@ -22,7 +27,7 @@ In the downstream project, install the resulting tarball. Adjust the relative
 path to your checkout.
 
 ```sh
-pnpm add ../ctl/ctream/sdk/tokn-ai-ctream-sdk-0.1.7.tgz
+pnpm add ../ctl/ctream/sdk/tokn-ai-ctream-sdk-0.1.8.tgz
 ```
 
 Install `ctream-agent` on the display host with

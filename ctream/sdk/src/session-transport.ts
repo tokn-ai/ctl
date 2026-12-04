@@ -1,4 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { type Request, type Success, decodeReply } from "./reply.js";
+export { CtreamActionError, CtreamTurnError, type Request } from "./reply.js";
 
 const REQUEST_LIMIT = 64 * 1024;
 const JSON_LIMIT = 2 * 1024 * 1024;
@@ -8,33 +10,6 @@ const STDERR_LIMIT = 8 * 1024;
 // Rust allows up to 5s for input cleanup followed by 2s for capture cleanup.
 const SHUTDOWN_MS = 10_000;
 const ABORT_GRACE_MS = 1_000;
-
-export type Request = {operation: string} & Record<string, unknown>;
-
-type Success = {result: unknown; action_id?: string};
-
-export class CtreamActionError extends Error {
-  readonly action_id?: string;
-
-  constructor(message: string, action_id?: string) {
-    super(message);
-    this.name = "CtreamActionError";
-    this.action_id = action_id;
-  }
-}
-
-/** The host refused control because input is stopped or a turn is busy or stale. */
-export class CtreamTurnError extends CtreamActionError {
-  readonly code: "busy" | "stale_turn" | "input_stopped";
-  readonly owner_id?: string;
-
-  constructor(message: string, code: CtreamTurnError["code"], owner_id?: string, action_id?: string) {
-    super(message, action_id);
-    this.name = "CtreamTurnError";
-    this.code = code;
-    this.owner_id = owner_id;
-  }
-}
 
 type Child = ChildProcessWithoutNullStreams;
 type Reply = {
@@ -248,25 +223,9 @@ export class SessionTransport {
     try {
       const bytes = Buffer.concat(pending.chunks, pending.size);
       const envelope = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
-      const action_id: unknown = envelope?.action_id;
-      if (action_id !== undefined && (typeof action_id !== "string" ||
-          !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(action_id))) {
-        throw new Error("invalid action ID");
-      }
-      if (envelope?.ok === true && Object.hasOwn(envelope, "result")) {
-        pending.resolve({result: envelope.result, action_id});
-      } else if (envelope?.ok === false && typeof envelope.error === "string") {
-        if (envelope.code === "busy" || envelope.code === "stale_turn" || envelope.code === "input_stopped") {
-          if (envelope.owner_id != null && typeof envelope.owner_id !== "string") {
-            throw new Error("invalid turn owner ID");
-          }
-          pending.reject(new CtreamTurnError(envelope.error, envelope.code, envelope.owner_id ?? undefined, action_id));
-        } else {
-          pending.reject(new CtreamActionError(envelope.error, action_id));
-        }
-      } else {
-        throw new Error("unexpected envelope");
-      }
+      const reply = decodeReply(envelope);
+      if (reply instanceof Error) pending.reject(reply);
+      else pending.resolve(reply);
       this.#pending = undefined;
     } catch (cause) {
       this.#fail(new Error("invalid ctream session reply", {cause}));

@@ -31,6 +31,7 @@ members = [
   "ctream/platform",
   "ctream/cli",
   "ctream/agent",
+  "ctream/browser",
   "ctream/preview",
   "ctream/wayland-input",
   "task/proto",

@@ -50,6 +50,7 @@ unpublished wire formats.
 | `ctream_agent` | 1 | `1.0.1` |
 | `ctream_sdk` | 1 | `1.0.1` |
 | `ctream_daemon` (host-local) | 1 | `1.0.1` |
+| `ctream_browser` | 1 | `1.0.1` |
 
 `ctream_sdk` starts at 1.0.1 (build 1) for local automation clients invoking
 the `ctream` executable. The SDK selects `do TARGET --protocol 1.0.1` and
@@ -1068,6 +1069,15 @@ An older daemon can reject this probe while the session continues to serve
 existing requests. After negotiation, the checkpoint records the lane’s
 required support. A standby that cannot restore it declines the handoff
 before the predecessor switches sessions.
+
+The first `ctream_browser` contract is **1.0.1 (build 1)**. It authenticates
+fully gathered WebRTC offers and answers with the pairing token and binds
+source, access and agent identity. It carries one video track and reliable
+channels for control, source events and original PNG transfers. Browser
+sessions reuse the existing desktop contracts: `ctream_agent` 1.1.22
+(build 22), `ctream_sdk` 1.0.10 (build 10), and `ctream_daemon` 1.0.5
+(build 5). Existing native clients keep their negotiated behavior.
+[Browser wire contract](../ctream/browser/README.md#wire-contract)
 
 Every PR description must state its protocol changes, or **None** when there
 are no changes. Include the previous and new contracts and the compatibility

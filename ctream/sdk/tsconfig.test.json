@@ -4,7 +4,10 @@
     "rootDir": ".",
     "noEmit": true,
     "allowImportingTsExtensions": true,
-    "paths": {"@tokn-ai/ctream-sdk": ["./src/index.ts"]}
+    "paths": {
+      "@tokn-ai/ctream-sdk": ["./src/index.ts"],
+      "@tokn-ai/ctream-sdk/browser": ["./src/browser.ts"]
+    }
   },
-  "include": ["src/**/*.ts", "tests/**/*.mts"]
+  "include": ["src/**/*.ts", "tests/**/*.mts", "examples/**/*.ts"]
 }

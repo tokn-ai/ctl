@@ -51,6 +51,7 @@ struct Registry {
   active: BTreeMap<Uuid, (Opening, Gate)>,
   dormant: BTreeMap<Uuid, SavedLane>,
   starting: BTreeSet<Uuid>,
+  resume_expired: bool,
   legacy: usize,
   delegates: usize,
   reads: usize,
@@ -108,7 +109,11 @@ impl Generation {
   }
 
   fn expire_dormant(&self) {
-    let lanes = std::mem::take(&mut self.registry.lock().unwrap().dormant);
+    let lanes = {
+      let mut registry = self.registry.lock().unwrap();
+      registry.resume_expired = true;
+      std::mem::take(&mut registry.dormant)
+    };
     for (id, _) in lanes {
       checkpoint::abandon(&self.rooms, id);
     }
@@ -348,7 +353,7 @@ async fn peer_closed(reader: &mut (impl AsyncRead + Unpin)) {
 }
 
 enum GuardKind {
-  Starting(Uuid),
+  Starting(Uuid, Option<SavedLane>),
   Active(Uuid, Gate),
   Legacy,
   Delegate,
@@ -364,10 +369,18 @@ impl Drop for Guard<'_> {
   fn drop(&mut self) {
     *self.generation.last_session.lock().unwrap() = tokio::time::Instant::now();
     let mut reg = self.generation.registry.lock().unwrap();
-    match &self.kind {
-      GuardKind::Starting(id) => {
+    match &mut self.kind {
+      GuardKind::Starting(id, saved) => {
         reg.starting.remove(id);
-        checkpoint::abandon(&self.generation.rooms, *id);
+        // A failed resume reply has admitted no application bytes. Let the
+        // same relay try again while the original resumption window is open.
+        if !reg.resume_expired
+          && let Some(saved) = saved.take()
+        {
+          reg.dormant.insert(*id, saved);
+        } else {
+          checkpoint::abandon(&self.generation.rooms, *id);
+        }
       }
       GuardKind::Active(id, gate) => {
         gate.finish();
@@ -553,7 +566,7 @@ pub(super) async fn route(
   };
   let accepted = {
     let mut registry = generation.registry.lock().unwrap();
-    if registry.paused {
+    if registry.paused || (resume && registry.starting.contains(&lane)) {
       Err("pending")
     } else if !resume && registry.full() {
       Err("full")
@@ -577,11 +590,14 @@ pub(super) async fn route(
   };
   let mut guard = Guard {
     generation,
-    kind: GuardKind::Starting(lane),
+    kind: GuardKind::Starting(lane, saved),
   };
   write_json(&mut write, &"ready").await?;
+  let GuardKind::Starting(_, saved) = &mut guard.kind else {
+    unreachable!();
+  };
   let (mut read, mut write) = transport::server(read, write);
-  let (op, state) = match saved {
+  let (op, state) = match saved.take() {
     Some(saved) => (saved.opening, Some(saved.state)),
     None => {
       let op = timeout(IO_TIMEOUT, read_json(&mut read, CONTROL_LIMIT))
@@ -606,6 +622,93 @@ pub(super) async fn route(
     read.confirm_switch().await?;
   }
   result
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_lost_resume_reply_preserves_the_controller_and_its_turn_for_retry() {
+  use tokio::io::AsyncWriteExt as _;
+
+  let predecessor = Generation::default();
+  let lane = Uuid::new_v4();
+  let request = super::Join::new(
+    ctream_proto::Target::X11(0),
+    None,
+    "controller",
+    &Uuid::new_v4().to_string(),
+    false,
+    super::Mode::Authority,
+  )
+  .unwrap();
+  let (member, _, _) =
+    checkpoint::join(predecessor.rooms.clone(), request.clone(), Some(lane)).unwrap();
+  let super::Reply::Ok {
+    value: Some(turn_id),
+  } = member.command(super::Command::Acquire { ttl_ms: 30_000 })
+  else {
+    panic!("controller did not acquire a turn");
+  };
+  let successor = Generation::default();
+  checkpoint::Checkpoint::capture(&predecessor.rooms)
+    .unwrap()
+    .restore(&successor.rooms)
+    .unwrap();
+  successor.registry.lock().unwrap().dormant.insert(
+    lane,
+    SavedLane {
+      opening: Opening::Join(request),
+      state: LaneState::default(),
+    },
+  );
+  let opening = Opening::Lane {
+    format: FORMAT,
+    lane,
+    resume: true,
+  };
+
+  let (server, mut relay) = tokio::io::duplex(1024);
+  write_json(&mut relay, &opening).await.unwrap();
+  drop(relay);
+  assert_eq!(
+    route(server, &successor).await.unwrap_err().kind(),
+    io::ErrorKind::BrokenPipe,
+  );
+  assert_eq!(successor.status().unwrap()["controllers"], 1);
+
+  let (server, mut relay) = tokio::io::duplex(1024);
+  let client = async {
+    write_json(&mut relay, &opening).await.unwrap();
+    let mut relay = BufReader::new(relay);
+    assert_eq!(
+      read_json::<String>(&mut relay, 64)
+        .await
+        .unwrap()
+        .as_deref(),
+      Some("ready")
+    );
+    let mut command = Vec::new();
+    write_json(&mut command, &super::Command::Release { turn_id })
+      .await
+      .unwrap();
+    relay.write_u32_le(command.len() as u32).await.unwrap();
+    relay.write_all(&command).await.unwrap();
+    let length = relay.read_u32_le().await.unwrap();
+    assert!(length > 0 && (length as usize) <= CONTROL_LIMIT);
+    assert_eq!(relay.read_u64_le().await.unwrap(), 1);
+    let mut reply = vec![0; length as usize];
+    relay.read_exact(&mut reply).await.unwrap();
+    assert!(matches!(
+      serde_json::from_slice::<super::Reply>(&reply).unwrap(),
+      super::Reply::Ok { value: None },
+    ));
+  };
+  let (result, ()) = timeout(IO_TIMEOUT, async {
+    tokio::join!(route(server, &successor), client)
+  })
+  .await
+  .unwrap();
+  result.unwrap();
+  assert_eq!(successor.status().unwrap()["controllers"], 0);
 }
 
 #[cfg(test)]

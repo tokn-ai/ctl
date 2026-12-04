@@ -1,6 +1,5 @@
 use crate::process::InputProcess;
-use ctream_driver::{ForwardInput, Result};
-use std::process::Command;
+use ctream_driver::{ForwardInput, Result, wayland_command};
 
 /// Wayland input forwarding through the virtual input helper.
 pub struct Driver;
@@ -22,10 +21,9 @@ impl ForwardInput for Session {
   type Input = InputProcess;
 
   fn input(&self) -> Result<InputProcess> {
-    let mut command = Command::new("ctream-wayland-input");
-    command
-      .env_remove("WAYLAND_SOCKET")
-      .env("WAYLAND_DISPLAY", format!("wayland-{}", self.display));
-    Ok(InputProcess(command))
+    Ok(InputProcess(wayland_command(
+      self.display,
+      "ctream-wayland-input",
+    )))
   }
 }

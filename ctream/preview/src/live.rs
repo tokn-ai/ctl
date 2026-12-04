@@ -120,6 +120,10 @@ struct Subscription {
 }
 
 impl Subscription {
+  fn is_stopped(&self) -> bool {
+    self.state.lock().unwrap().stopped
+  }
+
   fn binding(&self, binding: Binding) {
     self.state.lock().unwrap().binding = binding;
     self.wake.notify_all();
@@ -223,16 +227,36 @@ fn visit_room<T: Transport>(
   state: &Mutex<overlay::Roster>,
   refresh: &impl Fn(),
 ) -> std::io::Result<Duration> {
+  if subscription.is_stopped() {
+    return Err(std::io::ErrorKind::Interrupted.into());
+  }
   let channel = match protocol {
     RoomProtocol::Observer(version) => session.viewer_observer_at_version(label, version),
     RoomProtocol::Turns => session.live_with_turns(label),
     RoomProtocol::Overlay => session.live(label),
   }?;
-  let outbox = Arc::new(Outbox::new(channel.cancellation()));
+  let (mut reader, writer) = channel.split();
+  let (writer, cancellation) = match protocol {
+    RoomProtocol::Observer(_) => {
+      // Stopping an idle observer must close stdin while its reader is blocked.
+      let writer = Mutex::new(Some(writer));
+      let close = Cancellation::new(move || {
+        let writer = writer.lock().unwrap().take();
+        drop(writer);
+      });
+      (None, close)
+    }
+    _ => {
+      let cancel = writer.cancellation();
+      (Some(writer), cancel)
+    }
+  };
+  let outbox = Arc::new(Outbox::new(cancellation));
   if !subscription.attach(outbox.clone()) {
+    drop(writer);
+    outbox.close();
     return Err(std::io::ErrorKind::Interrupted.into());
   }
-  let (mut reader, mut writer) = channel.split();
   let result = (|| {
     let attachment = if matches!(protocol, RoomProtocol::Observer(_)) {
       Some(reader.viewer_attachment()?)
@@ -248,24 +272,19 @@ fn visit_room<T: Transport>(
     }
     state.lock().unwrap().apply(snapshot, joined);
     refresh();
-    // A daemon room only receives host events. Keep the writer attached for
-    // its connection lifetime; older rooms additionally accept viewer hints.
-    let _receive_only = match protocol {
-      RoomProtocol::Observer(_) => Some(writer),
-      _ => {
-        outbox.queue.lock().unwrap().joined = true;
-        let sending = outbox.clone();
-        thread::spawn(move || {
-          while let Some(action) = sending.next() {
-            if writer.publish(&action).is_err() {
-              break;
-            }
+    // Older rooms additionally accept viewer hints.
+    if let Some(mut writer) = writer {
+      outbox.queue.lock().unwrap().joined = true;
+      let sending = outbox.clone();
+      thread::spawn(move || {
+        while let Some(action) = sending.next() {
+          if writer.publish(&action).is_err() {
+            break;
           }
-          sending.close();
-        });
-        None
-      }
-    };
+        }
+        sending.close();
+      });
+    }
     while let Ok(Some(event)) = reader.next_event() {
       state.lock().unwrap().apply(event, Instant::now());
       refresh();
@@ -307,7 +326,7 @@ impl Live {
       let label = viewer_id();
       let mut joined_before = false;
       let mut delay = INITIAL_DELAY;
-      while !subscription.state.lock().unwrap().stopped {
+      while !subscription.is_stopped() {
         for protocol in [
           RoomProtocol::Observer(ctream_proto::MOUSE_GESTURE_VERSION),
           RoomProtocol::Observer(ctream_proto::EXTENDED_INPUT_VERSION),
@@ -345,7 +364,7 @@ impl Live {
         if !joined_before {
           break;
         }
-        *state.lock().unwrap() = overlay::Roster::reconnecting();
+        state.lock().unwrap().reconnecting();
         refresh();
         if !subscription.wait_for_retry(delay) {
           break;
@@ -377,6 +396,170 @@ impl Drop for Live {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use ctream_client::{Client, transport::Channel};
+  use std::{
+    io::{self, Read, Write},
+    sync::mpsc,
+  };
+
+  const TIMEOUT: Duration = Duration::from_secs(2);
+
+  struct ObserverReader {
+    events: &'static [u8],
+    reading: mpsc::Sender<()>,
+    stdin: mpsc::Receiver<()>,
+  }
+
+  impl Read for ObserverReader {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+      if !self.events.is_empty() {
+        return self.events.read(output);
+      }
+      let _ = self.reading.send(());
+      match self.stdin.recv_timeout(TIMEOUT) {
+        Err(mpsc::RecvTimeoutError::Disconnected) => Ok(0),
+        _ => Err(io::Error::new(io::ErrorKind::TimedOut, "stdin still open")),
+      }
+    }
+  }
+
+  struct ObserverWriter {
+    _stdin: mpsc::Sender<()>,
+    events: mpsc::Sender<&'static str>,
+  }
+
+  impl Drop for ObserverWriter {
+    fn drop(&mut self) {
+      let _ = self.events.send("stdin closed");
+    }
+  }
+
+  impl Write for ObserverWriter {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+      panic!("viewer observer is read-only");
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+      Ok(())
+    }
+  }
+
+  struct OpenGate {
+    entered: mpsc::Sender<()>,
+    proceed: mpsc::Receiver<()>,
+  }
+
+  struct ObserverTransport {
+    channel: Mutex<Option<Channel<ObserverReader, ObserverWriter>>>,
+    gate: Mutex<Option<OpenGate>>,
+  }
+
+  impl Transport for ObserverTransport {
+    type Reader = ObserverReader;
+    type Writer = ObserverWriter;
+
+    fn open(&self, _: &[String]) -> io::Result<Channel<Self::Reader, Self::Writer>> {
+      if let Some(gate) = self.gate.lock().unwrap().take() {
+        gate.entered.send(()).unwrap();
+        gate
+          .proceed
+          .recv_timeout(TIMEOUT)
+          .map_err(io::Error::other)?;
+      }
+      Ok(self.channel.lock().unwrap().take().unwrap())
+    }
+  }
+
+  struct ObserverRun {
+    worker: thread::JoinHandle<io::Result<Duration>>,
+    reading: mpsc::Receiver<()>,
+    events: mpsc::Receiver<&'static str>,
+  }
+
+  impl ObserverRun {
+    fn start(subscription: Arc<Subscription>, gate: Option<OpenGate>) -> Self {
+      let (stdin, eof) = mpsc::channel();
+      let (reading, blocked) = mpsc::channel();
+      let (events, observed) = mpsc::channel();
+      let cancelled = events.clone();
+      let channel = Channel {
+        reader: ObserverReader {
+          events: concat!(
+            "00000000-0000-0000-0000-000000000000\n",
+            r#"{"type":"snapshot","self_id":"viewer","participants":[{"participant_id":"viewer","agent_id":"viewer"}]}"#,
+            "\n",
+          )
+          .as_bytes(),
+          reading,
+          stdin: eof,
+        },
+        writer: ObserverWriter {
+          _stdin: stdin,
+          events,
+        },
+        cancellation: Cancellation::new(move || {
+          let _ = cancelled.send("transport cancelled");
+        }),
+      };
+      let session = Client::new(ObserverTransport {
+        channel: Mutex::new(Some(channel)),
+        gate: Mutex::new(gate),
+      })
+      .session(ctream_proto::Target::X11(0), None);
+      let worker = thread::spawn(move || {
+        visit_room(
+          &session,
+          "viewer",
+          RoomProtocol::Observer(ctream_proto::DAEMON_VERSION),
+          &subscription,
+          &Mutex::default(),
+          &|| {},
+        )
+      });
+      Self {
+        worker,
+        reading: blocked,
+        events: observed,
+      }
+    }
+  }
+
+  #[test]
+  fn stopping_an_idle_observer_closes_stdin_before_transport_cleanup() {
+    let subscription = Arc::new(Subscription::default());
+    let observer = ObserverRun::start(subscription.clone(), None);
+    observer.reading.recv_timeout(TIMEOUT).unwrap();
+    subscription.stop();
+    observer.worker.join().unwrap().unwrap();
+    assert_eq!(
+      observer.events.try_iter().collect::<Vec<_>>(),
+      ["stdin closed", "transport cancelled"]
+    );
+  }
+
+  #[test]
+  fn stopping_during_observer_open_closes_late_stdin_before_cleanup() {
+    let subscription = Arc::new(Subscription::default());
+    let (entered, opening) = mpsc::channel();
+    let (proceed, gate) = mpsc::channel();
+    let observer = ObserverRun::start(
+      subscription.clone(),
+      Some(OpenGate {
+        entered,
+        proceed: gate,
+      }),
+    );
+    opening.recv_timeout(TIMEOUT).unwrap();
+    subscription.stop();
+    proceed.send(()).unwrap();
+    let error = observer.worker.join().unwrap().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert!(observer.reading.try_recv().is_err());
+    assert_eq!(
+      observer.events.try_iter().collect::<Vec<_>>(),
+      ["stdin closed", "transport cancelled"]
+    );
+  }
 
   #[test]
   fn slow_observers_keep_edges_or_leave_and_discard_the_entire_queue() {

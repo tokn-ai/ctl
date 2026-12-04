@@ -52,7 +52,18 @@ impl fmt::Display for OfferError {
 }
 impl std::error::Error for OfferError {}
 
+const MAX_PEERS: u32 = 16;
+
+/// Address family advertised to browsers for the gateway's shared UDP port.
+#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+pub enum MediaFamily {
+  #[default]
+  Ipv4,
+  Ipv6,
+}
+
 pub struct Gateway {
+  media: peer::MediaSocket,
   key: PairingKey,
   shares: Vec<Source>,
   permits: Arc<Semaphore>,
@@ -63,7 +74,12 @@ pub struct Gateway {
 }
 
 impl Gateway {
-  pub fn new(agent: PathBuf, key: PairingKey, shares: Vec<Share>) -> io::Result<Self> {
+  pub async fn new(
+    agent: PathBuf,
+    key: PairingKey,
+    shares: Vec<Share>,
+    media_family: MediaFamily,
+  ) -> io::Result<Self> {
     if shares.is_empty() {
       return Err(io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -84,13 +100,19 @@ impl Gateway {
       })
       .collect::<io::Result<Vec<_>>>()?;
     Ok(Self {
+      media: peer::MediaSocket::bind(media_family).await?,
       key,
       shares,
-      permits: Arc::new(Semaphore::new(16)),
+      permits: Arc::new(Semaphore::new(MAX_PEERS as usize)),
       recent: Mutex::default(),
       stopping: watch::channel(false).0,
       sessions: Mutex::new(JoinSet::new()),
     })
+  }
+
+  /// OS-assigned UDP media port shared by the gateway's live peers.
+  pub fn media_port(&self) -> u16 {
+    self.media.port()
   }
 
   fn source(&self, offer: &Offer) -> Result<Source, OfferError> {
@@ -122,6 +144,9 @@ impl Gateway {
       .clone()
       .try_acquire_owned()
       .map_err(|_| OfferError::AtCapacity)?;
+    if *self.stopping.borrow() {
+      return Err(OfferError::ShuttingDown);
+    }
     {
       let mut recent = self.recent.lock().unwrap();
       recent.retain(|_, expiry| *expiry > now);
@@ -133,29 +158,39 @@ impl Gateway {
       }
       recent.insert(id, offer.expires_at_ms);
     }
-    let (sdp, peer) = peer::accept(&offer.sdp)
+    let (sdp, mut peer) = peer::accept(&offer.sdp, &self.media)
       .await
       .map_err(|_| OfferError::InvalidSdp)?;
-    let answer = self.key.answer(&offer, sdp);
-    let mut sessions = self.sessions.lock().unwrap();
-    if *self.stopping.borrow() {
-      return Err(OfferError::ShuttingDown);
-    }
-    while sessions.try_join_next().is_some() {}
-    let stopping = self.stopping.subscribe();
-    sessions.spawn(async move {
-      let _slot = permit;
-      if let Err(error) = session::run(peer, source, offer.agent_id, stopping).await {
-        eprintln!("ctream-browser: session closed: {error}");
+    {
+      let mut sessions = self.sessions.lock().unwrap();
+      let stopping = self.stopping.subscribe();
+      if !*stopping.borrow() {
+        let answer = self.key.answer(&offer, sdp);
+        while sessions.try_join_next().is_some() {}
+        sessions.spawn(async move {
+          let _slot = permit;
+          if let Err(error) = session::run(peer, source, offer.agent_id, stopping).await {
+            eprintln!("ctream-browser: session closed: {error}");
+          }
+        });
+        return Ok(answer);
       }
-    });
-    Ok(answer)
+    }
+    peer.close().await;
+    Err(OfferError::ShuttingDown)
   }
 
   pub async fn shutdown(&self) {
     self.stopping.send_replace(true);
     let mut sessions = std::mem::take(&mut *self.sessions.lock().unwrap());
     while sessions.join_next().await.is_some() {}
+    // An offer may still be gathering candidates before it enters the session set.
+    let _drained = self
+      .permits
+      .acquire_many(MAX_PEERS)
+      .await
+      .expect("gateway semaphore open");
+    self.media.close().await;
   }
 }
 
@@ -164,8 +199,8 @@ mod tests {
   use super::*;
   use serde_json::Value;
 
-  #[test]
-  fn a_share_grants_only_its_exact_source_and_access() {
+  #[tokio::test]
+  async fn a_share_grants_only_its_exact_source_and_access() {
     let vector: Value =
       serde_json::from_str(include_str!("../tests/signaling-vector.json")).unwrap();
     let mut offer: Offer = serde_json::from_value(vector["offer"].clone()).unwrap();
@@ -178,7 +213,9 @@ mod tests {
         window: offer.window_id.clone(),
         access: Access::View,
       }],
+      MediaFamily::Ipv4,
     )
+    .await
     .unwrap();
     assert!(matches!(gateway.source(&offer), Err(OfferError::Forbidden)));
     offer.access = Access::View;

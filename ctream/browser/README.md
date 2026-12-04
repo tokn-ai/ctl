@@ -22,7 +22,9 @@ ctream-browser --listen "$LISTEN_ADDR" --token-file "$TOKEN_FILE" \
 
 Set `TOKEN_FILE` to a new file path before running the commands. Open the host's HTTP address, enter `:0` and the token, then choose view or control. Enter an agent ID to label your actions, or leave it blank for an assigned ID. The viewer applies clicks and drags on pointer release. Scroll over the video, or focus it to send text and shortcuts. Participants' actions appear over the picture. **Save original PNG** captures the selected source at its native resolution.
 
-Repeat `--view TARGET[/WINDOW_ID]` or `--control TARGET[/WINDOW_ID]` to configure exact shares. A window grant covers only that window. A display grant selects the whole display. Use an ID from the host's `ctream windows TARGET --json` output. Each token holder can request any share and permission enabled on that gateway. Use separate gateway instances/tokens for different groups of grants. The listener defaults to loopback. ICE also needs direct UDP reachability between browser and host.
+Repeat `--view TARGET[/WINDOW_ID]` or `--control TARGET[/WINDOW_ID]` to configure exact shares. A window grant covers only that window. A display grant selects the whole display. Use an ID from the host's `ctream windows TARGET --json` output. Each token holder can request any share and permission enabled on that gateway. Use separate gateway instances/tokens for different groups of grants. The HTTP signaling listener defaults to loopback. To reach it from another machine, run `ssh -L 8787:127.0.0.1:8787 HOST` and open `http://127.0.0.1:8787` in the browser.
+
+All sources and viewers on one gateway share one UDP media port. The OS assigns it at startup, and the gateway prints it alongside the HTTP address. Each signed answer advertises host ICE addresses with that port. The gateway advertises IPv4 by default. Use `--media-family ipv6` for an IPv6 LAN or VPN. The browser needs a direct route to one of the advertised addresses. With SSH forwarding, HTTP goes through the tunnel and WebRTC goes directly to the gateway’s UDP port. Restarting the gateway can assign a different port.
 
 ## Integrate the TypeScript SDK
 

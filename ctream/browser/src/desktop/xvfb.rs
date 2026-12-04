@@ -2,7 +2,10 @@
 //! Xvfb display and CTREAM_TEST_AGENT pointing at the matching ctream-agent.
 use super::Source;
 use crate::{
-  peer::tests::{caller, connect, messages},
+  peer::{
+    MediaSocket,
+    tests::{caller, connect, messages, open_channels},
+  },
   session,
 };
 use ctream_proto::{Target, live::LiveEvent};
@@ -103,13 +106,9 @@ async fn desktop_over_webrtc() {
     window: None,
     allow_control: true,
   };
+  let socket = MediaSocket::bind(crate::MediaFamily::Ipv4).await.unwrap();
   let pc = caller().await;
-  let control = pc
-    .create_data_channel("ctream.control", None)
-    .await
-    .unwrap();
-  let events = pc.create_data_channel("ctream.events", None).await.unwrap();
-  let bulk = pc.create_data_channel("ctream.bulk", None).await.unwrap();
+  let [control, events, bulk] = open_channels(&pc).await;
   let (mut replies, mut overlay, mut png) =
     (messages(&control), messages(&events), messages(&bulk));
   let (tracks, mut incoming) = mpsc::channel(1);
@@ -117,7 +116,7 @@ async fn desktop_over_webrtc() {
     tracks.try_send(track).unwrap();
     Box::pin(async {})
   }));
-  let host = connect(&pc).await;
+  let host = connect(&pc, &socket).await;
   let (shutdown, stop) = watch::channel(false);
   let running = tokio::spawn(session::run(
     host,
@@ -256,4 +255,5 @@ async fn desktop_over_webrtc() {
     .unwrap()
     .unwrap();
   pc.close().await.unwrap();
+  socket.close().await;
 }

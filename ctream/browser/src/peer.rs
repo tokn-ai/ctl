@@ -1,6 +1,7 @@
 //! One authenticated browser offer owns one ICE/DTLS connection, video track, and SCTP association.
 mod channels;
 mod offer;
+mod socket;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -33,6 +34,7 @@ use webrtc::{
 };
 
 pub use channels::Channels;
+pub(crate) use socket::MediaSocket;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -48,7 +50,7 @@ pub struct Peer {
   pub keyframes: watch::Receiver<u64>,
 }
 
-pub async fn accept(offer_sdp: &str) -> io::Result<(String, Peer)> {
+pub async fn accept(offer_sdp: &str, media_socket: &MediaSocket) -> io::Result<(String, Peer)> {
   let (description, codec) = offer::parse(offer_sdp)?;
   let mut media = MediaEngine::default();
   media
@@ -57,6 +59,7 @@ pub async fn accept(offer_sdp: &str) -> io::Result<(String, Peer)> {
   let interceptors =
     register_default_interceptors(Registry::new(), &mut media).map_err(io::Error::other)?;
   let mut settings = SettingEngine::default();
+  media_socket.configure(&mut settings)?;
   settings.set_include_loopback_candidate(true);
   // Browsers may conceal their own LAN addresses using mDNS, including on plain HTTP.
   settings.set_ice_multicast_dns_mode(MulticastDnsMode::QueryOnly);

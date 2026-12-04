@@ -1,15 +1,26 @@
 use super::*;
+use crate::MediaFamily;
 use bytes::Bytes;
+use std::net::{IpAddr, Ipv6Addr, UdpSocket};
 use webrtc::{
   data_channel::{
     RTCDataChannel, data_channel_init::RTCDataChannelInit, data_channel_message::DataChannelMessage,
+  },
+  ice::{
+    candidate::{Candidate, candidate_base::unmarshal_candidate},
+    network_type::NetworkType,
   },
   media::Sample,
   peer_connection::sdp::session_description::RTCSessionDescription,
 };
 
 pub(crate) async fn caller() -> Arc<RTCPeerConnection> {
+  caller_with_networks(vec![NetworkType::Udp4, NetworkType::Udp6]).await
+}
+
+async fn caller_with_networks(networks: Vec<NetworkType>) -> Arc<RTCPeerConnection> {
   let mut settings = SettingEngine::default();
+  settings.set_network_types(networks);
   settings.set_include_loopback_candidate(true);
   settings.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
   let mut media = MediaEngine::default();
@@ -42,8 +53,8 @@ async fn offer(pc: &RTCPeerConnection) -> String {
   pc.local_description().await.unwrap().sdp
 }
 
-pub(crate) async fn connect(pc: &RTCPeerConnection) -> Peer {
-  let (answer, host) = accept(&offer(pc).await).await.unwrap();
+pub(crate) async fn connect(pc: &RTCPeerConnection, socket: &MediaSocket) -> Peer {
+  let (answer, host) = accept(&offer(pc).await, socket).await.unwrap();
   assert!(answer.lines().any(|l| l == "a=sendonly"));
   let answer = RTCSessionDescription::answer(answer).unwrap();
   let session = answer.unmarshal().unwrap();
@@ -62,6 +73,36 @@ pub(crate) async fn connect(pc: &RTCPeerConnection) -> Peer {
   host
 }
 
+async fn check_answer_candidates(pc: &RTCPeerConnection, network: NetworkType, port: u16) {
+  let answer = pc.remote_description().await.unwrap();
+  let mut candidates = answer
+    .sdp
+    .lines()
+    .filter_map(|line| line.strip_prefix("a=candidate:"))
+    .peekable();
+  assert!(
+    candidates.peek().is_some(),
+    "gateway must advertise a media candidate"
+  );
+  for candidate in candidates {
+    let candidate = unmarshal_candidate(candidate).unwrap();
+    assert_eq!(candidate.network_type(), network);
+    let address = candidate.address().parse::<IpAddr>().unwrap();
+    assert!(!address.is_unspecified());
+    assert_eq!(candidate.port(), port);
+  }
+}
+
+pub(crate) async fn open_channels(pc: &RTCPeerConnection) -> [Arc<RTCDataChannel>; 3] {
+  [
+    pc.create_data_channel("ctream.control", None)
+      .await
+      .unwrap(),
+    pc.create_data_channel("ctream.events", None).await.unwrap(),
+    pc.create_data_channel("ctream.bulk", None).await.unwrap(),
+  ]
+}
+
 pub(crate) fn messages(dc: &RTCDataChannel) -> mpsc::Receiver<DataChannelMessage> {
   let (tx, rx) = mpsc::channel(8);
   dc.on_message(Box::new(move |msg| {
@@ -72,20 +113,13 @@ pub(crate) fn messages(dc: &RTCDataChannel) -> mpsc::Receiver<DataChannelMessage
 }
 
 #[tokio::test]
-async fn loopback_exchanges_video_feedback_commands_events_and_png_chunks() {
+async fn shared_udp_port_isolates_peers_and_keeps_streaming_after_one_leaves() {
+  let socket = MediaSocket::bind(MediaFamily::Ipv4).await.unwrap();
+  let first = caller_with_networks(vec![NetworkType::Udp4]).await;
+  let [first_control, _first_events, _first_bulk] = open_channels(&first).await;
+  let mut first_replies = messages(&first_control);
   let caller = caller().await;
-  let control = caller
-    .create_data_channel("ctream.control", None)
-    .await
-    .unwrap();
-  let events = caller
-    .create_data_channel("ctream.events", None)
-    .await
-    .unwrap();
-  let bulk = caller
-    .create_data_channel("ctream.bulk", None)
-    .await
-    .unwrap();
+  let [control, events, bulk] = open_channels(&caller).await;
   let (mut replies, mut overlay, mut png) =
     (messages(&control), messages(&events), messages(&bulk));
   let (tracks, mut incoming) = mpsc::channel(1);
@@ -93,9 +127,36 @@ async fn loopback_exchanges_video_feedback_commands_events_and_png_chunks() {
     tracks.try_send(track).unwrap();
     Box::pin(async {})
   }));
-  let mut host = connect(&caller).await;
-  let channels = host.ready().await.unwrap();
-  timeout(Duration::from_secs(8), async {
+  let (mut first_host, mut host) =
+    tokio::join!(connect(&first, &socket), connect(&caller, &socket));
+  assert_ne!(socket.port(), 0);
+  check_answer_candidates(&first, NetworkType::Udp4, socket.port()).await;
+  check_answer_candidates(&caller, NetworkType::Udp4, socket.port()).await;
+  let (first_channels, channels) = tokio::try_join!(first_host.ready(), host.ready()).unwrap();
+  timeout(Duration::from_secs(15), async {
+    first_control.send_text("first input").await.unwrap();
+    control.send_text("second input").await.unwrap();
+    assert_eq!(
+      first_host.requests.recv().await.as_deref(),
+      Some("first input")
+    );
+    assert_eq!(host.requests.recv().await.as_deref(), Some("second input"));
+    first_channels
+      .send_control("first result".into())
+      .await
+      .unwrap();
+    channels.send_control("second result".into()).await.unwrap();
+    assert_eq!(
+      first_replies.recv().await.unwrap().data.as_ref(),
+      b"first result"
+    );
+    assert_eq!(
+      replies.recv().await.unwrap().data.as_ref(),
+      b"second result"
+    );
+    first_host.close().await;
+    first.close().await.unwrap();
+
     control.send_text("input").await.unwrap();
     assert_eq!(host.requests.recv().await.as_deref(), Some("input"));
     channels.send_control("result".into()).await.unwrap();
@@ -144,10 +205,38 @@ async fn loopback_exchanges_video_feedback_commands_events_and_png_chunks() {
   .unwrap();
   host.close().await;
   caller.close().await.unwrap();
+  socket.close().await;
+}
+
+#[tokio::test]
+async fn ipv6_gateway_exchanges_control_on_advertised_port() {
+  if let Err(error) = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)) {
+    eprintln!("skipping IPv6 loopback test: could not bind [::1]: {error}");
+    return;
+  }
+  let socket = MediaSocket::bind(MediaFamily::Ipv6).await.unwrap();
+  let pc = caller_with_networks(vec![NetworkType::Udp6]).await;
+  let [control, _events, _bulk] = open_channels(&pc).await;
+  let mut replies = messages(&control);
+  let mut host = connect(&pc, &socket).await;
+  check_answer_candidates(&pc, NetworkType::Udp6, socket.port()).await;
+  let channels = host.ready().await.unwrap();
+  timeout(Duration::from_secs(8), async {
+    control.send_text("ipv6 input").await.unwrap();
+    assert_eq!(host.requests.recv().await.as_deref(), Some("ipv6 input"));
+    channels.send_control("ipv6 reply".into()).await.unwrap();
+    assert_eq!(replies.recv().await.unwrap().data.as_ref(), b"ipv6 reply");
+  })
+  .await
+  .unwrap();
+  host.close().await;
+  pc.close().await.unwrap();
+  socket.close().await;
 }
 
 #[tokio::test]
 async fn invalid_channel_never_reaches_ready() {
+  let socket = MediaSocket::bind(MediaFamily::Ipv4).await.unwrap();
   let caller = caller().await;
   caller
     .create_data_channel(
@@ -159,11 +248,12 @@ async fn invalid_channel_never_reaches_ready() {
     )
     .await
     .unwrap();
-  let mut host = connect(&caller).await;
+  let mut host = connect(&caller, &socket).await;
   assert_eq!(
     host.ready().await.err().unwrap().kind(),
     io::ErrorKind::ConnectionAborted
   );
   host.close().await;
   caller.close().await.unwrap();
+  socket.close().await;
 }

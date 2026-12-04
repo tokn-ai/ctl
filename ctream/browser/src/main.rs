@@ -7,7 +7,7 @@ use axum::{
   routing::{get, post},
 };
 use clap::Parser;
-use ctream_browser::{Access, Gateway, Offer, OfferError, PairingKey, Share};
+use ctream_browser::{Access, Gateway, MediaFamily, Offer, OfferError, PairingKey, Share};
 use ctream_client::transport::Local;
 use ctream_proto::Target;
 use std::{
@@ -37,6 +37,9 @@ struct Options {
   /// HTTP signaling address. Bind a reachable LAN or VPN interface for remote browsers.
   #[arg(long, default_value = "127.0.0.1:8787")]
   listen: SocketAddr,
+  /// Address family for direct WebRTC media, independent of HTTP signaling.
+  #[arg(long, value_enum, default_value_t = MediaFamily::default())]
+  media_family: MediaFamily,
   /// Local ctream-agent executable. Defaults to normal ctream local discovery.
   #[arg(long)]
   agent: Option<PathBuf>,
@@ -113,11 +116,15 @@ async fn main() -> io::Result<()> {
     .map(|s| share(s, Access::View))
     .chain(options.control.iter().map(|s| share(s, Access::Control)))
     .collect::<io::Result<_>>()?;
-  let gateway = Arc::new(Gateway::new(
-    options.agent.unwrap_or_else(|| Local::default().agent),
-    key,
-    shares,
-  )?);
+  let gateway = Arc::new(
+    Gateway::new(
+      options.agent.unwrap_or_else(|| Local::default().agent),
+      key,
+      shares,
+      options.media_family,
+    )
+    .await?,
+  );
   let mut app = Router::new().route("/offer", post(answer));
   if let Some(path) = options.viewer_js {
     let viewer = bytes::Bytes::from(file(&path, 8 * 1024 * 1024).await?);
@@ -140,7 +147,11 @@ async fn main() -> io::Result<()> {
     .layer(DefaultBodyLimit::max(256 * 1024))
     .with_state(gateway.clone());
   let listener = tokio::net::TcpListener::bind(options.listen).await?;
-  eprintln!("ctream-browser listening on {}", listener.local_addr()?);
+  eprintln!(
+    "ctream-browser signaling on {}, WebRTC on UDP port {}",
+    listener.local_addr()?,
+    gateway.media_port()
+  );
   let stop = gateway.clone();
   let result = axum::serve(listener, app)
     .with_graceful_shutdown(async move {

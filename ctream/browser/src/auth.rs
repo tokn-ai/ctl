@@ -183,7 +183,7 @@ mod tests {
   }
   #[tokio::test]
   async fn only_authenticated_authorized_offers_consume_replay_slots() {
-    use crate::{Gateway, OfferError, Share};
+    use crate::{Gateway, MediaFamily, OfferError, Share};
     let vector: Value =
       serde_json::from_str(include_str!("../tests/signaling-vector.json")).unwrap();
     let key = PairingKey::from_hex(vector["token_hex"].as_str().unwrap()).unwrap();
@@ -203,7 +203,9 @@ mod tests {
         window: Some("x11-1".into()),
         access: Access::Control,
       }],
+      MediaFamily::Ipv4,
     )
+    .await
     .unwrap();
     let mut forged = signed(":0");
     forged.access = Access::View;

@@ -75,6 +75,26 @@ impl Drop for MediaSocket {
   }
 }
 
+#[cfg(windows)]
+pub(super) fn windows_interfaces() -> io::Result<webrtc::util::vnet::net::Net> {
+  use std::collections::BTreeMap;
+  use webrtc::util::vnet::{interface::Interface, net::Net};
+
+  // webrtc-util 0.12 reads Windows IPv6 addresses as native-endian u16s.
+  // Supply addresses from their network-order bytes while keeping real OS sockets.
+  let mut addresses = BTreeMap::<_, Vec<_>>::new();
+  for interface in if_addrs::get_if_addrs()? {
+    let ip = interface.ip();
+    addresses.entry(interface.name).or_default().push(ip.into());
+  }
+  Ok(Net::Ifs(
+    addresses
+      .into_iter()
+      .map(|(name, ips)| Interface::new(name, ips))
+      .collect(),
+  ))
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

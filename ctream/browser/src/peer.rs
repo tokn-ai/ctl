@@ -50,6 +50,19 @@ pub struct Peer {
   pub keyframes: watch::Receiver<u64>,
 }
 
+fn ice_settings(mdns: MulticastDnsMode) -> io::Result<SettingEngine> {
+  let mut settings = SettingEngine::default();
+  settings.set_include_loopback_candidate(true);
+  settings.set_ice_multicast_dns_mode(mdns);
+  // A link-local IPv6 candidate needs a scope ID that host SDP cannot convey.
+  settings.set_ip_filter(Box::new(
+    |ip| !matches!(ip, std::net::IpAddr::V6(ip) if ip.is_unicast_link_local()),
+  ));
+  #[cfg(windows)]
+  settings.set_vnet(Some(Arc::new(socket::windows_interfaces()?)));
+  Ok(settings)
+}
+
 pub async fn accept(offer_sdp: &str, media_socket: &MediaSocket) -> io::Result<(String, Peer)> {
   let (description, codec) = offer::parse(offer_sdp)?;
   let mut media = MediaEngine::default();
@@ -58,11 +71,9 @@ pub async fn accept(offer_sdp: &str, media_socket: &MediaSocket) -> io::Result<(
     .map_err(io::Error::other)?;
   let interceptors =
     register_default_interceptors(Registry::new(), &mut media).map_err(io::Error::other)?;
-  let mut settings = SettingEngine::default();
-  media_socket.configure(&mut settings)?;
-  settings.set_include_loopback_candidate(true);
   // Browsers may conceal their own LAN addresses using mDNS, including on plain HTTP.
-  settings.set_ice_multicast_dns_mode(MulticastDnsMode::QueryOnly);
+  let mut settings = ice_settings(MulticastDnsMode::QueryOnly)?;
+  media_socket.configure(&mut settings)?;
   let api = APIBuilder::new()
     .with_media_engine(media)
     .with_interceptor_registry(interceptors)

@@ -19,10 +19,8 @@ pub(crate) async fn caller() -> Arc<RTCPeerConnection> {
 }
 
 async fn caller_with_networks(networks: Vec<NetworkType>) -> Arc<RTCPeerConnection> {
-  let mut settings = SettingEngine::default();
+  let mut settings = ice_settings(MulticastDnsMode::Disabled).unwrap();
   settings.set_network_types(networks);
-  settings.set_include_loopback_candidate(true);
-  settings.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
   let mut media = MediaEngine::default();
   media.register_default_codecs().unwrap();
   let pc = APIBuilder::new()
@@ -75,22 +73,23 @@ pub(crate) async fn connect(pc: &RTCPeerConnection, socket: &MediaSocket) -> Pee
 
 async fn check_answer_candidates(pc: &RTCPeerConnection, network: NetworkType, port: u16) {
   let answer = pc.remote_description().await.unwrap();
-  let mut candidates = answer
+  let candidates = answer
     .sdp
     .lines()
-    .filter_map(|line| line.strip_prefix("a=candidate:"))
-    .peekable();
-  assert!(
-    candidates.peek().is_some(),
-    "gateway must advertise a media candidate"
-  );
+    .filter_map(|line| line.strip_prefix("a=candidate:"));
+  let mut includes_loopback = false;
   for candidate in candidates {
     let candidate = unmarshal_candidate(candidate).unwrap();
     assert_eq!(candidate.network_type(), network);
     let address = candidate.address().parse::<IpAddr>().unwrap();
+    includes_loopback |= address.is_loopback();
     assert!(!address.is_unspecified());
     assert_eq!(candidate.port(), port);
   }
+  assert!(
+    includes_loopback,
+    "gateway must advertise its loopback address"
+  );
 }
 
 pub(crate) async fn open_channels(pc: &RTCPeerConnection) -> [Arc<RTCDataChannel>; 3] {

@@ -2,6 +2,8 @@ mod paced;
 
 use self::paced::LatestFrames;
 use ctream_driver::{CaptureLifetime, CaptureSource, Result};
+#[cfg(target_os = "linux")]
+use std::{collections::VecDeque, io::Read, process::ChildStderr};
 use std::{
   io::{self, Write},
   num::NonZeroUsize,
@@ -17,6 +19,64 @@ impl Drop for RunningProcess {
   fn drop(&mut self) {
     let _ = self.0.kill();
     let _ = self.0.wait();
+  }
+}
+
+#[cfg(target_os = "linux")]
+struct Diagnostics {
+  stderr: Option<ChildStderr>,
+  tail: VecDeque<u8>,
+}
+
+#[cfg(target_os = "linux")]
+impl Diagnostics {
+  // Leave room for the exit status in the daemon's bounded error record.
+  const LIMIT: usize = 3 * 1024;
+
+  fn new(stderr: ChildStderr) -> io::Result<Self> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    fcntl_setfl(&stderr, fcntl_getfl(&stderr)? | OFlags::NONBLOCK)?;
+    Ok(Self {
+      stderr: Some(stderr),
+      tail: VecDeque::with_capacity(Self::LIMIT),
+    })
+  }
+
+  fn drain(&mut self) {
+    let Some(stderr) = &mut self.stderr else {
+      return;
+    };
+    let mut buffer = [0; Self::LIMIT];
+    // A nonblocking pipe with a per-iteration budget cannot hold up capture
+    // cancellation, even when a noisy descendant inherits the write end.
+    for _ in 0..32 {
+      let count = match stderr.read(&mut buffer) {
+        Ok(count) if count > 0 => count,
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
+        _ => {
+          self.stderr = None;
+          return;
+        }
+      };
+      let excess = (self.tail.len() + count).saturating_sub(Self::LIMIT);
+      self.tail.drain(..excess);
+      self.tail.extend(&buffer[..count]);
+    }
+  }
+
+  fn describe(mut self, error: io::Error) -> io::Error {
+    self.drain();
+    let text = String::from_utf8_lossy(self.tail.make_contiguous())
+      .chars()
+      .filter(|&ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+      .collect::<String>();
+    let text = text[text.ceil_char_boundary(text.len().saturating_sub(Self::LIMIT))..].trim();
+    if text.is_empty() {
+      error
+    } else {
+      io::Error::new(error.kind(), format!("{error}: {text}"))
+    }
   }
 }
 
@@ -84,6 +144,8 @@ fn run_child<W: Write + Send>(
   let frames = LatestFrames::default();
   let frames = &frames;
   thread::scope(|scope| {
+    #[cfg(target_os = "linux")]
+    command.stderr(Stdio::piped());
     let mut child = RunningProcess(
       command
         .stdin(Stdio::null())
@@ -99,6 +161,9 @@ fn run_child<W: Write + Send>(
           )
         })?,
     );
+    #[cfg(target_os = "linux")]
+    let mut diagnostics =
+      Diagnostics::new(child.0.stderr.take().expect("piped capture diagnostics"))?;
     let reader = child.0.stdout.take().expect("piped capture output");
     let (copied, finished) = mpsc::channel();
     match delivery {
@@ -120,25 +185,40 @@ fn run_child<W: Write + Send>(
     }
     let mut transfer_complete = false;
     let completed = loop {
-      if !transfer_complete {
+      #[cfg(target_os = "linux")]
+      diagnostics.drain();
+      let transfer_error = if transfer_complete {
+        None
+      } else {
         match finished.try_recv() {
-          Ok(Ok(())) => transfer_complete = true,
-          Ok(Err(error)) => break Err(error),
-          Err(mpsc::TryRecvError::Empty) => {}
+          Ok(Ok(())) => {
+            transfer_complete = true;
+            None
+          }
+          Ok(Err(error)) => Some(error),
+          Err(mpsc::TryRecvError::Empty) => None,
           Err(mpsc::TryRecvError::Disconnected) => {
-            break Err(io::Error::other("capture output worker ended"));
+            Some(io::Error::other("capture output worker ended"))
           }
         }
-      }
+      };
       match child.0.try_wait() {
         Ok(Some(status)) if !status.success() => {
-          break Err(io::Error::other(format!(
-            "capture backend exited with {status}"
-          )));
+          let error = io::Error::other(format!("capture backend exited with {status}"));
+          #[cfg(target_os = "linux")]
+          let error = diagnostics.describe(error);
+          break Err(error);
         }
         Ok(Some(_)) if transfer_complete => break Ok(true),
         Ok(_) => {}
         Err(error) => break Err(error),
+      }
+      // A truncated frame can reach the reader before the child's exit. Keep
+      // the diagnostics from stderr already available without waiting for exit.
+      if let Some(error) = transfer_error {
+        #[cfg(target_os = "linux")]
+        let error = diagnostics.describe(error);
+        break Err(error);
       }
       let poll_interval = if matches!(delivery, Delivery::SampledAtRate(_)) {
         Duration::from_millis(2)
@@ -231,6 +311,48 @@ mod tests {
       io::ErrorKind::NotFound,
     );
     assert!(error.to_string().contains(name));
+  }
+
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn capture_backend_failure_preserves_a_bounded_stderr_tail() {
+    let mut command = Command::new("sh");
+    command.args([
+      "-c",
+      "printf 'discarded prefix\\n' >&2; head -c 131072 /dev/zero >&2; printf '\\033capture target unavailable\\n' >&2; exit 9",
+    ]);
+    let (_keep_open, closed) = mpsc::channel();
+    let error = ProcessCapture::stream(command)
+      .run(&mut io::sink(), &CaptureLifetime::from_receiver(closed))
+      .unwrap_err()
+      .to_string();
+    assert!(error.contains("exit status: 9"));
+    assert!(error.ends_with("capture target unavailable"));
+    assert!(!error.contains("discarded prefix"));
+    assert!(!error.contains('\u{1b}'));
+    assert!(error.len() < 4096);
+  }
+
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn truncated_frames_keep_the_helpers_stderr() {
+    for ending in ["exit 9", "exec sleep 30"] {
+      let mut command = Command::new("sh");
+      command.arg("-c").arg(format!(
+        "printf 'capture target disappeared\\n' >&2; printf x; exec >&-; {ending}"
+      ));
+      let (_keep_open, closed) = mpsc::channel();
+      let mut output = Vec::new();
+      let error = run_child(
+        &mut command,
+        &mut output,
+        &CaptureLifetime::from_receiver(closed),
+        PACED,
+      )
+      .unwrap_err();
+      assert!(output.is_empty());
+      assert!(error.to_string().ends_with("capture target disappeared"));
+    }
   }
 
   #[cfg(target_os = "linux")]

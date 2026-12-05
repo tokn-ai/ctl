@@ -12,6 +12,7 @@ use ctream_proto::{
 mod agent_sync;
 mod audio;
 mod chrome;
+mod diagnostics;
 mod drivers;
 mod fonts;
 mod input;
@@ -62,7 +63,7 @@ struct FrameCounts {
 #[derive(Clone)]
 enum CaptureEnd {
   Finished,
-  Failed(String),
+  Failed(Arc<io::Error>),
 }
 
 struct Preview<T: Transport> {
@@ -128,11 +129,7 @@ impl<T: Transport> Preview<T> {
             }
           }
           Ok(false) => break CaptureEnd::Finished,
-          Err(error) => {
-            break CaptureEnd::Failed(format!(
-              "Capture ended ({error}). See terminal for remote diagnostics."
-            ));
-          }
+          Err(error) => break CaptureEnd::Failed(Arc::new(error)),
         }
       };
       reader.lock().unwrap().end = Some(end);
@@ -179,11 +176,7 @@ impl<T: Transport> Preview<T> {
       }
     }
     if end.is_some() {
-      self.live.take();
-      // Capture and input use independent channels. End control as soon as
-      // capture stops, even if the viewer still has a texture to show.
-      self.input.take();
-      self.capture_lifetime.take();
+      self.stop_capture();
     }
     end
   }
@@ -193,14 +186,18 @@ impl<T: Transport> Preview<T> {
     self.input_error = None;
   }
 
+  fn stop_capture(&mut self) {
+    self.stop_control();
+    self.live = None;
+    self.capture_lifetime = None;
+  }
+
   fn ended(&self) -> bool {
     self.capture_lifetime.is_some() && self.stream.lock().unwrap().end.is_some()
   }
 
   fn ready(&self) -> bool {
-    self.texture.is_some()
-      && self.capture_lifetime.is_some()
-      && self.stream.lock().unwrap().end.is_none()
+    self.frames > 0 && self.capture_lifetime.is_some() && self.stream.lock().unwrap().end.is_none()
   }
 
   fn image_size(&self) -> Option<[u32; 2]> {
@@ -298,14 +295,16 @@ fn run(title: &str, create: eframe::AppCreator<'static>) -> Result<(), Box<dyn s
       .with_min_inner_size([600.0, 460.0]),
     ..Default::default()
   };
-  eframe::run_native(
+  let result = eframe::run_native(
     title,
     options,
     Box::new(move |cc| {
       fonts::install(&cc.egui_ctx);
       create(cc)
     }),
-  )?;
+  );
+  diagnostics::flush();
+  result?;
   Ok(())
 }
 

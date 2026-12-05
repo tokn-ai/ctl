@@ -27,6 +27,7 @@ const CATALOG: &str = concat!(
 #[derive(Default)]
 struct Wire {
   incoming: VecDeque<u8>,
+  failure: Option<io::ErrorKind>,
   eof: bool,
   waiting: bool,
   cancelled: bool,
@@ -73,6 +74,11 @@ impl Record {
     self.wire.lock().unwrap().eof = true;
     self.wake.notify_all();
   }
+
+  fn disconnect(&self) {
+    self.wire.lock().unwrap().failure = Some(io::ErrorKind::ConnectionReset);
+    self.wake.notify_all();
+  }
 }
 
 struct Reader(Arc<Record>);
@@ -83,20 +89,26 @@ impl Read for Reader {
       return Ok(0);
     }
     let mut wire = self.0.wire.lock().unwrap();
-    if wire.incoming.is_empty() && !wire.eof {
+    let waiting = |wire: &Wire| wire.incoming.is_empty() && !wire.eof && wire.failure.is_none();
+    if waiting(&wire) {
       wire.waiting = true;
       let (updated, timeout) = self
         .0
         .wake
-        .wait_timeout_while(wire, DEADLINE, |wire| wire.incoming.is_empty() && !wire.eof)
+        .wait_timeout_while(wire, DEADLINE, |wire| waiting(wire))
         .unwrap();
       wire = updated;
-      if timeout.timed_out() && wire.incoming.is_empty() && !wire.eof {
+      if timeout.timed_out() && waiting(&wire) {
         return Err(io::Error::new(
           io::ErrorKind::TimedOut,
           "mock channel was not closed",
         ));
       }
+    }
+    if wire.incoming.is_empty()
+      && let Some(failure) = wire.failure.take()
+    {
+      return Err(failure.into());
     }
     let count = output.len().min(wire.incoming.len());
     for byte in &mut output[..count] {
@@ -164,7 +176,10 @@ struct Config {
   displays: Option<String>,
   audio_applications: Vec<ctream_proto::AudioApplication>,
   capture_failure: bool,
+  disconnect_on_open: bool,
+  hold_first_frame: bool,
   first_window_closed: bool,
+  broken_window_probe: bool,
   wait_input: bool,
   gates: Vec<(String, String, Arc<Gate>)>,
 }
@@ -271,6 +286,7 @@ impl Transport for Mock {
         br#"[{"id":"macos-31-42","title":"Mac fixture","app_id":"fixture"}]"#.to_vec(),
         true,
       ),
+      "windows" if config.broken_window_probe => (b"window listing unavailable".to_vec(), true),
       "windows" if target == "windows-1" && config.first_window_closed => (b"[]".to_vec(), true),
       "windows" => (
         format!(
@@ -319,6 +335,9 @@ impl Transport for Mock {
       ),
       "capture-with-driver" if config.capture_failure => (b"backend unavailable\n".to_vec(), true),
       "capture-with-driver" => {
+        if std::mem::take(&mut config.disconnect_on_open) {
+          return Err(io::ErrorKind::ConnectionReset.into());
+        }
         let driver = if arguments[3] == "auto" {
           if target == "macos" {
             "macos.screencapturekit"
@@ -342,6 +361,7 @@ impl Transport for Mock {
       operation,
       "capture" | "capture-window" | "capture-with-driver" | "viewer-capture"
     ) && !eof
+      && !config.hold_first_frame
     {
       incoming.extend_from_slice(if target == "windows-2" {
         b"P6\n3 1\n255\nabcdefghi"
@@ -926,6 +946,7 @@ fn deferred_viewer_uploads_new_frames_without_another_setup_pass() {
 
   // A closed source must also restore setup if the viewer gets no paint pass.
   while repaints.try_recv().is_ok() {}
+  mock.0.config.lock().unwrap().first_window_closed = true;
   capture.finish();
   wait_for_repaint(egui::ViewportId::ROOT, &|| {
     stream.lock().unwrap().end.is_some()
@@ -936,7 +957,18 @@ fn deferred_viewer_uploads_new_frames_without_another_setup_pass() {
     .entry(egui::ViewportId::ROOT)
     .or_default()
     .occluded = Some(true);
-  let logic = ctx.run_logic(&setup, |ctx| app.logic(ctx));
+  let deadline = Instant::now() + DEADLINE;
+  let logic = loop {
+    let logic = ctx.run_logic(&setup, |ctx| app.logic(ctx));
+    if !app.is_viewing() {
+      break logic;
+    }
+    assert!(
+      Instant::now() < deadline,
+      "closed source must restore setup"
+    );
+    thread::sleep(Duration::from_millis(2));
+  };
   assert!(
     logic.viewport_commands[&egui::ViewportId::ROOT]
       .contains(&egui::ViewportCommand::Visible(true))
@@ -1111,9 +1143,19 @@ fn closed_remote_window_closes_the_viewer_and_refreshes_setup() {
   mock.0.config.lock().unwrap().first_window_closed = true;
   capture.finish();
   wait_for_capture_end(&viewer);
-  let closed = native_frame(&mut viewer, &ctx, raw(Vec::new()), raw(Vec::new()));
+  let deadline = Instant::now() + DEADLINE;
+  let closed = loop {
+    let frame = native_frame(&mut viewer, &ctx, raw(Vec::new()), raw(Vec::new()));
+    if !viewer.viewing {
+      break frame;
+    }
+    assert!(
+      Instant::now() < deadline,
+      "missing window should close the viewer"
+    );
+    thread::sleep(Duration::from_millis(2));
+  };
   assert!(!viewer.viewing && viewer.stats.is_none() && viewer.preview.is_none());
-  assert!(closed.viewport(viewer_id()).is_none());
   for expected in [
     egui::ViewportCommand::Visible(true),
     egui::ViewportCommand::Focus,
@@ -1124,7 +1166,9 @@ fn closed_remote_window_closes_the_viewer_and_refreshes_setup() {
         .any(|cmd| *cmd == expected)
     );
   }
-  label_center(&closed.root, "CAPTURE DRIVER");
+  let setup = native_frame(&mut viewer, &ctx, raw(Vec::new()), raw(Vec::new()));
+  assert!(setup.viewport(viewer_id()).is_none());
+  label_center(&setup.root, "CAPTURE DRIVER");
   assert!(capture.closed() && capture.cancelled());
   assert!(input.closed() && input.cancelled());
 
@@ -1142,34 +1186,167 @@ fn closed_remote_window_closes_the_viewer_and_refreshes_setup() {
 }
 
 #[test]
-fn display_end_and_truncated_window_frames_keep_the_viewer_open() {
-  for (window, tail, message) in [
-    (false, &b""[..], "Capture ended."),
-    (
-      true,
-      &b"P6\n8 8\n255\na"[..],
-      "See terminal for remote diagnostics.",
-    ),
+fn viewer_recovers_a_disconnected_display_or_an_existing_window() {
+  enum End {
+    DisplayDisconnect,
+    CleanWindowEof,
+    UnconfirmedWindowEof,
+    TruncatedWindowFrame,
+  }
+  for end in [
+    End::DisplayDisconnect,
+    End::CleanWindowEof,
+    End::UnconfirmedWindowEof,
+    End::TruncatedWindowFrame,
   ] {
+    let window = !matches!(end, End::DisplayDisconnect);
     let mock = Mock::default();
     let ctx = egui::Context::default();
     let mut viewer = create(&mock, &ctx, window, "auto");
     poll_until(&mut viewer, &ctx, ready);
     let capture = mock.captures().pop().unwrap();
+    let texture = viewer
+      .preview
+      .as_ref()
+      .unwrap()
+      .texture
+      .as_ref()
+      .unwrap()
+      .id();
     viewer.start(&ctx);
     poll_until(&mut viewer, &ctx, |viewer| {
       viewer.preview.as_ref().unwrap().input.is_some()
     });
     let input = mock.inputs().pop().unwrap();
     native_frame(&mut viewer, &ctx, raw(Vec::new()), raw(Vec::new()));
-    capture.push_frame_bytes(tail);
-    capture.finish();
+    let window_queries = mock.records("windows").len();
+    {
+      let mut config = mock.0.config.lock().unwrap();
+      config.hold_first_frame = true;
+      config.broken_window_probe = matches!(end, End::UnconfirmedWindowEof);
+    }
+    match end {
+      End::DisplayDisconnect => capture.disconnect(),
+      End::CleanWindowEof | End::UnconfirmedWindowEof => capture.finish(),
+      End::TruncatedWindowFrame => {
+        capture.push_frame_bytes(b"P6\n8 8\n255\na");
+        capture.finish();
+      }
+    }
     wait_for_capture_end(&viewer);
     let frame = native_frame(&mut viewer, &ctx, raw(Vec::new()), raw(Vec::new()));
     assert!(viewer.viewing && frame.viewport(viewer_id()).is_some());
-    assert!(viewer.preview_error.as_deref().unwrap().contains(message));
+    assert!(viewer.preview_error.is_some());
+    assert!(!ready(&viewer));
+    rendered_image(frame.child(), texture);
     assert!(input.closed() && input.cancelled());
+    assert!(capture.closed() && capture.cancelled());
+
+    poll_until(&mut viewer, &ctx, |_| mock.captures().len() == 2);
+    let reopened = mock.captures().pop().unwrap();
+    assert_eq!(capture.arguments, reopened.arguments);
+    if matches!(end, End::CleanWindowEof | End::UnconfirmedWindowEof) {
+      assert!(mock.records("windows").len() > window_queries);
+    }
+    let frame = native_frame(&mut viewer, &ctx, raw(Vec::new()), raw(Vec::new()));
+    assert!(viewer.viewing && frame.viewport(viewer_id()).is_some());
+    assert!(!ready(&viewer));
+    rendered_image(frame.child(), texture);
+    assert_eq!(mock.inputs().len(), 1);
+
+    reopened.push_frame();
+    poll_until(&mut viewer, &ctx, |viewer| {
+      ready(viewer) && viewer.preview.as_ref().unwrap().input.is_some()
+    });
+    assert!(viewer.viewing && viewer.preview_error.is_none());
+    assert_eq!(mock.inputs().len(), 2);
+    assert!(!mock.inputs()[1].cancelled());
+    assert_eq!(
+      viewer.selected_window.as_deref(),
+      window.then_some("window-1")
+    );
   }
+}
+
+#[test]
+fn setup_retries_a_transient_capture_open_failure() {
+  let mock = Mock::default();
+  mock.0.config.lock().unwrap().disconnect_on_open = true;
+  let ctx = egui::Context::default();
+  let mut viewer = create(&mock, &ctx, false, "windows.dxgi");
+  poll_until(&mut viewer, &ctx, |viewer| viewer.preview_error.is_some());
+  assert!(!ready(&viewer) && !viewer.viewing);
+  viewer.start(&ctx);
+  assert!(!viewer.viewing);
+
+  poll_until(&mut viewer, &ctx, ready);
+  assert!(!viewer.viewing && viewer.preview_error.is_none());
+  assert!(mock.inputs().is_empty());
+  let capture = mock.captures().pop().unwrap();
+  assert_eq!(capture.operation(), "capture-with-driver");
+  assert_eq!(&capture.arguments[3], "windows.dxgi");
+}
+
+#[test]
+fn setup_drops_a_capture_that_never_delivers_its_first_frame() {
+  let mock = Mock::default();
+  mock.0.config.lock().unwrap().hold_first_frame = true;
+  let ctx = egui::Context::default();
+  let mut viewer = create(&mock, &ctx, false, "auto");
+  poll_until(&mut viewer, &ctx, |viewer| viewer.preview.is_some());
+  assert!(!ready(&viewer));
+  let stalled = mock.captures().pop().unwrap();
+
+  viewer.recovery.deadline = Some(Instant::now());
+  poll_until(&mut viewer, &ctx, |viewer| viewer.preview_error.is_some());
+  assert!(stalled.cancelled() && stalled.closed());
+  assert!(!viewer.viewing && !ready(&viewer));
+  mock.0.config.lock().unwrap().hold_first_frame = false;
+  viewer.preview_after = Instant::now();
+  poll_until(&mut viewer, &ctx, ready);
+  assert_eq!(mock.captures().len(), 2);
+  assert!(viewer.preview_error.is_none() && mock.inputs().is_empty());
+}
+
+#[test]
+fn closing_the_disconnected_viewer_and_switching_source_discards_a_late_retry() {
+  let mock = Mock::default();
+  let ctx = egui::Context::default();
+  let mut viewer = create(&mock, &ctx, false, "auto");
+  poll_until(&mut viewer, &ctx, ready);
+  let original = mock.captures().pop().unwrap();
+  viewer.start(&ctx);
+  poll_until(&mut viewer, &ctx, |viewer| {
+    viewer.preview.as_ref().unwrap().input.is_some()
+  });
+  let input = mock.inputs().pop().unwrap();
+
+  let delayed = mock.delay("capture-with-driver", "windows-1");
+  original.disconnect();
+  poll_until(&mut viewer, &ctx, |_| mock.captures().len() == 2);
+  let retry = mock.captures().pop().unwrap();
+  assert!(viewer.viewing && !ready(&viewer));
+  assert!(input.closed() && input.cancelled());
+
+  viewer.close_viewer(&ctx);
+  assert!(!viewer.viewing);
+  viewer.selected = Some(Target::Windows(2));
+  viewer.load_target(&ctx);
+  assert!(
+    viewer.preview.is_none(),
+    "the old frame belongs to the old source"
+  );
+  delayed.release();
+  poll_until(&mut viewer, &ctx, |viewer| {
+    ready(viewer) && retry.cancelled()
+  });
+
+  let captures = mock.captures();
+  assert_eq!(captures.len(), 3);
+  assert_eq!(captures.last().unwrap().target(), Some("windows-2"));
+  assert!(retry.closed());
+  assert_eq!(viewer.preview.as_ref().unwrap().image_size(), Some([3, 1]));
+  assert_eq!(mock.inputs().len(), 1, "setup must stay view only");
 }
 
 #[test]
@@ -2574,7 +2751,7 @@ fn catalog_and_card_choices_wait_for_display_discovery_before_opening_sources() 
   assert!(viewer.discovery.is_some());
   assert!(viewer.window_mode);
   assert_eq!(viewer.selected, Some(Target::Windows(3)));
-  assert!(viewer.client.is_none() && viewer.requests.is_none());
+  assert!(viewer.window_requests.is_none() && viewer.capture_requests.is_none());
   assert!(viewer.window_query.is_none());
   assert!(mock.records("windows").is_empty() && mock.captures().is_empty());
 
@@ -2583,7 +2760,7 @@ fn catalog_and_card_choices_wait_for_display_discovery_before_opening_sources() 
   click_setup_label(&mut viewer, &ctx, "DXGI");
   assert_eq!(viewer.driver, "windows.dxgi");
   assert!(!viewer.window_mode);
-  assert!(viewer.client.is_none() && viewer.requests.is_none());
+  assert!(viewer.window_requests.is_none() && viewer.capture_requests.is_none());
   assert!(viewer.window_query.is_none());
   assert!(mock.records("windows").is_empty() && mock.captures().is_empty());
   click_setup_label(&mut viewer, &ctx, "WGC");

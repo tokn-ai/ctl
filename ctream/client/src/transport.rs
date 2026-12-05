@@ -484,7 +484,19 @@ impl SshCommand {
     } else {
       command.arg("-T");
       if matches!(self.launcher, SshLauncher::OpenSsh) {
-        command.args(["-C", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--"]);
+        command.args([
+          "-C",
+          "-o",
+          "BatchMode=yes",
+          "-o",
+          "ConnectTimeout=10",
+          // A static window can produce no frames. Let SSH detect a dead peer.
+          "-o",
+          "ServerAliveInterval=10",
+          "-o",
+          "ServerAliveCountMax=3",
+          "--",
+        ]);
       }
       command.arg(&self.destination);
     }
@@ -845,11 +857,14 @@ mod tests {
       ]
     );
     let standard = SshCommand::new("test-host").command(&[]).unwrap();
-    assert!(
-      standard
-        .get_args()
-        .any(|argument| argument == "BatchMode=yes")
-    );
+    let arguments = standard.get_args().collect::<Vec<_>>();
+    for option in [
+      "BatchMode=yes",
+      "ServerAliveInterval=10",
+      "ServerAliveCountMax=3",
+    ] {
+      assert!(arguments.contains(&std::ffi::OsStr::new(option)));
+    }
     assert!(
       SshCommand::new("-oProxyCommand=anything")
         .command(&[])

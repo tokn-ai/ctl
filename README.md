@@ -284,6 +284,10 @@ The viewer syncs the matching agent over the saved SSH route and opens the
 capture setup. Use the WSL endpoint for a Windows desktop. See
 [ctream workspace setup](docs/proposals/0020-ctream.md#workspace-hosts).
 
+The native preview retries a disconnected stream automatically and keeps the
+last frame visible while it reconnects. Its local stream log records attempts,
+failures, and recoveries. [Find the stream log](docs/proposals/0020-ctream.md#native-stream-recovery)
+
 TypeScript agents can keep a display or window session open, read PNG screenshots
 from its capture stream, locate text, and send input locally or over SSH.
 Each client gets an ID such as `otter#7c2a`. Set `agent_id` to supply your own.

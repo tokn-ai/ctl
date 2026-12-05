@@ -34,11 +34,43 @@ struct WindowState {
 struct State {
   windows: HashMap<handle::ExtForeignToplevelHandleV1, WindowState>,
   finished: bool,
-  size: (u32, u32),
-  format: Option<wl_shm::Format>,
-  constraints_ready: bool,
+  constraints: Constraints,
   stopped: bool,
   result: Option<Result<(), WEnum<frame::FailureReason>>>,
+}
+
+#[derive(Default)]
+struct Constraints {
+  current: Option<Buffer>,
+  pending: Buffer,
+}
+
+#[derive(Default)]
+struct Buffer {
+  size: (u32, u32),
+  format: Option<wl_shm::Format>,
+}
+
+impl Constraints {
+  fn receive(&mut self, event: session::Event) {
+    // The compositor can send these events in any order before Done.
+    match event {
+      session::Event::BufferSize { width, height } => self.pending.size = (width, height),
+      session::Event::ShmFormat { format } => {
+        if let WEnum::Value(format @ (wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888)) = format
+        {
+          self.pending.format = Some(format);
+        }
+      }
+      session::Event::DmabufDevice { .. } | session::Event::DmabufFormat { .. } => {}
+      session::Event::Done => {
+        self.current = Some(std::mem::take(&mut self.pending));
+        return;
+      }
+      _ => return,
+    }
+    self.current = None;
+  }
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
@@ -105,18 +137,10 @@ impl Dispatch<session::ExtImageCopyCaptureSessionV1, ()> for State {
     _: &Connection,
     _: &QueueHandle<Self>,
   ) {
-    match event {
-      session::Event::BufferSize { width, height } => {
-        state.size = (width, height);
-        state.format = None;
-        state.constraints_ready = false;
-      }
-      session::Event::ShmFormat {
-        format: WEnum::Value(format @ (wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888)),
-      } => state.format = Some(format),
-      session::Event::Done => state.constraints_ready = true,
-      session::Event::Stopped => state.stopped = true,
-      _ => {}
+    if let session::Event::Stopped = event {
+      state.stopped = true;
+    } else {
+      state.constraints.receive(event);
     }
   }
 }
@@ -182,16 +206,16 @@ pub(super) fn run(id: Option<&str>) -> Result<(), Box<dyn Error>> {
   let mut pixels = Vec::new();
   let mut rgb = Vec::new();
   while !state.stopped && state.windows.contains_key(&window) {
-    if !state.constraints_ready {
+    let Some(constraints) = &state.constraints.current else {
       queue.blocking_dispatch(&mut state)?;
       continue;
-    }
-    let (width, height) = state.size;
+    };
+    let (width, height) = constraints.size;
     let count = width
       .checked_mul(height)
       .filter(|n| *n > 0 && *n <= 32 * 1024 * 1024 && width <= 16384 && height <= 16384)
       .ok_or("invalid capture buffer size")?;
-    let format = state
+    let format = constraints
       .format
       .ok_or("compositor offers no supported RGB shared-memory format")?;
     let file = tempfile::tempfile()?;
@@ -238,4 +262,46 @@ pub(super) fn run(id: Option<&str>) -> Result<(), Box<dyn Error>> {
   }
   session.destroy();
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn applies_complete_constraint_batches_regardless_of_event_order() {
+    let mut constraints = Constraints::default();
+    let shm = |format| session::Event::ShmFormat {
+      format: WEnum::Value(format),
+    };
+    constraints.receive(shm(wl_shm::Format::Xrgb8888));
+    constraints.receive(session::Event::BufferSize {
+      width: 400,
+      height: 300,
+    });
+    assert!(constraints.current.is_none());
+    constraints.receive(session::Event::Done);
+    let first = constraints.current.as_ref().unwrap();
+    assert_eq!(first.size, (400, 300));
+    assert_eq!(first.format, Some(wl_shm::Format::Xrgb8888));
+
+    constraints.receive(session::Event::BufferSize {
+      width: 320,
+      height: 240,
+    });
+    assert!(constraints.current.is_none());
+    constraints.receive(shm(wl_shm::Format::Argb8888));
+    constraints.receive(session::Event::Done);
+    let resized = constraints.current.as_ref().unwrap();
+    assert_eq!(resized.size, (320, 240));
+    assert_eq!(resized.format, Some(wl_shm::Format::Argb8888));
+
+    constraints.receive(session::Event::BufferSize {
+      width: 320,
+      height: 240,
+    });
+    constraints.receive(shm(wl_shm::Format::Rgb565));
+    constraints.receive(session::Event::Done);
+    assert!(constraints.current.unwrap().format.is_none());
+  }
 }

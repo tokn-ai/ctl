@@ -1,7 +1,8 @@
 use super::view::viewer_id;
 use super::{
-  CaptureEnd, Preview, PreviewMode, audio, background, background_for, chrome, drivers, input,
-  latency,
+  CaptureEnd, Preview, PreviewMode, audio, background, background_for, chrome,
+  diagnostics::{Event, StreamLog},
+  drivers, input, latency,
   requests::{Requests, Scoped, Traffic},
   semantic, setup,
   stats::{CaptureDetails, Connection, Stats},
@@ -26,6 +27,59 @@ use std::{
 type Pending<V> = Option<Receiver<io::Result<V>>>;
 type Control<T> =
   ctream_client::input::Input<<Scoped<T> as Transport>::Reader, <Scoped<T> as Transport>::Writer>;
+
+const CAPTURE_START_TIMEOUT: Duration = Duration::from_secs(45);
+const MIN_RETRY: Duration = Duration::from_millis(500);
+const STABLE_CAPTURE: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct Recovery {
+  log: Option<StreamLog>,
+  attempt: u32,
+  failures: u32,
+  started: Option<Instant>,
+  first_frame: Option<Instant>,
+  deadline: Option<Instant>,
+  check_window: bool,
+}
+
+impl Recovery {
+  fn record(&self, event: Event, error: Option<&io::Error>) {
+    if let Some((log, started)) = self.log.as_ref().zip(self.started) {
+      if let Some(error) = error {
+        log.failure(event, self.attempt, started.elapsed(), error);
+      } else {
+        log.record(event, self.attempt, started.elapsed());
+      }
+    }
+  }
+
+  fn begin(&mut self) {
+    let now = Instant::now();
+    self.attempt = self.attempt.saturating_add(1);
+    self.started = Some(now);
+    self.deadline = Some(now + CAPTURE_START_TIMEOUT);
+    if let Some(log) = &mut self.log {
+      log.with_driver(None);
+    }
+    self.record(Event::Attempt, None);
+  }
+
+  fn retry_delay(&mut self) -> Duration {
+    self.deadline = None;
+    if self
+      .first_frame
+      .take()
+      .is_some_and(|at| at.elapsed() >= STABLE_CAPTURE)
+    {
+      self.failures = 0;
+    }
+    let delay = MIN_RETRY * (1 << self.failures.min(5));
+    self.failures = self.failures.saturating_add(1);
+    self.record(Event::RetryScheduled, None);
+    delay
+  }
+}
 
 struct Catalog {
   drivers: Vec<CaptureDriverDescriptor>,
@@ -177,6 +231,7 @@ pub(super) struct Viewer<T: Transport> {
   video: VideoOptions,
   windows: Vec<WindowSource>,
   window_query: Pending<Vec<WindowSource>>,
+  window_requests: Option<Requests>,
   window_error: Option<String>,
   source_loaded: bool,
   drivers: Vec<CaptureDriverDescriptor>,
@@ -186,13 +241,13 @@ pub(super) struct Viewer<T: Transport> {
   catalog_fallback: bool,
   driver_error: Option<String>,
   catalog_ready: bool,
-  client: Option<Client<Scoped<T>>>,
-  requests: Option<Requests>,
   traffic: Traffic,
-  connecting: Pending<Preview<Scoped<T>>>,
+  connecting: Pending<Option<Preview<Scoped<T>>>>,
+  capture_requests: Option<Requests>,
   preview: Option<Preview<Scoped<T>>>,
   preview_error: Option<String>,
   preview_after: Instant,
+  recovery: Recovery,
   repaint: view::Repaint,
   control: Pending<Control<T>>,
   control_requests: Option<Requests>,
@@ -230,6 +285,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       video: VideoOptions::default(),
       windows: Vec::new(),
       window_query: None,
+      window_requests: None,
       window_error: None,
       source_loaded: false,
       drivers: Vec::new(),
@@ -239,13 +295,13 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       catalog_fallback: false,
       driver_error: None,
       catalog_ready: false,
-      client: None,
-      requests: None,
       traffic: Traffic::default(),
       connecting: None,
+      capture_requests: None,
       preview: None,
       preview_error: None,
       preview_after: Instant::now(),
+      recovery: Recovery::default(),
       repaint: view::Repaint::default(),
       control: None,
       control_requests: None,
@@ -286,14 +342,17 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
   }
 
   fn discard_preview(&mut self) {
+    self.recovery.record(Event::Cancelled, None);
     self.audio = None;
     self.stats = None;
     self.control.take();
     self.connecting.take();
     self.semantic = None;
     self.preview = None;
+    self.capture_requests = None;
     self.control_requests = None;
     self.preview_error = None;
+    self.recovery = Recovery::default();
     self.viewing = false;
     self.viewer_opening = false;
     self.repaint.set_viewing(false);
@@ -303,6 +362,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
   fn clear_source(&mut self) {
     self.reload_preview();
     self.window_query.take();
+    self.window_requests = None;
     self.windows.clear();
     self.window_error = None;
     self.source_loaded = false;
@@ -310,10 +370,6 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
 
   fn reload_preview(&mut self) {
     self.discard_preview();
-    self.client = None;
-    // Close active captures before cancelling their transport scope.
-    // A pending window query shares this scope until its results arrive.
-    self.requests = None;
     self.traffic = Traffic::default();
   }
 
@@ -364,8 +420,9 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       let targets: Vec<_> = self.available_targets().collect();
       let windows_desktop = self.has_windows_desktop(&targets);
       if !targets.is_empty() || windows_desktop {
-        self.make_client();
-        let query = self.client.as_ref().unwrap().clone();
+        let requests = Requests::metered(self.traffic.clone());
+        let query = requests.client(Arc::clone(&self.transport));
+        self.window_requests = Some(requests);
         self.window_query = Some(background(ctx, move || {
           window_sources(&query, targets, windows_desktop)
         }));
@@ -374,13 +431,6 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       let first = self.available_targets().next();
       self.selected = first;
     }
-  }
-
-  fn make_client(&mut self) {
-    let requests = Requests::metered(self.traffic.clone());
-    let client = requests.client(Arc::clone(&self.transport));
-    self.client = Some(client);
-    self.requests = Some(requests);
   }
 
   fn available_targets(&self) -> impl Iterator<Item = Target> + '_ {
@@ -568,39 +618,162 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
   }
 
   fn connect_preview(&mut self, ctx: &egui::Context) {
+    let Some(target) = self.selected else { return };
     if self.discovery.is_some()
-      || self.preview.is_some()
+      || self
+        .preview
+        .as_ref()
+        .is_some_and(|preview| preview.capture_lifetime.is_some())
       || self.connecting.is_some()
-      || self.preview_error.is_some()
-      || self.selected.is_none()
       || self.selection_error().is_some()
     {
       return;
     }
-    if Instant::now() < self.preview_after {
-      ctx.request_repaint_after(self.preview_after.saturating_duration_since(Instant::now()));
+    if self.wait_until(ctx, self.preview_after) {
       return;
     }
-    if self.client.is_none() {
-      self.make_client();
-    }
-    let client = self.client.as_ref().unwrap();
+    let requests = Requests::metered(self.traffic.clone());
+    let client = requests.client(Arc::clone(&self.transport));
     let window = self
       .window_mode
       .then(|| self.selected_window().cloned())
       .flatten();
-    let session = client.session(self.selected.expect("selected display"), window);
     // A catalog failure retains a legacy Auto path. Explicit choices
     // always require the new contract and are never silently substituted.
     let driver = self
       .selected_catalog_supported()
       .then(|| self.driver.clone());
+    self.recovery.log.get_or_insert_with(|| {
+      StreamLog::new(
+        target,
+        window.is_some(),
+        &self.driver,
+        self.connection.as_ref(),
+      )
+    });
+    self.recovery.begin();
+    self.capture_requests = Some(requests);
+    let check_window = self.recovery.check_window;
     let video = self.video;
     let render = ctx.clone();
     let repaint = self.repaint.clone();
     self.connecting = Some(background(ctx, move || {
-      Preview::connect(session, driver.as_deref(), video, render, repaint)
+      if check_window
+        && let Some(window) = &window
+        && let Ok(windows) = client.windows(target)
+        && windows.into_iter().all(|current| current.id != window.id)
+      {
+        return Ok(None);
+      }
+      let session = client.session(target, window);
+      Preview::connect(session, driver.as_deref(), video, render, repaint).map(Some)
     }));
+    self.wait_until(ctx, self.recovery.deadline.expect("startup deadline"));
+  }
+
+  fn capture_viewport(&self) -> egui::ViewportId {
+    if self.viewing {
+      viewer_id()
+    } else {
+      egui::ViewportId::ROOT
+    }
+  }
+
+  fn wait_until(&self, ctx: &egui::Context, deadline: Instant) -> bool {
+    let Some(delay) = deadline.checked_duration_since(Instant::now()) else {
+      return false;
+    };
+    ctx.request_repaint_after_for(delay, self.capture_viewport());
+    if self.viewing {
+      ctx.request_repaint_after_for(delay, egui::ViewportId::ROOT);
+    }
+    true
+  }
+
+  fn retry_capture(&mut self, event: Event, error: Option<&io::Error>, message: String) {
+    self.recovery.record(event, error);
+    self.connecting = None;
+    self.stop_control();
+    if let Some(preview) = &mut self.preview {
+      preview.stop_capture();
+    }
+    self.capture_requests = None;
+    self.preview_after = Instant::now() + self.recovery.retry_delay();
+    self.preview_error = Some(format!("{message} Reconnecting…"));
+  }
+
+  fn poll_capture(&mut self, ctx: &egui::Context) {
+    if let Some(result) = receive(&mut self.connecting) {
+      match result {
+        Ok(Some(mut preview)) => {
+          if let Some(log) = &mut self.recovery.log {
+            log.with_driver(preview.driver.as_deref());
+          }
+          self.recovery.record(Event::Opened, None);
+          preview.texture = self.preview.as_mut().and_then(|old| old.texture.take());
+          self.preview = Some(preview);
+        }
+        Ok(None) => {
+          self.recovery.record(Event::WindowGone, None);
+          self.recovery = Recovery::default();
+          if self.viewing {
+            self.close_viewer(ctx);
+          }
+          self.load_target(ctx);
+          return;
+        }
+        Err(error) => {
+          self.retry_capture(
+            Event::OpenFailed,
+            Some(&error),
+            format!("Cannot open preview ({error})."),
+          );
+        }
+      }
+    }
+    if let Some(preview) = &mut self.preview
+      && preview.capture_lifetime.is_some()
+    {
+      if let Some(end) = preview.update_texture(ctx) {
+        match end {
+          CaptureEnd::Finished => {
+            self.recovery.check_window = self.window_mode;
+            self.retry_capture(Event::Eof, None, "Capture ended.".into());
+          }
+          CaptureEnd::Failed(error) => {
+            self.retry_capture(
+              Event::ReadFailed,
+              Some(&error),
+              format!("Capture ended ({error})."),
+            );
+          }
+        }
+      } else if self.recovery.first_frame.is_none() && preview.ready() {
+        self.recovery.deadline = None;
+        self.recovery.first_frame = Some(Instant::now());
+        self.recovery.check_window = false;
+        let event = if self.recovery.failures == 0 {
+          Event::FirstFrame
+        } else {
+          Event::Recovered
+        };
+        self.recovery.record(event, None);
+        self.preview_error = None;
+        if self.viewing {
+          self.connect_control(ctx);
+          self.update_stats(ctx);
+        }
+      }
+    }
+    if let Some(deadline) = self.recovery.deadline
+      && !self.wait_until(ctx, deadline)
+    {
+      self.retry_capture(
+        Event::Stalled,
+        None,
+        "Timed out waiting for the first frame.".into(),
+      );
+    }
   }
 
   fn poll(&mut self, ctx: &egui::Context) {
@@ -612,6 +785,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       }
     }
     if let Some(result) = receive(&mut self.window_query) {
+      self.window_requests = None;
       match result {
         Ok(windows) => self.use_window_sources(windows),
         Err(error) => self.window_error = Some(format!("Cannot list windows: {error}")),
@@ -657,30 +831,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       }));
       self.catalog_requests = Some(requests);
     }
-    if let Some(result) = receive(&mut self.connecting) {
-      match result {
-        Ok(preview) => self.preview = Some(preview),
-        Err(error) => self.preview_error = Some(format!("Cannot open preview: {error}")),
-      }
-    }
-    if let Some(preview) = &mut self.preview
-      && let Some(end) = preview.update_texture(ctx)
-    {
-      self.audio = None;
-      if self.viewing && self.window_mode && matches!(end, CaptureEnd::Finished) {
-        self.close_viewer(ctx);
-        self.load_target(ctx);
-      } else {
-        self.preview_error = Some(match end {
-          CaptureEnd::Finished => "Capture ended.".into(),
-          CaptureEnd::Failed(error) => error,
-        });
-        self.control = None;
-        self.semantic = None;
-        self.control_requests = None;
-        self.requests = None;
-      }
-    }
+    self.poll_capture(ctx);
     if let Some(result) = receive(&mut self.control)
       && let Some(preview) = &mut self.preview
     {
@@ -700,12 +851,10 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
         Err(error) => preview.input_error = Some(format!("View only: {error}")),
       }
     }
-    if !self.viewing {
-      if !self.source_loaded && self.catalog_ready && self.discovery.is_none() {
-        self.load_target(ctx);
-      }
-      self.connect_preview(ctx);
+    if !self.viewing && !self.source_loaded && self.catalog_ready && self.discovery.is_none() {
+      self.load_target(ctx);
     }
+    self.connect_preview(ctx);
   }
 
   fn start(&mut self, ctx: &egui::Context) {
@@ -717,8 +866,6 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       return;
     }
     let Some(target) = self.selected else { return };
-    let requests = Requests::metered(self.traffic.clone());
-    let client = requests.client(Arc::clone(&self.transport));
     let window = self
       .window_mode
       .then(|| self.selected_window().cloned())
@@ -729,16 +876,28 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
         self.transport.clone(),
         self.traffic.clone(),
         target,
-        window.clone(),
+        window,
         // A local monitor would capture playback sent back to its own sink.
         !matches!(self.connection, Some(Connection::Local)),
       ));
     }
-    let session = client.session(target, window);
     self.viewing = true;
     self.viewer_opening = true;
     self.viewer_size = view::AspectResize::default();
     self.chrome = chrome::Chrome::default();
+    self.connect_control(ctx);
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
+  }
+
+  fn connect_control(&mut self, ctx: &egui::Context) {
+    let Some(target) = self.selected else { return };
+    let requests = Requests::metered(self.traffic.clone());
+    let client = requests.client(Arc::clone(&self.transport));
+    let window = self
+      .window_mode
+      .then(|| self.selected_window().cloned())
+      .flatten();
+    let session = client.session(target, window);
     if session.supports_input() {
       let control = session.clone();
       let lease = self
@@ -770,7 +929,15 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       self.semantic = Some(semantic::Panel::new(session, activity));
     }
     self.control_requests = Some(requests);
-    ctx.request_repaint_of(egui::ViewportId::ROOT);
+  }
+
+  fn stop_control(&mut self) {
+    self.control = None;
+    if let Some(preview) = &mut self.preview {
+      preview.stop_control();
+    }
+    self.semantic = None;
+    self.control_requests = None;
   }
 
   fn update_stats(&mut self, ctx: &egui::Context) {
@@ -800,12 +967,17 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
     self.audio = None;
     self.chrome.dismiss();
     self.stats = None;
-    self.control = None;
-    if let Some(preview) = &mut self.preview {
-      preview.stop_control();
+    self.stop_control();
+    if self.recovery.failures != 0 && !self.preview.as_ref().is_some_and(Preview::ready) {
+      self.recovery.record(Event::Cancelled, None);
+      self.connecting = None;
+      if let Some(preview) = &mut self.preview {
+        preview.stop_capture();
+      }
+      self.capture_requests = None;
+      self.recovery.deadline = None;
+      self.preview_after = Instant::now() + MIN_RETRY;
     }
-    self.semantic = None;
-    self.control_requests = None;
     self.viewing = false;
     self.viewer_opening = false;
     self.repaint.set_viewing(false);
@@ -1127,6 +1299,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
     }
     let video = ui.available_size();
     egui::CentralPanel::no_frame().show(ui, |ui| {
+      let viewport = ui.available_rect_before_wrap();
       let Some(preview) = &mut self.preview else {
         return;
       };
@@ -1141,6 +1314,31 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
         elements,
         PreviewMode::Viewer,
       );
+      if let Some(error) = self.preview_error.as_deref()
+        && self.recovery.failures != 0
+      {
+        let text = ui.painter().layout_no_wrap(
+          "Reconnecting…".into(),
+          egui::FontId::proportional(14.0),
+          egui::Color32::WHITE,
+        );
+        let size = text.size() + egui::vec2(24.0, 12.0);
+        let center = egui::pos2(viewport.center().x, viewport.bottom() - size.y);
+        let badge = egui::Rect::from_center_size(center, size);
+        ui.painter()
+          .rect_filled(badge, 6.0, egui::Color32::from_black_alpha(210));
+        ui.painter().galley(
+          badge.min + egui::vec2(12.0, 6.0),
+          text,
+          egui::Color32::WHITE,
+        );
+        ui.interact(
+          badge,
+          ui.scope_id().with("reconnecting"),
+          egui::Sense::hover(),
+        )
+        .on_hover_text(error);
+      }
       let (diagnostics_open, diagnostics_link) = match (&image, frame_size, &mut self.stats) {
         (Some(image), Some(frame_size), Some(stats)) => stats.show(
           ui,
@@ -1184,8 +1382,12 @@ impl<T: Transport + Send + Sync + 'static> view::WindowState for Viewer<T> {
   fn logic(&mut self, ctx: &egui::Context) {
     if ctx.input(|input| input.viewport().close_requested()) {
       self.shutdown();
-    } else if self.viewing && self.preview.as_ref().is_some_and(Preview::ended) {
-      // Capture end can arrive while the viewer is minimized and does not draw.
+    } else if self.viewing
+      && (self.recovery.deadline.is_some()
+        || self.preview_error.is_some()
+        || self.preview.as_ref().is_some_and(Preview::ended))
+    {
+      // A minimized viewer still needs to handle capture end and retry deadlines.
       self.poll(ctx);
       if self.viewing {
         ctx.request_repaint_of(viewer_id());
@@ -1249,6 +1451,7 @@ impl<T: Transport + Send + Sync + 'static> view::WindowState for Viewer<T> {
 
 impl<T: Transport> Viewer<T> {
   fn shutdown(&mut self) {
+    self.recovery.record(Event::Cancelled, None);
     self.audio = None;
     self.chrome.dismiss();
     self.stats = None;
@@ -1258,7 +1461,10 @@ impl<T: Transport> Viewer<T> {
     self.control = None;
     self.control_requests = None;
     self.connecting = None;
-    self.requests = None;
+    self.capture_requests = None;
+    self.recovery = Recovery::default();
+    self.window_query = None;
+    self.window_requests = None;
     self.discovery = None;
     self.discovery_requests = None;
     self.driver_query = None;

@@ -109,6 +109,7 @@ pub(super) fn capture_repaint(
   let ctx = ctx.clone();
   thread::spawn(move || {
     let mut retry = false;
+    let mut first = true;
     #[cfg(target_os = "macos")]
     let native_redraw_queued = Arc::new(AtomicBool::new(false));
     loop {
@@ -122,10 +123,11 @@ pub(super) fn capture_repaint(
         Ok(()) => {
           ctx.request_repaint_of(viewport);
           let capture = capture();
-          // Setup can handle capture end even if the viewer is minimized.
-          if viewport != egui::ViewportId::ROOT && capture == PendingCapture::Ended {
+          // Setup can handle startup and capture end even if the viewer is minimized.
+          if viewport != egui::ViewportId::ROOT && (first || capture == PendingCapture::Ended) {
             ctx.request_repaint_of(egui::ViewportId::ROOT);
           }
+          first = false;
           retry = cfg!(target_os = "macos")
             && viewport == viewer_id()
             && capture == PendingCapture::Frame;

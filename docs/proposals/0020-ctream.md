@@ -282,10 +282,8 @@ A late result must not replace a newer choice or keep a discarded capture
 alive. Start remains unavailable until the current capture has produced a
 live frame. Closing setup or quitting the application cancels capture, input,
 and pending requests. Closing the viewer cancels its input initialization and
-releases held keys/buttons while retaining capture for setup. When a remote
-window capture ends cleanly, the viewer closes and setup refreshes the window
-list. If capture fails, the viewer keeps the last frame and ends input so you
-can check the capture error and retry from setup.
+releases held keys and buttons. Setup retains a healthy capture or takes over
+recovery from a disconnected viewer.
 
 The target-independent catalog uses `ctream_agent` 1.0.8 (build 8), with
 explicit system metadata so custom driver IDs need no platform naming
@@ -298,6 +296,36 @@ the client must not pretend an older agent honored a backend choice.
 Protocol changes: none. The separate-window lifecycle keeps `ctream_agent`
 at 1.0.8 (build 8); capture and input operations, handshakes, and transport
 behavior retain their existing contracts.
+
+### Native stream recovery
+
+The agent-backed native preview retries the same display or window after a
+disconnect or startup failure. It keeps the last image until a new frame
+arrives, releases the old input connection, and enables control again after
+the new stream delivers a frame. A clean window-stream EOF returns to setup
+when the host confirms that the selected window is no longer listed. A failed
+window query leaves recovery running. Changing the source or quitting cancels
+pending work for the previous selection.
+
+An attempt has 45 seconds to produce its first frame. Retries start after
+500 milliseconds and back off to at most 16 seconds. Direct OpenSSH connections
+use keepalives so a host that stops responding can trigger recovery even when
+video is idle.
+
+Stream logs are stored on the viewer machine.
+
+| Viewer OS | Log path |
+| --- | --- |
+| Linux | `${XDG_STATE_HOME:-$HOME/.local/state}/ctream/preview/streams.jsonl` |
+| macOS | `~/Library/Application Support/ctream/preview/streams.jsonl` |
+| Windows | `%LOCALAPPDATA%\ctream\preview\streams.jsonl` |
+
+Search by `stream_id` to follow one capture across attempts. Records include
+timestamps, backend, retry and recovery events, and recognized failure
+categories or exit codes when available. The log keeps the current file and
+one rotated file, each up to 1 MiB. It excludes addresses, window titles,
+screen data, and raw stderr. The terminal still shows detailed agent errors
+when the preview is launched from it.
 
 ### Workspace hosts
 
@@ -601,8 +629,8 @@ top-level windows across monitors. Use `ctream --host SSH_HOST windows windows`
 to query that target from the CLI. Older agents use monitor-scoped queries, and
 the preview combines their results into one picker. Windows Graphics Capture
 (Windows 10 1903 or newer) follows resizing and remains bound to the window
-when it moves across monitors or another window covers it. Minimizing requires
-restoring and reconnecting, and closing the window ends capture. The provider
+when it moves across monitors or another window covers it. Restore a minimized
+window to allow capture to resume. Closing the window ends capture. The provider
 keeps the operating system's capture border.
 
 Windows window input uses physical DWM frame bounds shared with capture.

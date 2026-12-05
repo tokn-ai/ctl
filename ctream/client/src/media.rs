@@ -139,7 +139,7 @@ impl<R: Read, W: Write> Capture<R, W> {
   }
 }
 
-fn read_start<H: DeserializeOwned>(reader: &mut impl BufRead) -> io::Result<H> {
+pub(crate) fn read_start<H: DeserializeOwned>(reader: &mut impl BufRead) -> io::Result<H> {
   let mut header = String::new();
   reader
     .by_ref()

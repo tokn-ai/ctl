@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>dev.tokn-ai.ctl.ctream-preview</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Send microphone audio to the connected host when you enable Send microphone.</string>
+</dict>
+</plist>

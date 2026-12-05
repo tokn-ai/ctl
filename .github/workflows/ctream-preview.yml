@@ -129,7 +129,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libxkbcommon-dev
+          sudo apt-get install --yes --no-install-recommends cmake libpulse-dev libxkbcommon-dev
 
       - uses: dtolnay/rust-toolchain@1.99.0
         with:

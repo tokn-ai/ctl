@@ -511,6 +511,7 @@ impl WindowState for Viewer {
           }),
         error: self.input_error.is_some(),
         driver: Some(DRIVER),
+        audio: None,
         debug: None,
         turn: self.input.as_ref().and_then(input::Input::turn_state),
       },

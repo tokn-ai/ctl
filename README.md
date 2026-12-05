@@ -298,6 +298,15 @@ reference viewer and browser SDK use paired signaling, a live video track,
 and separate channels for input, participant events, and original PNGs.
 [Run the browser viewer or integrate the SDK](ctream/browser/README.md).
 
+In the native preview for a Linux host, open **Audio** in the viewer toolbar.
+Check any combination of **System output** and playing applications to hear
+them together. All sources start unchecked, and you can turn each one off
+independently. To send your microphone, enable **Send microphone to host** and
+select the displayed virtual input in the host application.
+Host playback requires separate sound servers, including over SSH to the local
+machine. Local preview connections offer microphone forwarding.
+[Linux audio driver requirements](docs/proposals/0020-ctream.md#native-viewer-audio-on-linux-hosts)
+
 On the display host, `ctream-agent daemon` starts on demand and serves local
 and SSH clients through a private socket or named pipe. It admits input,
 dispatches it to the platform driver, and records the outcome. Compatible

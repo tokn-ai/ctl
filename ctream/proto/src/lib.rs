@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+pub mod audio;
+pub use audio::{AudioApplication, AudioCaptureSource, AudioStarted};
 pub mod live;
 pub mod video;
 pub use video::{
@@ -17,7 +19,8 @@ pub enum MouseButton {
   Right = 3,
 }
 
-pub const VERSION: &str = MOUSE_GESTURE_VERSION;
+pub const VERSION: &str = AUDIO_VERSION;
+pub const AUDIO_VERSION: &str = "1.1.23";
 pub const MOUSE_GESTURE_VERSION: &str = "1.1.22";
 pub const EXTENDED_INPUT_VERSION: &str = "1.1.21";
 pub const ORIGINAL_SCREENSHOT_VERSION: &str = "1.1.20";

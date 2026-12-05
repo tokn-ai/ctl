@@ -65,6 +65,7 @@ pub enum RoomProtocol {
 }
 
 pub enum Request<'a> {
+  Audio(AudioRequest),
   OriginalScreenshot(Target, Option<&'a str>),
   ViewerLane(Target, Option<&'a str>, ViewerLane<'a>),
   LiveRoom {
@@ -129,6 +130,35 @@ pub enum Request<'a> {
   },
   Target(Target, TargetOperation<'a>),
   Controls(Target, &'a str, ControlOperation),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AudioRequest {
+  Applications,
+  Capture(ctream_proto::AudioCaptureSource),
+  Microphone,
+}
+
+fn audio_request(args: &[String]) -> Result<AudioRequest> {
+  use ctream_proto::AudioCaptureSource;
+  match args {
+    [op] if op == "audio-applications" => Ok(AudioRequest::Applications),
+    [op] if op == "audio-microphone" => Ok(AudioRequest::Microphone),
+    [op, source] if op == "audio-capture" && source == "system" => {
+      Ok(AudioRequest::Capture(AudioCaptureSource::System))
+    }
+    [op, source, pid] if op == "audio-capture" && source == "application" => {
+      let process_id = pid
+        .parse::<u32>()
+        .ok()
+        .filter(|id| *id > 0 && id.to_string() == *pid)
+        .ok_or("invalid audio application process ID")?;
+      Ok(AudioRequest::Capture(AudioCaptureSource::Application {
+        process_id,
+      }))
+    }
+    _ => Err("invalid ctream-agent audio request".into()),
+  }
 }
 
 fn supports_windows(version: &str, target: Target) -> bool {
@@ -224,6 +254,9 @@ fn validate_input_target(target: Target, window: Option<&str>) -> Result<()> {
 
 pub fn parse(args: &[String]) -> Result<Request<'_>> {
   match args {
+    [version, tail @ ..] if version == ctream_proto::AUDIO_VERSION => {
+      audio_request(tail).map(Request::Audio)
+    }
     [version, operation, target, windows @ ..]
       if version == ctream_proto::ORIGINAL_SCREENSHOT_VERSION
         && operation == "original-screenshot"
@@ -624,6 +657,33 @@ mod tests {
 
   const VIDEO_REQUEST: &str =
     r#"{"options":{"codec":"av1","quality":"low","max_fps":45},"codecs":["av1","h264"]}"#;
+
+  #[test]
+  fn audio_requires_its_contract_and_explicit_source() {
+    use ctream_proto::{AUDIO_VERSION, AudioCaptureSource};
+    assert!(matches!(
+      parse(&args(&[
+        AUDIO_VERSION,
+        "audio-capture",
+        "application",
+        "42"
+      ])),
+      Ok(Request::Audio(AudioRequest::Capture(
+        AudioCaptureSource::Application { process_id: 42 }
+      )))
+    ));
+    for selection in [
+      &["application", "0"][..],
+      &["application", "+42"],
+      &["system", "42"],
+      &[],
+    ] {
+      let mut request = args(&[AUDIO_VERSION, "audio-capture"]);
+      request.extend(args(selection));
+      assert!(parse(&request).is_err());
+    }
+    assert!(parse(&args(&["1.1.22", "audio-microphone"])).is_err());
+  }
 
   #[test]
   fn original_screenshot_requires_its_version_and_an_exact_source() {

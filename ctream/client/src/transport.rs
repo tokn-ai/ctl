@@ -256,12 +256,16 @@ impl Diagnostics {
 
 impl Process {
   fn close(self: &Arc<Self>) -> bool {
+    self.close_after(Duration::from_secs(1))
+  }
+
+  fn close_after(self: &Arc<Self>, grace: Duration) -> bool {
     if self.closing.swap(true, Ordering::AcqRel) {
       return false;
     }
     let process = Arc::clone(self);
     thread::spawn(move || {
-      let deadline = Instant::now() + Duration::from_secs(1);
+      let deadline = Instant::now() + grace;
       loop {
         let mut child = process
           .child
@@ -708,6 +712,27 @@ impl Local {
       command.env("CTREAM_INPUT_DELEGATION", key);
     }
     let mut channel = spawn(command)?;
+    #[cfg(target_os = "linux")]
+    if arguments
+      .first()
+      .is_some_and(|v| v == ctream_proto::AUDIO_VERSION)
+    {
+      // A blocked reader may still own stdin when the preview cancels. Wake
+      // the local agent so it can release its Pulse streams and virtual device.
+      let process = Arc::clone(&channel.reader.process);
+      channel.cancellation = Cancellation::new(move || {
+        use rustix::process::{Pid, Signal, kill_process};
+        let mut child = process
+          .child
+          .lock()
+          .unwrap_or_else(|error| error.into_inner());
+        if matches!(child.try_wait(), Ok(None)) {
+          let _ = kill_process(Pid::from_child(&child.child), Signal::TERM);
+        }
+        drop(child);
+        process.close_after(Duration::from_secs(5));
+      });
+    }
     channel.reader.delegated = delegation.is_some();
     Ok(channel)
   }

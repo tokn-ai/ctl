@@ -10,6 +10,7 @@ use ctream_proto::{
   valid_window_id,
 };
 mod agent_sync;
+mod audio;
 mod chrome;
 mod drivers;
 mod fonts;

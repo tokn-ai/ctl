@@ -11,6 +11,7 @@ use std::io;
 
 pub(super) fn run(args: &[String]) -> Result<()> {
   match parse(args)? {
+    Request::Audio(_) => Err("this audio driver requires a Linux host".into()),
     Request::OriginalScreenshot(target, window) => Ok(ctream_driver_codec::raw::write_ppm(
       io::stdout().lock(),
       &ctream_agent::daemon::original_frame(target, window)?,

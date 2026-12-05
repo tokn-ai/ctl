@@ -1,6 +1,7 @@
 use super::view::viewer_id;
 use super::{
-  CaptureEnd, Preview, PreviewMode, background, background_for, chrome, drivers, input, latency,
+  CaptureEnd, Preview, PreviewMode, audio, background, background_for, chrome, drivers, input,
+  latency,
   requests::{Requests, Scoped, Traffic},
   semantic, setup,
   stats::{CaptureDetails, Connection, Stats},
@@ -195,6 +196,7 @@ pub(super) struct Viewer<T: Transport> {
   repaint: view::Repaint,
   control: Pending<Control<T>>,
   control_requests: Option<Requests>,
+  audio: Option<audio::Panel<T>>,
   viewing: bool,
   viewer_opening: bool,
   viewer_size: view::AspectResize,
@@ -247,6 +249,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       repaint: view::Repaint::default(),
       control: None,
       control_requests: None,
+      audio: None,
       viewing: false,
       viewer_opening: false,
       viewer_size: view::AspectResize::default(),
@@ -283,6 +286,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
   }
 
   fn discard_preview(&mut self) {
+    self.audio = None;
     self.stats = None;
     self.control.take();
     self.connecting.take();
@@ -662,6 +666,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
     if let Some(preview) = &mut self.preview
       && let Some(end) = preview.update_texture(ctx)
     {
+      self.audio = None;
       if self.viewing && self.window_mode && matches!(end, CaptureEnd::Finished) {
         self.close_viewer(ctx);
         self.load_target(ctx);
@@ -719,6 +724,16 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       .then(|| self.selected_window().cloned())
       .flatten();
     self.update_stats(ctx);
+    if matches!(target, Target::X11(_) | Target::Wayland(_)) {
+      self.audio = Some(audio::Panel::new(
+        self.transport.clone(),
+        self.traffic.clone(),
+        target,
+        window.clone(),
+        // A local monitor would capture playback sent back to its own sink.
+        !matches!(self.connection, Some(Connection::Local)),
+      ));
+    }
     let session = client.session(target, window);
     self.viewing = true;
     self.viewer_opening = true;
@@ -782,6 +797,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
   }
 
   fn close_viewer(&mut self, ctx: &egui::Context) {
+    self.audio = None;
     self.chrome.dismiss();
     self.stats = None;
     self.control = None;
@@ -1069,6 +1085,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
         error: error.is_some(),
         driver: preview.map(|preview| preview.driver.as_deref().unwrap_or("agent default")),
         debug: Some(self.show_stats),
+        audio: self.audio.as_ref().map(audio::Panel::active),
         turn: self
           .preview
           .as_ref()
@@ -1091,6 +1108,15 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       self.update_stats(ui.ctx());
       ui.ctx().request_repaint();
     }
+    if chrome.toggle_audio
+      && let Some(audio) = &mut self.audio
+    {
+      audio.toggle(ui.ctx());
+    }
+    let audio_region = self
+      .audio
+      .as_mut()
+      .map_or(egui::Rect::NOTHING, |audio| audio.show(ui.ctx()));
     let frame_size = self
       .preview
       .as_ref()
@@ -1135,6 +1161,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
             title,
             resize,
             diagnostics_link,
+            audio_region,
             preview
               .live
               .as_ref()
@@ -1222,6 +1249,7 @@ impl<T: Transport + Send + Sync + 'static> view::WindowState for Viewer<T> {
 
 impl<T: Transport> Viewer<T> {
   fn shutdown(&mut self) {
+    self.audio = None;
     self.chrome.dismiss();
     self.stats = None;
     // Close active stdin streams before cancelling any outstanding requests.

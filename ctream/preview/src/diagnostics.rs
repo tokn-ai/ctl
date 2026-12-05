@@ -371,7 +371,9 @@ fn append(path: &Path, record: &Record, limit: u64) -> io::Result<()> {
 
 fn prepare_directory(product: &Path, directory: &Path) -> io::Result<()> {
   fs::create_dir_all(product.parent().expect("user state directory"))?;
-  let mut builder = DirBuilder::new();
+  let builder = DirBuilder::new();
+  #[cfg(unix)]
+  let mut builder = builder;
   #[cfg(unix)]
   {
     use std::os::unix::fs::DirBuilderExt as _;

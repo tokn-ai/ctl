@@ -254,12 +254,15 @@ impl<T: Transport> Preview<T> {
   ) {
     if let Some(input) = &mut self.input {
       match input.update(ctx, image, pointer_regions) {
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => self.input_error = Some(e.to_string()),
+        Err(e) if input::retains_control(&e) => {
+          self.input_error = Some(e.to_string());
+          ctx.request_repaint();
+        }
         Err(error) => {
           self.input = None;
           self.input_error = Some(format!("Input disconnected ({error})"));
         }
-        Ok(()) if input.delivered() => self.input_error = None,
+        Ok(()) if input.delivered() && self.input_error.take().is_some() => ctx.request_repaint(),
         Ok(()) => {}
       }
     }

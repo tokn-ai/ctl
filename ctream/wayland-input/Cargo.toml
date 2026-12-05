@@ -14,6 +14,7 @@ wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 tempfile = "3"
+vkey = { git = "https://github.com/clouds56/vkey-rs.git", rev = "9af058d27c19d18acef16e3a9e9bc90653846904", default-features = false, features = ["mirror_winput_vk", "xkeysym"] }
 xkbcommon = "0.9"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 serde_json.workspace = true

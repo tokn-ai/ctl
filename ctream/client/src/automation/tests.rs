@@ -190,6 +190,42 @@ fn chord_and_text_validate_before_writing_and_release_in_reverse_order() {
 }
 
 #[test]
+fn unsupported_synchronized_key_keeps_automation_input_available() {
+  let (client, record) = client(&[r#"{"sync":true}"#, "ready\nok\nunsupported-key F35\nok\n"]);
+  let mut session = client
+    .session(Target::Wayland(0), None)
+    .automation()
+    .unwrap();
+  let error = session
+    .with_controls(|controls| controls.press_keys(&["F35".into()]))
+    .unwrap_err();
+  assert_eq!(
+    crate::input::UnsupportedKey::from_error(&error)
+      .unwrap()
+      .name(),
+    "F35"
+  );
+  session
+    .with_controls(|controls| controls.type_text("a"))
+    .unwrap();
+  session.finish().unwrap();
+  let record = record.lock().unwrap();
+  assert_eq!(
+    record.events,
+    [
+      "open input-capabilities",
+      "done input-capabilities",
+      "open input-sync",
+      "done input-sync"
+    ]
+  );
+  assert_eq!(
+    &record.writes,
+    b"sync\nkey F35 1\nkey F35 0\nsync\nkey a 1\nkey a 0\nsync\n"
+  );
+}
+
+#[test]
 fn write_failure_after_button_down_closes_controls() {
   let (client, record) = client(&["ready\n"]);
   let mut controls = client.session(Target::Windows(1), None).controls().unwrap();

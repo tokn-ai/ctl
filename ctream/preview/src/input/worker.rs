@@ -1,6 +1,6 @@
 //! An acknowledged native input call can wait on SSH, the host or the OS.
 //! Renderers only exchange bounded work and status with this worker.
-use super::{Forwarder, Sink};
+use super::{Forwarder, Sink, UnsupportedKey};
 use crate::view;
 use ctream_client::{geometry::ImageGeometry, transport::Cancellation};
 use eframe::egui::{self, Event, Modifiers};
@@ -114,6 +114,10 @@ impl Worker {
         }
         match response {
           Ok(()) => q.delivered |= input.delivered || toggle,
+          Err(error) if UnsupportedKey::from_error(&error).is_some() => {
+            q.delivered |= input.delivered;
+            q.error = Some(error);
+          }
           Err(err) => {
             if err
               .get_ref()
@@ -154,7 +158,12 @@ impl Worker {
   fn push(&self, job: Job) -> io::Result<()> {
     let (lock, changed) = &*self.queue;
     let mut q = lock.lock().unwrap();
-    if q.closed || q.error.is_some() {
+    if q.closed
+      || q
+        .error
+        .as_ref()
+        .is_some_and(|error| UnsupportedKey::from_error(error).is_none())
+    {
       return Ok(());
     }
     if let Job::Input(next) = &job
@@ -203,13 +212,15 @@ impl Worker {
     if ctx.current_pass_index() != 0 {
       return Ok(());
     }
-    {
+    let rejected_key = {
       let mut q = self.queue.0.lock().unwrap();
-      if let Some(err) = q.error.take() {
-        return Err(err);
-      }
+      let error = match q.error.take() {
+        Some(error) if UnsupportedKey::from_error(&error).is_none() => return Err(error),
+        error => error,
+      };
       self.delivered = std::mem::take(&mut q.delivered);
-    }
+      error
+    };
     let Some(image) =
       image.filter(|_| ctx.input(|i| i.focused) && !ctx.egui_wants_keyboard_input())
     else {
@@ -217,7 +228,7 @@ impl Worker {
         self.modifiers = Modifiers::NONE;
         self.push(Job::Reset)?;
       }
-      return Ok(());
+      return rejected_key.map_or(Ok(()), Err);
     };
     self.forwarding = true;
     let (events, mods) = ctx.input(|i| {
@@ -232,6 +243,7 @@ impl Worker {
           | Event::PointerGone
           | Event::PointerButton { .. }
           | Event::MouseWheel { .. }
+          | Event::ModifiersChanged(_)
           | Event::Key { .. }
           | Event::Copy
           | Event::Cut => e.clone(),
@@ -254,7 +266,7 @@ impl Worker {
         modifiers: mods,
       }))?;
     }
-    Ok(())
+    rejected_key.map_or(Ok(()), Err)
   }
 }
 
@@ -282,6 +294,113 @@ mod tests {
     sync::mpsc,
     time::{Duration, Instant},
   };
+
+  #[test]
+  fn unsupported_key_preserves_control_and_later_key_edges() {
+    let (incoming, writer) = io::pipe().unwrap();
+    let (reader, mut reply) = io::pipe().unwrap();
+    reply.write_all(b"ready\n").unwrap();
+    let response = Arc::new(Mutex::new(Some(reply)));
+    let closing = Arc::clone(&response);
+    let control = NativeInput::open_viewer(
+      Channel {
+        reader,
+        writer,
+        cancellation: Cancellation::new(move || {
+          closing.lock().unwrap().take();
+        }),
+      },
+      InputFormat::Wayland,
+    )
+    .unwrap();
+    let (requests, seen) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+      let mut incoming = BufReader::new(incoming);
+      for _ in 0..5 {
+        let mut request = String::new();
+        incoming.read_line(&mut request).unwrap();
+        assert_eq!(request, "batch 1\n");
+        request.clear();
+        incoming.read_line(&mut request).unwrap();
+        let receipt: &[u8] = if request == "key F35 1\n" {
+          b"{\"action_id\":\"00000000-0000-0000-0000-000000000001\",\"error\":{\"code\":\"failed\",\"message\":\"unsupported Wayland key: F35\"}}\n"
+        } else {
+          b"ok 00000000-0000-0000-0000-000000000001\n"
+        };
+        requests.send(request).unwrap();
+        response
+          .lock()
+          .unwrap()
+          .as_mut()
+          .unwrap()
+          .write_all(receipt)
+          .unwrap();
+      }
+    });
+    let ctx = egui::Context::default();
+    let mut input = Input::new(control, Default::default(), &ctx);
+    let image = crate::view::fit(
+      egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320., 200.)),
+      [320, 200],
+    )
+    .unwrap();
+    let key = |key, pressed| Event::Key {
+      key,
+      physical_key: Some(key),
+      pressed,
+      repeat: false,
+      modifiers: Modifiers::NONE,
+    };
+    let frame = |input: &mut Input<_>, events| {
+      let raw = egui::RawInput {
+        events,
+        focused: true,
+        ..Default::default()
+      };
+      let mut result = Ok(());
+      ctx
+        .run_ui(raw, |ui| {
+          result = input.update(ui.ctx(), Some(&image), &[]);
+        })
+        .textures_delta
+        .clear();
+      result
+    };
+    use egui::Key;
+    frame(
+      &mut input,
+      vec![
+        key(Key::A, true),
+        key(Key::F35, true),
+        key(Key::F35, false),
+        key(Key::A, false),
+      ],
+    )
+    .unwrap();
+    let receive = || seen.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(receive(), "key a 1\n");
+    assert_eq!(receive(), "key F35 1\n");
+    assert_eq!(receive(), "key a 0\n");
+    let Input::Worker(worker) = &input else {
+      panic!("expected a viewer input worker");
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while worker.queue.0.lock().unwrap().error.is_none() {
+      assert!(
+        Instant::now() < deadline,
+        "expected the refusal to reach the viewer"
+      );
+      std::thread::yield_now();
+    }
+
+    // Input arriving in the frame that reports the refusal is still enqueued.
+    let error = frame(&mut input, vec![key(Key::B, true), key(Key::B, false)]).unwrap_err();
+    assert!(crate::input::retains_control(&error));
+    assert!(error.to_string().contains("F35"));
+    assert_eq!(receive(), "key b 1\n");
+    assert_eq!(receive(), "key b 0\n");
+    server.join().unwrap();
+  }
 
   #[test]
   fn a_stalled_turn_reply_allows_rendering_coalesces_motion_and_never_replays_after_busy() {

@@ -138,7 +138,10 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Controls<R, W> {
 
   fn send(&mut self, send: impl FnOnce(&mut Input<R, W>) -> io::Result<()>) -> io::Result<()> {
     let result = send(self.input.as_mut().ok_or_else(closed)?);
-    if result.is_err() {
+    if result
+      .as_ref()
+      .is_err_and(|error| crate::input::UnsupportedKey::from_error(error).is_none())
+    {
       drop(self.input.take());
       drop(self.capture.take());
     }

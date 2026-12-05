@@ -542,12 +542,17 @@ impl WindowState for Viewer {
         .map_or(egui::Rect::NOTHING, |live| live.activity.region.get());
       if let Some(input) = &mut self.input {
         match input.update(ui.ctx(), image.as_ref(), &[title, resize, roster]) {
-          Err(e) if e.kind() == io::ErrorKind::WouldBlock => self.input_error = Some(e.to_string()),
+          Err(e) if input::retains_control(&e) => {
+            self.input_error = Some(e.to_string());
+            ui.ctx().request_repaint();
+          }
           Err(error) => {
             self.input = None;
             self.input_error = Some(format!("View only: {error}"));
           }
-          Ok(()) if input.delivered() => self.input_error = None,
+          Ok(()) if input.delivered() && self.input_error.take().is_some() => {
+            ui.ctx().request_repaint();
+          }
           Ok(()) => {}
         }
       }

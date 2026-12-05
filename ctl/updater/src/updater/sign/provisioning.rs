@@ -607,24 +607,41 @@ fn read_team(settings: &Path) -> io::Result<Option<String>> {
   Ok(Some(team.to_owned()))
 }
 
-fn save_team(settings: &Path, team: &str, previous: Option<&str>) -> io::Result<()> {
-  let lock = private_fs::options()
-    .create(true)
-    .truncate(false)
-    .write(true)
-    .open(settings.join("provisioning-team.lock"))?;
-  if !private_fs::is_private_file(&lock.metadata()?) {
-    return Err(invalid(
-      "the Apple Team selection lock must be a private regular file",
-    ));
+struct TeamLock(fs::File);
+
+impl TeamLock {
+  fn acquire(settings: &Path) -> io::Result<Self> {
+    let file = private_fs::options()
+      .create(true)
+      .truncate(false)
+      .write(true)
+      .open(settings.join("provisioning-team.lock"))?;
+    if !private_fs::is_private_file(&file.metadata()?) {
+      return Err(invalid(
+        "the Apple Team selection lock must be a private regular file",
+      ));
+    }
+    file.try_lock().map_err(|error| match error {
+      fs::TryLockError::WouldBlock => io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "another ctlup run is saving an Apple Team; retry signing",
+      ),
+      fs::TryLockError::Error(error) => error,
+    })?;
+    Ok(Self(file))
   }
-  lock.try_lock().map_err(|error| match error {
-    fs::TryLockError::WouldBlock => io::Error::new(
-      io::ErrorKind::WouldBlock,
-      "another ctlup run is saving an Apple Team; retry signing",
-    ),
-    fs::TryLockError::Error(error) => error,
-  })?;
+}
+
+impl Drop for TeamLock {
+  fn drop(&mut self) {
+    // A concurrent child can inherit the descriptor until it execs. Release
+    // the lock even while the child still holds its copy.
+    let _ = self.0.unlock();
+  }
+}
+
+fn save_team(settings: &Path, team: &str, previous: Option<&str>) -> io::Result<()> {
+  let _lock = TeamLock::acquire(settings)?;
   let saved = read_team(settings)?;
   if saved.as_deref() == Some(team) {
     return Ok(());
@@ -763,6 +780,24 @@ fn invalid(message: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_childs_copy_of_the_team_lock_does_not_block_the_next_save() {
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let settings = Stage::new(&target).unwrap();
+    let lock = TeamLock::acquire(&settings.0).unwrap();
+    // Like an inherited descriptor, the duplicate shares the same lock.
+    let inherited = lock.0.try_clone().unwrap();
+    assert_eq!(
+      save_team(&settings.0, "TEAM123ABC", None)
+        .unwrap_err()
+        .kind(),
+      io::ErrorKind::WouldBlock
+    );
+    drop(lock);
+    save_team(&settings.0, "TEAM123ABC", None).unwrap();
+    drop(inherited);
+  }
 
   #[test]
   fn local_signing_reuses_the_saved_team_and_xcode_project() {

@@ -6,8 +6,9 @@ use ctl_core::{
 };
 use ctmux_ipc::{
   HotreloadOutcome, HotreloadRequest, HotreloadResult, HotreloadStatus,
-  LOCAL_CONTROL_PROTOCOL_VERSION, LocalControlClientMessage, LocalControlServerMessage, Stream,
-  control_socket_path, read_local_control_frame, write_local_control_frame,
+  LOCAL_CONTROL_PROTOCOL_VERSION, LocalControlClientMessage, LocalControlErrorCode,
+  LocalControlServerMessage, Stream, control_socket_path, read_local_control_frame,
+  write_local_control_frame,
 };
 use std::{
   fs,
@@ -32,6 +33,50 @@ fn hotreload_requires_a_selected_runtime() {
     "{output:?}"
   );
   assert!(!home.registry().exists());
+}
+
+#[tokio::test]
+async fn noninteractive_hotreload_returns_the_rejection_without_preparing_recovery() {
+  let home = isolated_profile();
+  let bundle = install_candidate(&home);
+  let expected = &bundle.manifest.components["ctmuxd"];
+  let socket = home.0.join("s");
+  let listener = UnixListener::bind(control_socket_path(&socket).unwrap()).unwrap();
+  for json in [false, true] {
+    let mut command = Command::from(home.command(&["hotreload", "ctmuxd", "--socket"]));
+    command.arg(&socket).kill_on_drop(true);
+    if json {
+      command.arg("--json");
+    }
+    let owner = async {
+      let (mut stream, _, _) = accept_activation(&listener, expected).await;
+      write_local_control_frame(
+        &mut stream,
+        &LocalControlServerMessage::Error {
+          code: LocalControlErrorCode::InvalidRequest,
+          message: "fixture hotreload rejected".into(),
+        },
+      )
+      .await
+      .unwrap();
+    };
+    let (output, ()) = timeout(Duration::from_secs(10), async {
+      tokio::join!(command.output(), owner)
+    })
+    .await
+    .unwrap();
+    let output = output.unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("fixture hotreload rejected"), "{error}");
+    assert!(!error.contains("Type restart"), "{error}");
+    assert!(
+      timeout(Duration::from_millis(30), listener.accept())
+        .await
+        .is_err()
+    );
+  }
 }
 
 #[tokio::test]
@@ -114,23 +159,7 @@ async fn serve_reload(listener: &UnixListener, candidate: &ComponentInfo) -> Hot
   let mut previous = candidate.clone();
   previous.build.source_revision = Some("a".repeat(40));
   previous.build.source_fingerprint = "a".repeat(64);
-  let status = HotreloadStatus {
-    supported: true,
-    pid: std::process::id(),
-    instance_id: "fixture-owner".to_owned(),
-    generation: 5,
-    last_outcome: None,
-  };
-  send_status(listener, &previous, status.clone()).await;
-  let mut stream = handshake(listener, &previous).await;
-  let Some(LocalControlClientMessage::ActivateHotreload { request }) =
-    read_local_control_frame(&mut stream).await.unwrap()
-  else {
-    panic!("expected one hotreload request");
-  };
-  assert_eq!(request.expected_pid, status.pid);
-  assert_eq!(request.expected_instance, status.instance_id);
-  assert_eq!(request.expected_generation, status.generation);
+  let (mut stream, status, request) = accept_activation(listener, &previous).await;
   write_local_control_frame(
     &mut stream,
     &LocalControlServerMessage::HotreloadAccepted {
@@ -156,6 +185,31 @@ async fn serve_reload(listener: &UnixListener, candidate: &ComponentInfo) -> Hot
   )
   .await;
   request
+}
+
+async fn accept_activation(
+  listener: &UnixListener,
+  previous: &ComponentInfo,
+) -> (Stream, HotreloadStatus, HotreloadRequest) {
+  let status = HotreloadStatus {
+    supported: true,
+    pid: std::process::id(),
+    instance_id: "fixture-owner".to_owned(),
+    generation: 5,
+    last_outcome: None,
+    recovery_allowed: false,
+  };
+  send_status(listener, previous, status.clone()).await;
+  let mut stream = handshake(listener, previous).await;
+  let Some(LocalControlClientMessage::ActivateHotreload { request }) =
+    read_local_control_frame(&mut stream).await.unwrap()
+  else {
+    panic!("expected one hotreload request");
+  };
+  assert_eq!(request.expected_pid, status.pid);
+  assert_eq!(request.expected_instance, status.instance_id);
+  assert_eq!(request.expected_generation, status.generation);
+  (stream, status, request)
 }
 
 async fn send_status(listener: &UnixListener, info: &ComponentInfo, status: HotreloadStatus) {

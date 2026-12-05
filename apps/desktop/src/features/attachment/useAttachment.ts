@@ -21,6 +21,7 @@ import type {
   AttachmentViewState,
   ConnectionPhase,
   LeaseKind,
+  OpenAttachmentRequest,
   SessionSummary,
   ShellStateSummary,
   TerminalSize,
@@ -827,7 +828,7 @@ export function useAttachment(renderer: AttachmentRenderer | null, view_resize =
       let resumeFrom = request.use_cached_state
         ? retainedSequence
         : request.resume_from === retainedSequence ? request.resume_from : null;
-      let restored_local_cache = false;
+      let cache_preview: OpenAttachmentRequest["cache_preview"];
       try {
         // Losing a safe replay cursor does not invalidate the visible screen.
         // Disk previews seed empty renderers, never repaint a retained buffer.
@@ -840,7 +841,7 @@ export function useAttachment(renderer: AttachmentRenderer | null, view_resize =
               decodeBase64(cached.checkpoint.payload_base64), decodeBase64(cached.checkpoint.input_prefix_base64), cached.checkpoint.sequence);
             if (generation !== generationRef.current) return;
             resumeFrom = cached.checkpoint.sequence;
-            restored_local_cache = true;
+            cache_preview = { terminal_id: cached.terminal_id, sequence: cached.checkpoint.sequence };
             setState((current) => ({ ...current, history_gap: cached.history_gap }));
           }
         }
@@ -879,7 +880,7 @@ export function useAttachment(renderer: AttachmentRenderer | null, view_resize =
         let openingSession = session;
         // Disk content is a preview. A root pane may have changed since it was
         // saved, so it always requires an authoritative checkpoint.
-        let requestedResume = restored_local_cache ? null : resumeFrom;
+        let requestedResume = cache_preview ? null : resumeFrom;
         for (let attempt = 0; attempt < 2; attempt += 1) {
           openingAttempt = attempt;
           const resumeAttachmentId = attempt === 0 ? request.resume_attachment_id : undefined;
@@ -888,6 +889,7 @@ export function useAttachment(renderer: AttachmentRenderer | null, view_resize =
               target: openingSession.target,
               session: openingSession.terminal_id ?? openingSession.session_id,
               resume_from: requestedResume,
+              ...(cache_preview ? { cache_preview } : {}),
               ...(resumeAttachmentId ? { resume_attachment_id: resumeAttachmentId } : {}),
               // A resumed layout owner applies this size even without a new
               // lease request. Keep a fixed canvas at its last observed size.

@@ -5,9 +5,10 @@ use crate::{
 };
 use ctmux_client::{
   AttachmentEvent,
-  cache::{CacheIdentity, CacheStore},
+  cache::{CacheIdentity, CacheStore, CacheWriteScope},
 };
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex, PoisonError};
 use tauri::{State, WebviewWindow};
 
 #[derive(Deserialize)]
@@ -105,10 +106,11 @@ pub async fn session_cache(
 pub async fn persist_event(
   identity: CacheIdentity,
   event: AttachmentEvent,
-) -> CommandResult<AttachmentEvent> {
+  scope: Arc<Mutex<CacheWriteScope>>,
+) -> CommandResult<()> {
   tokio::task::spawn_blocking(move || {
-    CacheStore::for_client("desktop")?.apply(&identity, &event)?;
-    Ok(event)
+    let mut scope = scope.lock().unwrap_or_else(PoisonError::into_inner);
+    CacheStore::for_client("desktop")?.apply_from_attachment(&identity, &event, &mut scope)
   })
   .await
   .map_err(CommandErrorDto::backend)?

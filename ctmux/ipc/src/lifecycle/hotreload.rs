@@ -1,13 +1,14 @@
 use super::{
-  CONFIRMATION_TTL, Client, LifecycleError, PreparedExecutable, QUERY_TIMEOUT, ensure_unexpired,
-  handshake,
+  CONFIRMATION_TTL, Client, LifecycleError, PreparedExecutable, PreparedRestart, QUERY_TIMEOUT,
+  RunningDaemon, ensure_unexpired, handshake,
 };
 use crate::{
   HotreloadRequest, HotreloadResult, HotreloadStatus, LOCAL_CONTROL_CONTRACT_V1_1_2,
-  LocalControlClientMessage, LocalControlServerMessage, Stream, connect_existing_daemon,
-  control_socket_path, read_local_control_frame, write_local_control_frame,
+  LOCAL_CONTROL_CONTRACT_V1_1_3, LocalControlClientMessage, LocalControlServerMessage, Stream,
+  connect_existing_daemon, control_socket_path, read_local_control_frame, uses_default_workspace,
+  write_local_control_frame,
 };
-use ctl_core::component::ComponentInfo;
+use ctl_core::component::{ComponentInfo, ProtocolInfo, protocols_match};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -33,10 +34,30 @@ pub struct HotreloadReceipt {
 #[derive(Debug)]
 pub struct PreparedHotreload {
   before: HotreloadStatus,
+  socket: PathBuf,
   control: PathBuf,
   stream: Stream,
   replacement: PreparedExecutable,
   expires_at: Instant,
+  recovery_capable: bool,
+}
+
+/// A failed hotreload and, when verified, a restart awaiting explicit confirmation.
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub struct HotreloadFailure {
+  #[source]
+  pub error: LifecycleError,
+  pub recovery: Option<Box<PreparedRestart>>,
+}
+
+impl From<LifecycleError> for HotreloadFailure {
+  fn from(error: LifecycleError) -> Self {
+    Self {
+      error,
+      recovery: None,
+    }
+  }
 }
 
 impl Client {
@@ -60,8 +81,8 @@ impl Client {
     expected_sha256: &str,
   ) -> Result<PreparedHotreload, LifecycleError> {
     let control = control_socket_path(&self.socket).map_err(control_failure)?;
-    let status = query(&control).await?.status;
-    if !status.supported {
+    let owner = query(&control).await?;
+    if !owner.status.supported {
       return Err(unsupported());
     }
     let replacement = PreparedExecutable::prepare(
@@ -78,15 +99,20 @@ impl Client {
         "the replacement executable differs from its installed manifest",
       ));
     }
-    let (stream, _) = timeout(QUERY_TIMEOUT, connect_owner(&control))
+    let (stream, armed_owner) = timeout(QUERY_TIMEOUT, connect_owner(&control))
       .await
       .map_err(|_| control_failure("ctmuxd did not answer the hotreload handshake"))??;
+    let recovery_capable = owner.running.supports_recovery_restart()
+      && armed_owner.supports_recovery_restart()
+      && advertises_recovery_restart(&replacement.info.protocols);
     Ok(PreparedHotreload {
-      before: status,
+      before: owner.status,
+      socket: self.socket.clone(),
       control,
       stream,
       replacement,
       expires_at: Instant::now() + CONFIRMATION_TTL,
+      recovery_capable,
     })
   }
 }
@@ -98,6 +124,19 @@ impl PreparedHotreload {
   /// Returns an error when preparation expired, the daemon rejects the request,
   /// or the successor cannot be verified before the deadline.
   pub async fn activate(self) -> Result<HotreloadReceipt, LifecycleError> {
+    self.attempt(false).await.map_err(|failure| failure.error)
+  }
+
+  /// Attempts hotreload and prepares a restart only for a verified recoverable failure.
+  /// The caller must obtain explicit confirmation before using that restart.
+  ///
+  /// # Errors
+  /// Returns the hotreload failure and, when confirmed safe to offer, a pinned restart.
+  pub async fn activate_with_recovery(self) -> Result<HotreloadReceipt, HotreloadFailure> {
+    self.attempt(true).await
+  }
+
+  async fn attempt(self, offer_recovery: bool) -> Result<HotreloadReceipt, HotreloadFailure> {
     self
       .replacement
       .verify()
@@ -122,17 +161,113 @@ impl PreparedHotreload {
       executable: executable.to_owned(),
       sha256: self.replacement.sha256_hex(),
     };
-    send_activation(self.stream, &request).await?;
-    wait_for_successor(&self.control, &request, generation, &self.replacement).await
+    let error = match send_activation(self.stream, &request).await {
+      Ok(()) => {
+        match wait_for_successor(&self.control, &request, generation, &self.replacement).await {
+          Ok(receipt) => return Ok(receipt),
+          Err(error) => error,
+        }
+      }
+      Err(error) => error,
+    };
+    let recovery = if offer_recovery
+      && self.recovery_capable
+      && matches!(
+        error.code(),
+        "ctmuxd_hotreload_failed" | "ctmuxd_hotreload_rejected"
+      ) {
+      prepare_recovery(self.socket, self.replacement, request)
+        .await
+        .map(Box::new)
+    } else {
+      None
+    };
+    Err(HotreloadFailure { error, recovery })
   }
 }
 
 struct Owner {
   status: HotreloadStatus,
+  running: RunningDaemon,
   component: ComponentInfo,
 }
 
-async fn connect_owner(control: &Path) -> Result<(Stream, ComponentInfo), LifecycleError> {
+impl RunningDaemon {
+  fn supports_recovery_restart(&self) -> bool {
+    self.restart_supported
+      && self
+        .control_protocol_version
+        .is_some_and(|version| version >= LOCAL_CONTROL_CONTRACT_V1_1_3)
+      && advertises_recovery_restart(&self.protocols)
+  }
+}
+
+fn advertises_recovery_restart(protocols: &[ProtocolInfo]) -> bool {
+  protocols.iter().any(|protocol| {
+    protocol.name == "ctmux_control" && protocol.supports(LOCAL_CONTROL_CONTRACT_V1_1_3)
+  })
+}
+
+async fn prepare_recovery(
+  socket: PathBuf,
+  replacement: PreparedExecutable,
+  request: HotreloadRequest,
+) -> Option<PreparedRestart> {
+  // The restarted daemon detaches and changes its working directory.
+  let socket = std::path::absolute(socket).ok()?;
+  let control = control_socket_path(&socket).ok()?;
+  let expected_data_directory = ctl_core::paths::directory().ok()?;
+  if !expected_data_directory.is_absolute() || expected_data_directory.to_str().is_none() {
+    return None;
+  }
+  let expected_default_workspace = uses_default_workspace(&socket);
+  let owner = query(&control).await.ok()?;
+  let status = owner.status;
+  if !owner.running.supports_recovery_restart()
+    || !status.supported
+    || !status.recovery_allowed
+    || status.pid != request.expected_pid
+    || status.instance_id != request.expected_instance
+    || status.generation != request.expected_generation
+    || !status.last_outcome.is_some_and(|outcome| {
+      outcome.reload_id == request.reload_id
+        && matches!(outcome.result, HotreloadResult::Failed { .. })
+    })
+  {
+    return None;
+  }
+  replacement.verify().await.ok()?;
+  let (stream, before) = timeout(QUERY_TIMEOUT, connect_owner(&control))
+    .await
+    .ok()?
+    .ok()?;
+  let component = before.component_info()?;
+  if !before.supports_recovery_restart()
+    || component.build != owner.component.build
+    || !protocols_match(&component.protocols, &owner.component.protocols)
+  {
+    return None;
+  }
+  Some(PreparedRestart {
+    available: replacement.info.clone(),
+    before,
+    replacement,
+    socket,
+    control,
+    stream,
+    expires_at: Instant::now() + CONFIRMATION_TTL,
+    request: LocalControlClientMessage::RestartForRecovery {
+      expected_pid: request.expected_pid,
+      expected_instance: request.expected_instance,
+      expected_generation: request.expected_generation,
+      expected_reload_id: request.reload_id,
+      expected_data_directory,
+      expected_default_workspace,
+    },
+  })
+}
+
+async fn connect_owner(control: &Path) -> Result<(Stream, RunningDaemon), LifecycleError> {
   let mut stream = connect_existing_daemon(control)
     .await
     .map_err(control_failure)?;
@@ -143,15 +278,15 @@ async fn connect_owner(control: &Path) -> Result<(Stream, ComponentInfo), Lifecy
   {
     return Err(unsupported());
   }
-  let component = owner
-    .component_info()
-    .ok_or_else(|| control_failure("ctmuxd returned invalid component metadata"))?;
-  Ok((stream, component))
+  Ok((stream, owner))
 }
 
 async fn query(control: &Path) -> Result<Owner, LifecycleError> {
   timeout(QUERY_TIMEOUT, async {
-    let (mut stream, component) = connect_owner(control).await?;
+    let (mut stream, running) = connect_owner(control).await?;
+    let component = running
+      .component_info()
+      .ok_or_else(|| control_failure("ctmuxd returned invalid component metadata"))?;
     write_local_control_frame(&mut stream, &LocalControlClientMessage::InspectHotreload)
       .await
       .map_err(control_failure)?;
@@ -162,7 +297,11 @@ async fn query(control: &Path) -> Result<Owner, LifecycleError> {
       Some(LocalControlServerMessage::HotreloadStatus { status })
         if status.pid != 0 && !status.instance_id.is_empty() =>
       {
-        Ok(Owner { status, component })
+        Ok(Owner {
+          status,
+          running,
+          component,
+        })
       }
       Some(LocalControlServerMessage::Error { message, .. }) => Err(control_failure(message)),
       _ => Err(control_failure("ctmuxd returned invalid hotreload status")),

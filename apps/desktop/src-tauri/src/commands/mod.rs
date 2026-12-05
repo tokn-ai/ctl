@@ -20,12 +20,13 @@ use tokio::time::timeout;
 
 use crate::dto::{
   AcknowledgeAttachmentEventRequestDto, AttachmentEventDto, AttachmentLeaseRequestDto,
-  AttachmentRequestDto, ConnectionTargetDto, CreateSessionRequestDto, KillSessionRequestDto,
-  OpenAttachmentRequestDto, OpenAttachmentResponseDto, ResizeAttachmentDividerRequestDto,
-  ResizeAttachmentPaneRequestDto, ResizeAttachmentRequestDto, RestartLocalDaemonResponseDto,
-  SaveSshConfigHostRequestDto, SaveSshConfigHostResponseDto, SendInputRequestDto, SessionDto,
-  SessionListDto, SetAttachmentViewZoomRequestDto, ShellStateDto, SshConfigHostCatalogDto,
-  SshConfigHostDto, TargetRequestDto, decode_input, observation_timestamp_ms, parse_sequence,
+  AttachmentRequestDto, CachePreviewCursorDto, ConnectionTargetDto, CreateSessionRequestDto,
+  KillSessionRequestDto, OpenAttachmentRequestDto, OpenAttachmentResponseDto,
+  ResizeAttachmentDividerRequestDto, ResizeAttachmentPaneRequestDto, ResizeAttachmentRequestDto,
+  RestartLocalDaemonResponseDto, SaveSshConfigHostRequestDto, SaveSshConfigHostResponseDto,
+  SendInputRequestDto, SessionDto, SessionListDto, SetAttachmentViewZoomRequestDto, ShellStateDto,
+  SshConfigHostCatalogDto, SshConfigHostDto, TargetRequestDto, decode_input,
+  observation_timestamp_ms, parse_sequence,
 };
 use crate::error::{CommandErrorDto, CommandResult};
 use crate::local_transport;
@@ -319,7 +320,6 @@ async fn open_reserved_attachment(
     },
   )
   .await?;
-
   let options = AttachmentControllerOptions {
     // This bridge is paired with the GUI's xterm presenter, which always
     // creates a renderer at the authoritative attached grid before draining
@@ -363,19 +363,27 @@ async fn open_reserved_attachment(
   let actor = Arc::new(
     AttachmentActor::new(attachment_id.clone(), window_label.clone(), target, control)
       .with_resume(&attached)
-      .with_cache(ctmux_client::cache::CacheIdentity {
-        host_key: request
-          .cache_host_key
-          .unwrap_or_else(|| match &request.target {
-            ConnectionTargetDto::Local => "local".into(),
-            ConnectionTargetDto::Ssh { destination, .. } => format!("ssh:{destination}"),
-          }),
-        session_id: attached.session.session_id.clone(),
-        terminal_id: attached.session.terminal_id.clone(),
-        name: attached.session.name.clone(),
-        terminal_size: attached.session.terminal_size.clone(),
-        primary: root_requested == attached.session.session_id,
-      })
+      .with_cache(
+        ctmux_client::cache::CacheIdentity {
+          host_key: request
+            .cache_host_key
+            .unwrap_or_else(|| match &request.target {
+              ConnectionTargetDto::Local => "local".into(),
+              ConnectionTargetDto::Ssh { destination, .. } => format!("ssh:{destination}"),
+            }),
+          session_id: attached.session.session_id.clone(),
+          terminal_id: attached.session.terminal_id.clone(),
+          name: attached.session.name.clone(),
+          terminal_size: attached.session.terminal_size.clone(),
+          primary: root_requested == attached.session.session_id,
+        },
+        cache_rewind_from(
+          &attached,
+          &root_requested,
+          resume_from,
+          request.cache_preview,
+        ),
+      )
       .with_remote_observation(remote_observation),
   );
   state.activate(
@@ -393,6 +401,21 @@ async fn open_reserved_attachment(
     controller.run(),
   ));
   Ok(response)
+}
+
+fn cache_rewind_from(
+  attached: &AttachedSession,
+  requested_terminal: &str,
+  resume_from: Option<u64>,
+  cache_preview: Option<CachePreviewCursorDto>,
+) -> Option<u64> {
+  let terminal_id = &attached.session.terminal_id;
+  let replacement = attached.checkpoint.as_ref()?.sequence;
+  cache_preview
+    .filter(|preview| preview.terminal_id == *terminal_id)
+    .and_then(|preview| preview.sequence.parse().ok())
+    .or(resume_from.filter(|_| requested_terminal == terminal_id))
+    .filter(|sequence| replacement < *sequence)
 }
 
 async fn connect_attachment<'a>(

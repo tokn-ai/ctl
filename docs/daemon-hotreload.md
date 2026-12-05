@@ -25,6 +25,32 @@ old image resumes its workers and admits client reconnects. Hotreload reports
 failures through the control endpoint. Cooperative restart remains a separate
 operation.
 
+## Recover sessions on startup
+
+Ctmuxd saves open workspaces during normal use. On a cold start after a daemon
+restart, a crash, or a machine reboot, it restores the workspace before serving
+client requests. The recovery file lives in the user's persistent ctl data
+directory. Custom endpoints have independent workspaces.
+
+Recovery retains session and pane IDs, names, split layouts, last known
+working directories, and bounded styled scrollback. Each pane starts a fresh
+shell and marks the restored history. A visible managed task returns as an
+ordinary pane with a stopped-task notice. Its original command needs an explicit
+rerun from the task interface. A missing working directory uses the default
+directory and displays a notice. Attachments to restored panes start with a
+fresh terminal checkpoint.
+
+The daemon batches writes while output changes and commits explicit closures
+before acknowledging them. A crash or power loss can lose output since the most
+recent saved checkpoint. A cooperative restart commits the current workspace
+before stopping the old processes. A clean termination signal also flushes
+pending changes before exiting.
+
+If a verified hotreload fails and the original daemon confirms that it can
+recover, interactive ctlup can offer a restart. The user must type confirmation
+before the original daemon stops its jobs. Noninteractive and JSON invocations
+report the hotreload failure.
+
 ## Agreed behavior
 
 The user allows a brief automatic reconnect between clients and the daemon.

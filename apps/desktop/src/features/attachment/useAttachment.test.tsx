@@ -2344,13 +2344,17 @@ describe("durable terminal previews", () => {
     let connecting!: Promise<void>;
     await act(async () => { connecting = result.current.connect(first); });
     await waitFor(() => expect(result.current.state.applied_sequence).toBe("7"));
+    expect(api.openAttachment.mock.lastCall?.[0]).toMatchObject({
+      resume_from: null,
+      cache_preview: { terminal_id: first.terminal_id, sequence: "7" },
+    });
     expect(result.current.state).toMatchObject({ history_loading: true, history_gap: true });
     expect(store.snapshot().entries.some((entry) => entry.title === "Earlier output unavailable")).toBe(false);
     await act(async () => { await finish(); await connecting; });
     expect(result.current.state).toMatchObject({ phase: "attached", history_loading: true });
     expect(store.snapshot().entries.some((entry) => entry.title === "Earlier output unavailable")).toBe(false);
-    await emit(checkpoint(result.current.state.attachment_id!, "authoritative", "9"));
-    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false });
+    await emit(checkpoint(result.current.state.attachment_id!, "authoritative", "3"));
+    expect(result.current.state).toMatchObject({ applied_sequence: "3", history_loading: false, history_gap: false });
     expect(store.snapshot().entries.some((entry) => entry.title === "Earlier output unavailable")).toBe(false);
   });
 

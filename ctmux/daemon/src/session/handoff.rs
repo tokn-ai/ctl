@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,21 @@ struct SavedPane {
   state: Box<RawValue>,
   attachments: AttachmentCheckpoint,
   reporter: Option<ReporterCheckpoint>,
+  #[serde(default, skip_serializing_if = "WorkspaceFlags::is_empty")]
+  workspace: WorkspaceFlags,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceFlags {
+  recovered: bool,
+  closing: bool,
+}
+
+impl WorkspaceFlags {
+  fn is_empty(&self) -> bool {
+    !self.recovered && !self.closing
+  }
 }
 
 struct PreparedPane {
@@ -59,6 +75,7 @@ struct PreparedPane {
   master: UnixPty,
   child: UnixChild,
   inspector: Option<Inspector>,
+  workspace: WorkspaceFlags,
 }
 
 struct ReadyPane {
@@ -323,6 +340,10 @@ impl SavedPane {
           Ok::<_, io::Error>(snapshot)
         })
         .transpose()?,
+      workspace: WorkspaceFlags {
+        recovered: terminal.requires_fresh_workspace_attach(),
+        closing: terminal.workspace_closed.load(Ordering::Acquire),
+      },
     };
     descriptors.push(pty_fd);
     Ok(saved)
@@ -359,6 +380,7 @@ impl SavedPane {
       master,
       child,
       inspector,
+      workspace: self.workspace,
     })
   }
 }
@@ -414,6 +436,12 @@ impl PreparedPane {
         shell_reporter,
       },
     ));
+    terminal
+      .workspace_recovered
+      .store(self.workspace.recovered, Ordering::Release);
+    terminal
+      .workspace_closed
+      .store(self.workspace.closing, Ordering::Release);
     expired.extend(
       self
         .attachments

@@ -32,6 +32,7 @@ impl Daemon {
       .arg("--socket")
       .arg(&socket)
       .env("HOME", &directory)
+      .env_remove("CTL_DATA_DIR")
       .env_remove("CTL_LOG_LEVEL")
       .stdin(Stdio::null())
       .stdout(Stdio::null())

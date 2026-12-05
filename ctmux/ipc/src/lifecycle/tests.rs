@@ -139,6 +139,144 @@ async fn hotreload_rejects_the_wrong_successor_build() {
   );
 }
 
+#[derive(Clone, Copy)]
+enum RecoveryStatus {
+  FailedAfterCutWasAccepted,
+  Disallowed,
+  ChangedGeneration,
+}
+
+#[tokio::test]
+async fn confirmed_recovery_sends_the_pinned_restart_request() {
+  exercise_recovery(RecoveryStatus::FailedAfterCutWasAccepted).await;
+}
+
+#[tokio::test]
+async fn recovery_requires_an_allowed_failure_from_the_same_generation() {
+  exercise_recovery(RecoveryStatus::Disallowed).await;
+  exercise_recovery(RecoveryStatus::ChangedGeneration).await;
+}
+
+async fn exercise_recovery(recovery_status: RecoveryStatus) {
+  let fixture = Fixture::new().await;
+  let listener = fixture.listener();
+  let executable = fixture.client.executable.as_ref().unwrap().clone();
+  let sha256 = PreparedExecutable::prepare(executable.clone(), &[])
+    .await
+    .unwrap()
+    .sha256_hex();
+  let initial = HotreloadStatus {
+    supported: true,
+    pid: 42,
+    instance_id: "fixture-owner".to_owned(),
+    generation: 7,
+    last_outcome: None,
+    recovery_allowed: false,
+  };
+  let can_recover = matches!(recovery_status, RecoveryStatus::FailedAfterCutWasAccepted);
+  let owner = async {
+    hotreload_status_reply(&listener, &fixture.info, initial.clone()).await;
+    let (mut stream, request) = hotreload_request(&listener, &fixture.info).await;
+    let rejection = LocalControlServerMessage::Error {
+      code: crate::LocalControlErrorCode::InvalidRequest,
+      message: "fixture hotreload rejected".into(),
+    };
+    let response = if can_recover {
+      LocalControlServerMessage::HotreloadAccepted {
+        reload_id: request.reload_id.clone(),
+      }
+    } else {
+      rejection.clone()
+    };
+    crate::write_local_control_frame(&mut stream, &response)
+      .await
+      .unwrap();
+    drop(stream);
+    let status = HotreloadStatus {
+      generation: initial.generation
+        + u64::from(matches!(recovery_status, RecoveryStatus::ChangedGeneration)),
+      recovery_allowed: !matches!(recovery_status, RecoveryStatus::Disallowed),
+      last_outcome: Some(HotreloadOutcome {
+        reload_id: request.reload_id.clone(),
+        result: HotreloadResult::Failed {
+          message: "fixture hotreload failed".into(),
+        },
+      }),
+      ..initial.clone()
+    };
+    if can_recover {
+      hotreload_status_reply(&listener, &fixture.info, status.clone()).await;
+    }
+    hotreload_status_reply(&listener, &fixture.info, status).await;
+    if can_recover {
+      reject_pinned_recovery(
+        &listener,
+        &fixture.info,
+        initial,
+        request.reload_id,
+        &rejection,
+      )
+      .await;
+    }
+  };
+  let reload = async {
+    let failure = fixture
+      .client
+      .prepare_hotreload(executable, &fixture.info, &sha256)
+      .await
+      .unwrap()
+      .activate_with_recovery()
+      .await
+      .unwrap_err();
+    assert_eq!(
+      failure.error.code(),
+      if can_recover {
+        "ctmuxd_hotreload_failed"
+      } else {
+        "ctmuxd_hotreload_rejected"
+      }
+    );
+    assert_eq!(failure.recovery.is_some(), can_recover);
+    if let Some(restart) = failure.recovery {
+      assert_eq!(
+        restart.restart().await.unwrap_err().code(),
+        "ctmuxd_restart_rejected"
+      );
+    }
+  };
+  timeout(Duration::from_secs(5), async {
+    tokio::join!(owner, reload)
+  })
+  .await
+  .unwrap();
+  assert!(!fixture.root.join("spawned").exists());
+}
+
+async fn reject_pinned_recovery(
+  listener: &UnixListener,
+  component: &ComponentInfo,
+  initial: HotreloadStatus,
+  reload_id: String,
+  rejection: &LocalControlServerMessage,
+) {
+  let (mut stream, _) = listener.accept().await.unwrap();
+  handshake_reply(&mut stream, Some(component)).await;
+  assert_eq!(
+    crate::read_local_control_frame(&mut stream).await.unwrap(),
+    Some(LocalControlClientMessage::RestartForRecovery {
+      expected_pid: initial.pid,
+      expected_instance: initial.instance_id,
+      expected_generation: initial.generation,
+      expected_reload_id: reload_id,
+      expected_data_directory: ctl_core::paths::directory().unwrap(),
+      expected_default_workspace: false,
+    }),
+  );
+  crate::write_local_control_frame(&mut stream, rejection)
+    .await
+    .unwrap();
+}
+
 async fn exercise_hotreload(replacement_applied: bool) -> Result<HotreloadReceipt, LifecycleError> {
   let fixture = Fixture::new().await;
   let listener = fixture.listener();
@@ -161,15 +299,10 @@ async fn exercise_hotreload(replacement_applied: bool) -> Result<HotreloadReceip
       instance_id: "fixture-owner".to_owned(),
       generation: 7,
       last_outcome: None,
+      recovery_allowed: false,
     };
     hotreload_status_reply(&listener, &previous_info, initial.clone()).await;
-    let (mut stream, _) = listener.accept().await.unwrap();
-    handshake_reply(&mut stream, Some(&previous_info)).await;
-    let Some(LocalControlClientMessage::ActivateHotreload { request }) =
-      crate::read_local_control_frame(&mut stream).await.unwrap()
-    else {
-      panic!("expected one hotreload activation");
-    };
+    let (stream, request) = hotreload_request(&listener, &previous_info).await;
     assert_eq!(request.expected_pid, initial.pid);
     assert_eq!(request.expected_instance, initial.instance_id);
     assert_eq!(request.expected_generation, initial.generation);
@@ -211,6 +344,20 @@ async fn exercise_hotreload(replacement_applied: bool) -> Result<HotreloadReceip
   .unwrap();
   assert!(!fixture.root.join("spawned").exists());
   receipt
+}
+
+async fn hotreload_request(
+  listener: &UnixListener,
+  info: &ComponentInfo,
+) -> (Stream, crate::HotreloadRequest) {
+  let (mut stream, _) = listener.accept().await.unwrap();
+  handshake_reply(&mut stream, Some(info)).await;
+  let Some(LocalControlClientMessage::ActivateHotreload { request }) =
+    crate::read_local_control_frame(&mut stream).await.unwrap()
+  else {
+    panic!("expected a hotreload request");
+  };
+  (stream, request)
 }
 
 async fn hotreload_status_reply(

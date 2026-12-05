@@ -1,10 +1,13 @@
 //! Ordered disk persistence that does not hold up terminal presentation.
 use crate::error::{CommandErrorDto, CommandResult};
-use ctmux_client::{AttachmentControl, AttachmentEvent, cache::CacheIdentity};
+use ctmux_client::{
+  AttachmentControl, AttachmentEvent,
+  cache::{CacheIdentity, CacheStore, CacheWriteScope},
+};
 use std::{
   future::Future,
   pin::Pin,
-  sync::{Arc, Mutex},
+  sync::{Arc, Mutex, PoisonError},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
@@ -52,21 +55,28 @@ pub(super) struct CacheWriter {
 }
 
 impl CacheWriter {
-  pub(super) fn new(identity: CacheIdentity, control: AttachmentControl) -> Self {
+  pub(super) fn new(
+    identity: CacheIdentity,
+    control: AttachmentControl,
+    rewind_from: Option<u64>,
+  ) -> Self {
     let persisted_identity = identity.clone();
+    let scope = Arc::new(Mutex::new(CacheWriteScope::new(rewind_from)));
+    let persisted_scope = Arc::clone(&scope);
     let persist: Persist = Arc::new(move |event| {
       let identity = persisted_identity.clone();
-      Box::pin(async move {
-        crate::commands::cache::persist_event(identity, event)
-          .await
-          .map(|_| ())
-      })
+      let scope = Arc::clone(&persisted_scope);
+      Box::pin(crate::commands::cache::persist_event(
+        identity, event, scope,
+      ))
     });
     let gap: MarkGap = Arc::new(move || {
       let identity = identity.clone();
+      let scope = Arc::clone(&scope);
       Box::pin(async move {
         tokio::task::spawn_blocking(move || {
-          ctmux_client::cache::CacheStore::for_client("desktop")?.mark_history_gap(&identity)
+          let mut scope = scope.lock().unwrap_or_else(PoisonError::into_inner);
+          CacheStore::for_client("desktop")?.mark_attachment_history_gap(&identity, &mut scope)
         })
         .await
         .map_err(CommandErrorDto::backend)?

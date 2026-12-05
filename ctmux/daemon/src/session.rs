@@ -16,6 +16,7 @@ mod topology;
 mod unix_pty;
 #[cfg(unix)]
 pub(crate) mod unix_workers;
+pub(crate) mod workspace;
 
 use crate::history_snapshot::PhysicalHistory;
 use crate::process_monitor::ProcessMonitor;
@@ -42,7 +43,7 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -123,10 +124,34 @@ struct LaunchedPty {
   initial_output: Vec<u8>,
 }
 
+struct StartedTerminal {
+  terminal: Arc<Terminal>,
+  #[cfg(unix)]
+  reader: UnixReader,
+  #[cfg(windows)]
+  reader: Box<dyn Read + Send>,
+  #[cfg(windows)]
+  child: Box<dyn portable_pty::Child + Send + Sync>,
+}
+
+impl StartedTerminal {
+  fn start_workers(self, manager: &Arc<SessionManagerInner>) -> Result<(), SessionManagerError> {
+    start_session_workers(
+      #[cfg(windows)]
+      self.child,
+      self.reader,
+      &self.terminal,
+      manager,
+    )
+  }
+}
+
 pub struct Terminal {
   manager: Weak<SessionManagerInner>,
   initial_working_directory: Option<String>,
   managed: bool,
+  workspace_recovered: AtomicBool,
+  workspace_closed: AtomicBool,
   owner: Mutex<TerminalOwner>,
   id: String,
   name: String,
@@ -505,6 +530,8 @@ impl Terminal {
       manager: Arc::downgrade(manager),
       initial_working_directory: creation.initial_working_directory,
       managed: creation.managed,
+      workspace_recovered: AtomicBool::new(false),
+      workspace_closed: AtomicBool::new(false),
       owner: Mutex::new(creation.owner),
       id: creation.id,
       name: creation.name,
@@ -631,6 +658,28 @@ impl Terminal {
 
   pub fn subscribe_view(&self) -> watch::Receiver<Option<ctmux_proto::ViewInfo>> {
     self.view_updates.subscribe()
+  }
+
+  /// A fresh attachment to this pane needs the restored checkpoint even if a
+  /// client still has a cursor from the previous shell.
+  pub(crate) fn requires_fresh_workspace_attach(&self) -> bool {
+    self.workspace_recovered.load(Ordering::Acquire)
+  }
+
+  /// Omit a pane after an explicit close even while its child is still exiting.
+  pub(crate) fn exclude_from_workspace(&self) {
+    if let Some(manager) = self.manager.upgrade()
+      && manager.workspace_tracking.load(Ordering::Acquire)
+      && !self.workspace_closed.swap(true, Ordering::AcqRel)
+    {
+      manager.mark_workspace_dirty();
+    }
+  }
+
+  fn notify_workspace_change(&self) {
+    if let Some(manager) = self.manager.upgrade() {
+      manager.mark_workspace_dirty();
+    }
   }
 
   pub fn subscribe_layout_leases(&self) -> watch::Receiver<()> {
@@ -1300,6 +1349,7 @@ impl Terminal {
         observed_sequence: terminal.journal.next_sequence(),
         geometry_revision: terminal.geometry_revision,
       });
+      self.notify_workspace_change();
     }
 
     Ok(())
@@ -1325,6 +1375,7 @@ impl Terminal {
       lock(&self.state).append_output(data, self.checkpoint_interval_bytes);
     if appended {
       let _ignored = self.events.send(SessionEvent::Output);
+      self.notify_workspace_change();
     }
     if let Some(shell_state) = shell_state {
       publication.publish(shell_state);
@@ -1374,7 +1425,12 @@ impl Terminal {
     let publication = self.shell_state_publisher.begin();
     let shell_state = {
       let mut terminal = lock(&self.state);
-      apply_shell_report_to_terminal(&mut terminal, report)
+      let cwd = terminal.shell_state.cwd.clone();
+      let shell_state = apply_shell_report_to_terminal(&mut terminal, report);
+      if cwd != terminal.shell_state.cwd {
+        self.notify_workspace_change();
+      }
+      shell_state
     };
     if let Some(shell_state) = shell_state {
       publication.publish(shell_state);
@@ -1413,7 +1469,15 @@ impl Terminal {
     if !self.process_observation_enabled() {
       return;
     }
-    let shell_state = apply_process_observation_to_terminal(&mut lock(&self.state), observation);
+    let shell_state = {
+      let mut terminal = lock(&self.state);
+      let cwd = terminal.shell_state.cwd.clone();
+      let shell_state = apply_process_observation_to_terminal(&mut terminal, observation);
+      if cwd != terminal.shell_state.cwd {
+        self.notify_workspace_change();
+      }
+      shell_state
+    };
     if let Some(state) = shell_state {
       publication.publish(state);
     }
@@ -1519,7 +1583,22 @@ struct SessionManagerInner {
   checkpoint_interval_bytes: usize,
   ever_had_session: AtomicBool,
   changed: Notify,
+  workspace_tracking: AtomicBool,
+  workspace_revision: AtomicU64,
+  workspace_pending: AtomicBool,
+  workspace_changed: Notify,
   process_monitor: Option<ProcessMonitor>,
+}
+
+impl SessionManagerInner {
+  fn mark_workspace_dirty(&self) {
+    if self.workspace_tracking.load(Ordering::Relaxed) {
+      self.workspace_revision.fetch_add(1, Ordering::Release);
+      if !self.workspace_pending.swap(true, Ordering::AcqRel) {
+        self.workspace_changed.notify_one();
+      }
+    }
+  }
 }
 
 /// A reporter starts before its child process, while the [`Terminal`] is only
@@ -1625,6 +1704,10 @@ impl SessionManager {
         checkpoint_interval_bytes: checkpoint_interval_bytes.max(1),
         ever_had_session: AtomicBool::new(ever_had_session),
         changed: Notify::new(),
+        workspace_tracking: AtomicBool::new(false),
+        workspace_revision: AtomicU64::new(0),
+        workspace_pending: AtomicBool::new(false),
+        workspace_changed: Notify::new(),
         process_monitor: if cfg!(unix) {
           ProcessMonitor::new()
         } else {
@@ -1703,32 +1786,8 @@ impl SessionManager {
     }
     let reservation = self.reserve_name(requested_name)?;
     let name = reservation.name().to_owned();
-    #[cfg(unix)]
-    let (shell_report_target, shell_reporter) =
-      start_shell_reporter(&self.inner.runtime_directory)?;
-    let initial_working_directory = working_directory.clone();
-    let LaunchedPty {
-      pty,
-      process_inspector,
-      reader,
-      #[cfg(windows)]
-      child,
-      #[cfg(windows)]
-      initial_output,
-    } = launch_pty(
-      &terminal_size,
-      build_command(command, working_directory),
-      #[cfg(unix)]
-      shell_reporter,
-    )?;
-
-    let terminal = TerminalState::new(
-      terminal_size,
-      self.inner.journal_capacity_bytes,
-      TERMINAL_HISTORY_CAPACITY_BYTES,
-    );
     let creation = NewTerminal {
-      initial_working_directory,
+      initial_working_directory: working_directory,
       managed,
       owner: TerminalOwner {
         created_at_ms: unix_time_ms(),
@@ -1739,9 +1798,60 @@ impl SessionManager {
       id: session_id.clone(),
       name,
       created_at_ms: unix_time_ms(),
-      process_observation_enabled: process_inspector.is_some(),
+      process_observation_enabled: false,
     };
-    let session = Arc::new(Terminal::new(&self.inner, creation, terminal, pty));
+    let started = self.launch_terminal(creation, terminal_size, command, |size| {
+      TerminalState::new(
+        size,
+        self.inner.journal_capacity_bytes,
+        TERMINAL_HISTORY_CAPACITY_BYTES,
+      )
+    })?;
+    let session = Arc::clone(&started.terminal);
+    let committed = reservation.commit(session_id, Arc::clone(&session), placement);
+    if committed.is_ok() {
+      self.inner.ever_had_session.store(true, Ordering::Release);
+      self.inner.changed.notify_one();
+      session.notify_workspace_change();
+    } else {
+      let _ignored = session.kill();
+    }
+    started.start_workers(&self.inner)?;
+    committed?;
+    Ok(session)
+  }
+
+  fn launch_terminal(
+    &self,
+    mut creation: NewTerminal,
+    terminal_size: TerminalSize,
+    command: Option<CommandSpec>,
+    initial_state: impl FnOnce(TerminalSize) -> TerminalState,
+  ) -> Result<StartedTerminal, SessionManagerError> {
+    #[cfg(unix)]
+    let (shell_report_target, shell_reporter) =
+      start_shell_reporter(&self.inner.runtime_directory)?;
+    let LaunchedPty {
+      pty,
+      process_inspector,
+      reader,
+      #[cfg(windows)]
+      child,
+      #[cfg(windows)]
+      initial_output,
+    } = launch_pty(
+      &terminal_size,
+      build_command(command, creation.initial_working_directory.clone()),
+      #[cfg(unix)]
+      shell_reporter,
+    )?;
+    creation.process_observation_enabled = process_inspector.is_some();
+    let session = Arc::new(Terminal::new(
+      &self.inner,
+      creation,
+      initial_state(terminal_size),
+      pty,
+    ));
 
     #[cfg(windows)]
     if !initial_output.is_empty() {
@@ -1753,24 +1863,12 @@ impl SessionManager {
       monitor.register(inspector, &session);
     }
 
-    let committed = reservation.commit(session_id, Arc::clone(&session), placement);
-    if committed.is_ok() {
-      self.inner.ever_had_session.store(true, Ordering::Release);
-      self.inner.changed.notify_one();
-    } else {
-      let _ignored = session.kill();
-    }
-
-    start_session_workers(
+    Ok(StartedTerminal {
+      terminal: session,
+      reader,
       #[cfg(windows)]
       child,
-      reader,
-      &session,
-      &self.inner,
-    )?;
-    committed?;
-
-    Ok(session)
+    })
   }
 
   pub(crate) fn clear_managed(&self) {
@@ -1937,6 +2035,21 @@ impl SessionManager {
 
   pub async fn changed(&self) {
     self.inner.changed.notified().await;
+  }
+
+  pub(crate) fn enable_workspace_tracking(&self) {
+    if !self.inner.workspace_tracking.swap(true, Ordering::AcqRel) {
+      self.inner.mark_workspace_dirty();
+    }
+  }
+
+  pub(crate) fn workspace_revision(&self) -> u64 {
+    self.inner.workspace_revision.load(Ordering::Acquire)
+  }
+
+  pub(crate) async fn workspace_changed(&self) {
+    self.inner.workspace_changed.notified().await;
+    self.inner.workspace_pending.store(false, Ordering::Release);
   }
 }
 
@@ -2167,6 +2280,7 @@ fn finish_terminal(
   if let Some(manager) = manager.upgrade() {
     lock(&manager.registry).remove_terminal(&terminal.id);
     manager.changed.notify_one();
+    terminal.notify_workspace_change();
   }
 }
 

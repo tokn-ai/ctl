@@ -3,11 +3,12 @@ use crate::session::{
   AttachSnapshot, AttachmentRegistration, LiveDelivery, PaneMoveError, SessionControlError,
   SessionEvent, SessionManager, SessionManagerError, Terminal,
 };
+use crate::workspace_runtime::Workspace;
 use ctmux_core::JournalError;
 use ctmux_ipc::{
-  HotreloadOutcome, LOCAL_CONTROL_CONTRACT_V1_1_2, LOCAL_CONTROL_SUPPORTED_PROTOCOL_VERSIONS,
-  LocalControlClientMessage, LocalControlErrorCode, LocalControlServerMessage,
-  read_local_control_frame, write_local_control_frame,
+  HotreloadOutcome, LOCAL_CONTROL_CONTRACT_V1_1_2, LOCAL_CONTROL_CONTRACT_V1_1_3,
+  LOCAL_CONTROL_SUPPORTED_PROTOCOL_VERSIONS, LocalControlClientMessage, LocalControlErrorCode,
+  LocalControlServerMessage, read_local_control_frame, write_local_control_frame,
 };
 use ctmux_proto::{
   ClientMessage, CodecError, ErrorCode, FrameReader, LeaseKind, PROTOCOL_VERSION,
@@ -115,6 +116,8 @@ pub enum DaemonError {
   },
   #[error("could not lock local endpoint startup at {path}: {source}")]
   EndpointStartupLock { path: PathBuf, source: io::Error },
+  #[error("could not open or save the terminal workspace: {0}")]
+  Workspace(#[source] io::Error),
 }
 
 impl DaemonError {
@@ -133,6 +136,7 @@ impl DaemonError {
       Self::EndpointStartupLock { source, .. } => {
         ("daemon_startup_lock_failed", source.raw_os_error())
       }
+      Self::Workspace(error) => ("daemon_workspace_failed", error.raw_os_error()),
     }
   }
 }
@@ -168,10 +172,34 @@ fn attachment_liveness(timeout: Duration) -> Result<AttachmentLiveness, DaemonEr
 /// Returns an error when the runtime directory or socket cannot be prepared,
 /// the endpoint is already served, or the accept loop fails.
 pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
+  run_with_profile(config, false).await
+}
+
+/// Runs the daemon with automatic recovery for the selected local endpoint.
+///
+/// # Errors
+/// Returns an error if the workspace or local endpoints cannot be opened.
+pub async fn run_with_workspace(config: DaemonConfig) -> Result<(), DaemonError> {
+  run_with_profile(config, true).await
+}
+
+async fn run_with_profile(config: DaemonConfig, workspace: bool) -> Result<(), DaemonError> {
   let attachment_liveness = attachment_liveness(config.attachment_liveness_timeout)?;
   let (endpoints, sessions) = prepare_daemon(&config).await?;
-  let (connections, restart) = daemon_runtime();
-  serve_prepared(
+  let (connections, restart) = if workspace {
+    let workspace = Workspace::for_endpoint(&config.socket_path).map_err(DaemonError::Workspace)?;
+    workspace
+      .restore(&sessions)
+      .await
+      .map_err(DaemonError::Workspace)?;
+    (
+      Arc::new(ConnectionTracker::default()),
+      Arc::new(RestartCoordinator::with_workspace(Some(workspace))),
+    )
+  } else {
+    daemon_runtime()
+  };
+  serve_with_workspace(
     &config,
     &endpoints,
     &sessions,
@@ -181,6 +209,49 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
     None,
   )
   .await
+}
+
+async fn serve_with_workspace(
+  config: &DaemonConfig,
+  endpoints: &DaemonEndpoints,
+  sessions: &SessionManager,
+  connections: &Arc<ConnectionTracker>,
+  restart: &Arc<RestartCoordinator>,
+  attachment_liveness: AttachmentLiveness,
+  restored: Option<(u64, HotreloadOutcome)>,
+) -> Result<(), DaemonError> {
+  let serving = serve_prepared(
+    config,
+    endpoints,
+    sessions,
+    connections,
+    restart,
+    attachment_liveness,
+    restored,
+  );
+  let Some(workspace) = &restart.workspace else {
+    return serving.await;
+  };
+  tokio::select! {
+    result = serving => {
+      let saved = workspace.flush_async(sessions).await.map_err(DaemonError::Workspace);
+      result.and(saved)
+    }
+    () = workspace.maintain(sessions) => unreachable!("workspace maintenance runs until the server shuts down"),
+  }
+}
+
+async fn shutdown_signal() -> io::Result<()> {
+  #[cfg(unix)]
+  {
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+      result = tokio::signal::ctrl_c() => result,
+      _ = terminate.recv() => Ok(()),
+    }
+  }
+  #[cfg(windows)]
+  tokio::signal::ctrl_c().await
 }
 
 async fn serve_prepared(
@@ -203,6 +274,8 @@ async fn serve_prepared(
   };
   let startup_deadline = sleep_until(Instant::now() + initial_idle_timeout);
   tokio::pin!(startup_deadline);
+  let shutdown = shutdown_signal();
+  tokio::pin!(shutdown);
 
   let no_live_work =
     || connections.count() == 0 && !restart.has_active_mutations() && sessions.session_count() == 0;
@@ -226,7 +299,7 @@ async fn serve_prepared(
         let sessions = sessions.clone();
         let restart = Arc::clone(restart);
         let data_connection_shutdown = restart.data_connection_shutdown_receiver();
-        let connection_guard = connections.open();
+        let connection_guard = connections.open_data();
         tokio::spawn(async move {
           let _recorded_result = handle_connection(
             stream,
@@ -244,6 +317,7 @@ async fn serve_prepared(
         let sessions = sessions.clone();
         let restart = Arc::clone(restart);
         let hotreload = hotreload.clone();
+        let tracker = Arc::clone(connections);
         let control_connection_shutdown = restart.control_connection_shutdown_receiver();
         let connection_guard = connections.open();
         tokio::spawn(async move {
@@ -253,6 +327,7 @@ async fn serve_prepared(
             restart,
             control_connection_shutdown,
             hotreload,
+            tracker,
           )
           .await;
           drop(connection_guard);
@@ -268,7 +343,7 @@ async fn serve_prepared(
         confirming_hotreload = false;
         startup_deadline.as_mut().reset(Instant::now() + config.startup_idle_timeout);
       }
-      result = tokio::signal::ctrl_c() => {
+      result = &mut shutdown => {
         result?;
         return Ok(());
       }
@@ -447,6 +522,7 @@ async fn handle_local_control_connection(
   restart: Arc<RestartCoordinator>,
   mut control_connection_shutdown: watch::Receiver<bool>,
   hotreload: hotreload::Control,
+  connections: Arc<ConnectionTracker>,
 ) -> Result<(), ConnectionError> {
   if *control_connection_shutdown.borrow() {
     return Ok(());
@@ -461,7 +537,7 @@ async fn handle_local_control_connection(
   let result = tokio::select! {
     biased;
     _changed = control_connection_shutdown.changed() => Ok(()),
-    result = handle_active_local_control_connection(stream, sessions, restart, hotreload) => result,
+    result = handle_active_local_control_connection(stream, sessions, restart, hotreload, connections) => result,
   };
   operation.finish_at(
     if result.is_ok() {
@@ -533,6 +609,7 @@ async fn handle_active_local_control_connection(
   sessions: SessionManager,
   restart: Arc<RestartCoordinator>,
   hotreload: hotreload::Control,
+  connections: Arc<ConnectionTracker>,
 ) -> Result<(), ConnectionError> {
   let Some(protocol_version) = accept_local_control_handshake(&mut stream).await? else {
     return Ok(());
@@ -543,45 +620,9 @@ async fn handle_active_local_control_connection(
     return Ok(());
   };
   match request {
-    LocalControlClientMessage::InspectHotreload
-      if protocol_version == LOCAL_CONTROL_CONTRACT_V1_1_2 =>
-    {
-      write_local_control_frame(
-        &mut stream,
-        &LocalControlServerMessage::HotreloadStatus {
-          status: hotreload.status(),
-        },
-      )
-      .await?;
-    }
-    LocalControlClientMessage::ActivateHotreload { request }
-      if protocol_version == LOCAL_CONTROL_CONTRACT_V1_1_2 =>
-    {
-      if !hotreload.status().supported {
-        send_local_control_error(
-          &mut stream,
-          LocalControlErrorCode::InvalidRequest,
-          "ctmuxd hotreload is unsupported on this platform",
-        )
-        .await?;
-      } else if let Err(error) = hotreload.jobs.try_send(hotreload::Job { request, stream }) {
-        let mut stream = error.into_inner().stream;
-        send_local_control_error(
-          &mut stream,
-          LocalControlErrorCode::RestartInProgress,
-          "ctmuxd is already preparing a hotreload",
-        )
-        .await?;
-      }
-    }
-    LocalControlClientMessage::InspectHotreload
-    | LocalControlClientMessage::ActivateHotreload { .. } => {
-      send_local_control_error(
-        &mut stream,
-        LocalControlErrorCode::InvalidRequest,
-        "ctmuxd hotreload requires local-control contract 1.1.2",
-      )
-      .await?;
+    request @ (LocalControlClientMessage::InspectHotreload
+    | LocalControlClientMessage::ActivateHotreload { .. }) => {
+      handle_hotreload_request(stream, protocol_version, request, &hotreload).await?;
     }
     LocalControlClientMessage::ManageSession {
       expected_instance,
@@ -589,34 +630,49 @@ async fn handle_active_local_control_connection(
       run_id,
       operation,
     } => {
-      let kind = if matches!(operation, ctmux_ipc::ManagedOperation::Start { .. }) {
-        MutationKind::SessionCreation
-      } else {
-        MutationKind::Other
-      };
-      let result = restart
-        .run_blocking_while_accepting(kind, move || {
-          sessions.manage(expected_instance.as_deref(), &task_id, &run_id, operation)
-        })
-        .await?;
-      match result {
-        Some(Ok(response)) => write_local_control_frame(&mut stream, &response).await?,
-        Some(Err(message)) => {
-          send_local_control_error(&mut stream, LocalControlErrorCode::InvalidRequest, &message)
-            .await?;
-        }
-        None => {
-          send_local_control_error(
-            &mut stream,
-            LocalControlErrorCode::RestartInProgress,
-            DAEMON_DRAINING_MESSAGE,
-          )
-          .await?;
-        }
-      }
+      handle_managed_session_request(
+        &mut stream,
+        sessions,
+        &restart,
+        expected_instance,
+        task_id,
+        run_id,
+        operation,
+      )
+      .await?;
     }
     LocalControlClientMessage::RestartDaemon => {
-      handle_cooperative_restart_request(&mut stream, &sessions, &restart).await?;
+      handle_cooperative_restart_request(&mut stream, &sessions, &restart, &connections).await?;
+    }
+    LocalControlClientMessage::RestartForRecovery {
+      expected_pid,
+      expected_instance,
+      expected_generation,
+      expected_reload_id,
+      expected_data_directory,
+      expected_default_workspace,
+    } => {
+      let matching_workspace = restart.workspace.as_ref().is_some_and(|workspace| {
+        workspace.matches_profile(&expected_data_directory, expected_default_workspace)
+      });
+      if protocol_version >= LOCAL_CONTROL_CONTRACT_V1_1_3
+        && matching_workspace
+        && hotreload.permits_recovery(
+          expected_pid,
+          &expected_instance,
+          expected_generation,
+          &expected_reload_id,
+        )
+      {
+        handle_cooperative_restart_request(&mut stream, &sessions, &restart, &connections).await?;
+      } else {
+        send_local_control_error(
+          &mut stream,
+          LocalControlErrorCode::InvalidRequest,
+          "the ctmuxd owner, failed reload, or workspace profile no longer matches",
+        )
+        .await?;
+      }
     }
     LocalControlClientMessage::Handshake { .. } => {
       send_local_control_error(
@@ -630,12 +686,96 @@ async fn handle_active_local_control_connection(
   Ok(())
 }
 
+async fn handle_hotreload_request(
+  mut stream: Stream,
+  protocol_version: ctl_core::protocol::ProtocolVersion,
+  request: LocalControlClientMessage,
+  hotreload: &hotreload::Control,
+) -> Result<(), ConnectionError> {
+  if protocol_version < LOCAL_CONTROL_CONTRACT_V1_1_2 {
+    send_local_control_error(
+      &mut stream,
+      LocalControlErrorCode::InvalidRequest,
+      "ctmuxd hotreload requires local-control contract 1.1.2",
+    )
+    .await?;
+    return Ok(());
+  }
+  let mut status = hotreload.status();
+  if let LocalControlClientMessage::ActivateHotreload { request } = request {
+    if !status.supported {
+      send_local_control_error(
+        &mut stream,
+        LocalControlErrorCode::InvalidRequest,
+        "ctmuxd hotreload is unsupported on this platform",
+      )
+      .await?;
+    } else if let Err(error) = hotreload.jobs.try_send(hotreload::Job { request, stream }) {
+      let mut stream = error.into_inner().stream;
+      send_local_control_error(
+        &mut stream,
+        LocalControlErrorCode::RestartInProgress,
+        "ctmuxd is already preparing a hotreload",
+      )
+      .await?;
+    }
+  } else {
+    status.recovery_allowed &= protocol_version >= LOCAL_CONTROL_CONTRACT_V1_1_3;
+    write_local_control_frame(
+      &mut stream,
+      &LocalControlServerMessage::HotreloadStatus { status },
+    )
+    .await?;
+  }
+  Ok(())
+}
+
+async fn handle_managed_session_request(
+  stream: &mut Stream,
+  sessions: SessionManager,
+  restart: &RestartCoordinator,
+  expected_instance: Option<String>,
+  task_id: String,
+  run_id: String,
+  operation: ctmux_ipc::ManagedOperation,
+) -> Result<(), ConnectionError> {
+  let kind = if matches!(operation, ctmux_ipc::ManagedOperation::Start { .. }) {
+    MutationKind::SessionCreation
+  } else {
+    MutationKind::Other
+  };
+  let result = restart
+    .run_blocking_while_accepting(kind, move || {
+      sessions.manage(expected_instance.as_deref(), &task_id, &run_id, operation)
+    })
+    .await?;
+  match result {
+    Some(Ok(response)) => write_local_control_frame(stream, &response).await?,
+    Some(Err(message)) => {
+      send_local_control_error(stream, LocalControlErrorCode::InvalidRequest, &message).await?;
+    }
+    None => {
+      send_local_control_error(
+        stream,
+        LocalControlErrorCode::RestartInProgress,
+        DAEMON_DRAINING_MESSAGE,
+      )
+      .await?;
+    }
+  }
+  Ok(())
+}
+
 async fn handle_cooperative_restart_request(
   stream: &mut Stream,
   sessions: &SessionManager,
   restart: &RestartCoordinator,
+  connections: &ConnectionTracker,
 ) -> Result<(), ConnectionError> {
-  match restart.begin_cooperative_restart(sessions).await {
+  match restart
+    .begin_cooperative_restart(sessions, connections)
+    .await
+  {
     Ok(terminated_sessions) => {
       let acknowledgement = write_local_control_frame(
         stream,
@@ -655,6 +795,16 @@ async fn handle_cooperative_restart_request(
         stream,
         LocalControlErrorCode::RestartInProgress,
         "ctmuxd is already draining for a cooperative restart",
+      )
+      .await?;
+    }
+    Err(
+      error @ (RestartCoordinatorError::Workspace(_) | RestartCoordinatorError::DataDrainTimeout),
+    ) => {
+      send_local_control_error(
+        stream,
+        LocalControlErrorCode::InvalidRequest,
+        &error.to_string(),
       )
       .await?;
     }
@@ -1144,7 +1294,11 @@ async fn handle_kill_session_request(
       .begin_termination(session)
       .map(|terminals| terminals.iter().try_for_each(|terminal| terminal.kill()))
   }) {
-    Some(Ok(Ok(()))) => write_frame(stream, &ServerMessage::Success).await?,
+    Some(Ok(Ok(()))) => {
+      if flush_workspace_change(stream, sessions, restart).await? {
+        write_frame(stream, &ServerMessage::Success).await?;
+      }
+    }
     Some(Ok(Err(error))) => send_control_error(stream, &error).await?,
     Some(Err(error)) => send_session_manager_error(stream, &error).await?,
     None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
@@ -1163,9 +1317,17 @@ async fn handle_kill_terminal_request(
     if terminal.info().terminal_id != terminal_id {
       return Ok(None);
     }
-    Ok(Some(terminal.kill()))
+    let result = terminal.kill();
+    if result.is_ok() {
+      terminal.exclude_from_workspace();
+    }
+    Ok(Some(result))
   }) {
-    Some(Ok(Some(Ok(())))) => write_frame(stream, &ServerMessage::Success).await?,
+    Some(Ok(Some(Ok(())))) => {
+      if flush_workspace_change(stream, sessions, restart).await? {
+        write_frame(stream, &ServerMessage::Success).await?;
+      }
+    }
     Some(Ok(Some(Err(error)))) => send_control_error(stream, &error).await?,
     Some(Ok(None)) => {
       send_error(stream, ErrorCode::InvalidRequest, "expected a terminal ID").await?;
@@ -1174,6 +1336,25 @@ async fn handle_kill_terminal_request(
     None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
   }
   Ok(())
+}
+
+async fn flush_workspace_change(
+  stream: &mut Stream,
+  sessions: &SessionManager,
+  restart: &RestartCoordinator,
+) -> Result<bool, CodecError> {
+  if let Some(workspace) = &restart.workspace
+    && let Err(error) = workspace.flush_async(sessions).await
+  {
+    send_error(
+      stream,
+      ErrorCode::Internal,
+      &format!("terminal workspace could not be saved: {error}"),
+    )
+    .await?;
+    return Ok(false);
+  }
+  Ok(true)
 }
 
 fn draining_view_error() -> SessionManagerError {
@@ -1185,7 +1366,7 @@ async fn handle_new_attachment_request(
   sessions: SessionManager,
   restart: Arc<RestartCoordinator>,
   session: String,
-  request: AttachParameters,
+  mut request: AttachParameters,
 ) -> Result<(), ConnectionError> {
   if reject_invalid_presentation_window(&mut stream, &request).await? {
     return Ok(());
@@ -1200,9 +1381,12 @@ async fn handle_new_attachment_request(
     .await?;
     return Ok(());
   };
-  let prepared = sessions
-    .resolve(&session)
-    .map(|terminal| prepare_attachment(terminal, &request).map(|attachment| (attachment, permit)));
+  let prepared = sessions.resolve(&session).map(|terminal| {
+    if terminal.requires_fresh_workspace_attach() {
+      request.resume_from = None;
+    }
+    prepare_attachment(terminal, &request).map(|attachment| (attachment, permit))
+  });
   match prepared {
     Ok(Ok((attachment, permit))) => {
       handle_attach(stream, attachment, request, restart, permit, deadline).await
@@ -1296,6 +1480,7 @@ async fn handle_create_session_request(
     working_directory,
     terminal_size,
   } = request;
+  let session_manager = sessions.clone();
   match restart
     .run_blocking_while_accepting(MutationKind::SessionCreation, move || {
       sessions.create(name, command, working_directory, terminal_size)
@@ -1303,6 +1488,9 @@ async fn handle_create_session_request(
     .await?
   {
     Some(Ok(session)) => {
+      if !flush_workspace_change(stream, &session_manager, &restart).await? {
+        return Ok(());
+      }
       write_frame(
         stream,
         &ServerMessage::SessionCreated {
@@ -3168,6 +3356,8 @@ impl ConnectionError {
 struct ConnectionTracker {
   active: AtomicUsize,
   changed: Arc<Notify>,
+  data: AtomicUsize,
+  data_changed: Notify,
 }
 
 impl ConnectionTracker {
@@ -3176,6 +3366,20 @@ impl ConnectionTracker {
     self.changed.notify_one();
     ConnectionGuard {
       tracker: Arc::clone(self),
+      data: false,
+    }
+  }
+
+  fn open_data(self: &Arc<Self>) -> ConnectionGuard {
+    let mut guard = self.open();
+    self.data.fetch_add(1, Ordering::AcqRel);
+    guard.data = true;
+    guard
+  }
+
+  async fn wait_for_data_disconnect(&self) {
+    while self.data.load(Ordering::Acquire) != 0 {
+      self.data_changed.notified().await;
     }
   }
 
@@ -3190,6 +3394,7 @@ impl ConnectionTracker {
 
 struct ConnectionGuard {
   tracker: Arc<ConnectionTracker>,
+  data: bool,
 }
 
 struct AttachmentGuard {
@@ -3235,6 +3440,10 @@ impl Drop for AttachmentGuard {
 
 impl Drop for ConnectionGuard {
   fn drop(&mut self) {
+    if self.data {
+      self.tracker.data.fetch_sub(1, Ordering::AcqRel);
+      self.tracker.data_changed.notify_one();
+    }
     self.tracker.active.fetch_sub(1, Ordering::AcqRel);
     self.tracker.changed.notify_one();
   }

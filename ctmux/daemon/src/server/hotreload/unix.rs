@@ -3,16 +3,17 @@ use crate::handoff_file::{HandoffFile, read_inherited};
 use crate::server::{
   ConnectionTracker, DaemonConfig, DaemonEndpoints, DaemonError, EndpointStartupLock,
   RestartCoordinator, SessionManager, SocketGuard, attachment_liveness, daemon_runtime,
-  endpoint_startup_lock_path, send_local_control_error, serve_prepared,
+  endpoint_startup_lock_path, send_local_control_error, serve_with_workspace,
 };
+use crate::workspace_runtime::{Workspace, report_unavailable};
 use ctl_core::{
   executable::PreparedExecutable,
   installations::{Lease, lease_resolved_executable},
 };
 use ctmux_ipc::{
   HotreloadOutcome, HotreloadRequest, HotreloadResult, HotreloadStatus,
-  LOCAL_CONTROL_CONTRACT_V1_1_2, LocalControlErrorCode, LocalControlServerMessage,
-  control_socket_path, write_local_control_frame,
+  LOCAL_CONTROL_CONTRACT_V1_1_2, LOCAL_CONTROL_CONTRACT_V1_1_3, LocalControlErrorCode,
+  LocalControlServerMessage, control_socket_path, write_local_control_frame,
 };
 use rustix::fs::{CWD, FlockOperation, Mode, OFlags, flock, openat};
 use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
@@ -45,6 +46,12 @@ struct Bootstrap {
   generation: u64,
   reload_id: String,
   sha256: String,
+  #[serde(default = "workspace_enabled")]
+  workspace: bool,
+}
+
+fn workspace_enabled() -> bool {
+  true
 }
 
 #[derive(Deserialize, Serialize)]
@@ -162,7 +169,7 @@ impl ExecutableIdentity {
 }
 
 impl Candidate {
-  async fn prepare(request: &HotreloadRequest) -> io::Result<Self> {
+  async fn prepare(request: &HotreloadRequest, workspace: bool) -> io::Result<Self> {
     let selected = PathBuf::from(&request.executable);
     if !selected.is_absolute() {
       return Err(invalid(
@@ -179,11 +186,16 @@ impl Candidate {
     })
     .await
     .map_err(io::Error::other)??;
+    let control_contract = if workspace {
+      LOCAL_CONTROL_CONTRACT_V1_1_3
+    } else {
+      LOCAL_CONTROL_CONTRACT_V1_1_2
+    };
     let prepared = PreparedExecutable::prepare(
       path.clone(),
       &[
         ("ctmux", ctmux_proto::SUPPORTED_PROTOCOL_VERSIONS),
-        ("ctmux_control", &[LOCAL_CONTROL_CONTRACT_V1_1_2]),
+        ("ctmux_control", &[control_contract]),
       ],
     )
     .await?;
@@ -227,7 +239,26 @@ pub(in crate::server) async fn activate(
       return;
     }
   };
-  let result = match prepare_cut(&request, config, endpoints, restart).await {
+  control.set_recovery_allowed(false);
+  let workspace = restart.workspace.is_some();
+  let verified = timeout(PREFLIGHT_TIMEOUT, Candidate::prepare(&request, workspace))
+    .await
+    .map_err(|_| {
+      io::Error::new(
+        io::ErrorKind::TimedOut,
+        "ctmuxd hotreload candidate verification timed out",
+      )
+    })
+    .and_then(|result| result);
+  let candidate = match verified {
+    Ok(candidate) => candidate,
+    Err(error) => {
+      control.record_failure(request.reload_id, error.to_string(), false);
+      reject(&mut stream, error).await;
+      return;
+    }
+  };
+  let result = match prepare_cut(candidate, config, endpoints, restart).await {
     Ok(cut) => {
       let message = LocalControlServerMessage::HotreloadAccepted {
         reload_id: request.reload_id.clone(),
@@ -242,7 +273,14 @@ pub(in crate::server) async fn activate(
       ) {
         drop(stream);
         cut
-          .activate(request.clone(), generation, config, sessions, connections)
+          .activate(
+            request.clone(),
+            generation,
+            config,
+            sessions,
+            connections,
+            workspace,
+          )
           .await
       } else {
         Err(io::Error::other("could not acknowledge ctmuxd hotreload"))
@@ -250,13 +288,13 @@ pub(in crate::server) async fn activate(
     }
     Err(error) => {
       let message = error.to_string();
-      control.record_failure(request.reload_id, message);
+      control.record_failure(request.reload_id, message, workspace);
       reject(&mut stream, error).await;
       return;
     }
   };
   let Err(error) = result;
-  control.record_failure(request.reload_id, error.to_string());
+  control.record_failure(request.reload_id, error.to_string(), workspace);
 }
 
 fn next_generation(status: &HotreloadStatus, request: &HotreloadRequest) -> io::Result<u64> {
@@ -312,19 +350,11 @@ struct Cut {
 }
 
 async fn prepare_cut(
-  request: &HotreloadRequest,
+  candidate: Candidate,
   config: &DaemonConfig,
   endpoints: &DaemonEndpoints,
   restart: &RestartCoordinator,
 ) -> io::Result<Cut> {
-  let candidate = timeout(PREFLIGHT_TIMEOUT, Candidate::prepare(request))
-    .await
-    .map_err(|_| {
-      io::Error::new(
-        io::ErrorKind::TimedOut,
-        "ctmuxd hotreload candidate verification timed out",
-      )
-    })??;
   let pause = restart.try_begin_hotreload().map_err(io::Error::other)?;
   let deadline = Instant::now() + DRAIN_TIMEOUT;
   if !pause.wait_drained(deadline).await {
@@ -370,6 +400,7 @@ impl Cut {
     config: &DaemonConfig,
     sessions: &SessionManager,
     connections: &ConnectionTracker,
+    workspace: bool,
   ) -> Result<std::convert::Infallible, io::Error> {
     self.pause.cancel_connections();
     timeout_at(self.deadline, async {
@@ -411,6 +442,7 @@ impl Cut {
           generation,
           reload_id: request.reload_id,
           sha256: request.sha256,
+          workspace,
         })?;
         staged.write_checkpoint(file.as_file_mut())?;
         let file = file.finish()?;
@@ -472,6 +504,7 @@ pub async fn run_inherited(bootstrap_fd: RawFd) -> Result<(), DaemonError> {
     generation,
     reload_id,
     sha256,
+    workspace,
   } = header;
   if pid != std::process::id()
     || generation == 0
@@ -529,12 +562,12 @@ pub async fn run_inherited(bootstrap_fd: RawFd) -> Result<(), DaemonError> {
     control_socket_guard: control.guard(control_path),
   };
   drop(startup);
-  let (connections, restart) = daemon_runtime();
+  let (connections, restart) = workspace_runtime(workspace, &config, &sessions);
   let outcome = HotreloadOutcome {
     reload_id,
     result: HotreloadResult::Applied { sha256 },
   };
-  serve_prepared(
+  serve_with_workspace(
     &config,
     &endpoints,
     &sessions,
@@ -544,6 +577,29 @@ pub async fn run_inherited(bootstrap_fd: RawFd) -> Result<(), DaemonError> {
     Some((generation, outcome)),
   )
   .await
+}
+
+fn workspace_runtime(
+  enabled: bool,
+  config: &DaemonConfig,
+  sessions: &SessionManager,
+) -> (
+  std::sync::Arc<ConnectionTracker>,
+  std::sync::Arc<RestartCoordinator>,
+) {
+  if enabled {
+    match Workspace::for_endpoint(&config.socket_path) {
+      Ok(workspace) => {
+        sessions.enable_workspace_tracking();
+        return (
+          std::sync::Arc::new(ConnectionTracker::default()),
+          std::sync::Arc::new(RestartCoordinator::with_workspace(Some(workspace))),
+        );
+      }
+      Err(_) => report_unavailable("daemon_workspace_start_failed"),
+    }
+  }
+  daemon_runtime()
 }
 
 fn uid() -> u32 {

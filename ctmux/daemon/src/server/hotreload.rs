@@ -40,6 +40,7 @@ impl Control {
       instance_id: instance_id.into(),
       generation,
       last_outcome,
+      recovery_allowed: false,
     };
     let (jobs, incoming) = mpsc::channel(1);
     (
@@ -59,14 +60,37 @@ impl Control {
       .clone()
   }
 
+  pub(super) fn permits_recovery(
+    &self,
+    pid: u32,
+    instance: &str,
+    generation: u64,
+    reload: &str,
+  ) -> bool {
+    let status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
+    status.recovery_allowed
+      && (status.pid, status.instance_id.as_str(), status.generation) == (pid, instance, generation)
+      && status
+        .last_outcome
+        .as_ref()
+        .is_some_and(|outcome| outcome.reload_id == reload)
+  }
+
   #[cfg(any(target_os = "linux", target_os = "macos"))]
-  fn record_failure(&self, reload_id: String, message: String) {
-    use ctmux_ipc::HotreloadResult;
+  fn set_recovery_allowed(&self, allowed: bool) {
     self
       .status
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .last_outcome = Some(HotreloadOutcome {
+      .recovery_allowed = allowed;
+  }
+
+  #[cfg(any(target_os = "linux", target_os = "macos"))]
+  fn record_failure(&self, reload_id: String, message: String, recovery_allowed: bool) {
+    use ctmux_ipc::HotreloadResult;
+    let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
+    status.recovery_allowed = recovery_allowed;
+    status.last_outcome = Some(HotreloadOutcome {
       reload_id,
       result: HotreloadResult::Failed { message },
     });

@@ -1,6 +1,10 @@
 //! Tracks admitted mutations independently of their transport and async joiner.
 
-use super::{LOCAL_CONTROL_ARMED_REQUEST_TIMEOUT, SessionControlError, SessionManager};
+use super::{
+  ConnectionTracker, LOCAL_CONTROL_ARMED_REQUEST_TIMEOUT, SessionControlError, SessionManager,
+};
+use crate::workspace_runtime::Workspace;
+use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinError, spawn_blocking};
@@ -26,6 +30,7 @@ struct State {
   creating_sessions: usize,
   wake_accept_loop_when_idle: bool,
   shutdown: watch::Sender<bool>,
+  data_shutdown: watch::Sender<bool>,
 }
 
 struct Admission {
@@ -37,6 +42,7 @@ struct Admission {
 
 pub(super) struct RestartCoordinator {
   admission: Arc<Admission>,
+  pub(super) workspace: Option<Arc<Workspace>>,
 }
 
 /// The last copy releases admission, including when a connection has already
@@ -65,11 +71,20 @@ pub(super) enum RestartCoordinatorError {
   SessionCountOverflow,
   #[error("could not terminate a session during cooperative restart: {0}")]
   Termination(SessionControlError),
+  #[error("could not save the terminal workspace before restart: {0}")]
+  Workspace(io::Error),
+  #[error("terminal connections did not drain before the recovery restart")]
+  DataDrainTimeout,
 }
 
 impl RestartCoordinator {
   pub(super) fn new() -> Self {
+    Self::with_workspace(None)
+  }
+
+  pub(super) fn with_workspace(workspace: Option<Arc<Workspace>>) -> Self {
     Self {
+      workspace,
       admission: Arc::new(Admission {
         state: Mutex::new(State {
           phase: Phase::Accepting,
@@ -77,6 +92,7 @@ impl RestartCoordinator {
           creating_sessions: 0,
           wake_accept_loop_when_idle: false,
           shutdown: watch::Sender::new(false),
+          data_shutdown: watch::Sender::new(false),
         }),
         phase_changed: Notify::new(),
         drained: Notify::new(),
@@ -86,7 +102,7 @@ impl RestartCoordinator {
   }
 
   pub(super) fn data_connection_shutdown_receiver(&self) -> watch::Receiver<bool> {
-    self.admission.state().shutdown.subscribe()
+    self.admission.state().data_shutdown.subscribe()
   }
 
   pub(super) fn control_connection_shutdown_receiver(&self) -> watch::Receiver<bool> {
@@ -148,6 +164,7 @@ impl RestartCoordinator {
   pub(super) async fn begin_cooperative_restart(
     &self,
     sessions: &SessionManager,
+    connections: &ConnectionTracker,
   ) -> Result<u32, RestartCoordinatorError> {
     let pause = self.admission.pause(Phase::RestartPreparing)?;
     let deadline = Instant::now() + LOCAL_CONTROL_ARMED_REQUEST_TIMEOUT;
@@ -161,10 +178,28 @@ impl RestartCoordinator {
     let targets = sessions.snapshot_for_cooperative_restart();
     let target_count =
       u32::try_from(targets.len()).map_err(|_| RestartCoordinatorError::SessionCountOverflow)?;
+    let frozen = if let Some(workspace) = &self.workspace {
+      let frozen = workspace
+        .freeze(sessions)
+        .await
+        .map_err(RestartCoordinatorError::Workspace)?;
+      // A normal SessionEnded is final to current clients. Close the old
+      // transports before stopping the processes so clients reconnect.
+      let _previous = self.admission.state().data_shutdown.send_replace(true);
+      timeout_at(deadline, connections.wait_for_data_disconnect())
+        .await
+        .map_err(|_| RestartCoordinatorError::DataDrainTimeout)?;
+      Some(frozen)
+    } else {
+      None
+    };
     targets
       .iter()
       .try_for_each(|session| session.kill().map_err(RestartCoordinatorError::Termination))?;
     sessions.clear_managed();
+    if let Some(frozen) = frozen {
+      frozen.commit();
+    }
     self.admission.state().phase = Phase::Draining;
     drop(pause);
     self.admission.notify_phase_change();
@@ -281,7 +316,9 @@ impl Admission {
   }
 
   fn cancel_connections(&self) {
-    let _previous = self.state().shutdown.send_replace(true);
+    let state = self.state();
+    let _previous_data = state.data_shutdown.send_replace(true);
+    let _previous_control = state.shutdown.send_replace(true);
   }
 
   fn notify_phase_change(&self) {
@@ -332,6 +369,9 @@ impl Drop for AdmissionPause {
     if *state.shutdown.borrow() {
       // A canceled old handler must never observe a reopened transport.
       state.shutdown = watch::Sender::new(false);
+    }
+    if *state.data_shutdown.borrow() {
+      state.data_shutdown = watch::Sender::new(false);
     }
     state.phase = Phase::Accepting;
     drop(state);

@@ -261,14 +261,32 @@ pub async fn connect<I>(io: I) -> io::Result<Client>
 where
   I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-  connect_with_contracts(io, SUPPORTED_PROTOCOL_VERSIONS).await
+  connect_returning_io_on_error(io)
+    .await
+    .map_err(|(error, _)| error)
 }
 
-async fn connect_with_contracts<I>(mut io: I, supported: &[ProtocolVersion]) -> io::Result<Client>
+/// Negotiates a shared transport and returns its I/O on startup failure so
+/// the caller can collect diagnostics from the underlying connection.
+///
+/// # Errors
+/// Returns the negotiation error and the connection, which may contain an
+/// incomplete handshake and must be closed before retrying.
+pub async fn connect_returning_io_on_error<I>(io: I) -> Result<Client, (io::Error, I)>
 where
   I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-  let protocol = timeout(STARTUP_TIMEOUT, async {
+  connect_with_contracts(io, SUPPORTED_PROTOCOL_VERSIONS).await
+}
+
+async fn connect_with_contracts<I>(
+  mut io: I,
+  supported: &[ProtocolVersion],
+) -> Result<Client, (io::Error, I)>
+where
+  I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+  let negotiation = timeout(STARTUP_TIMEOUT, async {
     let mut marker = [0; PREFACE.len()];
     io.read_exact(&mut marker).await?;
     if marker != PREFACE {
@@ -294,7 +312,12 @@ where
       io::ErrorKind::TimedOut,
       "Shared transport negotiation timed out",
     )
-  })??;
+  })
+  .and_then(|result| result);
+  let protocol = match negotiation {
+    Ok(protocol) => protocol,
+    Err(error) => return Err((error, io)),
+  };
   let (requests, receiver) = mpsc::channel(32);
   let (closed, _) = watch::channel(false);
   let state = Arc::new(State {

@@ -137,6 +137,27 @@ pub fn valid_remote_id(value: &str) -> bool {
   uuid::Uuid::parse_str(value).is_ok_and(|id| !id.is_nil() && id.to_string() == value)
 }
 
+/// Bound for a persisted account UUID, including optional trailing line endings.
+pub const MAX_REMOTE_ID_FILE_BYTES: usize = 64;
+
+/// Parses a canonical account UUID with optional trailing LF or CRLF in a local file.
+/// Wire identities must already be canonical.
+#[must_use]
+pub fn parse_remote_id_file(bytes: &[u8]) -> Option<&str> {
+  if bytes.len() > MAX_REMOTE_ID_FILE_BYTES {
+    return None;
+  }
+  let (id, endings) = bytes.split_at_checked(36)?;
+  if endings
+    .split_inclusive(|&byte| byte == b'\n')
+    .any(|ending| !matches!(ending, b"\n" | b"\r\n"))
+  {
+    return None;
+  }
+  let id = std::str::from_utf8(id).ok()?;
+  valid_remote_id(id).then_some(id)
+}
+
 impl RemoteIdentity {
   #[must_use]
   pub fn is_valid(&self) -> bool {
@@ -220,6 +241,38 @@ fn invalid_identity() -> io::Error {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn account_identity_files_allow_only_trailing_line_endings() {
+    let id = "11111111-2222-4333-8abc-555555555555";
+    for suffix in ["", "\n", "\r\n", "\n\r\n\n"] {
+      let value = format!("{id}{suffix}");
+      assert_eq!(parse_remote_id_file(value.as_bytes()), Some(id));
+      assert_eq!(valid_remote_id(&value), suffix.is_empty());
+    }
+    for suffix in ["\r", " \n", "\n\0", "\nextra", "\r\r\n"] {
+      assert_eq!(
+        parse_remote_id_file(format!("{id}{suffix}").as_bytes()),
+        None
+      );
+    }
+    for invalid in [
+      format!(" {id}"),
+      id.to_ascii_uppercase(),
+      uuid::Uuid::nil().to_string(),
+    ] {
+      assert_eq!(parse_remote_id_file(invalid.as_bytes()), None);
+    }
+    let max_endings = "\n".repeat(MAX_REMOTE_ID_FILE_BYTES - id.len());
+    assert_eq!(
+      parse_remote_id_file(format!("{id}{max_endings}").as_bytes()),
+      Some(id)
+    );
+    assert_eq!(
+      parse_remote_id_file(format!("{id}{max_endings}\n").as_bytes()),
+      None
+    );
+  }
 
   #[test]
   fn legacy_listeners_default_to_tcp_and_keep_the_original_wire_shape() {

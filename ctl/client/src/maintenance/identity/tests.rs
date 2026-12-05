@@ -58,12 +58,15 @@ impl Drop for Fixture {
 async fn reads_the_existing_pin_without_an_agent_and_preserves_storage() {
   let _guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
   let fixture = Fixture::new();
-  fixture.write(REMOTE_ID.as_bytes());
-  let id = inspect(fixture.command("printf 'Welcome\\nloading profile'; "))
-    .await
-    .unwrap();
-  assert_eq!(id, REMOTE_ID);
-  assert_eq!(fs::read(fixture.path()).unwrap(), REMOTE_ID.as_bytes());
+  for ending in ["", "\n", "\r\n", "\n\r\n\n"] {
+    let contents = format!("{REMOTE_ID}{ending}");
+    fixture.write(contents.as_bytes());
+    let id = inspect(fixture.command("printf 'Welcome\\nloading profile'; "))
+      .await
+      .unwrap();
+    assert_eq!(id, REMOTE_ID);
+    assert_eq!(fs::read(fixture.path()).unwrap(), contents.as_bytes());
+  }
   for directory in [
     fixture.home.clone(),
     fixture.home.join(".tokn"),
@@ -90,17 +93,18 @@ async fn missing_identity_is_not_created() {
 async fn malformed_or_oversized_pins_are_rejected_without_rewriting_them() {
   let _guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
   let fixture = Fixture::new();
-  let mut oversized = REMOTE_ID.as_bytes().to_vec();
-  oversized.extend(vec![b'x'; 64 * 1024]);
+  let oversized = format!("{REMOTE_ID}{}", "\n".repeat(64 * 1024));
   for bytes in [
     Vec::new(),
     b"invalid".to_vec(),
     b"00000000-0000-0000-0000-000000000000".to_vec(),
     b"AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA".to_vec(),
-    format!("{REMOTE_ID}\n").into_bytes(),
+    format!("{REMOTE_ID}\r").into_bytes(),
+    format!("{REMOTE_ID}\n{REMOTE_ID}").into_bytes(),
+    format!("{REMOTE_ID} \n").into_bytes(),
     format!(" {REMOTE_ID}").into_bytes(),
     vec![0xff; 36],
-    oversized,
+    oversized.into_bytes(),
   ] {
     fixture.write(&bytes);
     assert!(matches!(
@@ -112,7 +116,7 @@ async fn malformed_or_oversized_pins_are_rejected_without_rewriting_them() {
   let output = crate::run_marked_fixed_command(fixture.command(""), &[], MARKER)
     .await
     .unwrap();
-  assert_eq!(output.len(), 37);
+  assert_eq!(output.len(), ctl_proto::MAX_REMOTE_ID_FILE_BYTES + 1);
 }
 
 #[tokio::test]

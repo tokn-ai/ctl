@@ -1015,6 +1015,36 @@ async fn startup_preserves_real_ssh_diagnostics_without_install_or_upgrade_marke
   }
 }
 
+#[tokio::test]
+async fn startup_preserves_agent_diagnostics_after_capability_check() {
+  let component = serde_json::to_string(&ctl_core::component::ComponentInfo {
+    build: ctl_core::component::build_info(),
+    protocols: ctl_proto::agent_protocols(),
+  })
+  .unwrap();
+  let diagnostic = "ctl-agent: remote operation failed: invalid ctl remote-id file";
+  let mut command = Command::new("sh");
+  command
+    .args([
+      "-c",
+      "printf 'ctl-multiplex-startup\\n%s\\n' \"$1\"; printf '%s\\n' \"$2\" >&2; exit 1",
+      "fixture",
+      &component,
+      diagnostic,
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+  let error = start(command).await.err().expect("failed startup");
+  assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+  assert!(error.to_string().contains(diagnostic));
+  assert_eq!(
+    RequestError::AgentTransport(error).code(),
+    "ssh_transport_failed"
+  );
+}
+
 #[test]
 fn service_handoff_requires_the_new_local_contract() {
   let request = ctl_ipc::ClientMessage::OpenService {

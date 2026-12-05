@@ -1,7 +1,7 @@
 use super::{AttachmentRecord, Terminal, lock, presence::AttachmentPeer};
 use crate::server::MAX_ATTACHMENT_LIVENESS_TIMEOUT;
 use ctmux_proto::LeaseKind;
-use rustix::time::{ClockId, clock_gettime};
+use nix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 use std::{
   collections::{HashMap, HashSet},
@@ -203,9 +203,14 @@ fn valid_peer(peer: &AttachmentPeer) -> bool {
 }
 
 fn monotonic_ns() -> Result<u64, AttachmentCheckpointError> {
-  let stamp = clock_gettime(ClockId::Monotonic);
-  let seconds = u64::try_from(stamp.tv_sec).map_err(|_| AttachmentCheckpointError::Clock)?;
-  let nanos = u64::try_from(stamp.tv_nsec).map_err(|_| AttachmentCheckpointError::Clock)?;
+  // Match Instant so sleep across exec counts the same as in one process.
+  #[cfg(target_os = "macos")]
+  let clock = ClockId::from_raw(nix::libc::CLOCK_UPTIME_RAW);
+  #[cfg(not(target_os = "macos"))]
+  let clock = ClockId::CLOCK_MONOTONIC;
+  let stamp = clock_gettime(clock).map_err(|_| AttachmentCheckpointError::Clock)?;
+  let seconds = u64::try_from(stamp.tv_sec()).map_err(|_| AttachmentCheckpointError::Clock)?;
+  let nanos = u64::try_from(stamp.tv_nsec()).map_err(|_| AttachmentCheckpointError::Clock)?;
   seconds
     .checked_mul(1_000_000_000)
     .and_then(|seconds| seconds.checked_add(nanos))

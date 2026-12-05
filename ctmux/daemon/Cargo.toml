@@ -31,8 +31,8 @@ uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 filedescriptor = "0.8.3"
-nix.workspace = true
-rustix = { workspace = true, features = ["event", "pty", "termios", "time"] }
+nix = { workspace = true, features = ["time"] }
+rustix = { workspace = true, features = ["event", "pty", "termios"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 nix = { workspace = true, features = ["process", "signal"] }

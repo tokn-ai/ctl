@@ -41,6 +41,20 @@ it("loads durable history in pages and appends the final current screen", async 
   expect(screen.queryByRole("button", { name: "Load more output" })).toBeNull();
 });
 
+it("keeps Unicode-indexed styling on the correct line after reading another page", async () => {
+  mocks.request.mockResolvedValueOnce({ kind: "list", archives: [retainedArchive([])] })
+    .mockResolvedValueOnce({ kind: "output", lines: ["earlier"], next_offset: "1", history_gap: false })
+    .mockResolvedValueOnce({ kind: "output", lines: ["😀red"], styles: [{
+      line: 0, spans: [{ start: 1, length: 3, style: { foreground: { kind: "rgb", red: 220, green: 10, blue: 20 } } }],
+    }], next_offset: null, history_gap: false });
+  render(<ArchiveBrowser targets={[]} on_close={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: /retained shell/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Load more output" }));
+  const span = await screen.findByText("red");
+  expect(span.style.color).toBe("rgb(220, 10, 20)");
+  expect(screen.getByLabelText("Archived terminal output").textContent).toBe("earlier\n😀red");
+});
+
 it("shows a retained-history gap across archive pages and clears it for another archive", async () => {
   const other = { ...retainedArchive(["complete inline output"]), session_id: "other", name: "complete shell" };
   mocks.request.mockResolvedValueOnce({ kind: "list", archives: [retainedArchive([]), other] })

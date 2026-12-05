@@ -1,14 +1,24 @@
 //! Bounded, private storage for the workspace restored by a cold start.
 
 use ctl_core::private_fs;
-use serde::{Serialize, de::DeserializeOwned};
-use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, Metadata};
-use std::io::{self, BufWriter, Read, Write};
+#[cfg(test)]
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::ffi::OsStr;
+#[cfg(test)]
+use std::ffi::OsString;
+#[cfg(any(windows, test))]
+use std::fs;
+use std::fs::{File, Metadata};
+use std::io::{self, Read};
+#[cfg(test)]
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+#[cfg(all(unix, test))]
+use rustix::fs::renameat;
 #[cfg(unix)]
-use rustix::fs::{AtFlags, CWD, Mode, OFlags, openat, renameat, unlinkat};
+use rustix::fs::{AtFlags, CWD, Mode, OFlags, openat, unlinkat};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 
@@ -50,7 +60,22 @@ impl Store {
       .map_err(io::Error::from)
   }
 
-  /// The caller sequences saves when several versions of a workspace are pending.
+  /// Retires the old inline checkpoint after the history transaction commits.
+  pub(crate) fn retire(&self) -> io::Result<()> {
+    let (parent, name) = self.location()?;
+    let directory = match Directory::open(parent) {
+      Ok(directory) => directory,
+      Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+      Err(error) => return Err(error),
+    };
+    if directory.open_existing(name)?.is_some() {
+      directory.remove(name)?;
+      directory.sync()?;
+    }
+    Ok(())
+  }
+
+  #[cfg(test)]
   pub(crate) fn save(&self, workspace: &impl Serialize) -> io::Result<()> {
     let (parent, name) = self.location()?;
     ensure_directory(parent)?;
@@ -149,6 +174,7 @@ impl Directory {
     }
   }
 
+  #[cfg(test)]
   fn create(&self, name: &OsStr) -> io::Result<File> {
     #[cfg(unix)]
     return Ok(File::from(openat(
@@ -164,6 +190,7 @@ impl Directory {
       .open(self.path.join(name));
   }
 
+  #[cfg(test)]
   fn publish(&self, temporary: &OsStr, name: &OsStr) -> io::Result<()> {
     #[cfg(unix)]
     return Ok(renameat(&self.file, temporary, &self.file, name)?);
@@ -178,25 +205,32 @@ impl Directory {
     return private_fs::sync_directory(&self.path);
   }
 
-  fn remove(&self, name: &OsStr) {
+  fn remove(&self, name: &OsStr) -> io::Result<()> {
     #[cfg(unix)]
-    let _ = unlinkat(&self.file, name, AtFlags::empty());
+    let result = unlinkat(&self.file, name, AtFlags::empty()).map_err(io::Error::from);
     #[cfg(windows)]
-    let _ = fs::remove_file(self.path.join(name));
+    let result = fs::remove_file(self.path.join(name));
+    match result {
+      Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+      result => result,
+    }
   }
 }
 
+#[cfg(test)]
 struct Temporary<'a> {
   directory: &'a Directory,
   name: OsString,
 }
 
+#[cfg(test)]
 impl Drop for Temporary<'_> {
   fn drop(&mut self) {
-    self.directory.remove(&self.name);
+    let _ = self.directory.remove(&self.name);
   }
 }
 
+#[cfg(test)]
 fn ensure_directory(path: &Path) -> io::Result<()> {
   match fs::symlink_metadata(path) {
     Ok(_) => return Ok(()),
@@ -230,11 +264,13 @@ fn private_file(metadata: &Metadata) -> bool {
   private_fs::is_private_file(metadata)
 }
 
+#[cfg(test)]
 struct BoundedWriter<W> {
   inner: W,
   remaining: u64,
 }
 
+#[cfg(test)]
 impl<W: Write> Write for BoundedWriter<W> {
   fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
     if bytes.len() as u64 > self.remaining {

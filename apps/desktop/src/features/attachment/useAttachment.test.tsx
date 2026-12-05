@@ -2644,6 +2644,7 @@ describe("opened session channels", () => {
     }
     await waitFor(() => expect(api.sessionCache).toHaveBeenCalledWith({
       kind: "archive", host_key: reason === "Host removed" ? "host:build-host" : "local", session_id: "first", reason,
+      target: session.target, ...(reason === "Host removed" ? { mode: "finish" } : {}),
     }));
     expect(attachments.session_keys.size).toBe(0);
   });

@@ -67,10 +67,34 @@ fn assert_equivalent(uninterrupted: &TerminalState, restored: &TerminalState) {
     restored.checkpoint_history_rows,
   );
   assert_eq!(uninterrupted.geometry_revision, restored.geometry_revision);
+  assert_eq!(uninterrupted.durable_history, restored.durable_history);
   assert_eq!(
     uninterrupted.journal.snapshot_from(None).unwrap(),
     restored.journal.snapshot_from(None).unwrap(),
   );
+}
+
+#[test]
+fn preserves_pending_history_frontier_across_exec() {
+  let mut uninterrupted = TerminalState::new(size(8, 2), 128, 1024);
+  uninterrupted.terminal = avt::Vt::builder().size(8, 2).scrollback_limit(2).build();
+  uninterrupted.append_output(
+    b"one\r\ntwo\r\nthree\r\nfour\r\nfive",
+    CHECKPOINT_EVERY_WRITE,
+  );
+  assert_eq!(uninterrupted.durable_history.next_row, 1);
+  assert_eq!(uninterrupted.durable_history.pending[0].text, "one");
+  let mut restored = restore(&uninterrupted);
+  append_both(
+    &mut uninterrupted,
+    &mut restored,
+    b"\r\nsix",
+    CHECKPOINT_EVERY_WRITE,
+  );
+  assert_eq!(restored.durable_history.pending[1].text, "two");
+  restored.durable_history.acknowledge(0, 1);
+  assert_eq!(restored.durable_history.next_row, 2);
+  assert_eq!(restored.durable_history.pending.len(), 1);
 }
 
 fn append_both(

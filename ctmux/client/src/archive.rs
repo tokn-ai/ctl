@@ -1,4 +1,6 @@
 //! Client-owned, read-only session records. No daemon connection is involved.
+use ctmux_core::history_archive::{Archive, ArchiveInfo, ArchivePane, read_archive, save_archive};
+use ctmux_proto::TerminalHistoryRow;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -54,78 +56,110 @@ impl ArchiveStore {
     Self { directory }
   }
 
-  /// Atomically retains locally observed output until explicitly deleted.
+  /// Retains terminal output saved by a client using the legacy record type.
   /// # Errors
-  /// Returns filesystem or serialization errors; callers should keep the tab open.
-  pub fn save(&self, mut archive: SessionArchive) -> io::Result<()> {
+  /// Returns filesystem or serialization errors.
+  pub fn save(&self, archive: SessionArchive) -> io::Result<()> {
+    let mut compact = Archive::from(archive);
+    let host = compact.info.host_key.as_deref().unwrap_or_default();
+    if let Some(mut previous) = self.open(host, &compact.info.session_id)? {
+      if previous.info.layout.is_some() {
+        // An attachment can observe session termination after another client
+        // saved the daemon's complete pane set. Keep the already finalized panes.
+        let pane_count = previous.panes.len();
+        for pane in compact.panes {
+          if !previous
+            .panes
+            .iter()
+            .any(|saved| saved.terminal_id == pane.terminal_id)
+          {
+            previous.panes.push(pane);
+          }
+        }
+        return if previous.panes.len() == pane_count {
+          Ok(())
+        } else {
+          self.save_compact(previous)
+        };
+      }
+      for old in previous.panes {
+        if let Some(pane) = compact
+          .panes
+          .iter_mut()
+          .find(|pane| pane.terminal_id == old.terminal_id)
+        {
+          if pane.rows.is_empty() {
+            pane.rows = old.rows;
+            pane.history_gap = old.history_gap;
+          }
+        } else {
+          compact.panes.push(old);
+        }
+      }
+    }
+    self.save_compact(compact)
+  }
+
+  /// Publishes a complete daemon archive at the host-scoped key.
+  /// # Errors
+  /// Returns filesystem, validation, or serialization errors.
+  pub fn save_compact(&self, mut archive: Archive) -> io::Result<()> {
     fs::create_dir_all(&self.directory)?;
     #[cfg(unix)]
     {
       use std::os::unix::fs::PermissionsExt;
       fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o700))?;
     }
-    archive.archived_at_ms = now_ms();
-    archive.expires_at_ms = 0;
-    let key = hex::encode(Sha256::digest(format!(
-      "{}\0{}",
-      archive.host_key, archive.session_id
-    )));
-    let path = self.directory.join(format!("{key}.json"));
-    if let Ok(file) = fs::File::open(&path)
-      && let Ok(previous) = serde_json::from_reader::<_, SessionArchive>(file)
-    {
-      for old in previous.terminals {
-        if let Some(pane) = archive
-          .terminals
-          .iter_mut()
-          .find(|pane| pane.terminal_id == old.terminal_id)
-        {
-          if pane.lines.is_empty() {
-            pane.lines = old.lines;
-            pane.history_gap = old.history_gap;
-          }
-        } else {
-          archive.terminals.push(old);
-        }
-      }
+    if archive.info.archived_at_ms == 0 {
+      archive.info.archived_at_ms = now_ms();
     }
-    let temporary = self.directory.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
-      use io::Write;
-      let mut options = fs::OpenOptions::new();
-      options.write(true).create_new(true);
-      #[cfg(unix)]
-      {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-      }
-      let mut file = options.open(&temporary)?;
-      serde_json::to_writer(&mut file, &archive).map_err(io::Error::other)?;
-      file.flush()?;
-      file.sync_all()?;
-      fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-      let _ = fs::remove_file(temporary);
-    }
-    result
+    archive.info.expires_at_ms = Some(0);
+    let key = archive_key(
+      archive.info.host_key.as_deref().unwrap_or_default(),
+      &archive.info.session_id,
+    );
+    save_archive(&self.directory.join(format!("{key}.jsonl.zst")), &archive)?;
+    remove_if_present(self.directory.join(format!("{key}.json")))
   }
 
-  /// Deletes a client-owned archive.
+  fn open(&self, host_key: &str, session_id: &str) -> io::Result<Option<Archive>> {
+    let key = archive_key(host_key, session_id);
+    match fs::File::open(self.directory.join(format!("{key}.jsonl.zst"))) {
+      Ok(file) => return read_archive(file).map(Some),
+      Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+      Err(error) => return Err(error),
+    }
+    match fs::File::open(self.directory.join(format!("{key}.json"))) {
+      Ok(file) => Ok(Some(
+        serde_json::from_reader::<_, SessionArchive>(file)?.into(),
+      )),
+      Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+      Err(error) => Err(error),
+    }
+  }
+
+  /// Deletes a client-owned archive in either supported format.
   /// # Errors
   /// Returns a filesystem error.
   pub fn delete(&self, host_key: &str, session_id: &str) -> io::Result<()> {
-    let key = hex::encode(Sha256::digest(format!("{host_key}\0{session_id}")));
-    match fs::remove_file(self.directory.join(format!("{key}.json"))) {
-      Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-      result => result,
-    }
+    let key = archive_key(host_key, session_id);
+    remove_if_present(self.directory.join(format!("{key}.json")))?;
+    remove_if_present(self.directory.join(format!("{key}.jsonl.zst")))
   }
 
   /// Lists records, including legacy records with a former expiry timestamp.
   /// # Errors
   /// Returns filesystem or malformed-record errors.
   pub fn list(&self) -> io::Result<Vec<SessionArchive>> {
+    self
+      .list_compact()
+      .map(|archives| archives.into_iter().map(SessionArchive::from).collect())
+  }
+
+  /// Reads compressed and legacy archives as final, styled rows.
+  /// # Errors
+  /// Returns filesystem or malformed-record errors.
+  pub fn list_compact(&self) -> io::Result<Vec<Archive>> {
     let entries = match fs::read_dir(&self.directory) {
       Ok(entries) => entries,
       Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -134,15 +168,109 @@ impl ArchiveStore {
     let mut archives = Vec::new();
     for entry in entries {
       let path = entry?.path();
-      if path.extension().is_none_or(|extension| extension != "json") {
+      let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         continue;
-      }
-      let archive: SessionArchive =
-        serde_json::from_reader(fs::File::open(&path)?).map_err(io::Error::other)?;
+      };
+      let archive = if name.ends_with(".jsonl.zst") {
+        read_archive(fs::File::open(&path)?)?
+      } else if let Some(key) = name.strip_suffix(".json") {
+        if self
+          .directory
+          .join(format!("{key}.jsonl.zst"))
+          .try_exists()?
+        {
+          continue;
+        }
+        serde_json::from_reader::<_, SessionArchive>(fs::File::open(&path)?)?.into()
+      } else {
+        continue;
+      };
       archives.push(archive);
     }
-    archives.sort_by_key(|archive| std::cmp::Reverse(archive.archived_at_ms));
+    archives.sort_by_key(|archive| std::cmp::Reverse(archive.info.archived_at_ms));
     Ok(archives)
+  }
+}
+
+fn archive_key(host_key: &str, session_id: &str) -> String {
+  hex::encode(Sha256::digest(format!("{host_key}\0{session_id}")))
+}
+
+fn remove_if_present(path: PathBuf) -> io::Result<()> {
+  match fs::remove_file(path) {
+    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+    result => result,
+  }
+}
+
+impl From<SessionArchive> for Archive {
+  fn from(archive: SessionArchive) -> Self {
+    Self {
+      info: ArchiveInfo {
+        session_id: archive.session_id,
+        name: archive.name,
+        archived_at_ms: archive.archived_at_ms,
+        layout: None,
+        host_key: Some(archive.host_key),
+        reason: None,
+        expires_at_ms: Some(archive.expires_at_ms),
+      },
+      panes: archive
+        .terminals
+        .into_iter()
+        .map(ArchivePane::from)
+        .collect(),
+    }
+  }
+}
+
+impl From<ArchivedPane> for ArchivePane {
+  fn from(pane: ArchivedPane) -> Self {
+    Self {
+      name: pane.terminal_id.clone(),
+      terminal_id: pane.terminal_id,
+      size: None,
+      cwd: None,
+      reason: Some(pane.reason),
+      history_gap: pane.history_gap,
+      rows: pane
+        .lines
+        .into_iter()
+        .map(|text| TerminalHistoryRow {
+          text: text
+            .chars()
+            .filter(|character| !character.is_control())
+            .collect(),
+          wrapped: false,
+          styles: Vec::new(),
+        })
+        .collect(),
+    }
+  }
+}
+
+impl From<Archive> for SessionArchive {
+  fn from(archive: Archive) -> Self {
+    Self {
+      session_id: archive.info.session_id,
+      name: archive.info.name,
+      host_key: archive.info.host_key.unwrap_or_default(),
+      archived_at_ms: archive.info.archived_at_ms,
+      expires_at_ms: archive.info.expires_at_ms.unwrap_or_default(),
+      terminals: archive
+        .panes
+        .into_iter()
+        .map(|pane| ArchivedPane {
+          terminal_id: pane.terminal_id,
+          reason: pane
+            .reason
+            .or_else(|| archive.info.reason.clone())
+            .unwrap_or_default(),
+          history_gap: pane.history_gap,
+          lines: pane.rows.into_iter().map(|row| row.text).collect(),
+        })
+        .collect(),
+    }
   }
 }
 
@@ -181,6 +309,37 @@ mod tests {
       }],
     };
     store.save(record.clone())?;
+    let mut canonical = Archive::from(record.clone());
+    canonical.info.layout = Some(ctmux_proto::ViewLayout::Terminal {
+      terminal_id: "pane".into(),
+    });
+    canonical.panes[0].rows[0]
+      .styles
+      .push(ctmux_proto::TerminalHistoryStyleSpan {
+        start: 0,
+        length: 5,
+        style: ctmux_proto::TerminalStyle {
+          bold: true,
+          ..Default::default()
+        },
+      });
+    store.save_compact(canonical.clone())?;
+    let mut fallback = record.clone();
+    fallback.terminals[0].lines = vec!["short local output".into()];
+    fallback.terminals.push(ArchivedPane {
+      terminal_id: "ended-pane".into(),
+      reason: "Exited".into(),
+      lines: vec!["previously ended output".into()],
+      history_gap: false,
+    });
+    store.save(fallback)?;
+    let final_record = store.open("offline-host", "missing-session")?.unwrap();
+    assert_eq!(final_record.info.layout, canonical.info.layout);
+    assert_eq!(final_record.panes[0], canonical.panes[0]);
+    assert_eq!(
+      final_record.panes[1].rows[0].text,
+      "previously ended output"
+    );
     store.save(SessionArchive {
       host_key: "another-host".into(),
       ..record
@@ -190,12 +349,24 @@ mod tests {
     assert_eq!(archives.len(), 2);
     assert_eq!(archives[0].terminals[0].lines, ["final output"]);
     assert_eq!(archives[0].expires_at_ms, 0);
-    for entry in fs::read_dir(&directory)? {
-      let path = entry?.path();
-      let mut archive: SessionArchive = serde_json::from_reader(fs::File::open(&path)?)?;
-      archive.expires_at_ms = 1;
-      fs::write(&path, serde_json::to_vec(&archive)?)?;
-    }
+    let mut legacy = archives[0].clone();
+    legacy.host_key = "legacy-host".into();
+    legacy.expires_at_ms = 1;
+    let key = archive_key(&legacy.host_key, &legacy.session_id);
+    fs::write(
+      directory.join(format!("{key}.json")),
+      serde_json::to_vec(&legacy)?,
+    )?;
+    assert_eq!(reopened.list()?.len(), 3);
+    assert_eq!(
+      reopened
+        .open("legacy-host", "missing-session")?
+        .unwrap()
+        .info
+        .expires_at_ms,
+      Some(1)
+    );
+    reopened.delete("legacy-host", "missing-session")?;
     assert_eq!(reopened.list()?.len(), 2);
     reopened.delete("offline-host", "missing-session")?;
     assert_eq!(reopened.list()?.len(), 1);

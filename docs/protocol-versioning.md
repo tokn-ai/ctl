@@ -1131,3 +1131,14 @@ The daemon commits its workspace before ending the old processes and returns
 `restart_accepted`.
 The durable workspace file has its own private format version. The `ctmux`
 data contract remains at `1.4.24` (build 24).
+
+## Ctmux history archives
+
+The open `ctmux` contract advances from `1.4.24` (build 24) to `1.4.25`
+(build 25). `archive_session` adds an on-demand read-only snapshot. The
+`archive_ready` response declares the compressed length and binary tag `0x03`
+carries raw zstd chunks. Earlier major-1 contracts remain available with their
+existing behavior. `ctmux_control` stays at `1.1.3` (build 3). The private
+hotreload checkpoint carries durable history cursors and pending rows. An
+image that writes those cursors requires an incoming image that can read them.
+See [read-only archives](ctmux-protocol.md#read-only-archives-in-1425).

@@ -3,6 +3,7 @@ mod conpty;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod handoff_file;
 mod history_snapshot;
+mod history_store;
 mod process_monitor;
 mod server;
 mod session;

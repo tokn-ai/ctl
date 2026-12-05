@@ -3,6 +3,7 @@ mod attachment_checkpoint;
 #[cfg(any(unix, test))]
 mod checkpoint;
 mod diagnostics;
+mod durable_history;
 #[cfg(unix)]
 pub(crate) mod handoff;
 #[cfg(all(test, unix))]
@@ -34,6 +35,7 @@ use ctmux_proto::{
   TERMINAL_HISTORY_FORMAT_VERSION, TerminalCheckpoint, TerminalHistorySnapshot, TerminalSize,
   TuiHint,
 };
+use durable_history::DurableHistory;
 #[cfg(windows)]
 use portable_pty::MasterPty;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -211,6 +213,7 @@ struct TerminalState {
   primary_history_rows: Arc<PhysicalHistory>,
   history_statistics: Option<HistoryStatisticsCache>,
   history: TerminalHistory,
+  durable_history: DurableHistory,
   /// History captured at exactly the same raw-output boundary as `checkpoint`.
   checkpoint_history: TerminalHistorySnapshot,
   checkpoint_history_rows: Arc<PhysicalHistory>,
@@ -267,9 +270,12 @@ impl TerminalState {
     // AVT reflows only its active buffer. The hidden primary buffer will
     // adopt this geometry when the application returns from alternate mode.
     self.primary_reflow_pending |= self.history_alternate_screen;
-    self
-      .terminal
-      .resize(usize::from(size.columns), usize::from(size.rows));
+    self.durable_history.record_evictions(
+      self
+        .terminal
+        .resize(usize::from(size.columns), usize::from(size.rows))
+        .scrollback,
+    );
     self.terminal_size = size;
     self.geometry_revision = self
       .geometry_revision
@@ -278,6 +284,12 @@ impl TerminalState {
     refresh_checkpoint(self);
     self.record_replacement_boundary();
     true
+  }
+
+  fn collect_history_evictions(&mut self) {
+    self
+      .durable_history
+      .record_evictions(self.terminal.feed_str("").scrollback);
   }
 
   fn append_output(
@@ -338,6 +350,7 @@ impl TerminalState {
       checkpoint_history: history.snapshot(0),
       checkpoint_history_rows: Arc::default(),
       history,
+      durable_history: DurableHistory::default(),
       pending_input: Vec::new(),
       journal: OutputJournal::new(journal_capacity_bytes),
       checkpoint: TerminalCheckpoint {
@@ -2813,13 +2826,13 @@ fn feed_terminal_text(terminal: &mut TerminalState, text: &str) -> Option<TuiHin
   for (index, ch) in text.chars().enumerate() {
     tui_hint = feed_terminal_character(terminal, ch).or(tui_hint);
     if (index + 1).is_multiple_of(gc_interval) {
-      terminal.terminal.feed_str("");
+      terminal.collect_history_evictions();
     }
   }
   // `Vt::feed` deliberately defers dirty-line collection and scrollback GC;
   // LF-heavy batches can allocate a full row for each byte. Periodic empty
   // batches keep intermediate allocation bounded without changing the parser.
-  terminal.terminal.feed_str("");
+  terminal.collect_history_evictions();
   tui_hint
 }
 
@@ -2847,6 +2860,7 @@ fn feed_terminal_character(terminal: &mut TerminalState, ch: char) -> Option<Tui
       if alternate && !terminal.history_alternate_screen {
         // Capture before this final control character switches away from the
         // primary buffer. Vt::lines() otherwise exposes alternate rows.
+        terminal.collect_history_evictions();
         refresh_history(terminal);
       }
       terminal.history_alternate_screen = alternate;
@@ -2863,6 +2877,7 @@ fn feed_terminal_character(terminal: &mut TerminalState, ch: char) -> Option<Tui
     return tui_hint;
   };
   terminal.history.clear();
+  terminal.durable_history.clear();
   PhysicalHistory::replace(&mut terminal.primary_history_rows, Vec::new());
   if terminal_already_reset {
     terminal.history_alternate_screen = false;
@@ -4559,6 +4574,7 @@ mod tests {
       primary_history_rows: Arc::default(),
       history_statistics: None,
       history: TerminalHistory::new(TERMINAL_HISTORY_CAPACITY_BYTES),
+      durable_history: DurableHistory::default(),
       checkpoint_history: TerminalHistory::new(TERMINAL_HISTORY_CAPACITY_BYTES).snapshot(0),
       checkpoint_history_rows: Arc::default(),
       pending_input: checkpoint.input_prefix.clone(),

@@ -29,8 +29,9 @@ operation.
 
 Ctmuxd saves open workspaces during normal use. On a cold start after a daemon
 restart, a crash, or a machine reboot, it restores the workspace before serving
-client requests. The recovery file lives in the user's persistent ctl data
-directory. Custom endpoints have independent workspaces.
+client requests. Each endpoint has a private `<key>.history` directory under
+`ctmux/workspaces` in the persistent ctl data directory. On first startup,
+ctmuxd migrates any old inline workspace into the new history store.
 
 Recovery retains session and pane IDs, names, split layouts, last known
 working directories, and bounded styled scrollback. Each pane starts a fresh
@@ -45,6 +46,15 @@ before acknowledging them. A crash or power loss can lose output since the most
 recent saved checkpoint. A cooperative restart commits the current workspace
 before stopping the old processes. A clean termination signal also flushes
 pending changes before exiting.
+
+`journal.sqlite3` commits workspace metadata and pending terminal history
+updates together. The application journal tracks each pane's generation and
+row position, so overlapping writes retain each committed row once. The
+daemon periodically appends committed rows and updated visible history to
+bounded JSONL segments. Archived sessions use a compact `.jsonl.zst` file that
+contains the pane layout and final styled lines, including the visible tail.
+Archived sessions open in the read-only viewer. Retention limits are reported
+as a history gap when older output has been discarded.
 
 If a verified hotreload fails and the original daemon confirms that it can
 recover, interactive ctlup can offer a restart. The user must type confirmation

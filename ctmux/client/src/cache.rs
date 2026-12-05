@@ -1,11 +1,16 @@
 //! Bounded authoritative history, provisional recent output, and the latest screen.
 //! New snapshots replace history instead of stitching equal text. Data commits
 //! precede the atomic current manifest, so interrupted tails remain invisible.
+mod compact_archive;
+
 use crate::{
   AttachmentEvent,
   archive::{ArchivedPane, SessionArchive},
 };
-use ctmux_proto::{TerminalCheckpoint, TerminalHistoryManifest, TerminalHistoryRow, TerminalSize};
+use ctmux_proto::{
+  TerminalCheckpoint, TerminalHistoryManifest, TerminalHistoryRow, TerminalHistoryStyleSpan,
+  TerminalSize,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -135,8 +140,16 @@ pub struct CachedPresentation {
 
 pub struct ArchivePage {
   pub lines: Vec<String>,
+  pub styles: Vec<ArchiveLineStyles>,
   pub next_offset: Option<u64>,
   pub history_gap: bool,
+}
+
+/// Style spans for one line within an archive page.
+#[derive(Serialize)]
+pub struct ArchiveLineStyles {
+  pub line: usize,
+  pub spans: Vec<TerminalHistoryStyleSpan>,
 }
 
 pub struct CacheStore {
@@ -183,7 +196,7 @@ fn private_file(path: &Path) -> io::Result<File> {
 fn sync_directory(path: &Path) -> io::Result<()> {
   File::open(path)?.sync_all()
 }
-fn atomic_json(path: &Path, value: &Current) -> io::Result<()> {
+fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
   let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
   let result = (|| {
     let mut file = private_file(&temporary)?;
@@ -517,7 +530,7 @@ fn append_rows(
   }
   Ok(())
 }
-fn archive_screen_lines(current: &Current) -> Vec<String> {
+fn archive_screen(current: &Current) -> avt::terminal::Terminal {
   let size = &current.identity.terminal_size;
   let mut terminal =
     avt::terminal::Terminal::new((usize::from(size.columns), usize::from(size.rows)), Some(0));
@@ -527,7 +540,11 @@ fn archive_screen_lines(current: &Current) -> Vec<String> {
       terminal.execute(function);
     }
   }
+  terminal
+}
 
+fn archive_screen_lines(current: &Current) -> Vec<String> {
+  let terminal = archive_screen(current);
   let mut screen = Vec::new();
   let mut prefix = current.wrapped_prefix.clone();
   if terminal.active_buffer_type() == avt::terminal::BufferType::Alternate && !prefix.is_empty() {
@@ -1155,7 +1172,7 @@ impl CacheStore {
     let root = self.session_path(&identity.host_key, &identity.session_id, false);
     let archived = self.session_path(&identity.host_key, &identity.session_id, true);
     recover_archive(&archived)?;
-    if !root.exists() && archived.exists() {
+    if !root.exists() && archived.exists() && !compact_archive::is_compact(&archived) {
       resume_archive(&archived, &root)?;
     }
     let directory = root.join(key(&identity.terminal_id));
@@ -1245,6 +1262,9 @@ impl CacheStore {
     recover_archive(&self.session_path(host_key, session_id, true))?;
     for archived in [false, true] {
       let root = self.session_path(host_key, session_id, archived);
+      if archived && compact_archive::is_compact(&root) {
+        continue;
+      }
       let entries = match fs::read_dir(&root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -1343,17 +1363,17 @@ impl CacheStore {
     current.replay_truncated = true;
     atomic_json(&directory.join("current.json"), &current)
   }
-  /// Seals all panes when the client's tab closes; a later open resumes this cache.
+  /// Seals all panes when the client's tab closes, retaining the live preview.
   /// # Errors
   /// Returns storage or corrupt-record errors, retaining the live cache on failure.
   pub fn archive(&self, host_key: &str, session_id: &str, reason: &str) -> io::Result<()> {
-    let _lock = self.lock()?;
-    recover_archive(&self.session_path(host_key, session_id, true))?;
-    let root = self.session_path(host_key, session_id, false);
-    if !root.exists() {
-      return Ok(());
-    }
-    for entry in fs::read_dir(&root)? {
+    self
+      .archive_cached(host_key, session_id, reason, None, false)
+      .map(|_| ())
+  }
+
+  fn archive_legacy(root: &Path, archived: &Path, reason: &str) -> io::Result<()> {
+    for entry in fs::read_dir(root)? {
       let directory = entry?.path();
       if let Some(mut current) = read_current(&directory)? {
         current.reason = Some(reason.into());
@@ -1361,7 +1381,6 @@ impl CacheStore {
         atomic_json(&directory.join("current.json"), &current)?;
       }
     }
-    let archived = self.session_path(host_key, session_id, true);
     private_directory(
       archived
         .parent()
@@ -1369,11 +1388,11 @@ impl CacheStore {
     )?;
     let previous = archived.with_extension("previous");
     if archived.exists() {
-      fs::rename(&archived, &previous)?;
+      fs::rename(archived, &previous)?;
     }
-    if let Err(error) = fs::rename(&root, &archived) {
+    if let Err(error) = fs::rename(root, archived) {
       if previous.exists() {
-        fs::rename(&previous, &archived)?;
+        fs::rename(&previous, archived)?;
       }
       return Err(error);
     }
@@ -1405,8 +1424,13 @@ impl CacheStore {
     }
     let mut result = Vec::new();
     for entry in fs::read_dir(root)? {
+      let path = entry?.path();
+      if let Some(archive) = compact_archive::listing(&path)? {
+        result.push(archive);
+        continue;
+      }
       let mut archive: Option<SessionArchive> = None;
-      for pane in fs::read_dir(entry?.path())? {
+      for pane in fs::read_dir(path)? {
         let directory = pane?.path();
         let Some(current) = read_current(&directory)? else {
           continue;
@@ -1445,11 +1469,15 @@ impl CacheStore {
     terminal_id: &str,
     offset: u64,
   ) -> io::Result<Option<ArchivePage>> {
-    let _lock = self.lock()?;
-    recover_archive(&self.session_path(host_key, session_id, true))?;
-    let directory = self
-      .session_path(host_key, session_id, true)
-      .join(key(terminal_id));
+    let lock = self.lock()?;
+    let archive = self.session_path(host_key, session_id, true);
+    recover_archive(&archive)?;
+    if compact_archive::is_compact(&archive) {
+      let file = compact_archive::open(&archive)?;
+      drop(lock);
+      return compact_archive::read_page(file, terminal_id, offset);
+    }
+    let directory = archive.join(key(terminal_id));
     let Some(current) = read_current(&directory)? else {
       return Ok(None);
     };
@@ -1500,6 +1528,7 @@ impl CacheStore {
     }
     Ok(Some(ArchivePage {
       lines,
+      styles: Vec::new(),
       next_offset,
       history_gap: current.history_gap
         || (current.history_manifest.is_some() && !current.history_synced),
@@ -1903,6 +1932,50 @@ mod tests {
     assert_eq!(
       restored.checkpoint.terminal_size,
       saved.checkpoint.terminal_size
+    );
+    Ok(())
+  }
+
+  #[test]
+  fn compact_archive_keeps_styled_final_lines_after_live_cache_removal() -> io::Result<()> {
+    let fixture = Fixture::new();
+    fixture.checkpoint(0, "", &["saved history"])?;
+    fixture.output(0, "\x1b[31m界abc\x1b[0m")?;
+    let layout = ctmux_proto::ViewLayout::Terminal {
+      terminal_id: "pane".into(),
+    };
+    assert!(fixture.store.archive_cached(
+      "local",
+      "session",
+      "Exited",
+      Some(layout.clone()),
+      true
+    )?);
+    assert!(
+      fixture
+        .store
+        .load("local", "session", Some("pane"))?
+        .is_none()
+    );
+    let directory = fixture.store.session_path("local", "session", true);
+    let archive =
+      ctmux_core::history_archive::read_archive(File::open(directory.join("archive.jsonl.zst"))?)?;
+    assert_eq!(archive.info.layout, Some(layout));
+    assert_eq!(
+      archive.panes[0].size,
+      Some(fixture.identity.terminal_size.clone())
+    );
+    let page = fixture
+      .store
+      .read_archive("local", "session", "pane", 0)?
+      .unwrap();
+    assert_eq!(page.lines, ["saved history", "界abc"]);
+    assert_eq!(page.styles.len(), 1);
+    assert_eq!(page.styles[0].line, 1);
+    assert_eq!(page.styles[0].spans[0].length, 4);
+    assert_eq!(
+      page.styles[0].spans[0].style.foreground,
+      Some(ctmux_proto::TerminalColor::Indexed { index: 1 })
     );
     Ok(())
   }

@@ -408,7 +408,7 @@ impl Buffer {
         self.lines.iter().skip(self.view_offset())
     }
 
-    pub fn lines(&self) -> impl Iterator<Item = &Line> {
+    pub fn lines(&self) -> impl DoubleEndedIterator<Item = &Line> {
         self.lines.iter()
     }
 

@@ -1,6 +1,7 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use ctl_core::executable::PreparedExecutable;
+use ctmux_core::history_archive::{Archive, read_archive};
 use ctmux_ipc::{
   HotreloadRequest, HotreloadResult, HotreloadStatus, LocalControlClientMessage,
   LocalControlErrorCode, LocalControlServerMessage, Stream, lifecycle::Client,
@@ -53,8 +54,9 @@ while IFS= read -r line; do
     seed)
       for number in 1 2 3 4 5 6 7 8; do printf 'saved-history-%s\r\n' "$number"; done
       ;;
-    advance) printf 'lost-after-save:%4096s\r\n' '' ;;
     final) printf 'final-before-restart\r\n' ;;
+    repaint) printf '\033[31mdraft\r\033[2Kfinal\033[0m' ;;
+    clear) printf '\033[3J\033[2J\033[Hnew visible row' ;;
     *) exit 94 ;;
   esac
 done
@@ -99,6 +101,102 @@ async fn cooperative_restart_saves_latest_output_before_closing_the_attachment()
     "ctmuxd cooperative recovery fixture failed: {result:?}\n{}",
     fs::read_to_string(fixture.directory.0.join("daemon.log")).unwrap()
   );
+}
+
+#[tokio::test]
+async fn archive_keeps_final_styled_lines_and_honors_history_clear() -> TestResult {
+  timeout(Duration::from_secs(30), async {
+    let mut fixture = Fixture::start()?;
+    let socket = fixture.directory.0.join("s");
+    fs::create_dir(fixture.directory.0.join("recovery-cwd"))?;
+    fixture
+      .wait_for_control(&Client::new(socket.clone()))
+      .await?;
+    let size = TerminalSize::default();
+    let original = create_session(&socket, &fixture.directory.0, &size, RECOVERY_SHELL).await?;
+    fixture.remember_shell().await?;
+    let (mut stream, _, mut sequence) = attach(&socket, &original.terminal_id, &size).await?;
+    applied(&mut stream, sequence).await?;
+    seed_recovery_output(&mut stream, &mut sequence).await?;
+    input(&mut stream, b"repaint\n").await?;
+    expect_output(
+      &mut stream,
+      &mut sequence,
+      b"\x1b[31mdraft\r\x1b[2Kfinal\x1b[0m",
+    )
+    .await?;
+    applied(&mut stream, sequence).await?;
+
+    let archived = archive(&socket, &original.session_id).await?;
+    let rows = &archived.panes[0].rows;
+    assert!(rows.iter().any(|row| row.text == "saved-history-1"));
+    assert_eq!(
+      rows
+        .iter()
+        .filter(|row| row.text.trim_end() == "final")
+        .count(),
+      1,
+      "archived rows: {rows:?}"
+    );
+    assert!(
+      rows
+        .iter()
+        .any(|row| row.text.trim_end() == "final" && !row.styles.is_empty())
+    );
+    assert!(
+      rows
+        .iter()
+        .all(|row| !row.text.contains("draft") && !row.wrapped)
+    );
+
+    input(&mut stream, b"clear\n").await?;
+    let cleared = timeout(Duration::from_secs(5), async {
+      loop {
+        let snapshot = archive(&socket, &original.session_id).await?;
+        if snapshot.panes[0]
+          .rows
+          .iter()
+          .any(|row| row.text == "new visible row")
+        {
+          return Ok::<_, Box<dyn std::error::Error>>(snapshot);
+        }
+        sleep(Duration::from_millis(20)).await;
+      }
+    })
+    .await
+    .map_err(|_| "the archive did not capture the new visible row after the history clear")??;
+    assert!(
+      cleared.panes[0]
+        .rows
+        .iter()
+        .all(|row| !row.text.contains("saved-history") && row.text.trim_end() != "final")
+    );
+    Ok(())
+  })
+  .await?
+}
+
+async fn archive(socket: &Path, session: &str) -> TestResult<Archive> {
+  let mut stream = open(socket).await?;
+  write_frame(
+    &mut stream,
+    &ClientMessage::ArchiveSession {
+      session: session.into(),
+    },
+  )
+  .await?;
+  let Some(ServerMessage::ArchiveReady { compressed_bytes }) = event(&mut stream).await? else {
+    return Err("daemon did not start the archive download".into());
+  };
+  let mut compressed = Vec::new();
+  while (compressed.len() as u64) < compressed_bytes {
+    let Some(ServerMessage::ArchiveChunk { data }) = event(&mut stream).await? else {
+      return Err("archive download ended early".into());
+    };
+    compressed.extend(data);
+  }
+  assert_eq!(compressed.len() as u64, compressed_bytes);
+  Ok(read_archive(compressed.as_slice())?)
 }
 
 async fn exercise(fixture: &mut Fixture) -> TestResult {
@@ -202,17 +300,9 @@ async fn exercise_cold_recovery(fixture: &mut Fixture) -> TestResult {
   applied(&mut stream, sequence).await?;
   seed_recovery_output(&mut stream, &mut sequence).await?;
 
-  let saved_path = fixture.saved_workspace_path(&socket);
-  let saved = wait_for_saved_workspace(&saved_path, &cwd).await?;
-  input(&mut stream, b"advance\n").await?;
-  let tail = format!("lost-after-save:{:4096}\r\n", "");
-  expect_output(&mut stream, &mut sequence, tail.as_bytes()).await?;
-  applied(&mut stream, sequence).await?;
+  wait_for_saved_workspace(&fixture.history_database(&socket), &cwd).await?;
   fixture.crash()?;
   expect_transport_closed(&mut stream).await?;
-  // Use the snapshot the client had already observed before its later output.
-  // A slow test run can otherwise let a second periodic save overtake the cut.
-  fs::write(saved_path, saved)?;
   fixture.child = spawn_daemon(&fixture.directory.0)?;
   let current = fixture.wait_for_control(&client).await?;
   assert_ne!(current.pid, previous.pid);
@@ -240,7 +330,7 @@ async fn exercise_cooperative_recovery(fixture: &mut Fixture) -> TestResult {
   let (mut stream, _, mut sequence) = attach(&socket, &original.terminal_id, &size).await?;
   applied(&mut stream, sequence).await?;
   seed_recovery_output(&mut stream, &mut sequence).await?;
-  let saved = wait_for_saved_workspace(&fixture.saved_workspace_path(&socket), &cwd).await?;
+  let saved = wait_for_saved_workspace(&fixture.history_database(&socket), &cwd).await?;
   assert!(
     !saved
       .windows(b"final-before-restart".len())
@@ -315,16 +405,22 @@ async fn finish_recovered_shell(
 }
 
 async fn wait_for_saved_workspace(path: &Path, cwd: &Path) -> io::Result<Vec<u8>> {
+  let database =
+    rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+      .map_err(io::Error::other)?;
+  let mut query = database
+    .prepare("SELECT checkpoint.workspace, panes.retained FROM checkpoint CROSS JOIN panes")
+    .map_err(io::Error::other)?;
   loop {
-    match fs::read(path) {
-      Ok(bytes) => {
-        let contains = |value: &[u8]| bytes.windows(value.len()).any(|window| window == value);
-        if contains(b"saved-history-1") && contains(cwd.as_os_str().as_encoded_bytes()) {
-          return Ok(bytes);
-        }
-      }
-      Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-      Err(error) => return Err(error),
+    let (workspace, retained): (Vec<u8>, Vec<u8>) = query
+      .query_one([], |row| Ok((row.get(0)?, row.get(1)?)))
+      .map_err(io::Error::other)?;
+    let contains =
+      |bytes: &[u8], value: &[u8]| bytes.windows(value.len()).any(|window| window == value);
+    if contains(&retained, b"saved-history-1")
+      && contains(&workspace, cwd.as_os_str().as_encoded_bytes())
+    {
+      return Ok(retained);
     }
     sleep(Duration::from_millis(25)).await;
   }
@@ -757,9 +853,9 @@ impl Fixture {
     self.remember_shell_at(&marker).await
   }
 
-  fn saved_workspace_path(&self, socket: &Path) -> PathBuf {
+  fn history_database(&self, socket: &Path) -> PathBuf {
     let file_name = format!(
-      "{}.json",
+      "{}.history",
       hex::encode(Sha256::digest(socket.as_os_str().as_encoded_bytes()))
     );
     self
@@ -767,6 +863,7 @@ impl Fixture {
       .0
       .join("data/ctmux/workspaces")
       .join(file_name)
+      .join("journal.sqlite3")
   }
 
   async fn remember_shell_at(&mut self, marker: &Path) -> TestResult<ProcessIdentity> {

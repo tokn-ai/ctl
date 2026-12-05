@@ -36,7 +36,8 @@ ctld-bundle-build = ["development", "dep:serde_json", "dep:rustix"]
 observability = ["dep:time", "dep:rusqlite", "dep:serde_json", "dep:hex", "dep:sha2", "dep:uuid", "uuid/serde", "dep:rustix"]
 test-fixtures = ["dep:tokio", "dep:uuid"]
 executable = ["dep:serde_json", "dep:hex", "dep:sha2", "dep:tokio", "bundles"]
-bundles = ["dep:semver", "dep:serde_json", "dep:hex", "dep:sha2", "dep:uuid", "dep:rustix", "dep:time"]
+private-fs = ["dep:rustix"]
+bundles = ["dep:semver", "dep:serde_json", "dep:hex", "dep:sha2", "dep:uuid", "private-fs", "dep:time"]
 
 [build-dependencies]
 hex.workspace = true

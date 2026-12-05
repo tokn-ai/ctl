@@ -191,10 +191,12 @@ impl Candidate {
     } else {
       LOCAL_CONTROL_CONTRACT_V1_1_2
     };
+    // Older readers cannot carry the durable history cursor through exec.
+    let data_contracts: &[ctl_core::protocol::ProtocolVersion] = &[ctmux_proto::CONTRACT_V1_4_25];
     let prepared = PreparedExecutable::prepare(
       path.clone(),
       &[
-        ("ctmux", ctmux_proto::SUPPORTED_PROTOCOL_VERSIONS),
+        ("ctmux", data_contracts),
         ("ctmux_control", &[control_contract]),
       ],
     )
@@ -563,6 +565,13 @@ pub async fn run_inherited(bootstrap_fd: RawFd) -> Result<(), DaemonError> {
   };
   drop(startup);
   let (connections, restart) = workspace_runtime(workspace, &config, &sessions);
+  if let Some(workspace) = &restart.workspace {
+    if workspace.flush_async(&sessions).await.is_ok() {
+      workspace.retire_inline_checkpoint();
+    } else {
+      report_unavailable("daemon_workspace_save_failed");
+    }
+  }
   let outcome = HotreloadOutcome {
     reload_id,
     result: HotreloadResult::Applied { sha256 },

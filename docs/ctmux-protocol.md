@@ -1,4 +1,4 @@
-# ctmux published protocol 1.4.24
+# ctmux published protocol 1.4.25
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -8,7 +8,7 @@ The maximum encoded frame size is 8 MiB.
 
 ### Raw output and history frames in 1.4.24
 
-After negotiation selects 1.4.24, attachment output and history pages use raw
+After negotiation selects 1.4.24 or later, attachment output and history pages use raw
 bytes after a compact header. The four-byte length includes the entire payload
 below, including the tag and excluding the length itself.
 
@@ -24,6 +24,21 @@ credit still count the same bytes. All other messages, including handshakes,
 checkpoints, and client requests, continue to use JSON. A 1.4.24 reader also
 accepts the JSON form of output and history pages. Earlier selected contracts
 use JSON for both messages and retain the 16 KiB history page limit.
+
+### Read-only archives in 1.4.25
+
+After negotiating 1.4.25, open a one-shot connection and send `archive_session`
+with a `session` root ID or name. The daemon captures current history and the
+visible primary grid for each pane. It sends a JSON `archive_ready` response
+with `compressed_bytes`, then binary frames with tag `0x03` followed by raw zstd
+bytes. Each chunk contains 1 to 256 KiB of data. The declared total ends the
+transfer. The request opens no attachment and leaves the session running.
+An endpoint without durable storage replies with `archive_unavailable`.
+
+The zstd stream contains a versioned JSONL header with the session layout and
+pane metadata, then one `line` record per final styled logical line in pane
+order. Line replacements and clears are already applied. Older negotiated
+contracts keep their existing message shapes and features.
 
 ### Internal build 7 attachment reconnect
 

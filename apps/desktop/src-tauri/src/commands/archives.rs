@@ -1,6 +1,6 @@
 use crate::error::{CommandErrorDto, CommandResult};
 use ctmux_client::archive::{ArchiveStore, SessionArchive};
-use ctmux_client::cache::CacheStore;
+use ctmux_client::cache::{ArchiveLineStyles, CacheStore};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -35,6 +35,8 @@ pub enum ArchiveResponse {
   },
   Output {
     lines: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    styles: Vec<ArchiveLineStyles>,
     next_offset: Option<String>,
     history_gap: bool,
   },
@@ -75,6 +77,7 @@ pub async fn session_archive(request: ArchiveRequest) -> CommandResult<ArchiveRe
         )? {
           Ok(ArchiveResponse::Output {
             lines: page.lines,
+            styles: page.styles,
             next_offset: page.next_offset.map(|offset| offset.to_string()),
             history_gap: page.history_gap,
           })
@@ -95,6 +98,7 @@ pub async fn session_archive(request: ArchiveRequest) -> CommandResult<ArchiveRe
           );
           Ok(ArchiveResponse::Output {
             lines,
+            styles: Vec::new(),
             next_offset: None,
             history_gap,
           })

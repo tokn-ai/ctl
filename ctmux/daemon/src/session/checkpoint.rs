@@ -4,8 +4,8 @@
 
 use super::{
   GeometryCheckpoint, PhysicalHistory, TERMINAL_HISTORY_CAPACITY_BYTES,
-  TERMINAL_SCROLLBACK_MAX_CELLS, TerminalHistory, TerminalState, retained_history_suffix,
-  terminal_scrollback_rows,
+  TERMINAL_SCROLLBACK_MAX_CELLS, TerminalHistory, TerminalState, durable_history::DurableHistory,
+  retained_history_suffix, terminal_scrollback_rows,
 };
 use ctmux_core::{
   ObserverStateError, OutputJournal, OutputJournalState, OutputJournalStateError,
@@ -62,6 +62,8 @@ struct SavedTerminal {
   primary_reflow_pending: bool,
   primary_history_rows: Vec<TerminalHistoryRow>,
   history: TerminalHistory,
+  #[serde(default, skip_serializing_if = "DurableHistory::is_empty")]
+  durable_history: DurableHistory,
   pending_input: Vec<u8>,
   journal: OutputJournalState,
   delivery: SavedProjection,
@@ -127,6 +129,7 @@ impl SavedTerminal {
       primary_reflow_pending: state.primary_reflow_pending,
       primary_history_rows: state.primary_history_rows.to_vec(),
       history: state.history.clone(),
+      durable_history: state.durable_history.clone(),
       pending_input: state.pending_input.clone(),
       journal: state.journal.export_state(),
       delivery: SavedProjection::capture(state.delivery_checkpoint()),
@@ -141,9 +144,12 @@ impl SavedTerminal {
     }
   }
 
-  fn restore(self, limits: CheckpointLimits) -> Result<TerminalState, CheckpointError> {
+  fn restore(mut self, limits: CheckpointLimits) -> Result<TerminalState, CheckpointError> {
     if self.version != VERSION {
       return Err(CheckpointError::Version(self.version));
+    }
+    if !self.durable_history.validate() {
+      return Err(CheckpointError::Invalid("invalid durable history frontier"));
     }
     let journal = OutputJournal::from_state(self.journal, limits.max_journal_bytes.max(1))?;
     let current_size = self.delivery.checkpoint.terminal_size.clone();
@@ -214,6 +220,7 @@ impl SavedTerminal {
       primary_history_rows,
       history_statistics: None,
       history: self.history,
+      durable_history: self.durable_history,
       checkpoint_history: delivery.history,
       checkpoint_history_rows: delivery.history_rows,
       pending_input: self.pending_input,

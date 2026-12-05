@@ -413,16 +413,33 @@ pub async fn resolve_session<C: Connector>(
 }
 
 fn show_archives(id: Option<&str>) -> Result<(), CommandError> {
-  let archives = ctmux_client::archive::ArchiveStore::for_client("tui")?.list()?;
+  let archives = ctmux_client::archive::ArchiveStore::for_client("tui")?.list_compact()?;
   println!("ID\tNAME\tARCHIVED_AT_MS\tEXPIRES_AT_MS");
   for archive in archives
     .into_iter()
-    .filter(|archive| id.is_none_or(|id| id == archive.session_id))
+    .filter(|archive| id.is_none_or(|id| id == archive.info.session_id))
   {
     println!(
       "{}\t{}\t{}\t{}",
-      archive.session_id, archive.name, archive.archived_at_ms, archive.expires_at_ms
+      archive.info.session_id,
+      archive.info.name,
+      archive.info.archived_at_ms,
+      archive.info.expires_at_ms.unwrap_or_default()
     );
+    if id.is_some() {
+      let multiple_panes = archive.panes.len() > 1;
+      for pane in archive.panes {
+        if multiple_panes {
+          println!("\n{}", display_label(&pane.name));
+        }
+        if pane.history_gap {
+          println!("[Some output is unavailable]");
+        }
+        for row in pane.rows {
+          println!("{}", row.text);
+        }
+      }
+    }
   }
   Ok(())
 }
@@ -565,6 +582,22 @@ async fn show_shell_state<C: Connector>(connector: &C, session: &str) -> Result<
 }
 
 async fn kill_session<C: Connector>(connector: &C, session: &str) -> Result<(), CommandError> {
+  let store = ctmux_client::archive::ArchiveStore::for_client("tui")?;
+  let stream = connector.connect().await.map_err(connection_error)?;
+  let archived = SessionClient::new(stream, client_identity(connector))
+    .archive(SessionId(session.into()))
+    .await?;
+  if let Some(mut archive) = archived {
+    let id = archive.info.session_id.clone();
+    archive.info.host_key = Some(connector.archive_key());
+    archive.info.reason = Some("Session terminated".into());
+    store.save_compact(archive)?;
+    let stream = connector.connect().await.map_err(connection_error)?;
+    SessionClient::new(stream, client_identity(connector))
+      .terminate(SessionId(id))
+      .await?;
+    return Ok(());
+  }
   let view = match view_client(connector).await {
     Ok(client) => client.get(SessionId(session.into())).await.ok(),
     Err(_) => None,
@@ -577,31 +610,29 @@ async fn kill_session<C: Connector>(connector: &C, session: &str) -> Result<(), 
         .map_or_else(|| session.to_owned(), |view| view.session_id.clone()),
     ))
     .await?;
-  ctmux_client::archive::ArchiveStore::for_client("tui")?.save(
-    ctmux_client::archive::SessionArchive {
-      session_id: view
-        .as_ref()
-        .map_or_else(|| session.to_owned(), |view| view.session_id.clone()),
-      name: view
-        .as_ref()
-        .map_or_else(|| session.to_owned(), |view| view.session_name.clone()),
-      host_key: connector.archive_key(),
-      archived_at_ms: 0,
-      expires_at_ms: 0,
-      terminals: view.map_or_else(Vec::new, |view| {
-        view
-          .terminals
-          .into_iter()
-          .map(|terminal| ctmux_client::archive::ArchivedPane {
-            terminal_id: terminal.terminal_id,
-            reason: "Session terminated".into(),
-            lines: Vec::new(),
-            history_gap: true,
-          })
-          .collect()
-      }),
-    },
-  )?;
+  store.save(ctmux_client::archive::SessionArchive {
+    session_id: view
+      .as_ref()
+      .map_or_else(|| session.to_owned(), |view| view.session_id.clone()),
+    name: view
+      .as_ref()
+      .map_or_else(|| session.to_owned(), |view| view.session_name.clone()),
+    host_key: connector.archive_key(),
+    archived_at_ms: 0,
+    expires_at_ms: 0,
+    terminals: view.map_or_else(Vec::new, |view| {
+      view
+        .terminals
+        .into_iter()
+        .map(|terminal| ctmux_client::archive::ArchivedPane {
+          terminal_id: terminal.terminal_id,
+          reason: "Session terminated".into(),
+          lines: Vec::new(),
+          history_gap: true,
+        })
+        .collect()
+    }),
+  })?;
   Ok(())
 }
 

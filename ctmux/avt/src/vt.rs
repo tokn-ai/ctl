@@ -85,6 +85,11 @@ impl Vt {
         self.terminal.lines()
     }
 
+    /// Read the shell's buffer even while an application owns the alternate screen.
+    pub fn primary_lines(&self) -> impl DoubleEndedIterator<Item = &Line> {
+        self.terminal.primary_lines()
+    }
+
     pub fn line(&self, n: usize) -> &Line {
         self.terminal.line(n)
     }

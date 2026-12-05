@@ -19,7 +19,7 @@ pub mod installations;
 pub mod installed_build_name;
 pub mod paths;
 pub mod presence;
-#[cfg(all(feature = "bundles", any(unix, windows)))]
+#[cfg(all(feature = "private-fs", any(unix, windows)))]
 pub mod private_fs;
 pub mod protocol;
 

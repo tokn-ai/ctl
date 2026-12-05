@@ -657,6 +657,10 @@ impl Terminal {
         self.buffer.lines()
     }
 
+    pub fn primary_lines(&self) -> impl DoubleEndedIterator<Item = &Line> {
+        self.primary_buffer().lines()
+    }
+
     pub fn line(&self, n: usize) -> &Line {
         &self.buffer[n]
     }

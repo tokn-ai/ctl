@@ -11,9 +11,10 @@ use ctmux_ipc::{
   LocalControlServerMessage, read_local_control_frame, write_local_control_frame,
 };
 use ctmux_proto::{
-  ClientMessage, CodecError, ErrorCode, FrameReader, LeaseKind, PROTOCOL_VERSION,
-  SUPPORTED_PROTOCOL_VERSIONS, ServerMessage, ShellState, TerminalHistoryManifest,
-  TerminalHistorySnapshot, history_page_bytes, read_frame, write_frame, write_server_frame,
+  ARCHIVE_CHUNK_BYTES, ClientMessage, CodecError, ErrorCode, FrameReader, LeaseKind,
+  MAX_ARCHIVE_TRANSFER_BYTES, PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, ServerMessage,
+  ShellState, TerminalHistoryManifest, TerminalHistorySnapshot, history_page_bytes, read_frame,
+  write_frame, write_server_frame,
 };
 use std::collections::VecDeque;
 use std::io;
@@ -1092,6 +1093,14 @@ async fn handle_session_request(
   protocol_version: ctl_core::protocol::ProtocolVersion,
 ) -> Result<(), ConnectionError> {
   match request {
+    ClientMessage::ArchiveSession { session } => {
+      tokio::time::timeout(
+        Duration::from_secs(30),
+        send_session_archive(&mut stream, &sessions, &restart, &session, protocol_version),
+      )
+      .await
+      .map_err(io::Error::from)??;
+    }
     ClientMessage::ListSessionClients => {
       if ctmux_proto::supports_client_presence(protocol_version) {
         write_frame(
@@ -1136,6 +1145,88 @@ async fn handle_session_request(
     request => {
       return handle_view_request(stream, sessions, restart, request, protocol_version).await;
     }
+  }
+  Ok(())
+}
+
+async fn send_session_archive(
+  stream: &mut Stream,
+  sessions: &SessionManager,
+  restart: &RestartCoordinator,
+  session: &str,
+  version: ctl_core::protocol::ProtocolVersion,
+) -> Result<(), ConnectionError> {
+  if !ctmux_proto::supports_session_archive(version) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "session archive requires contract 1.4.25",
+    )
+    .await?;
+    return Ok(());
+  }
+  let Some(workspace) = &restart.workspace else {
+    write_frame(stream, &ServerMessage::ArchiveUnavailable).await?;
+    return Ok(());
+  };
+  let id = match sessions.view(session) {
+    Ok(view) => view.session_id,
+    Err(error) => {
+      send_error(
+        stream,
+        session_manager_error_code(&error),
+        &error.to_string(),
+      )
+      .await?;
+      return Ok(());
+    }
+  };
+  let data = match workspace.archive(sessions, id).await {
+    Ok(data) if data.len() <= MAX_ARCHIVE_TRANSFER_BYTES => data,
+    Ok(_) => {
+      send_error(
+        stream,
+        ErrorCode::Internal,
+        "session archive exceeds its size limit",
+      )
+      .await?;
+      return Ok(());
+    }
+    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+      send_error(
+        stream,
+        ErrorCode::SessionNotFound,
+        "session ended before archiving",
+      )
+      .await?;
+      return Ok(());
+    }
+    Err(_) => {
+      send_error(
+        stream,
+        ErrorCode::Internal,
+        "session history could not be archived",
+      )
+      .await?;
+      return Ok(());
+    }
+  };
+  write_frame(
+    stream,
+    &ServerMessage::ArchiveReady {
+      compressed_bytes: data.len() as u64,
+    },
+  )
+  .await?;
+  for chunk in data.chunks(ARCHIVE_CHUNK_BYTES) {
+    write_server_frame(
+      stream,
+      &ServerMessage::ArchiveChunk {
+        data: chunk.to_vec(),
+      },
+      version,
+    )
+    .await?;
   }
   Ok(())
 }

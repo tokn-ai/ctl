@@ -65,6 +65,21 @@ impl HistoryStore {
       ));
     }
     ensure_directory(&directory)?;
+    #[cfg(unix)]
+    let directory = {
+      // SQLite rejects symlinks anywhere in the path when opened with
+      // NOFOLLOW. Resolve ancestors such as macOS's /var before validating
+      // the store directory and opening its database.
+      let parent = directory
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+      let name = directory
+        .file_name()
+        .ok_or_else(|| invalid("history directory has no name"))?;
+      ensure_directory(parent)?;
+      parent.canonicalize()?.join(name)
+    };
     check_directory(&fs::symlink_metadata(&directory)?)?;
     let database = directory.join("journal.sqlite3");
     ensure_database(&database)?;

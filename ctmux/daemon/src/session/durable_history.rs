@@ -18,6 +18,7 @@ pub(super) struct DurableHistory {
 }
 
 impl DurableHistory {
+  #[cfg(any(unix, test))]
   pub(super) fn is_empty(&self) -> bool {
     self.generation == 0 && self.next_row == 0 && !self.truncated
   }
@@ -31,6 +32,7 @@ impl DurableHistory {
     }
   }
 
+  #[cfg(any(unix, test))]
   pub(super) fn validate(&mut self) -> bool {
     self.pending_bytes = self.pending.iter().map(row_bytes).sum();
     self.generation < i64::MAX as u64

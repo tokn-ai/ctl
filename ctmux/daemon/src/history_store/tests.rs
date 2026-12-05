@@ -72,6 +72,48 @@ fn events(store: &HistoryStore) -> i64 {
     .unwrap()
 }
 
+#[cfg(unix)]
+#[test]
+fn a_symlinked_ancestor_opens_the_same_history_store() -> io::Result<()> {
+  let scratch = Scratch::new();
+  let physical = scratch.0.join("physical");
+  let profile = physical.join("profile");
+  let alias = scratch.0.join("alias");
+  fs::create_dir_all(&profile)?;
+  std::os::unix::fs::symlink(&physical, &alias)?;
+
+  let store = HistoryStore::for_workspace(&alias.join("profile/workspace.json"))?;
+  store.record(b"checkpoint", &[])?;
+  drop(store);
+
+  let reopened = HistoryStore::for_workspace(&profile.join("workspace.json"))?;
+  assert_eq!(
+    reopened.workspace()?.as_deref(),
+    Some(b"checkpoint".as_slice())
+  );
+  Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_history_directory_and_database_reject_symlinks() -> io::Result<()> {
+  let scratch = Scratch::new();
+  let store = scratch.open();
+  let directory = store.directory.clone();
+  drop(store);
+
+  let aliased_workspace = scratch.0.join("alias.json");
+  std::os::unix::fs::symlink(&directory, aliased_workspace.with_extension("history"))?;
+  assert!(HistoryStore::for_workspace(&aliased_workspace).is_err());
+
+  let database = directory.join("journal.sqlite3");
+  let moved = directory.join("moved.sqlite3");
+  fs::rename(&database, &moved)?;
+  std::os::unix::fs::symlink(&moved, &database)?;
+  assert!(HistoryStore::for_workspace(&scratch.0.join("workspace.json")).is_err());
+  Ok(())
+}
+
 #[test]
 fn overlaps_keep_identical_lines_at_distinct_offsets_and_replay_after_reopen() {
   let scratch = Scratch::new();

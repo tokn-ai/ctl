@@ -2,7 +2,7 @@ mod worker;
 use super::live::Publisher;
 use ctream_client::{
   geometry::{ImageGeometry, Point},
-  input::Input as RemoteInput,
+  input::{Input as RemoteInput, UnsupportedKey},
 };
 use ctream_proto::live::LiveAction;
 use eframe::egui::{self, Event, Key, Modifiers, Pos2, Vec2};
@@ -92,6 +92,10 @@ pub(super) enum Input<S: Sink> {
   Worker(worker::Worker),
 }
 
+pub(super) fn retains_control(error: &io::Error) -> bool {
+  error.kind() == io::ErrorKind::WouldBlock || UnsupportedKey::from_error(error).is_some()
+}
+
 impl<R: Read + Send + 'static, W: Write + Send + 'static> Input<RemoteInput<R, W>> {
   pub fn new(control: RemoteInput<R, W>, activity: Publisher, ctx: &egui::Context) -> Self {
     let upgraded = control.turn_state().is_some();
@@ -165,12 +169,27 @@ fn is_local(pos: Pos2, regions: &[egui::Rect]) -> bool {
   regions.iter().any(|region| region.contains(pos))
 }
 
-fn keysym(key: Key) -> String {
-  match key {
+fn keysym(key: Key) -> Option<String> {
+  let name = match key {
+    // ModifiersChanged and the per-event modifier snapshots supply these edges.
+    Key::ShiftLeft
+    | Key::ShiftRight
+    | Key::ControlLeft
+    | Key::ControlRight
+    | Key::AltLeft
+    | Key::AltRight => return None,
+    Key::SuperLeft | Key::SuperRight if cfg!(target_os = "macos") => return None,
+    // egui exposes the physical Super key on other platforms without mac_cmd.
+    Key::SuperLeft => "Super_L",
+    Key::SuperRight => "Super_R",
     Key::Enter => "Return",
     Key::Backspace => "BackSpace",
     Key::PageUp => "Prior",
     Key::PageDown => "Next",
+    Key::CapsLock => "Caps_Lock",
+    Key::NumLock => "Num_Lock",
+    Key::ScrollLock => "Scroll_Lock",
+    Key::PrintScreen => "Print",
     Key::Equals => "equal",
     Key::Backtick => "grave",
     Key::OpenBracket => "bracketleft",
@@ -190,11 +209,11 @@ fn keysym(key: Key) -> String {
     | Key::Semicolon
     | Key::Minus
     | Key::Plus
-    | Key::Colon => return key.name().to_lowercase(),
-    _ if key.name().len() == 1 => return key.name().to_lowercase(),
+    | Key::Colon => return Some(key.name().to_lowercase()),
+    _ if key.name().len() == 1 => return Some(key.name().to_lowercase()),
     _ => key.name(),
-  }
-  .into()
+  };
+  Some(name.into())
 }
 
 impl<S: Sink> Forwarder<S> {
@@ -392,15 +411,20 @@ impl<S: Sink> Forwarder<S> {
     pointer_regions: &[egui::Rect],
     running: impl Fn() -> bool,
   ) -> io::Result<()> {
+    let mut rejected_key = None;
     for event in events {
       if !running() {
         return Err(io::Error::from(io::ErrorKind::Interrupted));
       }
       let old_buttons = self.buttons;
       let old_keys = self.keys.clone();
+      let old_modifiers = self.modifiers;
+      let old_last_point = self.last_point;
+      let old_scroll = self.scroll;
       self.control.begin_event();
       match *event {
         Event::PointerGone => self.pointer = None,
+        Event::ModifiersChanged(modifiers) => self.sync_modifiers(modifiers)?,
         Event::PointerMoved(pos) => {
           self.pointer = Some(pos);
           if (!is_local(pos, pointer_regions) || self.buttons.contains(&true))
@@ -460,20 +484,21 @@ impl<S: Sink> Forwarder<S> {
           repeat: false,
           modifiers,
         } => {
-          self.sync_modifiers(modifiers)?;
           let key = physical_key.unwrap_or(key);
-          // Local controls can consume a press, or a reset can release it
-          // before its physical key-up arrives.
-          let forward = if pressed {
-            self.keys.insert(key);
-            true
-          } else {
-            self.keys.remove(&key)
-          };
-          if forward {
-            self.control.key(&keysym(key), pressed)?;
-            if pressed {
-              self.pending_activity.push(LiveAction::PressKeys {});
+          if let Some(name) = keysym(key) {
+            self.sync_modifiers(modifiers)?;
+            // A local control or reset can consume the corresponding press.
+            let forward = if pressed {
+              self.keys.insert(key);
+              true
+            } else {
+              self.keys.remove(&key)
+            };
+            if forward {
+              self.control.key(&name, pressed)?;
+              if pressed {
+                self.pending_activity.push(LiveAction::PressKeys {});
+              }
             }
           }
         }
@@ -495,15 +520,27 @@ impl<S: Sink> Forwarder<S> {
         // release or publish it as activity when the input device changes.
         self.buttons = old_buttons;
         self.keys = old_keys;
-        return Err(err);
+        self.modifiers = old_modifiers;
+        self.last_point = old_last_point;
+        self.scroll = old_scroll;
+        if UnsupportedKey::from_error(&err).is_none() {
+          return Err(err);
+        }
+        // Later events may release an earlier, successfully applied edge.
+        rejected_key.get_or_insert(err);
       }
     }
     if !running() {
       return Err(io::Error::from(io::ErrorKind::Interrupted));
     }
+    let old_modifiers = self.modifiers;
     self.control.begin_event();
     self.sync_modifiers(modifiers)?;
-    self.complete()
+    if let Err(error) = self.complete() {
+      self.modifiers = old_modifiers;
+      return Err(error);
+    }
+    rejected_key.map_or(Ok(()), Err)
   }
 }
 
@@ -518,6 +555,53 @@ impl<S: Sink> Drop for Forwarder<S> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn modifier_key_events_only_send_canonical_edges() {
+    let (session, observed) = crate::test_support::session(b"");
+    let mut input = Forwarder::new(session.input().unwrap(), Default::default());
+    let image = crate::view::fit(
+      egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(4.0, 2.0)),
+      [4, 2],
+    )
+    .unwrap();
+    let event = |key, pressed, modifiers| Event::Key {
+      key,
+      physical_key: Some(key),
+      pressed,
+      repeat: false,
+      modifiers,
+    };
+    for (key, modifiers, name) in [
+      (Key::ShiftRight, Modifiers::SHIFT, "Shift_L"),
+      (Key::ControlLeft, Modifiers::CTRL, "Control_L"),
+      (Key::AltRight, Modifiers::ALT, "Alt_L"),
+    ] {
+      observed.bytes.lock().unwrap().clear();
+      input
+        .forward(
+          &image,
+          &[
+            event(key, true, Modifiers::NONE),
+            Event::ModifiersChanged(modifiers),
+            event(Key::A, true, modifiers),
+            event(Key::A, false, modifiers),
+            event(key, false, modifiers),
+            Event::ModifiersChanged(Modifiers::NONE),
+          ],
+          Modifiers::NONE,
+          &[],
+        )
+        .unwrap();
+      assert_eq!(
+        *observed.bytes.lock().unwrap(),
+        format!("key {name} 1\nkey a 1\nkey a 0\nkey {name} 0\n").into_bytes(),
+      );
+    }
+    for (key, expected) in [(Key::CapsLock, "Caps_Lock"), (Key::PrintScreen, "Print")] {
+      assert_eq!(keysym(key).as_deref(), Some(expected));
+    }
+  }
 
   #[test]
   fn wheel_remaps_stationary_pointer_after_viewport_and_capture_resize() {

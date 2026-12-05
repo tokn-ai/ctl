@@ -624,6 +624,15 @@ Application support varies because X11 marks these events as synthetic.
 A Wayland session may also offer window selection through the ScreenCast portal
 when its backend advertises that source type.
 
+Wayland input resolves physical key names against the virtual keyboard's
+evdev US XKB keymap. The driver uses a pinned Git revision of `vkey` for portable
+conversions, including browser, launch, keypad, and media keys. The driver also
+handles layout alternatives for browser Refresh and Stop. When updating those
+conversions in `vkey`, advance the driver's Git revision and `Cargo.lock` to the
+tested commit. The synchronized worker validates each batch before it sends any
+input. If a key has no binding, the current viewer reports its name and keeps the
+same control connection available for the next action.
+
 On Windows, the desktop-wide target in `ctream_agent` 1.0.9 enumerates visible
 top-level windows across monitors. Use `ctream --host SSH_HOST windows windows`
 to query that target from the CLI. Older agents use monitor-scoped queries, and

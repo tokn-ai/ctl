@@ -1,12 +1,13 @@
-use super::host::{HostFixture, activity_details};
+use super::host::{HostFixture, Process, activity_details};
 use ctream_proto::{
   DAEMON_VERSION, DISPLAY_VERSION, Target,
   live::{LiveAction, LiveEvent},
 };
 use std::{
   error::Error,
+  fs,
   io::{self, BufRead, BufReader, Write},
-  process::{Child, ChildStdout, Stdio},
+  process::{Child, ChildStdout, Command, Stdio},
   thread,
   time::{Duration, Instant},
 };
@@ -81,6 +82,100 @@ impl Drop for Viewer {
     let _ = self.child.kill();
     let _ = self.child.wait();
   }
+}
+
+#[test]
+#[ignore = "requires the disposable Sway and GTK session in docker/ctream"]
+fn wayland_viewer_refuses_unsupported_batches_and_keeps_the_same_lane() -> Result<(), Box<dyn Error>>
+{
+  let display = std::env::var("WAYLAND_DISPLAY")?;
+  let host = HostFixture::new("viewer-wayland-keys")?;
+  let _daemon = host.daemon()?;
+  let events = host.state().join("key-events");
+  let _window = Process::start(
+    Command::new("python3")
+      .args([
+        "-u",
+        "-c",
+        r#"
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gtk
+window = Gtk.Window(title="Ctream Wayland key fixture")
+entry = Gtk.Entry()
+window.add(entry)
+window.connect("focus-in-event", lambda *_: print("ready"))
+entry.connect("key-press-event", lambda _, event: print(Gdk.keyval_name(event.keyval)))
+window.show_all()
+entry.grab_focus()
+Gtk.main()
+"#,
+      ])
+      .env("GDK_BACKEND", "wayland")
+      .stdout(Stdio::from(fs::File::create(&events)?)),
+  )?;
+  let mut viewer = Viewer::open(&host, &display, "viewer-wayland-keys", None)?;
+  super::wait_for("Wayland key fixture focus", || {
+    Ok(
+      fs::read_to_string(&events)?
+        .lines()
+        .any(|line| line == "ready")
+        .then_some(()),
+    )
+  })?;
+
+  let refused = |viewer: &mut Viewer, request: &str, key: &str| -> io::Result<String> {
+    let reply: serde_json::Value = serde_json::from_str(&viewer.request(request)?)?;
+    assert_eq!(reply["error"]["code"], "failed");
+    assert_eq!(
+      reply["error"]["message"],
+      format!("unsupported Wayland key: {key}")
+    );
+    let id = reply["action_id"].as_str().expect("failed action receipt");
+    assert_eq!(uuid::Uuid::parse_str(id).unwrap().to_string(), id);
+    Ok(id.to_owned())
+  };
+  viewer.ok("batch 1\nkey Shift_L 1\n")?;
+  let first = refused(
+    &mut viewer,
+    "batch 4\nkey Shift_L 0\nkey a 1\nkey a 0\nkey CtreamUnknownKey 1\n",
+    "CtreamUnknownKey",
+  )?;
+  viewer.ok("batch 2\nkey b 1\nkey b 0\n")?;
+  viewer.ok("batch 3\nkey Shift_L 0\nkey c 1\nkey c 0\n")?;
+
+  let limit = ctream_agent::native_input::BATCH_LIMIT;
+  let mut boundary = format!("batch {limit}\nkey a 1\nkey a 0\n");
+  boundary.push_str(&"reset\n".repeat(limit - 3));
+  boundary.push_str("key CtreamUnknownBoundaryKey 1\n");
+  let second = refused(&mut viewer, &boundary, "CtreamUnknownBoundaryKey")?;
+  assert_ne!(first, second);
+  viewer.ok("batch 2\nkey d 1\nkey d 0\n")?;
+  viewer.close()?;
+
+  super::wait_for("last Wayland key after refusal", || {
+    let events = fs::read_to_string(&events)?;
+    let letters: Vec<_> = events.lines().filter(|event| event.len() == 1).collect();
+    if !letters.contains(&"d") {
+      return Ok(None);
+    }
+    assert_eq!(
+      letters,
+      ["B", "c", "d"],
+      "rejected inputs reached the desktop"
+    );
+    Ok(Some(()))
+  })?;
+  let journal = activity_details(host.state())?;
+  for id in [first, second] {
+    let row = journal
+      .iter()
+      .find(|row| row["action_id"] == id)
+      .expect("refused input recorded in journal");
+    assert_eq!(row["status"], "failed");
+  }
+  Ok(())
 }
 
 #[test]

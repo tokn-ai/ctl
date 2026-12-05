@@ -1,4 +1,5 @@
 use crate::transport::{Cancellation, Channel, after_dispatch};
+pub use ctream_driver::UnsupportedKey;
 use std::{
   io::{self, BufRead, BufReader, Read, Write},
   sync::mpsc,
@@ -276,7 +277,13 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Input<R, W> {
           let message = response["error"]["message"]
             .as_str()
             .unwrap_or("native input failed");
-          let error = io::Error::other(message.to_owned());
+          let error = if code == "failed" {
+            UnsupportedKey::from_message(message)
+              .map(UnsupportedKey::into_error)
+              .unwrap_or_else(|| io::Error::other(message.to_owned()))
+          } else {
+            io::Error::other(message.to_owned())
+          };
           Some(if code == "unknown" {
             ctream_driver::UnconfirmedDelivery::error(error)
           } else {
@@ -347,15 +354,24 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Input<R, W> {
   }
 
   fn read_ack(&mut self) -> io::Result<()> {
-    let mut response = [0; 3];
+    let mut response = String::new();
     let read = self
       .channel
       .as_mut()
       .expect("open input channel")
       .reader
-      .read_exact(&mut response);
+      .by_ref()
+      .take((UnsupportedKey::ACK_LIMIT + 1) as u64)
+      .read_line(&mut response);
     self.check_delivery(read)?;
-    if &response != b"ok\n" {
+    if response.len() < 3 {
+      return self.check_delivery(Err(io::Error::from(io::ErrorKind::UnexpectedEof)));
+    }
+    if let Some(error) = UnsupportedKey::from_ack(&response) {
+      self.awaiting_ack = false;
+      return Err(error.into_error());
+    }
+    if response != "ok\n" {
       return self.check_delivery(Err(io::Error::new(
         io::ErrorKind::InvalidData,
         "invalid input acknowledgement",
@@ -666,6 +682,53 @@ mod tests {
       io::ErrorKind::UnexpectedEof
     );
     assert_eq!(*bytes.lock().unwrap(), b"sync\nsync\nsync\nsync\n");
+  }
+
+  #[test]
+  fn unsupported_key_receipt_preserves_the_worker_and_viewer_channels() {
+    let id = uuid::Uuid::new_v4().to_string();
+    let name = "F35".to_owned();
+    let mut worker = Input::open(
+      Channel {
+        reader: Cursor::new(b"ready\nunsupported-key F35\nok\n"),
+        writer: io::sink(),
+        cancellation: Cancellation::default(),
+      },
+      InputFormat::Wayland,
+    )
+    .unwrap();
+    let batch = ["key F35 1\n".into()];
+    let error = worker.send_native_batch(&batch).unwrap_err();
+    assert_eq!(UnsupportedKey::from_error(&error).unwrap().name(), name);
+    assert!(!worker.awaiting_ack);
+    worker.send_native_batch(&["key a 1\n".into()]).unwrap();
+
+    let receipt = |code| {
+      serde_json::json!({
+        "action_id": id,
+        "error": { "code": code, "message": "unsupported Wayland key: F35" }
+      })
+    };
+    let mut viewer = Input::open_viewer(
+      Channel {
+        reader: Cursor::new(format!(
+          "ready\n{}\n{}\nok {id}\n",
+          receipt("failed"),
+          receipt("unknown")
+        )),
+        writer: io::sink(),
+        cancellation: Cancellation::default(),
+      },
+      InputFormat::Wayland,
+    )
+    .unwrap();
+    let error = viewer.key(&name, true).unwrap_err();
+    assert_eq!(UnsupportedKey::from_error(&error).unwrap().name(), name);
+    assert_eq!(viewer.last_action_id(), Some(id.as_str()));
+    let error = viewer.key(&name, true).unwrap_err();
+    assert!(ctream_driver::UnconfirmedDelivery::is(&error));
+    assert!(UnsupportedKey::from_error(&error).is_none());
+    viewer.key("a", true).unwrap();
   }
 
   #[test]

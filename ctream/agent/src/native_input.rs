@@ -4,6 +4,7 @@ use crate::{
   daemon::{Authority, Delegate},
   desktop_input::InputRequest,
 };
+use ctream_driver::{UnconfirmedDelivery, UnsupportedKey};
 use ctream_proto::Target;
 use ctream_proto::live::TurnError;
 use std::{
@@ -91,7 +92,12 @@ impl Gate {
     } else {
       self.begin()?;
     }
-    dispatch(commands)?;
+    if let Err(error) = dispatch(commands) {
+      if UnsupportedKey::from_error(&error).is_some() && self.held.is_empty() {
+        self.finish()?;
+      }
+      return Err(error);
+    }
     update_held(&mut self.held, commands);
     if self.held.is_empty() {
       self.held_until = None;
@@ -150,11 +156,15 @@ pub(crate) fn operation(lines: &[String]) -> &'static str {
   kind
 }
 fn line(input: &mut impl BufRead) -> io::Result<Option<String>> {
+  bounded_line(input, LINE_LIMIT)
+}
+
+fn bounded_line(input: &mut impl BufRead, limit: usize) -> io::Result<Option<String>> {
   let mut line = String::new();
-  if input.take((LINE_LIMIT + 1) as u64).read_line(&mut line)? == 0 {
+  if input.take((limit + 1) as u64).read_line(&mut line)? == 0 {
     return Ok(None);
   }
-  if line.len() > LINE_LIMIT || !line.ends_with('\n') {
+  if line.len() > limit || !line.ends_with('\n') {
     return Err(io::Error::new(
       io::ErrorKind::InvalidData,
       "incomplete or oversized input line",
@@ -428,11 +438,14 @@ fn feed(
 }
 
 fn listen(
+  mode: Mode,
   gate: &mut Gate,
   requests: mpsc::Receiver<Incoming>,
   output: &mut impl Write,
   mut dispatch: impl FnMut(&[String]) -> io::Result<()>,
 ) -> io::Result<()> {
+  let mut refusal: Option<UnsupportedKey> = None;
+  let mut dispatched_since_ack = false;
   loop {
     let next = if let Some(deadline) = gate.held_until {
       match requests.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -459,26 +472,45 @@ fn listen(
     let Some(packet) = next? else {
       return Ok(());
     };
-    let acknowledge = match packet {
-      Packet::Sync => {
-        dispatch(&[])?;
-        true
-      }
+    let (acknowledge, delivered) = match packet {
+      Packet::Sync => (
+        true,
+        refusal.as_ref().map_or_else(|| dispatch(&[]), |_| Ok(())),
+      ),
       Packet::Batch {
         commands,
         acknowledge,
         ..
-      } => {
-        gate.apply(&commands, &mut dispatch)?;
-        acknowledge
-      }
+      } => (
+        acknowledge,
+        refusal
+          .as_ref()
+          .map_or_else(|| gate.apply(&commands, &mut dispatch), |_| Ok(())),
+      ),
       _ => return Err(io::Error::other("a platform worker cannot take a turn")),
     };
-    if acknowledge {
-      output.write_all(b"ok\n")?;
+    if let Err(error) = delivered {
+      let Some(key) = UnsupportedKey::from_error(&error).filter(|_| mode == Mode::Synchronized)
+      else {
+        return Err(error);
+      };
+      // Large SDK requests may span multiple native batches before their fence.
+      // A later refusal does not undo an earlier successful batch.
+      if dispatched_since_ack {
+        return Err(UnconfirmedDelivery::error(error));
+      }
+      refusal = Some(key.clone());
     }
     if acknowledge {
+      if let Some(key) = refusal.take() {
+        writeln!(output, "{}{}", UnsupportedKey::ACK_PREFIX, key.name())?;
+      } else {
+        output.write_all(b"ok\n")?;
+      }
       output.flush()?;
+      dispatched_since_ack = false;
+    } else if refusal.is_none() {
+      dispatched_since_ack = true;
     }
     let _ = done.send(());
   }
@@ -493,7 +525,7 @@ pub fn receive(
 ) -> io::Result<()> {
   let (send, requests) = mpsc::channel();
   feed(mode, true, input, send)?;
-  listen(gate, requests, output, dispatch)
+  listen(mode, gate, requests, output, dispatch)
 }
 
 /// Keep native parsing and delivery inside the stock backend. Each admitted
@@ -515,6 +547,7 @@ fn dispatch_native(
   })();
   // A helper that rejected an event can have closed stdin before we sent
   // its sync fence. Read its terminal response from the other pipe.
+  let writes_ok = writes.is_ok();
   if let Err(error) = writes
     && error.kind() != io::ErrorKind::BrokenPipe
   {
@@ -524,9 +557,18 @@ fn dispatch_native(
       error
     });
   }
-  let error = match line(reader) {
+  let error = match bounded_line(reader, UnsupportedKey::ACK_LIMIT) {
     Ok(Some(line)) if line == "ok\n" => return Ok(()),
     Ok(Some(line)) if line == "refused\n" => return Err(io::Error::other("native input refused")),
+    Ok(Some(line)) if let Some(key) = UnsupportedKey::from_ack(&line) => {
+      if writes_ok {
+        return Err(key.into_error());
+      }
+      io::Error::new(
+        io::ErrorKind::BrokenPipe,
+        "native input worker closed after refusal",
+      )
+    }
     Ok(_) => io::Error::new(
       io::ErrorKind::UnexpectedEof,
       "native input acknowledgement missing or invalid",
@@ -578,7 +620,7 @@ pub fn serve_driver(
       stdout.write_all(header.as_bytes())?;
       stdout.flush()?;
       feed(mode, true, io::BufReader::new(io::stdin()), incoming)?;
-      listen(&mut gate, requests, &mut stdout, send)
+      listen(mode, &mut gate, requests, &mut stdout, send)
     })();
     drop(driver);
     // The driver releases held keys/buttons on EOF. Keep the admission until

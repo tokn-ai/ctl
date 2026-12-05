@@ -477,7 +477,9 @@ impl DesktopDriver {
       InputRequest::Raw { commands } => {
         let delivered = self.open_raw()?.send_native_batch(&commands);
         if let Err(error) = delivered {
-          let _ = self.reset_raw();
+          if ctream_driver::UnsupportedKey::from_error(&error).is_none() {
+            let _ = self.reset_raw();
+          }
           return Err(error);
         }
         self.state.delivered(&commands);

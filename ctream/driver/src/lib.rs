@@ -55,6 +55,53 @@ pub fn wayland_command(display: u32, name: &str) -> std::process::Command {
 /// including a launcher's general failure, cannot attest to a driver's result.
 pub const DELEGATED_FAILURE_EXIT: u8 = 65;
 
+/// The Wayland worker rejected the complete input batch before delivering it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnsupportedKey(String);
+
+impl UnsupportedKey {
+  pub const ACK_PREFIX: &'static str = "unsupported-key ";
+  pub const ACK_LIMIT: usize = Self::ACK_PREFIX.len() + 121 + 1;
+  const MESSAGE_PREFIX: &'static str = "unsupported Wayland key: ";
+
+  fn parse_name(name: &str) -> Option<Self> {
+    (!name.is_empty()
+      && name.len() <= 121
+      && name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
+    .then(|| Self(name.to_owned()))
+  }
+
+  pub fn from_ack(line: &str) -> Option<Self> {
+    Self::parse_name(line.strip_prefix(Self::ACK_PREFIX)?.strip_suffix('\n')?)
+  }
+
+  pub fn from_message(message: &str) -> Option<Self> {
+    Self::parse_name(message.strip_prefix(Self::MESSAGE_PREFIX)?)
+  }
+
+  pub fn from_error(error: &io::Error) -> Option<&Self> {
+    error.get_ref()?.downcast_ref()
+  }
+
+  pub fn name(&self) -> &str {
+    &self.0
+  }
+
+  pub fn into_error(self) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, self)
+  }
+}
+
+impl std::fmt::Display for UnsupportedKey {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "{}{}", Self::MESSAGE_PREFIX, self.0)
+  }
+}
+
+impl std::error::Error for UnsupportedKey {}
+
 /// A mutation reached the next layer, but its outcome could not be confirmed.
 #[derive(Debug)]
 pub struct UnconfirmedDelivery(io::Error);

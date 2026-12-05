@@ -134,7 +134,11 @@ impl<T: Transport> Automation<T> {
     // Fence those writes even when client-side validation rejected a later one.
     let completed = if self.mode == InputMode::Synchronized {
       let result = controls.send(|input| input.synchronize());
-      if result.is_ok() {
+      if result.is_ok()
+        || result
+          .as_ref()
+          .is_err_and(|error| crate::input::UnsupportedKey::from_error(error).is_some())
+      {
         self.controls = Some(controls);
       }
       result
@@ -142,7 +146,9 @@ impl<T: Transport> Automation<T> {
       controls.finish()
     };
     if let Err(error) = completed {
-      self.mode = InputMode::Failed;
+      if self.controls.is_none() {
+        self.mode = InputMode::Failed;
+      }
       return Err(error);
     }
     action_result

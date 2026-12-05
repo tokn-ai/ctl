@@ -1,3 +1,5 @@
+use super::view::WindowState as _;
+#[cfg(test)]
 use super::view::viewer_id;
 use super::{
   CaptureEnd, Preview, PreviewMode, audio, background, background_for, chrome,
@@ -263,7 +265,7 @@ pub(super) struct Viewer<T: Transport> {
 
 impl<T: Transport + Send + Sync + 'static> Viewer<T> {
   pub fn new(
-    transport: T,
+    transport: impl Into<Arc<T>>,
     selected: Option<Target>,
     window_mode: bool,
     window: Option<String>,
@@ -272,7 +274,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
   ) -> Self {
     let window_mode = window_mode || window.is_some() || selected.is_some_and(Target::window_only);
     let mut viewer = Self {
-      transport: Arc::new(transport),
+      transport: transport.into(),
       connection: None,
       displays: Vec::new(),
       discovery: None,
@@ -673,7 +675,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
 
   fn capture_viewport(&self) -> egui::ViewportId {
     if self.viewing {
-      viewer_id()
+      self.window().id()
     } else {
       egui::ViewportId::ROOT
     }
@@ -845,6 +847,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
               .map(|live| live.publisher())
               .unwrap_or_default(),
             ctx,
+            self.repaint.window().id(),
           ))
         }
         Ok(_) => {}
@@ -884,7 +887,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
     self.viewing = true;
     self.viewer_opening = true;
     self.viewer_size = view::AspectResize::default();
-    self.chrome = chrome::Chrome::default();
+    self.chrome = chrome::Chrome::new(self.window());
     self.connect_control(ctx);
     ctx.request_repaint_of(egui::ViewportId::ROOT);
   }
@@ -910,7 +913,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
         .and_then(|p| p.live.as_ref())
         .map(|live| live.publisher())
         .unwrap_or_default();
-      self.control = Some(background_for(ctx, viewer_id(), move || {
+      self.control = Some(background_for(ctx, self.window().id(), move || {
         let attachment = activity.attachment()?;
         control.viewer_control(
           super::live::viewer_id(),
@@ -947,7 +950,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       let window = self.selected_window().filter(|_| self.window_mode);
       Some(Stats::new(
         self.traffic.clone(),
-        latency::Latency::start(Arc::clone(&self.transport), ctx),
+        latency::Latency::start(Arc::clone(&self.transport), ctx, self.window().id()),
         CaptureDetails {
           connection: self.connection.clone(),
           target: target.to_string(),
@@ -981,7 +984,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
     self.viewing = false;
     self.viewer_opening = false;
     self.repaint.set_viewing(false);
-    view::restore_setup(ctx);
+    self.window().close_viewer(ctx);
   }
 
   fn selectors(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
@@ -1375,6 +1378,15 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
 }
 
 impl<T: Transport + Send + Sync + 'static> view::WindowState for Viewer<T> {
+  fn window(&self) -> view::Window {
+    self.repaint.window()
+  }
+
+  fn set_window(&mut self, window: view::Window) {
+    self.repaint = view::Repaint::new(window);
+    self.chrome = chrome::Chrome::new(window);
+  }
+
   fn is_viewing(&self) -> bool {
     self.viewing
   }
@@ -1390,7 +1402,7 @@ impl<T: Transport + Send + Sync + 'static> view::WindowState for Viewer<T> {
       // A minimized viewer still needs to handle capture end and retry deadlines.
       self.poll(ctx);
       if self.viewing {
-        ctx.request_repaint_of(viewer_id());
+        ctx.request_repaint_of(self.window().id());
       }
     }
   }
@@ -1404,6 +1416,10 @@ impl<T: Transport + Send + Sync + 'static> view::WindowState for Viewer<T> {
       self.poll(&ctx);
       self.show_setup(ui);
     }
+    self.viewer_builder(&ctx)
+  }
+
+  fn viewer_builder(&self, ctx: &egui::Context) -> Option<egui::ViewportBuilder> {
     self.viewing.then(|| {
       let initial = self.viewer_opening.then(|| {
         let image = self
@@ -1418,7 +1434,7 @@ impl<T: Transport + Send + Sync + 'static> view::WindowState for Viewer<T> {
         };
         (image, sidebar)
       });
-      view::viewer_builder(&ctx, initial)
+      view::viewer_builder(ctx, self.window(), initial)
     })
   }
 
@@ -1440,7 +1456,7 @@ impl<T: Transport + Send + Sync + 'static> view::WindowState for Viewer<T> {
       // Route the next frame to this viewport before draining the pending one.
       self.repaint.set_viewing(true);
       self.viewer_opening = false;
-      view::hide_setup(&ctx);
+      self.window().hide_setup(&ctx);
     }
     self.poll(&ctx);
     if self.viewing {

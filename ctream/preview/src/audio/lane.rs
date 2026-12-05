@@ -1,4 +1,4 @@
-use crate::{requests::Requests, view::viewer_id};
+use crate::requests::Requests;
 use ctream_client::transport::Cancellation;
 use eframe::egui;
 use std::{
@@ -25,6 +25,7 @@ pub(super) struct Worker {
   device: Weak<DeviceStop>,
   updates: mpsc::Sender<io::Result<String>>,
   ctx: egui::Context,
+  viewport: egui::ViewportId,
 }
 
 impl Worker {
@@ -49,7 +50,7 @@ impl Worker {
 
   fn publish(&self, result: io::Result<String>) {
     let _ = self.updates.send(result);
-    self.ctx.request_repaint_of(viewer_id());
+    self.ctx.request_repaint_of(self.viewport);
   }
 }
 
@@ -72,6 +73,7 @@ impl Lane {
       device: Arc::downgrade(&device),
       updates: sender,
       ctx: ctx.clone(),
+      viewport: ctx.viewport_id(),
     };
     thread::spawn(move || {
       let error = run(&worker)

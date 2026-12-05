@@ -6,6 +6,9 @@ mod chrome;
 #[path = "../src/macos_chrome.rs"]
 #[allow(dead_code)] // The capture-driven repaint hook is unused in this fixture.
 mod macos_chrome;
+#[path = "../src/view.rs"]
+#[allow(dead_code)] // This fixture exercises the controls without a capture session.
+mod view;
 
 use eframe::egui;
 
@@ -28,7 +31,7 @@ impl Fixture {
       egui::TextureOptions::NEAREST,
     );
     Self {
-      chrome: chrome::Chrome::default(),
+      chrome: chrome::Chrome::new(view::Window::default()),
       frame,
       debug: false,
     }

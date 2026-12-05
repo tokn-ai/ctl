@@ -330,7 +330,8 @@ Without an endpoint, choose a workspace host.
 Use --local for local capture.
 Video options apply to agent-backed captures.
 Selections open a view-only setup preview. Start hides setup and opens a separate viewer.
-Hover over the viewer's top edge for window controls. Closing it releases control and restores setup.";
+Hover over a viewer's top edge and choose Show main panel to start another viewer.
+Closing a viewer releases its control. Closing the last viewer restores the main panel.";
 
 enum Endpoint {
   Workspace,
@@ -348,24 +349,22 @@ struct SourceOptions {
 }
 
 impl SourceOptions {
-  fn viewer<T: Transport + Send + Sync + 'static>(
+  fn setup<T: Transport + Send + Sync + 'static>(
     self,
-    transport: T,
+    transport: Arc<T>,
     connection: stats::Connection,
     ctx: &egui::Context,
-  ) -> view::App<welcome::Viewer<T>> {
-    view::App::new(
-      welcome::Viewer::new(
-        transport,
-        self.target,
-        self.windows,
-        self.window,
-        self.driver,
-        ctx,
-      )
-      .with_video_options(self.video)
-      .with_connection(connection),
+  ) -> welcome::Viewer<T> {
+    welcome::Viewer::new(
+      transport,
+      self.target,
+      self.windows,
+      self.window,
+      self.driver,
+      ctx,
     )
+    .with_video_options(self.video)
+    .with_connection(connection)
   }
 }
 
@@ -534,35 +533,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return run(
           "ctream · local",
-          Box::new(|cc| {
-            Ok(Box::new(view::App::new(macos_local::Viewer::new(
-              &cc.egui_ctx,
-            ))))
-          }),
+          Box::new(|_| Ok(Box::new(view::App::new(macos_local::Viewer::new)))),
         );
       }
-      let transport = connection.local()?;
+      let transport = Arc::new(connection.local()?);
       run(
         "ctream · local",
-        Box::new(move |cc| {
-          Ok(Box::new(source.viewer(
-            transport,
-            stats::Connection::Local,
-            &cc.egui_ctx,
-          )))
+        Box::new(move |_| {
+          Ok(Box::new(view::App::new(move |ctx| {
+            source
+              .clone()
+              .setup(transport.clone(), stats::Connection::Local, ctx)
+          })))
         }),
       )
     }
     Endpoint::Ssh(host) => {
-      let transport = connection.ssh(&host)?;
+      let transport = Arc::new(connection.ssh(&host)?);
       run(
         &format!("ctream · {host}"),
-        Box::new(move |cc| {
-          Ok(Box::new(source.viewer(
-            transport,
-            stats::Connection::Ssh(host),
-            &cc.egui_ctx,
-          )))
+        Box::new(move |_| {
+          Ok(Box::new(view::App::new(move |ctx| {
+            source
+              .clone()
+              .setup(transport.clone(), stats::Connection::Ssh(host.clone()), ctx)
+          })))
         }),
       )
     }
@@ -713,7 +708,12 @@ mod lifecycle_tests {
         view::Repaint::default(),
       )
       .unwrap();
-      preview.input = Some(input::Input::new(control, Default::default(), &context));
+      preview.input = Some(input::Input::new(
+        control,
+        Default::default(),
+        &context,
+        view::viewer_id(),
+      ));
       let deadline = Instant::now() + Duration::from_secs(2);
       while preview.stream.lock().unwrap().end.is_none() {
         assert!(Instant::now() < deadline, "capture worker did not finish");

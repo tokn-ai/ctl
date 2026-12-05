@@ -4,7 +4,6 @@ mod lane;
 use crate::{
   background_for,
   requests::{Requests, Scoped, Traffic},
-  view::viewer_id,
 };
 use ctream_client::transport::Cancellation;
 use ctream_client::{Session, transport::Transport};
@@ -129,7 +128,7 @@ impl<T: Transport + Send + Sync + 'static> Panel<T> {
     self.application_query.take();
     self.list_error = None;
     let (requests, session) = self.request();
-    let result = background_for(ctx, viewer_id(), move || session.audio_applications());
+    let result = background_for(ctx, ctx.viewport_id(), move || session.audio_applications());
     self.application_query = Some(ApplicationQuery {
       _requests: requests,
       result,

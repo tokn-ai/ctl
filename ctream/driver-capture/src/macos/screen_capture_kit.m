@@ -179,7 +179,8 @@ API_AVAILABLE(macos(14.0))
 - (void)finish:(CaptureEnd)end message:(NSString *)message;
 @end
 
-static __weak CtreamScreenCapture *activeCapture API_AVAILABLE(macos(14.0));
+// Owned on the main thread by a pending picker or a legacy exclusive capture.
+static __weak CtreamScreenCapture *exclusiveCapture API_AVAILABLE(macos(14.0));
 
 // Pack both bounded dimensions so the sample queue can publish them together.
 static uint32_t pixelExtent(CGSize size, double scale) {
@@ -376,16 +377,21 @@ int32_t ctream_sck_original_window(void *window, void *context, ScreenshotCallba
   [_picker presentPickerUsingContentStyle:SCShareableContentStyleWindow];
 }
 
-- (void)finish:(CaptureEnd)end message:(NSString *)message {
-  if (atomic_exchange(&_ended, true)) {
+- (void)releaseExclusiveSlot {
+  if (exclusiveCapture != self) {
     return;
-  }
-  if (activeCapture == self) {
-    activeCapture = nil;
   }
   [_picker removeObserver:self];
   _picker.active = NO;
   _picker = nil;
+  exclusiveCapture = nil;
+}
+
+- (void)finish:(CaptureEnd)end message:(NSString *)message {
+  if (atomic_exchange(&_ended, true)) {
+    return;
+  }
+  [self releaseExclusiveSlot];
   if (_captureTimer) {
     dispatch_source_cancel(_captureTimer);
     _captureTimer = nil;
@@ -448,10 +454,6 @@ int32_t ctream_sck_original_window(void *window, void *context, ScreenshotCallba
   }];
 }
 
-- (void)startWithFilter:(SCContentFilter *)filter {
-  [self startWithFilter:filter window:nil];
-}
-
 - (void)startWithFilter:(SCContentFilter *)filter window:(SCWindow *)selected {
   if (atomic_load(&_ended) || _stream) {
     return;
@@ -460,6 +462,11 @@ int32_t ctream_sck_original_window(void *window, void *context, ScreenshotCallba
   if (filter.style != SCShareableContentStyleWindow || !_configuredExtent) {
     [self finish:CaptureEndFailed message:@"Select a window with a usable capture size"];
     return;
+  }
+  if (_picker) {
+    // The filter now belongs to this capture. Allow another viewer to pick a
+    // window while this stream starts and continues under its own delegate.
+    [self releaseExclusiveSlot];
   }
   if (selected) {
     // Direct selection has already verified the window metadata.
@@ -504,18 +511,24 @@ int32_t ctream_sck_original_window(void *window, void *context, ScreenshotCallba
 
 - (void)contentSharingPicker:(SCContentSharingPicker *)picker didUpdateWithFilter:(SCContentFilter *)filter forStream:(SCStream *)stream {
   if (!stream) {
-    dispatch_async(dispatch_get_main_queue(), ^{ [self startWithFilter:filter]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (self->_picker == picker) [self startWithFilter:filter window:nil];
+    });
   }
 }
 
 - (void)contentSharingPicker:(SCContentSharingPicker *)picker didCancelForStream:(SCStream *)stream {
   if (!stream) {
-    dispatch_async(dispatch_get_main_queue(), ^{ [self finish:CaptureEndCancelled message:nil]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (self->_picker == picker) [self finish:CaptureEndCancelled message:nil];
+    });
   }
 }
 
 - (void)contentSharingPickerStartDidFailWithError:(NSError *)error {
-  dispatch_async(dispatch_get_main_queue(), ^{ [self finish:CaptureEndFailed message:error.localizedDescription]; });
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (self->_picker) [self finish:CaptureEndFailed message:error.localizedDescription];
+  });
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
@@ -586,10 +599,10 @@ void *ctream_sck_start(void *window, int32_t maxFPS, int32_t independent, void *
       *status = CaptureStatusWrongThread;
       return NULL;
     }
-    // The picker and retained callers share one slot. An explicitly selected
-    // leased window owns a separate SCStream and never registers a picker.
+    // Picker presentation is exclusive until selection. Legacy direct captures
+    // keep their slot until close; leased windows always have their own stream.
     BOOL leasedWindow = window != NULL && independent;
-    if (!leasedWindow && activeCapture) {
+    if (!leasedWindow && exclusiveCapture) {
       *status = CaptureStatusOccupied;
       return NULL;
     }
@@ -605,7 +618,7 @@ void *ctream_sck_start(void *window, int32_t maxFPS, int32_t independent, void *
       }
       CtreamScreenCapture *capture = [[CtreamScreenCapture alloc] initWithContext:context maxFPS:maxFPS frame:frame end:end release:release];
       if (!leasedWindow) {
-        activeCapture = capture;
+        exclusiveCapture = capture;
       }
       if (selected) {
         SCContentFilter *filter = [[NSClassFromString(@"SCContentFilter") alloc] initWithDesktopIndependentWindow:selected];

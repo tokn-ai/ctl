@@ -97,7 +97,12 @@ pub(super) fn retains_control(error: &io::Error) -> bool {
 }
 
 impl<R: Read + Send + 'static, W: Write + Send + 'static> Input<RemoteInput<R, W>> {
-  pub fn new(control: RemoteInput<R, W>, activity: Publisher, ctx: &egui::Context) -> Self {
+  pub fn new(
+    control: RemoteInput<R, W>,
+    activity: Publisher,
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+  ) -> Self {
     let upgraded = control.turn_state().is_some();
     // The daemon broadcasts acknowledged gestures under the input connection's
     // identity. Only retained hosts need a viewer to publish its own hints.
@@ -109,7 +114,12 @@ impl<R: Read + Send + 'static, W: Write + Send + 'static> Input<RemoteInput<R, W
     let cancel = control.cancellation();
     let forwarder = Forwarder::new(control, activity);
     if upgraded {
-      Self::Worker(worker::Worker::start(forwarder, cancel, ctx.clone()))
+      Self::Worker(worker::Worker::start(
+        forwarder,
+        cancel,
+        ctx.clone(),
+        viewport,
+      ))
     } else {
       Self::Direct(forwarder)
     }

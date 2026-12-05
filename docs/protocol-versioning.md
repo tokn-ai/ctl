@@ -1117,3 +1117,17 @@ checking the reload ID, same daemon identity, new generation, and replacement
 build and digest. macOS and Linux support activation. The `ctmux` data contract
 remains unchanged at `1.4.24` (build 24) with every previous published major-1
 contract retained. See [daemon hotreload](daemon-hotreload.md).
+
+## Ctmuxd workspace recovery
+
+The development `ctmux_control` contract advances from `1.1.2` (build 2) to
+`1.1.3` (build 3). The daemon still accepts `1.0.1` (build 1) for cooperative
+restart and managed-session operations and `1.1.2` (build 2) for hotreload.
+
+Under `1.1.3`, a failed hotreload can advertise `recovery_allowed` in
+`hotreload_status`. The new `restart_for_recovery` request pins the same
+daemon PID, instance ID, generation, failed reload ID, and workspace profile.
+The daemon commits its workspace before ending the old processes and returns
+`restart_accepted`.
+The durable workspace file has its own private format version. The `ctmux`
+data contract remains at `1.4.24` (build 24).

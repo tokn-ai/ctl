@@ -392,6 +392,7 @@ pub struct KillSessionRequestDto {
 pub struct OpenAttachmentRequestDto {
   #[serde(default)]
   pub cache_host_key: Option<String>,
+  pub cache_preview: Option<CachePreviewCursorDto>,
   pub target: ConnectionTargetDto,
   pub session: String,
   pub terminal_size: TerminalSizeDto,
@@ -400,6 +401,12 @@ pub struct OpenAttachmentRequestDto {
   pub resume_from: Option<String>,
   pub request_input_lease: bool,
   pub request_layout_lease: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CachePreviewCursorDto {
+  pub terminal_id: String,
+  pub sequence: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

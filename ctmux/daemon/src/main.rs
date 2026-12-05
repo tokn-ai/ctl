@@ -1,5 +1,5 @@
 use clap::Parser;
-use ctmuxd::{DaemonConfig, run};
+use ctmuxd::{DaemonConfig, run_with_workspace};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -109,7 +109,7 @@ fn main() {
     if let Some(fd) = arguments.internal_handoff_fd {
       return ctmuxd::run_inherited(fd).await;
     }
-    run(config).await
+    run_with_workspace(config).await
   });
   lifecycle.finish(
     if result.is_ok() {
@@ -120,7 +120,8 @@ fn main() {
     result.as_ref().err().map(|error| error.diagnostic().0),
     result.as_ref().err().and_then(|error| error.diagnostic().1),
   );
-  if result.is_err() {
+  if let Err(error) = result {
+    eprintln!("ctmuxd: {error}");
     std::process::exit(1);
   }
 }

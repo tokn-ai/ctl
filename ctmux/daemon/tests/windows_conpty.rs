@@ -27,6 +27,7 @@ impl Daemon {
     let child = Command::new(env!("CARGO_BIN_EXE_ctmuxd"))
       .env("HOME", &home)
       .env("USERPROFILE", &home)
+      .env("CTL_DATA_DIR", home.join("data"))
       .env_remove("CTL_LOG_LEVEL")
       .arg("--socket")
       .arg(&socket)

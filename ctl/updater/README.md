@@ -35,6 +35,12 @@ same daemon PID and terminal sessions. Attached clients may reconnect briefly.
 Use `--socket PATH` for a custom daemon socket and `--json` for the verified build,
 daemon PID, and reload generation.
 
+If both builds support workspace recovery and the daemon reports a recoverable
+hotreload failure, an interactive terminal offers a recovery restart. It stops
+running shells and foreground jobs and opens the saved workspace with fresh
+shells. Type `restart` and press Enter to approve. `--json` and non-interactive
+invocations return the hotreload error without prompting.
+
 For installation layouts and release channels, see the
 [component update guide](https://github.com/tokn-ai/ctl/blob/main/docs/component-updates.md).
 

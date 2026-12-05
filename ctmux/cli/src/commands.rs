@@ -3,7 +3,7 @@ use ctl_core::presence::display_label;
 use ctmux_client::session::{CreateSessionRequest, SessionClient, SessionId};
 use ctmux_client::view::{SplitTerminalRequest, TerminalId, ViewClient};
 use ctmux_client::{
-  AttachExitReason, AttachRequest, ClientError as ProtocolError, ClientIdentity,
+  AttachExitReason, AttachRequest, AttachedSession, ClientError as ProtocolError, ClientIdentity,
   DEFAULT_PRESENTATION_WINDOW_BYTES, InteractiveAttachOptions, attach_interactive_with_options,
   current_terminal_size, get_shell_state, resume_attach,
 };
@@ -642,21 +642,29 @@ pub async fn attach_session<C: Connector>(
       request_running_command: false,
       presentation_window_bytes: DEFAULT_PRESENTATION_WINDOW_BYTES,
     };
-    let attachment = if let Some(token) = attachment_token.clone() {
-      resume_attach(stream, &identity, token, request).await
-    } else {
-      SessionClient::new(stream, identity.clone())
-        .attach(request)
-        .await
-    };
+    let attachment =
+      open_raw_attachment(stream, &identity, attachment_token.as_deref(), request).await;
     let (stream, attached) = match attachment {
       Ok(attachment) => attachment,
       Err(ProtocolError::Server {
         code: ErrorCode::AttachmentResumeRejected,
         ..
-      }) => {
+      }) if attachment_token.is_some() => {
         attachment_token = None;
         recover_leases_after_connection_loss = true;
+        continue;
+      }
+      Err(ProtocolError::Server {
+        code: ErrorCode::SequenceAhead,
+        ..
+      }) if attachment_token.is_none()
+        && recover_leases_after_connection_loss
+        && resume_from.is_some() =>
+      {
+        // The previous cursor can outlive a daemon's durable workspace.
+        // Preserve normal delta retries and ask for a checkpoint only when
+        // the newly attached instance rejects that cursor.
+        resume_from = None;
         continue;
       }
       Err(error) if is_retryable_protocol_error(&error) => {
@@ -668,16 +676,11 @@ pub async fn attach_session<C: Connector>(
     terminal_selector = attached.session.terminal_id.clone();
     attachment_token = Some(attached.attachment_token.clone());
 
-    let interactive_options = if recover_leases_after_connection_loss {
-      InteractiveAttachOptions {
-        reacquire_input_lease: request_input_lease && !attached.input_lease.owned_by_client,
-        reacquire_layout_lease: request_layout_lease && !attached.layout_lease.owned_by_client,
-        resize_after_layout_reacquire: request_layout_lease
-          && !attached.layout_lease.owned_by_client,
-      }
-    } else {
-      InteractiveAttachOptions::default()
-    };
+    let interactive_options = reconnect_lease_options(
+      &attached,
+      recover_leases_after_connection_loss && request_input_lease,
+      recover_leases_after_connection_loss && request_layout_lease,
+    );
     reconnect_delay = INITIAL_RECONNECT_DELAY;
     match attach_interactive_with_options(stream, &attached, interactive_options).await {
       Ok(exit) => match exit.reason {
@@ -714,6 +717,34 @@ pub async fn attach_session<C: Connector>(
       }
       Err(error) => return Err(error.into()),
     }
+  }
+}
+
+async fn open_raw_attachment<S: AsyncRead + AsyncWrite + Unpin>(
+  stream: S,
+  identity: &ClientIdentity,
+  attachment_token: Option<&str>,
+  request: AttachRequest,
+) -> Result<(S, AttachedSession), ProtocolError> {
+  if let Some(token) = attachment_token {
+    resume_attach(stream, identity, token.to_owned(), request).await
+  } else {
+    SessionClient::new(stream, identity.clone())
+      .attach(request)
+      .await
+  }
+}
+
+fn reconnect_lease_options(
+  attached: &AttachedSession,
+  reacquire_input: bool,
+  reacquire_layout: bool,
+) -> InteractiveAttachOptions {
+  let reacquire_layout_lease = reacquire_layout && !attached.layout_lease.owned_by_client;
+  InteractiveAttachOptions {
+    reacquire_input_lease: reacquire_input && !attached.input_lease.owned_by_client,
+    reacquire_layout_lease,
+    resize_after_layout_reacquire: reacquire_layout_lease,
   }
 }
 

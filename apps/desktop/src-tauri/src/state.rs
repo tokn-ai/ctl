@@ -57,6 +57,7 @@ pub struct AttachmentActor {
   pub target: ConnectionTargetDto,
   pub control: AttachmentControl,
   pub cache_identity: Option<ctmux_client::cache::CacheIdentity>,
+  cache_rewind_from: Option<u64>,
   pub remote_observation: Option<crate::about::observations::RemoteObservation>,
   resume: Option<Arc<AttachmentResume>>,
   pending: Mutex<Option<PendingPresentation>>,
@@ -406,6 +407,7 @@ impl AttachmentActor {
       target,
       control,
       cache_identity: None,
+      cache_rewind_from: None,
       remote_observation: None,
       resume: None,
       pending: Mutex::new(None),
@@ -418,8 +420,13 @@ impl AttachmentActor {
     }
   }
 
-  pub fn with_cache(mut self, identity: ctmux_client::cache::CacheIdentity) -> Self {
+  pub fn with_cache(
+    mut self,
+    identity: ctmux_client::cache::CacheIdentity,
+    rewind_from: Option<u64>,
+  ) -> Self {
     self.cache_identity = Some(identity);
+    self.cache_rewind_from = rewind_from;
     self
   }
 
@@ -591,10 +598,9 @@ async fn drive_attachment_bridge(
 ) {
   tokio::pin!(controller);
 
-  let cache_writer = actor
-    .cache_identity
-    .clone()
-    .map(|identity| cache_writer::CacheWriter::new(identity, actor.control.clone()));
+  let cache_writer = actor.cache_identity.clone().map(|identity| {
+    cache_writer::CacheWriter::new(identity, actor.control.clone(), actor.cache_rewind_from)
+  });
   let mut observations = observation::Observations::default();
   let mut bridge_error = None;
   let mut statistics_interval = statistics::sampling_interval();

@@ -386,8 +386,8 @@ impl SessionRegistry {
       return;
     };
     for terminal in &view.terminals {
-      if let Some(terminal) = self.terminals.get(&terminal.terminal_id) {
-        terminal.view_updates.send_if_modified(|current| {
+      if let Some(terminal) = self.terminals.get(&terminal.terminal_id)
+        && terminal.view_updates.send_if_modified(|current| {
           if current.as_ref().is_some_and(|previous| {
             previous.view_id == view.view_id
               && previous.revision == view.revision
@@ -397,7 +397,9 @@ impl SessionRegistry {
           }
           *current = Some(view.clone());
           true
-        });
+        })
+      {
+        terminal.notify_workspace_change();
       }
     }
     // A terminal can move between views without replacing its attachment.
@@ -785,7 +787,10 @@ impl SessionManager {
     let mut registry = lock(&self.inner.registry);
     let root_id = registry.root(selector)?.id.clone();
     let root = registry.sessions.get_mut(&root_id).expect("validated root");
-    root.closing = true;
+    if !root.closing {
+      root.closing = true;
+      self.inner.mark_workspace_dirty();
+    }
     let ids = root.view.layout.terminal_ids();
     Ok(
       ids

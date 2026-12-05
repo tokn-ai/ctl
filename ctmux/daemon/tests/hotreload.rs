@@ -8,15 +8,17 @@ use ctmux_ipc::{
 };
 use ctmux_process_info::{Inspector, ProcessIdentity, birth_identity};
 use ctmux_proto::{
-  ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, PROTOCOL_VERSION, ServerMessage,
-  TerminalSize, read_server_frame, write_frame,
+  CONTRACT_V1_0_13, ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, ErrorCode,
+  PROTOCOL_VERSION, ServerMessage, SessionInfo, TerminalSize, read_server_frame, write_frame,
 };
 use nix::{
   sys::signal::{Signal, killpg},
   unistd::Pid,
 };
+use sha2::{Digest as _, Sha256};
 use std::{
-  fs::{self, DirBuilder, File},
+  fmt::Write as _,
+  fs::{self, DirBuilder, OpenOptions},
   io,
   os::unix::fs::{DirBuilderExt as _, MetadataExt as _},
   path::{Path, PathBuf},
@@ -41,6 +43,23 @@ done
 exit 94
 "#;
 
+const RECOVERY_SHELL: &str = r#"
+stty -echo -echonl -opost || exit 90
+printf '%s\n' "$$" > shell.pid.tmp
+mv shell.pid.tmp shell.pid || exit 92
+cd recovery-cwd || exit 93
+while IFS= read -r line; do
+  case "$line" in
+    seed)
+      for number in 1 2 3 4 5 6 7 8; do printf 'saved-history-%s\r\n' "$number"; done
+      ;;
+    advance) printf 'lost-after-save:%4096s\r\n' '' ;;
+    final) printf 'final-before-restart\r\n' ;;
+    *) exit 94 ;;
+  esac
+done
+"#;
+
 #[tokio::test]
 async fn production_hotreload_resumes_the_original_shell_and_transport_state() {
   let mut fixture = Fixture::start().unwrap();
@@ -48,6 +67,36 @@ async fn production_hotreload_resumes_the_original_shell_and_transport_state() {
   assert!(
     matches!(result, Ok(Ok(()))),
     "ctmuxd hotreload fixture failed: {result:?}\n{}",
+    fs::read_to_string(fixture.directory.0.join("daemon.log")).unwrap()
+  );
+}
+
+#[tokio::test]
+async fn cold_restart_recovers_workspace_and_replaces_a_stale_cursor() {
+  let mut fixture = Fixture::start().unwrap();
+  let result = timeout(
+    Duration::from_secs(60),
+    exercise_cold_recovery(&mut fixture),
+  )
+  .await;
+  assert!(
+    matches!(result, Ok(Ok(()))),
+    "ctmuxd workspace recovery fixture failed: {result:?}\n{}",
+    fs::read_to_string(fixture.directory.0.join("daemon.log")).unwrap()
+  );
+}
+
+#[tokio::test]
+async fn cooperative_restart_saves_latest_output_before_closing_the_attachment() {
+  let mut fixture = Fixture::start().unwrap();
+  let result = timeout(
+    Duration::from_secs(60),
+    exercise_cooperative_recovery(&mut fixture),
+  )
+  .await;
+  assert!(
+    matches!(result, Ok(Ok(()))),
+    "ctmuxd cooperative recovery fixture failed: {result:?}\n{}",
     fs::read_to_string(fixture.directory.0.join("daemon.log")).unwrap()
   );
 }
@@ -63,7 +112,9 @@ async fn exercise(fixture: &mut Fixture) -> TestResult {
   assert_eq!(before.generation, 0);
 
   let size = TerminalSize::default();
-  let session = create_session(&socket, &fixture.directory.0, &size).await?;
+  let session = create_session(&socket, &fixture.directory.0, &size, SHELL)
+    .await?
+    .terminal_id;
   let shell = fixture.remember_shell().await?;
   let (mut stream, token, mut sequence) = attach(&socket, &session, &size).await?;
   applied(&mut stream, sequence).await?;
@@ -132,6 +183,273 @@ async fn exercise(fixture: &mut Fixture) -> TestResult {
     );
   }
   Ok(())
+}
+
+async fn exercise_cold_recovery(fixture: &mut Fixture) -> TestResult {
+  let socket = fixture.directory.0.join("s");
+  let cwd = fixture.directory.0.join("recovery-cwd");
+  fs::create_dir(&cwd)?;
+  let client = Client::new(socket.clone());
+  let previous = fixture.wait_for_control(&client).await?;
+  let size = TerminalSize {
+    columns: 64,
+    rows: 4,
+    ..TerminalSize::default()
+  };
+  let original = create_session(&socket, &fixture.directory.0, &size, RECOVERY_SHELL).await?;
+  let old_shell = fixture.remember_shell().await?;
+  let (mut stream, token, mut sequence) = attach(&socket, &original.terminal_id, &size).await?;
+  applied(&mut stream, sequence).await?;
+  seed_recovery_output(&mut stream, &mut sequence).await?;
+
+  let saved_path = fixture.saved_workspace_path(&socket);
+  let saved = wait_for_saved_workspace(&saved_path, &cwd).await?;
+  input(&mut stream, b"advance\n").await?;
+  let tail = format!("lost-after-save:{:4096}\r\n", "");
+  expect_output(&mut stream, &mut sequence, tail.as_bytes()).await?;
+  applied(&mut stream, sequence).await?;
+  fixture.crash()?;
+  expect_transport_closed(&mut stream).await?;
+  // Use the snapshot the client had already observed before its later output.
+  // A slow test run can otherwise let a second periodic save overtake the cut.
+  fs::write(saved_path, saved)?;
+  fixture.child = spawn_daemon(&fixture.directory.0)?;
+  let current = fixture.wait_for_control(&client).await?;
+  assert_ne!(current.pid, previous.pid);
+  assert_ne!(current.instance_id, previous.instance_id);
+  assert_eq!(current.generation, 0);
+
+  expect_old_token_rejected(&socket, &original.terminal_id, &size, &token, sequence).await?;
+  let restored = attach_recovered_legacy(&socket, &original, size, sequence, false).await?;
+  finish_recovered_shell(fixture, restored, &cwd, old_shell).await
+}
+
+async fn exercise_cooperative_recovery(fixture: &mut Fixture) -> TestResult {
+  let socket = fixture.directory.0.join("s");
+  let cwd = fixture.directory.0.join("recovery-cwd");
+  fs::create_dir(&cwd)?;
+  let client = Client::new(socket.clone());
+  let previous = fixture.wait_for_control(&client).await?;
+  let size = TerminalSize {
+    columns: 64,
+    rows: 4,
+    ..TerminalSize::default()
+  };
+  let original = create_session(&socket, &fixture.directory.0, &size, RECOVERY_SHELL).await?;
+  let old_shell = fixture.remember_shell().await?;
+  let (mut stream, _, mut sequence) = attach(&socket, &original.terminal_id, &size).await?;
+  applied(&mut stream, sequence).await?;
+  seed_recovery_output(&mut stream, &mut sequence).await?;
+  let saved = wait_for_saved_workspace(&fixture.saved_workspace_path(&socket), &cwd).await?;
+  assert!(
+    !saved
+      .windows(b"final-before-restart".len())
+      .any(|bytes| bytes == b"final-before-restart")
+  );
+
+  let mut control = Stream::connect(&ctmux_ipc::control_socket_path(&socket)?).await?;
+  local_control_handshake(&mut control).await?;
+  input(&mut stream, b"final\n").await?;
+  expect_output(&mut stream, &mut sequence, b"final-before-restart\r\n").await?;
+  // The final bytes need to be captured even if the renderer has not yet
+  // acknowledged them and the next periodic save has not run.
+  write_local_control_frame(&mut control, &LocalControlClientMessage::RestartDaemon).await?;
+  assert!(matches!(
+    read_local_control_frame(&mut control).await?,
+    Some(LocalControlServerMessage::RestartAccepted {
+      terminated_sessions: 1
+    })
+  ));
+  drop(control);
+  expect_transport_closed(&mut stream).await?;
+  fixture.wait_for_exit().await?;
+  assert!(birth_identity(old_shell.pid).is_err());
+
+  fixture.child = spawn_daemon(&fixture.directory.0)?;
+  let current = fixture.wait_for_control(&client).await?;
+  assert_ne!(current.instance_id, previous.instance_id);
+  let restored = attach_recovered_legacy(&socket, &original, size, sequence, true).await?;
+  finish_recovered_shell(fixture, restored, &cwd, old_shell).await
+}
+
+async fn seed_recovery_output(stream: &mut Stream, sequence: &mut u64) -> TestResult {
+  input(stream, b"seed\n").await?;
+  let mut seed = String::new();
+  for number in 1..=8 {
+    writeln!(seed, "saved-history-{number}\r")?;
+  }
+  expect_output(stream, sequence, seed.as_bytes()).await?;
+  applied(stream, *sequence).await
+}
+
+async fn finish_recovered_shell(
+  fixture: &mut Fixture,
+  mut restored: Stream,
+  cwd: &Path,
+  old_shell: ProcessIdentity,
+) -> TestResult {
+  input(
+    &mut restored,
+    b"printf '%s\\n' \"$$\" > \"$HOME/.recovered-pid\"; printf '%s\\n' \"$PWD\" > \"$HOME/.recovered-cwd\"\n",
+  )
+  .await?;
+  let shell = fixture
+    .remember_shell_at(&fixture.directory.0.join(".recovered-pid"))
+    .await?;
+  assert_ne!(shell, old_shell);
+  assert_eq!(
+    wait_for_text(&fixture.directory.0.join(".recovered-cwd"))
+      .await?
+      .trim_end(),
+    cwd.to_str().unwrap()
+  );
+  input(&mut restored, b"exit 37\n").await?;
+  while let Some(message) = read_server_frame(&mut restored, CONTRACT_V1_0_13).await? {
+    if let ServerMessage::SessionEnded { exit_code, .. } = message {
+      assert_eq!(exit_code, Some(37));
+      drop(restored);
+      return fixture.wait_for_exit().await;
+    }
+  }
+  Err("recovered shell closed without its exit status".into())
+}
+
+async fn wait_for_saved_workspace(path: &Path, cwd: &Path) -> io::Result<Vec<u8>> {
+  loop {
+    match fs::read(path) {
+      Ok(bytes) => {
+        let contains = |value: &[u8]| bytes.windows(value.len()).any(|window| window == value);
+        if contains(b"saved-history-1") && contains(cwd.as_os_str().as_encoded_bytes()) {
+          return Ok(bytes);
+        }
+      }
+      Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+      Err(error) => return Err(error),
+    }
+    sleep(Duration::from_millis(25)).await;
+  }
+}
+
+async fn expect_old_token_rejected(
+  socket: &Path,
+  session: &str,
+  size: &TerminalSize,
+  token: &str,
+  sequence: u64,
+) -> TestResult {
+  let mut stream = open(socket).await?;
+  write_frame(
+    &mut stream,
+    &ClientMessage::ResumeAttachment {
+      session: session.into(),
+      attachment_token: token.into(),
+      resume_from: Some(sequence),
+      terminal_size: size.clone(),
+      request_command_line: false,
+      request_running_command: false,
+      presentation_window_bytes: DEFAULT_PRESENTATION_WINDOW_BYTES,
+    },
+  )
+  .await?;
+  assert!(matches!(
+    event(&mut stream).await?,
+    Some(ServerMessage::Error {
+      code: ErrorCode::AttachmentResumeRejected,
+      ..
+    })
+  ));
+  Ok(())
+}
+
+async fn attach_recovered_legacy(
+  socket: &Path,
+  original: &SessionInfo,
+  size: TerminalSize,
+  previous_sequence: u64,
+  final_output_saved: bool,
+) -> TestResult<Stream> {
+  let mut stream = Stream::connect(socket).await?;
+  write_frame(
+    &mut stream,
+    &ClientMessage::Handshake {
+      protocol: ctl_core::protocol::ProtocolOffer::new(
+        CONTRACT_V1_0_13.build,
+        CONTRACT_V1_0_13,
+        &[CONTRACT_V1_0_13],
+      ),
+      client_name: "workspace-recovery-test".into(),
+      client_version: "1".into(),
+    },
+  )
+  .await?;
+  assert!(matches!(
+    read_server_frame(&mut stream, CONTRACT_V1_0_13).await?,
+    Some(ServerMessage::HandshakeAccepted {
+      protocol_version: CONTRACT_V1_0_13,
+      ..
+    })
+  ));
+  write_frame(
+    &mut stream,
+    &ClientMessage::AttachSession {
+      session: original.terminal_id.clone(),
+      resume_from: Some(previous_sequence),
+      terminal_size: size,
+      request_input_lease: true,
+      request_layout_lease: false,
+      request_command_line: false,
+      request_running_command: false,
+      presentation_window_bytes: DEFAULT_PRESENTATION_WINDOW_BYTES,
+    },
+  )
+  .await?;
+  let Some(ServerMessage::Attached {
+    session,
+    replay_from,
+    checkpoint: Some(checkpoint),
+    history: Some(history),
+    input_lease,
+    ..
+  }) = read_server_frame(&mut stream, CONTRACT_V1_0_13).await?
+  else {
+    return Err("recovered pane did not replace the stale cursor with an inline checkpoint".into());
+  };
+  assert_eq!(session.terminal_id, original.terminal_id);
+  assert_eq!(session.session_id, original.session_id);
+  assert_eq!(session.view_id, original.view_id);
+  assert_eq!(session.name, original.name);
+  assert_eq!(session.created_at_ms, original.created_at_ms);
+  assert!(session.next_sequence < previous_sequence);
+  assert_eq!(checkpoint.sequence, replay_from);
+  assert!(input_lease.owned_by_client);
+  assert!(history.lines.iter().any(|line| line == "saved-history-1"));
+  assert!(
+    history
+      .lines
+      .iter()
+      .all(|line| !line.contains("lost-after-save"))
+  );
+  assert_eq!(
+    history
+      .lines
+      .iter()
+      .any(|line| line == "final-before-restart"),
+    final_output_saved,
+  );
+  applied(&mut stream, replay_from).await?;
+  Ok(stream)
+}
+
+async fn wait_for_text(path: &Path) -> io::Result<String> {
+  loop {
+    match fs::read_to_string(path) {
+      Ok(value) if value.ends_with('\n') => return Ok(value),
+      Ok(_) => {}
+      Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+      Err(error) => return Err(error),
+    }
+    sleep(Duration::from_millis(5)).await;
+  }
 }
 
 async fn reject_wrong_digest(
@@ -219,7 +537,8 @@ async fn create_session(
   socket: &Path,
   directory: &Path,
   size: &TerminalSize,
-) -> TestResult<String> {
+  shell: &str,
+) -> TestResult<SessionInfo> {
   let mut stream = open(socket).await?;
   write_frame(
     &mut stream,
@@ -227,7 +546,7 @@ async fn create_session(
       name: Some("production-hotreload".into()),
       command: Some(CommandSpec {
         program: "/bin/sh".into(),
-        arguments: vec!["-c".into(), SHELL.into()],
+        arguments: vec!["-c".into(), shell.into()],
       }),
       working_directory: Some(directory.to_string_lossy().into_owned()),
       terminal_size: size.clone(),
@@ -235,7 +554,7 @@ async fn create_session(
   )
   .await?;
   match event(&mut stream).await? {
-    Some(ServerMessage::SessionCreated { session }) => Ok(session.terminal_id),
+    Some(ServerMessage::SessionCreated { session }) => Ok(session),
     other => Err(format!("unexpected session creation response: {other:?}").into()),
   }
 }
@@ -371,6 +690,11 @@ async fn expect_transport_closed(stream: &mut Stream) -> TestResult {
   loop {
     match event(stream).await {
       Ok(None) => return Ok(()),
+      Ok(Some(ServerMessage::SessionEnded { exit_code, .. })) => {
+        return Err(
+          format!("attachment reported a final exit during restart: {exit_code:?}").into(),
+        );
+      }
       Ok(Some(_)) => {}
       Err(ctmux_proto::CodecError::Io(error)) if error.kind() == io::ErrorKind::ConnectionReset => {
         return Ok(());
@@ -408,19 +732,7 @@ struct Fixture {
 impl Fixture {
   fn start() -> io::Result<Self> {
     let directory = Scratch::new()?;
-    let log = File::create(directory.0.join("daemon.log"))?;
-    let child = Command::new(env!("CARGO_BIN_EXE_ctmuxd"))
-      .arg("--detach-from-terminal")
-      .args(["--startup-idle-seconds", "30"])
-      .arg("--socket")
-      .arg(directory.0.join("s"))
-      .env_clear()
-      .env("PATH", "/usr/bin:/bin")
-      .env("HOME", &directory.0)
-      .stdin(Stdio::null())
-      .stdout(log.try_clone()?)
-      .stderr(log)
-      .spawn()?;
+    let child = spawn_daemon(&directory.0)?;
     Ok(Self {
       child,
       directory,
@@ -442,14 +754,46 @@ impl Fixture {
 
   async fn remember_shell(&mut self) -> TestResult<ProcessIdentity> {
     let marker = self.directory.0.join("shell.pid");
-    while !marker.is_file() {
-      sleep(Duration::from_millis(5)).await;
-    }
-    let pid = fs::read_to_string(marker)?.trim().parse()?;
+    self.remember_shell_at(&marker).await
+  }
+
+  fn saved_workspace_path(&self, socket: &Path) -> PathBuf {
+    let file_name = format!(
+      "{}.json",
+      hex::encode(Sha256::digest(socket.as_os_str().as_encoded_bytes()))
+    );
+    self
+      .directory
+      .0
+      .join("data/ctmux/workspaces")
+      .join(file_name)
+  }
+
+  async fn remember_shell_at(&mut self, marker: &Path) -> TestResult<ProcessIdentity> {
+    let pid = wait_for_text(marker).await?.trim().parse()?;
     let shell = Inspector::new(pid)?.inspect(None)?.shell;
     assert_eq!(shell.parent_pid, self.child.id());
     self.shell = Some(shell.identity);
     Ok(shell.identity)
+  }
+
+  fn crash(&mut self) -> io::Result<()> {
+    self.child.kill()?;
+    self.child.wait()?;
+    self.terminate_shell();
+    Ok(())
+  }
+
+  fn terminate_shell(&mut self) {
+    if let Some(expected) = self.shell.take()
+      && let Ok(inspector) = Inspector::new(expected.pid)
+      && let Ok(snapshot) = inspector.inspect(None)
+      && snapshot.shell.identity == expected
+      && snapshot.shell.process_group == expected.pid
+    {
+      let group = Pid::from_raw(i32::try_from(expected.pid).unwrap());
+      let _ = killpg(group, Signal::SIGKILL);
+    }
   }
 
   async fn wait_for_exit(&mut self) -> TestResult {
@@ -466,17 +810,30 @@ impl Fixture {
   }
 }
 
+fn spawn_daemon(directory: &Path) -> io::Result<Child> {
+  let log = OpenOptions::new()
+    .create(true)
+    .append(true)
+    .open(directory.join("daemon.log"))?;
+  Command::new(env!("CARGO_BIN_EXE_ctmuxd"))
+    .arg("--detach-from-terminal")
+    .args(["--startup-idle-seconds", "30"])
+    .arg("--socket")
+    .arg(directory.join("s"))
+    .env_clear()
+    .env("PATH", "/usr/bin:/bin")
+    .env("HOME", directory)
+    .env("SHELL", "/bin/sh")
+    .env("CTL_DATA_DIR", directory.join("data"))
+    .stdin(Stdio::null())
+    .stdout(log.try_clone()?)
+    .stderr(log)
+    .spawn()
+}
+
 impl Drop for Fixture {
   fn drop(&mut self) {
-    if let Some(expected) = self.shell
-      && let Ok(inspector) = Inspector::new(expected.pid)
-      && let Ok(snapshot) = inspector.inspect(None)
-      && snapshot.shell.identity == expected
-      && snapshot.shell.process_group == expected.pid
-    {
-      let group = Pid::from_raw(i32::try_from(expected.pid).unwrap());
-      let _ = killpg(group, Signal::SIGKILL);
-    }
+    self.terminate_shell();
     if self.child.try_wait().ok().flatten().is_none() {
       let _ = self.child.kill();
       let _ = self.child.wait();

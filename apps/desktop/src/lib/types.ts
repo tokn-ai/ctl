@@ -1009,6 +1009,8 @@ export interface OpenAttachmentRequest {
   target: ConnectionTarget;
   session: string;
   resume_from: Sequence | null;
+  /** Cursor of the disk preview shown before opening the live pane. */
+  cache_preview?: { terminal_id: string; sequence: Sequence };
   /** Native attachment handle retained after transport loss. */
   resume_attachment_id?: string;
   terminal_size: TerminalSize;

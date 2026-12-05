@@ -42,14 +42,19 @@ const MAX_LOCAL_CONTROL_FRAME_SIZE: usize = 64 * 1024;
 /// This protocol is intentionally separate from `ctmux-proto`: `ctl-agent` relays
 /// only the ordinary data endpoint and must never expose daemon-global local
 /// maintenance operations to remote `ctmux_tunnel` clients.
-pub const LOCAL_CONTROL_PROTOCOL_BUILD: u16 = 2;
+pub const LOCAL_CONTROL_PROTOCOL_BUILD: u16 = 3;
 /// First published local-control wire contract. Keep this identity immutable.
 pub const LOCAL_CONTROL_CONTRACT_V1_0_1: ProtocolVersion = ProtocolVersion::new(1, 0, 1);
 /// Owner-local hotreload inspection and activation.
 pub const LOCAL_CONTROL_CONTRACT_V1_1_2: ProtocolVersion = ProtocolVersion::new(1, 1, 2);
-pub const LOCAL_CONTROL_PROTOCOL_VERSION: ProtocolVersion = LOCAL_CONTROL_CONTRACT_V1_1_2;
-pub const LOCAL_CONTROL_SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] =
-  &[LOCAL_CONTROL_CONTRACT_V1_0_1, LOCAL_CONTROL_CONTRACT_V1_1_2];
+/// Owner-local restart pinned to the most recent recoverable hotreload failure.
+pub const LOCAL_CONTROL_CONTRACT_V1_1_3: ProtocolVersion = ProtocolVersion::new(1, 1, 3);
+pub const LOCAL_CONTROL_PROTOCOL_VERSION: ProtocolVersion = LOCAL_CONTROL_CONTRACT_V1_1_3;
+pub const LOCAL_CONTROL_SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
+  LOCAL_CONTROL_CONTRACT_V1_0_1,
+  LOCAL_CONTROL_CONTRACT_V1_1_2,
+  LOCAL_CONTROL_CONTRACT_V1_1_3,
+];
 
 #[must_use]
 pub fn local_control_offer() -> ProtocolOffer {
@@ -86,6 +91,12 @@ pub fn socket_path() -> PathBuf {
   {
     windows::endpoint(&runtime_directory())
   }
+}
+
+/// Whether a daemon endpoint uses the account's default workspace.
+#[must_use]
+pub fn uses_default_workspace(endpoint: &Path) -> bool {
+  env::var_os(RUNTIME_DIRECTORY_ENV).is_none() && endpoint == socket_path()
 }
 
 /// Returns the owner-only local-control endpoint associated with a data
@@ -139,6 +150,14 @@ pub enum LocalControlClientMessage {
     protocol: ProtocolOffer,
   },
   RestartDaemon,
+  RestartForRecovery {
+    expected_pid: u32,
+    expected_instance: String,
+    expected_generation: u64,
+    expected_reload_id: String,
+    expected_data_directory: PathBuf,
+    expected_default_workspace: bool,
+  },
   InspectHotreload,
   ActivateHotreload {
     request: HotreloadRequest,
@@ -202,6 +221,9 @@ pub struct HotreloadStatus {
   pub instance_id: String,
   pub generation: u64,
   pub last_outcome: Option<HotreloadOutcome>,
+  /// Allows recovery from the latest failure under local-control 1.1.3 or newer.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub recovery_allowed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -856,6 +878,25 @@ mod tests {
         ..
       }
     ));
+  }
+
+  #[test]
+  fn legacy_hotreload_status_provides_no_recovery_permission() {
+    let legacy = serde_json::json!({
+      "type": "hotreload_status",
+      "status": {
+        "supported": true,
+        "pid": 42,
+        "instance_id": "fixture-owner",
+        "generation": 7,
+        "last_outcome": null,
+      },
+    });
+    let response: LocalControlServerMessage = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(
+      matches!(&response, LocalControlServerMessage::HotreloadStatus { status } if !status.recovery_allowed)
+    );
+    assert_eq!(serde_json::to_value(response).unwrap(), legacy);
   }
 
   #[tokio::test]

@@ -25,6 +25,23 @@ pub struct CacheIdentity {
   pub primary: bool,
 }
 
+/// Fences queued writes when a recovery checkpoint starts another output
+/// timeline for the same pane IDs.
+pub struct CacheWriteScope {
+  epoch: Option<u64>,
+  rewind_from: Option<u64>,
+}
+
+impl CacheWriteScope {
+  #[must_use]
+  pub fn new(rewind_from: Option<u64>) -> Self {
+    Self {
+      epoch: None,
+      rewind_from,
+    }
+  }
+}
+
 const MAX_REPLAY_BYTES: usize = 1024 * 1024;
 const MAX_PROJECTION_ROWS: u64 = 10_000;
 const MAX_PHYSICAL_HISTORY_BYTES: u64 = ctmux_proto::MAX_ENCODED_HISTORY_BYTES as u64;
@@ -50,6 +67,8 @@ struct PhysicalHistory {
 struct Current {
   version: u16,
   identity: CacheIdentity,
+  #[serde(default)]
+  write_epoch: u64,
   sequence: u64,
   history_bytes: u64,
   wrapped_prefix: String,
@@ -77,6 +96,34 @@ struct Current {
   physical_history: Option<PhysicalHistory>,
   #[serde(default)]
   preserved_archive: Option<String>,
+}
+
+impl Current {
+  fn empty(identity: &CacheIdentity) -> Self {
+    Self {
+      version: 2,
+      identity: identity.clone(),
+      write_epoch: 0,
+      sequence: 0,
+      history_bytes: 0,
+      wrapped_prefix: String::new(),
+      pending_utf8: Vec::new(),
+      payload: String::new(),
+      screen_lines: Vec::new(),
+      history_gap: false,
+      reason: None,
+      archived_at_ms: 0,
+      history_file: None,
+      history_lines: 0,
+      history_manifest: None,
+      history_synced: false,
+      history_checkpoint: None,
+      replay: Vec::new(),
+      replay_truncated: false,
+      physical_history: None,
+      preserved_archive: None,
+    }
+  }
 }
 
 pub struct CachedPresentation {
@@ -1069,6 +1116,29 @@ impl CacheStore {
   /// # Errors
   /// Returns storage errors or an invalid/gapped output sequence.
   pub fn apply(&self, identity: &CacheIdentity, event: &AttachmentEvent) -> io::Result<()> {
+    self.apply_event(identity, event, None)
+  }
+
+  /// Saves events from one attachment. A confirmed reconnect checkpoint can
+  /// replace an older timeline, and earlier writers stop contributing events.
+  ///
+  /// # Errors
+  /// Returns storage errors or an invalid/gapped output sequence.
+  pub fn apply_from_attachment(
+    &self,
+    identity: &CacheIdentity,
+    event: &AttachmentEvent,
+    scope: &mut CacheWriteScope,
+  ) -> io::Result<()> {
+    self.apply_event(identity, event, Some(scope))
+  }
+
+  fn apply_event(
+    &self,
+    identity: &CacheIdentity,
+    event: &AttachmentEvent,
+    mut scope: Option<&mut CacheWriteScope>,
+  ) -> io::Result<()> {
     if !matches!(
       event,
       AttachmentEvent::Checkpoint { .. }
@@ -1091,41 +1161,40 @@ impl CacheStore {
     let directory = root.join(key(&identity.terminal_id));
     private_directory(&directory)?;
     let previous = read_current(&directory)?;
+    let write_epoch = previous.as_ref().map_or(0, |current| current.write_epoch);
+    if let Some(scope) = scope.as_mut()
+      && *scope.epoch.get_or_insert(write_epoch) != write_epoch
+    {
+      return Ok(());
+    }
     if previous
       .as_ref()
       .is_some_and(|current| current.version == 1)
     {
       self.preserve_legacy(&root, identity)?;
     }
-    let mut current = previous.clone().unwrap_or_else(|| Current {
-      version: 2,
-      identity: identity.clone(),
-      sequence: 0,
-      history_bytes: 0,
-      wrapped_prefix: String::new(),
-      pending_utf8: Vec::new(),
-      payload: String::new(),
-      screen_lines: Vec::new(),
-      history_gap: false,
-      reason: None,
-      archived_at_ms: 0,
-      history_file: None,
-      history_lines: 0,
-      history_manifest: None,
-      history_synced: false,
-      history_checkpoint: None,
-      replay: Vec::new(),
-      replay_truncated: false,
-      physical_history: None,
-      preserved_archive: None,
-    });
+    let mut current = previous.clone().unwrap_or_else(|| Current::empty(identity));
     let mut vt = emulator(&current.identity.terminal_size);
     drop(vt.feed_str(&current.payload));
-    let Some(mut appended) =
-      update_current(&mut current, &mut vt, &directory, event, previous.is_some())?
+    let rewound = matches!(event, AttachmentEvent::Checkpoint { checkpoint, .. }
+      if scope.as_ref().and_then(|scope| scope.rewind_from)
+        .is_some_and(|previous| checkpoint.sequence < previous));
+    if rewound {
+      current.write_epoch = write_epoch
+        .checked_add(1)
+        .ok_or_else(|| invalid("Cache write epoch exhausted"))?;
+    }
+    let Some(mut appended) = update_current(
+      &mut current,
+      &mut vt,
+      &directory,
+      event,
+      previous.is_some() && !rewound,
+    )?
     else {
       return Ok(());
     };
+    current.history_gap |= rewound;
     current.identity.name.clone_from(&identity.name);
     if identity.primary
       && previous
@@ -1153,6 +1222,12 @@ impl CacheStore {
       append_lines(&directory, &mut current, appended.lines.make_contiguous())?;
     }
     atomic_json(&directory.join("current.json"), &current)?;
+    if let Some(scope) = scope {
+      scope.epoch = Some(current.write_epoch);
+      if matches!(event, AttachmentEvent::Checkpoint { .. }) {
+        scope.rewind_from = None;
+      }
+    }
     cleanup_data_files(&directory, &current)
   }
   /// # Errors
@@ -1223,6 +1298,25 @@ impl CacheStore {
   /// # Errors
   /// Returns storage errors or an error when no live snapshot has been saved.
   pub fn mark_history_gap(&self, identity: &CacheIdentity) -> io::Result<()> {
+    self.mark_gap(identity, None)
+  }
+
+  /// Marks missing history for an attachment which still owns its cache writes.
+  /// # Errors
+  /// Returns a storage or corrupt-record error when the cache could not be updated.
+  pub fn mark_attachment_history_gap(
+    &self,
+    identity: &CacheIdentity,
+    scope: &mut CacheWriteScope,
+  ) -> io::Result<()> {
+    self.mark_gap(identity, Some(scope))
+  }
+
+  fn mark_gap(
+    &self,
+    identity: &CacheIdentity,
+    scope: Option<&mut CacheWriteScope>,
+  ) -> io::Result<()> {
     if identity.session_id.starts_with(ARCHIVE_ID_PREFIX) {
       return Err(invalid("Read-only archive cannot be resumed"));
     }
@@ -1236,6 +1330,11 @@ impl CacheStore {
         "No live snapshot is available to mark incomplete",
       )
     })?;
+    if let Some(scope) = scope
+      && *scope.epoch.get_or_insert(current.write_epoch) != current.write_epoch
+    {
+      return Ok(());
+    }
     current.history_gap = true;
     current.history_manifest = None;
     current.history_checkpoint = None;
@@ -1462,29 +1561,33 @@ mod tests {
     fn checkpoint(&self, sequence: u64, text: &str, lines: &[&str]) -> io::Result<()> {
       self.store.apply(
         &self.identity,
-        &AttachmentEvent::Checkpoint {
-          history_manifest: None,
-          checkpoint: TerminalCheckpoint {
-            format: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT.into(),
-            format_version: 1,
-            sequence,
-            terminal_size: self.identity.terminal_size.clone(),
-            payload: text.as_bytes().to_vec(),
-            input_prefix: Vec::new(),
-          },
-          history: ctmux_proto::TerminalHistorySnapshot {
-            format: ctmux_proto::TERMINAL_HISTORY_FORMAT.into(),
-            format_version: 1,
-            sequence,
-            generation: 0,
-            revision: 0,
-            retained_bytes: 0,
-            truncated: false,
-            lines: lines.iter().map(|line| (*line).into()).collect(),
-          },
-          history_gap: false,
-        },
+        &self.checkpoint_event(sequence, text, lines),
       )
+    }
+
+    fn checkpoint_event(&self, sequence: u64, text: &str, lines: &[&str]) -> AttachmentEvent {
+      AttachmentEvent::Checkpoint {
+        history_manifest: None,
+        checkpoint: TerminalCheckpoint {
+          format: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT.into(),
+          format_version: 1,
+          sequence,
+          terminal_size: self.identity.terminal_size.clone(),
+          payload: text.as_bytes().to_vec(),
+          input_prefix: Vec::new(),
+        },
+        history: ctmux_proto::TerminalHistorySnapshot {
+          format: ctmux_proto::TERMINAL_HISTORY_FORMAT.into(),
+          format_version: 1,
+          sequence,
+          generation: 0,
+          revision: 0,
+          retained_bytes: 0,
+          truncated: false,
+          lines: lines.iter().map(|line| (*line).into()).collect(),
+        },
+        history_gap: false,
+      }
     }
     fn presentation(&self) -> io::Result<CachedPresentation> {
       self
@@ -1906,6 +2009,46 @@ mod tests {
     fixture.store.apply(&fixture.identity, &synced)?;
     fixture.output(sequence, "\r\nnext\r\nlast")?;
     assert_eq!(fixture.presentation()?.history[0], "abcdefghi");
+    Ok(())
+  }
+
+  #[test]
+  fn authoritative_recovery_replaces_a_cached_cursor_from_the_old_session() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let mut original_writer = CacheWriteScope::new(None);
+    let original = fixture.checkpoint_event(120, "old screen", &["newer unsaved history"]);
+    fixture
+      .store
+      .apply_from_attachment(&fixture.identity, &original, &mut original_writer)?;
+    let replacement = fixture.checkpoint_event(60, "recovered", &["saved history"]);
+    fixture.store.apply(&fixture.identity, &replacement)?;
+    assert_eq!(fixture.presentation()?.checkpoint.sequence, 120);
+
+    let mut recovery_writer = CacheWriteScope::new(Some(120));
+    fixture
+      .store
+      .apply_from_attachment(&fixture.identity, &replacement, &mut recovery_writer)?;
+    fixture
+      .store
+      .apply_from_attachment(&fixture.identity, &original, &mut original_writer)?;
+    fixture
+      .store
+      .mark_attachment_history_gap(&fixture.identity, &mut original_writer)?;
+    let recovered = fixture.presentation()?;
+    assert!(recovered.history_gap);
+    assert!(!fixture.current()?.replay_truncated);
+    assert_eq!(recovered.checkpoint.sequence, 60);
+    assert_eq!(recovered.history, ["saved history"]);
+    fixture.store.apply_from_attachment(
+      &fixture.identity,
+      &AttachmentEvent::Output {
+        sequence_start: 60,
+        sequence_end: 65,
+        data: b" live".to_vec(),
+      },
+      &mut recovery_writer,
+    )?;
+    assert_eq!(fixture.presentation()?.checkpoint.sequence, 65);
     Ok(())
   }
 

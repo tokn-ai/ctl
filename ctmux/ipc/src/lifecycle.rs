@@ -2,7 +2,7 @@
 
 mod hotreload;
 
-pub use hotreload::{HotreloadReceipt, PreparedHotreload};
+pub use hotreload::{HotreloadFailure, HotreloadReceipt, PreparedHotreload};
 
 use ctl_core::{
   component::{ComponentBuildInfo, ComponentInfo, LegacyProtocolInfo, ProtocolInfo},
@@ -17,6 +17,7 @@ use tokio::time::{Instant, timeout};
 use crate::{LocalControlClientMessage, LocalControlServerMessage, Stream};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
+const RECOVERY_RESTART_RESPONSE_TIMEOUT: Duration = Duration::from_secs(35);
 /// Leaves room within the owner's thirty-second armed request deadline.
 pub const CONFIRMATION_TTL: Duration = Duration::from_secs(20);
 
@@ -193,6 +194,7 @@ impl Client {
       control,
       stream,
       expires_at: Instant::now() + CONFIRMATION_TTL,
+      request: LocalControlClientMessage::RestartDaemon,
     })
   }
 }
@@ -206,6 +208,7 @@ pub struct PreparedRestart {
   socket: PathBuf,
   control: PathBuf,
   stream: Stream,
+  request: LocalControlClientMessage,
 }
 
 impl PreparedRestart {
@@ -220,8 +223,14 @@ impl PreparedRestart {
       .verify()
       .await
       .map_err(|error| LifecycleError::new("ctmuxd_binary_changed", error))?;
-    let terminated_sessions =
-      drain_owner(self.stream, &self.socket, &self.control, self.expires_at).await?;
+    let terminated_sessions = drain_owner(
+      self.stream,
+      &self.socket,
+      &self.control,
+      self.expires_at,
+      &self.request,
+    )
+    .await?;
     self
       .replacement
       .verify()
@@ -286,7 +295,14 @@ impl PreparedStop {
   /// Rejects expired/closed peers and reports uncertain shutdown outcomes.
   pub async fn stop(self) -> Result<u32, LifecycleError> {
     ensure_unexpired(self.expires_at)?;
-    drain_owner(self.stream, &self.socket, &self.control, self.expires_at).await
+    drain_owner(
+      self.stream,
+      &self.socket,
+      &self.control,
+      self.expires_at,
+      &LocalControlClientMessage::RestartDaemon,
+    )
+    .await
   }
 }
 fn ensure_unexpired(expires_at: Instant) -> Result<(), LifecycleError> {
@@ -303,6 +319,7 @@ async fn drain_owner(
   socket: &std::path::Path,
   control: &std::path::Path,
   expires_at: Instant,
+  request: &LocalControlClientMessage,
 ) -> Result<u32, LifecycleError> {
   // A peer that already closed cannot be the owner we are about to mutate.
   // A canceled read consumes nothing; healthy armed owners send no data here.
@@ -316,9 +333,16 @@ async fn drain_owner(
     ));
   }
   ensure_unexpired(expires_at)?;
-  let response = timeout(QUERY_TIMEOUT, async {
-    crate::write_local_control_frame(&mut stream, &LocalControlClientMessage::RestartDaemon)
-      .await?;
+  let response_timeout = if matches!(
+    request,
+    LocalControlClientMessage::RestartForRecovery { .. }
+  ) {
+    RECOVERY_RESTART_RESPONSE_TIMEOUT
+  } else {
+    QUERY_TIMEOUT
+  };
+  let response = timeout(response_timeout, async {
+    crate::write_local_control_frame(&mut stream, request).await?;
     crate::read_local_control_frame(&mut stream).await
   })
   .await

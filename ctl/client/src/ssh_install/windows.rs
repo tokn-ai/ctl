@@ -14,14 +14,22 @@ use tokio::process::Command;
 
 const INSTALL_SCRIPT: &str = include_str!("windows_install.ps1");
 const MARKER: &[u8] = b"ctl-command-v1\n";
-const READ_ACCOUNT_ID: &str = r"
+
+fn read_account_id_script() -> String {
+  let limit = ctl_proto::MAX_REMOTE_ID_FILE_BYTES;
+  let read_limit = limit + 1;
+  format!(
+    r"
 $file = [IO.File]::OpenRead((Join-Path $env:USERPROFILE '.tokn\ctl\remote-id'))
-try {
-  if ($file.Length -ne 36) { throw 'Invalid ctl account identity.' }
-  $reader = [IO.StreamReader]::new($file, [Text.Encoding]::ASCII, $false)
-  $account = $reader.ReadToEnd()
-} finally { $file.Dispose() }
-";
+try {{
+  $reader = [IO.BinaryReader]::new($file)
+  $bytes = $reader.ReadBytes({read_limit})
+  if ($bytes.Length -gt {limit}) {{ throw 'Invalid ctl account identity.' }}
+  $account = [Text.Encoding]::ASCII.GetString($bytes) -creplace '(?:\r?\n)+\z', ''
+}} finally {{ $file.Dispose() }}
+"
+  )
+}
 
 pub(super) fn powershell_command(script: &str) -> io::Result<String> {
   let command = encoded_powershell_command(script);
@@ -104,8 +112,9 @@ pub(crate) async fn read_remote_id(
   options: &SshConnectionOptions,
   interaction: &SshInteraction,
 ) -> Result<String, CoreError> {
+  let read_account_id = read_account_id_script();
   let script = format!(
-    "$ErrorActionPreference = 'Stop'\n{READ_ACCOUNT_ID}\n[Console]::Out.Write(\"ctl-command-v1`n\" + $account)"
+    "$ErrorActionPreference = 'Stop'\n{read_account_id}\n[Console]::Out.Write(\"ctl-command-v1`n\" + $account)"
   );
   let command = windows_ssh_command(destination, options, interaction, &script).await?;
   let output = tokio::time::timeout(
@@ -114,11 +123,9 @@ pub(crate) async fn read_remote_id(
   )
   .await
   .map_err(|_| CoreError::InvalidSshCommandOutput)??;
-  let id = String::from_utf8(output).map_err(|_| CoreError::InvalidSshCommandOutput)?;
-  if !ctl_proto::valid_remote_id(&id) {
-    return Err(CoreError::InvalidSshCommandOutput);
-  }
-  Ok(id)
+  ctl_proto::parse_remote_id_file(&output)
+    .map(str::to_owned)
+    .ok_or(CoreError::InvalidSshCommandOutput)
 }
 
 pub(crate) fn account_guard(expected: Option<&str>) -> Result<String, CoreError> {
@@ -128,8 +135,9 @@ pub(crate) fn account_guard(expected: Option<&str>) -> Result<String, CoreError>
   if !ctl_proto::valid_remote_id(expected) {
     return Err(CoreError::InvalidSshCommandOutput);
   }
+  let read_account_id = read_account_id_script();
   Ok(format!(
-    "{READ_ACCOUNT_ID}\nif ($account -cne '{expected}') {{ throw 'The Windows SSH account identity changed.' }}"
+    "{read_account_id}\nif (![string]::Equals($account, '{expected}', [StringComparison]::Ordinal)) {{ throw 'The Windows SSH account identity changed.' }}"
   ))
 }
 

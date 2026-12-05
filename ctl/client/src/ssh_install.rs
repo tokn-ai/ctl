@@ -281,9 +281,36 @@ pub(crate) fn unix_account_guard(expected: Option<&str>) -> Result<String, CoreE
   if !ctl_proto::valid_remote_id(expected) {
     return Err(CoreError::InvalidSshCommandOutput);
   }
-  // Bound the read and preserve trailing newlines during command substitution.
+  // Read the bounded file as hex so shell command substitution preserves every
+  // byte, including malformed NULs and the accepted line endings.
+  let expected = hex::encode(expected);
+  let limit = ctl_proto::MAX_REMOTE_ID_FILE_BYTES;
+  let read_limit = limit + 1;
   Ok(format!(
-    "identity=\"$HOME/.tokn/ctl/remote-id\"\nif ! [ -f \"$identity\" ] || ! [ \"$(wc -c < \"$identity\")\" -eq 36 ] || [ \"$(dd if=\"$identity\" bs=1 count=36 2>/dev/null; printf x)\" != '{expected}x' ]; then printf 'The SSH account identity changed.\\n' >&2; exit 1; fi\n"
+    r#"identity="$HOME/.tokn/ctl/remote-id"
+if ! (
+  [ -f "$identity" ] || exit 1
+  bytes=$(LC_ALL=C od -A n -v -t x1 -N {read_limit} < "$identity") || exit 1
+  set -f
+  set -- $bytes
+  [ "$#" -le {limit} ] || exit 1
+  encoded=$(printf '%s' "$@")
+  case "$encoded" in
+    {expected}*) suffix=${{encoded#{expected}}} ;;
+    *) exit 1 ;;
+  esac
+  while [ -n "$suffix" ]; do
+    case "$suffix" in
+      0a*) suffix=${{suffix#0a}} ;;
+      0d0a*) suffix=${{suffix#0d0a}} ;;
+      *) exit 1 ;;
+    esac
+  done
+); then
+  printf 'The SSH account identity changed.\n' >&2
+  exit 1
+fi
+"#
   ))
 }
 

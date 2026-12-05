@@ -592,6 +592,47 @@ impl BundleFixture {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn unix_account_guard_accepts_only_the_pinned_id_and_optional_line_endings() {
+  let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
+  let fixture = BundleFixture::new();
+  let account_home = fixture.directory.join("home");
+  let identity = account_home.join(".tokn/ctl/remote-id");
+  std::fs::create_dir_all(identity.parent().unwrap()).unwrap();
+  let expected = "11111111-1111-4111-8111-111111111111";
+  let guard = unix_account_guard(Some(expected)).unwrap();
+  let script = format!("set -eu\n{guard}printf '%s' \"$1\"");
+  let max_endings = "\n".repeat(ctl_proto::MAX_REMOTE_ID_FILE_BYTES - expected.len());
+  for (value, allowed) in [
+    (expected.to_owned(), true),
+    (format!("{expected}\n\n\r\n"), true),
+    (format!("{expected}{max_endings}"), true),
+    (format!("{expected}{max_endings}\n"), false),
+    (format!("{expected}\r"), false),
+    (format!("{expected}\n\t"), false),
+    (format!("{expected}\0\n"), false),
+    (format!("{expected}\n{expected}"), false),
+    ("22222222-2222-4222-8222-222222222222\n".to_owned(), false),
+  ] {
+    std::fs::write(&identity, &value).unwrap();
+    let output = Command::new("sh")
+      .args(["-c", &script, "sh", "mutation"])
+      .env("HOME", &account_home)
+      .output()
+      .await
+      .unwrap();
+    assert_eq!(output.status.success(), allowed, "{value:?}");
+    if allowed {
+      assert_eq!(output.stdout, b"mutation");
+    } else {
+      assert_eq!(output.stdout, b"");
+      assert_eq!(output.stderr, b"The SSH account identity changed.\n");
+    }
+    assert_eq!(std::fs::read_to_string(&identity).unwrap(), value);
+  }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn receiver_progress_is_valid_before_the_background_writer_starts() {
   let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
   for script in [

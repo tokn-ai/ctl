@@ -14,7 +14,6 @@ if ! test -f "$identity"; then
   printf 'The saved ctl account identity is missing or is not a regular file.\n' >&2
   exit 1
 fi
-exec dd if="$identity" bs=1 count=37
 "#;
 
 /// Reads an existing account UUID without invoking an agent or starting services.
@@ -56,7 +55,9 @@ fn command(
 }
 
 fn remote_command() -> String {
-  format!("exec sh -c '{}'", READ_SCRIPT.replace('\'', "'\\''"))
+  let limit = ctl_proto::MAX_REMOTE_ID_FILE_BYTES + 1;
+  let script = format!(r#"{READ_SCRIPT}exec dd if="$identity" bs=1 count={limit}"#);
+  format!("exec sh -c '{}'", script.replace('\'', "'\\''"))
 }
 
 async fn inspect(command: Command) -> Result<String, CoreError> {
@@ -66,13 +67,9 @@ async fn inspect(command: Command) -> Result<String, CoreError> {
   )
   .await
   .map_err(|_| CoreError::InvalidSshCommandOutput)??;
-  let remote_id = String::from_utf8(output).map_err(|_| CoreError::InvalidSshCommandOutput)?;
-  // Match the agent's exact on-disk format: canonical, non-nil UUID without
-  // trailing whitespace. Reading one extra byte rejects oversized files.
-  if !ctl_proto::valid_remote_id(&remote_id) {
-    return Err(CoreError::InvalidSshCommandOutput);
-  }
-  Ok(remote_id)
+  ctl_proto::parse_remote_id_file(&output)
+    .map(str::to_owned)
+    .ok_or(CoreError::InvalidSshCommandOutput)
 }
 
 #[cfg(all(test, unix))]

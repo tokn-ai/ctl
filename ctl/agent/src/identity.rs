@@ -1,7 +1,7 @@
 //! Account-owned identity stored independently of versioned component bundles.
 use ctl_core::bundle_layout::{ALL, Layout, required_protocols};
 use ctl_core::component::{ComponentInfo, protocols_match};
-use ctl_proto::{BundleVersion, RemoteIdentity};
+use ctl_proto::{BundleVersion, MAX_REMOTE_ID_FILE_BYTES, RemoteIdentity, parse_remote_id_file};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -220,16 +220,13 @@ fn invalid_manifest() -> io::Error {
 }
 
 fn read_id(path: &Path) -> io::Result<String> {
-  let mut text = String::new();
-  fs::File::open(path)?.take(37).read_to_string(&mut text)?;
-  let id = uuid::Uuid::parse_str(&text).map_err(io::Error::other)?;
-  if id.is_nil() || id.to_string() != text {
-    return Err(io::Error::new(
-      io::ErrorKind::InvalidData,
-      "invalid ctl remote-id file",
-    ));
-  }
-  Ok(text)
+  let mut bytes = Vec::new();
+  fs::File::open(path)?
+    .take(MAX_REMOTE_ID_FILE_BYTES as u64 + 1)
+    .read_to_end(&mut bytes)?;
+  parse_remote_id_file(&bytes)
+    .map(str::to_owned)
+    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid ctl remote-id file"))
 }
 
 fn load_or_create_id(directory: &Path) -> io::Result<String> {
@@ -481,6 +478,28 @@ mod tests {
       io::ErrorKind::NotFound
     );
     assert!(!directory.exists());
+  }
+
+  #[test]
+  fn inspection_and_connection_read_line_endings_without_rewriting_the_id() -> io::Result<()> {
+    let directory = std::env::temp_dir().join(format!("ctl-identity-{}", uuid::Uuid::new_v4()));
+    let checked = (|| {
+      let id = load_or_create_id(&directory)?;
+      let path = directory.join("remote-id");
+      let edited = format!("{id}\r\n\n");
+      fs::write(&path, &edited)?;
+      let executable = directory.join("ctl-agent");
+      let inspected = inspect_at(&directory, &executable)?.remote_id;
+      let discovered = discover_at(&directory, &executable)?.remote_id;
+      let persisted = fs::read_to_string(&path)?;
+      Ok::<_, io::Error>((id, edited, inspected, discovered, persisted))
+    })();
+    let cleanup = fs::remove_dir_all(directory);
+    let (id, edited, inspected, discovered, persisted) = checked?;
+    assert_eq!(inspected, id);
+    assert_eq!(discovered, id);
+    assert_eq!(persisted, edited);
+    cleanup
   }
 
   #[cfg(unix)]

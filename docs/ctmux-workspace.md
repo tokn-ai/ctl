@@ -229,9 +229,9 @@ on all platforms. `ctlup` keeps runtime bundles under `~/.tokn/ctl/ctlup/store/r
 and records the active bundle in the updater registry. Upgrades leave the
 identity file in place.
 Concurrent first connections publish one complete UUID file without
-overwriting a competing creator; upgrades do not replace it. Corrupt identity files
-fail discovery instead of silently generating a new identity. The ID identifies a
-ctl environment, not hardware: copying its data directory copies its identity, so
+overwriting a competing creator. The agent and updater accept trailing LF or CRLF
+when reading an existing UUID. Corrupt identity files fail discovery and remain
+available for inspection. Copying a ctl data directory copies its identity, so
 independent cloned environments must receive separate IDs. Keep the identity file
 when moving or restoring the same environment.
 

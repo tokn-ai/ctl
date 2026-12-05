@@ -544,14 +544,13 @@ async fn start(command: Command) -> io::Result<Client> {
     }
     return Err(io::Error::new(error.kind(), message));
   }
-  tokio::time::timeout(STARTUP_TIMEOUT, transport::connect(io))
-    .await
-    .map_err(|_| {
-      io::Error::new(
-        io::ErrorKind::TimedOut,
-        "shared agent negotiation timed out",
-      )
-    })?
+  match transport::connect_returning_io_on_error(io).await {
+    Ok(client) => Ok(client),
+    Err((error, mut io)) => {
+      let message = io.process.failure(&error.to_string()).await;
+      Err(io::Error::new(error.kind(), message))
+    }
+  }
 }
 
 async fn inspect_capability(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {

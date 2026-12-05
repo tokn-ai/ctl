@@ -988,7 +988,7 @@ fn native_viewer_hides_setup_and_close_restores_it_without_reopening_capture() {
   );
   assert_eq!(
     opened.root.viewport_output[&viewer_id()].builder.inner_size,
-    Some(with_viewer_footer(egui::vec2(1100.0, 550.0)))
+    Some(egui::vec2(1100.0, 550.0))
   );
   assert!(
     opened
@@ -1103,10 +1103,6 @@ fn viewer_input(size: egui::Vec2, events: Vec<egui::Event>) -> egui::RawInput {
     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
     ..raw(events)
   }
-}
-
-fn with_viewer_footer(video_size: egui::Vec2) -> egui::Vec2 {
-  video_size + egui::vec2(0.0, crate::chrome::MAIN_PANEL_HEIGHT)
 }
 
 fn wait_for_capture_end(viewer: &Viewer<Mock>) {
@@ -1451,13 +1447,8 @@ fn expanded_diagnostics_copy_and_collapse_without_forwarding_input() {
     .as_ref()
     .unwrap()
     .id();
-  let frame_at_size = |viewer: &mut Viewer<Mock>, video_size, events| {
-    native_frame(
-      viewer,
-      &ctx,
-      raw(Vec::new()),
-      viewer_input(with_viewer_footer(video_size), events),
-    )
+  let frame_at_size = |viewer: &mut Viewer<Mock>, size, events| {
+    native_frame(viewer, &ctx, raw(Vec::new()), viewer_input(size, events))
   };
   let frame =
     |viewer: &mut Viewer<Mock>, events| frame_at_size(viewer, egui::vec2(640.0, 400.0), events);
@@ -1669,12 +1660,12 @@ fn viewer_controls_overlay_keeps_full_video_through_reveal_resize_and_hide() {
     .id();
   let video_size = egui::vec2(400.0, 200.0);
   let resized = egui::vec2(640.0, 320.0);
-  let mut frame = |video_size, events| {
+  let mut frame = |size, events| {
     native_frame(
       &mut viewer,
       &ctx,
       raw(Vec::new()),
-      viewer_input(with_viewer_footer(video_size), events),
+      viewer_input(size, events),
     )
   };
   let check_video = |frame: &NativeFrame, size| {
@@ -1901,10 +1892,8 @@ fn attached_controls_leave_the_video_fixed_and_handle_only_local_input() {
     .as_ref()
     .unwrap()
     .id();
-  let video_size = egui::vec2(400.0, 200.0);
-  let size = with_viewer_footer(video_size);
+  let size = egui::vec2(400.0, 200.0);
   let screen_rect = egui::Rect::from_min_size(egui::pos2(300.0, 240.0), size);
-  let video_rect = egui::Rect::from_min_size(screen_rect.min, video_size);
   let controls = crate::chrome::controls_id();
   let mut frame = |hovered, overlap, video_events, panel_events| {
     viewer.chrome.test_attached_hover = hovered;
@@ -1924,7 +1913,7 @@ fn attached_controls_leave_the_video_fixed_and_handle_only_local_input() {
   let check_geometry = |frame: &NativeFrame| {
     assert_eq!(
       rendered_image(frame.child(), texture).translate(screen_rect.min.to_vec2()),
-      video_rect
+      screen_rect
     );
     assert!(!frame.commands(viewer_id()).any(|command| matches!(
       command,
@@ -2056,27 +2045,7 @@ fn viewer_controls_stay_local_and_closing_restores_setup() {
         viewer_input(size, events),
       )
     };
-    let initial = frame(Vec::new());
-    let main_panel = label_center(initial.child(), "Main panel");
-    assert!(main_panel.y > size.y - crate::chrome::MAIN_PANEL_HEIGHT);
-    let before = input.sent().len();
-    frame(vec![egui::Event::PointerMoved(main_panel)]);
-    frame(vec![primary_button(main_panel, true)]);
-    let restored = frame(vec![primary_button(main_panel, false)]);
-    assert!(
-      restored
-        .commands(egui::ViewportId::ROOT)
-        .any(|command| *command == ViewportCommand::Visible(true))
-    );
-    assert!(
-      restored
-        .commands(egui::ViewportId::ROOT)
-        .any(|command| *command == ViewportCommand::Focus)
-    );
-    assert!(!input.sent()[before..].contains("button "));
-    assert!(!input.sent()[before..].contains("move "));
-    assert!(!input.closed() && !capture.closed());
-
+    frame(Vec::new());
     frame(vec![egui::Event::PointerMoved(egui::pos2(
       100.0,
       crate::chrome::REVEAL_HEIGHT * 0.5,
@@ -2329,9 +2298,8 @@ fn resized_native_viewer_maps_clicks_using_its_own_image_rectangle() {
     let output = native_frame(&mut viewer, &ctx, raw(Vec::new()), child.clone());
     let rect = rendered_image(output.child(), texture);
     assert_eq!(rect.min, egui::Pos2::ZERO);
-    assert_eq!(rect.right(), size.x);
-    assert_eq!(rect.bottom(), size.y - crate::chrome::MAIN_PANEL_HEIGHT);
-    let at = rect.left_bottom() + egui::vec2(rect.width() * 0.75, -1.0);
+    assert_eq!(rect.max, egui::Pos2::ZERO + size);
+    let at = rect.min + rect.size() * egui::vec2(0.75, 0.5);
     let before = input.sent().len();
     child.events = vec![
       egui::Event::PointerMoved(at),
@@ -2370,7 +2338,7 @@ fn native_viewer_restores_the_aspect_after_local_and_source_resizes() {
   let child = |width, height, time| egui::RawInput {
     screen_rect: Some(egui::Rect::from_min_size(
       egui::Pos2::ZERO,
-      with_viewer_footer(egui::vec2(width, height)),
+      egui::vec2(width, height),
     )),
     time: Some(time),
     ..raw(Vec::new())
@@ -2385,7 +2353,7 @@ fn native_viewer_restores_the_aspect_after_local_and_source_resizes() {
     initial.root.viewport_output[&viewer_id()]
       .builder
       .inner_size,
-    Some(with_viewer_footer(egui::vec2(1100.0, 550.0)))
+    Some(egui::vec2(1100.0, 550.0))
   );
 
   let dragging = native_frame(
@@ -2405,7 +2373,7 @@ fn native_viewer_restores_the_aspect_after_local_and_source_resizes() {
     raw(Vec::new()),
     child(800.0, 550.0, 1.25),
   );
-  assert!(settled.commands(viewer_id()).any(|command| matches!(command, egui::ViewportCommand::InnerSize(size) if *size == with_viewer_footer(egui::vec2(800.0, 400.0)))));
+  assert!(settled.commands(viewer_id()).any(|command| matches!(command, egui::ViewportCommand::InnerSize(size) if *size == egui::vec2(800.0, 400.0))));
   let unchanged = native_frame(
     &mut viewer,
     &ctx,
@@ -2440,7 +2408,7 @@ fn native_viewer_restores_the_aspect_after_local_and_source_resizes() {
     raw(Vec::new()),
     child(800.0, 400.0, 1.70),
   );
-  assert!(source_resized.commands(viewer_id()).any(|command| matches!(command, egui::ViewportCommand::InnerSize(size) if *size == with_viewer_footer(egui::vec2(800.0, 800.0)))));
+  assert!(source_resized.commands(viewer_id()).any(|command| matches!(command, egui::ViewportCommand::InnerSize(size) if *size == egui::vec2(800.0, 800.0))));
 }
 
 #[test]

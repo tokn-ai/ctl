@@ -438,9 +438,8 @@ pub fn initial_window(
   monitor: Option<egui::Vec2>,
 ) -> egui::Vec2 {
   let limit = PREFERRED_WINDOW.min(monitor_limit(monitor));
-  let chrome = egui::vec2(sidebar_width, super::chrome::MAIN_PANEL_HEIGHT);
   aspect(source).map_or(limit, |aspect| {
-    sized_window(aspect, chrome, limit, f32::INFINITY)
+    sized_window(aspect, egui::vec2(sidebar_width, 0.0), limit, f32::INFINITY)
   })
 }
 

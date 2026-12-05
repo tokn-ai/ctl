@@ -330,7 +330,7 @@ Without an endpoint, choose a workspace host.
 Use --local for local capture.
 Video options apply to agent-backed captures.
 Selections open a view-only setup preview. Start hides setup and opens a separate viewer.
-Choose Main panel at the bottom of a viewer to start another viewer.
+Hover over a viewer's top edge and choose Show main panel to start another viewer.
 Closing a viewer releases its control. Closing the last viewer restores the main panel.";
 
 enum Endpoint {

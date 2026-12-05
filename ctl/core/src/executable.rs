@@ -85,6 +85,12 @@ impl PreparedExecutable {
     Ok(())
   }
 
+  /// Returns the SHA-256 of the verified executable.
+  #[must_use]
+  pub fn sha256_hex(&self) -> String {
+    hex::encode(&self.digest)
+  }
+
   /// Compares observed successor metadata, independent of advertisement order.
   #[must_use]
   pub fn matches(&self, observed: &ComponentInfo) -> bool {

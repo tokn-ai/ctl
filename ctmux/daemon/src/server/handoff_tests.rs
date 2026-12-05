@@ -1,3 +1,6 @@
+#![cfg(any(target_os = "linux", target_os = "macos"))]
+
+use super::hotreload::unix::SavedListener;
 use super::*;
 use ctmux_ipc::{ManagedOperation, local_control_handshake};
 use ctmux_process_info::{Inspector, ProcessInfo};
@@ -13,13 +16,9 @@ use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
 use serde::{Deserialize, Serialize};
 use std::{
   fs::{self, File},
-  os::{
-    fd::{AsRawFd, OwnedFd, RawFd},
-    unix::{
-      fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
-      net::UnixListener as StdListener,
-      process::CommandExt,
-    },
+  os::unix::{
+    fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
+    process::CommandExt,
   },
   process::{Child, Command, Stdio},
 };
@@ -115,7 +114,7 @@ fn capture(directory: &Path) -> TestResult {
   runtime.block_on(async {
     let marker = directory.join("cutover");
     tokio::select! {
-      result = serve_prepared(&config, &endpoints, &sessions, &connections, &restart, liveness) => {
+      result = serve_prepared(&config, &endpoints, &sessions, &connections, &restart, liveness, None) => {
         result?;
         return Err("daemon exited before cutover".into());
       }
@@ -160,8 +159,11 @@ fn restore(directory: &Path) -> TestResult {
     return Err("listener descriptors are not distinct".into());
   }
   // Claim both inherited descriptors before initializing the new Tokio runtime.
-  let data = listeners.data.adopt(&config.socket_path)?;
-  let control = listeners.control.adopt(&control_path)?;
+  let data = listeners.data.duplicate(&config.socket_path)?;
+  let control = listeners.control.duplicate(&control_path)?;
+  for fd in reserved {
+    nix::unistd::close(fd).map_err(io::Error::from)?;
+  }
   runtime()?.block_on(async {
     let endpoints = DaemonEndpoints {
       listener: Listener::from_std(data)?,
@@ -185,6 +187,7 @@ fn restore(directory: &Path) -> TestResult {
       &connections,
       &restart,
       attachment_liveness(config.attachment_liveness_timeout)?,
+      None,
     )
     .await?;
     Ok(())
@@ -195,43 +198,6 @@ fn restore(directory: &Path) -> TestResult {
 struct Listeners {
   data: SavedListener,
   control: SavedListener,
-}
-
-#[derive(Deserialize, Serialize)]
-struct SavedListener {
-  fd: RawFd,
-  device: u64,
-  inode: u64,
-}
-
-impl SavedListener {
-  fn new(fd: &OwnedFd, guard: &SocketGuard) -> Self {
-    Self {
-      fd: fd.as_raw_fd(),
-      device: guard.device,
-      inode: guard.inode,
-    }
-  }
-
-  fn adopt(&self, path: &Path) -> io::Result<StdListener> {
-    let metadata = fs::symlink_metadata(path)?;
-    if self.fd < 3
-      || !metadata.file_type().is_socket()
-      || metadata.uid() != rustix::process::getuid().as_raw()
-      || (metadata.dev(), metadata.ino()) != (self.device, self.inode)
-    {
-      return Err(io::Error::other("inherited listener identity changed"));
-    }
-    let fd: OwnedFd = crate::unix_fd::duplicate(self.fd)?.into();
-    let listener = StdListener::from(fd);
-    if listener.local_addr()?.as_pathname() != Some(path) {
-      return Err(io::Error::other("inherited listener address changed"));
-    }
-    listener.set_nonblocking(true)?;
-    // Only this actor's exclusive startup owns the inherited descriptor.
-    nix::unistd::close(self.fd).map_err(io::Error::from)?;
-    Ok(listener)
-  }
 }
 
 async fn exercise(fixture: &mut Fixture) -> TestResult {

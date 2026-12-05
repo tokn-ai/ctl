@@ -5,7 +5,6 @@
 //! one daemon process and its child shells. The daemon assigns sequence and
 //! revision metadata after receiving a validated [`ShellReport`].
 
-#[cfg(test)]
 pub(crate) mod handoff;
 
 use crate::session::unix_workers::UnixWorkers;
@@ -44,9 +43,8 @@ const REPORT_DELIVERY_INTERVAL: Duration = Duration::from_millis(50);
 /// This deliberately has no session revision, observed output sequence, TUI
 /// hint, or visibility policy fields. Those are owned by `ctmuxd`, not by the
 /// reporting shell.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(test, serde(deny_unknown_fields))]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ShellReport {
   pub(crate) shell: ShellDescriptor,
   pub(crate) cwd: Option<String>,
@@ -104,7 +102,6 @@ pub(crate) struct ShellReporter {
   /// EOF between reports.
   keepalive: Option<File>,
   reader_workers: Arc<UnixWorkers>,
-  #[cfg(test)]
   parser: Arc<Mutex<RecordParser>>,
   reader: Option<JoinHandle<()>>,
   dispatcher: Arc<ReportDispatcher>,
@@ -187,7 +184,6 @@ impl ShellReporter {
       path,
       keepalive: Some(keepalive),
       reader_workers,
-      #[cfg(test)]
       parser,
       reader: Some(reader_thread),
       dispatcher,
@@ -292,9 +288,7 @@ struct ReportDispatcher {
 struct ReportDispatcherState {
   pending_report: Option<ShellReport>,
   stopped: bool,
-  #[cfg(test)]
   paused: bool,
-  #[cfg(test)]
   delivering: bool,
 }
 
@@ -327,7 +321,6 @@ impl ReportDispatcher {
           if state.stopped {
             return;
           }
-          #[cfg(test)]
           if state.paused {
             state = wait(&self.changed, state);
             continue;
@@ -342,10 +335,7 @@ impl ReportDispatcher {
             state = wait_timeout(&self.changed, state, next_delivery.duration_since(now));
             continue;
           }
-          #[cfg(test)]
-          {
-            state.delivering = true;
-          }
+          state.delivering = true;
           break state
             .pending_report
             .take()
@@ -355,13 +345,10 @@ impl ReportDispatcher {
 
       on_report(report);
       next_delivery = Instant::now() + REPORT_DELIVERY_INTERVAL;
-      #[cfg(test)]
-      {
-        let mut state = lock(&self.state);
-        state.delivering = false;
-        if state.paused {
-          self.changed.notify_all();
-        }
+      let mut state = lock(&self.state);
+      state.delivering = false;
+      if state.paused {
+        self.changed.notify_all();
       }
     }
   }
@@ -390,9 +377,8 @@ fn wait_timeout<'a, T>(
     .0
 }
 
-#[derive(Default)]
-#[cfg_attr(test, derive(Clone, serde::Serialize, serde::Deserialize))]
-#[cfg_attr(test, serde(deny_unknown_fields))]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RecordParser {
   fields: Vec<Vec<u8>>,
   field: Vec<u8>,

@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 
 pub use catalog::{CatalogEntry, CatalogOrigin, DesktopSelection, DesktopSource, UpdaterSelection};
 pub use default_selection::{DefaultDesktopAction, DefaultSelection, RuntimeDefault};
+#[cfg(unix)]
+pub use leases::lease_resolved_executable;
 pub use leases::{Lease, lease_current_executable};
 
 /// Local updater capability for the installed payload layout.

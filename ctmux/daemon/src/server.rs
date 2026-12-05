@@ -5,8 +5,9 @@ use crate::session::{
 };
 use ctmux_core::JournalError;
 use ctmux_ipc::{
-  LOCAL_CONTROL_SUPPORTED_PROTOCOL_VERSIONS, LocalControlClientMessage, LocalControlErrorCode,
-  LocalControlServerMessage, read_local_control_frame, write_local_control_frame,
+  HotreloadOutcome, LOCAL_CONTROL_CONTRACT_V1_1_2, LOCAL_CONTROL_SUPPORTED_PROTOCOL_VERSIONS,
+  LocalControlClientMessage, LocalControlErrorCode, LocalControlServerMessage,
+  read_local_control_frame, write_local_control_frame,
 };
 use ctmux_proto::{
   ClientMessage, CodecError, ErrorCode, FrameReader, LeaseKind, PROTOCOL_VERSION,
@@ -16,8 +17,8 @@ use ctmux_proto::{
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use thiserror::Error;
 type OwnedReadHalf = tokio::io::ReadHalf<Stream>;
@@ -31,6 +32,13 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::{Instant, sleep_until, timeout_at};
 #[cfg(all(test, unix))]
 use uuid::Uuid;
+
+mod hotreload;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use hotreload::run_inherited;
+
+mod admission;
+use admission::{MutationKind, MutationPermit, RestartCoordinator, RestartCoordinatorError};
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod handoff_tests;
@@ -58,8 +66,13 @@ const LOCAL_CONTROL_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 // are canceled so this longer pre-restart window cannot delay draining.
 const LOCAL_CONTROL_ARMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DAEMON_DRAINING_MESSAGE: &str = "ctmuxd is draining for a cooperative restart";
+const HOTRELOAD_CONFIRMATION_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
+#[cfg_attr(
+  any(target_os = "linux", target_os = "macos"),
+  derive(serde::Deserialize, serde::Serialize)
+)]
 pub struct DaemonConfig {
   pub socket_path: PathBuf,
   pub journal_capacity_bytes: usize,
@@ -165,6 +178,7 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
     &connections,
     &restart,
     attachment_liveness,
+    None,
   )
   .await
 }
@@ -176,19 +190,37 @@ async fn serve_prepared(
   connections: &Arc<ConnectionTracker>,
   restart: &Arc<RestartCoordinator>,
   attachment_liveness: AttachmentLiveness,
+  restored: Option<(u64, HotreloadOutcome)>,
 ) -> Result<(), DaemonError> {
-  let startup_deadline = sleep_until(Instant::now() + config.startup_idle_timeout);
+  // The last shell can exit during handoff. Keep the restored control endpoint
+  // available long enough for the requester to observe the result in that case.
+  let mut confirming_hotreload = restored.is_some();
+  let (hotreload, mut activations) = hotreload::Control::channel(sessions.instance_id(), restored);
+  let initial_idle_timeout = if confirming_hotreload {
+    HOTRELOAD_CONFIRMATION_GRACE
+  } else {
+    config.startup_idle_timeout
+  };
+  let startup_deadline = sleep_until(Instant::now() + initial_idle_timeout);
   tokio::pin!(startup_deadline);
 
+  let no_live_work =
+    || connections.count() == 0 && !restart.has_active_mutations() && sessions.session_count() == 0;
   loop {
-    if (sessions.ever_had_session() || restart.is_draining())
-      && sessions.session_count() == 0
-      && connections.count() == 0
+    let draining = restart.is_draining();
+    // A control handler queues the job before releasing its connection guard.
+    // Read the queue only after checking the connection count.
+    if (draining || (sessions.ever_had_session() && !confirming_hotreload))
+      && no_live_work()
+      && activations.is_empty()
     {
       return Ok(());
     }
 
     tokio::select! {
+      Some(job) = activations.recv() => {
+        hotreload::activate(job, &hotreload, config, endpoints, sessions, connections, restart).await;
+      }
       accepted = endpoints.listener.accept() => {
         let stream = accepted?.0;
         let sessions = sessions.clone();
@@ -211,6 +243,7 @@ async fn serve_prepared(
         let stream = accepted?.0;
         let sessions = sessions.clone();
         let restart = Arc::clone(restart);
+        let hotreload = hotreload.clone();
         let control_connection_shutdown = restart.control_connection_shutdown_receiver();
         let connection_guard = connections.open();
         tokio::spawn(async move {
@@ -219,6 +252,7 @@ async fn serve_prepared(
             sessions,
             restart,
             control_connection_shutdown,
+            hotreload,
           )
           .await;
           drop(connection_guard);
@@ -227,10 +261,11 @@ async fn serve_prepared(
       () = sessions.changed() => {}
       () = connections.changed() => {}
       () = restart.changed() => {}
-      () = &mut startup_deadline, if !sessions.ever_had_session() && !restart.is_draining() => {
-        if sessions.session_count() == 0 && connections.count() == 0 {
+      () = &mut startup_deadline, if !draining && (confirming_hotreload || !sessions.ever_had_session()) => {
+        if no_live_work() && activations.is_empty() {
           return Ok(());
         }
+        confirming_hotreload = false;
         startup_deadline.as_mut().reset(Instant::now() + config.startup_idle_timeout);
       }
       result = tokio::signal::ctrl_c() => {
@@ -306,10 +341,8 @@ struct DaemonEndpoints {
   listener: Listener,
   control_listener: Listener,
   #[cfg(unix)]
-  #[cfg_attr(not(test), expect(dead_code, reason = "removes socket path on drop"))]
   data_socket_guard: SocketGuard,
   #[cfg(unix)]
-  #[cfg_attr(not(test), expect(dead_code, reason = "removes socket path on drop"))]
   control_socket_guard: SocketGuard,
 }
 
@@ -408,141 +441,12 @@ fn secure_socket_endpoint(path: &Path) -> io::Result<()> {
   Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RestartState {
-  Accepting,
-  Draining,
-}
-
-struct RestartCoordinator {
-  state: Mutex<RestartState>,
-  changed: Notify,
-  /// Broadcast after a restart has been accepted and its acknowledgement has
-  /// been attempted. Data connections are deliberately disposable: closing
-  /// them bounds shutdown even when a client is asleep or is not reading.
-  data_connection_shutdown: watch::Sender<bool>,
-  /// Mirrors data cancellation for pre-existing local-control handlers. The
-  /// accepting control handler sends its acknowledgement before this is set.
-  control_connection_shutdown: watch::Sender<bool>,
-}
-
-impl RestartCoordinator {
-  fn new() -> Self {
-    // `send_replace` retains the value even before a handler subscribes, so a
-    // data/control connection accepted after restart observes cancellation at
-    // its initial preflight check.
-    let (data_connection_shutdown, _data_connection_shutdown_receiver) = watch::channel(false);
-    let (control_connection_shutdown, _control_connection_shutdown_receiver) =
-      watch::channel(false);
-    Self {
-      state: Mutex::new(RestartState::Accepting),
-      changed: Notify::new(),
-      data_connection_shutdown,
-      control_connection_shutdown,
-    }
-  }
-
-  fn data_connection_shutdown_receiver(&self) -> watch::Receiver<bool> {
-    self.data_connection_shutdown.subscribe()
-  }
-
-  fn control_connection_shutdown_receiver(&self) -> watch::Receiver<bool> {
-    self.control_connection_shutdown.subscribe()
-  }
-
-  /// Runs a session-creation operation while the daemon is still accepting
-  /// new sessions.
-  ///
-  /// The closure executes under the same gate used by
-  /// [`Self::begin_cooperative_restart`]. This makes a create either complete
-  /// before restart snapshots its session, or be rejected after quiescing
-  /// begins; it cannot be created in between.
-  fn run_while_accepting<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
-    let state = lock_restart_state(&self.state);
-    if *state == RestartState::Draining {
-      return None;
-    }
-    Some(operation())
-  }
-
-  /// Atomically quiesces creates, snapshots all existing sessions, and asks
-  /// each session to terminate.
-  fn begin_cooperative_restart(
-    &self,
-    sessions: &SessionManager,
-  ) -> Result<u32, RestartCoordinatorError> {
-    let mut state = lock_restart_state(&self.state);
-    if *state == RestartState::Draining {
-      return Err(RestartCoordinatorError::AlreadyDraining);
-    }
-
-    let targets = sessions.snapshot_for_cooperative_restart();
-    let target_count =
-      u32::try_from(targets.len()).map_err(|_| RestartCoordinatorError::SessionCountOverflow)?;
-    *state = RestartState::Draining;
-
-    let termination_result = targets
-      .iter()
-      .try_for_each(|session| session.kill().map_err(RestartCoordinatorError::Termination));
-    if let Err(error) = termination_result {
-      // A failed PTY kill cannot be rolled back, but leaving the daemon
-      // permanently quiesced would strand healthy remaining sessions. Return
-      // to normal admission and report the partial destructive failure.
-      *state = RestartState::Accepting;
-      drop(state);
-      self.changed.notify_waiters();
-      return Err(error);
-    }
-
-    sessions.clear_managed();
-    drop(state);
-    self.changed.notify_waiters();
-    Ok(target_count)
-  }
-
-  fn is_draining(&self) -> bool {
-    *lock_restart_state(&self.state) == RestartState::Draining
-  }
-
-  /// Closes every current and subsequently accepted connection other than the
-  /// control handler that just acknowledged this restart.
-  ///
-  /// This is intentionally separate from entering `Draining`: the accepting
-  /// control connection must first be able to receive `RestartAccepted`.
-  /// Existing attachment notifications are therefore best effort; socket
-  /// closure is the guaranteed restart outcome.
-  fn cancel_other_connections(&self) {
-    let _previous_data = self.data_connection_shutdown.send_replace(true);
-    let _previous_control = self.control_connection_shutdown.send_replace(true);
-  }
-
-  async fn changed(&self) {
-    self.changed.notified().await;
-  }
-}
-
-#[derive(Debug, thiserror::Error)]
-enum RestartCoordinatorError {
-  #[error("a cooperative restart is already in progress")]
-  AlreadyDraining,
-  #[error("too many sessions to report a cooperative restart result")]
-  SessionCountOverflow,
-  #[error("could not terminate a session during cooperative restart: {0}")]
-  Termination(SessionControlError),
-}
-
-fn lock_restart_state(state: &Mutex<RestartState>) -> std::sync::MutexGuard<'_, RestartState> {
-  match state.lock() {
-    Ok(state) => state,
-    Err(poisoned) => poisoned.into_inner(),
-  }
-}
-
 async fn handle_local_control_connection(
   stream: Stream,
   sessions: SessionManager,
   restart: Arc<RestartCoordinator>,
   mut control_connection_shutdown: watch::Receiver<bool>,
+  hotreload: hotreload::Control,
 ) -> Result<(), ConnectionError> {
   if *control_connection_shutdown.borrow() {
     return Ok(());
@@ -557,7 +461,7 @@ async fn handle_local_control_connection(
   let result = tokio::select! {
     biased;
     _changed = control_connection_shutdown.changed() => Ok(()),
-    result = handle_active_local_control_connection(stream, sessions, restart) => result,
+    result = handle_active_local_control_connection(stream, sessions, restart, hotreload) => result,
   };
   operation.finish_at(
     if result.is_ok() {
@@ -576,10 +480,12 @@ async fn handle_local_control_connection(
   result
 }
 
-async fn accept_local_control_handshake(stream: &mut Stream) -> Result<bool, ConnectionError> {
+async fn accept_local_control_handshake(
+  stream: &mut Stream,
+) -> Result<Option<ctl_core::protocol::ProtocolVersion>, ConnectionError> {
   let Some(handshake) = read_local_control_request(stream, LOCAL_CONTROL_HANDSHAKE_TIMEOUT).await?
   else {
-    return Ok(false);
+    return Ok(None);
   };
   let LocalControlClientMessage::Handshake { protocol } = handshake else {
     send_local_control_error(
@@ -588,7 +494,7 @@ async fn accept_local_control_handshake(stream: &mut Stream) -> Result<bool, Con
       "the first local-control message must be a handshake",
     )
     .await?;
-    return Ok(false);
+    return Ok(None);
   };
   let Some(protocol_version) = protocol.negotiate(LOCAL_CONTROL_SUPPORTED_PROTOCOL_VERSIONS) else {
     send_local_control_error(
@@ -600,7 +506,7 @@ async fn accept_local_control_handshake(stream: &mut Stream) -> Result<bool, Con
       ),
     )
     .await?;
-    return Ok(false);
+    return Ok(None);
   };
 
   write_local_control_frame(
@@ -619,35 +525,80 @@ async fn accept_local_control_handshake(stream: &mut Stream) -> Result<bool, Con
   )
   .await?;
 
-  Ok(true)
+  Ok(Some(protocol_version))
 }
 
 async fn handle_active_local_control_connection(
   mut stream: Stream,
   sessions: SessionManager,
   restart: Arc<RestartCoordinator>,
+  hotreload: hotreload::Control,
 ) -> Result<(), ConnectionError> {
-  if !accept_local_control_handshake(&mut stream).await? {
+  let Some(protocol_version) = accept_local_control_handshake(&mut stream).await? else {
     return Ok(());
-  }
+  };
   let Some(request) =
     read_local_control_request(&mut stream, LOCAL_CONTROL_ARMED_REQUEST_TIMEOUT).await?
   else {
     return Ok(());
   };
   match request {
+    LocalControlClientMessage::InspectHotreload
+      if protocol_version == LOCAL_CONTROL_CONTRACT_V1_1_2 =>
+    {
+      write_local_control_frame(
+        &mut stream,
+        &LocalControlServerMessage::HotreloadStatus {
+          status: hotreload.status(),
+        },
+      )
+      .await?;
+    }
+    LocalControlClientMessage::ActivateHotreload { request }
+      if protocol_version == LOCAL_CONTROL_CONTRACT_V1_1_2 =>
+    {
+      if !hotreload.status().supported {
+        send_local_control_error(
+          &mut stream,
+          LocalControlErrorCode::InvalidRequest,
+          "ctmuxd hotreload is unsupported on this platform",
+        )
+        .await?;
+      } else if let Err(error) = hotreload.jobs.try_send(hotreload::Job { request, stream }) {
+        let mut stream = error.into_inner().stream;
+        send_local_control_error(
+          &mut stream,
+          LocalControlErrorCode::RestartInProgress,
+          "ctmuxd is already preparing a hotreload",
+        )
+        .await?;
+      }
+    }
+    LocalControlClientMessage::InspectHotreload
+    | LocalControlClientMessage::ActivateHotreload { .. } => {
+      send_local_control_error(
+        &mut stream,
+        LocalControlErrorCode::InvalidRequest,
+        "ctmuxd hotreload requires local-control contract 1.1.2",
+      )
+      .await?;
+    }
     LocalControlClientMessage::ManageSession {
       expected_instance,
       task_id,
       run_id,
       operation,
     } => {
-      let result = tokio::task::spawn_blocking(move || {
-        restart.run_while_accepting(|| {
+      let kind = if matches!(operation, ctmux_ipc::ManagedOperation::Start { .. }) {
+        MutationKind::SessionCreation
+      } else {
+        MutationKind::Other
+      };
+      let result = restart
+        .run_blocking_while_accepting(kind, move || {
           sessions.manage(expected_instance.as_deref(), &task_id, &run_id, operation)
         })
-      })
-      .await?;
+        .await?;
       match result {
         Some(Ok(response)) => write_local_control_frame(&mut stream, &response).await?,
         Some(Err(message)) => {
@@ -665,41 +616,7 @@ async fn handle_active_local_control_connection(
       }
     }
     LocalControlClientMessage::RestartDaemon => {
-      match restart.begin_cooperative_restart(&sessions) {
-        Ok(terminated_sessions) => {
-          let acknowledgement = write_local_control_frame(
-            &mut stream,
-            &LocalControlServerMessage::RestartAccepted {
-              terminated_sessions,
-            },
-          )
-          .await;
-
-          // `begin_cooperative_restart` has already made the destructive
-          // transition. Even if the requester disconnects before observing
-          // the acknowledgement, data handlers still need to be canceled so
-          // an unread client cannot pin daemon shutdown. On the normal path
-          // this happens strictly after `RestartAccepted` was sent.
-          restart.cancel_other_connections();
-          acknowledgement?;
-        }
-        Err(RestartCoordinatorError::AlreadyDraining) => {
-          send_local_control_error(
-            &mut stream,
-            LocalControlErrorCode::RestartInProgress,
-            "ctmuxd is already draining for a cooperative restart",
-          )
-          .await?;
-        }
-        Err(error) => {
-          send_local_control_error(
-            &mut stream,
-            LocalControlErrorCode::Internal,
-            &error.to_string(),
-          )
-          .await?;
-        }
-      }
+      handle_cooperative_restart_request(&mut stream, &sessions, &restart).await?;
     }
     LocalControlClientMessage::Handshake { .. } => {
       send_local_control_error(
@@ -708,6 +625,41 @@ async fn handle_active_local_control_connection(
         "expected a local-control operation after handshake",
       )
       .await?;
+    }
+  }
+  Ok(())
+}
+
+async fn handle_cooperative_restart_request(
+  stream: &mut Stream,
+  sessions: &SessionManager,
+  restart: &RestartCoordinator,
+) -> Result<(), ConnectionError> {
+  match restart.begin_cooperative_restart(sessions).await {
+    Ok(terminated_sessions) => {
+      let acknowledgement = write_local_control_frame(
+        stream,
+        &LocalControlServerMessage::RestartAccepted {
+          terminated_sessions,
+        },
+      )
+      .await;
+
+      // Cancel other transports only after attempting the acknowledgement,
+      // even if the requester disconnects before receiving it.
+      restart.cancel_other_connections();
+      acknowledgement?;
+    }
+    Err(RestartCoordinatorError::AlreadyDraining) => {
+      send_local_control_error(
+        stream,
+        LocalControlErrorCode::RestartInProgress,
+        "ctmuxd is already draining for a cooperative restart",
+      )
+      .await?;
+    }
+    Err(error) => {
+      send_local_control_error(stream, LocalControlErrorCode::Internal, &error.to_string()).await?;
     }
   }
   Ok(())
@@ -972,7 +924,7 @@ async fn handle_request(
       .await;
     }
     ClientMessage::KillSession { session } => {
-      handle_kill_session_request(&mut stream, &sessions, &session).await?;
+      handle_kill_session_request(&mut stream, &sessions, &restart, &session).await?;
     }
     request => {
       return handle_session_request(stream, sessions, restart, request, protocol_version).await;
@@ -1088,23 +1040,33 @@ async fn handle_view_request(
         .await?;
         return Ok(());
       }
-      let result = tokio::task::spawn_blocking(move || {
-        sessions.update_view(&session, expected_revision, layout)
-      })
-      .await?;
+      let result = restart
+        .run_blocking_while_accepting(MutationKind::Other, move || {
+          sessions.update_view(&session, expected_revision, layout)
+        })
+        .await?
+        .unwrap_or_else(|| Err(draining_view_error()));
       write_view_result(&mut stream, result, protocol_version).await?;
     }
     ClientMessage::PromoteTerminal { terminal_id, name } => {
-      let result =
-        tokio::task::spawn_blocking(move || sessions.promote_terminal(&terminal_id, name)).await?;
+      let result = restart
+        .run_blocking_while_accepting(MutationKind::Other, move || {
+          sessions.promote_terminal(&terminal_id, name)
+        })
+        .await?
+        .unwrap_or_else(|| Err(draining_view_error()));
       write_view_result(&mut stream, result, protocol_version).await?;
     }
     ClientMessage::MergeSessions {
       source,
       destination,
     } => {
-      let result =
-        tokio::task::spawn_blocking(move || sessions.merge_sessions(&source, &destination)).await?;
+      let result = restart
+        .run_blocking_while_accepting(MutationKind::Other, move || {
+          sessions.merge_sessions(&source, &destination)
+        })
+        .await?
+        .unwrap_or_else(|| Err(draining_view_error()));
       write_view_result(&mut stream, result, protocol_version).await?;
     }
     ClientMessage::SplitTerminal {
@@ -1114,42 +1076,24 @@ async fn handle_view_request(
       working_directory,
       terminal_size,
     } => {
-      let result = tokio::task::spawn_blocking(move || {
-        restart
-          .run_while_accepting(|| {
-            let terminal = sessions.split_terminal(
-              terminal_id,
-              axis,
-              command,
-              working_directory,
-              terminal_size,
-            )?;
-            sessions.view(&terminal.info().session_id)
-          })
-          .unwrap_or_else(|| {
-            Err(SessionManagerError::InvalidView(
-              DAEMON_DRAINING_MESSAGE.into(),
-            ))
-          })
-      })
-      .await?;
+      let result = restart
+        .run_blocking_while_accepting(MutationKind::SessionCreation, move || {
+          let terminal = sessions.split_terminal(
+            terminal_id,
+            axis,
+            command,
+            working_directory,
+            terminal_size,
+          )?;
+          sessions.view(&terminal.info().session_id)
+        })
+        .await?
+        .unwrap_or_else(|| Err(draining_view_error()));
       write_view_result(&mut stream, result, protocol_version).await?;
     }
-    ClientMessage::KillTerminal { terminal_id } => match sessions.resolve(&terminal_id) {
-      Ok(terminal) if terminal.info().terminal_id == terminal_id => match terminal.kill() {
-        Ok(()) => write_frame(&mut stream, &ServerMessage::Success).await?,
-        Err(error) => send_control_error(&mut stream, &error).await?,
-      },
-      Ok(_) => {
-        send_error(
-          &mut stream,
-          ErrorCode::InvalidRequest,
-          "expected a terminal ID",
-        )
-        .await?;
-      }
-      Err(error) => send_session_manager_error(&mut stream, &error).await?,
-    },
+    ClientMessage::KillTerminal { terminal_id } => {
+      handle_kill_terminal_request(&mut stream, &sessions, &restart, &terminal_id).await?;
+    }
     _ => {
       send_error(
         &mut stream,
@@ -1192,21 +1136,48 @@ fn view_for_contract(
 async fn handle_kill_session_request(
   stream: &mut Stream,
   sessions: &SessionManager,
+  restart: &RestartCoordinator,
   session: &str,
 ) -> Result<(), ConnectionError> {
-  match sessions.begin_termination(session) {
-    Ok(terminals) => {
-      for terminal in terminals {
-        if let Err(error) = terminal.kill() {
-          send_control_error(stream, &error).await?;
-          return Ok(());
-        }
-      }
-      write_frame(stream, &ServerMessage::Success).await?;
-    }
-    Err(error) => send_session_manager_error(stream, &error).await?,
+  match restart.run_while_accepting(|| {
+    sessions
+      .begin_termination(session)
+      .map(|terminals| terminals.iter().try_for_each(|terminal| terminal.kill()))
+  }) {
+    Some(Ok(Ok(()))) => write_frame(stream, &ServerMessage::Success).await?,
+    Some(Ok(Err(error))) => send_control_error(stream, &error).await?,
+    Some(Err(error)) => send_session_manager_error(stream, &error).await?,
+    None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
   }
   Ok(())
+}
+
+async fn handle_kill_terminal_request(
+  stream: &mut Stream,
+  sessions: &SessionManager,
+  restart: &RestartCoordinator,
+  terminal_id: &str,
+) -> Result<(), ConnectionError> {
+  match restart.run_while_accepting(|| {
+    let terminal = sessions.resolve(terminal_id)?;
+    if terminal.info().terminal_id != terminal_id {
+      return Ok(None);
+    }
+    Ok(Some(terminal.kill()))
+  }) {
+    Some(Ok(Some(Ok(())))) => write_frame(stream, &ServerMessage::Success).await?,
+    Some(Ok(Some(Err(error)))) => send_control_error(stream, &error).await?,
+    Some(Ok(None)) => {
+      send_error(stream, ErrorCode::InvalidRequest, "expected a terminal ID").await?;
+    }
+    Some(Err(error)) => send_session_manager_error(stream, &error).await?,
+    None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
+  }
+  Ok(())
+}
+
+fn draining_view_error() -> SessionManagerError {
+  SessionManagerError::InvalidView(DAEMON_DRAINING_MESSAGE.into())
 }
 
 async fn handle_new_attachment_request(
@@ -1219,13 +1190,24 @@ async fn handle_new_attachment_request(
   if reject_invalid_presentation_window(&mut stream, &request).await? {
     return Ok(());
   }
-  match restart.run_while_accepting(|| {
-    sessions
-      .resolve(&session)
-      .map(|session| prepare_attachment(session, &request))
-  }) {
-    Some(Ok(Ok(attachment))) => handle_attach(stream, attachment, request).await,
-    Some(Ok(Err(exit_code))) => {
+  let deadline = initial_attachment_delivery_deadline();
+  let Some(permit) = restart.admit_attached(deadline).await else {
+    send_error(
+      &mut stream,
+      ErrorCode::InvalidRequest,
+      DAEMON_DRAINING_MESSAGE,
+    )
+    .await?;
+    return Ok(());
+  };
+  let prepared = sessions
+    .resolve(&session)
+    .map(|terminal| prepare_attachment(terminal, &request).map(|attachment| (attachment, permit)));
+  match prepared {
+    Ok(Ok((attachment, permit))) => {
+      handle_attach(stream, attachment, request, restart, permit, deadline).await
+    }
+    Ok(Err(exit_code)) => {
       send_error(
         &mut stream,
         ErrorCode::SessionNotFound,
@@ -1234,17 +1216,8 @@ async fn handle_new_attachment_request(
       .await?;
       Ok(())
     }
-    Some(Err(error)) => {
+    Err(error) => {
       send_session_manager_error(&mut stream, &error).await?;
-      Ok(())
-    }
-    None => {
-      send_error(
-        &mut stream,
-        ErrorCode::InvalidRequest,
-        DAEMON_DRAINING_MESSAGE,
-      )
-      .await?;
       Ok(())
     }
   }
@@ -1261,13 +1234,25 @@ async fn handle_resume_attachment_request(
   if reject_invalid_presentation_window(&mut stream, &request).await? {
     return Ok(());
   }
-  match restart.run_while_accepting(|| {
-    sessions
-      .resolve(&session)
-      .map(|session| prepare_resumed_attachment(session, &attachment_token, &request.peer))
-  }) {
-    Some(Ok(Ok(attachment))) => handle_attach(stream, attachment, request).await,
-    Some(Ok(Err(ResumePreparationError::SessionEnded(exit_code)))) => {
+  let deadline = initial_attachment_delivery_deadline();
+  let Some(permit) = restart.admit_attached(deadline).await else {
+    send_error(
+      &mut stream,
+      ErrorCode::InvalidRequest,
+      DAEMON_DRAINING_MESSAGE,
+    )
+    .await?;
+    return Ok(());
+  };
+  let prepared = sessions.resolve(&session).map(|terminal| {
+    prepare_resumed_attachment(terminal, &attachment_token, &request.peer)
+      .map(|attachment| (attachment, permit))
+  });
+  match prepared {
+    Ok(Ok((attachment, permit))) => {
+      handle_attach(stream, attachment, request, restart, permit, deadline).await
+    }
+    Ok(Err(ResumePreparationError::SessionEnded(exit_code))) => {
       send_error(
         &mut stream,
         ErrorCode::SessionNotFound,
@@ -1276,7 +1261,7 @@ async fn handle_resume_attachment_request(
       .await?;
       Ok(())
     }
-    Some(Ok(Err(ResumePreparationError::Rejected))) => {
+    Ok(Err(ResumePreparationError::Rejected)) => {
       send_error(
         &mut stream,
         ErrorCode::AttachmentResumeRejected,
@@ -1285,17 +1270,8 @@ async fn handle_resume_attachment_request(
       .await?;
       Ok(())
     }
-    Some(Err(error)) => {
+    Err(error) => {
       send_session_manager_error(&mut stream, &error).await?;
-      Ok(())
-    }
-    None => {
-      send_error(
-        &mut stream,
-        ErrorCode::InvalidRequest,
-        DAEMON_DRAINING_MESSAGE,
-      )
-      .await?;
       Ok(())
     }
   }
@@ -1320,10 +1296,11 @@ async fn handle_create_session_request(
     working_directory,
     terminal_size,
   } = request;
-  match tokio::task::spawn_blocking(move || {
-    restart.run_while_accepting(|| sessions.create(name, command, working_directory, terminal_size))
-  })
-  .await?
+  match restart
+    .run_blocking_while_accepting(MutationKind::SessionCreation, move || {
+      sessions.create(name, command, working_directory, terminal_size)
+    })
+    .await?
   {
     Some(Ok(session)) => {
       write_frame(
@@ -1515,9 +1492,11 @@ async fn handle_attach(
   mut stream: Stream,
   attachment: PreparedAttachment,
   request: AttachParameters,
+  restart: Arc<RestartCoordinator>,
+  permit: MutationPermit,
+  initial_delivery_deadline: Instant,
 ) -> Result<(), ConnectionError> {
   let mut attachment_guard = attachment.guard(request.attachment_liveness_timeout);
-  let initial_delivery_deadline = initial_attachment_delivery_deadline();
 
   if attachment.attachment_leases.layout.owned_by_client
     && !apply_initial_resize(
@@ -1526,6 +1505,7 @@ async fn handle_attach(
       attachment.attachment_id.clone(),
       request.client_terminal_size.clone(),
       initial_delivery_deadline,
+      permit.clone(),
     )
     .await?
   {
@@ -1537,6 +1517,7 @@ async fn handle_attach(
     Arc::clone(&attachment.session),
     request.resume_from,
     initial_delivery_deadline,
+    permit,
   )
   .await?
   else {
@@ -1592,17 +1573,16 @@ async fn handle_attach(
     pending_checkpoint: false,
     protocol_version: request.protocol_version,
   };
-  let exit = drive_attachment(
+  let _exit = drive_attachment(
     live_attachment,
     attachment.session,
     attachment.attachment_id,
     request.attachment_liveness_timeout,
     Instant::now() + request.attachment_liveness_timeout,
+    restart,
+    &mut attachment_guard,
   )
   .await?;
-  if exit == AttachmentExit::Detached {
-    attachment_guard.close_now();
-  }
   Ok(())
 }
 
@@ -1640,8 +1620,9 @@ async fn apply_initial_resize(
   attachment_id: String,
   terminal_size: ctmux_proto::TerminalSize,
   deadline: Instant,
+  permit: MutationPermit,
 ) -> Result<bool, ConnectionError> {
-  let resize = tokio::task::spawn_blocking(move || session.resize(&attachment_id, terminal_size));
+  let resize = permit.run_blocking(move || session.resize(&attachment_id, terminal_size));
   match timeout_at(deadline, resize).await {
     Err(_) => Ok(false),
     Ok(result) => match result? {
@@ -1662,8 +1643,9 @@ async fn take_initial_snapshot(
   session: Arc<Terminal>,
   resume_from: Option<u64>,
   deadline: Instant,
+  permit: MutationPermit,
 ) -> Result<Option<AttachSnapshot>, ConnectionError> {
-  let snapshot = tokio::task::spawn_blocking(move || session.snapshot_for_attach(resume_from));
+  let snapshot = permit.run_blocking(move || session.snapshot_for_attach(resume_from));
   match timeout_at(deadline, snapshot).await {
     Err(_) => Ok(None),
     Ok(result) => match result? {
@@ -1884,6 +1866,8 @@ async fn drive_attachment(
   attachment_id: String,
   attachment_liveness_timeout: Duration,
   deadline: Instant,
+  restart: Arc<RestartCoordinator>,
+  attachment_guard: &mut AttachmentGuard,
 ) -> Result<AttachmentExit, ConnectionError> {
   let mut driver = AttachmentDriver {
     attachment,
@@ -1891,6 +1875,7 @@ async fn drive_attachment(
     attachment_id,
     attachment_liveness_timeout,
     deadline,
+    restart,
     pending_session_end: None,
     next_small_output_at: Instant::now(),
     output_flush_at: None,
@@ -1949,15 +1934,7 @@ async fn drive_attachment(
           return Ok(AttachmentExit::Disconnected);
         };
         if message == ClientMessage::Detach {
-          // Receipt of `detach` is authoritative even when its acknowledgement
-          // cannot cross a concurrently failing transport. The guard still
-          // closes the logical attachment immediately in either case.
-          let _acknowledgement = write_before_deadline(
-            &mut driver.attachment.writer,
-            &ServerMessage::Detached,
-            driver.deadline,
-          )
-          .await;
+          attachment_guard.detach(&mut driver.attachment.writer, driver.deadline).await;
           return Ok(AttachmentExit::Detached);
         }
         if !driver.process_client_message(message).await? {
@@ -2005,6 +1982,7 @@ struct AttachmentDriver {
   attachment_id: String,
   attachment_liveness_timeout: Duration,
   deadline: Instant,
+  restart: Arc<RestartCoordinator>,
   pending_session_end: Option<PendingSessionEnd>,
   next_small_output_at: Instant,
   output_flush_at: Option<Instant>,
@@ -2067,6 +2045,9 @@ impl AttachmentDriver {
     lease: LeaseKind,
     acquire: bool,
   ) -> Result<bool, ConnectionError> {
+    let Some(permit) = self.restart.admit_attached(self.deadline).await else {
+      return Ok(false);
+    };
     let previously_owned_input =
       lease == LeaseKind::Input && self.session.owns_input_lease(&self.attachment_id);
     let status = if acquire {
@@ -2080,6 +2061,13 @@ impl AttachmentDriver {
       // not look like a second acknowledgement to clients with queued intents.
       self.attachment.layout_lease_status = status.clone();
     }
+    if lease == LeaseKind::Input
+      && (self.attachment.request_command_line || self.attachment.request_running_command)
+      && previously_owned_input != owns_input
+    {
+      self.session.refresh_shell_state_for_visibility();
+    }
+    drop(permit);
     let written = write_before_deadline(
       &mut self.attachment.writer,
       &ServerMessage::LeaseStatus {
@@ -2090,12 +2078,6 @@ impl AttachmentDriver {
       self.deadline,
     )
     .await?;
-    if lease == LeaseKind::Input
-      && (self.attachment.request_command_line || self.attachment.request_running_command)
-      && previously_owned_input != owns_input
-    {
-      self.session.refresh_shell_state_for_visibility();
-    }
     Ok(written.is_some())
   }
 
@@ -2203,6 +2185,8 @@ impl AttachmentDriver {
         &self.attachment_id,
         self.attachment.protocol_version,
         message,
+        &self.restart,
+        self.deadline,
       ),
     )
     .await
@@ -2668,42 +2652,32 @@ async fn process_attach_input<W>(
   attachment_id: &str,
   protocol_version: ctl_core::protocol::ProtocolVersion,
   message: ClientMessage,
+  restart: &RestartCoordinator,
+  deadline: Instant,
 ) -> Result<bool, ConnectionError>
 where
   W: tokio::io::AsyncWrite + Unpin,
 {
   match message {
-    ClientMessage::Input { data } => {
-      let attachment_id = attachment_id.to_owned();
-      let result =
-        tokio::task::spawn_blocking(move || session.write_input(&attachment_id, &data)).await?;
-      if let Err(error) = result {
-        send_control_error(writer, &error).await?;
-      }
-    }
-    ClientMessage::Resize { terminal_size } => {
-      let attachment_id = attachment_id.to_owned();
-      let result =
-        tokio::task::spawn_blocking(move || session.resize(&attachment_id, terminal_size)).await?;
-      if let Err(error) = result {
-        send_control_error(writer, &error).await?;
-      }
-    }
-    ClientMessage::SetViewZoom { terminal_id } => {
-      process_view_zoom(
+    mutation @ (ClientMessage::Input { .. }
+    | ClientMessage::Resize { .. }
+    | ClientMessage::SetViewZoom { .. }
+    | ClientMessage::ResizePane { .. }
+    | ClientMessage::ResizeDivider { .. }
+    | ClientMessage::SwapPane { .. }
+    | ClientMessage::BreakPane { .. }) => {
+      let Some(permit) = restart.admit_attached(deadline).await else {
+        return Ok(false);
+      };
+      process_attach_mutation(
         writer,
         session,
         attachment_id,
         protocol_version,
-        terminal_id,
+        mutation,
+        permit,
       )
       .await?;
-    }
-    request @ (ClientMessage::ResizePane { .. } | ClientMessage::ResizeDivider { .. }) => {
-      process_pane_resize(writer, session, attachment_id, protocol_version, request).await?;
-    }
-    request @ (ClientMessage::SwapPane { .. } | ClientMessage::BreakPane { .. }) => {
-      process_pane_move(writer, session, attachment_id, protocol_version, request).await?;
     }
     ClientMessage::Heartbeat { nonce } => {
       let session_history = ctmux_proto::supports_session_statistics(protocol_version)
@@ -2731,17 +2705,87 @@ where
   Ok(true)
 }
 
+async fn process_attach_mutation<W>(
+  writer: &mut W,
+  session: Arc<Terminal>,
+  attachment_id: &str,
+  protocol_version: ctl_core::protocol::ProtocolVersion,
+  mutation: ClientMessage,
+  permit: MutationPermit,
+) -> Result<(), ConnectionError>
+where
+  W: tokio::io::AsyncWrite + Unpin,
+{
+  match mutation {
+    ClientMessage::Input { data } => {
+      let attachment_id = attachment_id.to_owned();
+      let result = permit
+        .run_blocking(move || session.write_input(&attachment_id, &data))
+        .await?;
+      if let Err(error) = result {
+        send_control_error(writer, &error).await?;
+      }
+    }
+    ClientMessage::Resize { terminal_size } => {
+      let attachment_id = attachment_id.to_owned();
+      let result = permit
+        .run_blocking(move || session.resize(&attachment_id, terminal_size))
+        .await?;
+      if let Err(error) = result {
+        send_control_error(writer, &error).await?;
+      }
+    }
+    ClientMessage::SetViewZoom { terminal_id } => {
+      process_view_zoom(
+        writer,
+        session,
+        attachment_id,
+        protocol_version,
+        terminal_id,
+        permit,
+      )
+      .await?;
+    }
+    request @ (ClientMessage::ResizePane { .. } | ClientMessage::ResizeDivider { .. }) => {
+      process_pane_resize(
+        writer,
+        session,
+        attachment_id,
+        protocol_version,
+        request,
+        permit,
+      )
+      .await?;
+    }
+    request @ (ClientMessage::SwapPane { .. } | ClientMessage::BreakPane { .. }) => {
+      process_pane_move(
+        writer,
+        session,
+        attachment_id,
+        protocol_version,
+        request,
+        permit,
+      )
+      .await?;
+    }
+    _ => unreachable!("only attached mutating requests reach this handler"),
+  }
+  Ok(())
+}
+
 async fn process_view_zoom<W>(
   writer: &mut W,
   session: Arc<Terminal>,
   attachment_id: &str,
   protocol_version: ctl_core::protocol::ProtocolVersion,
   terminal_id: Option<String>,
+  permit: MutationPermit,
 ) -> Result<(), ConnectionError>
 where
   W: tokio::io::AsyncWrite + Unpin,
 {
   if !ctmux_proto::supports_view_zoom(protocol_version) {
+    drop(permit);
     send_error(
       writer,
       ErrorCode::InvalidRequest,
@@ -2751,8 +2795,9 @@ where
     return Ok(());
   }
   let attachment_id = attachment_id.to_owned();
-  let result =
-    tokio::task::spawn_blocking(move || session.set_view_zoom(&attachment_id, terminal_id)).await?;
+  let result = permit
+    .run_blocking(move || session.set_view_zoom(&attachment_id, terminal_id))
+    .await?;
   match result {
     Ok(view) => {
       write_frame(
@@ -2788,6 +2833,7 @@ async fn process_pane_resize<W>(
   attachment_id: &str,
   protocol_version: ctl_core::protocol::ProtocolVersion,
   request: ClientMessage,
+  permit: MutationPermit,
 ) -> Result<(), ConnectionError>
 where
   W: tokio::io::AsyncWrite + Unpin,
@@ -2814,6 +2860,7 @@ where
       action: PaneResizeAction::Divider(divider),
     },
     _ => {
+      drop(permit);
       send_error(
         writer,
         ErrorCode::InvalidRequest,
@@ -2824,6 +2871,7 @@ where
     }
   };
   if !ctmux_proto::supports_pane_resize(protocol_version) {
+    drop(permit);
     send_error(
       writer,
       ErrorCode::InvalidRequest,
@@ -2835,6 +2883,7 @@ where
   let outcome = if matches!(&request.action, PaneResizeAction::Divider(_))
     && !ctmux_proto::supports_divider_resize(protocol_version)
   {
+    drop(permit);
     ctmux_proto::PaneResizeOutcome::Rejected {
       code: ErrorCode::InvalidRequest,
       message: "divider resize requires contract 1.1.17".into(),
@@ -2842,21 +2891,23 @@ where
   } else if request.request_id.is_empty()
     || request.request_id.len() > ctmux_proto::MAX_PANE_RESIZE_REQUEST_ID_BYTES
   {
+    drop(permit);
     ctmux_proto::PaneResizeOutcome::Rejected {
       code: ErrorCode::InvalidRequest,
       message: "pane resize request_id must contain 1 to 256 bytes".into(),
     }
   } else {
     let attachment_id = attachment_id.to_owned();
-    let result = tokio::task::spawn_blocking(move || match request.action {
-      PaneResizeAction::Pane {
-        terminal_id,
-        direction,
-        amount,
-      } => session.resize_pane(&attachment_id, &terminal_id, direction, amount),
-      PaneResizeAction::Divider(divider) => session.resize_divider(&attachment_id, &divider),
-    })
-    .await?;
+    let result = permit
+      .run_blocking(move || match request.action {
+        PaneResizeAction::Pane {
+          terminal_id,
+          direction,
+          amount,
+        } => session.resize_pane(&attachment_id, &terminal_id, direction, amount),
+        PaneResizeAction::Divider(divider) => session.resize_divider(&attachment_id, &divider),
+      })
+      .await?;
     match result {
       Ok(view) => ctmux_proto::PaneResizeOutcome::Applied {
         view: Box::new(view),
@@ -2889,6 +2940,7 @@ async fn process_pane_move<W>(
   attachment_id: &str,
   protocol_version: ctl_core::protocol::ProtocolVersion,
   request: ClientMessage,
+  permit: MutationPermit,
 ) -> Result<(), ConnectionError>
 where
   W: tokio::io::AsyncWrite + Unpin,
@@ -2905,11 +2957,13 @@ where
       name,
     } => (request_id, target, PaneMoveAction::Break { name }),
     _ => {
+      drop(permit);
       send_error(writer, ErrorCode::InvalidRequest, "expected pane move").await?;
       return Ok(());
     }
   };
   if !ctmux_proto::supports_pane_moves(protocol_version) {
+    drop(permit);
     send_error(
       writer,
       ErrorCode::InvalidRequest,
@@ -2920,31 +2974,32 @@ where
   }
   let outcome =
     if request_id.is_empty() || request_id.len() > ctmux_proto::MAX_PANE_MOVE_REQUEST_ID_BYTES {
+      drop(permit);
       ctmux_proto::PaneMoveOutcome::Rejected {
         code: ErrorCode::InvalidRequest,
         message: "pane move request_id must contain 1 to 256 bytes".into(),
       }
     } else {
       let attachment_id = attachment_id.to_owned();
-      let result = tokio::task::spawn_blocking(move || match action {
-        PaneMoveAction::Swap { previous } => session
-          .swap_pane(&attachment_id, &target, previous)
-          .map(|view| ctmux_proto::PaneMoveOutcome::Swapped {
-            view: Box::new(view),
-          })
-          .map_err(PaneMoveError::from),
-        PaneMoveAction::Break { name } => {
-          session
-            .break_pane(&attachment_id, &target, name)
-            .map(
-              |(view, source_view)| ctmux_proto::PaneMoveOutcome::Promoted {
+      let result =
+        permit
+          .run_blocking(move || match action {
+            PaneMoveAction::Swap { previous } => session
+              .swap_pane(&attachment_id, &target, previous)
+              .map(|view| ctmux_proto::PaneMoveOutcome::Swapped {
                 view: Box::new(view),
-                source_view: Box::new(source_view),
-              },
-            )
-        }
-      })
-      .await?;
+              })
+              .map_err(PaneMoveError::from),
+            PaneMoveAction::Break { name } => session
+              .break_pane(&attachment_id, &target, name)
+              .map(
+                |(view, source_view)| ctmux_proto::PaneMoveOutcome::Promoted {
+                  view: Box::new(view),
+                  source_view: Box::new(source_view),
+                },
+              ),
+          })
+          .await?;
       match result {
         Ok(outcome) => outcome,
         Err(error) => ctmux_proto::PaneMoveOutcome::Rejected {
@@ -3147,13 +3202,15 @@ struct AttachmentGuard {
 }
 
 impl AttachmentGuard {
-  fn close_now(&mut self) {
+  async fn detach(&mut self, writer: &mut OwnedWriteHalf, deadline: Instant) {
+    // Close the logical attachment even when the reply cannot reach the client.
     if self.active {
       self
         .session
         .close_attachment(&self.attachment_token, self.generation);
       self.active = false;
     }
+    let _acknowledgement = write_before_deadline(writer, &ServerMessage::Detached, deadline).await;
   }
 }
 
@@ -3192,13 +3249,21 @@ struct SocketGuard {
 
 #[cfg(unix)]
 struct EndpointStartupLock {
-  _file: std::fs::File,
+  #[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    allow(dead_code, reason = "owns the lifetime of the file lock")
+  )]
+  file: std::fs::File,
 }
 
 #[cfg(unix)]
 impl EndpointStartupLock {
   fn acquire(socket_path: &Path) -> io::Result<Self> {
-    use rustix::fs::{CWD, FlockOperation, Mode, OFlags, fchmod, flock, openat};
+    Self::acquire_with(socket_path, rustix::fs::FlockOperation::LockExclusive)
+  }
+
+  fn acquire_with(socket_path: &Path, operation: rustix::fs::FlockOperation) -> io::Result<Self> {
+    use rustix::fs::{CWD, Mode, OFlags, fchmod, flock, openat};
 
     let path = endpoint_startup_lock_path(socket_path);
     let file = std::fs::File::from(openat(
@@ -3207,9 +3272,9 @@ impl EndpointStartupLock {
       OFlags::CREATE | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::RDWR,
       Mode::RUSR | Mode::WUSR,
     )?);
-    flock(&file, FlockOperation::LockExclusive)?;
+    flock(&file, operation)?;
     fchmod(&file, Mode::RUSR | Mode::WUSR)?;
-    Ok(Self { _file: file })
+    Ok(Self { file })
   }
 }
 

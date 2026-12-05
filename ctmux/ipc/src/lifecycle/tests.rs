@@ -1,4 +1,5 @@
 use super::*;
+use crate::{HotreloadOutcome, HotreloadResult, HotreloadStatus};
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::UnixListener;
@@ -51,6 +52,14 @@ impl Drop for Fixture {
 }
 
 async fn handshake_reply(stream: &mut Stream, info: Option<&ComponentInfo>) {
+  handshake_reply_for(stream, info, crate::LOCAL_CONTROL_PROTOCOL_VERSION).await;
+}
+
+async fn handshake_reply_for(
+  stream: &mut Stream,
+  info: Option<&ComponentInfo>,
+  protocol_version: ctl_core::protocol::ProtocolVersion,
+) {
   assert!(matches!(
     crate::read_local_control_frame::<_, LocalControlClientMessage>(stream)
       .await
@@ -60,7 +69,7 @@ async fn handshake_reply(stream: &mut Stream, info: Option<&ComponentInfo>) {
   crate::write_local_control_frame(
     stream,
     &LocalControlServerMessage::HandshakeAccepted {
-      protocol_version: crate::LOCAL_CONTROL_PROTOCOL_VERSION,
+      protocol_version,
       protocols: info.map_or_else(
         || vec![crate::local_control_protocol_info()],
         |info| info.protocols.clone(),
@@ -70,6 +79,156 @@ async fn handshake_reply(stream: &mut Stream, info: Option<&ComponentInfo>) {
       build: info.map(|info| info.build.clone()),
       data_protocol_version: info.map(|_| ctmux_proto::PROTOCOL_VERSION),
     },
+  )
+  .await
+  .unwrap();
+}
+
+#[tokio::test]
+async fn hotreload_refuses_legacy_owner_before_sending_an_operation() {
+  let fixture = Fixture::new().await;
+  let listener = fixture.listener();
+  let legacy = crate::LOCAL_CONTROL_CONTRACT_V1_0_1;
+  let info = ComponentInfo {
+    build: fixture.info.build.clone(),
+    protocols: vec![
+      ctmux_proto::protocol_info(),
+      ProtocolInfo::new("ctmux_control", 1, legacy, &[legacy]),
+    ],
+  };
+  let server = async {
+    let (mut stream, _) = listener.accept().await.unwrap();
+    handshake_reply_for(&mut stream, Some(&info), legacy).await;
+    assert_eq!(
+      crate::read_local_control_frame::<_, LocalControlClientMessage>(&mut stream)
+        .await
+        .unwrap(),
+      None,
+    );
+  };
+  let prepare = fixture.client.prepare_hotreload(
+    fixture.client.executable.as_ref().unwrap().clone(),
+    &fixture.info,
+    "",
+  );
+  let (result, ()) = timeout(Duration::from_secs(5), async {
+    tokio::join!(prepare, server)
+  })
+  .await
+  .unwrap();
+  assert_eq!(result.unwrap_err().code(), "ctmuxd_hotreload_unsupported");
+  assert!(!fixture.root.join("spawned").exists());
+}
+
+#[tokio::test]
+async fn hotreload_checks_the_actual_successor_after_a_lost_acknowledgement() {
+  let receipt = exercise_hotreload(true).await.unwrap();
+  assert_eq!(receipt.pid, 42);
+  assert_eq!(receipt.previous_generation, 7);
+  assert_eq!(receipt.generation, 8);
+}
+
+#[tokio::test]
+async fn hotreload_rejects_the_wrong_successor_build() {
+  let error = exercise_hotreload(false).await.unwrap_err();
+  assert_eq!(error.code(), "ctmuxd_hotreload_unconfirmed");
+  assert!(
+    error
+      .to_string()
+      .contains("different generation, executable digest, or build")
+  );
+}
+
+async fn exercise_hotreload(replacement_applied: bool) -> Result<HotreloadReceipt, LifecycleError> {
+  let fixture = Fixture::new().await;
+  let listener = fixture.listener();
+  let executable = fixture.client.executable.as_ref().unwrap().clone();
+  let sha256 = PreparedExecutable::prepare(executable.clone(), &[])
+    .await
+    .unwrap()
+    .sha256_hex();
+  let previous_info = ComponentInfo {
+    build: ComponentBuildInfo {
+      dirty: !fixture.info.build.dirty,
+      ..fixture.info.build.clone()
+    },
+    protocols: fixture.info.protocols.clone(),
+  };
+  let server = async {
+    let initial = HotreloadStatus {
+      supported: true,
+      pid: 42,
+      instance_id: "fixture-owner".to_owned(),
+      generation: 7,
+      last_outcome: None,
+    };
+    hotreload_status_reply(&listener, &previous_info, initial.clone()).await;
+    let (mut stream, _) = listener.accept().await.unwrap();
+    handshake_reply(&mut stream, Some(&previous_info)).await;
+    let Some(LocalControlClientMessage::ActivateHotreload { request }) =
+      crate::read_local_control_frame(&mut stream).await.unwrap()
+    else {
+      panic!("expected one hotreload activation");
+    };
+    assert_eq!(request.expected_pid, initial.pid);
+    assert_eq!(request.expected_instance, initial.instance_id);
+    assert_eq!(request.expected_generation, initial.generation);
+    assert_eq!(request.sha256, sha256);
+    drop(stream);
+    let after = if replacement_applied {
+      &fixture.info
+    } else {
+      &previous_info
+    };
+    hotreload_status_reply(
+      &listener,
+      after,
+      HotreloadStatus {
+        generation: initial.generation + 1,
+        last_outcome: Some(HotreloadOutcome {
+          reload_id: request.reload_id,
+          result: HotreloadResult::Applied {
+            sha256: request.sha256,
+          },
+        }),
+        ..initial
+      },
+    )
+    .await;
+  };
+  let reload = async {
+    fixture
+      .client
+      .prepare_hotreload(executable, &fixture.info, &sha256)
+      .await?
+      .activate()
+      .await
+  };
+  let (receipt, ()) = timeout(Duration::from_secs(5), async {
+    tokio::join!(reload, server)
+  })
+  .await
+  .unwrap();
+  assert!(!fixture.root.join("spawned").exists());
+  receipt
+}
+
+async fn hotreload_status_reply(
+  listener: &UnixListener,
+  info: &ComponentInfo,
+  status: HotreloadStatus,
+) {
+  let (mut stream, _) = listener.accept().await.unwrap();
+  handshake_reply(&mut stream, Some(info)).await;
+  assert!(matches!(
+    crate::read_local_control_frame::<_, LocalControlClientMessage>(&mut stream)
+      .await
+      .unwrap(),
+    Some(LocalControlClientMessage::InspectHotreload)
+  ));
+  crate::write_local_control_frame(
+    &mut stream,
+    &LocalControlServerMessage::HotreloadStatus { status },
   )
   .await
   .unwrap();

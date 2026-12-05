@@ -1100,3 +1100,20 @@ video-only clients retain their negotiated behavior. The `ctream_sdk`,
 Every PR description must state its protocol changes, or **None** when there
 are no changes. Include the previous and new contracts and the compatibility
 impact. Keep PR titles brief; put protocol details in the description.
+
+## Ctmuxd hotreload
+
+Local hotreload advances `ctmux_control` from frozen `1.0.1` (build 1) to
+`1.1.2` (build 2). The daemon retains `1.0.1` with its existing cooperative
+restart and managed-session operations. Clients must negotiate `1.1.2` before
+sending `inspect_hotreload` or `activate_hotreload`.
+
+`inspect_hotreload` returns `hotreload_status` with availability, daemon PID,
+instance ID, executable generation, and the latest reload outcome. The
+`activate_hotreload` request pins that owner and generation and identifies the
+replacement executable and its SHA-256 digest. An accepted request can return
+`hotreload_accepted`. The client confirms activation over a new connection by
+checking the reload ID, same daemon identity, new generation, and replacement
+build and digest. macOS and Linux support activation. The `ctmux` data contract
+remains unchanged at `1.4.24` (build 24) with every previous published major-1
+contract retained. See [daemon hotreload](daemon-hotreload.md).

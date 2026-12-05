@@ -11,7 +11,11 @@ use std::path::{Path, PathBuf};
 #[derive(Debug)]
 pub struct Lease {
   // Close the lock before trying to delete the file on Windows.
-  _file: File,
+  #[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "owns the lifetime of the file lock")
+  )]
+  file: File,
   _path: LeaseFile,
   content_id: String,
 }
@@ -21,6 +25,15 @@ impl Lease {
   #[must_use]
   pub fn content_id(&self) -> &str {
     &self.content_id
+  }
+
+  /// Duplicates the held lock for a same-process exec handoff.
+  ///
+  /// # Errors
+  /// Returns an error if the descriptor cannot be duplicated.
+  #[cfg(unix)]
+  pub fn duplicate_lock(&self) -> io::Result<std::os::fd::OwnedFd> {
+    Ok(rustix::io::fcntl_dupfd_cloexec(&self.file, 3)?)
   }
 }
 
@@ -64,7 +77,7 @@ pub(super) fn retain(leases: &Path, id: &str) -> io::Result<Lease> {
     .open(&path)?;
   file.lock()?;
   Ok(Lease {
-    _file: file,
+    file,
     _path: LeaseFile(path),
     content_id: id.to_owned(),
   })
@@ -139,6 +152,16 @@ pub fn lease_current_executable() -> io::Result<Option<Lease>> {
     return lease_executable(&image);
   }
   Ok(lease)
+}
+
+/// Pins the managed installation containing a canonical executable path.
+/// Unmanaged executables do not need a lease.
+///
+/// # Errors
+/// Returns an error if the detected installation could not be retained.
+#[cfg(unix)]
+pub fn lease_resolved_executable(executable: &Path) -> io::Result<Option<Lease>> {
+  lease_executable(executable)
 }
 
 pub(super) fn lease_executable(executable: &Path) -> io::Result<Option<Lease>> {

@@ -1,33 +1,15 @@
 #[cfg(unix)]
-#[cfg_attr(
-  not(test),
-  expect(
-    dead_code,
-    reason = "private attachment checkpoint has no activation path yet"
-  )
-)]
 mod attachment_checkpoint;
-// The next handoff stage will connect this state boundary to daemon startup.
-#[cfg_attr(
-  not(test),
-  expect(dead_code, reason = "private checkpoint has no activation path yet")
-)]
+#[cfg(any(unix, test))]
 mod checkpoint;
 mod diagnostics;
-#[cfg(all(test, unix))]
-mod handoff;
+#[cfg(unix)]
+pub(crate) mod handoff;
 #[cfg(all(test, unix))]
 mod handoff_tests;
 mod path;
 pub(crate) mod presence;
 #[cfg(unix)]
-#[cfg_attr(
-  not(test),
-  expect(
-    dead_code,
-    reason = "private registry checkpoint has no activation path yet"
-  )
-)]
 mod registry_checkpoint;
 mod topology;
 #[cfg(unix)]
@@ -1605,6 +1587,10 @@ impl Default for SessionRegistry {
 }
 
 impl SessionManager {
+  pub(crate) fn instance_id(&self) -> &str {
+    &self.inner.instance_id
+  }
+
   pub fn new(
     runtime_directory: std::path::PathBuf,
     journal_capacity_bytes: usize,

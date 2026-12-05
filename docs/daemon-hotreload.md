@@ -1,9 +1,29 @@
 # Daemon hotreload investigation
 
-This investigation includes isolated executable-replacement experiments and
-terminal-state export APIs. Production hotreload commands and activation remain
-unimplemented. It accompanies [Proposal 0018](proposals/0018-daemon-hotreload.md).
-No production daemon was restarted or replaced during the investigation.
+Local ctmuxd supports same-PID executable replacement on macOS and Linux.
+This document records the command, the implementation boundaries, and the
+experiments behind [Proposal 0018](proposals/0018-daemon-hotreload.md).
+
+## Reload a running ctmuxd
+
+Run `ctlup hotreload ctmuxd` to activate the ctmuxd executable from the
+selected installed runtime. The command uses the default local ctmux endpoint.
+Use `ctlup hotreload ctmuxd --socket PATH` for a different endpoint, and add
+`--json` for a machine-readable receipt. The running daemon and the selected
+replacement must both support hotreload.
+
+The command verifies the selected executable against its installed manifest
+and pins the running daemon's PID, instance ID, and generation. On successful
+activation the replacement reports the same PID and instance ID, a new
+generation, and the verified build and digest for the reload ID. PTYs, shell
+processes, panes, and logical attachments survive. Client transports reconnect
+using their attachment tokens and applied output cursors.
+
+If native work cannot finish within the preparation deadline, ctmuxd reopens
+admission before closing client transports. A later failure that returns to the
+old image resumes its workers and admits client reconnects. Hotreload reports
+failures through the control endpoint. Cooperative restart remains a separate
+operation.
 
 ## Agreed behavior
 
@@ -85,12 +105,10 @@ transfers references to open file descriptions, not process parenthood.
 
 ## Clean implementation boundaries
 
-Exec is a suitable lifecycle primitive, but the current daemons are not ready
-for clean runtime restoration. Ctmuxd's Terminal combines semantic VT/history/
-attachment state, native PTY/child handles, and worker execution. Ctld similarly
-mixes connection policy, external resource ownership and in-progress relay work.
-Adding scattered snapshot hooks to these objects would make lifecycle changes
-fragile. First establish explicit private boundaries inside each existing daemon:
+Runtime restoration separates terminal state, native resource ownership, and
+the workers that use them. Ctmuxd follows these boundaries for terminal state,
+PTYs and children. A future ctld implementation needs the same separation for
+connection policy, external resources, and in-progress relay work.
 
 | Boundary | Owns | Responsibility |
 | --- | --- | --- |
@@ -156,10 +174,9 @@ For ctmuxd, export:
 AVT [dump_buffer](../ctmux/avt/src/terminal.rs) iterates the visible buffer view,
 not complete scrollback; inactive alternate-buffer content is not fully dumped.
 The dedicated [AVT runtime checkpoint](../ctmux/avt/README.md#runtime-checkpoints)
-now preserves both buffers, history and parser state without rendering controls.
-It is one component of the required daemon checkpoint. Partial UTF-8 input stays
-with the caller's decoder, and the daemon's separate physical/logical history,
-journal, registry, attachments and shell reporter state still need exports.
+preserves both buffers, history, and parser state. The daemon checkpoint combines
+it with the decoder's partial UTF-8 input, physical and logical history,
+journal, session registry, attachments, and shell reporter state.
 
 Rebuild mutexes, channels, notification caches and the Tokio runtime from semantic
 state. Do not try to serialize their old task identities. Re-register inherited
@@ -222,12 +239,11 @@ partial activation must report each resource's build/generation explicitly, not
 be called successful hotreload or complete rollback. An already-replaced helper
 cannot be atomically reverted by restoring only the broker.
 
-Proposed Rust client operations are `inspect`, `prepare_hotreload`, consumed
-`PreparedHotreload::activate`, and `inspect_hotreload(reload_id)`. Preparation
-owns an expiring owner-pinned stream, like existing maintenance APIs. The daemon
-CLI commands and ctl/desktop adapters call this library; no generic new daemon
-or arbitrary remote command dispatcher is needed. Exact wire fields/versions
-remain to be designed after the runtime proof.
+The ctmuxd lifecycle client exposes `inspect_hotreload`, `prepare_hotreload`,
+and `PreparedHotreload::activate`. Preparation owns an expiring stream to the
+running daemon. Activation sends the request once and verifies the outcome on
+a new connection using the reload ID. A missing acknowledgement triggers status
+inspection. Future ctld and remote adapters have their own control contracts.
 
 ## Failure boundaries
 
@@ -380,15 +396,15 @@ Reconnect deadlines use the same host's monotonic clock, so time spent in exec
 counts toward grace. Shell reporter handoff keeps the original FIFO, partial
 record, and pending report so the original shell hooks can continue writing.
 
-The fixture requests cutover after its client mutations have completed.
-Production activation still needs candidate verification, a daemon-wide
-admission barrier that waits for in-flight native work, and control-plane
-confirmation of the replacement build. The restore path is reached only by
-the test actor.
+The production coordinator closes mutation admission and waits for already
+admitted native work before going further. Each permit stays with its native
+operation if the connection or asynchronous joiner goes away. When admission
+drains, ctmuxd suspends attachments through ordinary transport teardown and
+parks workers before exporting state and enabling descriptor inheritance.
 
-### Coverage required before production
+### Isolated proof and remaining coverage
 
-Start with an isolated Unix PTY proof, not a production reload command:
+The isolated Unix PTY proof established the following sequence.
 
 1. Executable A owns one PTY and child with numbered output and nonce input.
 2. Quiesce at a committed boundary and exec distinguishable executable B.
@@ -402,12 +418,9 @@ The inherited-FD/child adapter is a safety boundary. Startup must only claim
 descriptors from a verified handoff and check their correspondence with the
 saved state before starting workers.
 
-Complete the ctmuxd admission and activation path before exposing the command
-to users. Separately prove checkpointable ctld
-forwarding and helper streams, VPN interest adoption,
-unchanged master identity, credential policy and actual broker/helper image
-replacement. Publish command
-capabilities only after these proofs pass.
+Ctld still needs checkpointable forwarding and helper streams, VPN interest
+adoption, unchanged master identity, credential policy, and actual broker and
+helper image replacement before advertising hotreload.
 
 Final tests must cover continuous output, partial writes, partial UTF-8/CSI/OSC/DCS,
 alternate-screen transitions, wrapped history, resize boundaries, multiple viewers,
@@ -416,7 +429,8 @@ concurrent reloads, mismatched descriptors/state, interrupted acknowledgments,
 pre-exec abort, safe exec-back and repeated update. A screen that looks the same
 or an installed new binary alone does not demonstrate hotreload.
 
-Protocol changes: none. The emulator/observer representation versions and private
-proof schema are independent of named client/daemon contracts; no production
-persistence format is introduced. Proposed control additions and their current
-contract baselines are recorded in Proposal 0018.
+The local `ctmux_control` contract advances to `1.1.2` (build 2) for hotreload
+inspection and activation, retaining `1.0.1` (build 1). The `ctmux` data contract
+and the ctld contracts are unchanged. The private checkpoint schema has its
+own version.
+See [protocol versioning](protocol-versioning.md#ctmuxd-hotreload).

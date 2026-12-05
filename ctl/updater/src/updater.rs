@@ -13,6 +13,8 @@ mod arguments;
 mod component;
 mod ctream;
 mod development;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod hotreload;
 #[cfg(any(unix, windows))]
 mod launcher;
 mod manager;
@@ -122,6 +124,8 @@ async fn run(arguments: Arguments) -> io::Result<i32> {
     Command::Init => wizard::run(&home).await?,
     Command::Install(options) => run_install(&home, &options).await?,
     Command::Update(options) => run_update(&home, &options).await?,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Command::Hotreload(options) => hotreload::run(&home, options).await?,
     Command::Default { selector, json } => selection::run(home, selector, json).await?,
     Command::Bundle { command } => component::run(&home, command).await?,
     Command::Ctream { command } => {

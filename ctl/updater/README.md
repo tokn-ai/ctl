@@ -29,6 +29,12 @@ Run `ctlup install updater --channel nightly` or `--channel stable` to select
 ctlup's own channel. Run `ctlup status updater` to see the selected build and
 `ctlup update updater` to follow that channel.
 
+On Linux and macOS, run `ctlup hotreload ctmuxd` after selecting the desired
+runtime. The running daemon must support hotreload. The new build takes over the
+same daemon PID and terminal sessions. Attached clients may reconnect briefly.
+Use `--socket PATH` for a custom daemon socket and `--json` for the verified build,
+daemon PID, and reload generation.
+
 For installation layouts and release channels, see the
 [component update guide](https://github.com/tokn-ai/ctl/blob/main/docs/component-updates.md).
 

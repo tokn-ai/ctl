@@ -9,6 +9,10 @@ use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "ctlup/hotreload.rs"]
+mod hotreload;
+
 struct Home(PathBuf);
 impl Home {
   fn new() -> Self {

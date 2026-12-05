@@ -304,6 +304,7 @@ impl RegistryCheckpoint {
     self.terminals.iter().map(|terminal| terminal.id.as_str())
   }
 
+  #[cfg(test)]
   pub(super) fn view_ids(&self) -> impl ExactSizeIterator<Item = &str> {
     self.sessions.iter().map(|session| session.view.id.as_str())
   }

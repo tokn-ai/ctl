@@ -36,12 +36,12 @@ zip.workspace = true
 [target.'cfg(unix)'.dev-dependencies]
 ctl-proto.workspace = true
 ctl-task-proto.workspace = true
-ctmux-ipc.workspace = true
 ctmux-proto.workspace = true
 flate2 = "1.1.11"
 tar = { version = "0.4.46", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
+ctmux-ipc.workspace = true
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]

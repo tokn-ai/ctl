@@ -1,4 +1,5 @@
 use std::{
+  io,
   path::{Path, PathBuf},
   process::Stdio,
   sync::OnceLock,
@@ -9,48 +10,79 @@ use ctl_task_proto::{
   ClientMessage, DesiredState, ExecutionMode, RunState, ServerMessage, TaskDefinition, TaskInfo,
 };
 use ctmux_ipc::{LocalControlClientMessage, LocalControlServerMessage, ManagedOperation};
+#[cfg(windows)]
+use interprocess::{
+  ConnectWaitMode,
+  local_socket::{ConnectOptions, GenericFilePath, ToFsName},
+};
 use tokio::{
   process::{Child, Command},
   sync::{Mutex, MutexGuard},
-  task::JoinHandle,
   time::{Instant, sleep, timeout},
 };
 use uuid::Uuid;
 
-// Each fixture embeds ctmuxd and owns real PTYs. Keep their lifetimes isolated,
-// as in ctmuxd's reconnect suite, including process shutdown and pipe cleanup.
+#[path = "interactive_task/ctmux_fixture.rs"]
+mod ctmux_fixture;
+use ctmux_fixture::CtmuxFixture;
+
+// Each fixture owns real PTYs. Keep their lifetimes isolated through process
+// shutdown and pipe cleanup.
 static PTY_TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 struct Fixture {
-  _pty_guard: MutexGuard<'static, ()>,
-  root: PathBuf,
   task_socket: PathBuf,
   ctmux_socket: PathBuf,
   taskd: Child,
-  ctmuxd: Option<JoinHandle<Result<(), ctmuxd::DaemonError>>>,
+  ctmuxd: Option<CtmuxFixture>,
   keepalive: Option<ctmux_ipc::Stream>,
+  root: FixtureDirectory,
+  #[cfg(unix)]
+  socket_root: FixtureDirectory,
+  _pty_guard: MutexGuard<'static, ()>,
+}
+
+struct FixtureDirectory(PathBuf);
+
+impl FixtureDirectory {
+  fn create(path: PathBuf) -> Self {
+    std::fs::create_dir_all(&path).unwrap();
+    Self(path)
+  }
+}
+
+impl Drop for FixtureDirectory {
+  fn drop(&mut self) {
+    let _ = std::fs::remove_dir_all(&self.0);
+  }
 }
 
 impl Fixture {
   async fn start() -> Self {
     let pty_guard = PTY_TEST_LOCK.get_or_init(|| Mutex::new(())).lock().await;
     let id = Uuid::new_v4().simple().to_string();
+    let root = FixtureDirectory::create(
+      Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/task-pty")
+        .join(&id),
+    );
+    // Unix socket addresses have a short platform limit. Keep them independent of the checkout path.
     #[cfg(unix)]
-    let root = PathBuf::from("/tmp").join(format!("task-pty-{}", &id[..8]));
-    #[cfg(windows)]
-    let root = std::env::temp_dir().join(format!("task-pty-{id}"));
+    let socket_root = FixtureDirectory::create(Path::new("/tmp").join(format!("task-pty-{id}")));
     #[cfg(unix)]
-    let (task_socket, ctmux_socket) = (root.join("task/task.sock"), root.join("ctmux/ctmux.sock"));
+    let (task_socket, ctmux_socket) = (socket_root.0.join("task/s"), socket_root.0.join("ctmux/s"));
     #[cfg(windows)]
     let (task_socket, ctmux_socket) = (
       PathBuf::from(format!(r"\\.\pipe\task-pty-{id}")),
       PathBuf::from(format!(r"\\.\pipe\ctmux-task-pty-{id}")),
     );
-    let ctmuxd = spawn_ctmux(ctmux_socket.clone());
+    let ctmuxd = CtmuxFixture::spawn(&ctmux_socket, &root.0.join("ctmux-data"));
     let keepalive = connect_ctmux(&ctmux_socket).await;
-    let taskd = launch_taskd(&root, &task_socket, &ctmux_socket).await;
+    let taskd = launch_taskd(&root.0, &task_socket, &ctmux_socket).await;
     Self {
       _pty_guard: pty_guard,
+      #[cfg(unix)]
+      socket_root,
       root,
       task_socket,
       ctmux_socket,
@@ -62,7 +94,7 @@ impl Fixture {
 
   async fn request(&self, request: ClientMessage) -> ServerMessage {
     timeout(Duration::from_secs(20), async {
-      let mut stream = ctl_task_ipc::connect(&self.task_socket).await.unwrap();
+      let mut stream = connect_fixture_socket(&self.task_socket).await.unwrap();
       ctl_task_proto::write_frame(
         &mut stream,
         &ClientMessage::Handshake {
@@ -99,7 +131,7 @@ impl Fixture {
           } else {
             vec![]
           },
-          working_directory: Some(self.root.to_string_lossy().into_owned()),
+          working_directory: Some(self.root.0.to_string_lossy().into_owned()),
           execution_mode: ExecutionMode::Interactive,
         },
       })
@@ -135,42 +167,59 @@ impl Fixture {
   }
 
   async fn relaunch_taskd(&mut self) {
-    self.taskd = launch_taskd(&self.root, &self.task_socket, &self.ctmux_socket).await;
+    self.taskd = launch_taskd(&self.root.0, &self.task_socket, &self.ctmux_socket).await;
+  }
+
+  async fn stop_taskd(&mut self) {
+    timeout(Duration::from_secs(15), self.taskd.kill())
+      .await
+      .expect("fixture task daemon did not stop")
+      .unwrap();
+  }
+
+  async fn stop_ctmux(&mut self) {
+    if let Some(mut daemon) = self.ctmuxd.take() {
+      if !daemon.is_finished() {
+        let control = ctmux_ipc::control_socket_path(&self.ctmux_socket).unwrap();
+        timeout(Duration::from_secs(15), async {
+          let stream = connect_fixture_socket(&control).await.unwrap();
+          ctmux_ipc::request_local_daemon_restart(stream)
+            .await
+            .unwrap();
+        })
+        .await
+        .expect("fixture ctmuxd did not acknowledge the restart request");
+      }
+      self.keepalive.take();
+      daemon.wait().await;
+    }
   }
 
   async fn close(mut self) {
-    self.taskd.kill().await.unwrap();
-    if let Some(daemon) = self.ctmuxd.take() {
-      if !daemon.is_finished() {
-        let control = ctmux_ipc::control_socket_path(&self.ctmux_socket).unwrap();
-        let stream = ctmux_ipc::connect_existing_daemon(&control).await.unwrap();
-        ctmux_ipc::request_local_daemon_restart(stream)
-          .await
-          .unwrap();
-      }
-      self.keepalive.take();
-      timeout(Duration::from_secs(15), daemon)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    }
-    std::fs::remove_dir_all(&self.root).unwrap();
+    self.stop_taskd().await;
+    self.stop_ctmux().await;
+    std::fs::remove_dir_all(&self.root.0).unwrap();
+    #[cfg(unix)]
+    std::fs::remove_dir_all(&self.socket_root.0).unwrap();
   }
 }
 
-fn spawn_ctmux(socket_path: PathBuf) -> JoinHandle<Result<(), ctmuxd::DaemonError>> {
-  tokio::spawn(ctmuxd::run(ctmuxd::DaemonConfig {
-    socket_path,
-    startup_idle_timeout: Duration::from_secs(30),
-    ..Default::default()
-  }))
+async fn connect_fixture_socket(path: &Path) -> io::Result<ctmux_ipc::Stream> {
+  #[cfg(unix)]
+  return tokio::net::UnixStream::connect(path).await;
+  #[cfg(windows)]
+  // A busy pipe otherwise leaves a blocking Windows wait alive after the test times out.
+  ConnectOptions::new()
+    .name(path.to_fs_name::<GenericFilePath>()?)
+    .wait_mode(ConnectWaitMode::Timeout(Duration::from_secs(2)))
+    .connect_tokio()
+    .await
 }
 
 async fn connect_ctmux(socket: &Path) -> ctmux_ipc::Stream {
   timeout(Duration::from_secs(10), async {
     loop {
-      if let Ok(mut stream) = ctmux_ipc::connect_existing_daemon(socket).await {
+      if let Ok(mut stream) = connect_fixture_socket(socket).await {
         // A replacement's pipe can connect before it can serve a handshake.
         // Readiness requires a protocol response, not just an open transport.
         let handshake = async {
@@ -207,6 +256,7 @@ async fn launch_taskd(root: &Path, socket: &Path, ctmux: &Path) -> Child {
     .arg(root.join("data"))
     .arg("--ctmux-socket")
     .arg(ctmux)
+    .env("CTL_DATA_DIR", root.join("task-data"))
     .kill_on_drop(true)
     .stdin(Stdio::null())
     .stdout(Stdio::null())
@@ -215,7 +265,7 @@ async fn launch_taskd(root: &Path, socket: &Path, ctmux: &Path) -> Child {
     .unwrap();
   let deadline = Instant::now() + Duration::from_secs(10);
   loop {
-    if ctl_task_ipc::connect(socket).await.is_ok() {
+    if connect_fixture_socket(socket).await.is_ok() {
       return child;
     }
     assert!(Instant::now() < deadline, "ctl-taskd did not start");
@@ -244,31 +294,30 @@ async fn managed(
   let run = task.active_run.as_ref().or(task.last_run.as_ref()).unwrap();
   let backend = run.interactive.as_ref().unwrap();
   let control = ctmux_ipc::control_socket_path(&fixture.ctmux_socket).unwrap();
-  let mut stream = ctmux_ipc::connect_existing_daemon(&control).await.unwrap();
-  ctmux_ipc::local_control_handshake(&mut stream)
+  timeout(Duration::from_secs(15), async {
+    let mut stream = connect_fixture_socket(&control).await.unwrap();
+    ctmux_ipc::local_control_handshake(&mut stream)
+      .await
+      .unwrap();
+    ctmux_ipc::write_local_control_frame(
+      &mut stream,
+      &LocalControlClientMessage::ManageSession {
+        expected_instance: if matches!(operation, ManagedOperation::Status) {
+          None
+        } else {
+          Some(backend.instance_id.clone())
+        },
+        task_id: task.task_id.clone(),
+        run_id: run.run_id.clone(),
+        operation,
+      },
+    )
     .await
     .unwrap();
-  ctmux_ipc::write_local_control_frame(
-    &mut stream,
-    &LocalControlClientMessage::ManageSession {
-      expected_instance: if matches!(operation, ManagedOperation::Status) {
-        None
-      } else {
-        Some(backend.instance_id.clone())
-      },
-      task_id: task.task_id.clone(),
-      run_id: run.run_id.clone(),
-      operation,
-    },
-  )
+    ctmux_ipc::read_local_control_frame(&mut stream).await
+  })
   .await
-  .unwrap();
-  timeout(
-    Duration::from_secs(15),
-    ctmux_ipc::read_local_control_frame(&mut stream),
-  )
-  .await
-  .unwrap()
+  .expect("fixture ctmuxd managed session request timed out")
   .unwrap()
   .unwrap()
 }
@@ -329,6 +378,40 @@ async fn input(stream: &mut ctmux_ipc::Stream, command: &str) {
   .unwrap();
 }
 
+async fn wait_for_shell(terminal: &mut ctmux_ipc::Stream) {
+  // Escape the underscore so the terminal's command echo cannot match the output.
+  let command = if cfg!(windows) {
+    "echo TASK_IO^_WORKS\r"
+  } else {
+    "echo TASK_IO\\_WORKS\r"
+  };
+  timeout(Duration::from_secs(15), async {
+    input(terminal, command).await;
+    let mut output = Vec::new();
+    loop {
+      if let ctmux_proto::ServerMessage::Output {
+        data, sequence_end, ..
+      } = ctmux_message(terminal).await
+      {
+        output.extend(data);
+        ctmux_proto::write_frame(
+          terminal,
+          &ctmux_proto::ClientMessage::PresentationApplied {
+            sequence: sequence_end,
+          },
+        )
+        .await
+        .unwrap();
+        if String::from_utf8_lossy(&output).contains("TASK_IO_WORKS") {
+          return;
+        }
+      }
+    }
+  })
+  .await
+  .expect("fixture shell did not read input and produce output");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interactive_task_recovers_the_same_session_and_restarts_explicitly() {
   let mut fixture = Fixture::start().await;
@@ -342,31 +425,11 @@ async fn interactive_task_recovers_the_same_session_and_restarts_explicitly() {
   let original_id = session_id(&started).to_owned();
   let original_run = started.active_run.as_ref().unwrap().run_id.clone();
   let mut terminal = attach(&fixture, &original_id).await;
-  input(&mut terminal, "echo TASK_IO_WORKS\r").await;
-  let mut output = Vec::new();
-  loop {
-    if let ctmux_proto::ServerMessage::Output {
-      data, sequence_end, ..
-    } = ctmux_message(&mut terminal).await
-    {
-      output.extend(data);
-      ctmux_proto::write_frame(
-        &mut terminal,
-        &ctmux_proto::ClientMessage::PresentationApplied {
-          sequence: sequence_end,
-        },
-      )
-      .await
-      .unwrap();
-      if String::from_utf8_lossy(&output).contains("TASK_IO_WORKS") {
-        break;
-      }
-    }
-  }
+  wait_for_shell(&mut terminal).await;
   drop(terminal);
-  fixture.taskd.kill().await.unwrap();
+  fixture.stop_taskd().await;
   // Simulate a crash after ctmuxd accepted creation but before ctl-taskd saved its reply.
-  let path = fixture.root.join("data/state.json");
+  let path = fixture.root.0.join("data/state.json");
   let mut stored: serde_json::Value =
     serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
   stored["tasks"][0]["active_run"]["state"] = "starting".into();
@@ -437,8 +500,10 @@ async fn ctmux_retains_exit_until_taskd_persists_it() {
       task: "shell".into(),
     })
     .await;
-  fixture.taskd.kill().await.unwrap();
+  fixture.keepalive.take();
   let mut terminal = attach(&fixture, session_id(&started)).await;
+  wait_for_shell(&mut terminal).await;
+  fixture.stop_taskd().await;
   input(
     &mut terminal,
     if cfg!(windows) {
@@ -448,29 +513,32 @@ async fn ctmux_retains_exit_until_taskd_persists_it() {
     },
   )
   .await;
-  let deadline = Instant::now() + Duration::from_secs(15);
-  loop {
-    let status = managed(&fixture, &started, ManagedOperation::Status).await;
-    if let LocalControlServerMessage::ManagedSession {
-      session: Some(session),
-      ..
-    } = status
-    {
-      if !session.running {
-        assert_eq!(session.exit_code, Some(7));
-        break;
+  timeout(Duration::from_secs(15), async {
+    loop {
+      if let ctmux_proto::ServerMessage::SessionEnded { exit_code, .. } =
+        ctmux_message(&mut terminal).await
+      {
+        assert_eq!(exit_code, Some(7));
+        return;
       }
-    } else {
-      panic!("{status:?}");
     }
-    assert!(Instant::now() < deadline);
-    sleep(Duration::from_millis(25)).await;
-  }
+  })
+  .await
+  .expect("fixture shell did not report its exit");
   drop(terminal);
-  fixture.keepalive.take();
+  let status = managed(&fixture, &started, ManagedOperation::Status).await;
+  let LocalControlServerMessage::ManagedSession {
+    session: Some(session),
+    ..
+  } = status
+  else {
+    panic!("lost the unacknowledged exit: {status:?}");
+  };
+  assert!(!session.running);
+  assert_eq!(session.exit_code, Some(7));
   sleep(Duration::from_millis(350)).await;
   assert!(
-    !fixture.ctmuxd.as_ref().unwrap().is_finished(),
+    !fixture.ctmuxd.as_mut().unwrap().is_finished(),
     "unacknowledged exit must retain ctmuxd"
   );
   fixture.relaunch_taskd().await;
@@ -485,11 +553,7 @@ async fn ctmux_retains_exit_until_taskd_persists_it() {
     .await;
   assert_eq!(finished.last_run.as_ref().unwrap().state, RunState::Failed);
   assert_eq!(finished.last_run.as_ref().unwrap().exit_code, Some(7));
-  timeout(Duration::from_secs(10), fixture.ctmuxd.take().unwrap())
-    .await
-    .unwrap()
-    .unwrap()
-    .unwrap();
+  fixture.ctmuxd.take().unwrap().wait().await;
   fixture.close().await;
 }
 
@@ -502,20 +566,16 @@ async fn replacing_ctmuxd_fails_the_old_run_without_creating_a_new_one() {
       task: "shell".into(),
     })
     .await;
-  fixture.taskd.kill().await.unwrap();
-  let control = ctmux_ipc::control_socket_path(&fixture.ctmux_socket).unwrap();
-  ctmux_ipc::request_local_daemon_restart(
-    ctmux_ipc::connect_existing_daemon(&control).await.unwrap(),
-  )
-  .await
-  .unwrap();
   fixture.keepalive.take();
-  timeout(Duration::from_secs(15), fixture.ctmuxd.take().unwrap())
-    .await
-    .unwrap()
-    .unwrap()
-    .unwrap();
-  fixture.ctmuxd = Some(spawn_ctmux(fixture.ctmux_socket.clone()));
+  let mut terminal = attach(&fixture, session_id(&started)).await;
+  wait_for_shell(&mut terminal).await;
+  drop(terminal);
+  fixture.stop_taskd().await;
+  fixture.stop_ctmux().await;
+  fixture.ctmuxd = Some(CtmuxFixture::spawn(
+    &fixture.ctmux_socket,
+    &fixture.root.0.join("ctmux-data"),
+  ));
   fixture.keepalive = Some(connect_ctmux(&fixture.ctmux_socket).await);
   fixture.relaunch_taskd().await;
   let finished = fixture.wait_for(|task| task.active_run.is_none()).await;
@@ -540,7 +600,7 @@ async fn replacing_ctmuxd_fails_the_old_run_without_creating_a_new_one() {
 async fn persisted_creation_intent_is_idempotent_and_retired_runs_stay_retired() {
   let mut fixture = Fixture::start().await;
   let mut task = fixture.create().await;
-  fixture.taskd.kill().await.unwrap();
+  fixture.stop_taskd().await;
   task.desired_state = DesiredState::Running;
   task.active_run = Some(ctl_task_proto::RunInfo {
     definition: Some(task.definition.clone()),
@@ -573,7 +633,7 @@ async fn persisted_creation_intent_is_idempotent_and_retired_runs_stay_retired()
     .instance_id = instance_id;
   let state = serde_json::json!({"schema_version": 1, "tasks": [task]});
   std::fs::write(
-    fixture.root.join("data/state.json"),
+    fixture.root.0.join("data/state.json"),
     serde_json::to_vec(&state).unwrap(),
   )
   .unwrap();

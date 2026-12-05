@@ -3,7 +3,7 @@ use eframe::egui;
 use std::{
   sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, RecvTimeoutError, SyncSender},
   },
   thread,
@@ -11,50 +11,126 @@ use std::{
 };
 
 pub(super) trait WindowState {
+  fn window(&self) -> Window;
+  fn set_window(&mut self, window: Window);
   fn is_viewing(&self) -> bool;
   fn logic(&mut self, ctx: &egui::Context);
   fn setup(&mut self, ui: &mut egui::Ui) -> Option<egui::ViewportBuilder>;
+  fn viewer_builder(&self, ctx: &egui::Context) -> Option<egui::ViewportBuilder>;
   fn viewer(&mut self, ui: &mut egui::Ui, class: egui::ViewportClass);
 }
 
-pub(super) struct App<V> {
-  state: Arc<Mutex<V>>,
+pub(super) type ViewerState = Arc<Mutex<dyn WindowState + Send>>;
+
+pub(super) fn setup_state(mut state: impl WindowState + Send + 'static) -> ViewerState {
+  state.set_window(Window::new());
+  Arc::new(Mutex::new(state))
 }
 
-impl<V: WindowState + Send + 'static> App<V> {
-  pub(super) fn new(state: V) -> Self {
-    Self {
-      state: Arc::new(Mutex::new(state)),
-    }
+#[derive(Default)]
+pub(super) struct Viewers {
+  active: Vec<ViewerState>,
+}
+
+impl Viewers {
+  pub(super) fn start(&mut self, state: ViewerState, ctx: &egui::Context) {
+    self.active.push(state);
+    // The new viewport hides the native panel on its first pass. Stop showing
+    // setup immediately so an intervening root pass cannot create another one.
+    ctx.data_mut(|data| data.insert_temp(setup_visible_id(), false));
   }
 
-  pub(super) fn is_viewing(&self) -> bool {
-    self.state.lock().unwrap().is_viewing()
+  #[cfg(test)]
+  pub(super) fn is_empty(&self) -> bool {
+    self.active.is_empty()
+  }
+
+  pub(super) fn clear(&mut self) {
+    self.active.clear();
   }
 
   pub(super) fn logic(&mut self, ctx: &egui::Context) {
-    self.state.lock().unwrap().logic(ctx);
+    for state in &self.active {
+      state.lock().unwrap().logic(ctx);
+    }
+    self.prune(ctx);
   }
 
-  pub(super) fn update_ui(&mut self, ui: &mut egui::Ui) {
-    let builder = self.state.lock().unwrap().setup(ui);
-    if let Some(builder) = builder {
-      // The viewer needs its own redraws while its setup window is hidden.
-      // The app owns the session so a retained viewport callback cannot keep it alive.
-      let state = Arc::downgrade(&self.state);
-      ui.ctx()
-        .show_viewport_deferred(viewer_id(), builder, move |ui, class| {
+  pub(super) fn show(&mut self, ctx: &egui::Context) {
+    self.prune(ctx);
+    for state in &self.active {
+      let (window, builder) = {
+        let state = state.lock().unwrap();
+        (state.window(), state.viewer_builder(ctx))
+      };
+      if let Some(builder) = builder {
+        // Closing a viewer drops its session even when eframe retains a callback.
+        let state = Arc::downgrade(state);
+        ctx.show_viewport_deferred(window.id(), builder, move |ui, class| {
           if let Some(state) = state.upgrade() {
             state.lock().unwrap().viewer(ui, class);
           }
         });
+      }
+    }
+  }
+
+  fn prune(&mut self, ctx: &egui::Context) {
+    let was_viewing = !self.active.is_empty();
+    self
+      .active
+      .retain(|state| state.lock().unwrap().is_viewing());
+    ctx.data_mut(|data| data.insert_temp(viewer_count_id(), self.active.len()));
+    if was_viewing && self.active.is_empty() && !setup_visible(ctx) {
+      show_setup(ctx);
     }
   }
 }
 
-impl<V: WindowState + Send + 'static> eframe::App for App<V> {
+pub(super) struct App {
+  create: Box<dyn Fn(&egui::Context) -> ViewerState>,
+  setup: Option<ViewerState>,
+  viewers: Viewers,
+}
+
+impl App {
+  pub(super) fn new<V>(create: impl Fn(&egui::Context) -> V + 'static) -> Self
+  where
+    V: WindowState + Send + 'static,
+  {
+    Self {
+      create: Box::new(move |ctx| setup_state(create(ctx))),
+      setup: None,
+      viewers: Viewers::default(),
+    }
+  }
+
+  fn update_ui(&mut self, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    if ctx.input(|input| input.viewport().close_requested()) {
+      self.setup = None;
+      self.viewers.clear();
+      return;
+    }
+    if setup_visible(&ctx) {
+      let setup = self.setup.get_or_insert_with(|| (self.create)(&ctx));
+      let started = setup.lock().unwrap().setup(ui).is_some();
+      if started {
+        self
+          .viewers
+          .start(self.setup.take().expect("started setup"), &ctx);
+      }
+    }
+    self.viewers.show(&ctx);
+  }
+}
+
+impl eframe::App for App {
   fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-    self.logic(ctx);
+    if let Some(setup) = &mut self.setup {
+      setup.lock().unwrap().logic(ctx);
+    }
+    self.viewers.logic(ctx);
   }
 
   fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -63,16 +139,30 @@ impl<V: WindowState + Send + 'static> eframe::App for App<V> {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Repaint(Arc<AtomicBool>);
+pub(super) struct Repaint {
+  window: Window,
+  viewing: Arc<AtomicBool>,
+}
 
 impl Repaint {
-  pub(super) fn set_viewing(&self, viewing: bool) {
-    self.0.store(viewing, Ordering::Relaxed);
+  pub(super) fn new(window: Window) -> Self {
+    Self {
+      window,
+      viewing: Arc::default(),
+    }
   }
 
-  fn viewport(&self) -> egui::ViewportId {
-    if self.0.load(Ordering::Relaxed) {
-      viewer_id()
+  pub(super) fn window(&self) -> Window {
+    self.window
+  }
+
+  pub(super) fn set_viewing(&self, viewing: bool) {
+    self.viewing.store(viewing, Ordering::Relaxed);
+  }
+
+  pub(super) fn viewport(&self) -> egui::ViewportId {
+    if self.viewing.load(Ordering::Relaxed) {
+      self.window.id()
     } else {
       egui::ViewportId::ROOT
     }
@@ -108,6 +198,7 @@ pub(super) fn capture_repaint(
   let (wake, pending) = mpsc::sync_channel(1);
   let ctx = ctx.clone();
   thread::spawn(move || {
+    let window = repaint.window();
     let mut retry = false;
     let mut first = true;
     #[cfg(target_os = "macos")]
@@ -129,11 +220,11 @@ pub(super) fn capture_repaint(
           }
           first = false;
           retry = cfg!(target_os = "macos")
-            && viewport == viewer_id()
+            && viewport == window.id()
             && capture == PendingCapture::Frame;
         }
         Err(RecvTimeoutError::Timeout) => {
-          retry = viewport == viewer_id() && capture() == PendingCapture::Frame;
+          retry = viewport == window.id() && capture() == PendingCapture::Frame;
           #[cfg(target_os = "macos")]
           if retry && !native_redraw_queued.swap(true, Ordering::Relaxed) {
             // A missed native redraw can leave egui coalescing later requests
@@ -141,8 +232,8 @@ pub(super) fn capture_repaint(
             let queued = Arc::clone(&native_redraw_queued);
             let repaint = repaint.clone();
             dispatch2::DispatchQueue::main().exec_async(move || {
-              if repaint.viewport() == viewer_id() {
-                super::macos_chrome::redraw_visible_viewer();
+              if repaint.viewport() == window.id() {
+                super::macos_chrome::redraw_visible_viewer(window);
               }
               queued.store(false, Ordering::Relaxed);
             });
@@ -211,16 +302,72 @@ pub const MIN_WINDOW: egui::Vec2 = egui::vec2(200.0, 140.0);
 const PREFERRED_WINDOW: egui::Vec2 = egui::vec2(1100.0, 720.0);
 const RESIZE_SETTLE: Duration = Duration::from_millis(120);
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Window(u64);
+
+impl Window {
+  pub(super) fn new() -> Self {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    Self(NEXT.fetch_add(1, Ordering::Relaxed))
+  }
+
+  pub(super) fn id(self) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("ctream_viewer", self.0))
+  }
+
+  #[cfg(any(target_os = "macos", test))]
+  pub(super) fn controls_id(self) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("ctream_viewer_controls", self.0))
+  }
+
+  pub(super) fn title(self) -> String {
+    self.numbered_title(super::chrome::VIEWER_TITLE)
+  }
+
+  #[cfg(any(target_os = "macos", test))]
+  pub(super) fn controls_title(self) -> String {
+    self.numbered_title(super::chrome::CONTROLS_TITLE)
+  }
+
+  fn numbered_title(self, title: &str) -> String {
+    if self.0 == 0 {
+      title.to_owned()
+    } else {
+      format!("{title} {}", self.0)
+    }
+  }
+
+  pub(super) fn hide_setup(self, ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(setup_visible_id(), false));
+    ctx.send_viewport_cmd_to(
+      egui::ViewportId::ROOT,
+      egui::ViewportCommand::Visible(false),
+    );
+    ctx.send_viewport_cmd_to(self.id(), egui::ViewportCommand::Focus);
+  }
+
+  pub(super) fn close_viewer(self, ctx: &egui::Context) {
+    ctx.send_viewport_cmd_to(self.id(), egui::ViewportCommand::Visible(false));
+    if ctx.data(|data| data.get_temp::<usize>(viewer_count_id()).unwrap_or(0)) <= 1 {
+      show_setup(ctx);
+    } else {
+      ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+  }
+}
+
+#[cfg(test)]
 pub(super) fn viewer_id() -> egui::ViewportId {
-  egui::ViewportId::from_hash_of("ctream_viewer")
+  Window::default().id()
 }
 
 pub(super) fn viewer_builder(
   ctx: &egui::Context,
+  window: Window,
   initial: Option<([u32; 2], f32)>,
 ) -> egui::ViewportBuilder {
   let builder = egui::ViewportBuilder::default()
-    .with_title(super::chrome::VIEWER_TITLE)
+    .with_title(window.title())
     .with_decorations(false)
     .with_min_inner_size(MIN_WINDOW)
     .with_active(true);
@@ -232,16 +379,20 @@ pub(super) fn viewer_builder(
   }
 }
 
-pub(super) fn hide_setup(ctx: &egui::Context) {
-  ctx.send_viewport_cmd_to(
-    egui::ViewportId::ROOT,
-    egui::ViewportCommand::Visible(false),
-  );
-  ctx.send_viewport_cmd_to(viewer_id(), egui::ViewportCommand::Focus);
+fn viewer_count_id() -> egui::Id {
+  egui::Id::unique("ctream_viewer_count")
 }
 
-pub(super) fn restore_setup(ctx: &egui::Context) {
-  ctx.send_viewport_cmd_to(viewer_id(), egui::ViewportCommand::Visible(false));
+fn setup_visible_id() -> egui::Id {
+  egui::Id::unique("ctream_main_panel_visible")
+}
+
+pub(super) fn setup_visible(ctx: &egui::Context) -> bool {
+  ctx.data(|data| data.get_temp(setup_visible_id()).unwrap_or(true))
+}
+
+pub(super) fn show_setup(ctx: &egui::Context) {
+  ctx.data_mut(|data| data.insert_temp(setup_visible_id(), true));
   ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
   ctx.send_viewport_cmd_to(
     egui::ViewportId::ROOT,
@@ -249,6 +400,18 @@ pub(super) fn restore_setup(ctx: &egui::Context) {
   );
   ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
   ctx.request_repaint_of(egui::ViewportId::ROOT);
+}
+
+#[cfg(test)]
+pub(super) fn run_headless(
+  ctx: &egui::Context,
+  input: egui::RawInput,
+  draw: impl FnMut(&mut egui::Ui),
+) -> egui::FullOutput {
+  let mut output = ctx.run_ui(input, draw);
+  // These tests inspect geometry and viewport commands without a GPU renderer.
+  output.textures_delta.clear();
+  output
 }
 
 fn aspect([width, height]: [u32; 2]) -> Option<f32> {
@@ -351,5 +514,102 @@ impl AspectResize {
       self.requested = Some(desired);
       ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(desired));
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[derive(Default)]
+  struct TestViewer {
+    window: Window,
+    viewing: bool,
+    opened: bool,
+  }
+
+  impl WindowState for TestViewer {
+    fn window(&self) -> Window {
+      self.window
+    }
+
+    fn set_window(&mut self, window: Window) {
+      self.window = window;
+    }
+
+    fn is_viewing(&self) -> bool {
+      self.viewing
+    }
+
+    fn logic(&mut self, _ctx: &egui::Context) {}
+
+    fn setup(&mut self, ui: &mut egui::Ui) -> Option<egui::ViewportBuilder> {
+      self.viewing = true;
+      self.viewer_builder(ui.ctx())
+    }
+
+    fn viewer_builder(&self, ctx: &egui::Context) -> Option<egui::ViewportBuilder> {
+      self.viewing.then(|| viewer_builder(ctx, self.window, None))
+    }
+
+    fn viewer(&mut self, ui: &mut egui::Ui, _class: egui::ViewportClass) {
+      if ui.input(|input| input.viewport().close_requested()) {
+        self.viewing = false;
+        self.window.close_viewer(ui.ctx());
+      } else if !std::mem::replace(&mut self.opened, true) {
+        self.window.hide_setup(ui.ctx());
+      }
+    }
+  }
+
+  #[test]
+  fn reopening_setup_starts_a_second_window_without_replacing_the_first() {
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(false);
+    let mut app = App::new(|_| TestViewer::default());
+    let frame =
+      |app: &mut App| run_headless(&ctx, egui::RawInput::default(), |ui| app.update_ui(ui));
+    let draw = |output: &egui::FullOutput, viewport_id, closing| {
+      let callback = output.viewport_output[&viewport_id]
+        .viewport_ui_cb
+        .as_ref()
+        .unwrap();
+      let mut input = egui::RawInput {
+        viewport_id,
+        ..Default::default()
+      };
+      let info = input.viewports.entry(viewport_id).or_default();
+      info.parent = Some(egui::ViewportId::ROOT);
+      if closing {
+        info.events.push(egui::ViewportEvent::Close);
+      }
+      run_headless(&ctx, input, |ui| callback(ui))
+    };
+
+    let root = frame(&mut app);
+    let first = app.viewers.active[0].lock().unwrap().window();
+    assert!(!setup_visible(&ctx));
+    draw(&root, first.id(), false);
+    assert_eq!(app.viewers.active.len(), 1);
+    frame(&mut app);
+    assert_eq!(app.viewers.active.len(), 1);
+
+    show_setup(&ctx);
+    assert!(setup_visible(&ctx));
+    let root = frame(&mut app);
+    let second = app.viewers.active[1].lock().unwrap().window();
+    assert_ne!(first.id(), second.id());
+    assert_ne!(first.controls_id(), second.controls_id());
+    assert_ne!(first.title(), second.title());
+    assert!(root.viewport_output.contains_key(&first.id()));
+    draw(&root, second.id(), false);
+
+    draw(&root, first.id(), true);
+    assert!(!setup_visible(&ctx));
+    let root = frame(&mut app);
+    assert_eq!(app.viewers.active.len(), 1);
+    assert_eq!(app.viewers.active[0].lock().unwrap().window(), second);
+    draw(&root, second.id(), true);
+    assert!(setup_visible(&ctx));
   }
 }

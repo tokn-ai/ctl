@@ -1,3 +1,4 @@
+use super::view::{self, Window};
 #[cfg(target_os = "macos")]
 use dispatch2::MainThreadBound;
 use eframe::egui::{self, Align, Pos2, Rect, ViewportCommand};
@@ -10,6 +11,7 @@ pub(super) const REVEAL_HEIGHT: f32 = 8.0;
 pub(super) const BAR_HEIGHT: f32 = 34.0;
 pub(super) const BUTTON_WIDTH: f32 = 40.0;
 const BUTTON_STRIP_WIDTH: f32 = 3.0 * BUTTON_WIDTH;
+const MAIN_PANEL_BUTTON_WIDTH: f32 = 28.0;
 const DEBUG_BUTTON_WIDTH: f32 = BUTTON_WIDTH;
 const AUDIO_BUTTON_WIDTH: f32 = 58.0;
 const TURN_BUTTON_WIDTH: f32 = 85.0;
@@ -35,6 +37,7 @@ pub(super) struct Status<'a> {
 impl Status<'_> {
   fn button_strip_width(self) -> f32 {
     BUTTON_STRIP_WIDTH
+      + MAIN_PANEL_BUTTON_WIDTH
       + if self.turn.is_some() {
         TURN_BUTTON_WIDTH
       } else {
@@ -83,6 +86,7 @@ impl Frame {
 
 #[derive(Default)]
 pub(super) struct Chrome {
+  window: Window,
   overlay_shown: bool,
   #[cfg(target_os = "macos")]
   attached: Option<MainThreadBound<super::macos_chrome::AttachedPanel>>,
@@ -93,13 +97,20 @@ pub(super) struct Chrome {
 }
 
 impl Chrome {
+  pub fn new(window: Window) -> Self {
+    Self {
+      window,
+      ..Self::default()
+    }
+  }
+
   pub fn show(&mut self, ui: &mut egui::Ui, status: Status<'_>) -> Frame {
     let ctx = ui.ctx().clone();
     let window = ctx.content_rect();
     #[cfg(test)]
     if let Some(hovered) = self.test_attached_hover {
       let action = hovered
-        .then(|| show_controls(&ctx, status, true, window.width(), true).action)
+        .then(|| show_controls(&ctx, self.window, status, true, window.width(), true).action)
         .flatten();
       let overlap = if hovered {
         self
@@ -144,7 +155,7 @@ impl Chrome {
       return Frame::new(Rect::NOTHING, resize);
     }
     let bar = bar.intersect(window);
-    let action = egui::Area::new(egui::Id::unique("ctream_title_overlay"))
+    let action = egui::Area::new(egui::Id::unique(("ctream_title_overlay", self.window.id())))
       .order(egui::Order::Foreground)
       .fixed_pos(bar.min)
       .default_size(bar.size())
@@ -170,7 +181,7 @@ impl Chrome {
     gesture_active: bool,
   ) -> Option<Frame> {
     let main = MainThreadMarker::new()?;
-    let viewer = super::macos_chrome::viewer()?;
+    let viewer = super::macos_chrome::viewer(self.window)?;
     let zoom = ctx.zoom_factor();
     let height = BAR_HEIGHT * zoom;
     let reveal = REVEAL_HEIGHT * zoom;
@@ -205,12 +216,19 @@ impl Chrome {
       width
     };
 
-    let controls = show_controls(ctx, status, false, width as f32 / zoom, opening);
+    let controls = show_controls(
+      ctx,
+      self.window,
+      status,
+      false,
+      width as f32 / zoom,
+      opening,
+    );
     if opening {
       let panel = viewer.attach_controls(height, min_width, ctx)?;
       self.attached = Some(MainThreadBound::new(panel, main));
     }
-    let panel = self.attached.as_ref()?.get(main);
+    let panel = self.attached.as_mut()?.get_mut(main);
     panel.sync_drag(maximized(ctx));
     panel.set_drag_bounds(
       f64::from(controls.drag_limit) * f64::from(zoom),
@@ -219,7 +237,10 @@ impl Chrome {
     let action = controls.action;
     let frame =
       Frame::new(panel.overlay_rect(ctx.content_rect()), Rect::NOTHING).apply(ctx, action);
-    if frame.close || matches!(action, Some(Action::Minimize)) {
+    if matches!(action, Some(Action::ShowMainPanel)) {
+      panel.skip_focus_restore();
+      self.dismiss();
+    } else if frame.close || matches!(action, Some(Action::Minimize)) {
       self.dismiss();
     } else {
       if action.is_some() {
@@ -254,6 +275,7 @@ enum Action {
   Drag,
   Minimize,
   Maximize(bool),
+  ShowMainPanel,
   ToggleDebug,
   ToggleAudio,
   ToggleTurn,
@@ -266,6 +288,10 @@ impl Action {
       Self::Drag => ViewportCommand::StartDrag,
       Self::Minimize => ViewportCommand::Minimized(true),
       Self::Maximize(maximized) => ViewportCommand::Maximized(maximized),
+      Self::ShowMainPanel => {
+        view::show_setup(ctx);
+        return false;
+      }
       Self::ToggleAudio | Self::ToggleDebug | Self::ToggleTurn => return false,
       Self::Close => return true,
     };
@@ -278,9 +304,9 @@ fn maximized(ctx: &egui::Context) -> bool {
   ctx.input(|input| input.viewport().maximized == Some(true))
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 pub(super) fn controls_id() -> egui::ViewportId {
-  egui::ViewportId::from_hash_of("ctream_floating_controls")
+  Window::default().controls_id()
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -294,6 +320,7 @@ struct ControlsFrame {
 #[cfg(any(target_os = "macos", test))]
 fn show_controls(
   ctx: &egui::Context,
+  window: Window,
   status: Status<'_>,
   draggable: bool,
   width: f32,
@@ -301,7 +328,7 @@ fn show_controls(
 ) -> ControlsFrame {
   let maximized = maximized(ctx);
   let mut builder = egui::ViewportBuilder::default()
-    .with_title(CONTROLS_TITLE)
+    .with_title(window.controls_title())
     .with_decorations(false)
     .with_resizable(false)
     .with_active(false)
@@ -312,7 +339,7 @@ fn show_controls(
       .with_clamp_size_to_monitor_size(false)
       .with_inner_size([width, BAR_HEIGHT]);
   }
-  ctx.show_viewport_immediate(controls_id(), builder, |panel, class| {
+  ctx.show_viewport_immediate(window.controls_id(), builder, |panel, class| {
     if class == egui::ViewportClass::EmbeddedWindow {
       return ControlsFrame::default();
     }
@@ -352,10 +379,14 @@ fn title_bar(
   draggable: bool,
 ) -> Option<Action> {
   let buttons_left = buttons_left(bounds, status);
-  let title = Rect::from_min_max(bounds.min, egui::pos2(buttons_left, bounds.bottom()));
-  let dragging = draggable && primary_press_in(ui.ctx(), title);
+  let title = Rect::from_min_max(
+    bounds.min,
+    egui::pos2(buttons_left.max(bounds.left()), bounds.bottom()),
+  );
+  let dragging = draggable && title.is_positive() && primary_press_in(ui.ctx(), title);
   ui.set_min_size(bounds.size());
-  ui.set_clip_rect(bounds.intersect(ui.clip_rect()));
+  let clip = bounds.intersect(ui.clip_rect());
+  ui.set_clip_rect(clip);
   ui.painter()
     .rect_filled(bounds, 0.0, ui.visuals().panel_fill);
   ui.painter().hline(
@@ -363,12 +394,14 @@ fn title_bar(
     bounds.bottom(),
     ui.visuals().widgets.noninteractive.bg_stroke,
   );
-  ui.scope_builder(
-    egui::UiBuilder::new()
-      .max_rect(title.shrink2(egui::vec2(10.0, 0.0)))
-      .layout(egui::Layout::left_to_right(Align::Center)),
-    |ui| show_status(ui, status),
-  );
+  if title.width() > 20.0 {
+    ui.scope_builder(
+      egui::UiBuilder::new()
+        .max_rect(title.shrink2(egui::vec2(10.0, 0.0)))
+        .layout(egui::Layout::left_to_right(Align::Center)),
+      |ui| show_status(ui, status),
+    );
+  }
   if control(ui, bounds, 2, "−", "Minimize") {
     return Some(Action::Minimize);
   }
@@ -388,8 +421,13 @@ fn title_bar(
   {
     return Some(Action::ToggleDebug);
   }
+  let optional_left = buttons_left + MAIN_PANEL_BUTTON_WIDTH;
+  let main_panel_right = title.right() + MAIN_PANEL_BUTTON_WIDTH;
+  // Keep the main panel button reachable when a narrow overlay clips the optional controls.
+  let optional_clip = Rect::from_min_max(egui::pos2(main_panel_right, bounds.top()), bounds.max);
+  ui.set_clip_rect(clip.intersect(optional_clip));
   if let Some(owned) = status.turn {
-    let bounds = button_slot(bounds, buttons_left + TURN_BUTTON_WIDTH, TURN_BUTTON_WIDTH);
+    let bounds = button_slot(bounds, optional_left + TURN_BUTTON_WIDTH, TURN_BUTTON_WIDTH);
     let button = ui.put(
       bounds,
       egui::Button::new(if owned { "Release turn" } else { "Take turn" }),
@@ -400,7 +438,7 @@ fn title_bar(
     }
   }
   if let Some(enabled) = status.audio {
-    let left = buttons_left
+    let left = optional_left
       + if status.turn.is_some() {
         TURN_BUTTON_WIDTH
       } else {
@@ -415,7 +453,34 @@ fn title_bar(
       return Some(Action::ToggleAudio);
     }
   }
+  ui.set_clip_rect(clip);
+  if main_panel_button(
+    ui,
+    button_slot(bounds, main_panel_right, MAIN_PANEL_BUTTON_WIDTH),
+  ) {
+    return Some(Action::ShowMainPanel);
+  }
   dragging.then_some(Action::Drag)
+}
+
+fn main_panel_button(ui: &mut egui::Ui, bounds: Rect) -> bool {
+  const LABEL: &str = "Show main panel";
+  let button = ui.put(bounds, egui::Button::new("")).on_hover_text(LABEL);
+  button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), LABEL));
+
+  let icon = Rect::from_center_size(button.rect.center(), egui::vec2(15.0, 13.0));
+  let ink = ui.style().interact(&button).fg_stroke.color;
+  let stroke = egui::Stroke::new(1.0, ink);
+  ui.painter()
+    .rect_stroke(icon, 2.0, stroke, egui::StrokeKind::Inside);
+  ui.painter().hline(icon.x_range(), icon.top() + 4.0, stroke);
+  ui.painter()
+    .vline(icon.left() + 5.0, icon.top() + 4.0..=icon.bottom(), stroke);
+
+  if button.clicked() {
+    button.surrender_focus();
+  }
+  button.clicked()
 }
 
 fn debug_button(ui: &mut egui::Ui, bounds: Rect, enabled: bool) -> bool {
@@ -548,4 +613,63 @@ fn resize_grip(ctx: &egui::Context, window: Rect, hovered: Option<Pos2>) -> Rect
 fn resize_grip(_ctx: &egui::Context, _window: Rect, _hovered: Option<Pos2>) -> Rect {
   // AppKit exposes native resize edges on resizable borderless windows.
   Rect::NOTHING
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn main_panel_button_focuses_root_without_sending_viewer_commands() {
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(false);
+    let window = Window::new();
+    view::run_headless(&ctx, egui::RawInput::default(), |ui| {
+      ui.ctx()
+        .show_viewport_deferred(window.id(), egui::ViewportBuilder::default(), |_, _| {});
+    });
+    let bounds = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, BAR_HEIGHT));
+    let status = Status {
+      text: "Connected",
+      error: false,
+      driver: None,
+      debug: Some(false),
+      audio: Some(false),
+      turn: Some(false),
+    };
+    let at = egui::pos2(
+      buttons_left(bounds, status) + MAIN_PANEL_BUTTON_WIDTH * 0.5,
+      BAR_HEIGHT * 0.5,
+    );
+    let frame = |events| {
+      let mut input = egui::RawInput {
+        viewport_id: window.id(),
+        focused: true,
+        screen_rect: Some(bounds),
+        events,
+        ..Default::default()
+      };
+      input.viewports.entry(window.id()).or_default().parent = Some(egui::ViewportId::ROOT);
+      view::run_headless(&ctx, input, |ui| {
+        let action = title_bar(ui, bounds, status, false, true);
+        let frame = Frame::new(bounds, Rect::NOTHING).apply(ui.ctx(), action);
+        assert!(!frame.close && !frame.toggle_debug && !frame.toggle_audio && !frame.toggle_turn);
+      })
+    };
+    let click = |pressed| egui::Event::PointerButton {
+      pos: at,
+      button: egui::PointerButton::Primary,
+      pressed,
+      modifiers: egui::Modifiers::NONE,
+    };
+
+    frame(vec![egui::Event::PointerMoved(at)]);
+    let pressed = frame(vec![click(true)]);
+    let released = frame(vec![click(false)]);
+    assert!(pressed.viewport_output[&window.id()].commands.is_empty());
+    assert!(released.viewport_output[&window.id()].commands.is_empty());
+    let root = &released.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(root.contains(&ViewportCommand::Visible(true)));
+    assert!(root.contains(&ViewportCommand::Focus));
+  }
 }

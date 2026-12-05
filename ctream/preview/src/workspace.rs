@@ -1,6 +1,5 @@
 use super::{
   SourceOptions, agent_sync, background, view,
-  welcome::Viewer,
   workspace_hosts::{Host, Workspace},
 };
 #[cfg(not(target_os = "macos"))]
@@ -37,38 +36,6 @@ impl Transport for Connection {
   }
 }
 
-enum Connected {
-  Agent(view::App<Viewer<Connection>>),
-  #[cfg(target_os = "macos")]
-  Macos(view::App<super::macos_local::Viewer>),
-}
-
-impl Connected {
-  fn is_viewing(&self) -> bool {
-    match self {
-      Self::Agent(viewer) => viewer.is_viewing(),
-      #[cfg(target_os = "macos")]
-      Self::Macos(viewer) => viewer.is_viewing(),
-    }
-  }
-
-  fn logic(&mut self, ctx: &egui::Context) {
-    match self {
-      Self::Agent(viewer) => viewer.logic(ctx),
-      #[cfg(target_os = "macos")]
-      Self::Macos(viewer) => viewer.logic(ctx),
-    }
-  }
-
-  fn update_ui(&mut self, ui: &mut egui::Ui) {
-    match self {
-      Self::Agent(viewer) => viewer.update_ui(ui),
-      #[cfg(target_os = "macos")]
-      Self::Macos(viewer) => viewer.update_ui(ui),
-    }
-  }
-}
-
 struct Connecting {
   host_name: String,
   stage: &'static str,
@@ -92,7 +59,8 @@ pub(super) struct Preview {
   host_error: Option<String>,
   connecting: Option<Connecting>,
   connect_error: Option<io::Error>,
-  connected: Option<(String, Connected)>,
+  connected: Option<(String, view::ViewerState)>,
+  viewers: view::Viewers,
 }
 
 impl Preview {
@@ -107,6 +75,7 @@ impl Preview {
       connecting: None,
       connect_error: None,
       connected: None,
+      viewers: view::Viewers::default(),
     };
     app.refresh(ctx);
     app
@@ -155,7 +124,12 @@ impl Preview {
     };
     self.connected = Some((
       name,
-      Connected::Agent(self.source.clone().viewer(connection, diagnostics, ctx)),
+      view::setup_state(
+        self
+          .source
+          .clone()
+          .setup(Arc::new(connection), diagnostics, ctx),
+      ),
     ));
   }
 
@@ -226,8 +200,8 @@ impl Preview {
           }
           #[cfg(target_os = "macos")]
           if ui.button("Capture a local window").clicked() {
-            let viewer = view::App::new(super::macos_local::Viewer::new(ui.ctx()));
-            self.connected = Some(("Local".into(), Connected::Macos(viewer)));
+            let viewer = view::setup_state(super::macos_local::Viewer::new(ui.ctx()));
+            self.connected = Some(("Local".into(), viewer));
           }
           let selected = self.selected_host().cloned();
           ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -297,13 +271,41 @@ impl Preview {
       });
     });
   }
+
+  fn show_setup(&mut self, ui: &mut egui::Ui) {
+    self.poll(ui.ctx());
+    if let Some((host, viewer)) = &self.connected {
+      let mut change_host = false;
+      egui::Panel::top("workspace_connection").show(ui, |ui| {
+        ui.horizontal(|ui| {
+          ui.strong(host.as_str());
+          change_host = ui.button("Change host").clicked();
+        });
+      });
+      if change_host {
+        self.connected = None;
+        self.connect_error = None;
+        self.refresh(ui.ctx());
+        ui.ctx().request_repaint();
+      } else {
+        let started = viewer.lock().unwrap().setup(ui).is_some();
+        if started {
+          let (_, viewer) = self.connected.take().expect("started viewer");
+          self.viewers.start(viewer, ui.ctx());
+        }
+      }
+    } else {
+      self.pick_host(ui);
+    }
+  }
 }
 
 impl eframe::App for Preview {
   fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-    if let Some((_, connected)) = &mut self.connected {
-      connected.logic(ctx);
+    if let Some((_, connected)) = &self.connected {
+      connected.lock().unwrap().logic(ctx);
     }
+    self.viewers.logic(ctx);
   }
 
   fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -313,32 +315,13 @@ impl eframe::App for Preview {
         let _ = connecting.finished.recv_timeout(Duration::from_millis(100));
       }
       self.connected = None;
+      self.viewers.clear();
       return;
     }
-    self.poll(ui.ctx());
-    let mut change_host = false;
-    if let Some((host, viewer)) = &mut self.connected {
-      if !viewer.is_viewing() {
-        egui::Panel::top("workspace_connection").show(ui, |ui| {
-          ui.horizontal(|ui| {
-            ui.strong(host.as_str());
-            change_host = ui.button("Change host").clicked();
-          });
-        });
-      }
-      if !change_host {
-        viewer.update_ui(ui);
-        return;
-      }
+    if view::setup_visible(ui.ctx()) {
+      self.show_setup(ui);
     }
-    self.connected = None;
-    if change_host {
-      self.connect_error = None;
-      self.refresh(ui.ctx());
-      ui.ctx().request_repaint();
-      return;
-    }
-    self.pick_host(ui);
+    self.viewers.show(ui.ctx());
   }
 }
 
@@ -388,6 +371,7 @@ mod tests {
         connecting: None,
         connect_error,
         connected: None,
+        viewers: view::Viewers::default(),
       };
       preview.refresh(&ctx);
       let (send, result) = mpsc::channel();

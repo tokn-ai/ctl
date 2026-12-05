@@ -218,6 +218,15 @@ fn artifact_directories(executable: &Path, target: Target) -> Vec<PathBuf> {
 }
 
 fn artifacts(executable: &Path, target: Target) -> io::Result<(PathBuf, Vec<Artifact>)> {
+  // A new connection uses the active managed bundle. An existing transport
+  // keeps the content-addressed remote path it received when it connected.
+  if let Some(active) = active_managed_preview(executable)?
+    && active != executable
+    && let Some(parent) = active.parent()
+    && let Some(artifacts) = artifacts_in(&target.directory(parent), target)?
+  {
+    return Ok(artifacts);
+  }
   let mut roots = artifact_directories(executable, target);
   // Keep bundled agents first. In a Cargo checkout a new debug build can be
   // newer than a leftover release build, or vice versa.
@@ -234,15 +243,6 @@ fn artifacts(executable: &Path, target: Target) -> io::Result<(PathBuf, Vec<Arti
     if let Some(artifacts) = artifacts_in(&root, target)? {
       return Ok(artifacts);
     }
-  }
-  // A development install can activate a new build while setup still runs
-  // from the previous generation. Look up the current selection on each try.
-  if let Some(active) = active_managed_preview(executable)?
-    && active != executable
-    && let Some(parent) = active.parent()
-    && let Some(artifacts) = artifacts_in(&target.directory(parent), target)?
-  {
-    return Ok(artifacts);
   }
   Err(missing_agent_error(target))
 }
@@ -696,14 +696,15 @@ mod tests {
   }
 
   #[cfg(unix)]
-  #[test]
-  fn managed_preview_rechecks_the_active_build_for_a_missing_agent() {
+  fn install_managed_build(
+    scratch: &Scratch,
+    agent: Option<&[u8]>,
+  ) -> ctl_bundle::ctream::Installation {
     use ctl_bundle::ctream::{
       BuildMetadata, install_development, native_target, viewer_executables,
     };
     use std::collections::BTreeMap;
 
-    let scratch = Scratch::new();
     let root = scratch.0.join(".tokn/ctl/ctlup/store/ctream");
     let mut inputs: BTreeMap<_, _> = viewer_executables(native_target().unwrap())
       .into_iter()
@@ -719,19 +720,28 @@ mod tests {
       built_at: None,
       channel: "local".into(),
     };
+    if let Some(bytes) = agent {
+      let target = Target::LinuxX64;
+      let agent = scratch.0.join(target.agent());
+      let helper = scratch.0.join("ctream-wayland-input");
+      fs::write(&agent, bytes).unwrap();
+      fs::write(&helper, b"matching helper").unwrap();
+      inputs.insert(target.relative_path(target.agent()), agent);
+      inputs.insert(target.relative_path("ctream-wayland-input"), helper);
+    }
+    install_development(&root, &inputs, &build).unwrap()
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn managed_preview_uses_the_active_agent_and_falls_back_for_a_missing_target() {
+    let scratch = Scratch::new();
     let target = Target::LinuxX64;
-    let original = install_development(&root, &inputs, &build).unwrap();
+    let original = install_managed_build(&scratch, None);
     let error = artifacts(&original.preview, target).err().unwrap();
     assert!(is_missing_agent(&error));
 
-    let agent = scratch.0.join(target.agent());
-    let helper = scratch.0.join("ctream-wayland-input");
-    fs::write(&agent, b"new agent").unwrap();
-    fs::write(&helper, b"matching helper").unwrap();
-    inputs.insert(target.relative_path(target.agent()), agent.clone());
-    inputs.insert(target.relative_path("ctream-wayland-input"), helper);
-    let current = install_development(&root, &inputs, &build).unwrap();
-
+    let current = install_managed_build(&scratch, Some(b"new agent"));
     let (path, files) = artifacts(&original.preview, target).unwrap();
     assert_eq!(
       path,
@@ -746,9 +756,14 @@ mod tests {
         .exists()
     );
 
-    fs::write(agent, b"another build").unwrap();
-    install_development(&root, &inputs, &build).unwrap();
-    // A viewer with its own agent keeps using that agent.
+    let latest = install_managed_build(&scratch, Some(b"another build"));
+    let (path, _) = artifacts(&current.preview, target).unwrap();
+    assert_eq!(
+      path,
+      target.directory(&latest.directory).join(target.agent())
+    );
+
+    install_managed_build(&scratch, None);
     let (path, _) = artifacts(&current.preview, target).unwrap();
     assert_eq!(
       path,
@@ -967,7 +982,7 @@ esac"#,
 
   #[cfg(target_os = "linux")]
   #[test]
-  fn saved_host_connection_uploads_once_then_reuses_verified_agent() {
+  fn saved_host_viewers_keep_their_agent_when_a_new_build_is_selected() {
     use std::{cell::RefCell, os::unix::fs::PermissionsExt as _};
     let scratch = Scratch::new();
     let store = scratch.0.join("agents");
@@ -989,41 +1004,47 @@ esac
     )
     .unwrap();
     fs::set_permissions(&ctl, fs::Permissions::from_mode(0o700)).unwrap();
-    let agent_dir = scratch.0.join("ctream-agents/x86_64-unknown-linux-musl");
-    fs::create_dir_all(&agent_dir).unwrap();
-    fs::write(
-      agent_dir.join("ctream-agent"),
-      r#"#!/bin/sh
+    let install = |build: &str| {
+      let script = format!(
+        r#"#!/bin/sh
 [ "$1" = 1.0.8 ] && [ "$2" = capture-drivers ] || exit 1
-printf '%s' '[{"id":"mock","name":"Mock","scopes":["display"],"systems":["x11"]}]'
-"#,
-    )
-    .unwrap();
+printf '%s' '[{{"id":"mock.{build}","name":"Mock","scopes":["display"],"systems":["x11"]}}]'
+"#
+      );
+      install_managed_build(&scratch, Some(script.as_bytes()))
+    };
+    let running = install("old");
     let workspace = Workspace::with_ctl(ctl);
     let host = Host {
       id: "fixture-id".into(),
       name: "Fixture".into(),
     };
     let cancelled = AtomicBool::new(false);
-    for expected_sync in [true, false] {
+    let connect = |expected_sync| {
       let statuses = RefCell::new(Vec::new());
-      let transport = connect_using(
-        &workspace,
-        &host,
-        &scratch.0.join("ctream-preview"),
-        &cancelled,
-        |status| statuses.borrow_mut().push(status),
-      )
+      let transport = connect_using(&workspace, &host, &running.preview, &cancelled, |status| {
+        statuses.borrow_mut().push(status)
+      })
       .unwrap();
-      let catalog = ctream_client::Client::new(transport)
-        .capture_catalog()
-        .unwrap();
-      assert_eq!(catalog[0].info.id, "mock");
       assert_eq!(
         statuses.borrow().contains(&"Syncing the agent…"),
         expected_sync
       );
-      assert_eq!(fs::read_dir(&store).unwrap().count(), 1);
-    }
+      ctream_client::Client::new(transport)
+    };
+    let first = connect(true);
+    assert_eq!(first.capture_catalog().unwrap()[0].info.id, "mock.old");
+    assert_eq!(
+      connect(false).capture_catalog().unwrap()[0].info.id,
+      "mock.old"
+    );
+    assert_eq!(fs::read_dir(&store).unwrap().count(), 1);
+
+    install("new");
+    let second = connect(true);
+    assert_eq!(second.capture_catalog().unwrap()[0].info.id, "mock.new");
+    // Opening another channel on the first viewer must still execute the old binary.
+    assert_eq!(first.capture_catalog().unwrap()[0].info.id, "mock.old");
+    assert_eq!(fs::read_dir(&store).unwrap().count(), 2);
   }
 }

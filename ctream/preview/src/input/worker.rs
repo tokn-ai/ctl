@@ -1,7 +1,6 @@
 //! An acknowledged native input call can wait on SSH, the host or the OS.
 //! Renderers only exchange bounded work and status with this worker.
 use super::{Forwarder, Sink, UnsupportedKey};
-use crate::view;
 use ctream_client::{geometry::ImageGeometry, transport::Cancellation};
 use eframe::egui::{self, Event, Modifiers};
 use std::{
@@ -65,6 +64,7 @@ impl Worker {
     mut input: Forwarder<S>,
     cancel: Cancellation,
     ctx: egui::Context,
+    viewport: egui::ViewportId,
   ) -> Self {
     let size = input.desktop_size();
     let queue = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
@@ -138,7 +138,7 @@ impl Worker {
           }
         }
         drop(q);
-        ctx.request_repaint_of(view::viewer_id());
+        ctx.request_repaint_of(viewport);
       }
     });
     Self {
@@ -284,7 +284,7 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::input::Input;
+  use crate::{input::Input, view};
   use ctream_client::{
     input::{Input as NativeInput, InputFormat},
     transport::Channel,
@@ -338,7 +338,7 @@ mod tests {
       }
     });
     let ctx = egui::Context::default();
-    let mut input = Input::new(control, Default::default(), &ctx);
+    let mut input = Input::new(control, Default::default(), &ctx, view::viewer_id());
     let image = crate::view::fit(
       egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320., 200.)),
       [320, 200],
@@ -421,7 +421,7 @@ mod tests {
     )
     .unwrap();
     let ctx = egui::Context::default();
-    let mut input = Input::new(control, Default::default(), &ctx);
+    let mut input = Input::new(control, Default::default(), &ctx, view::viewer_id());
     let (requests, seen) = mpsc::channel();
     let (allow, wait) = mpsc::channel();
     let server = std::thread::spawn(move || {

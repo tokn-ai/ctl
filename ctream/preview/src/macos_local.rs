@@ -153,7 +153,7 @@ impl Viewer {
     };
     let window = window_index.map(|index| &self.windows[index]);
     let result = if let Some(window) = window {
-      Capture::start_window(window, callback)
+      Capture::start_session_window(window, callback)
     } else {
       Capture::start(callback)
     };
@@ -260,7 +260,12 @@ impl Viewer {
             .as_ref()
             .map(|live| live.activity.publisher())
             .unwrap_or_default();
-          self.input = Some(input::Input::new(control, activity, ctx));
+          self.input = Some(input::Input::new(
+            control,
+            activity,
+            ctx,
+            self.window().id(),
+          ));
         }
         Ok(_) => {}
         Err(error) => self.input_error = Some(format!("View only: {error}")),
@@ -276,7 +281,7 @@ impl Viewer {
     self.viewing = false;
     self.opening = false;
     self.repaint.set_viewing(false);
-    view::restore_setup(ctx);
+    self.window().close_viewer(ctx);
   }
 
   fn show_setup(&mut self, ui: &mut egui::Ui) {
@@ -411,7 +416,7 @@ impl Viewer {
             .as_ref()
             .map(|l| l.activity.publisher())
             .unwrap_or_default();
-          self.opening_input = Some(crate::background_for(ctx, view::viewer_id(), move || {
+          self.opening_input = Some(crate::background_for(ctx, self.window().id(), move || {
             open_control(WindowIdentity { id, pid }, activity)
           }));
           None
@@ -421,13 +426,22 @@ impl Viewer {
       self.viewing = true;
       self.opening = true;
       self.size = view::AspectResize::default();
-      self.chrome = chrome::Chrome::default();
+      self.chrome = chrome::Chrome::new(self.window());
       ctx.request_repaint();
     }
   }
 }
 
 impl WindowState for Viewer {
+  fn window(&self) -> view::Window {
+    self.repaint.window()
+  }
+
+  fn set_window(&mut self, window: view::Window) {
+    self.chrome = chrome::Chrome::new(window);
+    self.repaint = view::Repaint::new(window);
+  }
+
   fn is_viewing(&self) -> bool {
     self.viewing
   }
@@ -452,12 +466,17 @@ impl WindowState for Viewer {
       self.poll(ui.ctx());
       self.show_setup(ui);
     }
+    self.viewer_builder(ui.ctx())
+  }
+
+  fn viewer_builder(&self, ctx: &egui::Context) -> Option<egui::ViewportBuilder> {
     if !self.viewing {
       return None;
     }
     let image_size = self.texture.as_ref()?.size().map(|v| v as u32);
     Some(view::viewer_builder(
-      ui.ctx(),
+      ctx,
+      self.window(),
       self.opening.then_some((image_size, 0.0)),
     ))
   }
@@ -488,7 +507,7 @@ impl WindowState for Viewer {
       return;
     }
     if self.opening {
-      view::hide_setup(&ctx);
+      self.window().hide_setup(&ctx);
       self.opening = false;
     }
     let Some(image_size) = self
@@ -579,6 +598,8 @@ mod tests {
       texture: Some(texture),
       ..Default::default()
     };
+    let window = view::Window::new();
+    viewer.set_window(window);
     let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
     for (events, visible) in [
       (Vec::new(), Some(false)),
@@ -587,14 +608,14 @@ mod tests {
       (vec![egui::Event::PointerGone], Some(false)),
     ] {
       let mut input = egui::RawInput {
-        viewport_id: view::viewer_id(),
+        viewport_id: window.id(),
         screen_rect: Some(bounds),
         focused: true,
         events,
         ..Default::default()
       };
       input.viewports.insert(
-        view::viewer_id(),
+        window.id(),
         egui::ViewportInfo {
           inner_rect: Some(bounds),
           outer_rect: Some(bounds),
@@ -642,6 +663,8 @@ mod tests {
       viewing: true,
       ..Default::default()
     };
+    let window = view::Window::new();
+    viewer.set_window(window);
     viewer.update.lock().unwrap().frame = Some(Frame {
       size: [1, 1],
       pixels: vec![255, 0, 0],
@@ -657,10 +680,10 @@ mod tests {
     assert!(viewer.texture.is_none());
     assert!(viewer.update.lock().unwrap().frame.is_some());
 
-    input.viewport_id = view::viewer_id();
+    input.viewport_id = window.id();
     input
       .viewports
-      .insert(view::viewer_id(), egui::ViewportInfo::default());
+      .insert(window.id(), egui::ViewportInfo::default());
     let mut output = ctx.run_ui(input, |ui| viewer.viewer(ui, egui::ViewportClass::Deferred));
     let uploaded = viewer.texture.as_ref().is_some_and(|texture| {
       output
@@ -687,10 +710,15 @@ mod tests {
       viewing: true,
       ..Default::default()
     };
+    let window = view::Window::new();
+    viewer.set_window(window);
     let retired = Arc::clone(&viewer.update);
     retired.lock().unwrap().end = Some(End::Finished);
     let output = ctx.run_logic(&egui::RawInput::default(), |ctx| viewer.logic(ctx));
     assert!(!viewer.is_viewing());
+    assert!(
+      output.viewport_commands[&window.id()].contains(&egui::ViewportCommand::Visible(false))
+    );
     assert!(
       output.viewport_commands[&egui::ViewportId::ROOT]
         .contains(&egui::ViewportCommand::Visible(true))

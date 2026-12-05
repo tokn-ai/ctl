@@ -1,4 +1,4 @@
-use super::chrome::{CONTROLS_TITLE, VIEWER_TITLE};
+use super::view::Window;
 use block2::RcBlock;
 use eframe::egui;
 use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
@@ -21,6 +21,7 @@ use placement::{keep_panel_visible, panel_frame, reveal_at};
 
 #[derive(Clone)]
 pub(super) struct ViewerWindow {
+  viewport: Window,
   application: Retained<NSApplication>,
   window: Retained<NSWindow>,
 }
@@ -30,6 +31,7 @@ pub(super) struct AttachedPanel {
   panel: Retained<NSWindow>,
   monitor: Retained<AnyObject>,
   drag: Rc<DragState>,
+  restore_focus_on_drop: bool,
 }
 
 const RESTORE_DRAG_DISTANCE: f64 = 4.0;
@@ -137,17 +139,20 @@ fn own_window(application: &NSApplication, title: &str) -> Option<Retained<NSWin
     .find(|window| *window.title() == *title)
 }
 
-pub(super) fn viewer() -> Option<ViewerWindow> {
+pub(super) fn viewer(viewport: Window) -> Option<ViewerWindow> {
   let application = NSApplication::sharedApplication(MainThreadMarker::new()?);
-  let window = own_window(&application, VIEWER_TITLE)?;
+  let window = own_window(&application, &viewport.title())?;
   Some(ViewerWindow {
+    viewport,
     application,
     window,
   })
 }
 
-pub(super) fn redraw_visible_viewer() {
-  let Some(viewer) = viewer() else { return };
+pub(super) fn redraw_visible_viewer(viewport: Window) {
+  let Some(viewer) = viewer(viewport) else {
+    return;
+  };
   let window = &viewer.window;
   if window.isVisible()
     && !window.isMiniaturized()
@@ -261,12 +266,12 @@ impl ViewerWindow {
     ctx: &egui::Context,
   ) -> Option<AttachedPanel> {
     let frame = self.panel_frame(height, min_width)?;
-    let panel = own_window(&self.application, CONTROLS_TITLE)?;
+    let panel = own_window(&self.application, &self.viewport.controls_title())?;
     let drag = Rc::new(DragState {
       minimum_width: Cell::new(f64::from(min_width)),
       ..Default::default()
     });
-    let monitor = monitor_drag(&self.window, &panel, &drag, ctx)?;
+    let monitor = monitor_drag(&self.window, &panel, &drag, self.viewport.id(), ctx)?;
     place_panel(&panel, frame);
     panel.setHasShadow(false);
     panel.setExcludedFromWindowsMenu(true);
@@ -288,6 +293,7 @@ impl ViewerWindow {
       panel,
       monitor,
       drag,
+      restore_focus_on_drop: true,
     })
   }
 }
@@ -306,13 +312,13 @@ fn monitor_drag(
   viewer: &Retained<NSWindow>,
   panel: &Retained<NSWindow>,
   drag: &Rc<DragState>,
+  viewport: egui::ViewportId,
   ctx: &egui::Context,
 ) -> Option<Retained<AnyObject>> {
   let mtm = MainThreadMarker::new()?;
   let viewer = viewer.clone();
   let panel = panel.clone();
   let drag = Rc::clone(drag);
-  let viewport = ctx.viewport_id();
   let ctx = ctx.clone();
   let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
     // AppKit supplies a live event on the main thread for this call.
@@ -490,6 +496,10 @@ impl AttachedPanel {
       self.viewer.window.makeKeyWindow();
     }
   }
+
+  pub(super) fn skip_focus_restore(&mut self) {
+    self.restore_focus_on_drop = false;
+  }
 }
 
 impl Drop for AttachedPanel {
@@ -499,10 +509,10 @@ impl Drop for AttachedPanel {
     unsafe {
       NSEvent::removeMonitor(&self.monitor);
     }
-    let panel_was_key = self.panel.isKeyWindow();
+    let restore_focus = self.restore_focus_on_drop && self.panel.isKeyWindow();
     self.viewer.window.removeChildWindow(&self.panel);
     self.panel.orderOut(None);
-    if panel_was_key && self.viewer.active() {
+    if restore_focus && self.viewer.active() {
       self.viewer.window.makeKeyWindow();
     }
   }

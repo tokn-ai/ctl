@@ -226,9 +226,10 @@ in the viewer. Input
 initialization failure is reported without discarding a usable capture stream.
 The viewer opens without a title bar. Hover at its top edge to reveal the
 window controls. Drag the bar to move the viewer, or use its minimize,
-maximize, and close buttons. **Show main panel** brings setup back so a second
-viewer can start while the first continues streaming. Closing a viewer releases
-its input and capture. Closing the last viewer also brings setup back. On macOS
+maximize, and close buttons. **Main panel** is always available below the video
+and brings setup back so a second viewer can start while the first continues
+streaming. Closing a viewer releases its input and capture. Closing the last
+viewer also brings setup back. On macOS
 the controls use the widest fully visible span above the viewer across the
 available displays. The bar uses any available headroom before overlapping
 the top of the content, and stays inside when there is no room above. It can
@@ -382,7 +383,7 @@ terminal or connect the host in ctl first.
    over the saved route, and verifies it can launch before loading sources.
 2. Choose the capture driver and source and check its live preview. Click
    **Start** to open the viewer and enable control for supported sources.
-3. Hover at the top of a viewer and choose **Show main panel** to connect to the
+3. Choose **Main panel** below the video to connect to the
    same host or another one. Each new saved-host connection uses the active
    managed agent build for the target, with the running viewer's bundled build
    available as a fallback. Existing viewers keep their verified remote agent

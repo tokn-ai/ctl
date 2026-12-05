@@ -107,8 +107,8 @@ fn main() -> eframe::Result<()> {
     viewport: egui::ViewportBuilder::default()
       .with_title(title)
       .with_decorations(false)
-      .with_inner_size([640.0, 360.0])
-      .with_min_inner_size([200.0, 140.0])
+      .with_inner_size([640.0, 360.0 + chrome::MAIN_PANEL_HEIGHT])
+      .with_min_inner_size(view::MIN_WINDOW)
       .with_position([180.0, 180.0]),
     ..Default::default()
   };

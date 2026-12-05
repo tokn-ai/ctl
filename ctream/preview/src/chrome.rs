@@ -9,9 +9,9 @@ use std::time::Duration;
 
 pub(super) const REVEAL_HEIGHT: f32 = 8.0;
 pub(super) const BAR_HEIGHT: f32 = 34.0;
+pub(super) const MAIN_PANEL_HEIGHT: f32 = 28.0;
 pub(super) const BUTTON_WIDTH: f32 = 40.0;
 const BUTTON_STRIP_WIDTH: f32 = 3.0 * BUTTON_WIDTH;
-const MAIN_PANEL_BUTTON_WIDTH: f32 = 28.0;
 const DEBUG_BUTTON_WIDTH: f32 = BUTTON_WIDTH;
 const AUDIO_BUTTON_WIDTH: f32 = 58.0;
 const TURN_BUTTON_WIDTH: f32 = 85.0;
@@ -37,7 +37,6 @@ pub(super) struct Status<'a> {
 impl Status<'_> {
   fn button_strip_width(self) -> f32 {
     BUTTON_STRIP_WIDTH
-      + MAIN_PANEL_BUTTON_WIDTH
       + if self.turn.is_some() {
         TURN_BUTTON_WIDTH
       } else {
@@ -105,6 +104,7 @@ impl Chrome {
   }
 
   pub fn show(&mut self, ui: &mut egui::Ui, status: Status<'_>) -> Frame {
+    self.show_main_panel(ui);
     let ctx = ui.ctx().clone();
     let window = ctx.content_rect();
     #[cfg(test)]
@@ -172,6 +172,36 @@ impl Chrome {
     self.attached.take();
   }
 
+  fn show_main_panel(&mut self, ui: &mut egui::Ui) {
+    let clicked = egui::Panel::bottom(("ctream_main_panel", self.window.id()))
+      .exact_size(MAIN_PANEL_HEIGHT)
+      .resizable(false)
+      .show_separator_line(false)
+      .frame(
+        egui::Frame::new()
+          .fill(ui.visuals().panel_fill)
+          .inner_margin(egui::Margin::symmetric(8, 0)),
+      )
+      .show(ui, |ui| {
+        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+          // Keep Tab available to the remote desktop while the footer is visible.
+          ui.add(egui::Button::new("Main panel").sense(egui::Sense::CLICK))
+            .on_hover_text("Show main panel")
+            .clicked()
+        })
+        .inner
+      })
+      .inner;
+    if clicked {
+      #[cfg(target_os = "macos")]
+      if let (Some(panel), Some(main)) = (&mut self.attached, MainThreadMarker::new()) {
+        panel.get_mut(main).skip_focus_restore();
+      }
+      self.dismiss();
+      view::show_setup(ui.ctx());
+    }
+  }
+
   #[cfg(target_os = "macos")]
   fn show_macos(
     &mut self,
@@ -237,10 +267,7 @@ impl Chrome {
     let action = controls.action;
     let frame =
       Frame::new(panel.overlay_rect(ctx.content_rect()), Rect::NOTHING).apply(ctx, action);
-    if matches!(action, Some(Action::ShowMainPanel)) {
-      panel.skip_focus_restore();
-      self.dismiss();
-    } else if frame.close || matches!(action, Some(Action::Minimize)) {
+    if frame.close || matches!(action, Some(Action::Minimize)) {
       self.dismiss();
     } else {
       if action.is_some() {
@@ -275,7 +302,6 @@ enum Action {
   Drag,
   Minimize,
   Maximize(bool),
-  ShowMainPanel,
   ToggleDebug,
   ToggleAudio,
   ToggleTurn,
@@ -288,10 +314,6 @@ impl Action {
       Self::Drag => ViewportCommand::StartDrag,
       Self::Minimize => ViewportCommand::Minimized(true),
       Self::Maximize(maximized) => ViewportCommand::Maximized(maximized),
-      Self::ShowMainPanel => {
-        view::show_setup(ctx);
-        return false;
-      }
       Self::ToggleAudio | Self::ToggleDebug | Self::ToggleTurn => return false,
       Self::Close => return true,
     };
@@ -421,13 +443,10 @@ fn title_bar(
   {
     return Some(Action::ToggleDebug);
   }
-  let optional_left = buttons_left + MAIN_PANEL_BUTTON_WIDTH;
-  let main_panel_right = title.right() + MAIN_PANEL_BUTTON_WIDTH;
-  // Keep the main panel button reachable when a narrow overlay clips the optional controls.
-  let optional_clip = Rect::from_min_max(egui::pos2(main_panel_right, bounds.top()), bounds.max);
-  ui.set_clip_rect(clip.intersect(optional_clip));
+  let mut left = buttons_left;
   if let Some(owned) = status.turn {
-    let bounds = button_slot(bounds, optional_left + TURN_BUTTON_WIDTH, TURN_BUTTON_WIDTH);
+    left += TURN_BUTTON_WIDTH;
+    let bounds = button_slot(bounds, left, TURN_BUTTON_WIDTH);
     let button = ui.put(
       bounds,
       egui::Button::new(if owned { "Release turn" } else { "Take turn" }),
@@ -438,12 +457,6 @@ fn title_bar(
     }
   }
   if let Some(enabled) = status.audio {
-    let left = optional_left
-      + if status.turn.is_some() {
-        TURN_BUTTON_WIDTH
-      } else {
-        0.0
-      };
     let button = ui.put(
       button_slot(bounds, left + AUDIO_BUTTON_WIDTH, AUDIO_BUTTON_WIDTH),
       egui::Button::new("Audio").selected(enabled),
@@ -453,34 +466,7 @@ fn title_bar(
       return Some(Action::ToggleAudio);
     }
   }
-  ui.set_clip_rect(clip);
-  if main_panel_button(
-    ui,
-    button_slot(bounds, main_panel_right, MAIN_PANEL_BUTTON_WIDTH),
-  ) {
-    return Some(Action::ShowMainPanel);
-  }
   dragging.then_some(Action::Drag)
-}
-
-fn main_panel_button(ui: &mut egui::Ui, bounds: Rect) -> bool {
-  const LABEL: &str = "Show main panel";
-  let button = ui.put(bounds, egui::Button::new("")).on_hover_text(LABEL);
-  button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), LABEL));
-
-  let icon = Rect::from_center_size(button.rect.center(), egui::vec2(15.0, 13.0));
-  let ink = ui.style().interact(&button).fg_stroke.color;
-  let stroke = egui::Stroke::new(1.0, ink);
-  ui.painter()
-    .rect_stroke(icon, 2.0, stroke, egui::StrokeKind::Inside);
-  ui.painter().hline(icon.x_range(), icon.top() + 4.0, stroke);
-  ui.painter()
-    .vline(icon.left() + 5.0, icon.top() + 4.0..=icon.bottom(), stroke);
-
-  if button.clicked() {
-    button.surrender_focus();
-  }
-  button.clicked()
 }
 
 fn debug_button(ui: &mut egui::Ui, bounds: Rect, enabled: bool) -> bool {
@@ -620,7 +606,7 @@ mod tests {
   use super::*;
 
   #[test]
-  fn main_panel_button_focuses_root_without_sending_viewer_commands() {
+  fn main_panel_stays_visible_without_hover_and_focuses_only_root() {
     let ctx = egui::Context::default();
     ctx.set_embed_viewports(false);
     let window = Window::new();
@@ -628,7 +614,7 @@ mod tests {
       ui.ctx()
         .show_viewport_deferred(window.id(), egui::ViewportBuilder::default(), |_, _| {});
     });
-    let bounds = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, BAR_HEIGHT));
+    let bounds = Rect::from_min_size(Pos2::ZERO, view::MIN_WINDOW);
     let status = Status {
       text: "Connected",
       error: false,
@@ -637,11 +623,9 @@ mod tests {
       audio: Some(false),
       turn: Some(false),
     };
-    let at = egui::pos2(
-      buttons_left(bounds, status) + MAIN_PANEL_BUTTON_WIDTH * 0.5,
-      BAR_HEIGHT * 0.5,
-    );
-    let frame = |events| {
+    let at = egui::pos2(36.0, bounds.bottom() - MAIN_PANEL_HEIGHT * 0.5);
+    let mut chrome = Chrome::new(window);
+    let mut frame = |events| {
       let mut input = egui::RawInput {
         viewport_id: window.id(),
         focused: true,
@@ -651,9 +635,13 @@ mod tests {
       };
       input.viewports.entry(window.id()).or_default().parent = Some(egui::ViewportId::ROOT);
       view::run_headless(&ctx, input, |ui| {
-        let action = title_bar(ui, bounds, status, false, true);
-        let frame = Frame::new(bounds, Rect::NOTHING).apply(ui.ctx(), action);
+        let frame = chrome.show(ui, status);
         assert!(!frame.close && !frame.toggle_debug && !frame.toggle_audio && !frame.toggle_turn);
+        assert_eq!(frame.pointer_regions[0], Rect::NOTHING);
+        assert_eq!(
+          ui.available_rect_before_wrap().bottom(),
+          bounds.bottom() - MAIN_PANEL_HEIGHT
+        );
       })
     };
     let click = |pressed| egui::Event::PointerButton {
@@ -663,6 +651,11 @@ mod tests {
       modifiers: egui::Modifiers::NONE,
     };
 
+    let resting = frame(Vec::new());
+    assert!(resting.shapes.iter().any(|shape| matches!(
+      &shape.shape,
+      egui::epaint::Shape::Text(text) if text.galley.text() == "Main panel"
+    )));
     frame(vec![egui::Event::PointerMoved(at)]);
     let pressed = frame(vec![click(true)]);
     let released = frame(vec![click(false)]);

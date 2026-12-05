@@ -600,7 +600,8 @@ mod tests {
     };
     let window = view::Window::new();
     viewer.set_window(window);
-    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
+    let video_bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
+    let bounds = video_bounds.with_max_y(video_bounds.bottom() + chrome::MAIN_PANEL_HEIGHT);
     for (events, visible) in [
       (Vec::new(), Some(false)),
       (vec![egui::Event::PointerMoved(egui::pos2(80.0, 3.0))], None),
@@ -635,7 +636,7 @@ mod tests {
           _ => None,
         })
         .expect("local video must remain drawn");
-      assert_eq!(video, bounds);
+      assert_eq!(video, video_bounds);
       let controls = output.shapes.iter().any(|shape| {
         matches!(&shape.shape,
         egui::epaint::Shape::Text(text) if text.galley.text() == chrome::VIEWER_TITLE)

@@ -22,6 +22,15 @@ pub struct ProcessIdentity {
   pub start_time: u64,
 }
 
+/// Reads a PID's birth identity, including an exited child awaiting reaping.
+///
+/// # Errors
+/// Returns an error if the PID is invalid, inaccessible, or no longer exists,
+/// or if the platform does not support process identity lookup.
+pub fn birth_identity(pid: u32) -> io::Result<ProcessIdentity> {
+  platform().birth_identity(pid)
+}
+
 /// Process identity and executable name only; never arguments or environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessInfo {
@@ -80,6 +89,9 @@ impl Inspector {
 
 trait Source {
   fn process(&self, pid: u32) -> io::Result<ProcessInfo>;
+  fn birth_identity(&self, pid: u32) -> io::Result<ProcessIdentity> {
+    self.process(pid).map(|process| process.identity)
+  }
   fn cwd(&self, pid: u32) -> io::Result<PathBuf>;
   fn group_members(&self, group: u32) -> io::Result<Vec<u32>>;
 }
@@ -128,4 +140,49 @@ fn process_name(bytes: &[u8]) -> Option<String> {
   let name = std::str::from_utf8(bytes).ok()?;
   (!name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control))
     .then(|| name.to_owned())
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod tests {
+  use super::{Inspector, birth_identity};
+  use std::{
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+  };
+
+  #[test]
+  fn birth_identity_survives_until_the_parent_reaps_an_exited_child() {
+    let mut child = Command::new("/bin/sh")
+      .args(["-c", "IFS= read -r input; exit 37"])
+      .env_clear()
+      .stdin(Stdio::piped())
+      .spawn()
+      .unwrap();
+    let pid = child.id();
+    let live_identity = birth_identity(pid);
+    drop(child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let inspectable = loop {
+      if Inspector::new(pid).is_err() {
+        break false;
+      }
+      if Instant::now() >= deadline {
+        break true;
+      }
+      thread::sleep(Duration::from_millis(1));
+    };
+    // Do not use Child::try_wait here, since it would reap the child.
+    let exited_identity = birth_identity(pid);
+    if inspectable {
+      let _ = child.kill();
+    }
+    let status = child.wait().unwrap();
+    assert!(
+      !inspectable,
+      "the child did not exit while its status was unreaped"
+    );
+    assert_eq!(live_identity.unwrap(), exited_identity.unwrap());
+    assert_eq!(status.code(), Some(37));
+  }
 }

@@ -6,6 +6,10 @@
 //! revision metadata after receiving a validated [`ShellReport`].
 
 #[cfg(test)]
+pub(crate) mod handoff;
+
+use crate::session::unix_workers::UnixWorkers;
+#[cfg(test)]
 use ctmux_proto::MAX_RUNNING_COMMAND_BYTES;
 use ctmux_proto::{
   CommandLine, PromptPhase, ShellCapabilities, ShellDescriptor, ShellType, is_valid_running_command,
@@ -15,9 +19,10 @@ use nix::unistd::mkfifo;
 use rustix::fs::{CWD, Mode, OFlags, openat};
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io;
+#[cfg(test)]
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -30,7 +35,6 @@ const REPORT_FIELD_COUNT: usize = 9;
 const MAX_FIELD_BYTES: usize = 4 * 1024;
 const MAX_RECORD_BYTES: usize = 16 * 1024;
 const MAX_COMMAND_LINE_BYTES: usize = 4 * 1024;
-const READ_BUFFER_BYTES: usize = 4 * 1024;
 /// A reporting shell is untrusted. Coalescing and rate-limiting here keeps a
 /// report flood from contending with raw PTY ingestion for the terminal lock.
 const REPORT_DELIVERY_INTERVAL: Duration = Duration::from_millis(50);
@@ -41,6 +45,8 @@ const REPORT_DELIVERY_INTERVAL: Duration = Duration::from_millis(50);
 /// hint, or visibility policy fields. Those are owned by `ctmuxd`, not by the
 /// reporting shell.
 #[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(test, serde(deny_unknown_fields))]
 pub(crate) struct ShellReport {
   pub(crate) shell: ShellDescriptor,
   pub(crate) cwd: Option<String>,
@@ -95,10 +101,11 @@ pub(crate) struct ShellReporter {
   path: PathBuf,
   /// Keeping a read/write endpoint open prevents shell writers from blocking
   /// while opening the FIFO and prevents the reader from seeing a temporary
-  /// EOF between reports. It is nonblocking so shutdown cannot stall on a
-  /// full pipe.
+  /// EOF between reports.
   keepalive: Option<File>,
-  shutdown: Arc<AtomicBool>,
+  reader_workers: Arc<UnixWorkers>,
+  #[cfg(test)]
+  parser: Arc<Mutex<RecordParser>>,
   reader: Option<JoinHandle<()>>,
   dispatcher: Arc<ReportDispatcher>,
   delivery: Option<JoinHandle<()>>,
@@ -115,52 +122,63 @@ impl ShellReporter {
     F: FnMut(ShellReport) + Send + 'static,
   {
     let path = create_fifo(runtime_directory)?;
-    let keepalive = match open_fifo(&path, OFlags::RDWR | OFlags::NONBLOCK) {
-      Ok(file) => file,
-      Err(error) => {
-        let _ignored = remove_fifo(&path);
-        return Err(ShellReporterError::Open(error));
-      }
-    };
-    let reader = match open_fifo(&path, OFlags::RDONLY) {
-      Ok(file) => file,
-      Err(error) => {
-        drop(keepalive);
-        let _ignored = remove_fifo(&path);
-        return Err(ShellReporterError::Open(error));
-      }
-    };
+    let result = (|| {
+      let keepalive = open_fifo(&path, OFlags::RDWR).map_err(ShellReporterError::Open)?;
+      let reader = open_fifo(&path, OFlags::RDONLY).map_err(ShellReporterError::Open)?;
+      Self::launch(
+        path.clone(),
+        keepalive,
+        reader,
+        RecordParser::default(),
+        None,
+        on_report,
+      )
+    })();
+    if result.is_err() {
+      let _ignored = remove_fifo(&path);
+    }
+    result
+  }
 
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let dispatcher = Arc::new(ReportDispatcher::default());
+  fn launch<F>(
+    path: PathBuf,
+    keepalive: File,
+    reader: File,
+    parser: RecordParser,
+    pending_report: Option<ShellReport>,
+    on_report: F,
+  ) -> Result<Self, ShellReporterError>
+  where
+    F: FnMut(ShellReport) + Send + 'static,
+  {
+    let (reader_workers, reader) = UnixWorkers::new(reader).map_err(ShellReporterError::Open)?;
+    let parser = Arc::new(Mutex::new(parser));
+    let dispatcher = Arc::new(ReportDispatcher {
+      state: Mutex::new(ReportDispatcherState {
+        pending_report,
+        ..ReportDispatcherState::default()
+      }),
+      changed: Condvar::new(),
+    });
     let delivery_dispatcher = Arc::clone(&dispatcher);
-    let delivery_thread = match thread::Builder::new()
+    let delivery_thread = thread::Builder::new()
       .name("ctmux-shell-report-delivery".into())
       .spawn(move || delivery_dispatcher.deliver(on_report))
-    {
-      Ok(thread) => thread,
-      Err(error) => {
-        drop(keepalive);
-        let _ignored = remove_fifo(&path);
-        return Err(ShellReporterError::DeliveryThread(error));
-      }
-    };
+      .map_err(ShellReporterError::DeliveryThread)?;
 
-    let reader_shutdown = Arc::clone(&shutdown);
+    let reader_parser = Arc::clone(&parser);
     let reader_dispatcher = Arc::clone(&dispatcher);
     let reader_thread = match thread::Builder::new()
       .name("ctmux-shell-reporter".into())
       .spawn(move || {
-        read_reports(reader, &reader_shutdown, move |report| {
-          reader_dispatcher.submit(report);
+        let _result = reader.run(|bytes| {
+          lock(&reader_parser).push(bytes, &mut |report| reader_dispatcher.submit(report));
         });
       }) {
       Ok(thread) => thread,
       Err(error) => {
         dispatcher.stop();
         let _ignored = delivery_thread.join();
-        drop(keepalive);
-        let _ignored = remove_fifo(&path);
         return Err(ShellReporterError::ReaderThread(error));
       }
     };
@@ -168,7 +186,9 @@ impl ShellReporter {
     Ok(Self {
       path,
       keepalive: Some(keepalive),
-      shutdown,
+      reader_workers,
+      #[cfg(test)]
+      parser,
       reader: Some(reader_thread),
       dispatcher,
       delivery: Some(delivery_thread),
@@ -183,16 +203,9 @@ impl ShellReporter {
 
   /// Stops the reader thread and removes the FIFO.
   ///
-  /// The wake byte is never treated as protocol input: the reader checks the
-  /// shutdown flag immediately after every blocking read and exits first.
   pub(crate) fn shutdown(&mut self) -> Result<(), ShellReporterError> {
-    self.shutdown.store(true, Ordering::Release);
     self.dispatcher.stop();
-
-    let wake_result = self.wake_reader();
-    // Closing the only daemon-owned writer is a second wakeup path if a
-    // transient write error prevented the one-byte wake record from entering
-    // the FIFO.
+    let wake_result = self.reader_workers.stop().map_err(ShellReporterError::Wake);
     self.keepalive.take();
     let reader_result = self.join_reader();
     let delivery_result = self.join_delivery();
@@ -202,29 +215,6 @@ impl ShellReporter {
       .and(reader_result)
       .and(delivery_result)
       .and(cleanup_result)
-  }
-
-  fn wake_reader(&mut self) -> Result<(), ShellReporterError> {
-    let Some(keepalive) = self.keepalive.as_mut() else {
-      return Ok(());
-    };
-
-    loop {
-      match keepalive.write(&[0]) {
-        Ok(1) => return Ok(()),
-        Ok(_) => {
-          return Err(ShellReporterError::Wake(io::Error::new(
-            io::ErrorKind::WriteZero,
-            "shell report wake byte was not written",
-          )));
-        }
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-        // A full pipe means the reader has data available and will observe the
-        // shutdown flag as soon as that blocking read returns.
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
-        Err(error) => return Err(ShellReporterError::Wake(error)),
-      }
-    }
   }
 
   fn join_reader(&mut self) -> Result<(), ShellReporterError> {
@@ -271,7 +261,12 @@ fn create_fifo(runtime_directory: &Path) -> Result<PathBuf, ShellReporterError> 
 }
 
 fn open_fifo(path: &Path, flags: OFlags) -> io::Result<File> {
-  let descriptor = openat(CWD, path, flags | OFlags::CLOEXEC, Mode::empty())?;
+  let descriptor = openat(
+    CWD,
+    path,
+    flags | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
+    Mode::empty(),
+  )?;
   Ok(File::from(descriptor))
 }
 
@@ -280,31 +275,6 @@ fn remove_fifo(path: &Path) -> io::Result<()> {
     Ok(()) => Ok(()),
     Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
     Err(error) => Err(error),
-  }
-}
-
-fn read_reports<F>(mut reader: File, shutdown: &AtomicBool, mut on_report: F)
-where
-  F: FnMut(ShellReport),
-{
-  let mut parser = RecordParser::default();
-  let mut buffer = [0_u8; READ_BUFFER_BYTES];
-
-  loop {
-    match reader.read(&mut buffer) {
-      Ok(0) => return,
-      Ok(bytes_read) => {
-        // Never feed the shutdown wake byte into the record parser. A report
-        // already buffered at shutdown is intentionally discarded because the
-        // session is being torn down.
-        if shutdown.load(Ordering::Acquire) {
-          return;
-        }
-        parser.push(&buffer[..bytes_read], &mut on_report);
-      }
-      Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-      Err(_) => return,
-    }
   }
 }
 
@@ -322,6 +292,10 @@ struct ReportDispatcher {
 struct ReportDispatcherState {
   pending_report: Option<ShellReport>,
   stopped: bool,
+  #[cfg(test)]
+  paused: bool,
+  #[cfg(test)]
+  delivering: bool,
 }
 
 impl ReportDispatcher {
@@ -353,6 +327,11 @@ impl ReportDispatcher {
           if state.stopped {
             return;
           }
+          #[cfg(test)]
+          if state.paused {
+            state = wait(&self.changed, state);
+            continue;
+          }
           if state.pending_report.is_none() {
             state = wait(&self.changed, state);
             continue;
@@ -363,6 +342,10 @@ impl ReportDispatcher {
             state = wait_timeout(&self.changed, state, next_delivery.duration_since(now));
             continue;
           }
+          #[cfg(test)]
+          {
+            state.delivering = true;
+          }
           break state
             .pending_report
             .take()
@@ -372,6 +355,14 @@ impl ReportDispatcher {
 
       on_report(report);
       next_delivery = Instant::now() + REPORT_DELIVERY_INTERVAL;
+      #[cfg(test)]
+      {
+        let mut state = lock(&self.state);
+        state.delivering = false;
+        if state.paused {
+          self.changed.notify_all();
+        }
+      }
     }
   }
 }
@@ -400,6 +391,8 @@ fn wait_timeout<'a, T>(
 }
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone, serde::Serialize, serde::Deserialize))]
+#[cfg_attr(test, serde(deny_unknown_fields))]
 struct RecordParser {
   fields: Vec<Vec<u8>>,
   field: Vec<u8>,

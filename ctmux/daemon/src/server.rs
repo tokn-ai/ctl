@@ -32,6 +32,9 @@ use tokio::time::{Instant, sleep_until, timeout_at};
 #[cfg(all(test, unix))]
 use uuid::Uuid;
 
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod handoff_tests;
+
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MIN_ATTACHMENT_LIVENESS_TIMEOUT: Duration = Duration::from_millis(100);
 pub const MAX_ATTACHMENT_LIVENESS_TIMEOUT: Duration = Duration::from_mins(5);
@@ -154,15 +157,26 @@ fn attachment_liveness(timeout: Duration) -> Result<AttachmentLiveness, DaemonEr
 pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
   let attachment_liveness = attachment_liveness(config.attachment_liveness_timeout)?;
   let (endpoints, sessions) = prepare_daemon(&config).await?;
-  let DaemonEndpoints {
-    listener,
-    control_listener,
-    #[cfg(unix)]
-    _data_socket_guard,
-    #[cfg(unix)]
-    _control_socket_guard,
-  } = endpoints;
   let (connections, restart) = daemon_runtime();
+  serve_prepared(
+    &config,
+    &endpoints,
+    &sessions,
+    &connections,
+    &restart,
+    attachment_liveness,
+  )
+  .await
+}
+
+async fn serve_prepared(
+  config: &DaemonConfig,
+  endpoints: &DaemonEndpoints,
+  sessions: &SessionManager,
+  connections: &Arc<ConnectionTracker>,
+  restart: &Arc<RestartCoordinator>,
+  attachment_liveness: AttachmentLiveness,
+) -> Result<(), DaemonError> {
   let startup_deadline = sleep_until(Instant::now() + config.startup_idle_timeout);
   tokio::pin!(startup_deadline);
 
@@ -175,10 +189,10 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
     }
 
     tokio::select! {
-      accepted = listener.accept() => {
+      accepted = endpoints.listener.accept() => {
         let stream = accepted?.0;
         let sessions = sessions.clone();
-        let restart = Arc::clone(&restart);
+        let restart = Arc::clone(restart);
         let data_connection_shutdown = restart.data_connection_shutdown_receiver();
         let connection_guard = connections.open();
         tokio::spawn(async move {
@@ -193,10 +207,10 @@ pub async fn run(config: DaemonConfig) -> Result<(), DaemonError> {
           drop(connection_guard);
         });
       }
-      accepted = control_listener.accept() => {
+      accepted = endpoints.control_listener.accept() => {
         let stream = accepted?.0;
         let sessions = sessions.clone();
-        let restart = Arc::clone(&restart);
+        let restart = Arc::clone(restart);
         let control_connection_shutdown = restart.control_connection_shutdown_receiver();
         let connection_guard = connections.open();
         tokio::spawn(async move {
@@ -292,9 +306,11 @@ struct DaemonEndpoints {
   listener: Listener,
   control_listener: Listener,
   #[cfg(unix)]
-  _data_socket_guard: SocketGuard,
+  #[cfg_attr(not(test), expect(dead_code, reason = "removes socket path on drop"))]
+  data_socket_guard: SocketGuard,
   #[cfg(unix)]
-  _control_socket_guard: SocketGuard,
+  #[cfg_attr(not(test), expect(dead_code, reason = "removes socket path on drop"))]
+  control_socket_guard: SocketGuard,
 }
 
 /// Binds both paired daemon endpoints under one startup lock.
@@ -325,8 +341,8 @@ async fn bind_daemon_endpoints(
   Ok(DaemonEndpoints {
     listener,
     control_listener,
-    _data_socket_guard: data_socket_guard,
-    _control_socket_guard: control_socket_guard,
+    data_socket_guard,
+    control_socket_guard,
   })
 }
 
@@ -3152,21 +3168,11 @@ impl Drop for AttachmentGuard {
         .close_attachment(&self.attachment_token, self.generation);
       return;
     }
-    if !self
-      .session
-      .suspend_attachment(&self.attachment_token, self.generation)
-    {
-      return;
-    }
-
-    let session = Arc::clone(&self.session);
-    let attachment_token = self.attachment_token.clone();
-    let generation = self.generation;
-    let reconnect_grace = self.reconnect_grace;
-    tokio::spawn(async move {
-      tokio::time::sleep(reconnect_grace).await;
-      session.expire_attachment(&attachment_token, generation);
-    });
+    self.session.suspend_attachment(
+      &self.attachment_token,
+      self.generation,
+      self.reconnect_grace,
+    );
   }
 }
 

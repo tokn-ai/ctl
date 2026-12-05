@@ -164,16 +164,21 @@ impl Terminal {
     result
   }
 
-  pub fn suspend_attachment(&self, token: &str, generation: u64) -> bool {
-    let changed = self.suspend_attachment_inner(token, generation);
-    if changed {
+  pub(crate) fn suspend_attachment(
+    self: &std::sync::Arc<Self>,
+    token: &str,
+    generation: u64,
+    reconnect_grace: std::time::Duration,
+  ) {
+    let deadline = tokio::time::Instant::now() + reconnect_grace;
+    if self.suspend_attachment_inner(token, generation, deadline) {
       notice(
         Event::AttachmentSuspend,
         Level::Warn,
         self.log_context(None),
       );
+      self.arm_attachment_expiry(token.to_owned(), generation, deadline);
     }
-    changed
   }
 
   pub fn expire_attachment(&self, token: &str, generation: u64) {

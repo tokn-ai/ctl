@@ -18,8 +18,8 @@ impl Default for Linux {
   }
 }
 
-impl Source for Linux {
-  fn process(&self, pid: u32) -> io::Result<ProcessInfo> {
+impl Linux {
+  fn read_stat(&self, pid: u32, include_exited: bool) -> io::Result<ProcessInfo> {
     valid_pid(pid)?;
     let mut bytes = Vec::new();
     fs::File::open(self.proc.join(pid.to_string()).join("stat"))?
@@ -28,7 +28,17 @@ impl Source for Linux {
     if bytes.len() > usize::try_from(MAX_STAT_BYTES).unwrap_or(0) {
       return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
-    parse_stat(pid, &bytes)
+    parse_stat(pid, &bytes, include_exited)
+  }
+}
+
+impl Source for Linux {
+  fn process(&self, pid: u32) -> io::Result<ProcessInfo> {
+    self.read_stat(pid, false)
+  }
+
+  fn birth_identity(&self, pid: u32) -> io::Result<ProcessIdentity> {
+    self.read_stat(pid, true).map(|process| process.identity)
   }
 
   fn cwd(&self, pid: u32) -> io::Result<PathBuf> {
@@ -65,7 +75,7 @@ impl Source for Linux {
   }
 }
 
-fn parse_stat(pid: u32, bytes: &[u8]) -> io::Result<ProcessInfo> {
+fn parse_stat(pid: u32, bytes: &[u8], include_exited: bool) -> io::Result<ProcessInfo> {
   let invalid = || io::Error::from(io::ErrorKind::InvalidData);
   // comm may contain spaces, parentheses, or newlines. The final ')' is the
   // delimiter; splitting the entire record on whitespace corrupts field offsets.
@@ -98,7 +108,7 @@ fn parse_stat(pid: u32, bytes: &[u8]) -> io::Result<ProcessInfo> {
       .map_err(|_| invalid())
   };
   // Fields 3=state, 4=ppid, 5=pgrp, 22=starttime.
-  if matches!(fields.first().copied(), Some("Z" | "X" | "x")) {
+  if !include_exited && matches!(fields.first().copied(), Some("Z" | "X" | "x")) {
     return Err(io::Error::from(io::ErrorKind::NotFound));
   }
   Ok(ProcessInfo {
@@ -122,7 +132,7 @@ mod tests {
 
   #[test]
   fn parses_names_with_spaces_and_parentheses_without_shifting_fields() {
-    let process = parse_stat(42, &stat("a (b) c)", "S")).unwrap();
+    let process = parse_stat(42, &stat("a (b) c)", "S"), false).unwrap();
     assert_eq!(
       process.identity,
       ProcessIdentity {
@@ -137,16 +147,26 @@ mod tests {
 
   #[test]
   fn omits_control_character_names_without_losing_identity() {
-    assert_eq!(parse_stat(42, &stat("a\nb", "S")).unwrap().name, None);
+    assert_eq!(
+      parse_stat(42, &stat("a\nb", "S"), false).unwrap().name,
+      None
+    );
   }
 
   #[test]
   fn rejects_truncated_wrong_pid_and_zombie_records() {
-    assert!(parse_stat(42, b"42 (sh) S 10").is_err());
-    assert!(parse_stat(43, &stat("sh", "S")).is_err());
+    assert!(parse_stat(42, b"42 (sh) S 10", false).is_err());
+    assert!(parse_stat(43, &stat("sh", "S"), false).is_err());
     assert_eq!(
-      parse_stat(42, &stat("sh", "Z")).unwrap_err().kind(),
+      parse_stat(42, &stat("sh", "Z"), false).unwrap_err().kind(),
       io::ErrorKind::NotFound
+    );
+    assert_eq!(
+      parse_stat(42, &stat("sh", "Z"), true).unwrap().identity,
+      ProcessIdentity {
+        pid: 42,
+        start_time: 1234
+      }
     );
   }
 
@@ -156,6 +176,7 @@ mod tests {
     let source = Linux {
       proc: PathBuf::from("/nonexistent-process-info-proc"),
     };
+    assert!(source.birth_identity(42).is_err());
     assert!(source.process(42).is_err());
     assert!(source.cwd(42).is_err());
     assert!(source.group_members(42).is_err());

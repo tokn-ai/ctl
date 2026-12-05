@@ -25,23 +25,22 @@ impl PIDInfo for VnodePathInfo {
 
 impl Source for MacOs {
   fn process(&self, pid: u32) -> io::Result<ProcessInfo> {
-    let info = pidinfo::<BSDInfo>(valid_pid(pid)?, 0).map_err(io::Error::other)?;
-    if info.pbi_pid != pid || info.pbi_status == ZOMBIE_STATUS {
+    let info = bsd_info(pid, false)?;
+    if info.pbi_status == ZOMBIE_STATUS {
       return Err(io::Error::from(io::ErrorKind::NotFound));
     }
-    let start_time = info
-      .pbi_start_tvsec
-      .checked_mul(1_000_000)
-      .and_then(|seconds| seconds.checked_add(info.pbi_start_tvusec))
-      .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
     let name =
       process_name(&c_bytes(&info.pbi_name)).or_else(|| process_name(&c_bytes(&info.pbi_comm)));
     Ok(ProcessInfo {
-      identity: ProcessIdentity { pid, start_time },
+      identity: identity_from_bsd_info(&info)?,
       parent_pid: info.pbi_ppid,
       process_group: info.pbi_pgid,
       name,
     })
+  }
+
+  fn birth_identity(&self, pid: u32) -> io::Result<ProcessIdentity> {
+    identity_from_bsd_info(&bsd_info(pid, true)?)
   }
 
   fn cwd(&self, pid: u32) -> io::Result<PathBuf> {
@@ -57,6 +56,28 @@ impl Source for MacOs {
     valid_pid(group)?;
     pids_by_type(ProcFilter::ByProgramGroup { pgrpid: group })
   }
+}
+
+fn bsd_info(pid: u32, include_exited: bool) -> io::Result<BSDInfo> {
+  // Darwin's PROC_PIDTBSDINFO accepts a nonzero argument to include zombies.
+  let info =
+    pidinfo::<BSDInfo>(valid_pid(pid)?, u64::from(include_exited)).map_err(io::Error::other)?;
+  if info.pbi_pid != pid {
+    return Err(io::Error::from(io::ErrorKind::NotFound));
+  }
+  Ok(info)
+}
+
+fn identity_from_bsd_info(info: &BSDInfo) -> io::Result<ProcessIdentity> {
+  let start_time = info
+    .pbi_start_tvsec
+    .checked_mul(1_000_000)
+    .and_then(|seconds| seconds.checked_add(info.pbi_start_tvusec))
+    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+  Ok(ProcessIdentity {
+    pid: info.pbi_pid,
+    start_time,
+  })
 }
 
 fn c_bytes(chars: &[libc::c_char]) -> Vec<u8> {

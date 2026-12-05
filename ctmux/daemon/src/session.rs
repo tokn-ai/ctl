@@ -1,3 +1,12 @@
+#[cfg(unix)]
+#[cfg_attr(
+  not(test),
+  expect(
+    dead_code,
+    reason = "private attachment checkpoint has no activation path yet"
+  )
+)]
+mod attachment_checkpoint;
 // The next handoff stage will connect this state boundary to daemon startup.
 #[cfg_attr(
   not(test),
@@ -5,9 +14,26 @@
 )]
 mod checkpoint;
 mod diagnostics;
+#[cfg(all(test, unix))]
+mod handoff;
+#[cfg(all(test, unix))]
+mod handoff_tests;
 mod path;
 pub(crate) mod presence;
+#[cfg(unix)]
+#[cfg_attr(
+  not(test),
+  expect(
+    dead_code,
+    reason = "private registry checkpoint has no activation path yet"
+  )
+)]
+mod registry_checkpoint;
 mod topology;
+#[cfg(unix)]
+mod unix_pty;
+#[cfg(unix)]
+pub(crate) mod unix_workers;
 
 use crate::history_snapshot::PhysicalHistory;
 use crate::process_monitor::ProcessMonitor;
@@ -25,19 +51,26 @@ use ctmux_proto::{
   TERMINAL_HISTORY_FORMAT_VERSION, TerminalCheckpoint, TerminalHistorySnapshot, TerminalSize,
   TuiHint,
 };
-#[cfg(unix)]
-use portable_pty::ChildKiller;
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+#[cfg(windows)]
+use portable_pty::MasterPty;
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
-use std::io::{Read, Write};
+#[cfg(windows)]
+use std::io::Read;
+use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::{Notify, broadcast, watch};
+use tokio::time::Instant;
 use topology::{LayoutExt, Session, View};
+#[cfg(unix)]
+use unix_pty::{UnixChild, UnixPty};
+#[cfg(unix)]
+use unix_workers::{UnixReader, UnixWorkers};
 use uuid::Uuid;
 
 const TERMINAL_SCROLLBACK_MAX_ROWS: usize = 10_000;
@@ -71,6 +104,43 @@ struct TerminalOwner {
   name: String,
 }
 
+struct NewTerminal {
+  id: String,
+  name: String,
+  initial_working_directory: Option<String>,
+  managed: bool,
+  owner: TerminalOwner,
+  created_at_ms: u64,
+  process_observation_enabled: bool,
+}
+
+struct TerminalPty {
+  #[cfg(unix)]
+  master: UnixPty,
+  #[cfg(windows)]
+  master: Box<dyn MasterPty + Send>,
+  writer: Box<dyn Write + Send>,
+  #[cfg(unix)]
+  child: UnixChild,
+  #[cfg(unix)]
+  workers: Arc<UnixWorkers>,
+  #[cfg(unix)]
+  shell_reporter: Option<ShellReporter>,
+}
+
+struct LaunchedPty {
+  pty: TerminalPty,
+  process_inspector: Option<ctmux_process_info::Inspector>,
+  #[cfg(unix)]
+  reader: UnixReader,
+  #[cfg(windows)]
+  reader: Box<dyn Read + Send>,
+  #[cfg(windows)]
+  child: Box<dyn portable_pty::Child + Send + Sync>,
+  #[cfg(windows)]
+  initial_output: Vec<u8>,
+}
+
 pub struct Terminal {
   manager: Weak<SessionManagerInner>,
   initial_working_directory: Option<String>,
@@ -83,10 +153,15 @@ pub struct Terminal {
   checkpoint_interval_bytes: u64,
   leases: Mutex<AttachmentLeaseRegistry>,
   attachments: Mutex<HashMap<String, AttachmentRecord>>,
+  #[cfg(windows)]
   master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+  #[cfg(unix)]
+  master: Mutex<Option<UnixPty>>,
   writer: Mutex<Box<dyn Write + Send>>,
   #[cfg(unix)]
-  killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+  child: UnixChild,
+  #[cfg(unix)]
+  workers: Arc<UnixWorkers>,
   events: broadcast::Sender<SessionEvent>,
   lifecycle: Mutex<SessionLifecycle>,
   shell_state_publisher: ShellStatePublisher,
@@ -101,7 +176,7 @@ struct AttachmentRecord {
   attachment_id: String,
   peer: presence::AttachmentPeer,
   generation: u64,
-  connected: bool,
+  reconnect_deadline: Option<Instant>,
   superseded: watch::Sender<u64>,
 }
 
@@ -436,6 +511,43 @@ impl ShellStatePublication<'_> {
 }
 
 impl Terminal {
+  fn new(
+    manager: &Arc<SessionManagerInner>,
+    creation: NewTerminal,
+    state: TerminalState,
+    pty: TerminalPty,
+  ) -> Self {
+    let (events, _) = broadcast::channel(256);
+    let shell_state = state.shell_state.clone();
+    Self {
+      manager: Arc::downgrade(manager),
+      initial_working_directory: creation.initial_working_directory,
+      managed: creation.managed,
+      owner: Mutex::new(creation.owner),
+      id: creation.id,
+      name: creation.name,
+      created_at_ms: creation.created_at_ms,
+      state: Mutex::new(state),
+      checkpoint_interval_bytes: manager.checkpoint_interval_bytes as u64,
+      leases: Mutex::new(AttachmentLeaseRegistry::default()),
+      attachments: Mutex::new(HashMap::new()),
+      master: Mutex::new(Some(pty.master)),
+      writer: Mutex::new(pty.writer),
+      #[cfg(unix)]
+      child: pty.child,
+      #[cfg(unix)]
+      workers: pty.workers,
+      events,
+      lifecycle: Mutex::new(SessionLifecycle::Running),
+      shell_state_publisher: ShellStatePublisher::new(shell_state),
+      view_updates: watch::channel(None).0,
+      layout_lease_updates: watch::channel(()).0,
+      #[cfg(unix)]
+      shell_reporter: Mutex::new(pty.shell_reporter),
+      process_observation_enabled: AtomicBool::new(creation.process_observation_enabled),
+    }
+  }
+
   fn with_view_leases<T: Default>(&self, action: impl FnOnce(&AttachmentLeaseRegistry) -> T) -> T {
     let Some(manager) = self.manager.upgrade() else {
       return T::default();
@@ -457,6 +569,14 @@ impl Terminal {
       return T::default();
     };
     let mut registry = lock(&manager.registry);
+    self.change_view_leases_locked(&mut registry, action)
+  }
+
+  fn change_view_leases_locked<T: Default>(
+    &self,
+    registry: &mut SessionRegistry,
+    action: impl FnOnce(&mut AttachmentLeaseRegistry) -> T,
+  ) -> T {
     let owner = lock(&self.owner).session_id.clone();
     let result = registry
       .sessions
@@ -597,7 +717,7 @@ impl Terminal {
           attachment_id: attachment_id.clone(),
           peer,
           generation: 0,
-          connected: true,
+          reconnect_deadline: None,
           superseded,
         },
       );
@@ -630,20 +750,27 @@ impl Terminal {
     let (attachment_id, generation, superseded) = {
       let mut attachments = lock(&self.attachments);
       let record = attachments.get_mut(attachment_token)?;
+      if record
+        .reconnect_deadline
+        .is_some_and(|deadline| deadline <= Instant::now())
+      {
+        return None;
+      }
       record.generation = record.generation.checked_add(1)?;
       if let Some(peer) = peer {
         record.peer = peer;
       }
-      record.connected = true;
-      let _ignored = record.superseded.send(record.generation);
+      record.reconnect_deadline = None;
+      record.superseded.send_replace(record.generation);
       (
         record.attachment_id.clone(),
         record.generation,
         record.superseded.subscribe(),
       )
     };
+    let input = lock(&self.leases).status(&attachment_id, LeaseKind::Input);
     let leases = AttachmentLeases {
-      input: lock(&self.leases).status(&attachment_id, LeaseKind::Input),
+      input,
       layout: self.with_view_leases(|leases| leases.status(&attachment_id, LeaseKind::Layout)),
     };
     Some(AttachmentRegistration {
@@ -658,62 +785,83 @@ impl Terminal {
   /// Marks the current transport generation as temporarily disconnected.
   ///
   /// Returns `true` only when a grace timer should be scheduled.
-  fn suspend_attachment_inner(&self, attachment_token: &str, generation: u64) -> bool {
+  fn suspend_attachment_inner(
+    &self,
+    attachment_token: &str,
+    generation: u64,
+    deadline: Instant,
+  ) -> bool {
     let mut attachments = lock(&self.attachments);
     let Some(record) = attachments.get_mut(attachment_token) else {
       return false;
     };
-    if record.generation != generation || !record.connected {
+    if record.generation != generation || record.reconnect_deadline.is_some() {
       return false;
     }
-    record.connected = false;
+    record.reconnect_deadline = Some(deadline);
     true
   }
 
   /// Releases a disconnected attachment when its reconnect grace expires.
   fn expire_attachment_inner(&self, attachment_token: &str, generation: u64) -> bool {
-    let attachment_id = {
-      let mut attachments = lock(&self.attachments);
-      let Some(record) = attachments.get(attachment_token) else {
-        return false;
-      };
-      if record.generation != generation || record.connected {
-        return false;
-      }
-      attachments
-        .remove(attachment_token)
-        .map(|record| record.attachment_id)
-    };
-    if let Some(attachment_id) = attachment_id {
-      lock(&self.leases).release_attachment(&attachment_id);
-      self.change_view_leases(|leases| leases.release_attachment(&attachment_id));
-      true
-    } else {
-      false
-    }
+    self.remove_attachment_inner(attachment_token, generation, |record| {
+      record
+        .reconnect_deadline
+        .is_some_and(|deadline| deadline <= Instant::now())
+    })
   }
 
   /// Explicitly detaches the current generation without reconnect grace.
   fn close_attachment_inner(&self, attachment_token: &str, generation: u64) -> bool {
+    self.remove_attachment_inner(attachment_token, generation, |_| true)
+  }
+
+  fn remove_attachment_inner(
+    &self,
+    attachment_token: &str,
+    generation: u64,
+    may_remove: impl FnOnce(&AttachmentRecord) -> bool,
+  ) -> bool {
+    let manager = self.manager.upgrade();
+    // Pane moves take the registry before attachments and use attachment IDs
+    // to release their old view's leases. Keep removal and layout release in
+    // that same critical section so a move cannot strand the old owner.
+    let mut registry = manager.as_ref().map(|manager| lock(&manager.registry));
     let attachment_id = {
       let mut attachments = lock(&self.attachments);
       let Some(record) = attachments.get(attachment_token) else {
         return false;
       };
-      if record.generation != generation {
+      if record.generation != generation || !may_remove(record) {
         return false;
       }
       attachments
         .remove(attachment_token)
         .map(|record| record.attachment_id)
     };
-    if let Some(attachment_id) = attachment_id {
-      lock(&self.leases).release_attachment(&attachment_id);
-      self.change_view_leases(|leases| leases.release_attachment(&attachment_id));
-      true
-    } else {
-      false
+    let Some(attachment_id) = attachment_id else {
+      return false;
+    };
+    if let Some(registry) = registry.as_deref_mut() {
+      self.change_view_leases_locked(registry, |leases| {
+        leases.release_attachment(&attachment_id);
+      });
     }
+    // A PTY write can hold the input lease lock. Do not block other views
+    // while waiting to release this terminal's input lease.
+    drop(registry);
+    lock(&self.leases).release_attachment(&attachment_id);
+    true
+  }
+
+  fn arm_attachment_expiry(self: &Arc<Self>, token: String, generation: u64, deadline: Instant) {
+    let terminal = Arc::downgrade(self);
+    tokio::spawn(async move {
+      tokio::time::sleep_until(deadline).await;
+      if let Some(terminal) = terminal.upgrade() {
+        terminal.expire_attachment(&token, generation);
+      }
+    });
   }
 
   fn acquire_lease_inner(&self, attachment_id: &str, lease: LeaseKind) -> LeaseStatus {
@@ -1177,7 +1325,7 @@ impl Terminal {
 
   fn kill_inner(&self) -> Result<(), SessionControlError> {
     #[cfg(unix)]
-    lock(&self.killer).kill()?;
+    self.child.hangup()?;
     #[cfg(windows)]
     if let Some(master) = lock(&self.master).take() {
       // Closing ConPTY terminates attached console processes, and can block on
@@ -1267,8 +1415,7 @@ impl Terminal {
     {
       lock(&self.master)
         .as_ref()
-        .and_then(|master| master.process_group_leader())
-        .and_then(|pid| u32::try_from(pid).ok())
+        .and_then(UnixPty::foreground_pgid)
     }
     #[cfg(windows)]
     {
@@ -1335,7 +1482,50 @@ pub struct SessionManager {
   inner: Arc<SessionManagerInner>,
 }
 
-type ManagedSessions = HashMap<(Uuid, Uuid), Option<Arc<Terminal>>>;
+const MAX_MANAGED_RUNS: usize = 4096;
+
+type ManagedSessions = HashMap<(Uuid, Uuid), ManagedRun>;
+
+enum ManagedRun {
+  Terminal(Arc<Terminal>),
+  #[cfg(unix)]
+  Ended {
+    session_id: String,
+    exit_code: Option<u32>,
+  },
+  Retired,
+}
+
+impl ManagedRun {
+  fn info(&self) -> Option<ctmux_ipc::ManagedSessionInfo> {
+    use ctmux_ipc::ManagedSessionInfo;
+
+    match self {
+      Self::Terminal(terminal) => {
+        let lifecycle = lock(&terminal.lifecycle);
+        let (running, exit_code) = match *lifecycle {
+          SessionLifecycle::Running => (true, None),
+          SessionLifecycle::Ended { exit_code } => (false, exit_code),
+        };
+        Some(ManagedSessionInfo {
+          session_id: lock(&terminal.owner).session_id.clone(),
+          running,
+          exit_code,
+        })
+      }
+      #[cfg(unix)]
+      Self::Ended {
+        session_id,
+        exit_code,
+      } => Some(ManagedSessionInfo {
+        session_id: session_id.clone(),
+        running: false,
+        exit_code: *exit_code,
+      }),
+      Self::Retired => None,
+    }
+  }
+}
 
 struct SessionManagerInner {
   instance_id: String,
@@ -1420,18 +1610,34 @@ impl SessionManager {
     journal_capacity_bytes: usize,
     checkpoint_interval_bytes: usize,
   ) -> Self {
+    Self::with_instance(
+      runtime_directory,
+      journal_capacity_bytes,
+      checkpoint_interval_bytes,
+      Uuid::new_v4().to_string(),
+      false,
+    )
+  }
+
+  fn with_instance(
+    runtime_directory: std::path::PathBuf,
+    journal_capacity_bytes: usize,
+    checkpoint_interval_bytes: usize,
+    instance_id: String,
+    ever_had_session: bool,
+  ) -> Self {
     #[cfg(windows)]
     drop(runtime_directory);
     Self {
       inner: Arc::new(SessionManagerInner {
-        instance_id: Uuid::new_v4().to_string(),
+        instance_id,
         managed: Mutex::new(HashMap::new()),
         registry: Mutex::new(SessionRegistry::default()),
         #[cfg(unix)]
         runtime_directory,
         journal_capacity_bytes,
         checkpoint_interval_bytes: checkpoint_interval_bytes.max(1),
-        ever_had_session: AtomicBool::new(false),
+        ever_had_session: AtomicBool::new(ever_had_session),
         changed: Notify::new(),
         process_monitor: if cfg!(unix) {
           ProcessMonitor::new()
@@ -1514,83 +1720,42 @@ impl SessionManager {
     #[cfg(unix)]
     let (shell_report_target, shell_reporter) =
       start_shell_reporter(&self.inner.runtime_directory)?;
-    #[cfg(unix)]
-    let shell_reporter_path = shell_reporter.path().to_path_buf();
-
-    let pty_system = native_pty_system();
-    let pair = pty_system
-      .openpty(to_pty_size(&terminal_size))
-      .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
     let initial_working_directory = working_directory.clone();
-    let mut command_builder = build_command(command, working_directory);
-    command_builder.env("TERM", "xterm-256color");
-    #[cfg(unix)]
-    command_builder.env("CTMUX_SHELL_STATE_PIPE", shell_reporter_path);
-    let child = pair
-      .slave
-      .spawn_command(command_builder)
-      .map_err(|error| SessionManagerError::Spawn(error.to_string()))?;
-    // Capture the birth token while we still own the unreaped child handle.
-    // This is a small ctmux-process-info query; slow cwd/tree work is background-only.
-    let process_inspector = child
-      .process_id()
-      .and_then(|pid| ctmux_process_info::Inspector::new(pid).ok());
-    let reader = pair
-      .master
-      .try_clone_reader()
-      .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
-    let writer = pair
-      .master
-      .take_writer()
-      .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
-    #[cfg(windows)]
-    let crate::conpty::PtyIo {
+    let LaunchedPty {
+      pty,
+      process_inspector,
       reader,
-      writer,
+      #[cfg(windows)]
+      child,
+      #[cfg(windows)]
       initial_output,
-    } = crate::conpty::initialize(reader, writer)
-      .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
-    #[cfg(unix)]
-    let killer = child.clone_killer();
-    drop(pair.slave);
+    } = launch_pty(
+      &terminal_size,
+      build_command(command, working_directory),
+      #[cfg(unix)]
+      shell_reporter,
+    )?;
 
-    let (events, _) = broadcast::channel(256);
     let terminal = TerminalState::new(
       terminal_size,
       self.inner.journal_capacity_bytes,
       TERMINAL_HISTORY_CAPACITY_BYTES,
     );
-    let shell_state = terminal.shell_state.clone();
-    let session = Arc::new(Terminal {
-      manager: Arc::downgrade(&self.inner),
+    let creation = NewTerminal {
       initial_working_directory,
       managed,
-      owner: Mutex::new(TerminalOwner {
+      owner: TerminalOwner {
         created_at_ms: unix_time_ms(),
         session_id: Uuid::new_v4().to_string(),
         view_id: Uuid::new_v4().to_string(),
         name: name.clone(),
-      }),
+      },
       id: session_id.clone(),
       name,
       created_at_ms: unix_time_ms(),
-      state: Mutex::new(terminal),
-      checkpoint_interval_bytes: self.inner.checkpoint_interval_bytes as u64,
-      leases: Mutex::new(AttachmentLeaseRegistry::default()),
-      attachments: Mutex::new(HashMap::new()),
-      master: Mutex::new(Some(pair.master)),
-      writer: Mutex::new(writer),
-      #[cfg(unix)]
-      killer: Mutex::new(killer),
-      events,
-      lifecycle: Mutex::new(SessionLifecycle::Running),
-      shell_state_publisher: ShellStatePublisher::new(shell_state),
-      view_updates: watch::channel(None).0,
-      layout_lease_updates: watch::channel(()).0,
-      #[cfg(unix)]
-      shell_reporter: Mutex::new(Some(shell_reporter)),
-      process_observation_enabled: AtomicBool::new(process_inspector.is_some()),
-    });
+      process_observation_enabled: process_inspector.is_some(),
+    };
+    let session = Arc::new(Terminal::new(&self.inner, creation, terminal, pty));
 
     #[cfg(windows)]
     if !initial_output.is_empty() {
@@ -1602,15 +1767,22 @@ impl SessionManager {
       monitor.register(inspector, &session);
     }
 
-    if let Err(error) = reservation.commit(session_id.clone(), Arc::clone(&session), placement) {
-      let _ = session.kill();
-      start_session_workers(child, reader, &session, &self.inner)?;
-      return Err(error);
+    let committed = reservation.commit(session_id, Arc::clone(&session), placement);
+    if committed.is_ok() {
+      self.inner.ever_had_session.store(true, Ordering::Release);
+      self.inner.changed.notify_one();
+    } else {
+      let _ignored = session.kill();
     }
-    self.inner.ever_had_session.store(true, Ordering::Release);
-    self.inner.changed.notify_one();
 
-    start_session_workers(child, reader, &session, &self.inner)?;
+    start_session_workers(
+      #[cfg(windows)]
+      child,
+      reader,
+      &session,
+      &self.inner,
+    )?;
+    committed?;
 
     Ok(session)
   }
@@ -1626,7 +1798,8 @@ impl SessionManager {
     run_id: &str,
     operation: ctmux_ipc::ManagedOperation,
   ) -> Result<ctmux_ipc::LocalControlServerMessage, String> {
-    use ctmux_ipc::{LocalControlServerMessage, ManagedOperation, ManagedSessionInfo};
+    use ctmux_ipc::{LocalControlServerMessage, ManagedOperation};
+    use std::collections::hash_map::Entry;
     if expected_instance.is_some_and(|id| id != self.inner.instance_id) {
       return Err("ctmuxd instance changed".into());
     }
@@ -1639,7 +1812,7 @@ impl SessionManager {
     let mut managed = lock(&self.inner.managed);
     if !managed.contains_key(&key)
       && !matches!(operation, ManagedOperation::Status)
-      && managed.len() >= 4096
+      && managed.len() >= MAX_MANAGED_RUNS
     {
       return Err("managed run capacity reached; restart ctmuxd after stopping tasks".into());
     }
@@ -1647,8 +1820,8 @@ impl SessionManager {
       ManagedOperation::Start {
         command,
         working_directory,
-      } => {
-        if let std::collections::hash_map::Entry::Vacant(entry) = managed.entry(key) {
+      } => match managed.entry(key) {
+        Entry::Vacant(entry) => {
           let session = self
             .create_terminal(
               Some(format!("task-{}", run_uuid.simple())),
@@ -1659,43 +1832,37 @@ impl SessionManager {
               true,
             )
             .map_err(|error| error.to_string())?;
-          entry.insert(Some(session));
-        } else if managed.get(&key).is_some_and(Option::is_none) {
+          entry.insert(ManagedRun::Terminal(session));
+        }
+        Entry::Occupied(entry) if matches!(entry.get(), ManagedRun::Retired) => {
           return Err("this managed run has already been retired".into());
         }
-      }
-      ManagedOperation::Stop => {
-        if let Some(Some(session)) = managed.get(&key) {
-          if matches!(*lock(&session.lifecycle), SessionLifecycle::Running) {
+        Entry::Occupied(_) => {}
+      },
+      ManagedOperation::Stop => match managed.entry(key) {
+        Entry::Vacant(entry) => {
+          entry.insert(ManagedRun::Retired);
+        }
+        Entry::Occupied(entry) => {
+          if let ManagedRun::Terminal(session) = entry.get()
+            && matches!(*lock(&session.lifecycle), SessionLifecycle::Running)
+          {
             session.kill().map_err(|error| error.to_string())?;
           }
-        } else {
-          managed.insert(key, None);
         }
-      }
+      },
       ManagedOperation::Release => {
-        if let Some(Some(session)) = managed.get(&key)
+        if let Some(ManagedRun::Terminal(session)) = managed.get(&key)
           && matches!(*lock(&session.lifecycle), SessionLifecycle::Running)
         {
           return Err("stop a managed session before releasing its outcome".into());
         }
-        managed.insert(key, None);
+        managed.insert(key, ManagedRun::Retired);
         self.inner.changed.notify_one();
       }
       ManagedOperation::Status => {}
     }
-    let session = managed.get(&key).and_then(Option::as_ref).map(|session| {
-      let lifecycle = lock(&session.lifecycle);
-      let (running, exit_code) = match *lifecycle {
-        SessionLifecycle::Running => (true, None),
-        SessionLifecycle::Ended { exit_code } => (false, exit_code),
-      };
-      ManagedSessionInfo {
-        session_id: lock(&session.owner).session_id.clone(),
-        running,
-        exit_code,
-      }
-    });
+    let session = managed.get(&key).and_then(ManagedRun::info);
     Ok(LocalControlServerMessage::ManagedSession {
       instance_id: self.inner.instance_id.clone(),
       session,
@@ -1768,8 +1935,12 @@ impl SessionManager {
     let registry = lock(&self.inner.registry);
     let retained = managed
       .values()
-      .filter_map(Option::as_ref)
-      .filter(|session| !registry.terminals.contains_key(&session.id))
+      .filter(|run| match run {
+        ManagedRun::Terminal(session) => !registry.terminals.contains_key(&session.id),
+        #[cfg(unix)]
+        ManagedRun::Ended { .. } => true,
+        ManagedRun::Retired => false,
+      })
       .count();
     registry.terminals.len() + retained
   }
@@ -1903,6 +2074,73 @@ impl Drop for NameReservation {
   }
 }
 
+#[cfg(unix)]
+fn start_session_workers(
+  reader: UnixReader,
+  session: &Arc<Terminal>,
+  manager: &Arc<SessionManagerInner>,
+) -> Result<(), SessionManagerError> {
+  let manager = Arc::downgrade(manager);
+  let result = spawn_unix_workers(reader, session, manager.clone());
+  if result.is_err() {
+    let exit_code = session.child.abort_start().ok().flatten();
+    finish_terminal(session, &manager, exit_code);
+  }
+  result
+}
+
+#[cfg(unix)]
+fn spawn_unix_workers(
+  reader: UnixReader,
+  session: &Arc<Terminal>,
+  manager: Weak<SessionManagerInner>,
+) -> Result<(), SessionManagerError> {
+  // Start the waiter first. A failed spawn leaves no reader to keep the PTY
+  // alive, and the caller still owns child cleanup if either thread fails.
+  let (reader_ready, reader_thread) =
+    std::sync::mpsc::channel::<std::thread::JoinHandle<std::io::Result<()>>>();
+  let waiter_session = Arc::clone(session);
+  let waiter = std::thread::Builder::new()
+    .name(format!("ctmux-waiter-{}", &session.id[..8]))
+    .spawn(move || {
+      let Ok(reader_thread) = reader_thread.recv() else {
+        return;
+      };
+      // An observation outside the gate can block indefinitely, but it never
+      // consumes a child's exit status. The waiter must pass the gate before
+      // reaping, so an acknowledged park leaves the status for the successor.
+      let exit_code = loop {
+        let observation = waiter_session.child.wait_for_exit();
+        waiter_session.workers.begin_reap();
+        match observation.and_then(|()| waiter_session.child.reap_child()) {
+          Ok(Some(code)) => break Some(code),
+          Ok(None) => {}
+          Err(_) => break None,
+        }
+      };
+      let _reader_result = reader_thread.join();
+      finish_terminal(&waiter_session, &manager, exit_code);
+    })
+    .map_err(SessionManagerError::WaiterThread)?;
+
+  let reader_session = Arc::clone(session);
+  match std::thread::Builder::new()
+    .name(format!("ctmux-reader-{}", &session.id[..8]))
+    .spawn(move || reader.run(|bytes| reader_session.append_output(bytes)))
+  {
+    Ok(reader_thread) => reader_ready
+      .send(reader_thread)
+      .expect("waiter receives reader handle before waiting for child"),
+    Err(error) => {
+      drop(reader_ready);
+      let _waiter_result = waiter.join();
+      return Err(SessionManagerError::ReaderThread(error));
+    }
+  }
+  Ok(())
+}
+
+#[cfg(windows)]
 fn start_session_workers(
   mut child: Box<dyn portable_pty::Child + Send + Sync>,
   reader: Box<dyn Read + Send>,
@@ -1924,21 +2162,26 @@ fn start_session_workers(
       let exit_code = child.wait().ok().map(|status| status.exit_code());
       // ConPTY keeps the output pipe open until the pseudoconsole closes.
       // Drop it on this waiter thread while the reader continues to drain.
-      #[cfg(windows)]
-      {
-        let master = lock(&waiter_session.master).take();
-        drop(master);
-      }
+      let master = lock(&waiter_session.master).take();
+      drop(master);
       let _reader_result = reader_thread.join();
-      waiter_session.publish_ended(exit_code);
-      if let Some(manager) = manager.upgrade() {
-        lock(&manager.registry).remove_terminal(&session_id);
-        manager.changed.notify_one();
-      }
+      finish_terminal(&waiter_session, &manager, exit_code);
     })
     .map_err(SessionManagerError::WaiterThread)?;
 
   Ok(())
+}
+
+fn finish_terminal(
+  terminal: &Terminal,
+  manager: &Weak<SessionManagerInner>,
+  exit_code: Option<u32>,
+) {
+  terminal.publish_ended(exit_code);
+  if let Some(manager) = manager.upgrade() {
+    lock(&manager.registry).remove_terminal(&terminal.id);
+    manager.changed.notify_one();
+  }
 }
 
 #[derive(Debug, Error)]
@@ -1988,6 +2231,100 @@ pub enum PaneMoveError {
   Manager(#[from] SessionManagerError),
 }
 
+fn launch_pty(
+  terminal_size: &TerminalSize,
+  mut command: CommandBuilder,
+  #[cfg(unix)] shell_reporter: ShellReporter,
+) -> Result<LaunchedPty, SessionManagerError> {
+  let pair = native_pty_system()
+    .openpty(to_pty_size(terminal_size))
+    .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
+  #[cfg(unix)]
+  let (master, writer, workers, reader) = {
+    let master = UnixPty::from_master(pair.master.as_ref())
+      .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
+    let writer = master
+      .try_clone_writer()
+      .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
+    let reader = master
+      .try_clone_reader()
+      .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
+    let (workers, reader) =
+      UnixWorkers::new(reader).map_err(|error| SessionManagerError::Pty(error.to_string()))?;
+    (master, Box::new(writer), workers, reader)
+  };
+  command.env("TERM", "xterm-256color");
+  #[cfg(unix)]
+  command.env("CTMUX_SHELL_STATE_PIPE", shell_reporter.path());
+  let child = pair
+    .slave
+    .spawn_command(command)
+    .map_err(|error| SessionManagerError::Spawn(error.to_string()))?;
+  // Capture the birth token while we still own the unreaped child handle.
+  // Slow cwd and process tree work runs on the monitor's thread.
+  let process_inspector = child
+    .process_id()
+    .and_then(|pid| ctmux_process_info::Inspector::new(pid).ok());
+  #[cfg(windows)]
+  let crate::conpty::PtyIo {
+    reader,
+    writer,
+    initial_output,
+  } = {
+    let reader = pair
+      .master
+      .try_clone_reader()
+      .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
+    let writer = pair
+      .master
+      .take_writer()
+      .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
+    crate::conpty::initialize(reader, writer)
+      .map_err(|error| SessionManagerError::Pty(error.to_string()))?
+  };
+  #[cfg(unix)]
+  let child = {
+    let mut spawned = child;
+    let owner = spawned
+      .process_id()
+      .ok_or_else(|| std::io::Error::other("PTY child has no process ID"))
+      .and_then(UnixChild::new);
+    match owner {
+      Ok(owner) => owner,
+      Err(error) => {
+        if error.raw_os_error() != Some(rustix::io::Errno::CHILD.raw_os_error()) {
+          let _ignored = spawned.kill();
+        }
+        let _ignored = spawned.wait();
+        return Err(SessionManagerError::Spawn(error.to_string()));
+      }
+    }
+  };
+  drop(pair.slave);
+
+  Ok(LaunchedPty {
+    pty: TerminalPty {
+      #[cfg(unix)]
+      master,
+      #[cfg(windows)]
+      master: pair.master,
+      writer,
+      #[cfg(unix)]
+      child,
+      #[cfg(unix)]
+      workers,
+      #[cfg(unix)]
+      shell_reporter: Some(shell_reporter),
+    },
+    process_inspector,
+    reader,
+    #[cfg(windows)]
+    child,
+    #[cfg(windows)]
+    initial_output,
+  })
+}
+
 fn build_command(
   command: Option<CommandSpec>,
   working_directory: Option<String>,
@@ -2014,6 +2351,7 @@ fn build_command(
   builder
 }
 
+#[cfg(windows)]
 fn read_pty(mut reader: Box<dyn Read + Send>, session: &Terminal) {
   let mut buffer = vec![0_u8; 16 * 1024];
   loop {
@@ -2892,6 +3230,98 @@ mod tests {
       .unwrap();
     assert_eq!(restored.layout, before.layout);
     assert!(root.owns_input_lease(&owner.attachment_id));
+  }
+
+  #[test]
+  fn suspended_attachment_checkpoint_keeps_identity_and_fences_stale_cleanup() {
+    use attachment_checkpoint::AttachmentCheckpoint;
+
+    let fixture = PtyViewFixture::new();
+    let terminal = &fixture.terminals[1];
+    let identity = ctl_core::presence::ClientIdentity {
+      instance_id: "handoff-fixture".into(),
+      device_name: None,
+      client_name: "fixture-client".into(),
+      client_version: "1".into(),
+    };
+    let attachment = terminal.create_peer_attachment(
+      true,
+      true,
+      presence::AttachmentPeer::Process(identity.clone()),
+    );
+    assert!(AttachmentCheckpoint::capture(terminal).is_err());
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    let token = &attachment.attachment_token;
+    let generation = attachment.generation;
+    assert!(terminal.suspend_attachment_inner(token, generation, deadline));
+    assert!(!terminal.suspend_attachment_inner(token, generation, deadline));
+    assert!(!terminal.expire_attachment_inner(token, generation));
+
+    let checkpoint = AttachmentCheckpoint::capture(terminal).unwrap();
+    assert_eq!(
+      checkpoint.attachment_ids().collect::<Vec<_>>(),
+      [attachment.attachment_id.as_str()]
+    );
+    let encoded = serde_json::to_vec(&checkpoint).unwrap();
+    let checkpoint: AttachmentCheckpoint = serde_json::from_slice(&encoded).unwrap();
+    checkpoint.validate().unwrap();
+    assert!(terminal.close_attachment_inner(token, generation));
+    assert_eq!(checkpoint.restore(terminal).unwrap(), Vec::<String>::new());
+    {
+      let records = lock(&terminal.attachments);
+      let saved = &records[token];
+      assert!(matches!(&saved.peer, presence::AttachmentPeer::Process(peer) if peer == &identity));
+      assert!(saved.reconnect_deadline.unwrap() <= deadline + std::time::Duration::from_millis(1));
+    }
+    // The graph checkpoint restores view owners independently of pane input.
+    assert!(
+      terminal
+        .acquire_lease(&attachment.attachment_id, LeaseKind::Layout)
+        .owned_by_client
+    );
+
+    let resumed = terminal.resume_attachment(token).unwrap();
+    assert_eq!(resumed.attachment_id, attachment.attachment_id);
+    assert_eq!(resumed.attachment_token, *token);
+    assert_eq!(resumed.generation, generation + 1);
+    assert_eq!(*resumed.superseded.borrow(), resumed.generation);
+    assert!(resumed.leases.input.owned_by_client && resumed.leases.layout.owned_by_client);
+    assert!(terminal.suspend_attachment_inner(token, resumed.generation, Instant::now()));
+    assert!(!terminal.close_attachment_inner(token, generation));
+    assert!(!terminal.expire_attachment_inner(token, generation));
+    assert!(terminal.owns_input_lease(&resumed.attachment_id));
+    assert!(
+      terminal
+        .layout_lease_status(&resumed.attachment_id)
+        .owned_by_client
+    );
+    assert!(terminal.expire_attachment_inner(token, resumed.generation));
+  }
+
+  #[test]
+  fn overdue_attachment_cannot_resume_and_loses_both_leases_on_rearm() {
+    use attachment_checkpoint::AttachmentCheckpoint;
+
+    let fixture = PtyViewFixture::new();
+    let terminal = &fixture.terminals[1];
+    let attachment = terminal.create_attachment(true, true);
+    let token = &attachment.attachment_token;
+    let generation = attachment.generation;
+    assert!(terminal.suspend_attachment_inner(token, generation, Instant::now()));
+    // An overdue token cannot be renewed even while its timer has yet to run.
+    assert!(terminal.resume_attachment(token).is_none());
+    let checkpoint = AttachmentCheckpoint::capture(terminal).unwrap();
+
+    terminal.rearm_attachment_deadlines();
+    assert_eq!(
+      checkpoint.restore(terminal).unwrap(),
+      [attachment.attachment_id]
+    );
+    assert!(terminal.resume_attachment(token).is_none());
+    let contender = fixture.terminals[0].create_attachment(false, true);
+    assert!(contender.leases.layout.owned_by_client);
+    let pane_contender = terminal.create_attachment(true, false);
+    assert!(pane_contender.leases.input.owned_by_client);
   }
 
   #[test]

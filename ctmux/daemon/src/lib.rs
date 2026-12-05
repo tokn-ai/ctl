@@ -6,6 +6,8 @@ mod server;
 mod session;
 #[cfg(unix)]
 mod shell_reporter;
+#[cfg(unix)]
+mod unix_fd;
 
 pub use server::{
   DEFAULT_ATTACHMENT_LIVENESS_TIMEOUT, DaemonConfig, DaemonError, MAX_ATTACHMENT_LIVENESS_TIMEOUT,

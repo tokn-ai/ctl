@@ -1,5 +1,5 @@
 use super::*;
-use crate::view::WindowState;
+use crate::view::{WindowState, run_headless};
 use ctream_client::transport::{Cancellation, Channel};
 use std::{
   cell::RefCell,
@@ -412,17 +412,6 @@ fn raw(events: Vec<egui::Event>) -> egui::RawInput {
     events,
     ..Default::default()
   }
-}
-
-fn run_headless(
-  ctx: &egui::Context,
-  input: egui::RawInput,
-  draw: impl FnMut(&mut egui::Ui),
-) -> egui::FullOutput {
-  let mut output = ctx.run_ui(input, draw);
-  // These tests inspect geometry and viewport commands without a GPU renderer.
-  output.textures_delta.clear();
-  output
 }
 
 fn poll_until(
@@ -887,10 +876,11 @@ fn deferred_viewer_uploads_new_frames_without_another_setup_pass() {
     viewer.preview.as_ref().unwrap().input.is_some()
   });
   let input = mock.inputs().pop().unwrap();
-  let mut app = view::App::new(viewer);
+  let mut viewers = view::Viewers::default();
+  viewers.start(Arc::new(Mutex::new(viewer)), &ctx);
   let root = run_headless(&ctx, raw(Vec::new()), |ui| {
-    app.logic(ui.ctx());
-    app.update_ui(ui);
+    viewers.logic(ui.ctx());
+    viewers.show(ui.ctx());
   });
   let viewport = &root.viewport_output[&viewer_id()];
   assert!(viewport.class == egui::ViewportClass::Deferred);
@@ -959,8 +949,8 @@ fn deferred_viewer_uploads_new_frames_without_another_setup_pass() {
     .occluded = Some(true);
   let deadline = Instant::now() + DEADLINE;
   let logic = loop {
-    let logic = ctx.run_logic(&setup, |ctx| app.logic(ctx));
-    if !app.is_viewing() {
+    let logic = ctx.run_logic(&setup, |ctx| viewers.logic(ctx));
+    if viewers.is_empty() {
       break logic;
     }
     assert!(
@@ -973,7 +963,7 @@ fn deferred_viewer_uploads_new_frames_without_another_setup_pass() {
     logic.viewport_commands[&egui::ViewportId::ROOT]
       .contains(&egui::ViewportCommand::Visible(true))
   );
-  assert!(!app.is_viewing());
+  assert!(viewers.is_empty());
   assert!(input.closed() && input.cancelled());
 }
 

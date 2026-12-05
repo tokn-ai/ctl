@@ -211,20 +211,24 @@ choice changes its scope; catalog discovery never widens it to display capture.
 With no arguments the welcome window lists saved workspace hosts. Use `--local`
 to capture on the viewer machine. The `--host`, `--agent`, `--ssh-program`, and
 `--ssh-arg` options can still launch a manually installed remote agent.
+Use an immutable executable path with `--agent` when pinning a manual SSH launch
+to a specific build.
 `--capture-driver ID` preselects
 an explicit provider, while omission selects **Auto**.
 
 The welcome preview opens capture only. Pointer movement, clicks, scrolling,
 and typing in the welcome window never open an input channel or send remote
-input. **Start** opens a separate native viewer window, hides setup, and enables
-mouse and keyboard forwarding where that source supports it. Setup retains the
-same capture and source selection; driver/source changes are locked while the
-viewer is open. A view-only source can still open in the viewer. Input
+input. **Start** moves the preview's existing capture into a separate native
+viewer, hides the main panel, and enables mouse and keyboard forwarding where
+that source supports it. Each viewer retains its capture and control connection
+while the main panel prepares another source. A view-only source can still open
+in the viewer. Input
 initialization failure is reported without discarding a usable capture stream.
 The viewer opens without a title bar. Hover at its top edge to reveal the
 window controls. Drag the bar to move the viewer, or use its minimize,
-maximize, and close buttons. Closing the viewer releases input, activates
-setup, and keeps the same stream available as a view-only preview. On macOS
+maximize, and close buttons. **Show main panel** brings setup back so a second
+viewer can start while the first continues streaming. Closing a viewer releases
+its input and capture. Closing the last viewer also brings setup back. On macOS
 the controls use the widest fully visible span above the viewer across the
 available displays. The bar uses any available headroom before overlapping
 the top of the content, and stays inside when there is no room above. It can
@@ -378,8 +382,12 @@ terminal or connect the host in ctl first.
    over the saved route, and verifies it can launch before loading sources.
 2. Choose the capture driver and source and check its live preview. Click
    **Start** to open the viewer and enable control for supported sources.
-3. Close the viewer to return to setup. **Change host** returns to the workspace
-   list.
+3. Hover at the top of a viewer and choose **Show main panel** to connect to the
+   same host or another one. Each new saved-host connection uses the active
+   managed agent build for the target, with the running viewer's bundled build
+   available as a fallback. Existing viewers keep their verified remote agent
+   paths, including when they reconnect. The display host still shares one
+   daemon for input turns and audit.
 
 The archives include agents for x86-64 Windows and x86-64/ARM64 Linux. The
 workflow produces viewer packages for Apple Silicon macOS, x86-64 Linux, and

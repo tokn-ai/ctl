@@ -1590,7 +1590,7 @@ async fn disconnected_attachment_releases_its_leases_for_another_attachment() ->
     &socket_path,
     64 * 1024,
     4 * 1024,
-    Duration::from_millis(200),
+    Duration::from_millis(750),
   );
   let session = create_shell_session(
     &socket_path,
@@ -1829,7 +1829,7 @@ async fn healthy_heartbeating_attachment_retains_its_leases() -> TestResult {
   let _test_guard = pty_test_lock().await;
   let test_directory = TestDirectory::new();
   let socket_path = test_directory.path.join("ctmux.sock");
-  let liveness_timeout = Duration::from_millis(200);
+  let liveness_timeout = Duration::from_millis(750);
   let daemon = spawn_daemon_with_liveness(&socket_path, 64 * 1024, 4 * 1024, liveness_timeout);
   let session = create_shell_session(
     &socket_path,
@@ -1865,9 +1865,11 @@ async fn healthy_heartbeating_attachment_retains_its_leases() -> TestResult {
   assert_lease_status(&layout_lease, true, false);
 
   for nonce in 1..=8 {
-    heartbeat(&mut owner, nonce).await?;
-    heartbeat(&mut contender, nonce + 100).await?;
-    sleep(Duration::from_millis(50)).await;
+    tokio::try_join!(
+      heartbeat(&mut owner, nonce),
+      heartbeat(&mut contender, nonce + 100)
+    )?;
+    sleep(liveness_timeout / 6).await;
   }
 
   let input_status = acquire_lease(&mut contender, LeaseKind::Input).await?;

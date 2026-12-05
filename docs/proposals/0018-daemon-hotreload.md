@@ -62,10 +62,13 @@ The A/B proof carries these state exports and separate pending UTF-8 bytes
 through executable replacement, checking continuation against uninterrupted raw
 output replay. Ctmuxd also has a bounded private checkpoint for one terminal's
 runtime state, including physical and logical history, raw journal, frozen
-delivery checkpoints, and shell metadata. Session registries, attachment tokens
-and lease deadlines, shell-reporter FIFO state, managed tasks, and multithreaded
-quiescence remain future work. Ctld's forwarding, SSH, VPN and helper resource
-handoff remains future work. The proposal remains Proposed.
+delivery checkpoints, and shell metadata. The multi-pane daemon fixture now
+composes that checkpoint with the session registry, attachment tokens and lease
+deadlines, managed runs, and shell-reporter FIFO state. It carries both listeners
+through exec and resumes clients on fresh transports. Production ctmuxd still
+requires candidate verification and a barrier that drains admitted commands.
+Ctld's forwarding, SSH, VPN and helper resource handoff remains future work.
+The proposal remains Proposed.
 
 The composed state-transfer proof passes on macOS and Linux, including six actual
 image replacements. Existing daemon observer tests, AVT/core tests, strict

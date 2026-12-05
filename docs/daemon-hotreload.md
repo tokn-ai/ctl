@@ -73,12 +73,9 @@ to the terminal journal. It must acknowledge quiescence only after those bytes
 are committed. A waiter can reap a child before publishing its exit status;
 that transition must likewise be committed before export.
 
-Current `portable-pty` Unix descriptors are close-on-exec, and its public API
-does not reconstruct a master/child object from inherited descriptors. Its Unix
-writer destructor injects newline and VEOF before closing. Running ordinary
-cleanup after duplicating a master can therefore end the supposedly preserved
-shell. The hotreload path needs an ownership-aware PTY adapter and must not run
-that destructor on successful exec.
+The Unix daemon uses an owned-descriptor adapter to support master inheritance.
+It uses `portable-pty` for shell launch and manages its own writer because the
+`portable-pty` Unix writer injects newline and VEOF on drop.
 
 Passing FDs to a different PID does not transfer parenthood. A new daemon cannot
 portably reap the predecessor's shell children with `waitpid`; retaining the old
@@ -349,6 +346,46 @@ The bytes can contain terminal output and unredacted shell metadata. A future
 handoff coordinator must protect the private transport that carries them and
 wait for the PTY reader to commit all bytes already read before exporting.
 
+### Implemented Unix PTY worker handoff
+
+The Unix daemon still uses portable-pty to launch the shell with its controlling
+terminal. Its own master descriptors handle I/O and resizing. The reader sleeps
+in `poll` while idle and acknowledges a pause after committing any read already
+in progress. The waiter observes child exit without consuming it, then passes
+the same pause barrier before reaping. A successful pause leaves pending output
+and any unconsumed exit status with the kernel. Dropping the pause resumes the
+original workers.
+
+An isolated same-PID exec test uses these daemon workers and a real terminal
+checkpoint. It leaves part of a UTF-8 character and numbered output queued in
+the original PTY, restores the backscroll and parser state, and verifies replay,
+input, resize, and the exit code from the original shell. The fixture claims one
+master descriptor at startup and marks its copies close-on-exec. A failed exec
+test verifies the original workers resume and drain the same queued bytes.
+Both tests pass on aarch64 macOS and Linux.
+
+### Multi-pane daemon exec fixture
+
+The fixture runs the ordinary ctmuxd accept loop with the data and control
+listeners. It creates and splits a session over IPC, closes existing client
+transports at the cut, then starts the replacement on the same listening
+descriptors. Both pane clients reconnect with their original tokens and
+applied output cursors. The fixture verifies stable view and daemon identities,
+shell and job identities, retained leases, exact replay, and a PTY size set by
+the shell. It passes on aarch64 macOS and Linux.
+
+The private manager checkpoint stores view topology, terminal checkpoints,
+managed run associations and completed outcomes, and suspended attachments.
+Reconnect deadlines use the same host's monotonic clock, so time spent in exec
+counts toward grace. Shell reporter handoff keeps the original FIFO, partial
+record, and pending report so the original shell hooks can continue writing.
+
+The fixture requests cutover after its client mutations have completed.
+Production activation still needs candidate verification, a daemon-wide
+admission barrier that waits for in-flight native work, and control-plane
+confirmation of the replacement build. The restore path is reached only by
+the test actor.
+
 ### Coverage required before production
 
 Start with an isolated Unix PTY proof, not a production reload command:
@@ -361,16 +398,13 @@ Start with an isolated Unix PTY proof, not a production reload command:
    imports; verify no descriptor leaks, duplicate readers, respawn, or EOF injection.
 5. Run the proof on both macOS and Linux before integrating a daemon command.
 
-The inherited-FD/child adapter is a safety boundary. The workspace forbids unsafe
-code; use an audited abstraction rather than weakening that rule globally.
-Current portable-pty/std Child APIs do not provide the required reconstruction.
+The inherited-FD/child adapter is a safety boundary. Startup must only claim
+descriptors from a verified handoff and check their correspondence with the
+saved state before starting workers.
 
-Next, compose terminal checkpoints with the session/view registry, attachment
-tokens and lease deadlines, managed-task associations, and shell-reporter
-FIFO/parser state. Prove committed reader/writer/waiter quiescence and native
-ownership adoption before adding ctmuxd activation, lease supersession and
-client reattachment. Separately prove checkpointable ctld forwarding and
-helper streams, VPN interest adoption,
+Complete the ctmuxd admission and activation path before exposing the command
+to users. Separately prove checkpointable ctld
+forwarding and helper streams, VPN interest adoption,
 unchanged master identity, credential policy and actual broker/helper image
 replacement. Publish command
 capabilities only after these proofs pass.

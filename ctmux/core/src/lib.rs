@@ -94,7 +94,9 @@ impl AttachmentLeaseRegistry {
     }
   }
 
-  fn lease_owner(&self, lease: LeaseKind) -> Option<&str> {
+  /// Identifies the attachment that owns `lease`, if held.
+  #[must_use]
+  pub fn lease_owner(&self, lease: LeaseKind) -> Option<&str> {
     match lease {
       LeaseKind::Input => self.input_owner.as_deref(),
       LeaseKind::Layout => self.layout_owner.as_deref(),

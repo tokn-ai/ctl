@@ -13,7 +13,7 @@ publish = ["crates-io"]
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 hex.workspace = true
 sha2.workspace = true
 ctl-core = { workspace = true, features = ["observability", "bundles"] }
@@ -30,10 +30,11 @@ tokio.workspace = true
 uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix.workspace = true
+filedescriptor = "0.8.3"
+nix = { workspace = true, features = ["time"] }
+rustix = { workspace = true, features = ["event", "pty", "termios"] }
 
 [target.'cfg(unix)'.dev-dependencies]
-filedescriptor = "0.8.3"
 nix = { workspace = true, features = ["process", "signal"] }
 
 [lints]

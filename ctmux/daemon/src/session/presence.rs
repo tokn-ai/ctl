@@ -4,7 +4,8 @@ use ctmux_proto::SessionViewer;
 use std::collections::BTreeMap;
 
 /// Old clients supplied application metadata but no process identity.
-#[derive(Clone)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub(crate) enum AttachmentPeer {
   Process(ClientIdentity),
   Legacy { name: String, version: String },
@@ -57,7 +58,7 @@ fn observe(viewers: &mut BTreeMap<(bool, String), SessionViewer>, record: &Attac
   let viewer = record.peer.viewer(&record.attachment_id);
   let key = (viewer.legacy, viewer.identity.instance_id.clone());
   let viewer = viewers.entry(key).or_insert(viewer);
-  if record.connected {
+  if record.reconnect_deadline.is_none() {
     viewer.connected_attachments += 1;
   } else {
     viewer.reconnecting_attachments += 1;

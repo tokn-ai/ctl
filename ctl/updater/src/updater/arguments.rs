@@ -39,6 +39,9 @@ pub(super) enum Command {
   Install(InstallArguments),
   /// Update the selected package from its tracked channel.
   Update(UpdateArguments),
+  #[cfg(any(target_os = "linux", target_os = "macos"))]
+  /// Replace a running local daemon with the selected installed build.
+  Hotreload(HotreloadArguments),
   /// Show or select the installed builds launched by this account's commands and app.
   Default {
     /// Select stable, nightly, or an exact retained version or build ID.
@@ -134,6 +137,25 @@ pub(super) enum Command {
   KeepDefaultVersion,
   #[command(hide = true)]
   UpdaterChannelTracked,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Debug, Args)]
+pub(super) struct HotreloadArguments {
+  #[arg(value_enum)]
+  pub component: HotreloadComponent,
+  /// Override the local ctmuxd socket.
+  #[arg(long, short = 'S')]
+  pub socket: Option<PathBuf>,
+  /// Print the verified reload outcome as JSON.
+  #[arg(long)]
+  pub json: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum HotreloadComponent {
+  Ctmuxd,
 }
 
 #[derive(Debug, Args)]

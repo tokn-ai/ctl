@@ -31,7 +31,6 @@ enum ReaderPhase {
 }
 
 impl WorkerState {
-  #[cfg_attr(not(test), expect(dead_code, reason = "private exec handoff stage"))]
   fn closing(&self) -> bool {
     self.reader == ReaderPhase::Finished || self.reaping_started || self.stop_requested
   }
@@ -43,7 +42,6 @@ pub(crate) struct UnixReader {
   workers: Arc<UnixWorkers>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "private exec handoff stage"))]
 pub(crate) struct ParkedWorkers<'a> {
   workers: &'a UnixWorkers,
 }
@@ -69,7 +67,6 @@ impl UnixWorkers {
 
   /// Parks the reader and fences reaping until the guard is dropped. An
   /// attempt that fails or times out also releases the workers.
-  #[cfg_attr(not(test), expect(dead_code, reason = "private exec handoff stage"))]
   pub(crate) fn park(&self, timeout: Duration) -> io::Result<ParkedWorkers<'_>> {
     let start = Instant::now();
     {

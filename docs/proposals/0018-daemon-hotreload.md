@@ -6,11 +6,10 @@
 
 ## Summary
 
-Add explicit `ctld hotreload` and `ctmuxd hotreload` operations that activate a
-verified replacement without restarting SSH connections, VPN tunnels, shell
-processes, or PTYs. Brief automatic client reattachment is acceptable. The old
-daemon code must disappear; retaining old resource workers is not an acceptable
-implementation of this feature.
+The first production command is `ctlup hotreload ctmuxd` on macOS and Linux.
+It activates a verified replacement while retaining shell processes and PTYs.
+Clients can briefly disconnect and reattach. Extending the same model to ctld
+would allow its SSH connections and VPN tunnels to survive replacement.
 
 This extends [Proposal 0012](0012-component-maintenance.md). Installation,
 destructive restart, and live replacement remain separate operations.
@@ -31,9 +30,8 @@ same, preserving parenthood of existing shell and SSH children. No old frontend,
 PTY owner, reaper, authorization worker, or forwarding worker remains running.
 The user accepts keeping the same PID when all old code is replaced.
 
-This is a feasibility direction, not implemented hotreload support. An exec call
-alone is insufficient: Rust/Tokio objects, parser state, relay buffers, leases,
-and timers disappear when the program image changes.
+Exec requires an explicit transfer of runtime state. Rust/Tokio objects, parser
+state, relay buffers, leases, and timers disappear when the program image changes.
 
 Keep three private implementation boundaries inside the existing daemons:
 component-owned semantic state export/import, an ownership-aware Unix resource
@@ -65,10 +63,10 @@ runtime state, including physical and logical history, raw journal, frozen
 delivery checkpoints, and shell metadata. The multi-pane daemon fixture now
 composes that checkpoint with the session registry, attachment tokens and lease
 deadlines, managed runs, and shell-reporter FIFO state. It carries both listeners
-through exec and resumes clients on fresh transports. Production ctmuxd still
-requires candidate verification and a barrier that drains admitted commands.
-Ctld's forwarding, SSH, VPN and helper resource handoff remains future work.
-The proposal remains Proposed.
+through exec and resumes clients on fresh transports. Production ctmuxd verifies
+the candidate and drains admitted commands before parking its PTY workers and
+transferring this state. Ctld's forwarding, SSH, VPN and helper resource handoff
+remains future work.
 
 The composed state-transfer proof passes on macOS and Linux, including six actual
 image replacements. Existing daemon observer tests, AVT/core tests, strict
@@ -98,10 +96,10 @@ after hotreload. Hotreload itself must not open authentication UI, retain old
 authorization code, export plaintext credentials, or manufacture replacement
 consent. In-flight native authentication makes preparation busy.
 
-The daemon commands and proposed `ctl components hotreload COMPONENT` adapters
-use the shared Rust client API. Remote control remains machine/account pinned
-through fixed maintenance operations. Passive status reports executable build
-and reload generation independently of PID and installed bytes.
+`ctlup hotreload ctmuxd` uses the shared Rust lifecycle client. Passive status
+reports the executable build and reload generation independently of PID and
+installed bytes. Proposed remote operations remain pinned to the machine and
+account through fixed maintenance operations.
 
 ## Invariants
 
@@ -127,21 +125,11 @@ and reload generation independently of PID and installed bytes.
 
 ## Protocol impact
 
-Protocol changes: none. AVT emulator/parser state, ctmux-core observer and journal
-state, and the single-terminal runtime checkpoint each start at version 1. The
-isolated A/B proof uses private schema 2. These formats are internal to the
-experiments, and production hotreload remains pending.
-
-Future control operations would extend `ctld_lifecycle` (currently 1.0.1/build 1)
-and `ctmux_control` (1.0.1/build 1). Remote hotreload would extend
-`ctl_maintenance` (1.1.3/build 3). Exact new versions/builds must be assigned when
-those operations and capabilities are accepted; existing contracts remain
-available and do not imply hotreload support.
-
-The intended data paths retain `ctld` 1.1.16/build 16 and `ctmux` 1.1.20/build 20
-unless implementation requires a separate published addition. The private runtime
-checkpoint has an independent compatibility schema; it is not a product version
-or evidence that two executables can transfer native objects.
+`ctmux_control` adds hotreload inspection and activation in 1.1.2/build 2. The
+released 1.0.1/build 1 remains supported for existing operations. The `ctmux`
+data contract stays at 1.4.24/build 24. The private runtime checkpoint follows
+its own versioning. A future ctld or remote hotreload would need corresponding
+changes to `ctld_lifecycle` or `ctl_maintenance`.
 
 ## Out of scope
 

@@ -42,12 +42,14 @@ const MAX_LOCAL_CONTROL_FRAME_SIZE: usize = 64 * 1024;
 /// This protocol is intentionally separate from `ctmux-proto`: `ctl-agent` relays
 /// only the ordinary data endpoint and must never expose daemon-global local
 /// maintenance operations to remote `ctmux_tunnel` clients.
-pub const LOCAL_CONTROL_PROTOCOL_BUILD: u16 = 1;
+pub const LOCAL_CONTROL_PROTOCOL_BUILD: u16 = 2;
 /// First published local-control wire contract. Keep this identity immutable.
 pub const LOCAL_CONTROL_CONTRACT_V1_0_1: ProtocolVersion = ProtocolVersion::new(1, 0, 1);
-pub const LOCAL_CONTROL_PROTOCOL_VERSION: ProtocolVersion = LOCAL_CONTROL_CONTRACT_V1_0_1;
+/// Owner-local hotreload inspection and activation.
+pub const LOCAL_CONTROL_CONTRACT_V1_1_2: ProtocolVersion = ProtocolVersion::new(1, 1, 2);
+pub const LOCAL_CONTROL_PROTOCOL_VERSION: ProtocolVersion = LOCAL_CONTROL_CONTRACT_V1_1_2;
 pub const LOCAL_CONTROL_SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] =
-  &[LOCAL_CONTROL_CONTRACT_V1_0_1];
+  &[LOCAL_CONTROL_CONTRACT_V1_0_1, LOCAL_CONTROL_CONTRACT_V1_1_2];
 
 #[must_use]
 pub fn local_control_offer() -> ProtocolOffer {
@@ -137,6 +139,10 @@ pub enum LocalControlClientMessage {
     protocol: ProtocolOffer,
   },
   RestartDaemon,
+  InspectHotreload,
+  ActivateHotreload {
+    request: HotreloadRequest,
+  },
   ManageSession {
     expected_instance: Option<String>,
     task_id: String,
@@ -167,10 +173,48 @@ pub enum LocalControlServerMessage {
   RestartAccepted {
     terminated_sessions: u32,
   },
+  HotreloadStatus {
+    status: HotreloadStatus,
+  },
+  HotreloadAccepted {
+    reload_id: String,
+  },
   Error {
     code: LocalControlErrorCode,
     message: String,
   },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotreloadRequest {
+  pub reload_id: String,
+  pub expected_pid: u32,
+  pub expected_instance: String,
+  pub expected_generation: u64,
+  pub executable: String,
+  pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotreloadStatus {
+  pub supported: bool,
+  pub pid: u32,
+  pub instance_id: String,
+  pub generation: u64,
+  pub last_outcome: Option<HotreloadOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotreloadOutcome {
+  pub reload_id: String,
+  pub result: HotreloadResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum HotreloadResult {
+  Applied { sha256: String },
+  Failed { message: String },
 }
 
 /// Stable errors for the owner-only local-control protocol.
@@ -429,6 +473,8 @@ fn local_control_response_name(response: &LocalControlServerMessage) -> &'static
     LocalControlServerMessage::ManagedSession { .. } => "managed_session",
     LocalControlServerMessage::HandshakeAccepted { .. } => "handshake_accepted",
     LocalControlServerMessage::RestartAccepted { .. } => "restart_accepted",
+    LocalControlServerMessage::HotreloadStatus { .. } => "hotreload_status",
+    LocalControlServerMessage::HotreloadAccepted { .. } => "hotreload_accepted",
     LocalControlServerMessage::Error { .. } => "error",
   }
 }

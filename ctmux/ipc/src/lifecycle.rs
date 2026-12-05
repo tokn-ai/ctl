@@ -1,4 +1,8 @@
-//! Prepared cooperative restart of one selected ctmuxd owner.
+//! Prepared maintenance of one selected ctmuxd owner.
+
+mod hotreload;
+
+pub use hotreload::{HotreloadReceipt, PreparedHotreload};
 
 use ctl_core::{
   component::{ComponentBuildInfo, ComponentInfo, LegacyProtocolInfo, ProtocolInfo},

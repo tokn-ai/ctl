@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const VERSION: u32 = 1;
-const MAX_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_CHECKPOINT_BYTES: usize = 256 * 1024 * 1024;
 const MAX_TERMINAL_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) struct StagedHandoff {
@@ -75,7 +75,7 @@ impl SessionManager {
     cutover: impl FnOnce(&StagedHandoff) -> io::Result<T>,
   ) -> io::Result<T> {
     let start = Instant::now();
-    let mut terminals: Vec<_> = lock(&self.inner.registry)
+    let mut terminals: Vec<_> = try_lock(&self.inner.registry)?
       .terminals
       .values()
       .cloned()
@@ -113,7 +113,7 @@ impl SessionManager {
     let registry = RegistryCheckpoint::capture(self).map_err(io::Error::other)?;
     let mut descriptors = Vec::new();
     let mut panes = Vec::with_capacity(terminals.len());
-    let mut remaining_bytes = MAX_BYTES;
+    let mut remaining_bytes = MAX_CHECKPOINT_BYTES;
     for (terminal, reporter) in terminals.iter().zip(&reporters_parked) {
       if remaining().is_zero() {
         return Err(io::ErrorKind::TimedOut.into());
@@ -122,7 +122,10 @@ impl SessionManager {
         terminal,
         reporter.as_ref(),
         &mut descriptors,
-        remaining_bytes.min(MAX_TERMINAL_BYTES),
+        pane_limits(
+          remaining_bytes.min(MAX_TERMINAL_BYTES),
+          registry.journal_capacity_bytes(),
+        ),
       )?;
       remaining_bytes -= pane.state.get().len();
       panes.push(pane);
@@ -147,9 +150,9 @@ impl SessionManager {
   ) -> io::Result<Self> {
     let mut bytes = Vec::new();
     reader
-      .take((MAX_BYTES + 1) as u64)
+      .take((MAX_CHECKPOINT_BYTES + 1) as u64)
       .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_BYTES {
+    if bytes.len() > MAX_CHECKPOINT_BYTES {
       return Err(invalid("daemon checkpoint byte limit exceeded"));
     }
     let saved: SavedDaemon = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
@@ -164,7 +167,7 @@ impl StagedHandoff {
     serde_json::to_writer(
       BoundedWriter {
         writer,
-        remaining: MAX_BYTES,
+        remaining: MAX_CHECKPOINT_BYTES,
       },
       &self.saved,
     )
@@ -293,7 +296,7 @@ impl SavedPane {
     terminal: &Terminal,
     reporter: Option<&ParkedReporter<'_>>,
     descriptors: &mut Vec<OwnedFd>,
-    max_state_bytes: usize,
+    limits: CheckpointLimits,
   ) -> io::Result<Self> {
     let child_pid = terminal.child.pid();
     let child_start_time = birth_identity(child_pid)?.start_time;
@@ -304,11 +307,7 @@ impl SavedPane {
         .ok_or_else(|| invalid("terminal PTY is closed"))?;
       (master.stage_for_exec()?, master.slave_name()?)
     };
-    let bytes = lock(&terminal.state)
-      .encode_runtime_checkpoint(max_state_bytes)
-      .map_err(io::Error::other)?;
-    let state = RawValue::from_string(String::from_utf8(bytes).map_err(io::Error::other)?)
-      .map_err(io::Error::other)?;
+    let state = stage_terminal_state(&lock(&terminal.state), limits)?;
     let saved = Self {
       id: terminal.id.clone(),
       child_pid,
@@ -332,11 +331,7 @@ impl SavedPane {
   fn prepare(self, registry: &RegistryCheckpoint, directory: &Path) -> io::Result<PreparedPane> {
     let state = TerminalState::decode_runtime_checkpoint(
       self.state.get().as_bytes(),
-      CheckpointLimits {
-        max_encoded_bytes: MAX_TERMINAL_BYTES,
-        max_journal_bytes: registry.journal_capacity_bytes(),
-        vt: avt::StateLimits::default(),
-      },
+      pane_limits(MAX_TERMINAL_BYTES, registry.journal_capacity_bytes()),
     )
     .map_err(io::Error::other)?;
     if birth_identity(self.child_pid)?.start_time != self.child_start_time {
@@ -366,6 +361,28 @@ impl SavedPane {
       inspector,
     })
   }
+}
+
+fn pane_limits(max_encoded_bytes: usize, max_journal_bytes: usize) -> CheckpointLimits {
+  CheckpointLimits {
+    max_encoded_bytes,
+    max_journal_bytes,
+    vt: avt::StateLimits::default(),
+  }
+}
+
+fn stage_terminal_state(
+  state: &TerminalState,
+  limits: CheckpointLimits,
+) -> io::Result<Box<RawValue>> {
+  let bytes = state
+    .encode_runtime_checkpoint(limits.max_encoded_bytes)
+    .map_err(io::Error::other)?;
+  // A running terminal can exceed the import limits. Prove that this pane's
+  // serialized state can be restored while the original owner can still abort.
+  TerminalState::decode_runtime_checkpoint(&bytes, limits).map_err(io::Error::other)?;
+  RawValue::from_string(String::from_utf8(bytes).map_err(io::Error::other)?)
+    .map_err(io::Error::other)
 }
 
 impl PreparedPane {
@@ -443,4 +460,25 @@ impl<W: Write> Write for BoundedWriter<W> {
   fn flush(&mut self) -> io::Result<()> {
     self.writer.flush()
   }
+}
+
+#[test]
+fn capture_refuses_a_running_pane_outside_the_successor_geometry_limit() {
+  let limits = pane_limits(MAX_TERMINAL_BYTES, 32 * 1024);
+  let columns = u16::try_from(limits.vt.max_cols + 1).unwrap();
+  let state = TerminalState::new(
+    ctmux_proto::TerminalSize {
+      columns,
+      rows: 1,
+      ..ctmux_proto::TerminalSize::default()
+    },
+    limits.max_journal_bytes,
+    32 * 1024,
+  );
+  assert!(
+    state
+      .encode_runtime_checkpoint(limits.max_encoded_bytes)
+      .is_ok()
+  );
+  assert!(stage_terminal_state(&state, limits).is_err());
 }

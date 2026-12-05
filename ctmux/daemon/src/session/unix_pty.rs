@@ -74,13 +74,11 @@ impl UnixPty {
     u32::try_from(tcgetpgrp(&self.master).ok()?.as_raw_nonzero().get()).ok()
   }
 
-  #[cfg(test)]
   pub(super) fn slave_name(&self) -> io::Result<Vec<u8>> {
     Ok(ptsname(&self.master, Vec::new())?.into_bytes())
   }
 
   /// Stage one extra descriptor, leaving it close-on-exec until commit.
-  #[cfg_attr(not(test), expect(dead_code, reason = "private exec handoff stage"))]
   pub(super) fn stage_for_exec(&self) -> io::Result<OwnedFd> {
     Ok(fcntl_dupfd_cloexec(&self.master, 3)?)
   }
@@ -88,14 +86,13 @@ impl UnixPty {
   /// Claim a descriptor from a verified handoff during single-threaded
   /// startup. Only the caller may own or access the inherited descriptor.
   /// On validation failure the original descriptor remains untouched.
-  #[cfg_attr(not(test), expect(dead_code, reason = "private exec handoff stage"))]
+  #[cfg(test)]
   pub(super) fn adopt_inherited(raw: RawFd) -> io::Result<Self> {
     let pty = Self::duplicate_inherited(raw)?;
     nix::unistd::close(raw).map_err(io::Error::from)?;
     Ok(pty)
   }
 
-  #[cfg_attr(not(test), expect(dead_code, reason = "private exec handoff stage"))]
   pub(super) fn duplicate_inherited(raw: RawFd) -> io::Result<Self> {
     if raw < 3 {
       return Err(io::Error::new(
@@ -172,7 +169,6 @@ impl UnixChild {
     Ok(child)
   }
 
-  #[cfg_attr(not(test), expect(dead_code, reason = "private exec handoff stage"))]
   pub(super) fn pid(&self) -> u32 {
     self.pid.as_raw_nonzero().get().cast_unsigned()
   }

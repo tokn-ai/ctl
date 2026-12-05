@@ -32,6 +32,10 @@ struct Arguments {
   /// Detach from the invoking terminal. Used by ctmux auto-start.
   #[arg(long, hide = true)]
   detach_from_terminal: bool,
+
+  #[cfg(any(target_os = "linux", target_os = "macos"))]
+  #[arg(long, hide = true, value_parser = clap::value_parser!(i32).range(3..))]
+  internal_handoff_fd: Option<i32>,
 }
 
 fn main() {
@@ -57,9 +61,18 @@ fn main() {
     ctl_core::observability::Event::DaemonLifecycle,
   );
   #[cfg(unix)]
-  if arguments.detach_from_terminal
-    && let Err(error) = detach_from_terminal()
-  {
+  let should_detach = {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+      arguments.detach_from_terminal && arguments.internal_handoff_fd.is_none()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+      arguments.detach_from_terminal
+    }
+  };
+  #[cfg(unix)]
+  if should_detach && let Err(error) = detach_from_terminal() {
     lifecycle.finish(
       ctl_core::observability::Outcome::Failed,
       Some("daemon_detach_failed"),
@@ -91,7 +104,13 @@ fn main() {
     }
   };
 
-  let result = runtime.block_on(run(config));
+  let result = runtime.block_on(async {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(fd) = arguments.internal_handoff_fd {
+      return ctmuxd::run_inherited(fd).await;
+    }
+    run(config).await
+  });
   lifecycle.finish(
     if result.is_ok() {
       ctl_core::observability::Outcome::Succeeded

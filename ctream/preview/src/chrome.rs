@@ -370,7 +370,8 @@ fn show_controls(
     if panel.input(|input| input.viewport().close_requested()) {
       return ControlsFrame {
         action: Some(Action::Close),
-        ..Default::default()
+        #[cfg(target_os = "macos")]
+        drag_limit: 0.0,
       };
     }
     let mut bounds = panel.ctx().content_rect();

@@ -30,6 +30,7 @@ struct State {
 #[derive(Default)]
 struct Progress {
   attachments: AtomicUsize,
+  history_requests: AtomicUsize,
   resumptions: AtomicUsize,
   stalled: AtomicUsize,
   resume_rejections: AtomicUsize,
@@ -81,6 +82,11 @@ impl TestProxy {
 
   pub fn attachments(&self) -> usize {
     self.progress.attachments.load(Ordering::Acquire)
+  }
+
+  #[allow(dead_code)] // Used by the ctl frontend's shared TUI fixture.
+  pub fn history_requests(&self) -> usize {
+    self.progress.history_requests.load(Ordering::Acquire)
   }
 
   pub fn stalled(&self) -> usize {
@@ -269,8 +275,12 @@ async fn relay_messages(
 ) -> Result<()> {
   let (mut client_reader, mut client_writer) = stream.into_split();
   let (daemon_reader, mut daemon_writer) = daemon.into_split();
+  let requests = Arc::clone(&progress);
   let client_to_daemon = async move {
     while let Some(message) = read_frame::<_, ClientMessage>(&mut client_reader).await? {
+      if matches!(message, ClientMessage::HistoryRequest { .. }) {
+        requests.history_requests.fetch_add(1, Ordering::Release);
+      }
       write_frame(&mut daemon_writer, &message).await?;
     }
     Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())

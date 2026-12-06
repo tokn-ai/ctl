@@ -35,6 +35,11 @@ pub trait Connector {
 
   fn connect(&self) -> ConnectFuture<'_, Self::Stream, Self::Error>;
 
+  /// Identifies the history cache for this particular authenticated stream.
+  fn history_cache_key(&self, _stream: &Self::Stream) -> Option<String> {
+    None
+  }
+
   /// Prepare an explicit reconnect after the TUI releases terminal ownership.
   /// Automatic maintenance continues to use `connect` with interaction disabled.
   fn reconnect_interactive(&self) -> Option<ConnectFuture<'_, Self::Stream, Self::Error>> {
@@ -69,6 +74,17 @@ impl<C: Connector + Sync> ctmux_tui::Transport for TuiTransport<'_, C> {
     Box::pin(async move {
       let stream = self.0.connect().await?;
       Ok(Box::new(stream) as ctmux_tui::Stream)
+    })
+  }
+
+  fn connect_pane(&self) -> ctmux_tui::PaneConnectFuture<'_> {
+    Box::pin(async move {
+      let stream = self.0.connect().await?;
+      let history_cache = self
+        .0
+        .history_cache_key(&stream)
+        .and_then(|key| ctmux_client::history_cache::HistoryCache::for_client("tui", key).ok());
+      Ok((Box::new(stream) as ctmux_tui::Stream, history_cache))
     })
   }
 

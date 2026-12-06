@@ -7,6 +7,7 @@ const TRANSCRIPT_LIMIT: usize = 64 * 1_024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Screen {
   pub rows: Vec<String>,
+  pens: Vec<Vec<avt::Pen>>,
   pub columns: usize,
   pub cursor: (usize, usize),
   pub cursor_visible: bool,
@@ -21,6 +22,11 @@ impl Screen {
 
   pub fn row(&self, index: usize) -> &str {
     self.rows.get(index).map_or("", String::as_str)
+  }
+
+  #[allow(dead_code)] // Used by the ctl frontend's shared TUI fixture.
+  pub fn pen_at(&self, row: usize, column: usize) -> Option<avt::Pen> {
+    self.pens.get(row)?.get(column).copied()
   }
 
   pub fn diagnostic(&self) -> String {
@@ -109,9 +115,20 @@ impl Capture {
 
   pub fn snapshot(&self) -> Screen {
     let cursor = self.vt.cursor();
+    // Vt::text() is the primary buffer, even while the alternate buffer is active.
+    let (rows, pens) = self
+      .vt
+      .view()
+      .map(|line| {
+        (
+          line.text(),
+          line.cells().iter().map(|cell| *cell.pen()).collect(),
+        )
+      })
+      .unzip();
     Screen {
-      // Vt::text() is the primary buffer, even while the alternate buffer is active.
-      rows: self.vt.view().map(avt::Line::text).collect(),
+      rows,
+      pens,
       columns: self.vt.size().0,
       cursor: (cursor.col, cursor.row),
       cursor_visible: cursor.visible,

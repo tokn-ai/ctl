@@ -1,5 +1,11 @@
+use ctmux_client::history_cache::CachedScrollback;
 use ctmux_core::mouse::{ModifyOtherKeys, TerminalInputModes};
-use ctmux_proto::{TerminalCheckpoint, TerminalHistoryRow, TerminalSize};
+use ctmux_proto::{
+  TERMINAL_CHECKPOINT_FORMAT, TERMINAL_CHECKPOINT_FORMAT_VERSION, TerminalCheckpoint,
+  TerminalHistoryRow, TerminalSize,
+};
+
+pub(crate) const DEFAULT_SCROLLBACK_LIMIT: u16 = 2_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StringControl {
@@ -20,6 +26,8 @@ pub struct Model {
   buffer_state: avt::terminal::Terminal,
   history: Vec<String>,
   legacy_history_rows: usize,
+  scrollback_preview: Vec<TerminalHistoryRow>,
+  scrollback_reset: u64,
   pending: Vec<u8>,
   escape: String,
   string_control: StringControl,
@@ -34,7 +42,7 @@ impl Model {
           usize::from(size.columns.max(2)),
           usize::from(size.rows.max(1)),
         )
-        .scrollback_limit(2_000)
+        .scrollback_limit(usize::from(DEFAULT_SCROLLBACK_LIMIT))
         .build(),
       bracketed_paste: false,
       history_gap: false,
@@ -44,6 +52,8 @@ impl Model {
       buffer_state: avt::terminal::Terminal::new((2, 1), Some(0)),
       history: Vec::new(),
       legacy_history_rows: 0,
+      scrollback_preview: Vec::new(),
+      scrollback_reset: 0,
       pending: Vec::new(),
       escape: String::new(),
       string_control: StringControl::None,
@@ -57,6 +67,7 @@ impl Model {
     // Restores must not answer historical terminal queries.
     self.feed(&checkpoint.payload);
     self.pending.extend_from_slice(&checkpoint.input_prefix);
+    self.scrollback_reset = 0;
   }
 
   pub fn modify_other_keys(&self) -> ModifyOtherKeys {
@@ -72,9 +83,79 @@ impl Model {
     self.count_legacy_history_rows();
   }
 
+  pub(super) fn has_legacy_scrollback(&self) -> bool {
+    !self.history.is_empty()
+  }
+
   fn clear_history(&mut self) {
     self.history.clear();
     self.legacy_history_rows = 0;
+    self.scrollback_preview.clear();
+    self.scrollback_reset = self.scrollback_reset.wrapping_add(1);
+  }
+
+  /// A cheap change indicator. Evictions can keep the row count fixed, and
+  /// erasing the first screen row can change the last retained wrap boundary.
+  pub(super) fn scrollback_stamp(&self) -> (usize, bool, u64) {
+    let height = self.vt.size().1;
+    (
+      self.vt.primary_lines().count().saturating_sub(height),
+      self
+        .vt
+        .primary_lines()
+        .nth_back(height)
+        .is_some_and(avt::Line::is_wrapped),
+      self.scrollback_reset,
+    )
+  }
+
+  pub(super) fn capture_scrollback(
+    &self,
+    sequence: u64,
+    generation: u64,
+    scrollback_limit: u64,
+  ) -> CachedScrollback {
+    let (columns, height) = self.vt.size();
+    let retained = self.vt.primary_lines().count().saturating_sub(height);
+    let limit = usize::try_from(scrollback_limit).unwrap_or(usize::MAX);
+    let first_row = retained.saturating_sub(limit);
+    let rows = self
+      .vt
+      .primary_lines()
+      .take(retained)
+      .skip(first_row)
+      .map(|line| ctmux_core::history::capture_row(line, line.is_wrapped()))
+      .collect();
+    CachedScrollback {
+      checkpoint: TerminalCheckpoint {
+        format: TERMINAL_CHECKPOINT_FORMAT.into(),
+        format_version: TERMINAL_CHECKPOINT_FORMAT_VERSION,
+        sequence,
+        terminal_size: TerminalSize {
+          columns: u16::try_from(columns).expect("terminal width fits the checkpoint"),
+          rows: u16::try_from(height).expect("terminal height fits the checkpoint"),
+          pixel_width: 0,
+          pixel_height: 0,
+        },
+        payload: self.vt.dump().into_bytes(),
+        input_prefix: self.pending.clone(),
+      },
+      generation,
+      rows,
+      scrollback_limit,
+      history_gap: self.history_gap || first_row != 0 || !self.history.is_empty(),
+    }
+  }
+
+  /// A cached prefix is display-only and must join the live grid at the same
+  /// boundary. Attaching always hydrates the live emulator from the daemon.
+  pub(super) fn show_scrollback_preview(&mut self, saved: CachedScrollback) {
+    if saved.checkpoint.payload == self.vt.dump().as_bytes()
+      && saved.checkpoint.input_prefix == self.pending
+      && self.scrollback_reset == 0
+    {
+      self.scrollback_preview = saved.rows;
+    }
   }
 
   pub fn adopt_history_projection(
@@ -104,7 +185,12 @@ impl Model {
     if self.buffer_state.active_buffer_type() != avt::terminal::BufferType::Primary {
       return 0;
     }
-    self.legacy_history_rows + self.vt.lines().count().saturating_sub(self.vt.size().1)
+    let prefix_rows = if self.scrollback_preview.is_empty() {
+      self.legacy_history_rows
+    } else {
+      self.scrollback_preview.len()
+    };
+    prefix_rows + self.vt.lines().count().saturating_sub(self.vt.size().1)
   }
 
   // Legacy checkpoints contain logical text. Recount only when that text or
@@ -135,34 +221,32 @@ impl Model {
   /// Legacy history is logical text preceding the primary buffer. It must
   /// never appear behind the independent alternate screen of a full-screen app.
   pub fn copy_snapshot(&self) -> (Vec<String>, Vec<TerminalHistoryRow>) {
-    let prefix = if self.buffer_state.active_buffer_type() == avt::terminal::BufferType::Primary {
+    let primary = self.buffer_state.active_buffer_type() == avt::terminal::BufferType::Primary;
+    let prefix = if primary && self.scrollback_preview.is_empty() {
       self.history.clone()
     } else {
       Vec::new()
     };
     let mut unwrapper = avt::util::TextUnwrapper::new();
-    let rows = self
-      .vt
-      .lines()
-      .map(|line| {
+    let cached = if primary {
+      self.scrollback_preview.as_slice()
+    } else {
+      &[]
+    };
+    let rows = cached
+      .iter()
+      .cloned()
+      .chain(self.vt.lines().map(|line| {
         let wrapped = unwrapper.push(line).is_none();
-        let mut row = ctmux_core::history::capture_row(line, wrapped);
-        if !wrapped {
-          // Retain painted blank cells, but keep unpainted screen padding out
-          // of selections just as in the plain-text history browser.
-          let text_end = row.text.trim_end_matches(' ').chars().count();
-          let style_end = row.styles.last().map_or(0, |span| {
-            (span.start as usize).saturating_add(span.length as usize)
-          });
-          row.text = row.text.chars().take(text_end.max(style_end)).collect();
-        }
-        row
-      })
+        ctmux_core::history::capture_row(line, wrapped)
+      }))
+      .map(trim_unpainted_padding)
       .collect();
     (prefix, rows)
   }
 
   pub fn resize(&mut self, size: &TerminalSize) {
+    self.scrollback_preview.clear();
     if self
       .vt
       .resize(usize::from(size.columns), usize::from(size.rows))
@@ -294,6 +378,18 @@ impl Model {
   }
 }
 
+fn trim_unpainted_padding(mut row: TerminalHistoryRow) -> TerminalHistoryRow {
+  if !row.wrapped {
+    // Retain painted blank cells, while keeping unpainted padding out of selections.
+    let text_end = row.text.trim_end_matches(' ').chars().count();
+    let style_end = row.styles.last().map_or(0, |span| {
+      (span.start as usize).saturating_add(span.length as usize)
+    });
+    row.text = row.text.chars().take(text_end.max(style_end)).collect();
+  }
+  row
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -304,6 +400,39 @@ mod tests {
       pixel_width: 0,
       pixel_height: 0,
     })
+  }
+
+  #[test]
+  fn cached_scrollback_retains_colors_without_replaying_or_restoring_cleared_rows() {
+    let mut original = model();
+    original.feed(b"\x1b[31;44mold\x1b[0m\r\nfirst\r\nsecond\r\nthird");
+    let saved = original.capture_scrollback(7, 0, u64::from(DEFAULT_SCROLLBACK_LIMIT));
+    assert_eq!(saved.rows.len(), 1);
+    assert_eq!(saved.rows[0].text.trim_end(), "old");
+    assert_eq!(
+      saved.rows[0].styles[0].style.foreground,
+      Some(ctmux_proto::TerminalColor::Indexed { index: 1 })
+    );
+    assert_eq!(
+      saved.rows[0].styles[0].style.background,
+      Some(ctmux_proto::TerminalColor::Indexed { index: 4 })
+    );
+
+    let mut reopened = model();
+    reopened.restore(&saved.checkpoint);
+    reopened.set_history(vec!["old".into()]);
+    let live = reopened.vt.dump();
+    reopened.show_scrollback_preview(saved);
+    let (plain, styled) = reopened.copy_snapshot();
+    assert_eq!(plain, Vec::<String>::new());
+    assert_eq!(styled[0].text, "old");
+    assert_eq!(styled[0].styles.len(), 1);
+    assert_eq!(reopened.vt.dump(), live);
+
+    reopened.feed(b"\x1b[3J");
+    let (plain, styled) = reopened.copy_snapshot();
+    assert_eq!(plain, Vec::<String>::new());
+    assert!(styled.iter().all(|row| row.text != "old"));
   }
 
   #[test]

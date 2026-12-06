@@ -441,6 +441,107 @@ fn ready(viewer: &Viewer<Mock>) -> bool {
 }
 
 #[test]
+fn setup_audio_starts_only_selected_sources_when_the_viewer_opens() {
+  let mock = Mock::default();
+  {
+    let mut config = mock.0.config.lock().unwrap();
+    config.displays = Some(r#"[{"display":{"x11":0},"class":null,"selectable":true}]"#.into());
+    config.catalog = Some(
+      r#"[{"id":"linux.x11.ffmpeg","name":"FFmpeg","scopes":["display"],"systems":["x11"]}]"#
+        .into(),
+    );
+    config.audio_applications = vec![
+      ctream_proto::AudioApplication {
+        process_id: 42,
+        name: "Player".into(),
+      },
+      ctream_proto::AudioApplication {
+        process_id: 77,
+        name: "Music".into(),
+      },
+    ];
+  }
+  let ctx = egui::Context::default();
+  let mut viewer = Viewer::new(
+    mock.clone(),
+    Some(Target::X11(0)),
+    false,
+    None,
+    "auto".into(),
+    &ctx,
+  );
+  poll_until(&mut viewer, &ctx, ready);
+
+  let deadline = Instant::now() + DEADLINE;
+  let setup = loop {
+    let frame = render(&mut viewer, &ctx, vec![]);
+    if rendered_label(&frame, "Player (PID 42)").is_some() {
+      break frame;
+    }
+    assert!(
+      Instant::now() < deadline,
+      "setup audio did not list applications"
+    );
+    thread::sleep(Duration::from_millis(2));
+  };
+  let source = label_center(&setup, "SOURCE");
+  let audio = label_center(&setup, "AUDIO");
+  let system_output = label_center(&setup, "System output");
+  let video = label_center(&setup, "VIDEO STREAM");
+  let preview = label_center(&setup, "LIVE PREVIEW");
+  assert!(source.y < audio.y && audio.y < system_output.y && system_output.y < video.y);
+  assert!(
+    [source, audio, system_output, video]
+      .iter()
+      .all(|label| label.x < preview.x)
+  );
+  assert!(rendered_label(&setup, "Audio").is_none());
+  assert_eq!(mock.records("audio-applications").len(), 1);
+  for label in [
+    "System output",
+    "Player (PID 42)",
+    "Music (PID 77)",
+    "Music (PID 77)",
+    "Send microphone to host",
+  ] {
+    click_setup_label(&mut viewer, &ctx, label);
+  }
+  assert!(viewer.set_video_options(VideoOptions {
+    quality: ctream_proto::VideoQuality::High,
+    ..VideoOptions::default()
+  }));
+  poll_until(&mut viewer, &ctx, ready);
+  assert!(!viewer.viewing);
+  assert!(mock.records("audio-capture").is_empty());
+  assert!(mock.records("audio-microphone").is_empty());
+
+  click_setup_label(&mut viewer, &ctx, "Start");
+  assert!(viewer.viewing);
+  let viewer_frame = render(&mut viewer, &ctx, vec![]);
+  assert!(rendered_label(&viewer_frame, "System output").is_none());
+  poll_until(&mut viewer, &ctx, |_| {
+    let capture = mock.records("audio-capture");
+    let microphone = mock.records("audio-microphone");
+    capture.len() == 2
+      && microphone.len() == 1
+      && capture
+        .iter()
+        .chain(&microphone)
+        .all(|record| record.wire.lock().unwrap().waiting)
+  });
+  let capture = mock.records("audio-capture");
+  let mut sources: Vec<_> = capture.iter().map(|lane| &lane.arguments[2..]).collect();
+  sources.sort_unstable();
+  assert_eq!(sources, [&["application", "42"][..], &["system"][..]]);
+  let microphone = mock.records("audio-microphone").pop().unwrap();
+  assert!(!microphone.cancelled());
+
+  viewer.close_viewer(&ctx);
+  assert!(capture.iter().all(|lane| lane.cancelled()));
+  assert!(microphone.cancelled());
+}
+
+#[test]
 fn viewer_audio_supports_zero_or_more_sources_with_independent_lifetimes() {
   let mock = Mock::default();
   let app = |name: &str, process_id| ctream_proto::AudioApplication {
@@ -1744,6 +1845,48 @@ fn primary_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
 }
 
 #[test]
+fn viewer_logs_keep_keys_and_clicks_local_while_the_stream_stays_open() {
+  let mock = Mock::default();
+  let ctx = egui::Context::default();
+  let mut viewer = create(&mock, &ctx, false, "auto");
+  poll_until(&mut viewer, &ctx, ready);
+  viewer.start(&ctx);
+  poll_until(&mut viewer, &ctx, |viewer| {
+    viewer.preview.as_ref().unwrap().input.is_some()
+  });
+  let capture = mock.captures().pop().unwrap();
+  let remote = mock.inputs().pop().unwrap();
+  let mut frame = |events| {
+    native_frame(
+      &mut viewer,
+      &ctx,
+      raw(Vec::new()),
+      viewer_input(egui::vec2(640.0, 400.0), events),
+    )
+  };
+  frame(Vec::new());
+  let reveal = egui::pos2(100.0, crate::chrome::REVEAL_HEIGHT * 0.5);
+  frame(vec![egui::Event::PointerMoved(reveal)]);
+  let toolbar = frame(Vec::new());
+  // The full-width toolbar puts the debug icon and its separator between Logs and Minimize.
+  let logs =
+    label_center(toolbar.child(), "−") - egui::vec2(2.0 * crate::chrome::BUTTON_WIDTH + 12.0, 0.0);
+  assert!(rendered_label(toolbar.child(), "Logs").is_none());
+  frame(vec![egui::Event::PointerMoved(logs)]);
+  frame(vec![primary_button(logs, true)]);
+  frame(vec![primary_button(logs, false)]);
+  let open = frame(Vec::new());
+  label_center(open.child(), "Viewer log");
+
+  let before = remote.sent();
+  frame(interactions(egui::pos2(530.0, 350.0), false));
+  assert_eq!(remote.sent(), before);
+  assert!(viewer.logs.is_open());
+  assert!(viewer.viewing);
+  assert!(!capture.closed() && !remote.closed());
+}
+
+#[test]
 fn title_bar_debug_button_toggles_the_live_overlay_without_forwarding_clicks() {
   for attached in [false, true] {
     let mock = Mock::default();
@@ -1756,11 +1899,11 @@ fn title_bar_debug_button_toggles_the_live_overlay_without_forwarding_clicks() {
     });
     let capture = mock.captures().pop().unwrap();
     let remote = mock.inputs().pop().unwrap();
-    let controls = crate::chrome::controls_id();
+    let controls = crate::view::Window::default().controls_id();
     native_frame(&mut viewer, &ctx, raw(Vec::new()), raw(Vec::new()));
 
     let frame = |viewer: &mut Viewer<Mock>, title_events| {
-      let size = egui::vec2(crate::view::MIN_WINDOW.x, 400.0);
+      let size = egui::vec2(480.0, 400.0);
       let (video_events, panel_events) = if attached {
         viewer.chrome.test_attached_hover = Some(true);
         (Vec::new(), title_events)
@@ -1894,7 +2037,7 @@ fn attached_controls_leave_the_video_fixed_and_handle_only_local_input() {
     .id();
   let size = egui::vec2(400.0, 200.0);
   let screen_rect = egui::Rect::from_min_size(egui::pos2(300.0, 240.0), size);
-  let controls = crate::chrome::controls_id();
+  let controls = crate::view::Window::default().controls_id();
   let mut frame = |hovered, overlap, video_events, panel_events| {
     viewer.chrome.test_attached_hover = hovered;
     viewer.chrome.test_attached_overlap = overlap;

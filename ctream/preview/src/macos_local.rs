@@ -1,3 +1,4 @@
+use super::viewer_log::{Level, Log};
 use super::{chrome, drivers, input, live, requests::Requests, setup, view, view::WindowState};
 use ctream_client::media::Frame;
 use ctream_client::transport::Local;
@@ -88,6 +89,7 @@ pub(super) struct Viewer {
   opening: bool,
   size: view::AspectResize,
   chrome: chrome::Chrome,
+  logs: Log,
 }
 
 impl Viewer {
@@ -128,6 +130,7 @@ impl Viewer {
 
   fn choose(&mut self, ctx: &egui::Context, window_index: Option<usize>) {
     self.clear_capture();
+    self.logs.record(Level::Info, "Opening window capture.");
     let update = Arc::clone(&self.update);
     let pending = Arc::clone(&update);
     let repaint = view::capture_repaint(ctx, self.repaint.clone(), move || {
@@ -164,7 +167,12 @@ impl Viewer {
           MainThreadMarker::new().expect("ScreenCaptureKit viewer runs on the main thread");
         self.capture = Some(MainThreadBound::new(capture, main));
       }
-      Err(error) => self.status = Some((error.to_string(), true)),
+      Err(error) => {
+        self
+          .logs
+          .record(Level::Error, format!("Cannot open capture: {error}"));
+        self.status = Some((error.to_string(), true));
+      }
     }
   }
 
@@ -182,6 +190,9 @@ impl Viewer {
       match result {
         Ok(windows) => self.windows = windows,
         Err(error) => {
+          self
+            .logs
+            .record(Level::Warning, format!("Window discovery: {error}"));
           self.windows.clear();
           self.window_error = Some(error);
         }
@@ -199,10 +210,23 @@ impl Viewer {
       }
       self.status = match end {
         End::Cancelled => None,
-        End::Finished => Some(("Window capture ended.".into(), false)),
-        End::Failed(error) => Some((error, true)),
+        End::Finished => {
+          self.logs.record(Level::Warning, "Window capture ended.");
+          Some(("Window capture ended.".into(), false))
+        }
+        End::Failed(error) => {
+          self
+            .logs
+            .record(Level::Error, format!("Capture ended: {error}"));
+          Some((error, true))
+        }
       };
     } else if let Some(frame) = frame {
+      if self.texture.is_none() {
+        self
+          .logs
+          .record(Level::Info, "Capture received its first frame.");
+      }
       // The system picker can reveal the identity only after capture starts.
       // Resolve its process-bound ID on the main thread, including read-only capture.
       let window = self
@@ -217,7 +241,9 @@ impl Viewer {
       if self.live.as_ref().map(|live| live.identity) != window {
         self.opening_input = None;
         if self.input.take().is_some() {
-          self.input_error = Some("View only: the selected window changed.".into());
+          let message = "View only: the selected window changed.";
+          self.logs.record(Level::Warning, message);
+          self.input_error = Some(message.into());
         }
         self.live = window.and_then(|identity| {
           let id = WindowId::macos(identity.id, identity.pid)?;
@@ -255,6 +281,7 @@ impl Viewer {
       self.opening_input = None;
       match response {
         Ok(control) if self.viewing => {
+          self.logs.record(Level::Info, "Input connected.");
           let activity = self
             .live
             .as_ref()
@@ -268,7 +295,11 @@ impl Viewer {
           ));
         }
         Ok(_) => {}
-        Err(error) => self.input_error = Some(format!("View only: {error}")),
+        Err(error) => {
+          let message = format!("View only: {error}");
+          self.logs.record(Level::Warning, message.as_str());
+          self.input_error = Some(message);
+        }
       }
     }
   }
@@ -295,6 +326,7 @@ impl Viewer {
       ui.horizontal(|ui| {
         ui.heading("Local window");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+          view::quit_button(ui);
           if self.capture.is_some() {
             stop = ui.button("Stop capture").clicked();
           }
@@ -421,7 +453,11 @@ impl Viewer {
           }));
           None
         }
-        None => Some("View only: the picker did not provide a window identity".into()),
+        None => {
+          let message = "View only: the picker did not provide a window identity";
+          self.logs.record(Level::Warning, message);
+          Some(message.into())
+        }
       };
       self.viewing = true;
       self.opening = true;
@@ -532,6 +568,7 @@ impl WindowState for Viewer {
         driver: Some(DRIVER),
         audio: None,
         debug: None,
+        logs: self.logs.is_open(),
         turn: self.input.as_ref().and_then(input::Input::turn_state),
       },
     );
@@ -539,11 +576,22 @@ impl WindowState for Viewer {
       && let Some(input) = self.input.as_mut()
     {
       self.input_error = input.toggle_turn().err().map(|err| err.to_string());
+      if let Some(error) = &self.input_error {
+        self
+          .logs
+          .record(Level::Warning, format!("Turn request: {error}"));
+      }
     }
     if controls.close {
       self.close_viewer(&ctx);
       return;
     }
+    if controls.toggle_logs {
+      self.logs.toggle();
+      ctx.request_repaint();
+    }
+    let logs_own_input = self.logs.is_open() || controls.toggle_logs;
+    self.logs.show(&ctx);
     let video = ui.available_size();
     egui::CentralPanel::no_frame().show(ui, |ui| {
       let area = ui.available_rect_before_wrap();
@@ -560,12 +608,19 @@ impl WindowState for Viewer {
         .as_ref()
         .map_or(egui::Rect::NOTHING, |live| live.activity.region.get());
       if let Some(input) = &mut self.input {
-        match input.update(ui.ctx(), image.as_ref(), &[title, resize, roster]) {
+        let target = image.as_ref().filter(|_| !logs_own_input);
+        match input.update(ui.ctx(), target, &[title, resize, roster]) {
           Err(e) if input::retains_control(&e) => {
+            self
+              .logs
+              .record(Level::Warning, format!("Input rejected: {e}"));
             self.input_error = Some(e.to_string());
             ui.ctx().request_repaint();
           }
           Err(error) => {
+            self
+              .logs
+              .record(Level::Error, format!("Input disconnected: {error}"));
             self.input = None;
             self.input_error = Some(format!("View only: {error}"));
           }

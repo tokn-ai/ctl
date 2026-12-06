@@ -226,17 +226,25 @@ in the viewer. Input
 initialization failure is reported without discarding a usable capture stream.
 The viewer opens without a title bar. Hover at its top edge to reveal the
 window controls. Drag the bar to move the viewer, or use its minimize,
-maximize, and close buttons. **Show main panel** brings setup back so a second
-viewer can start while the first continues streaming. Closing a viewer releases
-its input and capture. Closing the last viewer also brings setup back. On macOS
-the controls use the widest fully visible span above the viewer across the
-available displays. The bar uses any available headroom before overlapping
-the top of the content, and stays inside when there is no room above. It can
-narrow or shift horizontally to keep its buttons and drag handle accessible
-when the viewer crosses a display edge. The content keeps its screen position,
-size, and input transform as controls appear, move, and hide. Dragging moves
-the viewer from the original pointer anchor without snapping it to another
-display's work area. The controls remain visible throughout the drag.
+maximize, and close buttons. Hover over an icon to see its label. The speaker
+icon (**Audio**) opens audio controls on supported sources. The hand icon
+(**Take turn** or **Release turn**) changes control ownership on hosts that
+support turns. The document icon (**Logs**) opens recent viewer messages,
+including warnings and errors from capture, input, and audio. Select text to
+copy part of the log, or use **Copy all**. **Show main panel** brings setup back
+so a second viewer can start while the first continues streaming. Closing the
+main panel hides it while viewers are running. **Quit** in the main panel
+closes ctream and all its viewers. Closing a viewer releases its input and
+capture. Closing the last viewer also brings setup back.
+
+On macOS the controls use the widest fully visible span above the viewer
+across the available displays. The bar uses any available headroom before
+overlapping the top of the content, and stays inside when there is no room
+above. It can narrow or shift horizontally to keep its buttons and drag handle
+accessible when the viewer crosses a display edge. The content keeps its
+screen position, size, and input transform as controls appear, move, and hide.
+Dragging moves the viewer from the original pointer anchor without snapping it
+to another display's work area. The controls remain visible throughout the drag.
 Dragging the maximized viewer's controls restores its normal size before
 continuing the move, keeping the pointer anchored to the bar. Clicking the
 bar without dragging leaves it maximized.
@@ -316,7 +324,8 @@ An attempt has 45 seconds to produce its first frame. Retries start after
 use keepalives so a host that stops responding can trigger recovery even when
 video is idle.
 
-Stream logs are stored on the viewer machine.
+The viewer's **Logs** panel keeps recent messages for the current viewer in
+memory. Stream recovery history is also stored on the viewer machine.
 
 | Viewer OS | Log path |
 | --- | --- |
@@ -382,12 +391,14 @@ terminal or connect the host in ctl first.
    over the saved route, and verifies it can launch before loading sources.
 2. Choose the capture driver and source and check its live preview. Click
    **Start** to open the viewer and enable control for supported sources.
-3. Hover at the top of a viewer and choose **Show main panel** to connect to the
-   same host or another one. Each new saved-host connection uses the active
-   managed agent build for the target, with the running viewer's bundled build
-   available as a fallback. Existing viewers keep their verified remote agent
-   paths, including when they reconnect. The display host still shares one
-   daemon for input turns and audit.
+3. Hover at the top of a viewer and choose **Show main panel** to reopen setup
+   on that viewer's host. If setup is hidden, closing the last viewer also
+   reopens it on that host. Use **Change host** to select a different one.
+   Each new saved-host connection uses the active managed agent build for the
+   target, with the running viewer's bundled build available as a fallback.
+   Existing viewers keep their verified remote agent paths, including when they
+   reconnect. The display host still shares one daemon for input turns and
+   audit.
 
 The archives include agents for x86-64 Windows and x86-64/ARM64 Linux. The
 workflow produces viewer packages for Apple Silicon macOS, x86-64 Linux, and
@@ -453,9 +464,12 @@ WSL restart, Windows sign-out, and session switching require further live checks
 
 ### Native viewer audio on Linux hosts
 
-Open **Audio** in the active viewer toolbar. Each source has its own checkbox.
-Select any number of playing applications by name and process ID.
-**System output** captures the Linux account's default output when you check it.
+Choose audio for the new viewer in the **Audio** section below **Source** in
+setup. Playback and microphone forwarding begin when you select **Start**.
+You can change the selections after launch using the speaker icon in the
+viewer toolbar. Each source has its own checkbox. Select any number of
+playing applications by name and process ID.
+**System output** captures the Linux account's default output.
 The viewer plays the selected sources together. If an application already plays
 through that system output, checking both plays its audio twice. Clear every
 source to stop listening. Selection is independent of the displayed window.
@@ -467,7 +481,7 @@ local connection offers microphone forwarding.
 **Send microphone to host** works with any playback selection, including an
 empty one. Enable it and choose the displayed `ctream_mic_…` input in the
 receiving application. Disabling it or closing the viewer removes that input.
-Playback and microphone forwarding start off.
+Playback and microphone forwarding are off by default.
 
 The stock Linux driver connects to PulseAudio or PipeWire-Pulse in the desktop
 account. System capture stays attached to the chosen output. Application

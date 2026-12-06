@@ -28,6 +28,7 @@ mod semantic;
 mod setup;
 mod stats;
 mod view;
+mod viewer_log;
 mod welcome;
 mod workspace;
 mod workspace_hosts;
@@ -251,16 +252,20 @@ impl<T: Transport> Preview<T> {
     ctx: &egui::Context,
     image: Option<&ImageGeometry>,
     pointer_regions: &[egui::Rect],
+    logs: &mut viewer_log::Log,
   ) {
     if let Some(input) = &mut self.input {
       match input.update(ctx, image, pointer_regions) {
         Err(e) if input::retains_control(&e) => {
+          logs.record(viewer_log::Level::Warning, format!("Input rejected: {e}"));
           self.input_error = Some(e.to_string());
           ctx.request_repaint();
         }
         Err(error) => {
+          let message = format!("Input disconnected ({error})");
+          logs.record(viewer_log::Level::Error, message.as_str());
           self.input = None;
-          self.input_error = Some(format!("Input disconnected ({error})"));
+          self.input_error = Some(message);
         }
         Ok(()) if input.delivered() && self.input_error.take().is_some() => ctx.request_repaint(),
         Ok(()) => {}

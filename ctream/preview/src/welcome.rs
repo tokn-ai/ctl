@@ -9,6 +9,7 @@ use super::{
   semantic, setup,
   stats::{CaptureDetails, Connection, Stats},
   view,
+  viewer_log::{Level, Log},
 };
 use ctream_client::{Client, transport::Transport};
 use ctream_proto::{
@@ -258,6 +259,7 @@ pub(super) struct Viewer<T: Transport> {
   viewer_opening: bool,
   viewer_size: view::AspectResize,
   chrome: chrome::Chrome,
+  logs: Log,
   semantic: Option<semantic::Panel<Scoped<T>>>,
   show_stats: bool,
   stats: Option<Stats>,
@@ -312,6 +314,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       viewer_opening: false,
       viewer_size: view::AspectResize::default(),
       chrome: chrome::Chrome::default(),
+      logs: Log::default(),
       semantic: None,
       show_stats: false,
       stats: None,
@@ -345,7 +348,6 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
 
   fn discard_preview(&mut self) {
     self.recovery.record(Event::Cancelled, None);
-    self.audio = None;
     self.stats = None;
     self.control.take();
     self.connecting.take();
@@ -654,6 +656,10 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       )
     });
     self.recovery.begin();
+    self.logs.record(
+      Level::Info,
+      format!("Opening capture (attempt {})", self.recovery.attempt),
+    );
     self.capture_requests = Some(requests);
     let check_window = self.recovery.check_window;
     let video = self.video;
@@ -694,6 +700,13 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
 
   fn retry_capture(&mut self, event: Event, error: Option<&io::Error>, message: String) {
     self.recovery.record(event, error);
+    let level = if error.is_some() {
+      Level::Error
+    } else {
+      Level::Warning
+    };
+    let message = format!("{message} Reconnecting…");
+    self.logs.record(level, message.as_str());
     self.connecting = None;
     self.stop_control();
     if let Some(preview) = &mut self.preview {
@@ -701,7 +714,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
     }
     self.capture_requests = None;
     self.preview_after = Instant::now() + self.recovery.retry_delay();
-    self.preview_error = Some(format!("{message} Reconnecting…"));
+    self.preview_error = Some(message);
   }
 
   fn poll_capture(&mut self, ctx: &egui::Context) {
@@ -717,6 +730,9 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
         }
         Ok(None) => {
           self.recovery.record(Event::WindowGone, None);
+          self
+            .logs
+            .record(Level::Warning, "The selected window closed.");
           self.recovery = Recovery::default();
           if self.viewing {
             self.close_viewer(ctx);
@@ -754,12 +770,13 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
         self.recovery.deadline = None;
         self.recovery.first_frame = Some(Instant::now());
         self.recovery.check_window = false;
-        let event = if self.recovery.failures == 0 {
-          Event::FirstFrame
+        let (event, message) = if self.recovery.failures == 0 {
+          (Event::FirstFrame, "Capture received its first frame.")
         } else {
-          Event::Recovered
+          (Event::Recovered, "Capture reconnected.")
         };
         self.recovery.record(event, None);
+        self.logs.record(Level::Info, message);
         self.preview_error = None;
         if self.viewing {
           self.connect_control(ctx);
@@ -839,6 +856,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
     {
       match result {
         Ok(control) if self.viewing && preview.ready() => {
+          self.logs.record(Level::Info, "Input connected.");
           preview.input = Some(input::Input::new(
             control,
             preview
@@ -851,7 +869,11 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
           ))
         }
         Ok(_) => {}
-        Err(error) => preview.input_error = Some(format!("View only: {error}")),
+        Err(error) => {
+          let message = format!("View only: {error}");
+          self.logs.record(Level::Warning, message.as_str());
+          preview.input_error = Some(message);
+        }
       }
     }
     if !self.viewing && !self.source_loaded && self.catalog_ready && self.discovery.is_none() {
@@ -868,21 +890,12 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
     {
       return;
     }
-    let Some(target) = self.selected else { return };
-    let window = self
-      .window_mode
-      .then(|| self.selected_window().cloned())
-      .flatten();
     self.update_stats(ctx);
-    if matches!(target, Target::X11(_) | Target::Wayland(_)) {
-      self.audio = Some(audio::Panel::new(
-        self.transport.clone(),
-        self.traffic.clone(),
-        target,
-        window,
-        // A local monitor would capture playback sent back to its own sink.
-        !matches!(self.connection, Some(Connection::Local)),
-      ));
+    if let Some(target) = self.audio_target() {
+      let traffic = self.traffic.clone();
+      self.audio_panel(target).prepare_viewer(traffic, target);
+    } else {
+      self.audio = None;
     }
     self.viewing = true;
     self.viewer_opening = true;
@@ -890,6 +903,24 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
     self.chrome = chrome::Chrome::new(self.window());
     self.connect_control(ctx);
     ctx.request_repaint_of(egui::ViewportId::ROOT);
+  }
+
+  fn audio_target(&self) -> Option<Target> {
+    self
+      .selected
+      .filter(|target| matches!(target, Target::X11(_) | Target::Wayland(_)))
+  }
+
+  fn audio_panel(&mut self, target: Target) -> &mut audio::Panel<T> {
+    self.audio.get_or_insert_with(|| {
+      audio::Panel::new(
+        self.transport.clone(),
+        self.traffic.clone(),
+        target,
+        // A local monitor would capture playback sent back to its own sink.
+        !matches!(self.connection, Some(Connection::Local)),
+      )
+    })
   }
 
   fn connect_control(&mut self, ctx: &egui::Context) {
@@ -1104,6 +1135,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       ui.horizontal(|ui| {
         ui.heading("ctream");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+          view::quit_button(ui);
           refresh = ui.button("Refresh drivers and sources").clicked();
         });
       });
@@ -1151,6 +1183,17 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
             let selected = self.selectors(ui);
             reload |= selected.0;
             changed |= selected.1;
+            if let Some(target) = self.audio_target()
+              && self.discovery.is_none()
+              && self.selection_error().is_none()
+            {
+              ui.add_space(18.0);
+              setup::heading(ui, "AUDIO");
+              self.audio_panel(target);
+              if let Some(audio) = &mut self.audio {
+                audio.show_setup(ui, &mut self.logs);
+              }
+            }
             ui.add_space(18.0);
             setup::video_picker(ui, &mut video);
           });
@@ -1241,6 +1284,10 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
   }
 
   fn show_viewer(&mut self, ui: &mut egui::Ui) {
+    if let Some(audio) = &mut self.audio {
+      // The setup viewport is hidden. Audio updates must repaint the live viewer.
+      audio.start_queued(ui.ctx());
+    }
     let preview = self.preview.as_ref();
     let error = self
       .preview_error
@@ -1260,6 +1307,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
         error: error.is_some(),
         driver: preview.map(|preview| preview.driver.as_deref().unwrap_or("agent default")),
         debug: Some(self.show_stats),
+        logs: self.logs.is_open(),
         audio: self.audio.as_ref().map(audio::Panel::active),
         turn: self
           .preview
@@ -1277,6 +1325,11 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
       && let Some(input) = preview.input.as_mut()
     {
       preview.input_error = input.toggle_turn().err().map(|err| err.to_string());
+      if let Some(error) = &preview.input_error {
+        self
+          .logs
+          .record(Level::Warning, format!("Turn request: {error}"));
+      }
     }
     if chrome.toggle_debug {
       self.show_stats = !self.show_stats;
@@ -1288,10 +1341,15 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
     {
       audio.toggle(ui.ctx());
     }
-    let audio_region = self
-      .audio
-      .as_mut()
-      .map_or(egui::Rect::NOTHING, |audio| audio.show(ui.ctx()));
+    if chrome.toggle_logs {
+      self.logs.toggle();
+      ui.ctx().request_repaint();
+    }
+    let audio_region = self.audio.as_mut().map_or(egui::Rect::NOTHING, |audio| {
+      audio.show(ui.ctx(), &mut self.logs)
+    });
+    let logs_own_input = self.logs.is_open() || chrome.toggle_logs;
+    self.logs.show(ui.ctx());
     let frame_size = self
       .preview
       .as_ref()
@@ -1355,9 +1413,12 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
         let [title, resize] = chrome.pointer_regions;
         preview.forward_input(
           ui.ctx(),
-          image
-            .as_ref()
-            .filter(|_| self.preview_error.is_none() && !diagnostics_open && !chrome.toggle_debug),
+          image.as_ref().filter(|_| {
+            self.preview_error.is_none()
+              && !diagnostics_open
+              && !chrome.toggle_debug
+              && !logs_own_input
+          }),
           &[
             title,
             resize,
@@ -1368,6 +1429,7 @@ impl<T: Transport + Send + Sync + 'static> Viewer<T> {
               .as_ref()
               .map_or(egui::Rect::NOTHING, |live| live.region.get()),
           ],
+          &mut self.logs,
         );
       }
       if let Some(size) = preview.image_size() {

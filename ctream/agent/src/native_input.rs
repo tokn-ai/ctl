@@ -188,7 +188,8 @@ fn validate_worker_event(command: &str, relative_motion: bool) -> io::Result<()>
     ));
   }
   let mut words = command.split_ascii_whitespace();
-  let valid = match words.next() {
+  let operation = words.next();
+  let valid = match operation {
     Some("reset") => words.next().is_none(),
     Some("move-relative") if relative_motion => {
       words.next().is_some_and(|v| v.parse::<i32>().is_ok())
@@ -216,9 +217,20 @@ fn validate_worker_event(command: &str, relative_motion: bool) -> io::Result<()>
   if valid {
     Ok(())
   } else {
+    // Only include known command classes. Raw tokens can contain typed text.
+    let detail = match operation {
+      Some("sync") => "unexpected synchronization barrier",
+      Some("move-relative") if !relative_motion => "relative motion requires a delegated worker",
+      Some("move" | "move-relative") => "invalid pointer motion fields",
+      Some("button") => "invalid button fields",
+      Some("key") => "invalid key fields",
+      Some("reset") => "unexpected reset arguments",
+      Some(_) => "unrecognized command",
+      None => "empty command",
+    };
     Err(io::Error::new(
       io::ErrorKind::InvalidData,
-      "unknown input event",
+      format!("unknown input event in agent input parser ({detail})"),
     ))
   }
 }
@@ -242,8 +254,17 @@ fn read_packet(
   let Some(command) = line(input)? else {
     return Ok(None);
   };
-  if command == "sync\n" && mode == Mode::Synchronized {
-    return Ok(Some(Packet::Sync));
+  if command == "sync\n" {
+    match mode {
+      Mode::Synchronized => return Ok(Some(Packet::Sync)),
+      Mode::Legacy => {
+        return Err(io::Error::new(
+          io::ErrorKind::InvalidData,
+          "unknown input event in agent legacy input (sync requires input-sync)",
+        ));
+      }
+      Mode::Viewer { .. } => {}
+    }
   }
   if !matches!(mode, Mode::Viewer { .. }) {
     validate_worker_event(&command, delegated && mode == Mode::Synchronized)?;
@@ -610,12 +631,13 @@ pub fn serve_driver(
       let _ = stopped.send(Incoming::DriverEnded);
       result
     });
+    let mut failed_probe = false;
     let result = (|| -> io::Result<()> {
       let header =
         line(&mut reader)?.ok_or_else(|| io::Error::other("native input driver did not start"))?;
       // Test the backend fence before announcing readiness or delivering input.
       let mut send = |commands: &[String]| dispatch_native(&mut driver, &mut reader, commands);
-      send(&[])?;
+      send(&[]).inspect_err(|_| failed_probe = true)?;
       let mut stdout = io::stdout().lock();
       stdout.write_all(header.as_bytes())?;
       stdout.flush()?;
@@ -629,28 +651,93 @@ pub fn serve_driver(
       .join()
       .unwrap_or_else(|_| Err(io::Error::other("native input driver panicked")));
     let released = gate.finish();
-    // A malformed frame already made delivery uncertain, even if the helper
-    // subsequently reported an unrelated error during cleanup.
-    if result
-      .as_ref()
-      .is_err_and(ctream_driver::UnconfirmedDelivery::is)
-    {
-      result
-    } else {
-      // Any worker error here happened before the first mutation, after its
-      // acknowledgement, or after an explicit refusal. Retain its diagnostic.
-      native
-        .map_err(|error| io::Error::new(error.kind(), error.to_string()))
-        .and(result)
-        .and(released)
-    }
+    driver_result(result, native, failed_probe).and(released)
   })?;
   Ok(())
+}
+
+#[cfg(any(test, target_os = "linux", windows))]
+fn driver_result(
+  result: io::Result<()>,
+  native: io::Result<()>,
+  failed_probe: bool,
+) -> io::Result<()> {
+  // A malformed acknowledgement makes delivery uncertain, even if the helper
+  // subsequently reports an unrelated error during cleanup.
+  if result
+    .as_ref()
+    .is_err_and(ctream_driver::UnconfirmedDelivery::is)
+  {
+    return result;
+  }
+  // Prefer a concrete worker failure over a missing acknowledgement or EOF.
+  native
+    .map_err(|error| io::Error::new(error.kind(), error.to_string()))
+    .and(result)
+    .map_err(|error| {
+      if failed_probe {
+        io::Error::new(
+          error.kind(),
+          format!(
+            "native input backend synchronization probe failed before input delivery: {error}"
+          ),
+        )
+      } else {
+        error
+      }
+    })
 }
 
 #[cfg(test)]
 mod delivery_tests {
   use super::*;
+
+  #[test]
+  fn rejected_packets_identify_the_parser_without_echoing_payloads() {
+    for (mode, wire, detail) in [
+      (
+        Mode::Legacy,
+        "sync\n",
+        "agent legacy input (sync requires input-sync)",
+      ),
+      (
+        Mode::Viewer { receipts: true },
+        "batch 1\nkey private-name 1\n",
+        "agent input parser (invalid key fields)",
+      ),
+      (
+        Mode::Synchronized,
+        "private-command\n",
+        "agent input parser (unrecognized command)",
+      ),
+      (
+        Mode::Synchronized,
+        "move-relative 123 -456\n",
+        "agent input parser (relative motion requires a delegated worker)",
+      ),
+    ] {
+      let error = read_packet(mode, false, &mut wire.as_bytes())
+        .err()
+        .unwrap();
+      assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+      assert_eq!(
+        error.to_string(),
+        format!("unknown input event in {detail}")
+      );
+    }
+  }
+
+  #[test]
+  fn failed_startup_probe_preserves_the_backends_failure() {
+    let probe = dispatch_native(&mut Vec::new(), &mut &b""[..], &[]);
+    let native = Err(io::Error::other("backend exited with status 1"));
+    let error = driver_result(probe, native, true).unwrap_err();
+    assert_eq!(
+      error.to_string(),
+      "native input backend synchronization probe failed before input delivery: backend exited with status 1"
+    );
+    assert!(!ctream_driver::UnconfirmedDelivery::is(&error));
+  }
 
   #[test]
   fn only_a_lost_post_dispatch_ack_leaves_native_delivery_unconfirmed() {

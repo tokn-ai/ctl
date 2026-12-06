@@ -9,6 +9,8 @@ mod macos_chrome;
 #[path = "../src/view.rs"]
 #[allow(dead_code)] // This fixture exercises the controls without a capture session.
 mod view;
+#[path = "../src/viewer_log.rs"]
+mod viewer_log;
 
 use eframe::egui;
 
@@ -16,6 +18,9 @@ struct Fixture {
   chrome: chrome::Chrome,
   frame: egui::TextureHandle,
   debug: bool,
+  audio: bool,
+  turn: bool,
+  logs: viewer_log::Log,
 }
 
 impl Fixture {
@@ -30,10 +35,17 @@ impl Fixture {
       egui::ColorImage::new([16, 9], pixels),
       egui::TextureOptions::NEAREST,
     );
+    let mut logs = viewer_log::Log::default();
+    logs.record(viewer_log::Level::Info, "Controls fixture started");
+    logs.record(viewer_log::Level::Warning, "Sample warning");
+    logs.record(viewer_log::Level::Error, "Sample error");
     Self {
       chrome: chrome::Chrome::new(view::Window::default()),
       frame,
       debug: false,
+      audio: false,
+      turn: false,
+      logs,
     }
   }
 }
@@ -50,9 +62,10 @@ impl eframe::App for Fixture {
         text: "Synthetic frame",
         error: false,
         driver: None,
-        audio: None,
-        turn: None,
+        audio: Some(self.audio),
+        turn: Some(self.turn),
         debug: Some(self.debug),
+        logs: self.logs.is_open(),
       },
     );
     if controls.close || escape {
@@ -61,6 +74,12 @@ impl eframe::App for Fixture {
       return;
     }
     self.debug ^= controls.toggle_debug;
+    self.audio ^= controls.toggle_audio;
+    self.turn ^= controls.toggle_turn;
+    if controls.toggle_logs {
+      self.logs.toggle();
+    }
+    self.logs.show(ui.ctx());
     egui::CentralPanel::no_frame().show(ui, |ui| {
       let content = ui.available_rect_before_wrap();
       let painter = ui.painter();

@@ -200,7 +200,20 @@ fn parse<'a>(line: &'a str, keycodes: &Keycodes) -> Result<Command<'a>, Box<dyn 
         _ => return Err("unknown button".into()),
       }
     }
-    _ => return Err("unknown input event".into()),
+    _ => {
+      // Classify the failed shape without echoing key names or arbitrary tokens.
+      let detail = match fields.first().copied() {
+        Some("sync") => "unexpected synchronization barrier",
+        Some("move") => "absolute motion requires x, y, width and height",
+        Some("move-relative") => "relative motion requires dx and dy",
+        Some("key") => "invalid key fields",
+        Some("button") => "invalid button fields",
+        Some("reset") => "unexpected reset arguments",
+        Some(_) => "unrecognized command",
+        None => "empty command",
+      };
+      return Err(format!("unknown input event in Wayland input helper ({detail})").into());
+    }
   };
   Ok(Command::Event(event))
 }
@@ -339,6 +352,26 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn rejected_shapes_identify_the_helper_without_echoing_payloads() {
+    let map = test_keycodes();
+    for (line, reason) in [
+      (
+        "move 123 456",
+        "absolute motion requires x, y, width and height",
+      ),
+      ("sync", "unexpected synchronization barrier"),
+      ("key private-name invalid", "invalid key fields"),
+      ("private-command", "unrecognized command"),
+    ] {
+      let error = parse(line, &map).err().unwrap();
+      assert_eq!(
+        error.to_string(),
+        format!("unknown input event in Wayland input helper ({reason})")
+      );
+    }
+  }
 
   #[test]
   fn unsupported_key_refuses_the_batch_without_releasing_previously_held_input() {

@@ -46,3 +46,4 @@ workspace = true
 
 [dev-dependencies]
 ctl-core = { workspace = true, features = ["test-fixtures"] }
+tokio = { workspace = true, features = ["test-util"] }

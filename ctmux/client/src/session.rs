@@ -4,9 +4,12 @@ use crate::{
   AttachRequest, AttachedSession, ClientError, ClientIdentity, begin_attach, handshake,
   read_response, request, unexpected,
 };
+use ctmux_core::history_archive::{Archive, read_archive};
 use ctmux_proto::{
-  ClientMessage, CommandSpec, ServerMessage, SessionInfo, TerminalSize, write_frame,
+  ClientMessage, CommandSpec, MAX_ARCHIVE_TRANSFER_BYTES, ServerMessage, SessionInfo, TerminalSize,
+  read_server_frame, supports_session_archive, write_frame,
 };
+use std::io;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Creation parameters independent of CLI parsing and desktop DTOs.
@@ -47,6 +50,51 @@ impl<S: AsyncRead + AsyncWrite + Unpin> SessionClient<S> {
       ServerMessage::SessionList { sessions } => Ok(sessions),
       response => Err(unexpected("session_list", &response)),
     }
+  }
+
+  /// Fetch a final read-only transcript without attaching to the session.
+  /// Older contracts or endpoints without durable storage return `None`.
+  /// # Errors
+  /// Returns transport, daemon, or malformed archive errors.
+  pub async fn archive(mut self, session: SessionId) -> Result<Option<Archive>, ClientError> {
+    let version = handshake(&mut self.stream, &self.identity)
+      .await?
+      .protocol_version;
+    if !supports_session_archive(version) {
+      return Ok(None);
+    }
+    write_frame(
+      &mut self.stream,
+      &ClientMessage::ArchiveSession { session: session.0 },
+    )
+    .await?;
+    let size = match read_response(&mut self.stream).await? {
+      ServerMessage::ArchiveReady { compressed_bytes } => usize::try_from(compressed_bytes)
+        .ok()
+        .filter(|size| (1..=MAX_ARCHIVE_TRANSFER_BYTES).contains(size))
+        .ok_or_else(|| {
+          io::Error::new(io::ErrorKind::InvalidData, "invalid archive transfer size")
+        })?,
+      ServerMessage::ArchiveUnavailable => return Ok(None),
+      response => return Err(unexpected("archive_ready", &response)),
+    };
+    let mut compressed = Vec::new();
+    while compressed.len() < size {
+      match read_server_frame(&mut self.stream, version).await? {
+        Some(ServerMessage::ArchiveChunk { data }) if data.len() <= size - compressed.len() => {
+          compressed.extend(data);
+        }
+        Some(_) => {
+          return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid archive chunk").into());
+        }
+        None => return Err(ClientError::UnexpectedEof),
+      }
+    }
+    tokio::task::spawn_blocking(move || read_archive(compressed.as_slice()))
+      .await
+      .map_err(io::Error::other)?
+      .map(Some)
+      .map_err(Into::into)
   }
 
   /// List sessions and their viewers without opening an attachment. Older

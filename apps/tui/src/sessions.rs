@@ -117,6 +117,11 @@ impl App<'_> {
       return Err("This attachment is read only".into());
     }
     self.maintenance.cancel_refresh();
+    let active = self
+      .view
+      .as_ref()
+      .is_some_and(|view| view.session_id == target.id);
+    let archived = self.archive_before_termination(target, active).await?;
     let client = self.session_client("terminate session").await?;
     let local = LocalTransport(self.socket.clone());
     deadline::request(
@@ -125,14 +130,12 @@ impl App<'_> {
       async { Ok(client.terminate(SessionId(target.id.clone())).await?) },
     )
     .await?;
-    let active = self
-      .view
-      .as_ref()
-      .is_some_and(|view| view.session_id == target.id);
     let mut archive_error = None;
     if active {
-      self.ended = Some("Session terminated".into());
-      archive_error = self.save_archive().err();
+      if !archived {
+        self.ended = Some("Session terminated".into());
+        archive_error = self.save_archive().err();
+      }
       self.detach().await;
       self.view = None;
       self.selected_id.clear();
@@ -160,6 +163,37 @@ impl App<'_> {
     }
     self.notice(message);
     Ok(())
+  }
+
+  async fn archive_before_termination(&self, target: &Target, active: bool) -> Result<bool> {
+    let client = self.session_client("archive session").await?;
+    let local = LocalTransport(self.socket.clone());
+    let archive = deadline::request(self.transport.unwrap_or(&local), "archive session", async {
+      Ok(client.archive(SessionId(target.id.clone())).await?)
+    })
+    .await?;
+    let Some(mut archive) = archive else {
+      return Ok(false);
+    };
+    if archive.info.session_id != target.id {
+      return Err("Archive session does not match the requested session".into());
+    }
+    archive.info.host_key = Some(self.archive_key());
+    archive.info.reason = Some("Session terminated".into());
+    if active {
+      for pane in &self.archived_panes {
+        if !archive
+          .panes
+          .iter()
+          .any(|current| current.terminal_id == pane.terminal_id)
+        {
+          archive.panes.push(pane.clone().into());
+        }
+      }
+    }
+    let store = self.archive_store()?;
+    tokio::task::spawn_blocking(move || store.save_compact(archive)).await??;
+    Ok(true)
   }
 
   fn begin_session_name(&mut self, target: Option<Target>, selected: Option<String>) {

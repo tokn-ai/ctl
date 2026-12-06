@@ -1,18 +1,23 @@
 //! Schedules durable workspace writes separately from terminal delivery.
 
 use crate::{
+  history_store::HistoryStore,
   session::{SessionManager, workspace::SavedWorkspace},
-  workspace_store::Store,
+  workspace_store::{MAX_WORKSPACE_BYTES, Store},
 };
+use ctmux_core::history_archive::{finalize_rows, write_archive};
 use sha2::{Digest as _, Sha256};
 use std::{
+  collections::VecDeque,
   io,
   path::{Path, PathBuf},
   sync::{Arc, Mutex, MutexGuard, PoisonError},
-  time::Duration,
+  time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
+const COMPACT_INTERVAL: Duration = Duration::from_mins(1);
+const ARCHIVE_ROWS_BUDGET: usize = 96 * 1024 * 1024;
 
 #[derive(Default)]
 struct State {
@@ -21,7 +26,8 @@ struct State {
 }
 
 pub(crate) struct Workspace {
-  store: Store,
+  legacy: Store,
+  history: HistoryStore,
   data_directory: PathBuf,
   default_endpoint: bool,
   state: Mutex<State>,
@@ -44,7 +50,8 @@ impl Workspace {
       .join("ctmux/workspaces")
       .join(format!("{key}.json"));
     Ok(Arc::new(Self {
-      store: Store::new(path),
+      history: HistoryStore::for_workspace(&path)?,
+      legacy: Store::new(path),
       data_directory,
       default_endpoint: default_workspace,
       state: Mutex::default(),
@@ -60,8 +67,19 @@ impl Workspace {
     let sessions = sessions.clone();
     tokio::task::spawn_blocking(move || {
       sessions.enable_workspace_tracking();
-      if let Some(saved) = workspace.store.load::<SavedWorkspace>()? {
-        sessions.restore_workspace(saved)?;
+      if let Some(metadata) = workspace.history.workspace()? {
+        let saved = serde_json::from_slice::<SavedWorkspace>(&metadata)?;
+        sessions.restore_workspace(saved, |_, pane| workspace.history.load(pane))?;
+        workspace.retire_inline_checkpoint();
+      } else if let Some(mut saved) = workspace.legacy.load::<SavedWorkspace>()? {
+        let migrated = saved.migrate_inline_history()?;
+        if migrated {
+          workspace.record(&saved)?;
+        }
+        sessions.restore_workspace(saved, |_, pane| workspace.history.load(pane))?;
+        if migrated {
+          workspace.retire_inline_checkpoint();
+        }
       }
       Ok(())
     })
@@ -69,7 +87,20 @@ impl Workspace {
     .map_err(io::Error::other)?
   }
 
+  pub(crate) fn retire_inline_checkpoint(&self) {
+    if self.legacy.retire().is_err() {
+      report_unavailable("daemon_workspace_migration_cleanup_failed");
+    }
+  }
+
   pub(crate) async fn maintain(self: &Arc<Self>, sessions: &SessionManager) {
+    tokio::select! {
+      () = self.maintain_saves(sessions) => {},
+      () = self.maintain_jsonl() => {},
+    }
+  }
+
+  async fn maintain_saves(self: &Arc<Self>, sessions: &SessionManager) {
     loop {
       sessions.workspace_changed().await;
       let mut logged_failure = false;
@@ -83,6 +114,23 @@ impl Workspace {
           logged_failure = true;
         }
       }
+    }
+  }
+
+  async fn maintain_jsonl(self: &Arc<Self>) {
+    let mut logged_failure = false;
+    loop {
+      let workspace = Arc::clone(self);
+      if tokio::task::spawn_blocking(move || workspace.history.compact())
+        .await
+        .is_ok_and(|result| result.is_ok())
+      {
+        logged_failure = false;
+      } else if !logged_failure {
+        report_unavailable("daemon_history_compaction_failed");
+        logged_failure = true;
+      }
+      tokio::time::sleep(COMPACT_INTERVAL).await;
     }
   }
 
@@ -119,12 +167,85 @@ impl Workspace {
   fn save_changed(&self, sessions: &SessionManager, state: &mut State) -> io::Result<()> {
     let revision = sessions.workspace_revision();
     if !state.frozen && state.saved_revision != revision {
-      self.store.save(&sessions.capture_workspace()?)?;
+      let saved = sessions.capture_workspace()?;
+      self.record(&saved)?;
+      sessions.acknowledge_workspace_history(&saved);
       // Concurrent changes may have made it into the snapshot. Recording
       // the revision from before capture keeps any later change pending.
       state.saved_revision = revision;
     }
     Ok(())
+  }
+
+  fn record(&self, saved: &SavedWorkspace) -> io::Result<()> {
+    let metadata = serde_json::to_vec(saved)?;
+    if metadata.len() as u64 > MAX_WORKSPACE_BYTES {
+      return Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "workspace metadata exceeds its size limit",
+      ));
+    }
+    self.history.record(&metadata, &saved.history_updates())
+  }
+
+  pub(crate) async fn archive(
+    self: &Arc<Self>,
+    sessions: &SessionManager,
+    session_id: String,
+  ) -> io::Result<Vec<u8>> {
+    let workspace = Arc::clone(self);
+    let sessions = sessions.clone();
+    tokio::task::spawn_blocking(move || workspace.capture_archive(&sessions, &session_id))
+      .await
+      .map_err(io::Error::other)?
+  }
+
+  fn capture_archive(&self, sessions: &SessionManager, session_id: &str) -> io::Result<Vec<u8>> {
+    let mut state = self.state();
+    if state.frozen {
+      return Err(io::Error::other("terminal workspace is restarting"));
+    }
+    let revision = sessions.workspace_revision();
+    let saved = sessions.capture_workspace()?;
+    let archived_at_ms = u64::try_from(
+      SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis(),
+    )
+    .unwrap_or(u64::MAX);
+    let mut archive = saved
+      .archive_session(session_id, archived_at_ms)
+      .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "session ended before archiving"))?;
+    self.record(&saved)?;
+    sessions.acknowledge_workspace_history(&saved);
+    state.saved_revision = revision;
+    let pane_budget = ARCHIVE_ROWS_BUDGET / archive.panes.len().max(1);
+    for pane in &mut archive.panes {
+      let mut rows = VecDeque::new();
+      let mut retained = 0;
+      let mut truncated = false;
+      let stored_gap = self
+        .history
+        .visit_pane(session_id, &pane.terminal_id, |row| {
+          // Bound row memory and leave room for JSON escaping and field names.
+          let bytes = row.text.len() * 2 + row.styles.len() * 512 + 128;
+          retained += bytes;
+          rows.push_back((bytes, row.clone()));
+          while retained > pane_budget {
+            if let Some((removed, _)) = rows.pop_front() {
+              retained -= removed;
+              truncated = true;
+            }
+          }
+          Ok(())
+        })?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "archive is missing a pane"))?;
+      pane.history_gap = stored_gap || truncated;
+      pane.rows = finalize_rows(rows.into_iter().map(|(_, row)| row));
+    }
+    drop(state);
+    write_archive(Vec::new(), &archive)
   }
 
   fn state(&self) -> MutexGuard<'_, State> {

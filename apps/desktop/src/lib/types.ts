@@ -1412,7 +1412,11 @@ export type ArchiveAction =
   | { kind: "save"; archive: SessionArchive }
   | { kind: "delete"; host_key: string; session_id: string }
   | { kind: "read"; host_key: string; session_id: string; terminal_id: string; offset: string };
-export type ArchiveResponse = { kind: "list"; archives: SessionArchive[] } | { kind: "saved" } | { kind: "deleted" } | { kind: "output"; lines: string[]; next_offset: string | null; history_gap: boolean };
+export interface ArchiveLineStyles {
+  line: number;
+  spans: TerminalHistoryStyleSpan[];
+}
+export type ArchiveResponse = { kind: "list"; archives: SessionArchive[] } | { kind: "saved" } | { kind: "deleted" } | { kind: "output"; lines: string[]; styles?: ArchiveLineStyles[]; next_offset: string | null; history_gap: boolean };
 
 
 export interface CachedSessionPresentation {
@@ -1421,12 +1425,13 @@ export interface CachedSessionPresentation {
   history: string[];
   history_gap: boolean;
 }
+export type SessionArchiveMode = "close_tab" | "before_terminate" | "finish" | "use_saved";
 export type SessionCacheAction =
   | { kind: "load"; host_key: string; session_id: string; terminal_id?: string }
-  | { kind: "archive"; host_key: string; session_id: string; reason: string };
+  | { kind: "archive"; host_key: string; session_id: string; reason: string; layout?: ViewLayout; target?: ConnectionTarget; mode?: SessionArchiveMode };
 export type SessionCacheResponse =
   | { kind: "loaded"; cache: CachedSessionPresentation | null }
-  | { kind: "archived" };
+  | { kind: "archived"; daemon_snapshot?: boolean };
 
 
 export type ComponentBundlePurpose = "local" | "upload";

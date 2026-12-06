@@ -2,8 +2,12 @@
 
 use super::{
   LayoutExt, NewTerminal, Session, SessionLifecycle, SessionManager, SessionRegistry, Terminal,
-  TerminalOwner, TerminalState, View, lock, refresh_checkpoint,
+  TerminalOwner, TerminalState, View,
+  durable_history::{self, DurableHistory},
+  lock, refresh_checkpoint,
 };
+use crate::history_store::{HistoryWindow, PaneUpdate};
+use ctmux_core::history_archive::{Archive, ArchiveInfo, ArchivePane};
 use ctmux_proto::{TerminalHistoryRow, TerminalSize, ViewLayout, validate_history_row};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -13,7 +17,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
-const VERSION: u32 = 1;
+const INLINE_HISTORY_VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_PANES: usize = 1_024;
 const MAX_PANE_CELLS: usize = 1024 * 1024;
 const MAX_WORKSPACE_CELLS: usize = 8 * MAX_PANE_CELLS;
@@ -56,11 +61,21 @@ struct SavedPane {
   created_at_ms: u64,
   cwd: Option<String>,
   size: TerminalSize,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
   history: Vec<TerminalHistoryRow>,
-  #[serde(default)]
+  #[serde(default, skip_serializing_if = "is_false")]
   history_truncated: bool,
   #[serde(default)]
   managed_interrupted: bool,
+  #[serde(skip)]
+  captured: Option<CapturedHistory>,
+}
+
+#[derive(Debug)]
+struct CapturedHistory {
+  window: HistoryWindow,
+  committed: Vec<TerminalHistoryRow>,
+  retained_prefix_omitted: bool,
 }
 
 struct WorkspaceSource {
@@ -108,14 +123,24 @@ impl SessionManager {
 
   /// Install into a fresh, unpublished session manager. Ordinary launch and
   /// worker startup keep the independent PTY children and reporters usable.
-  pub(crate) fn restore_workspace(&self, workspace: SavedWorkspace) -> io::Result<()> {
+  pub(crate) fn restore_workspace(
+    &self,
+    workspace: SavedWorkspace,
+    mut load_history: impl FnMut(&str, &str) -> io::Result<Option<HistoryWindow>>,
+  ) -> io::Result<()> {
     workspace.validate()?;
     let mut started = RestoringTerminals::default();
     let mut sessions = HashMap::new();
     for session in workspace.sessions {
       let owner = session.owner();
       for pane in &session.panes {
-        let (creation, state) = pane.prepare(&owner, self.inner.journal_capacity_bytes)?;
+        let window = load_history(&session.id, &pane.id)?.unwrap_or_else(|| HistoryWindow {
+          generation: 0,
+          next_row: 0,
+          rows: pane.history.clone(),
+          truncated: pane.history_truncated,
+        });
+        let (creation, state) = pane.prepare(&owner, self.inner.journal_capacity_bytes, &window)?;
         let launched = self
           .launch_terminal(creation, pane.size.clone(), None, |_| state)
           .map_err(io::Error::other)?;
@@ -163,6 +188,26 @@ impl SessionManager {
       self.inner.changed.notify_one();
     }
     Ok(())
+  }
+
+  /// Retire the written prefix while preserving any evictions that arrived during disk I/O.
+  pub(crate) fn acknowledge_workspace_history(&self, workspace: &SavedWorkspace) {
+    let saved: Vec<_> = {
+      let registry = lock(&self.inner.registry);
+      workspace
+        .history_updates()
+        .into_iter()
+        .filter_map(|update| {
+          let terminal = registry.terminals.get(update.pane_id)?;
+          Some((Arc::clone(terminal), update.generation, update.next_row))
+        })
+        .collect()
+    };
+    for (terminal, generation, next_row) in saved {
+      lock(&terminal.state)
+        .durable_history
+        .acknowledge(generation, next_row);
+    }
   }
 }
 
@@ -217,8 +262,86 @@ impl WorkspaceSource {
 }
 
 impl SavedWorkspace {
+  /// Move legacy inline history into the transaction that publishes the new metadata.
+  pub(crate) fn migrate_inline_history(&mut self) -> io::Result<bool> {
+    self.validate()?;
+    if self.version != INLINE_HISTORY_VERSION {
+      return Ok(false);
+    }
+    for pane in self
+      .sessions
+      .iter_mut()
+      .flat_map(|session| &mut session.panes)
+    {
+      pane.captured = Some(CapturedHistory {
+        committed: Vec::new(),
+        retained_prefix_omitted: false,
+        window: HistoryWindow {
+          generation: 0,
+          next_row: 0,
+          rows: std::mem::take(&mut pane.history),
+          truncated: std::mem::take(&mut pane.history_truncated),
+        },
+      });
+    }
+    self.version = VERSION;
+    Ok(true)
+  }
+
+  pub(crate) fn history_updates(&self) -> Vec<PaneUpdate<'_>> {
+    self
+      .sessions
+      .iter()
+      .flat_map(|session| {
+        session.panes.iter().filter_map(|pane| {
+          let captured = pane.captured.as_ref()?;
+          Some(PaneUpdate {
+            session_id: &session.id,
+            pane_id: &pane.id,
+            generation: captured.window.generation,
+            next_row: captured.window.next_row,
+            committed_rows: &captured.committed,
+            retained_rows: &captured.window.rows,
+            truncated: captured.window.truncated,
+            retained_prefix_omitted: captured.retained_prefix_omitted,
+          })
+        })
+      })
+      .collect()
+  }
+
+  pub(crate) fn archive_session(&self, id: &str, archived_at_ms: u64) -> Option<Archive> {
+    let session = self.sessions.iter().find(|session| session.id == id)?;
+    Some(Archive {
+      info: ArchiveInfo {
+        session_id: session.id.clone(),
+        name: session.name.clone(),
+        archived_at_ms,
+        layout: Some(session.layout.clone()),
+        host_key: None,
+        reason: None,
+        expires_at_ms: None,
+      },
+      panes: session
+        .panes
+        .iter()
+        .map(|pane| ArchivePane {
+          terminal_id: pane.id.clone(),
+          name: pane.name.clone(),
+          size: Some(pane.size.clone()),
+          cwd: pane.cwd.clone(),
+          reason: None,
+          rows: Vec::new(),
+          history_gap: false,
+        })
+        .collect(),
+    })
+  }
+
   fn validate(&self) -> io::Result<()> {
-    if self.version != VERSION || self.next_automatic_name == Some(0) {
+    if !matches!(self.version, INLINE_HISTORY_VERSION | VERSION)
+      || self.next_automatic_name == Some(0)
+    {
       return Err(invalid("unsupported workspace format or name cursor"));
     }
     let mut ids = HashSet::new();
@@ -238,6 +361,9 @@ impl SavedWorkspace {
       for pane in &session.panes {
         validate_id(&mut ids, &pane.id)?;
         cells = cells.saturating_add(pane.validate_size()?);
+        if self.version == VERSION && (!pane.history.is_empty() || pane.history_truncated) {
+          return Err(invalid("workspace metadata contains inline history"));
+        }
         history_bytes = history_bytes.saturating_add(pane.validate_history()?);
       }
       if pane_count > MAX_PANES || cells > MAX_WORKSPACE_CELLS || history_bytes > MAX_HISTORY_BYTES
@@ -317,16 +443,26 @@ impl SavedPane {
       .or(terminal.initial_working_directory.as_ref())
       .filter(|cwd| cwd.len() <= MAX_CWD_BYTES)
       .cloned();
-    let (history, history_truncated) = capture_history(&state, history_budget);
+    let (history, retained_prefix_omitted) = capture_history(&state, history_budget);
     Self {
       id: terminal.id.clone(),
       name: terminal.name.clone(),
       created_at_ms: terminal.created_at_ms,
       cwd,
       size: state.terminal_size.clone(),
-      history,
-      history_truncated,
+      history: Vec::new(),
+      history_truncated: false,
       managed_interrupted: terminal.managed,
+      captured: Some(CapturedHistory {
+        window: HistoryWindow {
+          generation: state.durable_history.generation,
+          next_row: state.durable_history.next_row,
+          rows: history,
+          truncated: state.durable_history.truncated,
+        },
+        committed: state.durable_history.pending.iter().cloned().collect(),
+        retained_prefix_omitted,
+      }),
     }
   }
 
@@ -349,7 +485,7 @@ impl SavedPane {
   fn validate_history(&self) -> io::Result<usize> {
     let mut total_bytes = 0_usize;
     for row in &self.history {
-      total_bytes = total_bytes.saturating_add(history_row_bytes(row));
+      total_bytes = total_bytes.saturating_add(durable_history::row_bytes(row));
       if total_bytes > MAX_PANE_HISTORY_BYTES {
         return Err(invalid("workspace pane exceeds its history budget"));
       }
@@ -362,6 +498,7 @@ impl SavedPane {
     &self,
     owner: &TerminalOwner,
     journal_capacity: usize,
+    window: &HistoryWindow,
   ) -> io::Result<(NewTerminal, TerminalState)> {
     let cwd = self.cwd.as_ref().filter(|cwd| usable_directory(cwd));
     let mut state = TerminalState::new(
@@ -369,10 +506,12 @@ impl SavedPane {
       journal_capacity,
       super::TERMINAL_HISTORY_CAPACITY_BYTES,
     );
-    state.history.truncated = self.history_truncated;
+    state.history.truncated = window.truncated || window.next_row != 0;
+    state.durable_history =
+      DurableHistory::resume(window.generation, window.next_row, window.truncated);
     seed_history(
       &mut state,
-      &self.history,
+      &window.rows,
       self.managed_interrupted,
       self.cwd.is_some() && cwd.is_none(),
     )?;
@@ -396,66 +535,30 @@ impl SavedPane {
 fn capture_history(state: &TerminalState, budget: usize) -> (Vec<TerminalHistoryRow>, bool) {
   let mut recent = Vec::new();
   let mut used = 0_usize;
-  let mut truncated = state.history.truncated;
-  if state.history_alternate_screen {
-    for row in state.primary_history_rows.iter().rev() {
-      let row = row.clone();
-      if !retain_row(&mut recent, &mut used, budget, row) {
-        truncated = true;
-        break;
-      }
+  let mut omitted_prefix = false;
+  if state.history_clear_pending {
+    return (recent, false);
+  }
+  let lines = state.terminal.primary_lines().rev().skip_while(|line| {
+    line
+      .cells()
+      .iter()
+      .all(|cell| cell.char() == ' ' && cell.pen().is_default())
+  });
+  for line in lines {
+    let row = durable_history::capture_row(line);
+    used = used.saturating_add(durable_history::row_bytes(&row));
+    if used > budget || validate_history_row(&row).is_err() {
+      omitted_prefix = true;
+      break;
     }
-  } else {
-    let mut lines: Vec<_> = state.terminal.lines().collect();
-    while lines.last().is_some_and(|line| {
-      line
-        .cells()
-        .iter()
-        .all(|cell| cell.char() == ' ' && cell.pen().is_default())
-    }) {
-      lines.pop();
-    }
-    for line in lines.into_iter().rev() {
-      let mut unwrapper = avt::util::TextUnwrapper::new();
-      let row = ctmux_core::history::capture_row(line, unwrapper.push(line).is_none());
-      if !retain_row(&mut recent, &mut used, budget, row) {
-        truncated = true;
-        break;
-      }
-    }
+    recent.push(row);
   }
   recent.reverse();
   if let Some(last) = recent.last_mut() {
     last.wrapped = false;
   }
-  (recent, truncated)
-}
-
-fn retain_row(
-  recent: &mut Vec<TerminalHistoryRow>,
-  used: &mut usize,
-  budget: usize,
-  mut row: TerminalHistoryRow,
-) -> bool {
-  if !row.wrapped {
-    let styled_end = row.styles.last().map_or(0, |span| span.start + span.length) as usize;
-    let trimmed = row.text.trim_end_matches(' ').len();
-    if styled_end <= row.text[..trimmed].chars().count() {
-      row.text.truncate(trimmed);
-    }
-  }
-  *used = used.saturating_add(history_row_bytes(&row));
-  if *used > budget || validate_history_row(&row).is_err() {
-    return false;
-  }
-  recent.push(row);
-  true
-}
-
-fn history_row_bytes(row: &TerminalHistoryRow) -> usize {
-  // A conservative bound for the JSON quoting and typed style representation,
-  // without encoding every row just to discard old rows above the budget.
-  row.text.len().saturating_mul(2) + row.styles.len().saturating_mul(256) + 64
+  (recent, omitted_prefix)
 }
 
 fn seed_history(
@@ -465,35 +568,45 @@ fn seed_history(
   cwd_missing: bool,
 ) -> io::Result<()> {
   for (index, row) in history.iter().enumerate() {
-    drop(
-      state
-        .terminal
-        .feed_str(&ctmux_core::history::row_ansi(row)?),
-    );
+    feed_recovery_text(state, &ctmux_core::history::row_ansi(row)?);
     if !row.wrapped || index + 1 == history.len() {
-      drop(state.terminal.feed_str("\r\n"));
+      feed_recovery_text(state, "\r\n");
     }
   }
   if !history.is_empty() {
     // Put the saved rows above the live grid. The new child sees a normal PTY
     // and never receives the saved output or the daemon's recovery notice.
     for _ in 1..state.terminal_size.rows {
-      drop(state.terminal.feed_str("\r\n"));
+      feed_recovery_text(state, "\r\n");
     }
-    drop(state.terminal.feed_str("\x1b[H"));
+    feed_recovery_text(state, "\x1b[H");
   }
-  drop(state.terminal.feed_str(RECOVERED));
-  drop(state.terminal.feed_str("\r\n"));
+  feed_recovery_text(state, RECOVERED);
+  feed_recovery_text(state, "\r\n");
   if managed_interrupted {
-    drop(state.terminal.feed_str(MANAGED_INTERRUPTED));
-    drop(state.terminal.feed_str("\r\n"));
+    feed_recovery_text(state, MANAGED_INTERRUPTED);
+    feed_recovery_text(state, "\r\n");
   }
   if cwd_missing {
-    drop(state.terminal.feed_str(MISSING_CWD));
-    drop(state.terminal.feed_str("\r\n"));
+    feed_recovery_text(state, MISSING_CWD);
+    feed_recovery_text(state, "\r\n");
   }
   refresh_checkpoint(state);
   Ok(())
+}
+
+fn feed_recovery_text(state: &mut TerminalState, text: &str) {
+  state
+    .durable_history
+    .record_evictions(state.terminal.feed_str(text).scrollback);
+}
+
+#[allow(
+  clippy::trivially_copy_pass_by_ref,
+  reason = "Serde passes a shared field reference"
+)]
+fn is_false(value: &bool) -> bool {
+  !value
 }
 
 fn usable_directory(cwd: &str) -> bool {
@@ -564,7 +677,50 @@ mod tests {
   }
 
   #[test]
-  fn malformed_workspace_fields_fail_before_shell_launch() {
+  fn immutable_rows_have_distinct_positions_even_when_text_repeats() {
+    let size = TerminalSize {
+      columns: 8,
+      rows: 2,
+      ..TerminalSize::default()
+    };
+    let mut state = TerminalState::new(size, 1024, 1024);
+    state.terminal = avt::Vt::builder().size(8, 2).scrollback_limit(2).build();
+    state.append_output(b"same\r\nsame\r\nthird\r\nfourth\r\nfifth", 32);
+    assert_eq!(state.durable_history.next_row, 1);
+    assert_eq!(state.durable_history.pending[0].text, "same");
+    state.append_output(b"\r\nsixth", 32);
+    assert_eq!(state.durable_history.next_row, 2);
+    assert_eq!(
+      state.durable_history.pending[0],
+      state.durable_history.pending[1]
+    );
+    state.durable_history.acknowledge(0, 1);
+    assert_eq!(state.durable_history.pending.len(), 1);
+    assert_eq!(state.durable_history.pending[0].text, "same");
+
+    state.append_output(b"\x1b[?1049hprivate-ui", 32);
+    let (rows, truncated) = capture_history(&state, 10_000);
+    assert!(!truncated);
+    assert_eq!(
+      rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(),
+      ["third", "fourth", "fifth", "sixth"]
+    );
+    let (suffix, omitted_prefix) = capture_history(&state, 80);
+    assert!(omitted_prefix);
+    assert_eq!(suffix, rows[3..]);
+    assert!(!state.durable_history.truncated);
+    state.append_output(b"\x1b[3J", 32);
+    state.durable_history.acknowledge(0, 2);
+    assert_eq!(state.durable_history.generation, 1);
+    assert_eq!(state.durable_history.next_row, 0);
+    assert!(state.durable_history.pending.is_empty());
+    assert_eq!(
+      capture_history(&state, 10_000).0,
+      [] as [TerminalHistoryRow; 0]
+    );
+  }
+
+  fn legacy_workspace() -> SavedWorkspace {
     let id = |id| Uuid::from_u128(id).to_string();
     let pane = SavedPane {
       id: id(3),
@@ -575,6 +731,7 @@ mod tests {
       history: vec![],
       history_truncated: false,
       managed_interrupted: false,
+      captured: None,
     };
     let session = SavedSession {
       id: id(1),
@@ -589,11 +746,16 @@ mod tests {
       zoomed_terminal_id: None,
       panes: vec![pane],
     };
-    let mut workspace = SavedWorkspace {
-      version: VERSION,
+    SavedWorkspace {
+      version: INLINE_HISTORY_VERSION,
       next_automatic_name: Some(1),
       sessions: vec![session],
-    };
+    }
+  }
+
+  #[test]
+  fn malformed_workspace_fields_fail_before_shell_launch() {
+    let mut workspace = legacy_workspace();
     workspace.validate().unwrap();
     workspace.sessions[0].panes[0]
       .history
@@ -606,5 +768,33 @@ mod tests {
     workspace.sessions[0].panes[0].history.clear();
     workspace.sessions[0].view_id = workspace.sessions[0].id.clone();
     assert!(workspace.validate().is_err());
+  }
+
+  #[test]
+  fn migration_retains_inline_rows_for_the_transaction_only() -> io::Result<()> {
+    let mut old = legacy_workspace();
+    let row = TerminalHistoryRow {
+      text: "old inline history".into(),
+      wrapped: false,
+      styles: Vec::new(),
+    };
+    old.sessions[0].panes[0].history.push(row.clone());
+    old.sessions[0].panes[0].history_truncated = true;
+    let bytes = serde_json::to_vec(&old)?;
+    let mut migrated: SavedWorkspace = serde_json::from_slice(&bytes)?;
+    assert!(migrated.migrate_inline_history()?);
+    let updates = migrated.history_updates();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].retained_rows, [row]);
+    assert!(updates[0].truncated);
+    assert!(!updates[0].retained_prefix_omitted);
+    let meta_only: SavedWorkspace = serde_json::from_slice(&serde_json::to_vec(&migrated)?)?;
+    assert_eq!(meta_only.version, VERSION);
+    assert_eq!(
+      meta_only.sessions[0].panes[0].history,
+      [] as [TerminalHistoryRow; 0]
+    );
+    assert!(meta_only.history_updates().is_empty());
+    meta_only.validate()
   }
 }

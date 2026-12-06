@@ -1,17 +1,18 @@
 use super::{
-  CodecError, ProtocolVersion, ServerMessage, history_page_bytes, uses_binary_server_frames,
-  write_frame, write_frame_parts,
+  ARCHIVE_CHUNK_BYTES, CodecError, ProtocolVersion, ServerMessage, history_page_bytes,
+  supports_session_archive, uses_binary_server_frames, write_frame, write_frame_parts,
 };
 use tokio::io::AsyncWrite;
 
 const OUTPUT_TAG: u8 = 1;
 const HISTORY_PAGE_TAG: u8 = 2;
+const ARCHIVE_CHUNK_TAG: u8 = 3;
 const OUTPUT_HEADER_BYTES: usize = 1 + 8;
 const HISTORY_PAGE_HEADER_BYTES: usize = 1 + 8 + 1 + 1;
 const MAX_SNAPSHOT_ID_BYTES: usize = u8::MAX as usize;
 
 /// Writes a length-prefixed server message using the selected contract.
-/// Output and history pages use raw byte bodies with contract 1.4.24.
+/// Output, history pages, and archive chunks use raw byte bodies when negotiated.
 /// # Errors
 /// Returns an error when the message cannot be encoded for the selected
 /// contract or the transport cannot be written or flushed.
@@ -23,6 +24,16 @@ pub async fn write_server_frame<W>(
 where
   W: AsyncWrite + Unpin,
 {
+  if let ServerMessage::ArchiveChunk { data } = message {
+    if !supports_session_archive(version) {
+      return Err(CodecError::InvalidBinaryFrame(
+        "session archive was not negotiated",
+      ));
+    }
+    validate_archive_chunk(data.len())?;
+    let mut prefix = [0, 0, 0, 0, ARCHIVE_CHUNK_TAG];
+    return write_frame_parts(writer, &mut prefix, data).await;
+  }
   if !uses_binary_server_frames(version) {
     return write_frame(writer, message).await;
   }
@@ -81,8 +92,23 @@ pub(super) fn decode(
   match payload.first().copied() {
     Some(OUTPUT_TAG) => decode_output(payload),
     Some(HISTORY_PAGE_TAG) => decode_history_page(payload, version),
+    Some(ARCHIVE_CHUNK_TAG) if supports_session_archive(version) => {
+      let mut data = payload;
+      validate_archive_chunk(data.len() - 1)?;
+      data.remove(0);
+      Ok(ServerMessage::ArchiveChunk { data })
+    }
     _ => Ok(serde_json::from_slice(&payload)?),
   }
+}
+
+fn validate_archive_chunk(bytes: usize) -> Result<(), CodecError> {
+  if bytes == 0 || bytes > ARCHIVE_CHUNK_BYTES {
+    return Err(CodecError::InvalidBinaryFrame(
+      "invalid archive chunk length",
+    ));
+  }
+  Ok(())
 }
 
 fn decode_output(mut payload: Vec<u8>) -> Result<ServerMessage, CodecError> {

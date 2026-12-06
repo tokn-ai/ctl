@@ -4,9 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import { sessionArchive } from "../../lib/tauri";
 import { localizedErrorText } from "../../lib/errors";
 import { targetKey, targetLabel } from "../../features/targets/targets";
-import type { ConnectionTarget, SessionArchive } from "../../lib/types";
+import type { ArchiveLineStyles, ConnectionTarget, SessionArchive } from "../../lib/types";
 import { Icon } from "../ui/Icon";
 import { InlineFeedback } from "../feedback/InlineFeedback";
+import { ArchiveOutput } from "./ArchiveOutput";
 import "./archiveBrowser.css";
 
 export function ArchiveBrowser({ targets, on_close }: {
@@ -19,14 +20,15 @@ export function ArchiveBrowser({ targets, on_close }: {
   const selected_archive = archives.find((archive) => JSON.stringify([archive.host_key, archive.session_id]) === selected?.archive_key);
   const selected_pane = selected_archive?.terminals.find((terminal) => terminal.terminal_id === selected?.terminal_id);
   const output_key = selected_archive && selected_pane ? JSON.stringify([selected_archive.host_key, selected_archive.session_id, selected_pane.terminal_id]) : null;
-  const [output, setOutput] = useState<{ key: string; lines: string[]; next_offset: string | null; history_gap: boolean } | null>(null);
+  const [output, setOutput] = useState<{ key: string; lines: string[]; styles: ArchiveLineStyles[]; next_offset: string | null; history_gap: boolean } | null>(null);
   const [reading, setReading] = useState(false);
   const read_generation = useRef(0);
   const selected_lines = output?.key === output_key ? output.lines : selected_pane?.lines;
+  const selected_styles = output?.key === output_key ? output.styles : [];
   const history_gap = selected_pane?.history_gap || (output?.key === output_key && output.history_gap);
-  const selected_text = selected_lines?.some((line) => line.trim().length > 0) ? selected_lines.join("\n") : null;
+  const has_output = selected_styles.length > 0 || selected_lines?.some((line) => line.trim().length > 0);
   const displayed_output = !selected_archive ? t("archive.select")
-    : selected_text !== null ? selected_text
+    : has_output && selected_lines ? <ArchiveOutput lines={selected_lines} styles={selected_styles} />
       : reading ? t("archive.loading_output")
         : output?.key === output_key && output.next_offset ? t("archive.empty_output")
           : t("archive.no_output");
@@ -57,7 +59,7 @@ export function ArchiveBrowser({ targets, on_close }: {
       .then((response) => {
         if (generation !== read_generation.current) return;
         if (response.kind !== "output") { setError(message("archive.unexpected_output")); return; }
-        setOutput({ key: output_key, lines: response.lines, next_offset: response.next_offset, history_gap: response.history_gap });
+        setOutput({ key: output_key, lines: response.lines, styles: response.styles ?? [], next_offset: response.next_offset, history_gap: response.history_gap });
       })
       .catch((failure) => { if (generation === read_generation.current) setError(localizedErrorText(failure)); })
       .finally(() => { if (generation === read_generation.current) setReading(false); });
@@ -73,7 +75,13 @@ export function ArchiveBrowser({ targets, on_close }: {
       .then((response) => {
         if (generation !== read_generation.current) return;
         if (response.kind !== "output") { setError(message("archive.unexpected_output")); return; }
-        setOutput((previous) => previous?.key === output_key ? { ...previous, lines: [...previous.lines, ...response.lines], next_offset: response.next_offset, history_gap: previous.history_gap || response.history_gap } : previous);
+        setOutput((previous) => previous?.key === output_key ? {
+          ...previous,
+          lines: [...previous.lines, ...response.lines],
+          styles: [...previous.styles, ...(response.styles ?? []).map(({ line, spans }) => ({ line: previous.lines.length + line, spans }))],
+          next_offset: response.next_offset,
+          history_gap: previous.history_gap || response.history_gap,
+        } : previous);
       })
       .catch((failure) => { if (generation === read_generation.current) setError(localizedErrorText(failure)); })
       .finally(() => { if (generation === read_generation.current) setReading(false); });

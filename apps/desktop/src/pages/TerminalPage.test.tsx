@@ -1304,6 +1304,10 @@ describe("workspace-backed terminal page", () => {
 
   it("opens close confirmation with native Cmd+E, then confirms once with Cmd+E", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    let finishArchive!: () => void;
+    api.sessionCache.mockImplementation((action) => action.kind === "archive" && action.mode === "before_terminate"
+      ? new Promise((resolve) => { finishArchive = () => resolve({ kind: "archived", daemon_snapshot: true }); })
+      : Promise.resolve({ kind: "archived" }));
     let finishKill!: () => void;
     api.killSession.mockImplementationOnce(
       () =>
@@ -1330,11 +1334,15 @@ describe("workspace-backed terminal page", () => {
     nativeCommand(COMMAND_IDS.close, 2);
     nativeCommand(COMMAND_IDS.close);
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(api.sessionCache).toHaveBeenCalledWith(expect.objectContaining({ kind: "archive", mode: "before_terminate", session_id: "known-id" }));
+    await act(async () => finishArchive());
     expect(api.killSession).toHaveBeenCalledExactlyOnceWith({
       target: { kind: "ssh", destination: "test", host_id: "test-id", host_name: "test", method_id: "default" },
       session_id: "known-id",
     });
     await act(async () => finishKill());
+    expect(api.sessionCache).toHaveBeenCalledWith(expect.objectContaining({ kind: "archive", mode: "use_saved", session_id: "known-id" }));
   });
 
   it("confirms only the non-active session named by the sidebar close dialog", async () => {
@@ -1365,6 +1373,19 @@ describe("workspace-backed terminal page", () => {
     expect(
       screen.getByRole("button", { name: "Terminate remembered" }),
     ).toBeTruthy();
+  });
+
+  it("leaves the terminal available when publishing its pre-terminate archive fails", async () => {
+    api.sessionCache.mockImplementation((action) => action.kind === "archive" && action.mode === "before_terminate"
+      ? Promise.reject(new Error("Local archive could not be published"))
+      : Promise.resolve({ kind: "archived" }));
+    render(<TerminalPage />);
+    await screen.findByRole("button", { name: "Connect host" });
+    fireEvent.click(screen.getByRole("button", { name: "Terminate remembered" }));
+    fireEvent.click(screen.getByRole("button", { name: "Terminate session" }));
+    expect(await screen.findByText("Local archive could not be published")).toBeTruthy();
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "~/work — remembered" })).toBeTruthy();
   });
 
   it("cancels native close confirmation with Escape and requires a new confirmation", async () => {

@@ -1,5 +1,6 @@
 pub mod alternate_screen;
 pub mod history;
+pub mod history_archive;
 mod journal_state;
 pub mod mouse;
 mod observer_state;

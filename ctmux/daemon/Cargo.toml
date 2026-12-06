@@ -20,6 +20,7 @@ ctl-core = { workspace = true, features = ["observability", "bundles"] }
 clap.workspace = true
 avt.workspace = true
 portable-pty.workspace = true
+rusqlite.workspace = true
 ctmux-process-info.workspace = true
 ctmux-core.workspace = true
 ctmux-ipc.workspace = true

@@ -301,6 +301,10 @@ impl Line {
         self.cells.len()
     }
 
+    pub fn is_wrapped(&self) -> bool {
+        self.wrapped
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0

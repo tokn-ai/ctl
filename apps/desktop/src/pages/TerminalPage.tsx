@@ -132,6 +132,7 @@ import {
 import type {
   ConnectionTarget,
   RemoteIdentity,
+  SessionArchiveMode,
   SessionSummary,
   ShellStateSummary,
   TerminalSize,
@@ -403,6 +404,8 @@ function TerminalWorkbench() {
     attached_session_keys: new Set(attachment.states.flatMap((state) =>
       state.phase === "attached" && state.session ? [sessionKey(state.session)] : [])),
   });
+  const archived_layouts = useRef(session_layouts.layouts);
+  archived_layouts.current = session_layouts.layouts;
 
   const daemonRestartBlocksInteractions = useCallback(
     () => daemonRestartConfirmationRef.current || restartingDaemonRef.current,
@@ -838,7 +841,7 @@ function TerminalWorkbench() {
   });
 
   const closeTab = useCallback(
-    async (session: SessionSummary) => {
+    async (session: SessionSummary, archived = false) => {
       const daemonEpoch = daemonEpochRef.current;
       if (daemonRestartBlocksInteractions()) {
         return;
@@ -849,8 +852,14 @@ function TerminalWorkbench() {
         return;
       }
 
+      const layout = archived_layouts.current.get(identity);
       await attachment.closeSession(session);
-      await sessionCache({ kind: "archive", host_key: targetKey(session.target), session_id: session.session_id, reason: t("shell.tab_closed") });
+      if (!archived) {
+        await sessionCache({
+          kind: "archive", host_key: targetKey(session.target), session_id: session.session_id,
+          reason: t("shell.tab_closed"), layout, target: session.target,
+        });
+      }
       const wasActive = activeTabKeyRef.current === identity;
       const closed = closeTerminalTab(tabsRef.current, identity);
       tabsRef.current = closed.tabs;
@@ -879,9 +888,11 @@ function TerminalWorkbench() {
     [attachment, daemonRestartBlocksInteractions],
   );
 
-  const archiveSession = useCallback(async (session: SessionSummary, reason: string) => {
-    await sessionCache({ kind: "archive", host_key: targetKey(session.target), session_id: session.session_id, reason });
-  }, []);
+  const archiveSession = useCallback((session: SessionSummary, reason: string, mode: SessionArchiveMode = "finish", try_daemon = true) =>
+    sessionCache({
+      kind: "archive", host_key: targetKey(session.target), session_id: session.session_id, reason,
+      layout: archived_layouts.current.get(sessionKey(session)), target: try_daemon ? session.target : undefined, mode,
+    }), []);
 
   const dismissingSessions = useRef(new Set<string>());
   const dismissSession = useCallback(async (session: SessionSummary) => {
@@ -893,7 +904,7 @@ function TerminalWorkbench() {
       refreshGuardRef.current.recordMutation();
       setSessions((current) => removeSession(current, sessionKey(session)));
       setSessionShellStates((current) => forgetShellState(current, sessionKey(session)));
-      await closeTab(session);
+      await closeTab(session, true);
       await persistWorkspace();
     } catch (failure) { notifyFailure(message("shell.close_session_failed"), message("command.category_sessions"), failure); }
     finally { dismissingSessions.current.delete(key); }
@@ -1106,7 +1117,7 @@ function TerminalWorkbench() {
       attachment.cancelPendingConnection(session);
       refreshGuardRef.current.recordMutation();
       await archiveSession(session, t("shell.removed_from_client"));
-      await closeTab(session);
+      await closeTab(session, true);
       setSessions((current) => removeSession(current, sessionKey(session)));
       setSessionShellStates((current) =>
         forgetShellState(current, sessionKey(session)),
@@ -1142,6 +1153,9 @@ function TerminalWorkbench() {
       });
       try {
         attachment.cancelPendingConnection(session);
+        const reason = t("shell.session_terminated");
+        const snapshot = await archiveSession(session, reason, "before_terminate");
+        if (!isCurrent()) return;
         try {
           await killSession({
             target: session.target,
@@ -1159,7 +1173,8 @@ function TerminalWorkbench() {
         if (!isCurrent()) {
           return;
         }
-        await archiveSession(session, t("shell.session_terminated"));
+        const use_saved = snapshot.kind === "archived" && snapshot.daemon_snapshot;
+        await archiveSession(session, reason, use_saved ? "use_saved" : "finish", false);
         refreshGuardRef.current.recordMutation();
         setSessions((current) => {
           const next = removeSession(current, identity);
@@ -1168,7 +1183,7 @@ function TerminalWorkbench() {
         });
         setTabShellStates((current) => forgetShellState(current, identity));
         setSessionShellStates((current) => forgetShellState(current, identity));
-        await closeTab(session);
+        await closeTab(session, true);
         // The session is hidden after either an accepted kill or a not-found
         // response, which means another actor already achieved the same result.
       } catch (failure) {

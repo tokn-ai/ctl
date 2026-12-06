@@ -113,10 +113,13 @@ export function useSessionAttachments(renderer: XtermRenderer | null): Attachmen
     renderer_ref.current?.retainSessions(new Set(entries.current.keys()));
   }, [notify]);
 
-  const closeAndArchive = useCallback(async (session: SessionSummary, reason: string) => {
+  const closeAndArchive = useCallback(async (session: SessionSummary, reason: string, remove = false) => {
     try {
       await closeSession(session);
-      await sessionCache({ kind: "archive", host_key: targetKey(session.target), session_id: session.session_id, reason });
+      await sessionCache({
+        kind: "archive", host_key: targetKey(session.target), session_id: session.session_id, reason,
+        target: session.target, ...(remove ? { mode: "finish" } : {}),
+      });
     } catch (error) {
       setStorageError(localizedErrorText(error));
     }
@@ -187,7 +190,7 @@ export function useSessionAttachments(renderer: XtermRenderer | null): Attachmen
     disconnectHost: async (host_id, archive_reason) => {
       await Promise.all([...entries.current.values()]
         .filter((entry) => entry.session.target.kind === "ssh" && entry.session.target.host_id === host_id)
-        .map(({ session }) => archive_reason ? closeAndArchive(session, archive_reason) : closeSession(session)));
+        .map(({ session }) => archive_reason ? closeAndArchive(session, archive_reason, true) : closeSession(session)));
     },
     controllers: [...entries.current].map(([key, entry]) =>
       <SessionAttachment key={key} entry={entry} renderer={renderer} onChange={notify} />),

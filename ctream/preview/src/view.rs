@@ -49,6 +49,13 @@ impl Viewers {
     self.active.clear();
   }
 
+  pub(super) fn contains_window(&self, window: Window) -> bool {
+    self
+      .active
+      .iter()
+      .any(|state| state.lock().unwrap().window() == window)
+  }
+
   pub(super) fn logic(&mut self, ctx: &egui::Context) {
     for state in &self.active {
       state.lock().unwrap().logic(ctx);
@@ -76,13 +83,21 @@ impl Viewers {
   }
 
   fn prune(&mut self, ctx: &egui::Context) {
-    let was_viewing = !self.active.is_empty();
-    self
-      .active
-      .retain(|state| state.lock().unwrap().is_viewing());
+    let mut closed = None;
+    self.active.retain(|state| {
+      let state = state.lock().unwrap();
+      let viewing = state.is_viewing();
+      if !viewing {
+        closed = Some(state.window());
+      }
+      viewing
+    });
     ctx.data_mut(|data| data.insert_temp(viewer_count_id(), self.active.len()));
-    if was_viewing && self.active.is_empty() && !setup_visible(ctx) {
-      show_setup(ctx);
+    if self.active.is_empty()
+      && !setup_visible(ctx)
+      && let Some(window) = closed
+    {
+      window.show_setup(ctx);
     }
   }
 }
@@ -107,14 +122,17 @@ impl App {
 
   fn update_ui(&mut self, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
-    if ctx.input(|input| input.viewport().close_requested()) {
-      self.setup = None;
-      self.viewers.clear();
+    if self.handle_close(&ctx) {
+      self.viewers.show(&ctx);
       return;
     }
     if setup_visible(&ctx) {
+      let _ = take_setup_origin(&ctx);
       let setup = self.setup.get_or_insert_with(|| (self.create)(&ctx));
       let started = setup.lock().unwrap().setup(ui).is_some();
+      if self.handle_close(&ctx) {
+        return;
+      }
       if started {
         self
           .viewers
@@ -123,14 +141,33 @@ impl App {
     }
     self.viewers.show(&ctx);
   }
-}
 
-impl eframe::App for App {
-  fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+  fn update_logic(&mut self, ctx: &egui::Context) {
+    // The framework runs logic before drawing and can run it on its own.
+    if self.handle_close(ctx) {
+      return;
+    }
     if let Some(setup) = &mut self.setup {
       setup.lock().unwrap().logic(ctx);
     }
     self.viewers.logic(ctx);
+  }
+
+  fn handle_close(&mut self, ctx: &egui::Context) -> bool {
+    let Some(action) = main_panel_close(ctx, &self.viewers) else {
+      return false;
+    };
+    if action == MainPanelClose::Quit {
+      self.setup = None;
+      self.viewers.clear();
+    }
+    true
+  }
+}
+
+impl eframe::App for App {
+  fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    self.update_logic(ctx);
   }
 
   fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -302,7 +339,7 @@ pub const MIN_WINDOW: egui::Vec2 = egui::vec2(200.0, 140.0);
 const PREFERRED_WINDOW: egui::Vec2 = egui::vec2(1100.0, 720.0);
 const RESIZE_SETTLE: Duration = Duration::from_millis(120);
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(super) struct Window(u64);
 
 impl Window {
@@ -338,21 +375,33 @@ impl Window {
   }
 
   pub(super) fn hide_setup(self, ctx: &egui::Context) {
-    ctx.data_mut(|data| data.insert_temp(setup_visible_id(), false));
-    ctx.send_viewport_cmd_to(
-      egui::ViewportId::ROOT,
-      egui::ViewportCommand::Visible(false),
-    );
+    hide_main_panel(ctx);
     ctx.send_viewport_cmd_to(self.id(), egui::ViewportCommand::Focus);
   }
 
   pub(super) fn close_viewer(self, ctx: &egui::Context) {
     ctx.send_viewport_cmd_to(self.id(), egui::ViewportCommand::Visible(false));
     if ctx.data(|data| data.get_temp::<usize>(viewer_count_id()).unwrap_or(0)) <= 1 {
-      show_setup(ctx);
+      self.show_setup(ctx);
     } else {
       ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
+  }
+
+  pub(super) fn show_setup(self, ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+      if !data.get_temp(setup_visible_id()).unwrap_or(true) {
+        data.insert_temp(setup_origin_id(), self);
+      }
+      data.insert_temp(setup_visible_id(), true);
+    });
+    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd_to(
+      egui::ViewportId::ROOT,
+      egui::ViewportCommand::Minimized(false),
+    );
+    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
   }
 }
 
@@ -387,19 +436,76 @@ fn setup_visible_id() -> egui::Id {
   egui::Id::unique("ctream_main_panel_visible")
 }
 
+fn setup_origin_id() -> egui::Id {
+  egui::Id::unique("ctream_main_panel_origin")
+}
+
 pub(super) fn setup_visible(ctx: &egui::Context) -> bool {
   ctx.data(|data| data.get_temp(setup_visible_id()).unwrap_or(true))
 }
 
-pub(super) fn show_setup(ctx: &egui::Context) {
-  ctx.data_mut(|data| data.insert_temp(setup_visible_id(), true));
-  ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+pub(super) fn setup_origin(ctx: &egui::Context) -> Option<Window> {
+  ctx.data(|data| data.get_temp(setup_origin_id()))
+}
+
+pub(super) fn take_setup_origin(ctx: &egui::Context) -> Option<Window> {
+  ctx.data_mut(|data| data.remove_temp(setup_origin_id()))
+}
+
+fn hide_main_panel(ctx: &egui::Context) {
+  ctx.data_mut(|data| data.insert_temp(setup_visible_id(), false));
   ctx.send_viewport_cmd_to(
     egui::ViewportId::ROOT,
-    egui::ViewportCommand::Minimized(false),
+    egui::ViewportCommand::Visible(false),
   );
-  ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
-  ctx.request_repaint_of(egui::ViewportId::ROOT);
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum MainPanelClose {
+  Hide,
+  Quit,
+}
+
+pub(super) fn main_panel_close(ctx: &egui::Context, viewers: &Viewers) -> Option<MainPanelClose> {
+  if quit_requested(ctx) {
+    return Some(MainPanelClose::Quit);
+  }
+  if !ctx.input(|input| input.viewport().close_requested()) {
+    return None;
+  }
+  if !viewers
+    .active
+    .iter()
+    .any(|state| state.lock().unwrap().is_viewing())
+  {
+    return Some(MainPanelClose::Quit);
+  }
+  ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::CancelClose);
+  hide_main_panel(ctx);
+  Some(MainPanelClose::Hide)
+}
+
+fn quit_id() -> egui::Id {
+  egui::Id::unique("ctream_quit")
+}
+
+fn quit_requested(ctx: &egui::Context) -> bool {
+  ctx.data(|data| data.get_temp(quit_id()).unwrap_or(false))
+}
+
+fn request_quit(ctx: &egui::Context) {
+  ctx.data_mut(|data| data.insert_temp(quit_id(), true));
+  ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+}
+
+pub(super) fn quit_button(ui: &mut egui::Ui) {
+  if ui
+    .button("Quit")
+    .on_hover_text("Quit ctream and close all viewers")
+    .clicked()
+  {
+    request_quit(ui.ctx());
+  }
 }
 
 #[cfg(test)]
@@ -541,7 +647,11 @@ mod tests {
       self.viewing
     }
 
-    fn logic(&mut self, _ctx: &egui::Context) {}
+    fn logic(&mut self, ctx: &egui::Context) {
+      if ctx.input(|input| input.viewport().close_requested()) {
+        self.viewing = false;
+      }
+    }
 
     fn setup(&mut self, ui: &mut egui::Ui) -> Option<egui::ViewportBuilder> {
       self.viewing = true;
@@ -560,6 +670,81 @@ mod tests {
         self.window.hide_setup(ui.ctx());
       }
     }
+  }
+
+  fn root_close_input() -> egui::RawInput {
+    let mut input = egui::RawInput::default();
+    input
+      .viewports
+      .entry(egui::ViewportId::ROOT)
+      .or_default()
+      .events
+      .push(egui::ViewportEvent::Close);
+    input
+  }
+
+  #[test]
+  fn root_close_hides_setup_in_both_logic_and_ui_until_quit() {
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(false);
+    let mut app = App::new(|_| TestViewer::default());
+    app.setup = Some(setup_state(TestViewer::default()));
+    let setup = Arc::downgrade(app.setup.as_ref().unwrap());
+    let windows = [(); 2].map(|_| {
+      let state = setup_state(TestViewer {
+        viewing: true,
+        ..Default::default()
+      });
+      let window = state.lock().unwrap().window();
+      app.viewers.start(state, &ctx);
+      window
+    });
+    windows[0].show_setup(&ctx);
+
+    let logic = ctx.run_logic(&root_close_input(), |ctx| app.update_logic(ctx));
+    let commands = &logic.viewport_commands[&egui::ViewportId::ROOT];
+    assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+    assert!(commands.contains(&egui::ViewportCommand::Visible(false)));
+    assert!(!setup_visible(&ctx));
+
+    let output = run_headless(&ctx, root_close_input(), |ui| {
+      app.update_logic(ui.ctx());
+      app.update_ui(ui);
+    });
+    for window in windows {
+      assert!(app.viewers.contains_window(window));
+      assert!(output.viewport_output.contains_key(&window.id()));
+    }
+    assert!(setup.upgrade().is_some());
+    assert!(!setup_visible(&ctx));
+
+    let output = run_headless(&ctx, root_close_input(), |ui| {
+      request_quit(ui.ctx());
+      app.update_logic(ui.ctx());
+      app.update_ui(ui);
+    });
+    let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(commands.contains(&egui::ViewportCommand::Close));
+    assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+    assert!(app.viewers.is_empty());
+    assert!(setup.upgrade().is_none());
+  }
+
+  #[test]
+  fn root_close_exits_when_there_are_no_viewers() {
+    let ctx = egui::Context::default();
+    let mut app = App::new(|_| TestViewer::default());
+    app.setup = Some(setup_state(TestViewer::default()));
+    let output = run_headless(&ctx, root_close_input(), |ui| {
+      app.update_logic(ui.ctx());
+      app.update_ui(ui);
+    });
+    assert!(app.setup.is_none());
+    assert!(
+      !output.viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .contains(&egui::ViewportCommand::CancelClose)
+    );
   }
 
   #[test]
@@ -594,8 +779,9 @@ mod tests {
     frame(&mut app);
     assert_eq!(app.viewers.active.len(), 1);
 
-    show_setup(&ctx);
+    first.show_setup(&ctx);
     assert!(setup_visible(&ctx));
+    assert_eq!(setup_origin(&ctx), Some(first));
     let root = frame(&mut app);
     let second = app.viewers.active[1].lock().unwrap().window();
     assert_ne!(first.id(), second.id());
@@ -611,5 +797,6 @@ mod tests {
     assert_eq!(app.viewers.active[0].lock().unwrap().window(), second);
     draw(&root, second.id(), true);
     assert!(setup_visible(&ctx));
+    assert_eq!(setup_origin(&ctx), Some(second));
   }
 }

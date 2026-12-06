@@ -42,7 +42,6 @@ struct DragState {
   gesture: Cell<Option<Gesture>>,
   maximized: Cell<bool>,
   drag_limit: Cell<f64>,
-  button_width: Cell<f64>,
   minimum_width: Cell<f64>,
 }
 
@@ -73,20 +72,18 @@ struct RestoreAnchor {
   press: NSPoint,
   maximized_size: NSSize,
   horizontal_fraction: f64,
-  button_width: f64,
   title_offset: f64,
 }
 
 impl RestoreAnchor {
-  fn new(press: NSPoint, video: NSRect, panel: NSRect, drag_limit: f64, button_width: f64) -> Self {
+  fn new(press: NSPoint, video: NSRect, panel: NSRect, drag_limit: f64) -> Self {
     // Match the rectangle the eye can grab. A shrinking normal window
-    // should not move that anchor into the fixed-width button strip.
+    // should not move that anchor into the button strip.
     let title_width = drag_limit.min(panel.size.width);
     Self {
       press,
       maximized_size: video.size,
       horizontal_fraction: ((press.x - panel.min().x) / title_width).clamp(0.0, 1.0),
-      button_width,
       title_offset: press.y - panel.min().y,
     }
   }
@@ -101,8 +98,8 @@ impl RestoreAnchor {
     })
   }
 
-  fn reanchor(self, pointer: NSPoint, size: NSSize) -> Drag {
-    let title_width = (size.width - self.button_width).max(0.0);
+  fn reanchor(self, pointer: NSPoint, size: NSSize, button_width: f64) -> Drag {
+    let title_width = (size.width - button_width).max(0.0);
     Drag {
       press: pointer,
       viewer_origin: NSPoint::new(
@@ -122,11 +119,11 @@ struct RestoreDrag {
 }
 
 impl RestoreDrag {
-  fn restored(self, frame: NSRect, maximized: bool) -> Option<Drag> {
+  fn restored(self, frame: NSRect, maximized: bool, button_width: f64) -> Option<Drag> {
     // egui updates the viewport flag when it sends the AppKit zoom command.
     // Wait for native geometry as well before using the restored dimensions.
     (!maximized && frame.size != self.anchor.maximized_size && !frame.is_empty())
-      .then(|| self.anchor.reanchor(self.pointer, frame.size))
+      .then(|| self.anchor.reanchor(self.pointer, frame.size, button_width))
   }
 }
 
@@ -346,7 +343,6 @@ fn monitor_drag(
             video,
             panel_frame,
             drag.drag_limit.get(),
-            drag.button_width.get(),
           ))
         } else {
           Gesture::Moving(Drag {
@@ -411,13 +407,14 @@ impl AttachedPanel {
     self.drag.gesture.get().is_some()
   }
 
-  pub(super) fn sync_drag(&self, maximized: bool) {
+  pub(super) fn sync_drag(&self, maximized: bool, button_width: impl FnOnce(f64) -> f64) {
     self.drag.maximized.set(maximized);
     let Some(Gesture::Restoring(restoring)) = self.drag.gesture.get() else {
       return;
     };
     let window = &self.viewer.window;
-    if let Some(tracked) = restoring.restored(window.frame(), maximized)
+    let frame = window.frame();
+    if let Some(tracked) = restoring.restored(frame, maximized, button_width(frame.size.width))
       && let Some(main) = MainThreadMarker::new()
     {
       self
@@ -450,10 +447,9 @@ impl AttachedPanel {
     self.panel.frame().size.width
   }
 
-  /// The latest painted title divider and button-strip width in native points.
-  pub(super) fn set_drag_bounds(&self, right_edge: f64, button_width: f64) {
+  /// The latest painted title divider in native points.
+  pub(super) fn set_drag_limit(&self, right_edge: f64) {
     self.drag.drag_limit.set(right_edge);
-    self.drag.button_width.set(button_width);
   }
 
   pub(super) fn hovering(&self, reveal: f32) -> bool {
@@ -541,7 +537,7 @@ mod tests {
   fn clicking_a_maximized_title_does_not_request_restore() {
     let video = rect(0.0, 0.0, 1200.0, 800.0);
     let panel = rect(0.0, 766.0, 1200.0, 34.0);
-    let anchor = RestoreAnchor::new(NSPoint::new(250.0, 783.0), video, panel, 1028.0, 172.0);
+    let anchor = RestoreAnchor::new(NSPoint::new(250.0, 783.0), video, panel, 1028.0);
     assert!(anchor.begin_restore(anchor.press, true).is_none());
     assert!(
       anchor
@@ -564,19 +560,19 @@ mod tests {
   fn restored_drag_waits_for_normal_geometry_and_uses_the_title_anchor() {
     let video = rect(-800.0, 40.0, 1720.0, 820.0);
     let panel = rect(-800.0, 826.0, 1720.0, 34.0);
-    let anchor = RestoreAnchor::new(NSPoint::new(740.0, 844.0), video, panel, 1548.0, 172.0);
+    let anchor = RestoreAnchor::new(NSPoint::new(740.0, 844.0), video, panel, 1548.0);
     let pointer = NSPoint::new(708.0, 802.0);
     let restoring = anchor.begin_restore(pointer, false).unwrap();
     let normal = rect(120.0, 200.0, 640.0, 360.0);
-    assert!(restoring.restored(video, false).is_none());
+    assert!(restoring.restored(video, false, 172.0).is_none());
     assert!(
       restoring
-        .restored(NSRect::new(NSPoint::ZERO, video.size), false)
+        .restored(NSRect::new(NSPoint::ZERO, video.size), false, 172.0)
         .is_none()
     );
-    assert!(restoring.restored(normal, true).is_none());
+    assert!(restoring.restored(normal, true, 172.0).is_none());
 
-    let track = restoring.restored(normal, false).unwrap();
+    let track = restoring.restored(normal, false, 172.0).unwrap();
     let offset = pointer.x - track.viewer_origin.x;
     assert!(offset > 460.0 && offset < 468.0);
     assert_eq!(track.viewer_origin.y + normal.size.height, pointer.y - 18.0);
@@ -591,10 +587,20 @@ mod tests {
     let panel = rect(0.0, 766.0, 1200.0, 34.0);
     // The panel is already maximized, but its last paint still covered only
     // 640 points. The 560 unpainted points are not part of the button strip.
-    let anchor = RestoreAnchor::new(NSPoint::new(351.0, 783.0), window, panel, 468.0, 172.0);
+    let anchor = RestoreAnchor::new(NSPoint::new(351.0, 783.0), window, panel, 468.0);
     let pointer = NSPoint::new(500.0, 750.0);
-    let drag = anchor.reanchor(pointer, NSSize::new(640.0, 360.0));
+    let drag = anchor.reanchor(pointer, NSSize::new(640.0, 360.0), 172.0);
     assert_eq!(pointer.x - drag.viewer_origin.x, 351.0);
+  }
+
+  #[test]
+  fn restoring_to_a_compact_toolbar_keeps_the_grab_in_the_title() {
+    let video = rect(0.0, 0.0, 1200.0, 800.0);
+    let panel = rect(0.0, 766.0, 1200.0, 34.0);
+    let anchor = RestoreAnchor::new(NSPoint::new(400.0, 783.0), video, panel, 800.0);
+    let pointer = NSPoint::new(500.0, 750.0);
+    let drag = anchor.reanchor(pointer, NSSize::new(300.0, 250.0), 200.0);
+    assert_eq!(pointer.x - drag.viewer_origin.x, 50.0);
   }
 
   #[test]

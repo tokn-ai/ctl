@@ -96,7 +96,16 @@ impl HistoryTransfer {
     Ok(())
   }
 
-  pub(crate) fn finish(mut self) -> Result<AttachmentEvent, ClientError> {
+  pub(crate) fn content_key(&self) -> (&str, u64) {
+    (&self.manifest.content_hash, self.manifest.total_bytes)
+  }
+
+  pub(crate) fn finish_cached(mut self, bytes: Vec<u8>) -> Result<AttachmentEvent, ClientError> {
+    self.bytes = bytes;
+    self.finish().map(|(event, _)| event)
+  }
+
+  pub(crate) fn finish(mut self) -> Result<(AttachmentEvent, Vec<u8>), ClientError> {
     if !self.is_complete() || hex::encode(Sha256::digest(&self.bytes)) != self.manifest.content_hash
     {
       return Err(invalid("history snapshot checksum does not match"));
@@ -126,14 +135,17 @@ impl HistoryTransfer {
       .map(|line| line.len() as u64 + 1)
       .sum();
     self.history.truncated = self.manifest.truncated;
-    Ok(AttachmentEvent::HistorySynced {
-      snapshot_id: self.manifest.snapshot_id,
-      checkpoint: self.checkpoint,
-      history: self.history,
-      rows,
-      scrollback_limit: self.manifest.scrollback_limit,
-      history_gap: self.history_gap || self.manifest.truncated,
-    })
+    Ok((
+      AttachmentEvent::HistorySynced {
+        snapshot_id: self.manifest.snapshot_id,
+        checkpoint: self.checkpoint,
+        history: self.history,
+        rows,
+        scrollback_limit: self.manifest.scrollback_limit,
+        history_gap: self.history_gap || self.manifest.truncated,
+      },
+      self.bytes,
+    ))
   }
 }
 
@@ -240,7 +252,7 @@ pub(crate) mod tests {
       history,
       rows: actual,
       ..
-    } = transfer.finish().unwrap()
+    } = transfer.finish().unwrap().0
     else {
       panic!("expected history")
     };
@@ -288,7 +300,7 @@ pub(crate) mod tests {
       HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
     assert!(transfer.is_complete());
     assert!(
-      matches!(transfer.finish().unwrap(), AttachmentEvent::HistorySynced { rows, .. } if rows.is_empty())
+      matches!(transfer.finish().unwrap().0, AttachmentEvent::HistorySynced { rows, .. } if rows.is_empty())
     );
   }
 

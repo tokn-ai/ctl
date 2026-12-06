@@ -2,7 +2,7 @@
 
 use crate::{
   Result,
-  transport::{Stream, Transport},
+  transport::{PaneConnection, Stream, Transport},
 };
 use std::{fmt, future::Future, time::Duration};
 
@@ -53,6 +53,20 @@ pub(crate) async fn connect(
         transport.connect(),
       )
       .await
+    }
+  }
+}
+
+pub(crate) async fn connect_pane(
+  transport: &dyn Transport,
+  operation: &str,
+  mode: ConnectionMode,
+) -> Result<PaneConnection> {
+  let connection = transport.connect_pane();
+  match mode {
+    ConnectionMode::Startup => connection.await,
+    ConnectionMode::Runtime => {
+      bounded(transport, operation, "connection preparation", connection).await
     }
   }
 }

@@ -462,6 +462,23 @@ impl Connector for CtlConnector {
     })
   }
 
+  fn history_cache_key(&self, stream: &Transport) -> Option<String> {
+    match (stream, &self.target) {
+      (Transport::Ssh(stream), _) => stream
+        .remote_identity
+        .as_ref()
+        .map(|identity| format!("remote:{}", identity.remote_id)),
+      (Transport::Local(_), ConnectionTarget::Local { socket_path }) => {
+        let endpoint = std::path::absolute(socket_path).ok()?;
+        Some(format!(
+          "local:{}",
+          hex::encode(endpoint.as_os_str().as_encoded_bytes())
+        ))
+      }
+      _ => None,
+    }
+  }
+
   fn reconnect_interactive(&self) -> Option<ConnectFuture<'_, Transport, CtlConnectError>> {
     matches!(
       self.settings,

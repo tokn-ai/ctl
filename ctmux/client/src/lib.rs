@@ -1,6 +1,7 @@
 pub mod archive;
 pub mod cache;
 pub mod history;
+pub mod history_cache;
 mod history_sync;
 mod metrics;
 pub mod session;
@@ -21,9 +22,11 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 const DETACH_BYTE: u8 = 0x1d;
+const HISTORY_CACHE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
 // `ctmux_vt_state` is an initialization stream, not an idempotent patch. The
 // raw terminal presenter therefore starts every restore from a defined state.
 const CHECKPOINT_RENDERER_RESET: &[u8] = b"\x1bc\x1b[2J\x1b[H";
@@ -1018,10 +1021,26 @@ pub struct AttachmentController<S> {
   pending_history: Option<AttachmentEvent>,
   history_started: bool,
   history_requests: Option<watch::Sender<Option<ClientMessage>>>,
+  history_cache: Option<AttachmentHistoryCache>,
+  history_cache_lookup: Option<HistoryCacheLookup>,
+  history_cache_write: Option<JoinHandle<()>>,
   /// A renderer may continue to present raw bytes after declaring a geometry
   /// incompatible, but it cannot resume safely until a checkpoint is applied.
   renderer_requires_checkpoint: bool,
   pending_presentations: VecDeque<TrackedPresentation>,
+}
+
+#[derive(Clone)]
+struct AttachmentHistoryCache {
+  store: history_cache::HistoryCache,
+  session_id: String,
+  terminal_id: String,
+}
+
+struct HistoryCacheLookup {
+  snapshot_id: String,
+  deadline: Instant,
+  task: JoinHandle<Option<Vec<u8>>>,
 }
 
 struct CheckpointDelivery {
@@ -1361,6 +1380,9 @@ impl<S> AttachmentController<S> {
         pending_history: None,
         history_started: false,
         history_requests: None,
+        history_cache: None,
+        history_cache_lookup: None,
+        history_cache_write: None,
         renderer_requires_checkpoint,
         pending_presentations: VecDeque::new(),
       },
@@ -1369,6 +1391,22 @@ impl<S> AttachmentController<S> {
         receiver: event_receiver,
       },
     ))
+  }
+
+  /// Reuses validated local scrollback for this attachment's session and pane.
+  #[must_use]
+  pub fn with_history_cache(
+    mut self,
+    store: history_cache::HistoryCache,
+    session_id: String,
+    terminal_id: String,
+  ) -> Self {
+    self.history_cache = Some(AttachmentHistoryCache {
+      store,
+      session_id,
+      terminal_id,
+    });
+    self
   }
 
   /// Returns the cloneable cache that survives a transport disconnect.
@@ -1473,6 +1511,9 @@ impl<S> AttachmentController<S> {
         }
       }
     };
+    if let Some(write) = self.history_cache_write.take() {
+      let _ = write.await;
+    }
     match result {
       Some(result) => result,
       None => Ok(self.finish(AttachExitReason::ConnectionClosed)),
@@ -1529,6 +1570,7 @@ impl<S> AttachmentController<S> {
       let event_sender = self.events.clone();
       let event_capacity_available = event_sender.capacity() > 0;
       let history_pending = self.pending_history.is_some();
+      let lookup_pending = self.history_cache_lookup.is_some();
       tokio::select! {
         error = writer_failure(&mut writer_statuses) => return Err(error),
         acknowledgement = acknowledgements.recv(), if acknowledgements_open => {
@@ -1540,12 +1582,22 @@ impl<S> AttachmentController<S> {
                 presentation_progress.send_replace(Some(applied_sequence));
                 if !self.history_started && self.history_transfer.as_ref().is_some_and(|transfer| transfer.sequence() <= applied_sequence) {
                   self.history_started = true;
-                  self.advance_history_transfer()?;
+                  self.start_history_transfer()?;
                 }
               }
             }
             None => acknowledgements_open = false,
           }
+        }
+        cached = async {
+          let lookup = self.history_cache_lookup.as_mut().expect("history cache lookup");
+          tokio::time::timeout_at(lookup.deadline, &mut lookup.task).await
+        }, if lookup_pending => {
+          if cached.is_err() {
+            // A slow local filesystem must not delay history for later checkpoints.
+            self.history_cache = None;
+          }
+          self.finish_history_cache_lookup(cached.ok().and_then(Result::ok).flatten())?;
         }
         incoming_message = incoming.recv(), if presentation_capacity_available && event_capacity_available && !history_pending => {
           match incoming_message {
@@ -1808,6 +1860,64 @@ impl<S> AttachmentController<S> {
     }
   }
 
+  fn start_history_transfer(&mut self) -> Result<(), ClientError> {
+    // Keep one disk lookup in flight. A superseding checkpoint gets its own
+    // lookup once the old one returns, provided its presentation was applied.
+    if self.history_cache_lookup.is_some() {
+      return Ok(());
+    }
+    if let Some(cache) = self.history_cache.clone()
+      && let Some(transfer) = self
+        .history_transfer
+        .as_ref()
+        .filter(|transfer| !transfer.is_complete())
+    {
+      let (hash, size) = transfer.content_key();
+      let hash = hash.to_owned();
+      self.history_cache_lookup = Some(HistoryCacheLookup {
+        snapshot_id: transfer.snapshot_id().to_owned(),
+        deadline: Instant::now() + HISTORY_CACHE_LOOKUP_TIMEOUT,
+        task: tokio::task::spawn_blocking(move || {
+          cache
+            .store
+            .load(&cache.session_id, &cache.terminal_id, &hash, size)
+            .ok()
+            .flatten()
+        }),
+      });
+      return Ok(());
+    }
+    self.advance_history_transfer()
+  }
+
+  fn finish_history_cache_lookup(&mut self, cached: Option<Vec<u8>>) -> Result<(), ClientError> {
+    let lookup = self
+      .history_cache_lookup
+      .take()
+      .expect("finished history cache lookup");
+    if self
+      .history_transfer
+      .as_ref()
+      .is_none_or(|transfer| transfer.snapshot_id() != lookup.snapshot_id)
+    {
+      return if self.history_started {
+        self.start_history_transfer()
+      } else {
+        Ok(())
+      };
+    }
+    if let Some(bytes) = cached {
+      let transfer = self
+        .history_transfer
+        .take()
+        .expect("cache hit has a transfer");
+      self.pending_history = Some(transfer.finish_cached(bytes)?);
+      Ok(())
+    } else {
+      self.advance_history_transfer()
+    }
+  }
+
   fn advance_history_transfer(&mut self) -> Result<(), ClientError> {
     if self
       .history_transfer
@@ -1819,7 +1929,20 @@ impl<S> AttachmentController<S> {
         .take()
         .expect("complete history transfer exists");
       self.queue_history_request(None);
-      self.pending_history = Some(transfer.finish()?);
+      let (event, bytes) = transfer.finish()?;
+      self.pending_history = Some(event);
+      if let Some(cache) = self.history_cache.clone()
+        && self
+          .history_cache_write
+          .as_ref()
+          .is_none_or(JoinHandle::is_finished)
+      {
+        self.history_cache_write = Some(tokio::task::spawn_blocking(move || {
+          let _ = cache
+            .store
+            .save(&cache.session_id, &cache.terminal_id, &bytes);
+        }));
+      }
     } else {
       self.queue_history_request(
         self

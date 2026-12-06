@@ -19,6 +19,9 @@ use std::{
 };
 use tokio::task::JoinHandle;
 
+mod scrollback;
+use scrollback::Scrollback;
+
 /// Fresh-attachment preferences and explicit changes made before reconnect.
 #[derive(Clone, Copy)]
 pub struct ReconnectLeases {
@@ -79,6 +82,7 @@ pub struct Pane {
   replay: VecDeque<ReplayChunk>,
   replay_bytes: usize,
   history_job: Option<JoinHandle<std::io::Result<PreparedHistory>>>,
+  scrollback: Option<Scrollback>,
 }
 
 const MAX_HISTORY_REPLAY_BYTES: usize = 4 * 1024 * 1024;
@@ -169,7 +173,8 @@ impl Pane {
     token: Option<String>,
     mode: ConnectionMode,
   ) -> Result<Self> {
-    let stream = deadline::connect(transport, "open terminal", mode).await?;
+    let (stream, mut history_cache) =
+      deadline::connect_pane(transport, "open terminal", mode).await?;
     let request = AttachRequest {
       session: terminal_id.into(),
       resume_from: None,
@@ -203,7 +208,8 @@ impl Pane {
             })
           ) =>
       {
-        let stream = deadline::connect(transport, "open terminal", mode).await?;
+        let (stream, cache) = deadline::connect_pane(transport, "open terminal", mode).await?;
+        history_cache = cache;
         deadline::request(transport, "attach terminal", async {
           Ok(
             ctmux_client::session::SessionClient::new(stream, identity())
@@ -221,6 +227,18 @@ impl Pane {
       ctmux_proto::supports_extended_keys(attached.handshake_info.protocol_version);
     let (controller, control, events) =
       AttachmentController::new(stream, &attached, AttachmentControllerOptions::default())?;
+    let (controller, scrollback) = match history_cache {
+      Some(cache) => {
+        let session_id = attached.session.session_id.clone();
+        let terminal_id = attached.session.terminal_id.clone();
+        let scrollback = Scrollback::new(cache.clone(), session_id.clone(), terminal_id.clone());
+        (
+          controller.with_history_cache(cache, session_id, terminal_id),
+          Some(scrollback),
+        )
+      }
+      None => (controller, None),
+    };
     let runner = tokio::spawn(async move {
       let _ = controller.run().await;
     });
@@ -245,6 +263,7 @@ impl Pane {
       replay: VecDeque::new(),
       replay_bytes: 0,
       history_job: None,
+      scrollback,
     };
     deadline::checkpoint(transport, "prepare terminal", pane.prepare_reconnect()).await?;
     Ok(pane)
@@ -329,6 +348,14 @@ impl Pane {
       }
     }
     self.publish_ready_history().await;
+    if let Some(scrollback) = &mut self.scrollback {
+      if self.checkpoint_ready {
+        scrollback
+          .show_preview(&mut self.model, self.sequence)
+          .await;
+      }
+      scrollback.save_if_due(&self.model, self.sequence).await;
+    }
     if self.connected {
       let expired: Vec<_> = self
         .pending_resizes
@@ -458,6 +485,15 @@ impl Pane {
         history_gap,
       } => {
         self.cancel_history();
+        if let Some(scrollback) = &mut self.scrollback {
+          scrollback.checkpoint(
+            history.generation,
+            history_manifest
+              .as_ref()
+              .map(|manifest| manifest.scrollback_limit),
+            !history.lines.is_empty(),
+          );
+        }
         self.sequence = checkpoint.sequence;
         self.history_boundary = checkpoint.sequence;
         self.history_snapshot_id = history_manifest.map(|manifest| manifest.snapshot_id);
@@ -477,23 +513,9 @@ impl Pane {
         sequence_start,
         sequence_end,
       } => {
-        let reply = self.model.feed(&data);
-        self.sequence = sequence_end;
-        if self.history_snapshot_id.is_some() {
-          self.replay_bytes += data.len();
-          self.replay.push_back(ReplayChunk {
-            start: sequence_start,
-            end: sequence_end,
-            data,
-          });
-          if self.replay_bytes > MAX_HISTORY_REPLAY_BYTES {
-            self.model.history_gap = true;
-            self.cancel_history();
-            let _ignored = self.control.request_checkpoint().await;
-          }
-        }
-        accept_buffered_ack(self.control.acknowledge_output(sequence_end).await)?;
-        self.reply_to_terminal(reply).await?;
+        self
+          .apply_output(data, sequence_start, sequence_end)
+          .await?;
       }
       AttachmentEvent::PtyGeometryChanged {
         terminal_size,
@@ -501,6 +523,9 @@ impl Pane {
       } => {
         self.cancel_history();
         self.model.resize(&terminal_size);
+        if let Some(scrollback) = &mut self.scrollback {
+          scrollback.changed(&self.model);
+        }
         accept_buffered_ack(self.control.acknowledge_geometry(observed_sequence).await)?;
       }
       AttachmentEvent::HistorySynced {
@@ -541,6 +566,40 @@ impl Pane {
       _ => {}
     }
     Ok(None)
+  }
+
+  async fn apply_output(
+    &mut self,
+    data: Vec<u8>,
+    sequence_start: u64,
+    sequence_end: u64,
+  ) -> Result<()> {
+    let before = self
+      .scrollback
+      .as_ref()
+      .map(|_| self.model.scrollback_stamp());
+    let reply = self.model.feed(&data);
+    self.sequence = sequence_end;
+    if let Some(scrollback) = &mut self.scrollback
+      && before.is_some_and(|before| before != self.model.scrollback_stamp())
+    {
+      scrollback.changed(&self.model);
+    }
+    if self.history_snapshot_id.is_some() {
+      self.replay_bytes += data.len();
+      self.replay.push_back(ReplayChunk {
+        start: sequence_start,
+        end: sequence_end,
+        data,
+      });
+      if self.replay_bytes > MAX_HISTORY_REPLAY_BYTES {
+        self.model.history_gap = true;
+        self.cancel_history();
+        let _ignored = self.control.request_checkpoint().await;
+      }
+    }
+    accept_buffered_ack(self.control.acknowledge_output(sequence_end).await)?;
+    self.reply_to_terminal(reply).await
   }
 
   fn start_history_transfer(
@@ -639,11 +698,15 @@ impl Pane {
         if self.history_snapshot_id.as_deref() == Some(prepared.snapshot_id.as_str()) =>
       {
         if prepared.sequence == self.sequence {
-          if !self.model.adopt_history_projection(
+          if self.model.adopt_history_projection(
             prepared.vt,
             prepared.pending,
             prepared.history_gap,
           ) {
+            if let Some(scrollback) = &mut self.scrollback {
+              scrollback.history_synced();
+            }
+          } else {
             self.model.history_gap = true;
             let _ignored = self.control.request_checkpoint().await;
           }
@@ -711,6 +774,9 @@ impl Pane {
   }
 
   pub async fn close(&mut self) {
+    if self.scrollback.is_some() {
+      self.publish_ready_history().await;
+    }
     self.cancel_history();
     if self.connected {
       let _ = self.control.detach().await;
@@ -721,6 +787,9 @@ impl Pane {
         .is_err()
     {
       runner.abort();
+    }
+    if let Some(scrollback) = &mut self.scrollback {
+      scrollback.flush(&self.model, self.sequence).await;
     }
   }
 }

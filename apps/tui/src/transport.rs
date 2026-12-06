@@ -1,4 +1,5 @@
 use crate::Result;
+use ctmux_client::history_cache::HistoryCache;
 use std::{future::Future, path::PathBuf, pin::Pin};
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -10,10 +11,17 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Duplex for T {}
 pub type Stream = Box<dyn Duplex>;
 /// A connection attempt borrowing its transport settings.
 pub type ConnectFuture<'a> = Pin<Box<dyn Future<Output = Result<Stream>> + Send + 'a>>;
+/// A pane transport and its optional, verified history-cache scope.
+pub type PaneConnection = (Stream, Option<HistoryCache>);
+pub type PaneConnectFuture<'a> = Pin<Box<dyn Future<Output = Result<PaneConnection>> + Send + 'a>>;
 
 /// Opens connections for requests, panes, and reconnects in the shared TUI.
 pub trait Transport: Sync {
   fn connect(&self) -> ConnectFuture<'_>;
+  /// Connect a pane and identify the scope of its local history, when available.
+  fn connect_pane(&self) -> PaneConnectFuture<'_> {
+    Box::pin(async { Ok((self.connect().await?, None)) })
+  }
   /// Optional explicit reconnect preparation. The caller must release terminal
   /// ownership and stop its input reader before polling this authentication job.
   fn reconnect_interactive(&self) -> Option<ConnectFuture<'_>> {

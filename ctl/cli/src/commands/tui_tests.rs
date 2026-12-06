@@ -11,6 +11,8 @@ use tokio::{net::UnixListener, sync::Notify, task::JoinSet, time::timeout};
 mod support;
 use support::{Result, Screen, TestDaemon, TestProxy, Tui};
 
+mod history;
+
 const CHILD_TEST: &str = "commands::tui_tests::terminal_fixture";
 const RESUME_CHILD_TEST: &str = "commands::tui_tests::resume_terminal_fixture";
 const PROMPT_TEXT: &str = "FORBIDDEN_BROKER_PROMPT";

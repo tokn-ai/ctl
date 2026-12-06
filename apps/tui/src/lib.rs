@@ -25,7 +25,7 @@ mod transport;
 mod test_daemon;
 
 pub use settings::{AfterCopy, MouseRelease, SelectionSettings, Settings};
-pub use transport::{ConnectFuture, Duplex, Stream, Transport};
+pub use transport::{ConnectFuture, Duplex, PaneConnectFuture, Stream, Transport};
 
 /// How the terminal UI starts before opening any live pane attachments.
 pub enum StartupMode {

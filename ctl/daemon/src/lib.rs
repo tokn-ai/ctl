@@ -67,7 +67,7 @@ use std::time::Duration;
 use tokio::net::UnixListener;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout_at};
 use zeroize::Zeroizing;
 
 use port_forwarding::{ForwardRegistry, SshForwardControl};
@@ -1535,7 +1535,9 @@ async fn wait_for_master(
       // Cancellation must terminate this master, even after ssh has forked.
       #[cfg(unix)]
       process.pin().await.map_err(RequestError::StartMaster)?;
-      authentication.finish(stream, target).await?;
+      timeout_at(deadline, authentication.finish(stream, target))
+        .await
+        .map_err(|_| RequestError::MasterTimeout)??;
       state.adopt(target, endpoint, None)?;
       let mut forwards = state.forwards.lock().await;
       forwards
@@ -1598,13 +1600,10 @@ async fn wait_for_master(
         let warning = authentication.identities.fallback_warning(&prompt.message);
         #[cfg(not(target_os = "macos"))]
         let warning = None;
-        answer_prompt(
-          stream,
-          target,
-          prompt,
-          warning,
-          authentication,
-        ).await?;
+        // The polling loop cannot check the deadline while an answer is pending.
+        timeout_at(deadline, answer_prompt(stream, target, prompt, warning, authentication))
+          .await
+          .map_err(|_| RequestError::MasterTimeout)??;
       }
       () = sleep(MASTER_POLL_INTERVAL) => {}
     }
@@ -3583,6 +3582,85 @@ mod tests {
         .unwrap()
         .unwrap(),
       Err(RequestError::HostDisconnected)
+    ));
+    assert!(response_rx.await.is_err());
+    assert!(lifecycle.lock.try_lock().is_ok());
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn unanswered_ssh_prompt_times_out_and_releases_the_target_lock() {
+    let state = State::default();
+    let target = target();
+    let lifecycle = state.target(&target);
+    let target_guard = Arc::clone(&lifecycle.lock).lock_owned().await;
+    let (mut client, mut server) = ctl_ipc::Stream::pair().unwrap();
+    let (prompt_tx, mut prompt_rx) = mpsc::channel(1);
+    let (response, response_rx) = oneshot::channel();
+    prompt_tx
+      .send(PromptRequest {
+        message: "Trust host?".into(),
+        confirm: true,
+        response,
+      })
+      .await
+      .unwrap();
+
+    // Stay pending while the prompt is open without running SSH or a remote shell.
+    let child = Command::new("/bin/cat")
+      .stdin(Stdio::piped())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .kill_on_drop(true)
+      .spawn()
+      .unwrap();
+    let endpoint = MasterEndpoint {
+      control_path: PathBuf::from(format!("ctld-auth-{}.sock", uuid::Uuid::new_v4())),
+      shared: false,
+      startup: SharedMasterStartup::PrivateFallback,
+    };
+    let worker = tokio::spawn(async move {
+      let cleanup = master_ownership::CleanupBarrier::default();
+      let mut process =
+        master_ownership::StartupOwner::new(target_guard, &cleanup).attach(child, &endpoint);
+      let result = wait_for_master(
+        &mut server,
+        &state,
+        &target,
+        &endpoint,
+        &mut process,
+        &mut prompt_rx,
+        &mut ConnectionAuthentication::fresh(true),
+      )
+      .await;
+      drop(process);
+      cleanup.wait().await.unwrap();
+      if let Err(error) = &result {
+        respond_to_request_error(&mut server, error).await;
+      }
+      result
+    });
+
+    assert!(matches!(
+      ctl_ipc::read_frame::<_, ServerMessage>(&mut client)
+        .await
+        .unwrap(),
+      Some(ServerMessage::Prompt { .. })
+    ));
+    assert!(lifecycle.lock.try_lock().is_err());
+    tokio::time::pause();
+    tokio::time::advance(MASTER_START_TIMEOUT).await;
+    tokio::time::resume();
+    assert!(matches!(
+      tokio::time::timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("an unanswered prompt must time out")
+        .unwrap(),
+      Err(RequestError::MasterTimeout)
+    ));
+    assert!(matches!(
+      ctl_ipc::read_frame::<_, ServerMessage>(&mut client).await.unwrap(),
+      Some(ServerMessage::Error { code, .. }) if code == "ssh_timeout"
     ));
     assert!(response_rx.await.is_err());
     assert!(lifecycle.lock.try_lock().is_ok());

@@ -52,7 +52,7 @@ copied keyboard selections keep fixed endpoints while navigating. Click or
 Ctrl+G clears the selection in place; Esc or `q` returns from pane history to
 live output.
 
-Client-local `~/.tokn/ctl/ctmux.json` persists selection preferences across TUI
+Client-local `~/.tokn/ctl/ctmux/config.json` persists selection preferences across TUI
 launchers, including remote shells and archives. `selection.mouse_release`
 chooses `select` (default) or `copy`; `selection.after_copy` chooses
 `keep-selection` (default), `clear-selection`, or `exit-copy-mode` for both

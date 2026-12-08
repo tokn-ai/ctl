@@ -1,11 +1,12 @@
 //! Client-owned, read-only session records. No daemon connection is involved.
+use crate::history_retention::{HistoryRetention, RetentionGuard};
 use ctmux_core::history_archive::{Archive, ArchiveInfo, ArchivePane, read_archive, save_archive};
 use ctmux_proto::TerminalHistoryRow;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
   fs, io,
-  path::PathBuf,
+  path::{Path, PathBuf},
   time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -40,6 +41,7 @@ fn now_ms() -> u64 {
 
 pub struct ArchiveStore {
   directory: PathBuf,
+  retention: Option<HistoryRetention>,
 }
 
 impl ArchiveStore {
@@ -47,19 +49,34 @@ impl ArchiveStore {
   /// # Errors
   /// Returns an error when the current user's home directory is unavailable.
   pub fn for_client(client: &str) -> io::Result<Self> {
-    let base = ctl_core::paths::directory()?;
-    Ok(Self::new(base.join("ctmux").join(client).join("archives")))
+    let profile = ctl_core::paths::directory()?;
+    Ok(Self {
+      directory: profile.join("ctmux").join(client).join("archives"),
+      retention: Some(HistoryRetention::for_profile(&profile)),
+    })
   }
 
   #[must_use]
   pub fn new(directory: PathBuf) -> Self {
-    Self { directory }
+    Self {
+      directory,
+      retention: None,
+    }
+  }
+
+  fn lock(&self) -> io::Result<Option<RetentionGuard>> {
+    self
+      .retention
+      .as_ref()
+      .map(HistoryRetention::lock)
+      .transpose()
   }
 
   /// Retains terminal output saved by a client using the legacy record type.
   /// # Errors
   /// Returns filesystem or serialization errors.
   pub fn save(&self, archive: SessionArchive) -> io::Result<()> {
+    let retention = self.lock()?;
     let mut compact = Archive::from(archive);
     let host = compact.info.host_key.as_deref().unwrap_or_default();
     if let Some(mut previous) = self.open(host, &compact.info.session_id)? {
@@ -79,7 +96,7 @@ impl ArchiveStore {
         return if previous.panes.len() == pane_count {
           Ok(())
         } else {
-          self.save_compact(previous)
+          self.publish_compact(previous, retention.as_ref())
         };
       }
       for old in previous.panes {
@@ -97,13 +114,25 @@ impl ArchiveStore {
         }
       }
     }
-    self.save_compact(compact)
+    self.publish_compact(compact, retention.as_ref())
   }
 
   /// Publishes a complete daemon archive at the host-scoped key.
   /// # Errors
   /// Returns filesystem, validation, or serialization errors.
-  pub fn save_compact(&self, mut archive: Archive) -> io::Result<()> {
+  pub fn save_compact(&self, archive: Archive) -> io::Result<()> {
+    let retention = self.lock()?;
+    self.publish_compact(archive, retention.as_ref())
+  }
+
+  fn publish_compact(
+    &self,
+    mut archive: Archive,
+    retention: Option<&RetentionGuard>,
+  ) -> io::Result<()> {
+    if let Some(retention) = retention {
+      let _ = retention.before_archive_write();
+    }
     fs::create_dir_all(&self.directory)?;
     #[cfg(unix)]
     {
@@ -119,32 +148,41 @@ impl ArchiveStore {
       &archive.info.session_id,
     );
     save_archive(&self.directory.join(format!("{key}.jsonl.zst")), &archive)?;
-    remove_if_present(self.directory.join(format!("{key}.json")))
+    remove_if_present(self.directory.join(format!("{key}.json")))?;
+    if let Some(retention) = retention {
+      let _ = retention.after_archive_write();
+    }
+    Ok(())
   }
 
   fn open(&self, host_key: &str, session_id: &str) -> io::Result<Option<Archive>> {
     let key = archive_key(host_key, session_id);
-    match fs::File::open(self.directory.join(format!("{key}.jsonl.zst"))) {
-      Ok(file) => return read_archive(file).map(Some),
-      Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-      Err(error) => return Err(error),
+    if let Some(file) = open_if_present(&self.directory.join(format!("{key}.jsonl.zst")))? {
+      return read_archive(file).map(Some);
     }
-    match fs::File::open(self.directory.join(format!("{key}.json"))) {
-      Ok(file) => Ok(Some(
+    if let Some(file) = open_if_present(&self.directory.join(format!("{key}.json")))? {
+      return Ok(Some(
         serde_json::from_reader::<_, SessionArchive>(file)?.into(),
-      )),
-      Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-      Err(error) => Err(error),
+      ));
     }
+    Ok(None)
   }
 
   /// Deletes a client-owned archive in either supported format.
   /// # Errors
   /// Returns a filesystem error.
   pub fn delete(&self, host_key: &str, session_id: &str) -> io::Result<()> {
+    let retention = self.lock()?;
+    if let Some(retention) = retention.as_ref() {
+      let _ = retention.before_archive_write();
+    }
     let key = archive_key(host_key, session_id);
     remove_if_present(self.directory.join(format!("{key}.json")))?;
-    remove_if_present(self.directory.join(format!("{key}.jsonl.zst")))
+    remove_if_present(self.directory.join(format!("{key}.jsonl.zst")))?;
+    if let Some(retention) = retention.as_ref() {
+      let _ = retention.after_archive_write();
+    }
+    Ok(())
   }
 
   /// Lists records, including legacy records with a former expiry timestamp.
@@ -160,6 +198,14 @@ impl ArchiveStore {
   /// # Errors
   /// Returns filesystem or malformed-record errors.
   pub fn list_compact(&self) -> io::Result<Vec<Archive>> {
+    if !self.directory.try_exists()? {
+      return Ok(Vec::new());
+    }
+    if let Some(retention) = self.lock()? {
+      let _ = retention.maintain();
+    }
+    // A rotation may unlink an entry while listing. Keep each open file alive
+    // while decoding it without holding the shared profile lock.
     let entries = match fs::read_dir(&self.directory) {
       Ok(entries) => entries,
       Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -172,7 +218,10 @@ impl ArchiveStore {
         continue;
       };
       let archive = if name.ends_with(".jsonl.zst") {
-        read_archive(fs::File::open(&path)?)?
+        let Some(file) = open_if_present(&path)? else {
+          continue;
+        };
+        read_archive(file)?
       } else if let Some(key) = name.strip_suffix(".json") {
         if self
           .directory
@@ -181,7 +230,10 @@ impl ArchiveStore {
         {
           continue;
         }
-        serde_json::from_reader::<_, SessionArchive>(fs::File::open(&path)?)?.into()
+        let Some(file) = open_if_present(&path)? else {
+          continue;
+        };
+        serde_json::from_reader::<_, SessionArchive>(file)?.into()
       } else {
         continue;
       };
@@ -189,6 +241,14 @@ impl ArchiveStore {
     }
     archives.sort_by_key(|archive| std::cmp::Reverse(archive.info.archived_at_ms));
     Ok(archives)
+  }
+}
+
+fn open_if_present(path: &Path) -> io::Result<Option<fs::File>> {
+  match fs::File::open(path) {
+    Ok(file) => Ok(Some(file)),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+    Err(error) => Err(error),
   }
 }
 
@@ -277,6 +337,63 @@ impl From<Archive> for SessionArchive {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  struct RotationFixture(PathBuf);
+
+  impl Drop for RotationFixture {
+    fn drop(&mut self) {
+      let _ = fs::remove_dir_all(&self.0);
+    }
+  }
+
+  #[test]
+  fn managed_archive_write_rotates_the_oldest_client_record() -> io::Result<()> {
+    let fixture = RotationFixture(
+      Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/client-history-archive-tests")
+        .join(uuid::Uuid::new_v4().to_string()),
+    );
+    let record = SessionArchive {
+      session_id: "session".into(),
+      name: "shell".into(),
+      host_key: "fixture".into(),
+      archived_at_ms: 0,
+      expires_at_ms: 0,
+      terminals: vec![ArchivedPane {
+        terminal_id: "pane".into(),
+        reason: "Exited".into(),
+        lines: vec!["terminal history".into()],
+        history_gap: false,
+      }],
+    };
+    let key = archive_key(&record.host_key, &record.session_id);
+    let old_directory = fixture.0.join("desktop/archives");
+    let old_archive = old_directory.join(format!("{key}.json"));
+    fs::create_dir_all(&old_directory)?;
+    let mut old_record = serde_json::to_vec(&record)?;
+    let total_limit = 4_096;
+    old_record.resize(total_limit, b' ');
+    fs::write(&old_archive, old_record)?;
+    fs::File::options()
+      .write(true)
+      .open(&old_archive)?
+      .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1))?;
+
+    let store = ArchiveStore {
+      directory: fixture.0.join("tui/archives"),
+      retention: Some(HistoryRetention::with_limits(
+        fixture.0.clone(),
+        2_048,
+        4_096,
+      )),
+    };
+    store.save(record)?;
+    assert!(!old_archive.exists());
+    let saved = store.list()?;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].terminals[0].lines, ["terminal history"]);
+    Ok(())
+  }
 
   #[test]
   fn legacy_panes_have_no_synthetic_gap_and_new_gaps_round_trip() {

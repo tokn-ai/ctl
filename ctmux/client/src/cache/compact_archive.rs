@@ -183,13 +183,16 @@ impl CacheStore {
   /// # Errors
   /// Returns a storage error if the archive or live projection cannot be checked or updated.
   pub fn retire_live_after_archive(&self, host_key: &str, session_id: &str) -> io::Result<bool> {
-    let _lock = self.lock()?;
+    let lock = self.lock()?;
     let archived = self.session_path(host_key, session_id, true);
-    recover_archive(&archived)?;
+    lock.recover_archive(&archived)?;
     if !is_compact(&archived) {
       return Ok(false);
     }
-    remove_live(&self.session_path(host_key, session_id, false), true)?;
+    let live = self.session_path(host_key, session_id, false);
+    if live.exists() {
+      lock.write_archive(|| remove_live(&live, true))?;
+    }
     Ok(true)
   }
 
@@ -206,9 +209,9 @@ impl CacheStore {
     layout: Option<ViewLayout>,
     discard_live: bool,
   ) -> io::Result<bool> {
-    let _lock = self.lock()?;
+    let lock = self.lock()?;
     let archived = self.session_path(host_key, session_id, true);
-    recover_archive(&archived)?;
+    lock.recover_archive(&archived)?;
     let root = self.session_path(host_key, session_id, false);
     if !root.exists() {
       return Ok(archived.exists());
@@ -225,7 +228,7 @@ impl CacheStore {
     }
     if cached.iter().any(|(_, current)| current.version == 1) {
       // Old unbounded records keep their streaming reader and migration behavior.
-      Self::archive_legacy(&root, &archived, reason)?;
+      lock.write_archive(|| Self::archive_legacy(&root, &archived, reason))?;
       return Ok(true);
     }
     cached.sort_by(|(_, left), (_, right)| {
@@ -260,8 +263,10 @@ impl CacheStore {
       },
       panes,
     };
-    publish(&archived, &archive)?;
-    remove_live(&root, discard_live)?;
+    lock.write_archive(|| {
+      publish(&archived, &archive)?;
+      remove_live(&root, discard_live)
+    })?;
     Ok(true)
   }
 
@@ -282,15 +287,17 @@ impl CacheStore {
         "Archive session does not match the requested session",
       ));
     }
-    let _lock = self.lock()?;
+    let lock = self.lock()?;
     let archived = self.session_path(host_key, session_id, true);
-    recover_archive(&archived)?;
+    lock.recover_archive(&archived)?;
     archive.info.host_key = Some(host_key.into());
     archive.info.reason = Some(reason.into());
-    publish(&archived, &archive)?;
-    remove_live(
-      &self.session_path(host_key, session_id, false),
-      discard_live,
-    )
+    lock.write_archive(|| {
+      publish(&archived, &archive)?;
+      remove_live(
+        &self.session_path(host_key, session_id, false),
+        discard_live,
+      )
+    })
   }
 }

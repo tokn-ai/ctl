@@ -95,6 +95,7 @@ on every platform, independently of the desktop bundle identifier:
 | `workspace.json` | Desktop sessions, tabs, and presentation state |
 | `vpns.json` | Saved VPN profiles |
 | `keybindings.json` | Desktop keyboard shortcuts |
+| `ctmux/config.json` | TUI selection settings and optional history disk limits shared by the desktop app and `ctl shell` |
 | `tasks.json` | Global reusable task definitions |
 | `taskd/` | Registered tasks and retained run metadata |
 | `ctmux/desktop/sessions/` | Desktop session output cache and durable archives |
@@ -105,7 +106,7 @@ Set either variable in the launch environment of the CLI or desktop:
 | Variable | Scope |
 | --- | --- |
 | `CTL_DATA_DIR` | Full local storage root. A fresh directory has independent settings, installations, caches, histories, task state, VPN container namespace, and daemon endpoints. Keep this variable set when running binaries from its `bin/` directory. |
-| `CTL_CONFIG_DIR` | Settings only. Redirects the desktop layout, saved hosts and VPN profiles, keybindings, TUI settings, global task definitions, and update channel. Shares the selected data root's installations, history, and daemons. |
+| `CTL_CONFIG_DIR` | Settings only. Redirects the desktop layout, saved hosts and VPN profiles, keybindings, TUI settings, client history limits, global task definitions, and update channel. Shares the selected data root's installations, history, and daemons. |
 
 Configuration checks `CTL_CONFIG_DIR`, then `CTL_DATA_DIR`, then the default.
 Use absolute, owner-controlled directories. Create the full root before using
@@ -117,7 +118,7 @@ export CTL_DATA_DIR="$(mktemp -d /tmp/ctl-data.XXXXXX)"
 ctlup status
 ```
 
-The existing per-file CLI overrides (`CTL_HOSTS_PATH`, `CTL_VPNS_PATH`,
+The existing per-file overrides (`CTL_HOSTS_PATH`, `CTL_VPNS_PATH`,
 `CTMUX_CONFIG_FILE`) and component-specific data and endpoint overrides still
 take precedence. Project task definitions stay in `<project-root>/.ctl/tasks.json`.
 Alternate desktop profiles skip automatic import of legacy browser settings and
@@ -125,6 +126,28 @@ discovery of the account's SSH aliases. Explicit OpenSSH connections still use
 the OS account's SSH settings, and macOS Keychain credentials remain account-wide.
 The overrides apply to local processes. SSH commands use the remote account's
 standard installation unless that account configures its own environment.
+
+### Client history disk limits
+
+Disk quota rotation is off by default. To enable it, add a `history` section to
+`~/.tokn/ctl/ctmux/config.json` alongside any `selection` settings. Move
+existing settings from `~/.tokn/ctl/ctmux.json` to the new path when upgrading.
+
+```json
+{
+  "history": {
+    "session_limit_bytes": 67108864,
+    "total_limit_bytes": 1073741824
+  }
+}
+```
+
+This example sets 64 MiB across the live panes of each session in each client
+and 1 GiB across both clients' live caches and saved archives in the selected
+data directory. Both settings take positive integers in bytes. Omit either
+setting or set it to `null` to leave it unlimited. Both clients ignore unknown
+keys and pick up quota changes on the next history operation. Invalid quota
+values or an unreadable file pause rotation while history continues to save.
 
 ## Repository commands
 

@@ -6,6 +6,7 @@ mod compact_archive;
 use crate::{
   AttachmentEvent,
   archive::{ArchivedPane, SessionArchive},
+  history_retention::{HistoryRetention, RetentionGuard},
 };
 use ctmux_proto::{
   TerminalCheckpoint, TerminalHistoryManifest, TerminalHistoryRow, TerminalHistoryStyleSpan,
@@ -129,6 +130,40 @@ impl Current {
       preserved_archive: None,
     }
   }
+
+  fn commit_event(
+    &mut self,
+    identity: &CacheIdentity,
+    root: &Path,
+    directory: &Path,
+    was_primary: bool,
+    vt: &avt::Vt,
+    mut appended: HistoryDelta,
+  ) -> io::Result<()> {
+    self.identity.name.clone_from(&identity.name);
+    if identity.primary && !was_primary {
+      select_primary(root, directory)?;
+    }
+    self.identity.primary |= identity.primary;
+    self.payload = vt.dump();
+    self.screen_lines = vt
+      .view()
+      .map(|line| line.text().trim_end().to_owned())
+      .collect();
+    self.reason = None;
+    self.archived_at_ms = 0;
+    if self.physical_history.is_some() {
+      append_rows(
+        directory,
+        self,
+        appended.rows.make_contiguous(),
+        appended.rebuild_prefix,
+      )?;
+    } else {
+      append_lines(directory, self, appended.lines.make_contiguous())?;
+    }
+    atomic_json(&directory.join("current.json"), self)
+  }
 }
 
 pub struct CachedPresentation {
@@ -154,6 +189,46 @@ pub struct ArchiveLineStyles {
 
 pub struct CacheStore {
   directory: PathBuf,
+  retention: Option<HistoryRetention>,
+}
+
+struct CacheStoreLock {
+  _store: Option<File>,
+  retention: Option<RetentionGuard>,
+}
+
+impl CacheStoreLock {
+  fn maintain(&self, update: impl FnOnce(&RetentionGuard) -> io::Result<()>) {
+    if let Some(retention) = &self.retention {
+      // Rotation failure must not invalidate an already committed projection.
+      let _ignored = update(retention);
+    }
+  }
+
+  fn before_live_write(&self, root: &Path) -> Option<u64> {
+    self.retention.as_ref()?.before_live_write(root).ok()
+  }
+
+  fn after_live_write(&self, root: &Path, before: Option<u64>, wrote_archive: bool) {
+    self.maintain(|retention| match (before, wrote_archive) {
+      (Some(before), false) => retention.after_live_write(root, before),
+      _ => retention.after_archive_write(),
+    });
+  }
+
+  fn write_archive<T>(&self, write: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    self.maintain(RetentionGuard::before_archive_write);
+    let result = write()?;
+    self.maintain(RetentionGuard::after_archive_write);
+    Ok(result)
+  }
+
+  fn recover_archive(&self, archived: &Path) -> io::Result<()> {
+    if archived.with_extension("previous").exists() {
+      self.write_archive(|| recover_archive(archived))?;
+    }
+    Ok(())
+  }
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -197,10 +272,20 @@ fn sync_directory(path: &Path) -> io::Result<()> {
   File::open(path)?.sync_all()
 }
 fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+  atomic_json_at(path, value, None)
+}
+fn atomic_json_at(
+  path: &Path,
+  value: &impl Serialize,
+  modified: Option<SystemTime>,
+) -> io::Result<()> {
   let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
   let result = (|| {
     let mut file = private_file(&temporary)?;
     serde_json::to_writer(&mut file, value).map_err(io::Error::other)?;
+    if let Some(modified) = modified {
+      file.set_modified(modified)?;
+    }
     file.sync_all()?;
     fs::rename(&temporary, path)?;
     #[cfg(unix)]
@@ -264,9 +349,12 @@ fn history(directory: &Path, current: &Current, limit: Option<usize>) -> io::Res
   if file.metadata()?.len() < current.history_bytes {
     return Err(invalid("Local session history is incomplete"));
   }
+  read_plain_history(BufReader::new(file.take(current.history_bytes)), limit)
+}
+fn read_plain_history(reader: impl BufRead, limit: Option<usize>) -> io::Result<Vec<String>> {
   let mut result = std::collections::VecDeque::new();
   let mut retained_bytes = 0;
-  for line in BufReader::new(file.take(current.history_bytes)).lines() {
+  for line in reader.lines() {
     let text: String = serde_json::from_str(&line?).map_err(io::Error::other)?;
     retained_bytes += text.len() + 1;
     result.push_back(text);
@@ -302,18 +390,21 @@ fn physical_rows(
     return Err(invalid("Local history projection is incomplete"));
   }
   file.seek(SeekFrom::Start(physical.start))?;
-  let rows: Vec<TerminalHistoryRow> = BufReader::new(file.take(physical.end - physical.start))
+  let rows = read_physical_history(BufReader::new(file.take(physical.end - physical.start)))?;
+  if u64::try_from(rows.len()).map_err(io::Error::other)? != physical.rows {
+    return Err(invalid("Local history projection row count differs"));
+  }
+  Ok(rows)
+}
+fn read_physical_history(reader: impl BufRead) -> io::Result<Vec<TerminalHistoryRow>> {
+  reader
     .lines()
     .map(|line| {
       let row = serde_json::from_str(&line?).map_err(io::Error::other)?;
       ctmux_proto::validate_history_row(&row)?;
       Ok(row)
     })
-    .collect::<io::Result<_>>()?;
-  if u64::try_from(rows.len()).map_err(io::Error::other)? != physical.rows {
-    return Err(invalid("Local history projection row count differs"));
-  }
-  Ok(rows)
+    .collect()
 }
 
 fn write_lines<T: Serialize>(
@@ -435,25 +526,186 @@ fn append_lines(directory: &Path, current: &mut Current, lines: &[String]) -> io
   Ok(())
 }
 
-fn cleanup_data_files(directory: &Path, current: &Current) -> io::Result<()> {
+fn cleanup_data_files(directory: &Path, current: Option<&Current>) -> io::Result<u64> {
+  let mut removed_bytes = 0;
+  let history_file = current.and_then(|current| {
+    current
+      .history_file
+      .as_deref()
+      .or_else(|| (current.version == 1 || current.history_bytes > 0).then_some("history.jsonl"))
+  });
+  let physical_file = current
+    .and_then(|current| current.physical_history.as_ref())
+    .map(|physical| physical.file.as_str());
   for entry in fs::read_dir(directory)? {
     let entry = entry?;
     let filename = entry.file_name();
     let Some(filename) = filename.to_str() else {
       continue;
     };
+    let temporary_current = filename
+      .strip_prefix("current.")
+      .and_then(|name| name.strip_suffix(".tmp"))
+      .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
     if entry.file_type()?.is_file()
-      && (validate_data_file(filename).is_ok() || filename == "history.jsonl")
-      && current.history_file.as_deref() != Some(filename)
-      && current
-        .physical_history
-        .as_ref()
-        .is_none_or(|physical| physical.file != filename)
+      && (validate_data_file(filename).is_ok() || filename == "history.jsonl" || temporary_current)
+      && history_file != Some(filename)
+      && physical_file != Some(filename)
     {
+      removed_bytes += entry.metadata()?.len();
       fs::remove_file(entry.path())?;
     }
   }
+  Ok(removed_bytes)
+}
+
+/// Shrinks disk history while preserving the latest screen and output sequence.
+/// The profile lock serializes this rewrite with cache readers and writers.
+pub(crate) fn trim_live_history(directory: &Path, excess: u64) -> io::Result<()> {
+  let current = read_current(directory)?;
+  let excess = excess.saturating_sub(cleanup_data_files(directory, current.as_ref())?);
+  let Some(mut current) = current else {
+    return Ok(());
+  };
+  if excess == 0 {
+    return Ok(());
+  }
+  let manifest = directory.join("current.json");
+  let projection_bytes = trim_projection(directory, &mut current, excess)?;
+  let remaining = excess.saturating_sub(projection_bytes.unwrap_or_default());
+  let discard_replay =
+    remaining > 0 && (current.history_checkpoint.is_some() || !current.replay.is_empty());
+  if discard_replay {
+    if !current.history_synced && current.history_manifest.take().is_some() {
+      // Ignore the now unusable history transfer. The current screen stays valid.
+      current.history_gap = true;
+      current.replay_truncated = true;
+    }
+    current.history_checkpoint = None;
+    current.replay.clear();
+  }
+  let mut trimmed_prefix = false;
+  if remaining > 0 && current.physical_history.is_none() && !current.wrapped_prefix.is_empty() {
+    let reclaimed = if discard_replay {
+      let bytes = serde_json::to_vec(&current)
+        .map_err(io::Error::other)?
+        .len() as u64;
+      manifest.metadata()?.len().saturating_sub(bytes)
+    } else {
+      0
+    };
+    let remaining = remaining.saturating_sub(reclaimed);
+    trimmed_prefix = trim_wrapped_prefix(&mut current.wrapped_prefix, remaining);
+    current.history_gap |= trimmed_prefix;
+  }
+  if projection_bytes.is_some() || discard_replay || trimmed_prefix {
+    atomic_json_at(&manifest, &current, Some(manifest.metadata()?.modified()?))?;
+    cleanup_data_files(directory, Some(&current))?;
+  }
   Ok(())
+}
+
+fn trim_projection(
+  directory: &Path,
+  current: &mut Current,
+  excess: u64,
+) -> io::Result<Option<u64>> {
+  let (filename, start, end) = current.physical_history.as_ref().map_or_else(
+    || {
+      (
+        current.history_file.as_deref().unwrap_or("history.jsonl"),
+        0,
+        current.history_bytes,
+      )
+    },
+    |physical| (physical.file.as_str(), physical.start, physical.end),
+  );
+  let file = match File::open(directory.join(filename)) {
+    Ok(file) => file,
+    Err(error) if error.kind() == io::ErrorKind::NotFound && end == 0 => return Ok(None),
+    Err(error) => return Err(error),
+  };
+  let metadata = file.metadata()?;
+  let original_bytes = metadata.len();
+  if original_bytes < end {
+    return Err(invalid("Local history projection is incomplete"));
+  }
+  if original_bytes == 0 {
+    return Ok(None);
+  }
+  let stale_bytes = original_bytes - (end - start);
+  let discard = excess.saturating_sub(stale_bytes).min(end - start);
+  if start == 0 && discard == 0 {
+    // Truncating an uncommitted tail leaves every referenced byte in place.
+    let history = OpenOptions::new()
+      .write(true)
+      .open(directory.join(filename))?;
+    history.set_len(end)?;
+    history.set_modified(metadata.modified()?)?;
+    history.sync_all()?;
+    return Ok(Some(stale_bytes));
+  }
+  let records = history_suffix(file, start, end, discard)?;
+  let (replacement, replacement_bytes) = if let Some(physical) = &current.physical_history {
+    let retained = read_physical_history(records)?;
+    let limit = physical.scrollback_limit;
+    replace_rows(directory, current, &retained, limit)?;
+    let physical = current
+      .physical_history
+      .as_ref()
+      .expect("replaced styled history");
+    (physical.file.as_str(), physical.end)
+  } else {
+    let limit = usize::try_from(MAX_PROJECTION_ROWS).map_err(io::Error::other)?;
+    let retained = read_plain_history(records, Some(limit))?;
+    current.version = 2;
+    replace_lines(directory, current, &retained)?;
+    (
+      current
+        .history_file
+        .as_deref()
+        .expect("replaced plain history"),
+      current.history_bytes,
+    )
+  };
+  // Compaction must not make old content look newer to the next rotation.
+  OpenOptions::new()
+    .write(true)
+    .open(directory.join(replacement))?
+    .set_modified(metadata.modified()?)?;
+  current.history_gap |= replacement_bytes < end - start;
+  Ok(Some(original_bytes.saturating_sub(replacement_bytes)))
+}
+
+fn trim_wrapped_prefix(prefix: &mut String, excess: u64) -> bool {
+  let mut start = usize::try_from(excess)
+    .unwrap_or(usize::MAX)
+    .min(prefix.len());
+  while !prefix.is_char_boundary(start) {
+    start += 1;
+  }
+  prefix.drain(..start);
+  start > 0
+}
+
+fn history_suffix(
+  mut file: File,
+  start: u64,
+  end: u64,
+  discard: u64,
+) -> io::Result<BufReader<io::Take<File>>> {
+  let position = start + discard;
+  let align = position > start && position < end;
+  file.seek(SeekFrom::Start(position - u64::from(align)))?;
+  let mut previous = *b"\n";
+  if align {
+    file.read_exact(&mut previous)?;
+  }
+  let mut records = BufReader::new(file.take(end - position));
+  if previous[0] != b'\n' {
+    records.skip_until(b'\n')?;
+  }
+  Ok(records)
 }
 
 fn append_rows(
@@ -703,6 +955,7 @@ fn sync_history(
   // fetching the remaining rows fills that provisional gap.
   replace_rows(directory, current, &retained, *scrollback_limit)?;
   current.history_synced = true;
+  current.history_checkpoint = None;
   current.replay.clear();
   Ok(true)
 }
@@ -761,7 +1014,7 @@ fn update_current(
       current.wrapped_prefix.clear();
       current.history_manifest.clone_from(history_manifest);
       current.history_synced = history_manifest.is_none();
-      current.history_checkpoint = Some(checkpoint.clone());
+      current.history_checkpoint = history_manifest.as_ref().map(|_| checkpoint.clone());
       current.replay.clear();
       current.replay_truncated = false;
       current.sequence = checkpoint.sequence;
@@ -1000,27 +1253,29 @@ fn recover_archive(committed: &Path) -> io::Result<()> {
   }
   Ok(())
 }
-fn recover_archives(directory: &Path) -> io::Result<()> {
+fn recover_archives(directory: &Path, lock: &CacheStoreLock) -> io::Result<()> {
   if !directory.exists() {
     return Ok(());
   }
+  let mut changed = false;
   for entry in fs::read_dir(directory)? {
     let path = entry?.path();
-    if path.extension().is_some_and(|extension| extension == "tmp") {
-      fs::remove_dir_all(path)?;
+    let extension = path.extension().and_then(std::ffi::OsStr::to_str);
+    if !matches!(extension, Some("tmp" | "previous")) {
       continue;
     }
-    if path
-      .extension()
-      .is_some_and(|extension| extension == "previous")
-    {
-      let committed = path.with_extension("");
-      if committed.exists() {
-        fs::remove_dir_all(path)?;
-      } else {
-        fs::rename(path, committed)?;
-      }
+    if !changed {
+      lock.maintain(RetentionGuard::before_archive_write);
+      changed = true;
     }
+    if extension == Some("tmp") {
+      fs::remove_dir_all(path)?;
+    } else {
+      recover_archive(&path.with_extension(""))?;
+    }
+  }
+  if changed {
+    lock.maintain(RetentionGuard::after_archive_write);
   }
   Ok(())
 }
@@ -1045,18 +1300,40 @@ impl CacheStore {
   /// # Errors
   /// Returns an error when the current user's home directory is unavailable.
   pub fn for_client(client: &str) -> io::Result<Self> {
-    let base = ctl_core::paths::directory()?;
-    Ok(Self::new(base.join("ctmux").join(client).join("sessions")))
+    let profile = ctl_core::paths::directory()?;
+    Ok(Self {
+      directory: profile.join("ctmux").join(client).join("sessions"),
+      retention: (client == "desktop").then(|| HistoryRetention::for_profile(&profile)),
+    })
   }
   #[must_use]
   pub fn new(directory: PathBuf) -> Self {
-    Self { directory }
+    Self {
+      directory,
+      retention: None,
+    }
   }
-  fn lock(&self) -> io::Result<File> {
+  fn lock(&self) -> io::Result<CacheStoreLock> {
+    if let Some(retention) = &self.retention {
+      let retention = retention.lock()?;
+      if !retention.locks_desktop_store() {
+        return Err(io::Error::new(
+          io::ErrorKind::PermissionDenied,
+          "Invalid desktop session cache directory",
+        ));
+      }
+      return Ok(CacheStoreLock {
+        _store: None,
+        retention: Some(retention),
+      });
+    }
     private_directory(&self.directory)?;
-    let file = private_file(&self.directory.join("store.lock"))?;
-    file.lock()?;
-    Ok(file)
+    let store = private_file(&self.directory.join("store.lock"))?;
+    store.lock()?;
+    Ok(CacheStoreLock {
+      _store: Some(store),
+      retention: None,
+    })
   }
   fn session_path(&self, host_key: &str, session_id: &str, archived: bool) -> PathBuf {
     self
@@ -1067,7 +1344,7 @@ impl CacheStore {
   // Preserve the complete old session before the first bounded cache commit. The
   // separate ID is read-only: neither loading nor applying can turn it into a
   // reconnect target. Original pane names, reasons, and timestamps stay intact.
-  fn preserve_legacy(&self, root: &Path, identity: &CacheIdentity) -> io::Result<()> {
+  fn preserve_legacy(&self, root: &Path, identity: &CacheIdentity) -> io::Result<bool> {
     let mut panes = Vec::new();
     for entry in fs::read_dir(root)? {
       let path = entry?.path();
@@ -1076,17 +1353,15 @@ impl CacheStore {
       }
     }
     if !panes.iter().any(|(_, current)| current.version == 1) {
-      return Ok(());
+      return Ok(false);
     }
+    // A previously published archive may have been rotated or deleted.
     if panes
       .iter()
       .filter_map(|(_, current)| current.preserved_archive.as_deref())
-      .any(|id| {
-        id.starts_with(ARCHIVE_ID_PREFIX)
-          && self.session_path(&identity.host_key, id, true).exists()
-      })
+      .any(|id| id.starts_with(ARCHIVE_ID_PREFIX))
     {
-      return Ok(());
+      return Ok(false);
     }
     panes.sort_by(|left, right| left.0.cmp(&right.0));
     let mut digest = Sha256::new();
@@ -1104,8 +1379,9 @@ impl CacheStore {
       .ok_or_else(|| invalid("Missing archive parent"))?;
     private_directory(parent)?;
     let temporary = archived.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let publish = !archived.exists();
     let result = (|| {
-      if !archived.exists() {
+      if publish {
         copy_record(root, &temporary)?;
         for entry in fs::read_dir(&temporary)? {
           let directory = entry?.path();
@@ -1122,7 +1398,7 @@ impl CacheStore {
         current.preserved_archive = Some(archive_id.clone());
         atomic_json(&directory.join("current.json"), &current)?;
       }
-      Ok(())
+      Ok(publish)
     })();
     if result.is_err() {
       let _ignored = fs::remove_dir_all(temporary);
@@ -1168,29 +1444,40 @@ impl CacheStore {
     if identity.session_id.starts_with(ARCHIVE_ID_PREFIX) {
       return Err(invalid("Read-only archive cannot be resumed"));
     }
-    let _lock = self.lock()?;
+    let lock = self.lock()?;
     let root = self.session_path(&identity.host_key, &identity.session_id, false);
     let archived = self.session_path(&identity.host_key, &identity.session_id, true);
-    recover_archive(&archived)?;
-    if !root.exists() && archived.exists() && !compact_archive::is_compact(&archived) {
-      resume_archive(&archived, &root)?;
-    }
-    let directory = root.join(key(&identity.terminal_id));
-    private_directory(&directory)?;
-    let previous = read_current(&directory)?;
+    lock.recover_archive(&archived)?;
+    let pane = key(&identity.terminal_id);
+    let directory = root.join(&pane);
+    let checkpoint = matches!(event, AttachmentEvent::Checkpoint { .. });
+    let resume = !root.exists() && archived.exists() && !compact_archive::is_compact(&archived);
+    let previous = if resume {
+      read_current(&archived.join(pane))?
+    } else {
+      read_current(&directory)?
+    };
     let write_epoch = previous.as_ref().map_or(0, |current| current.write_epoch);
     if let Some(scope) = scope.as_mut()
       && *scope.epoch.get_or_insert(write_epoch) != write_epoch
     {
       return Ok(());
     }
-    if previous
+
+    let before = lock.before_live_write(&root);
+    if resume {
+      resume_archive(&archived, &root)?;
+    }
+    private_directory(&directory)?;
+    let published_archive = previous
       .as_ref()
       .is_some_and(|current| current.version == 1)
-    {
-      self.preserve_legacy(&root, identity)?;
-    }
-    let mut current = previous.clone().unwrap_or_else(|| Current::empty(identity));
+      && self.preserve_legacy(&root, identity)?;
+    let has_previous = previous.is_some();
+    let was_primary = previous
+      .as_ref()
+      .is_some_and(|current| current.identity.primary);
+    let mut current = previous.unwrap_or_else(|| Current::empty(identity));
     let mut vt = emulator(&current.identity.terminal_size);
     drop(vt.feed_str(&current.payload));
     let rewound = matches!(event, AttachmentEvent::Checkpoint { checkpoint, .. }
@@ -1201,51 +1488,28 @@ impl CacheStore {
         .checked_add(1)
         .ok_or_else(|| invalid("Cache write epoch exhausted"))?;
     }
-    let Some(mut appended) = update_current(
+    let Some(appended) = update_current(
       &mut current,
       &mut vt,
       &directory,
       event,
-      previous.is_some() && !rewound,
+      has_previous && !rewound,
     )?
     else {
+      lock.after_live_write(&root, before, published_archive);
       return Ok(());
     };
     current.history_gap |= rewound;
-    current.identity.name.clone_from(&identity.name);
-    if identity.primary
-      && previous
-        .as_ref()
-        .is_none_or(|current| !current.identity.primary)
-    {
-      select_primary(&root, &directory)?;
-    }
-    current.identity.primary |= identity.primary;
-    current.payload = vt.dump();
-    current.screen_lines = vt
-      .view()
-      .map(|line| line.text().trim_end().to_owned())
-      .collect();
-    current.reason = None;
-    current.archived_at_ms = 0;
-    if current.physical_history.is_some() {
-      append_rows(
-        &directory,
-        &mut current,
-        appended.rows.make_contiguous(),
-        appended.rebuild_prefix,
-      )?;
-    } else {
-      append_lines(&directory, &mut current, appended.lines.make_contiguous())?;
-    }
-    atomic_json(&directory.join("current.json"), &current)?;
+    current.commit_event(identity, &root, &directory, was_primary, &vt, appended)?;
     if let Some(scope) = scope {
       scope.epoch = Some(current.write_epoch);
-      if matches!(event, AttachmentEvent::Checkpoint { .. }) {
+      if checkpoint {
         scope.rewind_from = None;
       }
     }
-    cleanup_data_files(&directory, &current)
+    cleanup_data_files(&directory, Some(&current))?;
+    lock.after_live_write(&root, before, published_archive);
+    Ok(())
   }
   /// # Errors
   /// Returns storage or corrupt-record errors.
@@ -1258,8 +1522,9 @@ impl CacheStore {
     if session_id.starts_with(ARCHIVE_ID_PREFIX) {
       return Ok(None);
     }
-    let _lock = self.lock()?;
-    recover_archive(&self.session_path(host_key, session_id, true))?;
+    let lock = self.lock()?;
+    lock.maintain(RetentionGuard::maintain);
+    lock.recover_archive(&self.session_path(host_key, session_id, true))?;
     for archived in [false, true] {
       let root = self.session_path(host_key, session_id, archived);
       if archived && compact_archive::is_compact(&root) {
@@ -1340,16 +1605,15 @@ impl CacheStore {
     if identity.session_id.starts_with(ARCHIVE_ID_PREFIX) {
       return Err(invalid("Read-only archive cannot be resumed"));
     }
-    let _lock = self.lock()?;
-    let directory = self
-      .session_path(&identity.host_key, &identity.session_id, false)
-      .join(key(&identity.terminal_id));
-    let mut current = read_current(&directory)?.ok_or_else(|| {
-      io::Error::new(
+    let lock = self.lock()?;
+    let root = self.session_path(&identity.host_key, &identity.session_id, false);
+    let directory = root.join(key(&identity.terminal_id));
+    let Some(mut current) = read_current(&directory)? else {
+      return Err(io::Error::new(
         io::ErrorKind::NotFound,
         "No live snapshot is available to mark incomplete",
-      )
-    })?;
+      ));
+    };
     if let Some(scope) = scope
       && *scope.epoch.get_or_insert(current.write_epoch) != current.write_epoch
     {
@@ -1361,7 +1625,10 @@ impl CacheStore {
     current.history_synced = false;
     current.replay.clear();
     current.replay_truncated = true;
-    atomic_json(&directory.join("current.json"), &current)
+    let before = lock.before_live_write(&root);
+    atomic_json(&directory.join("current.json"), &current)?;
+    lock.after_live_write(&root, before, false);
+    Ok(())
   }
   /// Seals all panes when the client's tab closes, retaining the live preview.
   /// # Errors
@@ -1416,9 +1683,10 @@ impl CacheStore {
   /// # Errors
   /// Returns storage or corrupt-record errors.
   pub fn archives(&self) -> io::Result<Vec<SessionArchive>> {
-    let _lock = self.lock()?;
+    let lock = self.lock()?;
+    lock.maintain(RetentionGuard::maintain);
     let root = self.directory.join("archives");
-    recover_archives(&root)?;
+    recover_archives(&root, &lock)?;
     if !root.exists() {
       return Ok(Vec::new());
     }
@@ -1470,8 +1738,9 @@ impl CacheStore {
     offset: u64,
   ) -> io::Result<Option<ArchivePage>> {
     let lock = self.lock()?;
+    lock.maintain(RetentionGuard::maintain);
     let archive = self.session_path(host_key, session_id, true);
-    recover_archive(&archive)?;
+    lock.recover_archive(&archive)?;
     if compact_archive::is_compact(&archive) {
       let file = compact_archive::open(&archive)?;
       drop(lock);
@@ -1538,11 +1807,11 @@ impl CacheStore {
   /// # Errors
   /// Returns a filesystem error.
   pub fn delete_archive(&self, host_key: &str, session_id: &str) -> io::Result<()> {
-    let _lock = self.lock()?;
+    let lock = self.lock()?;
     let path = self.session_path(host_key, session_id, true);
-    recover_archive(&path)?;
+    lock.recover_archive(&path)?;
     if path.exists() {
-      fs::remove_dir_all(path)?;
+      lock.write_archive(|| fs::remove_dir_all(path))?;
     }
     Ok(())
   }
@@ -1559,6 +1828,10 @@ mod tests {
     fn new() -> Self {
       let directory =
         std::env::temp_dir().join(format!("ctmux-cache-test-{}", uuid::Uuid::new_v4()));
+      Self::at(directory)
+    }
+
+    fn at(directory: PathBuf) -> Self {
       Self {
         store: CacheStore::new(directory),
         identity: CacheIdentity {
@@ -1574,6 +1847,14 @@ mod tests {
           primary: true,
         },
       }
+    }
+
+    fn for_rotation() -> Self {
+      Self::at(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+          .join("../../target/desktop-history-rotation-tests")
+          .join(uuid::Uuid::new_v4().to_string()),
+      )
     }
     fn output(&self, start: u64, text: &str) -> io::Result<u64> {
       let end = start + u64::try_from(text.len()).map_err(io::Error::other)?;
@@ -2126,6 +2407,95 @@ mod tests {
   }
 
   #[test]
+  fn rotation_keeps_the_latest_checkpoint_and_active_writer() -> io::Result<()> {
+    let fixture = Fixture::for_rotation();
+    let mut writer = CacheWriteScope::new(None);
+    let checkpoint = fixture.checkpoint_event(120, "screen", &["unicode 界", "newest"]);
+    fixture
+      .store
+      .apply_from_attachment(&fixture.identity, &checkpoint, &mut writer)?;
+    let directory = fixture.directory(false);
+    let history_file = directory.join(fixture.current()?.history_file.unwrap());
+    let uncommitted = b"\"uncommitted\"\n";
+    OpenOptions::new()
+      .append(true)
+      .open(&history_file)?
+      .write_all(uncommitted)?;
+    let saved = fixture.presentation()?;
+    trim_live_history(&directory, uncommitted.len() as u64 + 1)?;
+    let trimmed = fixture.presentation()?;
+    assert!(trimmed.history_gap);
+    assert_eq!(trimmed.history, ["newest"]);
+    assert_eq!(trimmed.checkpoint, saved.checkpoint);
+    assert!(!history_file.exists());
+
+    fixture.store.apply_from_attachment(
+      &fixture.identity,
+      &AttachmentEvent::Output {
+        sequence_start: 120,
+        sequence_end: 121,
+        data: vec![b'x'],
+      },
+      &mut writer,
+    )?;
+    assert_eq!(fixture.presentation()?.checkpoint.sequence, 121);
+    assert_eq!(fixture.presentation()?.history, ["newest"]);
+    let cleared = fixture.output(121, "\x1b[3J")?;
+    trim_live_history(&directory, u64::MAX)?;
+    assert_eq!(fixture.presentation()?.history, Vec::<String>::new());
+    assert_eq!(fixture.presentation()?.checkpoint.sequence, cleared);
+
+    fixture.checkpoint(cleared, "", &[])?;
+    fixture.output(cleared, &"界".repeat(31))?;
+    let wrapped = fixture.presentation()?;
+    assert_eq!(wrapped.history, [fixture.current()?.wrapped_prefix]);
+    let suffix = wrapped.history[0].strip_prefix('界').unwrap();
+    trim_live_history(&directory, 1)?;
+    let trimmed = fixture.presentation()?;
+    assert_eq!(trimmed.history, [suffix]);
+    assert_eq!(trimmed.checkpoint, wrapped.checkpoint);
+    Ok(())
+  }
+
+  #[test]
+  fn rotation_keeps_styles_and_age_of_recent_history() -> io::Result<()> {
+    let fixture = Fixture::for_rotation();
+    let text = "old\r\n\x1b[31mred\x1b[0m\r\nscreen\r\ncursor";
+    let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
+    drop(source.feed_str(text));
+    let (checkpoint, synced) =
+      snapshot_events(&source, text.len() as u64, "styled", 0, 1, 10, vec![])?;
+    fixture.store.apply(&fixture.identity, &checkpoint)?;
+    fixture.store.apply(&fixture.identity, &synced)?;
+    let saved = fixture.presentation()?;
+    let directory = fixture.directory(false);
+    let age = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let manifest = directory.join("current.json");
+    let old = fixture.current()?.physical_history.unwrap();
+    for file in [&manifest, &directory.join(old.file)] {
+      OpenOptions::new()
+        .write(true)
+        .open(file)?
+        .set_modified(age)?;
+    }
+    trim_live_history(&directory, 1)?;
+
+    let trimmed = fixture.presentation()?;
+    assert_eq!(trimmed.checkpoint, saved.checkpoint);
+    assert_eq!(trimmed.history, ["red"]);
+    assert!(trimmed.history_gap);
+    let physical = fixture.current()?.physical_history.unwrap();
+    let rows = physical_rows(&directory, &physical)?;
+    assert_eq!(
+      rows[0].styles[0].style.foreground,
+      Some(ctmux_proto::TerminalColor::Indexed { index: 1 })
+    );
+    assert_eq!(manifest.metadata()?.modified()?, age);
+    assert_eq!(directory.join(physical.file).metadata()?.modified()?, age);
+    Ok(())
+  }
+
+  #[test]
   fn repeated_lines_replace_the_remote_window_on_every_reconnect() -> io::Result<()> {
     let fixture = Fixture::new();
     let text = "same\r\nsame\r\nsame\r\nsame\r\nsame";
@@ -2503,9 +2873,17 @@ mod tests {
     second_current.reason = Some("Original reason".into());
     atomic_json(&second_archived.join("current.json"), &second_current)?;
     fixture.checkpoint(0, "new screen", &["recent"])?;
+    let preserved_id = read_current(&second_directory)?
+      .unwrap()
+      .preserved_archive
+      .unwrap();
+    let preserved_path = fixture.store.session_path("local", &preserved_id, true);
+    let rotated = preserved_path.with_extension("fixture-rotated");
+    fs::rename(&preserved_path, &rotated)?;
     let source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
     let (second_checkpoint, _) = snapshot_events(&source, 0, "second", 0, 1, 10, vec![])?;
     fixture.store.apply(&second_identity, &second_checkpoint)?;
+    fs::rename(rotated, preserved_path)?;
     fixture.store.archive("local", "session", "New close")?;
     let archives = fixture.store.archives()?;
     assert_eq!(archives.len(), 2);

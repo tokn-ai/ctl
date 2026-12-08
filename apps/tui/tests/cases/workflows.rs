@@ -338,13 +338,15 @@ async fn mouse_selection_waits_for_explicit_copy_and_keeps_the_scrolled_view() -
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn selection_config_override_can_copy_on_release_and_return_to_live() -> Result<()> {
   let mut daemon = TestDaemon::start().await?;
-  let default_directory = daemon.directory.join("home/.tokn/ctl");
+  let default_directory = daemon.directory.join("home/.tokn/ctl/ctmux");
   std::fs::create_dir_all(&default_directory)?;
-  std::fs::write(default_directory.join("ctmux.json"), "{}")?;
+  std::fs::write(default_directory.join("config.json"), "{}")?;
   let config = daemon.directory.join("selection-override.json");
   std::fs::write(
     &config,
-    r#"{"selection":{"mouse_release":"copy","after_copy":"exit-copy-mode"}}"#,
+    r#"{"history":{"total_limit_bytes":4096},"selection":{
+      "mouse_release":"copy","after_copy":"exit-copy-mode","future_selection":true
+    }}"#,
   )?;
   let session = daemon
     .create_echo_session("configured-copy", "first", canvas_size())

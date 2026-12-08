@@ -290,7 +290,7 @@ stay in the internal buffer without sending a clipboard request.
 
 ### Selection settings
 
-The TUI reads `~/.tokn/ctl/ctmux.json` at startup. The default settings are:
+The TUI reads `~/.tokn/ctl/ctmux/config.json` at startup. The default settings are:
 
 ```json
 {
@@ -318,10 +318,9 @@ They do not affect plain/raw presenters, detached commands, or the desktop's
 native terminal viewer. Cmd+C remains controlled by the outer terminal.
 
 Set `CTMUX_CONFIG_FILE` to use another configuration path. A missing default
-file uses the defaults; a missing explicit override or an invalid file reports
-the path and error before a new session is created. Reopen the TUI after editing
-the file. There is no runtime settings command or custom key binding support
-for these settings.
+file uses the defaults. Unknown keys are ignored. A missing explicit override
+or an invalid selection setting reports the path and error before a new session
+is created. Reopen the TUI after changing selection settings.
 
 ## Shared views and rendering
 

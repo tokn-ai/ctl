@@ -961,8 +961,16 @@ rewinds the live renderer or resume cursor. Resizing or clearing invalidates
 older jobs; losing a coherent replay baseline requests a fresh checkpoint.
 The UI shows missing or incomplete history explicitly. Desktop disk persistence
 runs in order behind a bounded queue so slow storage cannot hold up live
-presentation. Legacy local archives remain readable and are preserved when a
-new bounded projection replaces them.
+presentation. A legacy local archive stays readable after its bounded projection
+is replaced. The optional `history` settings in `ctmux/config.json` apply a
+per-session budget across each client's live panes and a shared budget across
+both clients' live caches and saved archives in the ctl data directory. Both
+budgets are unset by default. When a budget is exceeded, rotation trims the
+oldest saved scrollback of live panes and removes each saved archive as a unit,
+ordered by last write. Live checkpoints are retained even if they alone exceed
+a budget.
+Older flat terminal-client projections keep their checkpoints and enter the
+per-session budget when saved in the session-scoped layout.
 
 ### GUI foundation acceptance tests
 

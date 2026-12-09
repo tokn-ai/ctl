@@ -1164,3 +1164,14 @@ to fetch changed bytes. `history_received` confirms verified history and
 Earlier major-1 contracts retain their existing history transfer.
 `ctmux_control` stays at `1.1.4` (build 4).
 See [incremental history](ctmux-protocol.md#incremental-history-in-1426).
+
+## Compact ctmuxd handoff
+
+Private ctmuxd handoff version 2 frames each pane's saved terminal state
+separately and stores emulator buffers as UTF-8 text with ASCII style,
+blank-run and row records. History text and raw terminal bytes are carried in
+length-prefixed fields. An updated writer selects it only when the verified
+executable advertises support through the private format query. The reader
+accepts version 1, and the writer can still use it for an older executable.
+There are no named protocol changes.
+See [large pane checkpoints](daemon-hotreload.md#large-pane-checkpoints).

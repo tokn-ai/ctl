@@ -10,6 +10,8 @@ use crate::state::{
     validate_pen, validate_scrollback_limit, validate_size, StateError, StateLimits,
 };
 
+pub(crate) mod compact;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BufferState {
@@ -36,6 +38,10 @@ struct CellState {
 }
 
 impl BufferState {
+    pub(crate) fn clear_lines(&mut self) {
+        self.lines = VecDeque::new();
+    }
+
     pub(crate) fn line_count(&self) -> usize {
         self.lines.len()
     }

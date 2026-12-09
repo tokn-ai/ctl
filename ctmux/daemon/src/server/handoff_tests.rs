@@ -139,13 +139,17 @@ fn capture(directory: &Path) -> TestResult {
     control: SavedListener::new(&control, &endpoints.control_socket_guard),
   };
   serde_json::to_writer(private_file(&directory.join("listeners.json"))?, &listeners)?;
-  sessions.with_staged_handoff(TIMEOUT, |staged| {
-    staged.write_checkpoint(private_file(&directory.join("sessions.state"))?)?;
-    staged.enable_inheritance()?;
-    fcntl_setfd(&data, FdFlags::empty())?;
-    fcntl_setfd(&control, FdFlags::empty())?;
-    Err::<(), _>(actor_command(directory, "restore")?.exec())
-  })?;
+  sessions.with_staged_handoff(
+    TIMEOUT,
+    crate::session::handoff::HandoffEncoding::Legacy,
+    |staged| {
+      staged.write_checkpoint(private_file(&directory.join("sessions.state"))?)?;
+      staged.enable_inheritance()?;
+      fcntl_setfd(&data, FdFlags::empty())?;
+      fcntl_setfd(&control, FdFlags::empty())?;
+      Err::<(), _>(actor_command(directory, "restore")?.exec())
+    },
+  )?;
   Err("exec unexpectedly returned success".into())
 }
 

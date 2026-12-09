@@ -18,12 +18,16 @@ use ctmux_proto::{
 };
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, io, sync::Arc};
+#[cfg(unix)]
+use std::{io::Write, iter};
 use thiserror::Error;
 
 #[cfg(test)]
 mod tests;
 
 const VERSION: u32 = 1;
+#[cfg(unix)]
+const COMPACT_LENGTH_BYTES: usize = size_of::<u32>();
 
 #[derive(Clone, Copy)]
 pub(super) struct CheckpointLimits {
@@ -36,6 +40,9 @@ pub(super) struct CheckpointLimits {
 pub(super) enum CheckpointError {
   #[error("terminal checkpoint exceeds its {0}-byte limit")]
   EncodedLimit(usize),
+  #[cfg(unix)]
+  #[error("terminal checkpoint content encoding: {0}")]
+  CompactEncoding(#[from] io::Error),
   #[error("unsupported terminal checkpoint version {0}")]
   Version(u32),
   #[error("invalid terminal checkpoint: {0}")]
@@ -91,11 +98,7 @@ impl TerminalState {
     &self,
     max_encoded_bytes: usize,
   ) -> Result<Vec<u8>, CheckpointError> {
-    let mut output = BoundedBuffer {
-      bytes: Vec::new(),
-      limit: max_encoded_bytes,
-      exceeded: false,
-    };
+    let mut output = BoundedBuffer::new(max_encoded_bytes);
     let encoded = serde_json::to_writer(&mut output, &SavedTerminal::capture(self));
     if output.exceeded {
       return Err(CheckpointError::EncodedLimit(max_encoded_bytes));
@@ -115,9 +118,105 @@ impl TerminalState {
     let saved: SavedTerminal = serde_json::from_slice(bytes)?;
     saved.restore(limits)
   }
+
+  #[cfg(unix)]
+  pub(super) fn encode_compact_runtime_checkpoint(
+    &self,
+    limits: CheckpointLimits,
+  ) -> Result<Vec<u8>, CheckpointError> {
+    let mut saved = SavedTerminal::capture(self);
+    let mut output = BoundedBuffer::new(limits.max_encoded_bytes);
+    let result = (|| -> Result<usize, CheckpointError> {
+      // The length separates the raw content from the JSON metadata, which
+      // supplies the geometry and field counts for decoding that content.
+      output.write_all(&[0; COMPACT_LENGTH_BYTES])?;
+      saved.write_compact_content(&mut output)?;
+      let content_end = output.bytes.len();
+      let length = compact_length(content_end - COMPACT_LENGTH_BYTES)?;
+      output.bytes[..COMPACT_LENGTH_BYTES].copy_from_slice(&length);
+      serde_json::to_writer(&mut output, &saved)?;
+      Ok(content_end)
+    })();
+    if output.exceeded {
+      return Err(CheckpointError::EncodedLimit(limits.max_encoded_bytes));
+    }
+    let content_end = result?;
+    // Use the successor's content decoder and semantic limits before exec.
+    // The metadata is still available in its typed form here.
+    saved.read_compact_content(&output.bytes[COMPACT_LENGTH_BYTES..content_end], limits)?;
+    saved.restore(limits)?;
+    Ok(output.bytes)
+  }
+
+  #[cfg(unix)]
+  pub(super) fn decode_compact_runtime_checkpoint(
+    mut bytes: &[u8],
+    limits: CheckpointLimits,
+  ) -> Result<Self, CheckpointError> {
+    if bytes.len() > limits.max_encoded_bytes {
+      return Err(CheckpointError::EncodedLimit(limits.max_encoded_bytes));
+    }
+    let content = take_compact_bytes(&mut bytes)?;
+    let mut saved: SavedTerminal = serde_json::from_slice(bytes)?;
+    saved.read_compact_content(content, limits)?;
+    saved.restore(limits)
+  }
 }
 
 impl SavedTerminal {
+  #[cfg(unix)]
+  fn write_compact_content(&mut self, mut output: impl Write) -> Result<(), CheckpointError> {
+    self.vt.write_compact_buffers(&mut output)?;
+    self
+      .compact_fields()
+      .try_for_each(|field| field.write(&mut output))?;
+    self.journal.write_compact_data(&mut output)?;
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  fn read_compact_content(
+    &mut self,
+    mut content: &[u8],
+    limits: CheckpointLimits,
+  ) -> Result<(), CheckpointError> {
+    self.vt.read_compact_buffers(&mut content, &limits.vt)?;
+    self
+      .compact_fields()
+      .try_for_each(|field| field.read(&mut content))?;
+    self
+      .journal
+      .read_compact_data(&mut content, limits.max_journal_bytes.max(1))?;
+    if !content.is_empty() {
+      return Err(CheckpointError::Invalid("trailing compact content"));
+    }
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  fn compact_fields(&mut self) -> impl Iterator<Item = CompactField<'_>> {
+    self
+      .history
+      .lines
+      .iter_mut()
+      .map(CompactField::Text)
+      .chain(
+        self
+          .primary_history_rows
+          .iter_mut()
+          .chain(self.durable_history.pending.iter_mut())
+          .map(|row| CompactField::Text(&mut row.text)),
+      )
+      .chain(iter::once(CompactField::Bytes(&mut self.pending_input)))
+      .chain(self.delivery.compact_fields())
+      .chain(
+        self
+          .last_replacement
+          .iter_mut()
+          .flat_map(SavedProjection::compact_fields),
+      )
+  }
+
   fn capture(state: &TerminalState) -> Self {
     Self {
       version: VERSION,
@@ -291,6 +390,22 @@ fn restore_replacement(
 }
 
 impl SavedProjection {
+  #[cfg(unix)]
+  fn compact_fields(&mut self) -> impl Iterator<Item = CompactField<'_>> {
+    [
+      CompactField::Bytes(&mut self.checkpoint.payload),
+      CompactField::Bytes(&mut self.checkpoint.input_prefix),
+    ]
+    .into_iter()
+    .chain(self.history.lines.iter_mut().map(CompactField::Text))
+    .chain(
+      self
+        .rows
+        .iter_mut()
+        .map(|row| CompactField::Text(&mut row.text)),
+    )
+  }
+
   fn capture(projection: GeometryCheckpoint) -> Self {
     Self {
       checkpoint: projection.checkpoint,
@@ -432,10 +547,76 @@ fn restore_rows(
   Ok(Arc::new(PhysicalHistory::new(rows)))
 }
 
+#[cfg(unix)]
+enum CompactField<'a> {
+  Text(&'a mut String),
+  Bytes(&'a mut Vec<u8>),
+}
+
+#[cfg(unix)]
+impl CompactField<'_> {
+  fn write(self, mut output: impl Write) -> Result<(), CheckpointError> {
+    let data = match &self {
+      Self::Text(value) => value.as_bytes(),
+      Self::Bytes(value) => value.as_slice(),
+    };
+    output.write_all(&compact_length(data.len())?)?;
+    output.write_all(data)?;
+    match self {
+      Self::Text(value) => value.clear(),
+      Self::Bytes(value) => value.clear(),
+    }
+    Ok(())
+  }
+
+  fn read(self, input: &mut &[u8]) -> Result<(), CheckpointError> {
+    let data = take_compact_bytes(input)?;
+    match self {
+      Self::Text(value) if value.is_empty() => {
+        let text = std::str::from_utf8(data)
+          .map_err(|_| CheckpointError::Invalid("invalid UTF-8 in compact history"))?;
+        value.push_str(text);
+      }
+      Self::Bytes(value) if value.is_empty() => value.extend_from_slice(data),
+      _ => return Err(CheckpointError::Invalid("compact content in JSON metadata")),
+    }
+    Ok(())
+  }
+}
+
+#[cfg(unix)]
+fn compact_length(length: usize) -> Result<[u8; COMPACT_LENGTH_BYTES], CheckpointError> {
+  u32::try_from(length)
+    .map(u32::to_be_bytes)
+    .map_err(|_| CheckpointError::Invalid("compact content length exceeds u32"))
+}
+
+#[cfg(unix)]
+fn take_compact_bytes<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], CheckpointError> {
+  let (length, data) = input
+    .split_first_chunk::<COMPACT_LENGTH_BYTES>()
+    .ok_or(CheckpointError::Invalid("missing compact content length"))?;
+  let (content, remaining) = data
+    .split_at_checked(u32::from_be_bytes(*length) as usize)
+    .ok_or(CheckpointError::Invalid("truncated compact content"))?;
+  *input = remaining;
+  Ok(content)
+}
+
 struct BoundedBuffer {
   bytes: Vec<u8>,
   limit: usize,
   exceeded: bool,
+}
+
+impl BoundedBuffer {
+  fn new(limit: usize) -> Self {
+    Self {
+      bytes: Vec::new(),
+      limit,
+      exceeded: false,
+    }
+  }
 }
 
 impl io::Write for BoundedBuffer {

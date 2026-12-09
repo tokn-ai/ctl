@@ -5,6 +5,13 @@ use std::time::Duration;
 
 #[derive(Debug, Parser)]
 #[command(version, about = "Persistent local terminal session daemon")]
+#[cfg_attr(
+  any(target_os = "linux", target_os = "macos"),
+  expect(
+    clippy::struct_excessive_bools,
+    reason = "clap parses independent command-line flags"
+  )
+)]
 struct Arguments {
   /// Print component version/build/protocol metadata without starting the daemon.
   #[arg(long)]
@@ -39,10 +46,19 @@ struct Arguments {
   #[cfg(any(target_os = "linux", target_os = "macos"))]
   #[arg(long, hide = true, conflicts_with = "frame_statistics", value_parser = clap::value_parser!(i32).range(3..))]
   internal_handoff_fd: Option<i32>,
+
+  #[cfg(any(target_os = "linux", target_os = "macos"))]
+  #[arg(long, hide = true, conflicts_with_all = ["component_info", "frame_statistics", "detach_from_terminal", "internal_handoff_fd"])]
+  internal_handoff_format: bool,
 }
 
 fn main() {
   let arguments = Arguments::parse();
+  #[cfg(any(target_os = "linux", target_os = "macos"))]
+  if arguments.internal_handoff_format {
+    print!("{}", ctmuxd::COMPACT_HANDOFF_MARKER);
+    return;
+  }
   if arguments.component_info {
     let info = ctl_core::embedded_component_info!("ctmuxd", &ctmux_ipc::COMPONENT_CONTRACTS);
     println!(

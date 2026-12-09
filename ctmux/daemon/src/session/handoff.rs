@@ -21,11 +21,27 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-const VERSION: u32 = 1;
 pub(crate) const MAX_CHECKPOINT_BYTES: usize = 256 * 1024 * 1024;
 const MAX_TERMINAL_BYTES: usize = 64 * 1024 * 1024;
+const COMPACT_MAGIC: &[u8] = b"ctmuxd handoff 2\n";
+
+#[derive(Clone, Copy)]
+pub(crate) enum HandoffEncoding {
+  Legacy,
+  Compact,
+}
+
+impl HandoffEncoding {
+  const fn version(self) -> u32 {
+    match self {
+      Self::Legacy => 1,
+      Self::Compact => 2,
+    }
+  }
+}
 
 pub(crate) struct StagedHandoff {
+  encoding: HandoffEncoding,
   saved: SavedDaemon,
   descriptors: Vec<OwnedFd>,
 }
@@ -47,7 +63,10 @@ struct SavedPane {
   child_start_time: u64,
   pty_fd: RawFd,
   pty_name: Vec<u8>,
-  state: Box<RawValue>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  state: Option<Box<RawValue>>,
+  #[serde(skip)]
+  compact_state: Vec<u8>,
   attachments: AttachmentCheckpoint,
   reporter: Option<ReporterCheckpoint>,
   #[serde(default, skip_serializing_if = "WorkspaceFlags::is_empty")]
@@ -89,6 +108,7 @@ impl SessionManager {
   pub(crate) fn with_staged_handoff<T>(
     &self,
     timeout: Duration,
+    encoding: HandoffEncoding,
     cutover: impl FnOnce(&StagedHandoff) -> io::Result<T>,
   ) -> io::Result<T> {
     let start = Instant::now();
@@ -133,7 +153,7 @@ impl SessionManager {
     let mut remaining_bytes = MAX_CHECKPOINT_BYTES;
     for (terminal, reporter) in terminals.iter().zip(&reporters_parked) {
       if remaining().is_zero() {
-        return Err(io::ErrorKind::TimedOut.into());
+        return Err(checkpoint_timeout());
       }
       let pane = SavedPane::capture(
         terminal,
@@ -143,21 +163,29 @@ impl SessionManager {
           remaining_bytes.min(MAX_TERMINAL_BYTES),
           registry.journal_capacity_bytes(),
         ),
+        encoding,
       )?;
-      remaining_bytes -= pane.state.get().len();
+      remaining_bytes -= pane
+        .state
+        .as_ref()
+        .map_or(pane.compact_state.len(), |raw| raw.get().len());
       panes.push(pane);
     }
     let saved = SavedDaemon {
-      version: VERSION,
+      version: encoding.version(),
       pid: std::process::id(),
       registry,
       panes,
     };
-    saved.validate(&[])?;
+    saved.validate(&[], encoding)?;
     if start.elapsed() >= timeout {
-      return Err(io::ErrorKind::TimedOut.into());
+      return Err(checkpoint_timeout());
     }
-    cutover(&StagedHandoff { saved, descriptors })
+    cutover(&StagedHandoff {
+      encoding,
+      saved,
+      descriptors,
+    })
   }
 
   pub(crate) fn restore_handoff(
@@ -165,30 +193,64 @@ impl SessionManager {
     reader: impl Read,
     reserved_fds: &[RawFd],
   ) -> io::Result<Self> {
-    let mut bytes = Vec::new();
-    reader
-      .take((MAX_CHECKPOINT_BYTES + 1) as u64)
-      .read_to_end(&mut bytes)?;
+    let mut reader = reader.take((MAX_CHECKPOINT_BYTES + 1) as u64);
+    let mut first = [0];
+    reader.read_exact(&mut first)?;
+    if first[0] == COMPACT_MAGIC[0] {
+      let mut rest = [0; COMPACT_MAGIC.len() - 1];
+      reader.read_exact(&mut rest)?;
+      if rest != COMPACT_MAGIC[1..] {
+        return Err(invalid("incompatible daemon checkpoint format"));
+      }
+      let manifest = read_section(&mut reader, MAX_CHECKPOINT_BYTES)?;
+      let saved: SavedDaemon = serde_json::from_slice(&manifest).map_err(io::Error::other)?;
+      drop(manifest);
+      saved.validate(reserved_fds, HandoffEncoding::Compact)?;
+      return saved.restore(runtime_directory, HandoffEncoding::Compact, reader);
+    }
+    let mut bytes = Vec::from(first);
+    reader.read_to_end(&mut bytes)?;
     if bytes.len() > MAX_CHECKPOINT_BYTES {
       return Err(invalid("daemon checkpoint byte limit exceeded"));
     }
     let saved: SavedDaemon = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
     drop(bytes);
-    saved.validate(reserved_fds)?;
-    saved.restore(runtime_directory)
+    saved.validate(reserved_fds, HandoffEncoding::Legacy)?;
+    saved.restore(
+      runtime_directory,
+      HandoffEncoding::Legacy,
+      io::empty().take(1),
+    )
   }
+}
+
+fn checkpoint_timeout() -> io::Error {
+  io::Error::new(
+    io::ErrorKind::TimedOut,
+    "ctmuxd handoff checkpoint exceeded its deadline",
+  )
 }
 
 impl StagedHandoff {
   pub(crate) fn write_checkpoint(&self, writer: impl Write) -> io::Result<()> {
-    serde_json::to_writer(
-      BoundedWriter {
-        writer,
-        remaining: MAX_CHECKPOINT_BYTES,
-      },
-      &self.saved,
-    )
-    .map_err(io::Error::other)
+    let mut out = BoundedWriter {
+      writer,
+      remaining: MAX_CHECKPOINT_BYTES,
+    };
+    if matches!(self.encoding, HandoffEncoding::Legacy) {
+      return serde_json::to_writer(out, &self.saved).map_err(io::Error::other);
+    }
+    out.write_all(COMPACT_MAGIC)?;
+    let mut manifest = BoundedWriter {
+      writer: Vec::new(),
+      remaining: out.remaining,
+    };
+    serde_json::to_writer(&mut manifest, &self.saved).map_err(io::Error::other)?;
+    write_section(&mut out, &manifest.writer)?;
+    for pane in &self.saved.panes {
+      write_section(&mut out, &pane.compact_state)?;
+    }
+    Ok(())
   }
 
   /// Call immediately before exec. The owned duplicates close when exec
@@ -202,8 +264,8 @@ impl StagedHandoff {
 }
 
 impl SavedDaemon {
-  fn validate(&self, reserved_fds: &[RawFd]) -> io::Result<()> {
-    if self.version != VERSION || self.pid != std::process::id() {
+  fn validate(&self, reserved_fds: &[RawFd], encoding: HandoffEncoding) -> io::Result<()> {
+    if self.version != encoding.version() || self.pid != std::process::id() {
       return Err(invalid("incompatible daemon checkpoint version or PID"));
     }
     self.registry.validate().map_err(io::Error::other)?;
@@ -222,7 +284,11 @@ impl SavedDaemon {
         || !fds.insert(pane.pty_fd)
         || pane.pty_name.is_empty()
         || pane.pty_name.contains(&0)
-        || pane.state.get().len() > MAX_TERMINAL_BYTES
+        || match (&pane.state, encoding) {
+          (Some(state), HandoffEncoding::Legacy) => state.get().len() > MAX_TERMINAL_BYTES,
+          (None, HandoffEncoding::Compact) => false,
+          _ => true,
+        }
       {
         return Err(invalid("invalid terminal handoff entry"));
       }
@@ -245,10 +311,16 @@ impl SavedDaemon {
     self
       .registry
       .validate_layout_lease_owners(|id| attachments.get(id).copied())
-      .map_err(io::Error::other)
+      .map_err(io::Error::other)?;
+    Ok(())
   }
 
-  fn restore(self, directory: PathBuf) -> io::Result<SessionManager> {
+  fn restore(
+    self,
+    directory: PathBuf,
+    encoding: HandoffEncoding,
+    mut reader: io::Take<impl Read>,
+  ) -> io::Result<SessionManager> {
     let inherited = self
       .panes
       .iter()
@@ -257,11 +329,14 @@ impl SavedDaemon {
           .chain(pane.reporter.as_ref().map(ReporterCheckpoint::inherited_fd))
       })
       .collect::<Vec<_>>();
-    let prepared = self
-      .panes
-      .into_iter()
-      .map(|pane| pane.prepare(&self.registry, &directory))
-      .collect::<io::Result<Vec<_>>>()?;
+    let mut prepared = Vec::with_capacity(self.panes.len());
+    for pane in self.panes {
+      let pane = pane.prepare(&self.registry, &directory, encoding, &mut reader)?;
+      prepared.push(pane);
+    }
+    if reader.limit() == 0 || reader.read(&mut [0])? != 0 {
+      return Err(invalid("trailing daemon handoff data"));
+    }
     // Close the original slots after every resource has been verified through
     // a close-on-exec copy. Validation never reuses a source descriptor number.
     for fd in inherited {
@@ -314,6 +389,7 @@ impl SavedPane {
     reporter: Option<&ParkedReporter<'_>>,
     descriptors: &mut Vec<OwnedFd>,
     limits: CheckpointLimits,
+    encoding: HandoffEncoding,
   ) -> io::Result<Self> {
     let child_pid = terminal.child.pid();
     let child_start_time = birth_identity(child_pid)?.start_time;
@@ -324,7 +400,21 @@ impl SavedPane {
         .ok_or_else(|| invalid("terminal PTY is closed"))?;
       (master.stage_for_exec()?, master.slave_name()?)
     };
-    let state = stage_terminal_state(&lock(&terminal.state), limits)?;
+    let (state, compact_state) = {
+      let terminal_state = lock(&terminal.state);
+      match encoding {
+        HandoffEncoding::Legacy => (
+          Some(stage_legacy_terminal(&terminal_state, limits)?),
+          vec![],
+        ),
+        HandoffEncoding::Compact => (
+          None,
+          terminal_state
+            .encode_compact_runtime_checkpoint(limits)
+            .map_err(io::Error::other)?,
+        ),
+      }
+    };
     let saved = Self {
       id: terminal.id.clone(),
       child_pid,
@@ -332,6 +422,7 @@ impl SavedPane {
       pty_fd: pty_fd.as_raw_fd(),
       pty_name,
       state,
+      compact_state,
       attachments: AttachmentCheckpoint::capture(terminal).map_err(io::Error::other)?,
       reporter: reporter
         .map(|reporter| {
@@ -349,11 +440,27 @@ impl SavedPane {
     Ok(saved)
   }
 
-  fn prepare(self, registry: &RegistryCheckpoint, directory: &Path) -> io::Result<PreparedPane> {
-    let state = TerminalState::decode_runtime_checkpoint(
-      self.state.get().as_bytes(),
-      pane_limits(MAX_TERMINAL_BYTES, registry.journal_capacity_bytes()),
-    )
+  fn prepare(
+    self,
+    registry: &RegistryCheckpoint,
+    directory: &Path,
+    encoding: HandoffEncoding,
+    reader: impl Read,
+  ) -> io::Result<PreparedPane> {
+    let limits = pane_limits(MAX_TERMINAL_BYTES, registry.journal_capacity_bytes());
+    let state = match encoding {
+      HandoffEncoding::Legacy => {
+        let state = self
+          .state
+          .as_ref()
+          .ok_or_else(|| invalid("missing legacy pane state"))?;
+        TerminalState::decode_runtime_checkpoint(state.get().as_bytes(), limits)
+      }
+      HandoffEncoding::Compact => {
+        let bytes = read_section(reader, limits.max_encoded_bytes)?;
+        TerminalState::decode_compact_runtime_checkpoint(&bytes, limits)
+      }
+    }
     .map_err(io::Error::other)?;
     if birth_identity(self.child_pid)?.start_time != self.child_start_time {
       return Err(invalid("terminal child birth identity changed across exec"));
@@ -393,18 +500,38 @@ fn pane_limits(max_encoded_bytes: usize, max_journal_bytes: usize) -> Checkpoint
   }
 }
 
-fn stage_terminal_state(
+fn stage_legacy_terminal(
   state: &TerminalState,
   limits: CheckpointLimits,
 ) -> io::Result<Box<RawValue>> {
   let bytes = state
     .encode_runtime_checkpoint(limits.max_encoded_bytes)
     .map_err(io::Error::other)?;
-  // A running terminal can exceed the import limits. Prove that this pane's
-  // serialized state can be restored while the original owner can still abort.
+  // Verify the successor can restore this state while the old owner can abort.
   TerminalState::decode_runtime_checkpoint(&bytes, limits).map_err(io::Error::other)?;
   RawValue::from_string(String::from_utf8(bytes).map_err(io::Error::other)?)
     .map_err(io::Error::other)
+}
+
+fn read_section(mut reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
+  let mut header = [0; 4];
+  reader.read_exact(&mut header)?;
+  let size = u32::from_be_bytes(header) as usize;
+  if !(1..=limit).contains(&size) {
+    return Err(invalid("invalid daemon handoff section length"));
+  }
+  let mut section = Vec::new();
+  reader.take(size as u64).read_to_end(&mut section)?;
+  if section.len() != size {
+    return Err(invalid("truncated daemon handoff section"));
+  }
+  Ok(section)
+}
+
+fn write_section(mut writer: impl Write, bytes: &[u8]) -> io::Result<()> {
+  let size = u32::try_from(bytes.len()).map_err(io::Error::other)?;
+  writer.write_all(&size.to_be_bytes())?;
+  writer.write_all(bytes)
 }
 
 impl PreparedPane {
@@ -508,5 +635,44 @@ fn capture_refuses_a_running_pane_outside_the_successor_geometry_limit() {
       .encode_runtime_checkpoint(limits.max_encoded_bytes)
       .is_ok()
   );
-  assert!(stage_terminal_state(&state, limits).is_err());
+  assert!(stage_legacy_terminal(&state, limits).is_err());
+  assert!(state.encode_compact_runtime_checkpoint(limits).is_err());
+}
+
+#[test]
+fn stage_keeps_the_legacy_pane_representation() {
+  let limits = pane_limits(64 * 1024, 32 * 1024);
+  let mut state = TerminalState::new(
+    ctmux_proto::TerminalSize {
+      columns: 20,
+      rows: 3,
+      ..ctmux_proto::TerminalSize::default()
+    },
+    limits.max_journal_bytes,
+    32 * 1024,
+  );
+  state.append_output(b"old\r\n\x1b[31mnew\r\nmore\r\nlast", 1);
+  let expected = state
+    .encode_runtime_checkpoint(limits.max_encoded_bytes)
+    .unwrap();
+  assert_eq!(
+    stage_legacy_terminal(&state, limits)
+      .unwrap()
+      .get()
+      .as_bytes(),
+    expected
+  );
+}
+
+#[test]
+fn compact_sections_consume_only_their_declared_bytes() {
+  let mut bytes = Vec::new();
+  write_section(&mut bytes, b"first").unwrap();
+  write_section(&mut bytes, b"next").unwrap();
+  let mut reader = bytes.as_slice();
+  assert_eq!(read_section(&mut reader, 5).unwrap(), b"first");
+  assert_eq!(read_section(&mut reader, 4).unwrap(), b"next");
+  assert_eq!(reader, b"");
+  assert!(read_section(bytes.as_slice(), 4).is_err());
+  assert!(read_section(&bytes[..8], 5).is_err());
 }

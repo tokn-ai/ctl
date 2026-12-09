@@ -1,6 +1,7 @@
 use super::{OutputChunk, OutputJournal};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::io::{self, Read, Write};
 use thiserror::Error;
 
 const OUTPUT_JOURNAL_STATE_VERSION: u32 = 1;
@@ -31,6 +32,154 @@ impl OutputJournalState {
   pub fn version(&self) -> u32 {
     self.version
   }
+
+  /// Write the raw chunk data as a big-endian `u32` length and bytes per chunk.
+  /// The checkpoint retains the ordered chunk positions and can be serialized
+  /// without embedding the raw data. The outer format supplies the framing.
+  ///
+  /// # Errors
+  /// Returns an error for an invalid checkpoint, an oversized chunk, or a
+  /// write failure. The checkpoint is modified only after all writes succeed.
+  pub fn write_compact_data(&mut self, mut output: impl Write) -> io::Result<()> {
+    let retained_bytes = self.retained_bytes(usize::MAX).map_err(invalid_data)?;
+    self.validate_chunks(retained_bytes).map_err(invalid_data)?;
+    for chunk in &self.chunks {
+      let len = u32::try_from(chunk.data.len())
+        .map_err(|_| invalid_data("output journal chunk exceeds its format limit"))?;
+      output.write_all(&len.to_be_bytes())?;
+      output.write_all(&chunk.data)?;
+    }
+    self.clear_chunk_data();
+    Ok(())
+  }
+
+  /// Restore raw chunk data into a checkpoint with empty chunk data fields.
+  /// Reads exactly one length and payload per retained chunk.
+  ///
+  /// # Errors
+  /// Returns an error for an invalid checkpoint, mismatched lengths, or a read
+  /// failure. The checkpoint keeps its original metadata on failure.
+  pub fn read_compact_data(
+    &mut self,
+    input: &mut &[u8],
+    max_capacity_bytes: usize,
+  ) -> io::Result<()> {
+    let retained_bytes = self
+      .retained_bytes(max_capacity_bytes)
+      .map_err(invalid_data)?;
+    if self.chunks.iter().any(|chunk| !chunk.data.is_empty()) {
+      return Err(invalid_data("compact journal metadata contains chunk data"));
+    }
+    let result = self.read_chunks(input, retained_bytes);
+    if result.is_err() {
+      self.clear_chunk_data();
+    }
+    result
+  }
+
+  fn read_chunks(&mut self, input: &mut &[u8], retained_bytes: usize) -> io::Result<()> {
+    let mut sequence = self.next_sequence - retained_bytes as u64;
+    for index in 0..self.chunks.len() {
+      let end = self
+        .chunks
+        .get(index + 1)
+        .map_or(self.next_sequence, |chunk| chunk.sequence_start);
+      let chunk = &mut self.chunks[index];
+      if chunk.sequence_start != sequence || end <= sequence || end > self.next_sequence {
+        return Err(invalid_data("invalid compact journal chunk positions"));
+      }
+      let mut len = [0; 4];
+      input.read_exact(&mut len)?;
+      let len = u32::from_be_bytes(len);
+      if u64::from(len) != end - sequence {
+        return Err(invalid_data(
+          "compact journal chunk length does not match its positions",
+        ));
+      }
+      let len = usize::try_from(len).map_err(invalid_data)?;
+      let (data, remaining) = input.split_at_checked(len).ok_or_else(|| {
+        io::Error::new(
+          io::ErrorKind::UnexpectedEof,
+          "incomplete compact journal chunk",
+        )
+      })?;
+      chunk.data = data.to_vec();
+      *input = remaining;
+      sequence = end;
+    }
+    if sequence != self.next_sequence {
+      return Err(invalid_data("incomplete compact journal suffix"));
+    }
+    Ok(())
+  }
+
+  fn clear_chunk_data(&mut self) {
+    for chunk in &mut self.chunks {
+      chunk.data = Vec::new();
+    }
+  }
+
+  fn retained_bytes(&self, max_capacity_bytes: usize) -> Result<usize, OutputJournalStateError> {
+    if self.version != OUTPUT_JOURNAL_STATE_VERSION {
+      return Err(OutputJournalStateError::UnsupportedVersion {
+        version: self.version,
+      });
+    }
+    if self.capacity_bytes == 0 {
+      return Err(OutputJournalStateError::InvalidState("zero capacity"));
+    }
+    if self.capacity_bytes > max_capacity_bytes {
+      return Err(OutputJournalStateError::LimitExceeded {
+        capacity_bytes: self.capacity_bytes,
+        max_capacity_bytes,
+      });
+    }
+    if self.next_sequence == u64::MAX {
+      return Err(OutputJournalStateError::InvalidState(
+        "exhausted output sequence",
+      ));
+    }
+
+    // A journal keeps every byte until its capacity is reached, then evicts
+    // precisely the oldest excess. Each retained chunk accounts for at least
+    // one of those bytes.
+    let retained_bytes = self
+      .capacity_bytes
+      .min(usize::try_from(self.next_sequence).unwrap_or(usize::MAX));
+    if self.chunks.len() > retained_bytes {
+      return Err(OutputJournalStateError::InvalidState(
+        "too many retained chunks",
+      ));
+    }
+    Ok(retained_bytes)
+  }
+
+  fn validate_chunks(&self, retained_bytes: usize) -> Result<(), OutputJournalStateError> {
+    let mut sequence = self.next_sequence - retained_bytes as u64;
+    for chunk in &self.chunks {
+      if chunk.data.is_empty() || chunk.sequence_start != sequence {
+        return Err(OutputJournalStateError::InvalidState(
+          "noncontiguous retained chunks",
+        ));
+      }
+      sequence = sequence
+        .checked_add(chunk.data.len() as u64)
+        .filter(|&end| end <= self.next_sequence)
+        .ok_or(OutputJournalStateError::InvalidState(
+          "retained data exceed the next sequence",
+        ))?;
+    }
+    if sequence != self.next_sequence {
+      return Err(OutputJournalStateError::InvalidState(
+        "incomplete retained suffix",
+      ));
+    }
+    Ok(())
+  }
+}
+
+fn invalid_data(message: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+  io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
 /// A checkpoint cannot be restored within the journal's invariants and limits.
@@ -75,56 +224,8 @@ impl OutputJournal {
     state: OutputJournalState,
     max_capacity_bytes: usize,
   ) -> Result<Self, OutputJournalStateError> {
-    if state.version != OUTPUT_JOURNAL_STATE_VERSION {
-      return Err(OutputJournalStateError::UnsupportedVersion {
-        version: state.version,
-      });
-    }
-    if state.capacity_bytes == 0 {
-      return Err(OutputJournalStateError::InvalidState("zero capacity"));
-    }
-    if state.capacity_bytes > max_capacity_bytes {
-      return Err(OutputJournalStateError::LimitExceeded {
-        capacity_bytes: state.capacity_bytes,
-        max_capacity_bytes,
-      });
-    }
-    if state.next_sequence == u64::MAX {
-      return Err(OutputJournalStateError::InvalidState(
-        "exhausted output sequence",
-      ));
-    }
-
-    // A journal keeps every byte until its capacity is reached, then evicts
-    // precisely the oldest excess. Each retained chunk accounts for at least
-    // one of those bytes.
-    let retained_bytes = state
-      .capacity_bytes
-      .min(usize::try_from(state.next_sequence).unwrap_or(usize::MAX));
-    if state.chunks.len() > retained_bytes {
-      return Err(OutputJournalStateError::InvalidState(
-        "too many retained chunks",
-      ));
-    }
-    let mut sequence = state.next_sequence - retained_bytes as u64;
-    for chunk in &state.chunks {
-      if chunk.data.is_empty() || chunk.sequence_start != sequence {
-        return Err(OutputJournalStateError::InvalidState(
-          "noncontiguous retained chunks",
-        ));
-      }
-      sequence = sequence
-        .checked_add(chunk.data.len() as u64)
-        .filter(|&end| end <= state.next_sequence)
-        .ok_or(OutputJournalStateError::InvalidState(
-          "retained data exceed the next sequence",
-        ))?;
-    }
-    if sequence != state.next_sequence {
-      return Err(OutputJournalStateError::InvalidState(
-        "incomplete retained suffix",
-      ));
-    }
+    let retained_bytes = state.retained_bytes(max_capacity_bytes)?;
+    state.validate_chunks(retained_bytes)?;
 
     Ok(Self {
       capacity_bytes: state.capacity_bytes,
@@ -173,6 +274,110 @@ mod tests {
       assert_eq!(restored.append(data), original.append(data));
       assert_eq!(restored.export_state(), original.export_state());
     }
+  }
+
+  #[test]
+  fn compact_data_round_trips_arbitrary_bytes_and_leaves_trailing_input() {
+    let mut journal = OutputJournal::new(5);
+    journal.append(b"abc");
+    journal.append(&[0, 255, b'z']);
+    let original = journal.export_state();
+    let mut metadata = original.clone();
+    let mut encoded = Vec::new();
+    metadata.write_compact_data(&mut encoded).unwrap();
+    assert_eq!(encoded, b"\0\0\0\x02bc\0\0\0\x03\0\xffz");
+    assert!(metadata.chunks.iter().all(|chunk| chunk.data.is_empty()));
+    encoded.extend_from_slice(b"following section");
+
+    let separate_metadata = serde_json::to_vec(&metadata).unwrap();
+    let mut restored: OutputJournalState = serde_json::from_slice(&separate_metadata).unwrap();
+    let mut data = encoded.as_slice();
+    restored.read_compact_data(&mut data, 5).unwrap();
+    assert_eq!(data, b"following section");
+    assert_eq!(restored, original);
+    assert_eq!(
+      OutputJournal::from_state(restored, 5)
+        .unwrap()
+        .export_state(),
+      original
+    );
+  }
+
+  #[test]
+  fn compact_write_failure_preserves_original_data() {
+    let mut journal = OutputJournal::new(4);
+    journal.append(b"ab");
+    journal.append(b"cd");
+    let original = journal.export_state();
+    let mut state = original.clone();
+    let mut limited = [0; 6];
+    let error = state
+      .write_compact_data(limited.as_mut_slice())
+      .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+    assert_eq!(state, original);
+  }
+
+  #[test]
+  fn compact_read_rejects_inconsistent_frames_and_preserves_metadata() {
+    let mut journal = OutputJournal::new(4);
+    journal.append(b"ab");
+    journal.append(b"cd");
+    let mut metadata = journal.export_state();
+    metadata.write_compact_data(io::sink()).unwrap();
+
+    let mut state = metadata.clone();
+    let mut oversized = b"\0\0\0\x02ab\xff\xff\xff\xffremaining".as_slice();
+    assert_eq!(
+      state
+        .read_compact_data(&mut oversized, 4)
+        .unwrap_err()
+        .kind(),
+      io::ErrorKind::InvalidData
+    );
+    assert_eq!(oversized, b"remaining");
+    assert_eq!(state, metadata);
+    assert_eq!(
+      state
+        .read_compact_data(&mut b"\0\0\0\x02ab\0\0\0\x02c".as_slice(), 4)
+        .unwrap_err()
+        .kind(),
+      io::ErrorKind::UnexpectedEof
+    );
+    assert_eq!(state, metadata);
+
+    let mut input = b"untouched".as_slice();
+    assert!(state.read_compact_data(&mut input, 3).is_err());
+    assert_eq!(input, b"untouched");
+    assert_eq!(state, metadata);
+
+    state.chunks[1].sequence_start = state.chunks[0].sequence_start;
+    assert!(state.read_compact_data(&mut input, 4).is_err());
+    assert_eq!(input, b"untouched");
+  }
+
+  #[test]
+  fn compact_read_requires_actual_bytes_before_copying_a_declared_chunk() {
+    const LARGE_CHUNK: u32 = 128 * 1024 * 1024;
+    let capacity_bytes = usize::try_from(LARGE_CHUNK).unwrap();
+    let mut state = OutputJournalState {
+      version: OUTPUT_JOURNAL_STATE_VERSION,
+      capacity_bytes,
+      next_sequence: u64::from(LARGE_CHUNK),
+      chunks: VecDeque::from([RetainedChunk {
+        sequence_start: 0,
+        data: Vec::new(),
+      }]),
+    };
+    let header = LARGE_CHUNK.to_be_bytes();
+    let frame = [header.as_slice(), b"x"].concat();
+    let mut input = frame.as_slice();
+    let error = state
+      .read_compact_data(&mut input, capacity_bytes)
+      .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    assert_eq!(input, b"x");
+    assert_eq!(state.chunks[0].data.as_slice(), b"");
   }
 
   #[test]

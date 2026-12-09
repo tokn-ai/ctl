@@ -6,6 +6,7 @@ use ctmux_proto::{
   ServerMessage, TerminalHistoryManifest, TerminalSize, protocol_offer, read_server_frame,
   write_frame,
 };
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
@@ -13,7 +14,7 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -25,6 +26,19 @@ const MOCK_COMMAND: &str = r#"
 while IFS= read -r prompt; do
   for step in 1 2 3 4 5 6 7 8 9 10; do
     printf 'mock response %s: %s\n' "$step" "$prompt"
+  done
+  printf 'mock-response-done\n'
+done
+"#;
+const INCREMENTAL_COMMAND: &str = r#"
+while IFS= read -r prompt; do
+  if [ "$prompt" = exit ]; then exit 0; fi
+  count=12
+  if [ "$prompt" = seed ]; then count=1800; fi
+  index=0
+  while [ "$index" -lt "$count" ]; do
+    printf '\033[32m%04d %s mock command output with stable styled scrollback\033[0m\n' "$index" "$prompt"
+    index=$((index + 1))
   done
   printf 'mock-response-done\n'
 done
@@ -140,6 +154,26 @@ impl Wire {
     Ok(())
   }
 
+  async fn checkpoint(&mut self, stream: &mut UnixStream) -> TestResult<TerminalHistoryManifest> {
+    self.send(stream, ClientMessage::RequestCheckpoint).await?;
+    loop {
+      if let ServerMessage::Checkpoint {
+        checkpoint,
+        history: recent,
+        history_manifest: Some(history),
+        ..
+      } = self.receive(stream).await?
+      {
+        if history.delta.is_some() {
+          assert_eq!(recent.lines, Vec::<String>::new());
+          assert_eq!(history.first_line, history.total_lines);
+        }
+        self.acknowledge(stream, checkpoint.sequence).await?;
+        return Ok(*history);
+      }
+    }
+  }
+
   async fn receive(&mut self, stream: &mut UnixStream) -> TestResult<ServerMessage> {
     let (frame, bytes) = timeout(TEST_TIMEOUT, async {
       let mut prefix = [0; 4];
@@ -171,20 +205,7 @@ async fn download_checkpoint_history(
   attachment: &mut UnixStream,
   prompt: &str,
 ) -> TestResult<TerminalHistoryManifest> {
-  wire
-    .send(attachment, ClientMessage::RequestCheckpoint)
-    .await?;
-  let (checkpoint, history) = loop {
-    if let ServerMessage::Checkpoint {
-      checkpoint,
-      history_manifest: Some(history),
-      ..
-    } = wire.receive(attachment).await?
-    {
-      break (checkpoint, history);
-    }
-  };
-  wire.acknowledge(attachment, checkpoint.sequence).await?;
+  let history = wire.checkpoint(attachment).await?;
   wire
     .send(
       attachment,
@@ -206,7 +227,7 @@ async fn download_checkpoint_history(
       assert_eq!(snapshot_id, history.snapshot_id);
       assert_eq!(data.len() as u64, history.total_bytes);
       assert!(std::str::from_utf8(&data)?.contains(prompt));
-      return Ok(*history);
+      return Ok(history);
     }
   }
 }
@@ -259,10 +280,11 @@ fn assert_cli_statistics(
   Ok(())
 }
 
-#[tokio::test]
-async fn frame_statistics_count_the_live_output_and_history_of_a_mock_command() -> TestResult {
-  let daemon = Daemon::start().await?;
-  let mut wire = Wire::default();
+async fn attach_mock(
+  daemon: &Daemon,
+  wire: &mut Wire,
+  command: &str,
+) -> TestResult<(String, UnixStream, TerminalHistoryManifest)> {
   let mut create = wire.connect(&daemon.socket).await?;
   let terminal_size = TerminalSize {
     rows: 4,
@@ -275,7 +297,7 @@ async fn frame_statistics_count_the_live_output_and_history_of_a_mock_command() 
         name: Some(TERMINAL_TEXT.into()),
         command: Some(CommandSpec {
           program: "/bin/sh".into(),
-          arguments: vec!["-c".into(), MOCK_COMMAND.into()],
+          arguments: vec!["-c".into(), command.into()],
         }),
         working_directory: None,
         terminal_size: terminal_size.clone(),
@@ -312,6 +334,32 @@ async fn frame_statistics_count_the_live_output_and_history_of_a_mock_command() 
     return Err("mock session did not attach with a checkpoint".into());
   };
   wire.acknowledge(&mut attachment, initial.sequence).await?;
+  Ok((session.session_id, attachment, *initial_history))
+}
+
+async fn kill_mock(daemon: &Daemon, wire: &mut Wire, session_id: String) -> TestResult {
+  let mut cleanup = wire.connect(&daemon.socket).await?;
+  wire
+    .send(
+      &mut cleanup,
+      ClientMessage::KillSession {
+        session: session_id,
+      },
+    )
+    .await?;
+  assert!(matches!(
+    wire.receive(&mut cleanup).await?,
+    ServerMessage::Success
+  ));
+  Ok(())
+}
+
+#[tokio::test]
+async fn frame_statistics_count_the_live_output_and_history_of_a_mock_command() -> TestResult {
+  let daemon = Daemon::start().await?;
+  let mut wire = Wire::default();
+  let (session_id, mut attachment, initial_history) =
+    attach_mock(&daemon, &mut wire, MOCK_COMMAND).await?;
   run_mock_prompt(&mut wire, &mut attachment, TERMINAL_TEXT).await?;
   let history = download_checkpoint_history(&mut wire, &mut attachment, TERMINAL_TEXT).await?;
   assert_ne!(history.content_hash, initial_history.content_hash);
@@ -339,24 +387,248 @@ async fn frame_statistics_count_the_live_output_and_history_of_a_mock_command() 
     &[
       TERMINAL_TEXT,
       NEXT_PROMPT,
-      &session.session_id,
+      &session_id,
       &history.snapshot_id,
       &history.content_hash,
     ],
   )?;
 
-  let mut cleanup = wire.connect(&daemon.socket).await?;
+  kill_mock(&daemon, &mut wire, session_id).await
+}
+
+async fn receive_history_page(
+  wire: &mut Wire,
+  stream: &mut UnixStream,
+  manifest: &TerminalHistoryManifest,
+  offset: u64,
+) -> TestResult<(Vec<u8>, Option<u64>)> {
+  loop {
+    match wire.receive(stream).await? {
+      ServerMessage::HistoryPage {
+        snapshot_id,
+        offset: actual,
+        data,
+        next_offset,
+      } => {
+        assert_eq!(snapshot_id, manifest.snapshot_id);
+        assert_eq!(actual, offset);
+        return Ok((data, next_offset));
+      }
+      ServerMessage::Error { message, .. } => return Err(message.into()),
+      ServerMessage::HistorySnapshotExpired { .. } => return Err("expired mock history".into()),
+      ServerMessage::HistoryDeltaUnavailable { .. } => return Err("unavailable mock delta".into()),
+      _ => {}
+    }
+  }
+}
+
+async fn download_history(
+  wire: &mut Wire,
+  stream: &mut UnixStream,
+  manifest: &TerminalHistoryManifest,
+  baseline_hash: Option<&str>,
+) -> TestResult<Vec<u8>> {
+  let mut bytes = Vec::new();
+  let max_bytes = ctmux_proto::history_page_bytes(PROTOCOL_VERSION) as u64;
+  loop {
+    let snapshot_id = manifest.snapshot_id.clone();
+    let offset = bytes.len() as u64;
+    let request = if let Some(baseline_hash) = baseline_hash {
+      ClientMessage::HistoryDeltaRequest {
+        snapshot_id,
+        baseline_hash: baseline_hash.to_owned(),
+        offset,
+        max_bytes,
+      }
+    } else {
+      ClientMessage::HistoryRequest {
+        snapshot_id,
+        offset,
+        max_bytes,
+      }
+    };
+    wire.send(stream, request).await?;
+    let (page, next_offset) = receive_history_page(wire, stream, manifest, offset).await?;
+    bytes.extend(page);
+    match next_offset {
+      Some(next) => assert_eq!(next, bytes.len() as u64),
+      None => return Ok(bytes),
+    }
+  }
+}
+
+async fn confirm_history(
+  wire: &mut Wire,
+  stream: &mut UnixStream,
+  manifest: &TerminalHistoryManifest,
+  bytes: &[u8],
+) -> TestResult {
+  assert_eq!(bytes.len() as u64, manifest.total_bytes);
+  assert_eq!(hex::encode(Sha256::digest(bytes)), manifest.content_hash);
   wire
     .send(
-      &mut cleanup,
-      ClientMessage::KillSession {
-        session: session.session_id,
+      stream,
+      ClientMessage::HistoryReceived {
+        snapshot_id: manifest.snapshot_id.clone(),
+        content_hash: manifest.content_hash.clone(),
+      },
+    )
+    .await
+}
+
+fn assemble_delta(
+  baseline: &[u8],
+  literal: &[u8],
+  delta: &ctmux_proto::HistoryDeltaManifest,
+) -> TestResult<Vec<u8>> {
+  let mut assembled = Vec::new();
+  let mut consumed = 0;
+  for copy in &delta.copies {
+    let literal_end = consumed + usize::try_from(copy.target_offset)? - assembled.len();
+    assembled.extend_from_slice(&literal[consumed..literal_end]);
+    consumed = literal_end;
+    let source = usize::try_from(copy.baseline_offset)?;
+    assembled.extend_from_slice(&baseline[source..source + usize::try_from(copy.bytes)?]);
+  }
+  assembled.extend_from_slice(&literal[consumed..]);
+  Ok(assembled)
+}
+
+async fn assert_stale_request_preserves_current_page(
+  wire: &mut Wire,
+  stream: &mut UnixStream,
+  stale: &TerminalHistoryManifest,
+  current: &TerminalHistoryManifest,
+) -> TestResult {
+  // Buffer both requests in one socket write. The daemon prioritizes ready
+  // reads and must reject the old one before using the current page slot.
+  let mut requests = Vec::new();
+  for manifest in [stale, current] {
+    write_frame(
+      &mut requests,
+      &ClientMessage::HistoryRequest {
+        snapshot_id: manifest.snapshot_id.clone(),
+        offset: 0,
+        max_bytes: 1,
       },
     )
     .await?;
-  assert!(matches!(
-    wire.receive(&mut cleanup).await?,
-    ServerMessage::Success
-  ));
+  }
+  stream.write_all(&requests).await?;
+  loop {
+    match wire.receive(stream).await? {
+      ServerMessage::HistorySnapshotExpired { snapshot_id } => {
+        assert_eq!(snapshot_id, stale.snapshot_id);
+        break;
+      }
+      ServerMessage::Error { message, .. } => return Err(message.into()),
+      _ => {}
+    }
+  }
+  let (page, next_offset) = receive_history_page(wire, stream, current, 0).await?;
+  assert_eq!(page.len(), 1);
+  assert_eq!(next_offset, Some(1));
   Ok(())
+}
+
+#[tokio::test]
+async fn changed_scrollback_sends_a_delta_and_stale_baselines_can_fetch_full_history() -> TestResult
+{
+  let daemon = Daemon::start().await?;
+  let mut wire = Wire::default();
+  let (session_id, mut stream, initial_history) =
+    attach_mock(&daemon, &mut wire, INCREMENTAL_COMMAND).await?;
+  assert!(initial_history.delta.is_none());
+  run_mock_prompt(&mut wire, &mut stream, "seed").await?;
+  let first = wire.checkpoint(&mut stream).await?;
+  assert!(first.delta.is_none());
+  let baseline = download_history(&mut wire, &mut stream, &first, None).await?;
+  assert!(baseline.len() > 64 * 1024);
+  confirm_history(&mut wire, &mut stream, &first, &baseline).await?;
+
+  run_mock_prompt(&mut wire, &mut stream, "changed-history").await?;
+  let second = wire.checkpoint(&mut stream).await?;
+  let delta = second
+    .delta
+    .as_ref()
+    .ok_or("expected incremental history")?;
+  assert_eq!(delta.baseline_hash, first.content_hash);
+  let literal =
+    download_history(&mut wire, &mut stream, &second, Some(&first.content_hash)).await?;
+  assert_eq!(literal.len() as u64, delta.literal_bytes);
+  assert!(delta.literal_bytes < second.total_bytes / 20);
+  let rebuilt = assemble_delta(&baseline, &literal, delta)?;
+  assert!(std::str::from_utf8(&rebuilt)?.contains("changed-history"));
+  confirm_history(&mut wire, &mut stream, &second, &rebuilt).await?;
+  eprintln!(
+    "changed mock scrollback sent {} literal bytes for {} full history bytes",
+    literal.len(),
+    second.total_bytes
+  );
+
+  run_mock_prompt(&mut wire, &mut stream, "changed-again").await?;
+  let third = wire.checkpoint(&mut stream).await?;
+  assert_eq!(
+    third
+      .delta
+      .as_ref()
+      .ok_or("expected fresh baseline")?
+      .baseline_hash,
+    second.content_hash
+  );
+  wire
+    .send(
+      &mut stream,
+      ClientMessage::HistoryDeltaRequest {
+        snapshot_id: third.snapshot_id.clone(),
+        baseline_hash: first.content_hash,
+        offset: 0,
+        max_bytes: 4096,
+      },
+    )
+    .await?;
+  loop {
+    if let ServerMessage::HistoryDeltaUnavailable { snapshot_id } =
+      wire.receive(&mut stream).await?
+    {
+      assert_eq!(snapshot_id, third.snapshot_id);
+      break;
+    }
+  }
+  assert_stale_request_preserves_current_page(&mut wire, &mut stream, &second, &third).await?;
+  let full = download_history(&mut wire, &mut stream, &third, None).await?;
+  confirm_history(&mut wire, &mut stream, &third, &full).await?;
+
+  let unchanged = wire.checkpoint(&mut stream).await?;
+  assert_eq!(unchanged.content_hash, third.content_hash);
+  assert_eq!(
+    unchanged
+      .delta
+      .as_ref()
+      .ok_or("expected unchanged history delta")?
+      .literal_bytes,
+    0
+  );
+  // The client already has these bytes. A history receipt alone must let
+  // the daemon deliver the normal exit event without waiting for full pages.
+  confirm_history(&mut wire, &mut stream, &unchanged, &full).await?;
+  wire
+    .send(
+      &mut stream,
+      ClientMessage::Input {
+        data: b"exit\n".to_vec(),
+      },
+    )
+    .await?;
+  loop {
+    if let ServerMessage::SessionEnded {
+      session_id: ended,
+      exit_code,
+    } = wire.receive(&mut stream).await?
+    {
+      assert_eq!(ended, session_id);
+      assert_eq!(exit_code, Some(0));
+      return Ok(());
+    }
+  }
 }

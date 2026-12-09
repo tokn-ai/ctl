@@ -71,6 +71,8 @@ frame_types! {
     Heartbeat { .. } => "heartbeat",
     PresentationApplied { .. } => "presentation_applied",
     HistoryRequest { .. } => "history_request",
+    HistoryDeltaRequest { .. } => "history_delta_request",
+    HistoryReceived { .. } => "history_received",
     RequestCheckpoint => "request_checkpoint",
     Detach => "detach",
   }
@@ -99,6 +101,7 @@ frame_types! {
     Checkpoint { .. } => "checkpoint",
     HistoryPage { .. } => "history_page",
     HistorySnapshotExpired { .. } => "history_snapshot_expired",
+    HistoryDeltaUnavailable { .. } => "history_delta_unavailable",
     Output { .. } => "output",
     SessionEnded { .. } => "session_ended",
     Success => "success",

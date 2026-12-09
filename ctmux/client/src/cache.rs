@@ -2000,6 +2000,7 @@ mod tests {
       truncated: false,
       content_hash: key(std::str::from_utf8(&encoded).map_err(io::Error::other)?),
       scrollback_limit,
+      delta: None,
     };
     let mut seed = history.clone();
     seed.lines.drain(..seed.lines.len().saturating_sub(1));

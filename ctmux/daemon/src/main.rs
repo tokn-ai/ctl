@@ -9,6 +9,9 @@ struct Arguments {
   /// Print component version/build/protocol metadata without starting the daemon.
   #[arg(long)]
   component_info: bool,
+  /// Print the running daemon's cumulative wire-frame statistics as JSON.
+  #[arg(long, conflicts_with_all = ["component_info", "detach_from_terminal"])]
+  frame_statistics: bool,
   /// Override the local endpoint (Unix socket or Windows named pipe).
   #[arg(long)]
   socket: Option<PathBuf>,
@@ -34,7 +37,7 @@ struct Arguments {
   detach_from_terminal: bool,
 
   #[cfg(any(target_os = "linux", target_os = "macos"))]
-  #[arg(long, hide = true, value_parser = clap::value_parser!(i32).range(3..))]
+  #[arg(long, hide = true, conflicts_with = "frame_statistics", value_parser = clap::value_parser!(i32).range(3..))]
   internal_handoff_fd: Option<i32>,
 }
 
@@ -46,6 +49,14 @@ fn main() {
       "{}",
       serde_json::to_string(&info).expect("component metadata serializes")
     );
+    return;
+  }
+  let socket_path = arguments.socket.unwrap_or_else(ctmux_ipc::socket_path);
+  if arguments.frame_statistics {
+    if let Err(error) = print_frame_statistics(&socket_path) {
+      eprintln!("ctmuxd: {error}");
+      std::process::exit(1);
+    }
     return;
   }
   let _installation = ctl_core::installations::lease_current_executable().unwrap_or_else(|error| {
@@ -82,7 +93,7 @@ fn main() {
   }
 
   let config = DaemonConfig {
-    socket_path: arguments.socket.unwrap_or_else(ctmux_ipc::socket_path),
+    socket_path,
     journal_capacity_bytes: arguments.journal_bytes,
     checkpoint_interval_bytes: arguments.checkpoint_bytes,
     startup_idle_timeout: Duration::from_secs(arguments.startup_idle_seconds),
@@ -124,6 +135,15 @@ fn main() {
     eprintln!("ctmuxd: {error}");
     std::process::exit(1);
   }
+}
+
+fn print_frame_statistics(socket_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+  let runtime = tokio::runtime::Builder::new_current_thread()
+    .enable_all()
+    .build()?;
+  let statistics = runtime.block_on(ctmux_ipc::request_frame_statistics(socket_path))?;
+  println!("{}", serde_json::to_string(&statistics)?);
+  Ok(())
 }
 
 #[cfg(unix)]

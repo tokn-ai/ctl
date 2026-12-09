@@ -6,7 +6,7 @@ use ctmux_ipc::{ManagedOperation, local_control_handshake};
 use ctmux_process_info::{Inspector, ProcessInfo};
 use ctmux_proto::{
   CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, SplitAxis, TerminalSize, ViewInfo,
-  read_server_frame,
+  read_server_frame, write_frame,
 };
 use nix::{
   sys::signal::{Signal, killpg},

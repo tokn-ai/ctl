@@ -1,12 +1,14 @@
 use ctl_core::protocol::{ProtocolOffer, ProtocolVersion};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+mod frame_type;
 mod history_style;
 mod layout;
 mod server_frame;
+pub use frame_type::{ClientFrameType, ServerFrameType};
 pub use history_style::{
   TerminalColor, TerminalHistoryStyleSpan, TerminalStyle, validate_history_row,
 };
-pub use server_frame::write_server_frame;
+pub use server_frame::{write_server_frame, write_sized_server_frame};
 use std::io;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -1269,6 +1271,18 @@ where
   W: AsyncWrite + Unpin,
   T: Serialize,
 {
+  write_sized_frame(writer, message).await.map(|_| ())
+}
+
+/// Writes a JSON frame and returns its encoded byte length, including the length prefix.
+///
+/// # Errors
+/// Returns errors from serialization, frame size validation, or writing and flushing.
+pub async fn write_sized_frame<W, T>(writer: &mut W, message: &T) -> Result<usize, CodecError>
+where
+  W: AsyncWrite + Unpin,
+  T: Serialize,
+{
   let payload = serde_json::to_vec(message)?;
   write_frame_parts(writer, &mut [0; 4], &payload).await
 }
@@ -1277,7 +1291,7 @@ async fn write_frame_parts<W>(
   writer: &mut W,
   prefix: &mut [u8],
   data: &[u8],
-) -> Result<(), CodecError>
+) -> Result<usize, CodecError>
 where
   W: AsyncWrite + Unpin,
 {
@@ -1295,7 +1309,7 @@ where
   writer.write_all(prefix).await?;
   writer.write_all(data).await?;
   writer.flush().await?;
-  Ok(())
+  Ok(prefix.len() + data.len())
 }
 
 /// Reads and deserializes one length-prefixed protocol frame.
@@ -1314,6 +1328,20 @@ where
   T: DeserializeOwned,
 {
   FrameReader::new(reader).read_frame().await
+}
+
+/// Reads a JSON frame and returns its decoded message and encoded byte length,
+/// including the length prefix. A clean end of stream returns `Ok(None)`.
+/// Use [`FrameReader`] when other events can cancel the read.
+///
+/// # Errors
+/// Returns errors for a partial, oversized, or invalid frame.
+pub async fn read_sized_frame<R, T>(reader: &mut R) -> Result<Option<(T, usize)>, CodecError>
+where
+  R: AsyncRead + Unpin,
+  T: DeserializeOwned,
+{
+  FrameReader::new(reader).read_sized_frame().await
 }
 
 /// Reads one server message with the selected contract's framing.
@@ -1362,11 +1390,22 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
   /// Returns errors for incomplete, oversized, or invalid frames. Callers should
   /// close the connection on an error.
   pub async fn read_frame<T: DeserializeOwned>(&mut self) -> Result<Option<T>, CodecError> {
-    self
-      .read_payload()
-      .await?
-      .map(|payload| serde_json::from_slice(&payload).map_err(CodecError::from))
-      .transpose()
+    Ok(self.read_sized_frame().await?.map(|(message, _)| message))
+  }
+
+  /// Reads a frame and returns its decoded message and encoded byte length,
+  /// including the length prefix. Partial reads survive cancellation.
+  ///
+  /// # Errors
+  /// Returns errors for incomplete, oversized, or invalid frames.
+  pub async fn read_sized_frame<T: DeserializeOwned>(
+    &mut self,
+  ) -> Result<Option<(T, usize)>, CodecError> {
+    let Some(payload) = self.read_payload().await? else {
+      return Ok(None);
+    };
+    let message = serde_json::from_slice(&payload)?;
+    Ok(Some((message, self.header.len() + payload.len())))
   }
 
   /// Reads a server message, preserving consumed bytes if the future is cancelled.
@@ -1586,7 +1625,8 @@ mod tests {
     let expected = ClientMessage::Input {
       data: b"hello".to_vec(),
     };
-    let payload = serde_json::to_vec(&expected).unwrap();
+    // Noncanonical JSON proves this is the received frame's size.
+    let payload = [b" ".as_slice(), &serde_json::to_vec(&expected).unwrap()].concat();
     let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
     let bytes = [length.as_slice(), payload.as_slice()].concat();
     let (mut writer, reader) = tokio::io::duplex(1024);
@@ -1596,24 +1636,27 @@ mod tests {
       // Poll the read until pending, then simulate an unrelated ready event.
       tokio::select! {
         biased;
-        result = reader.read_frame::<ClientMessage>() => panic!("premature frame: {result:?}"),
+        result = reader.read_sized_frame::<ClientMessage>() => panic!("premature frame: {result:?}"),
         () = std::future::ready(()) => {}
       }
     }
     writer.write_all(&bytes[bytes.len() - 1..]).await.unwrap();
     assert_eq!(
-      reader.read_frame::<ClientMessage>().await.unwrap(),
-      Some(expected)
+      reader.read_sized_frame::<ClientMessage>().await.unwrap(),
+      Some((expected, bytes.len()))
     );
-    write_frame(&mut writer, &ClientMessage::ListSessions)
+    let list_size = write_sized_frame(&mut writer, &ClientMessage::ListSessions)
       .await
       .unwrap();
     assert_eq!(
-      reader.read_frame::<ClientMessage>().await.unwrap(),
-      Some(ClientMessage::ListSessions)
+      reader.read_sized_frame::<ClientMessage>().await.unwrap(),
+      Some((ClientMessage::ListSessions, list_size))
     );
     drop(writer);
-    assert_eq!(reader.read_frame::<ClientMessage>().await.unwrap(), None);
+    assert_eq!(
+      reader.read_sized_frame::<ClientMessage>().await.unwrap(),
+      None
+    );
   }
 
   fn shell_state() -> ShellState {

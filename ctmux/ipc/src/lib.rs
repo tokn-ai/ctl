@@ -1,6 +1,8 @@
 mod component;
+mod frame_statistics;
 pub mod lifecycle;
 pub use component::{ComponentStatus, component_status};
+pub use frame_statistics::{FrameCount, FrameStatistics, request_frame_statistics};
 use std::env;
 use std::future::Future;
 use std::io;
@@ -42,18 +44,21 @@ const MAX_LOCAL_CONTROL_FRAME_SIZE: usize = 64 * 1024;
 /// This protocol is intentionally separate from `ctmux-proto`: `ctl-agent` relays
 /// only the ordinary data endpoint and must never expose daemon-global local
 /// maintenance operations to remote `ctmux_tunnel` clients.
-pub const LOCAL_CONTROL_PROTOCOL_BUILD: u16 = 3;
+pub const LOCAL_CONTROL_PROTOCOL_BUILD: u16 = 4;
 /// First published local-control wire contract. Keep this identity immutable.
 pub const LOCAL_CONTROL_CONTRACT_V1_0_1: ProtocolVersion = ProtocolVersion::new(1, 0, 1);
 /// Owner-local hotreload inspection and activation.
 pub const LOCAL_CONTROL_CONTRACT_V1_1_2: ProtocolVersion = ProtocolVersion::new(1, 1, 2);
 /// Owner-local restart pinned to the most recent recoverable hotreload failure.
 pub const LOCAL_CONTROL_CONTRACT_V1_1_3: ProtocolVersion = ProtocolVersion::new(1, 1, 3);
-pub const LOCAL_CONTROL_PROTOCOL_VERSION: ProtocolVersion = LOCAL_CONTROL_CONTRACT_V1_1_3;
+/// Owner-local inspection of cumulative data-frame counters.
+pub const LOCAL_CONTROL_CONTRACT_V1_1_4: ProtocolVersion = ProtocolVersion::new(1, 1, 4);
+pub const LOCAL_CONTROL_PROTOCOL_VERSION: ProtocolVersion = LOCAL_CONTROL_CONTRACT_V1_1_4;
 pub const LOCAL_CONTROL_SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   LOCAL_CONTROL_CONTRACT_V1_0_1,
   LOCAL_CONTROL_CONTRACT_V1_1_2,
   LOCAL_CONTROL_CONTRACT_V1_1_3,
+  LOCAL_CONTROL_CONTRACT_V1_1_4,
 ];
 
 #[must_use]
@@ -159,6 +164,7 @@ pub enum LocalControlClientMessage {
     expected_default_workspace: bool,
   },
   InspectHotreload,
+  GetFrameStatistics,
   ActivateHotreload {
     request: HotreloadRequest,
   },
@@ -197,6 +203,9 @@ pub enum LocalControlServerMessage {
   },
   HotreloadAccepted {
     reload_id: String,
+  },
+  FrameStatistics {
+    statistics: FrameStatistics,
   },
   Error {
     code: LocalControlErrorCode,
@@ -296,6 +305,10 @@ pub enum LocalControlClientError {
   Codec(#[from] LocalControlCodecError),
   #[error("the running ctmuxd does not support cooperative restart")]
   RestartUnsupported,
+  #[error("the running ctmuxd does not support frame statistics")]
+  FrameStatisticsUnsupported,
+  #[error("the local-control frame statistics request timed out")]
+  FrameStatisticsTimeout,
   #[error("local-control server error {code:?}: {message}")]
   Server {
     code: LocalControlErrorCode,
@@ -392,6 +405,17 @@ pub async fn local_control_handshake<S>(
 where
   S: AsyncRead + AsyncWrite + Unpin,
 {
+  negotiate_local_control(stream)
+    .await
+    .map(|(_, capabilities)| capabilities)
+}
+
+async fn negotiate_local_control<S>(
+  stream: &mut S,
+) -> Result<(ProtocolVersion, LocalControlCapabilities), LocalControlClientError>
+where
+  S: AsyncRead + AsyncWrite + Unpin,
+{
   write_local_control_frame(
     stream,
     &LocalControlClientMessage::Handshake {
@@ -413,10 +437,13 @@ where
         protocol.name == "ctmux_control" && protocol.supports(protocol_version)
       }) =>
     {
-      Ok(LocalControlCapabilities {
-        restart_supported,
-        managed_sessions_supported,
-      })
+      Ok((
+        protocol_version,
+        LocalControlCapabilities {
+          restart_supported,
+          managed_sessions_supported,
+        },
+      ))
     }
     Some(LocalControlServerMessage::Error { code, message }) => {
       Err(LocalControlClientError::Server { code, message })
@@ -497,6 +524,7 @@ fn local_control_response_name(response: &LocalControlServerMessage) -> &'static
     LocalControlServerMessage::RestartAccepted { .. } => "restart_accepted",
     LocalControlServerMessage::HotreloadStatus { .. } => "hotreload_status",
     LocalControlServerMessage::HotreloadAccepted { .. } => "hotreload_accepted",
+    LocalControlServerMessage::FrameStatistics { .. } => "frame_statistics",
     LocalControlServerMessage::Error { .. } => "error",
   }
 }

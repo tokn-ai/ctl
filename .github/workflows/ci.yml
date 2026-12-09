@@ -20,14 +20,8 @@ env:
 
 jobs:
   dev-launcher:
-    name: Development launcher (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-    runs-on: ${{ matrix.os }}
+    name: Development launcher (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Check out repository
@@ -115,6 +109,7 @@ jobs:
             libxkbcommon-dev
 
       - name: Install Node.js
+        id: setup_node
         uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -140,6 +135,11 @@ jobs:
       - name: Test fresh caller credentials against OpenSSH
         if: runner.os != 'Windows'
         run: bash scripts/ci/caller-ssh-unix.sh
+
+      - name: Test development and release scripts on macOS
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.setup_node.outcome == 'success' }}
+        timeout-minutes: 5
+        run: node scripts/ci/check.mts scripts
 
   cargo-packages:
     name: Cargo packages (Rust 1.97)

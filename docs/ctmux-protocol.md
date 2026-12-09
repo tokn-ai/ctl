@@ -1,4 +1,4 @@
-# ctmux published protocol 1.4.25
+# ctmux published protocol 1.4.26
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -27,7 +27,7 @@ use JSON for both messages and retain the 16 KiB history page limit.
 
 ### Read-only archives in 1.4.25
 
-After negotiating 1.4.25, open a one-shot connection and send `archive_session`
+After negotiating 1.4.25 or later, open a one-shot connection and send `archive_session`
 with a `session` root ID or name. The daemon captures current history and the
 visible primary grid for each pane. It sends a JSON `archive_ready` response
 with `compressed_bytes`, then binary frames with tag `0x03` followed by raw zstd
@@ -641,7 +641,7 @@ the screen immediately and acknowledge it independently of history transfer.
 
 `history_request { snapshot_id, offset, max_bytes }` is valid only on an
 attachment stream and requires no lease. `offset` is a JSONL byte offset;
-`max_bytes` must be nonzero. The cap is 64 KiB under selected contract 1.4.24
+`max_bytes` must be nonzero. The cap is 64 KiB under contract 1.4.24 or later
 and 16 KiB under earlier paged-history contracts. The reply is
 `history_page { snapshot_id, offset, data, next_offset }`. Chunks may split JSON
 rows or UTF-8 characters; assemble them before decoding. `next_offset: null`
@@ -668,6 +668,42 @@ Normal child exit retains its pinned history transfer until complete within
 the existing fixed drain deadline, then delivers `session_ended`. Explicit
 detach, transport loss, or deadline expiry can interrupt backfill; clients must
 show the incomplete-history state rather than treat the recent tail as complete.
+
+### Incremental history in 1.4.26
+
+The client sends `history_received { snapshot_id, content_hash }` after
+validating a full snapshot, a reconstructed delta, or an exact local cache
+hit. A matching acknowledgement marks the current snapshot complete and
+retains its bytes as the next baseline on that attachment transport.
+Each side keeps one verified baseline. A new transport can fetch a full
+snapshot to establish its baseline.
+
+A later manifest may include a `delta` with `baseline_hash`, `literal_bytes`,
+and `copies`. Each copy has a `baseline_offset`, `target_offset`, and positive
+`bytes` length. Copies are ordered by their nonoverlapping target byte ranges.
+Their source ranges can reuse unchanged encoded JSONL rows anywhere in the
+baseline. The literal stream fills the gaps in target order. This supports
+appends, row replacements, and removal of rows from the front of the bounded
+window. The manifest still describes the complete target, including its byte
+count, row count, and hash. A checkpoint offering a delta omits the inline
+recent scrollback and sets `first_line` equal to `total_lines`. The live screen
+still arrives immediately.
+
+A client with the matching baseline requests literals using
+`history_delta_request { snapshot_id, baseline_hash, offset, max_bytes }`.
+The daemon replies with the same binary `history_page` shape. Page offsets refer
+to the literal stream for a delta request. A zero-length literal stream needs
+only reconstruction and acknowledgement. The client validates copy bounds, the
+completed target hash, and row metadata before making reconstructed history
+available.
+
+A missing or stale baseline, an unavailable or invalid delta, or a delta that
+would cost more than a full snapshot uses the existing `history_request`
+transfer. The daemon sends `history_delta_unavailable { snapshot_id }` for an
+unusable delta request against the current pin. The client can request the
+full bytes of that same snapshot. Superseded or expired pins retain the
+existing `history_snapshot_expired` behavior. Earlier contracts continue to
+transfer full snapshots.
 
 ## Deliberately deferred
 

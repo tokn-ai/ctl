@@ -7,14 +7,15 @@ use crate::workspace_runtime::Workspace;
 use ctmux_core::JournalError;
 use ctmux_ipc::{
   HotreloadOutcome, LOCAL_CONTROL_CONTRACT_V1_1_2, LOCAL_CONTROL_CONTRACT_V1_1_3,
-  LOCAL_CONTROL_SUPPORTED_PROTOCOL_VERSIONS, LocalControlClientMessage, LocalControlErrorCode,
-  LocalControlServerMessage, read_local_control_frame, write_local_control_frame,
+  LOCAL_CONTROL_CONTRACT_V1_1_4, LOCAL_CONTROL_SUPPORTED_PROTOCOL_VERSIONS,
+  LocalControlClientMessage, LocalControlErrorCode, LocalControlServerMessage,
+  read_local_control_frame, write_local_control_frame,
 };
 use ctmux_proto::{
   ARCHIVE_CHUNK_BYTES, ClientMessage, CodecError, ErrorCode, FrameReader, LeaseKind,
   MAX_ARCHIVE_TRANSFER_BYTES, PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, ServerMessage,
-  ShellState, TerminalHistoryManifest, TerminalHistorySnapshot, history_page_bytes, read_frame,
-  write_frame, write_server_frame,
+  ShellState, TerminalHistoryManifest, TerminalHistorySnapshot, history_page_bytes,
+  read_sized_frame, supports_incremental_history,
 };
 use std::collections::VecDeque;
 use std::io;
@@ -41,6 +42,10 @@ pub use hotreload::run_inherited;
 
 mod admission;
 use admission::{MutationKind, MutationPermit, RestartCoordinator, RestartCoordinatorError};
+
+mod history_delta;
+mod traffic;
+use traffic::{CheckpointReason, write_data_frame, write_negotiated_frame};
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod handoff_tests;
@@ -301,7 +306,7 @@ async fn serve_prepared(
         let restart = Arc::clone(restart);
         let data_connection_shutdown = restart.data_connection_shutdown_receiver();
         let connection_guard = connections.open_data();
-        tokio::spawn(async move {
+        tokio::spawn(traffic::COUNTERS.scope(Arc::clone(&connections.traffic), async move {
           let _recorded_result = handle_connection(
             stream,
             sessions,
@@ -311,7 +316,7 @@ async fn serve_prepared(
           )
           .await;
           drop(connection_guard);
-        });
+        }));
       }
       accepted = endpoints.control_listener.accept() => {
         let stream = accepted?.0;
@@ -645,6 +650,24 @@ async fn handle_active_local_control_connection(
     LocalControlClientMessage::RestartDaemon => {
       handle_cooperative_restart_request(&mut stream, &sessions, &restart, &connections).await?;
     }
+    LocalControlClientMessage::GetFrameStatistics => {
+      if protocol_version >= LOCAL_CONTROL_CONTRACT_V1_1_4 {
+        write_local_control_frame(
+          &mut stream,
+          &LocalControlServerMessage::FrameStatistics {
+            statistics: connections.traffic.snapshot(),
+          },
+        )
+        .await?;
+      } else {
+        send_local_control_error(
+          &mut stream,
+          LocalControlErrorCode::InvalidRequest,
+          "ctmuxd frame statistics require local-control contract 1.1.4",
+        )
+        .await?;
+      }
+    }
     LocalControlClientMessage::RestartForRecovery {
       expected_pid,
       expected_instance,
@@ -894,9 +917,10 @@ async fn handle_active_connection(
   restart: Arc<RestartCoordinator>,
   attachment_liveness: AttachmentLiveness,
 ) -> Result<(), ConnectionError> {
-  let Some(handshake) = read_frame::<_, ClientMessage>(&mut stream).await? else {
+  let Some((handshake, bytes)) = read_sized_frame::<_, ClientMessage>(&mut stream).await? else {
     return Ok(());
   };
+  traffic::record_received(&handshake, bytes);
 
   let ClientMessage::Handshake {
     protocol,
@@ -926,7 +950,7 @@ async fn handle_active_connection(
     return Ok(());
   };
 
-  write_frame(
+  write_data_frame(
     &mut stream,
     &ServerMessage::HandshakeAccepted {
       protocol_version,
@@ -958,10 +982,12 @@ async fn read_opening_request(
   protocol_version: ctl_core::protocol::ProtocolVersion,
   legacy_peer: crate::session::presence::AttachmentPeer,
 ) -> Result<Option<(ClientMessage, crate::session::presence::AttachmentPeer)>, ConnectionError> {
-  let Some(opening) = read_frame::<_, ctmux_proto::OpeningRequest>(stream).await? else {
+  let Some((opening, bytes)) = read_sized_frame::<_, ctmux_proto::OpeningRequest>(stream).await?
+  else {
     return Ok(None);
   };
   let request = opening.request;
+  traffic::record_received(&request, bytes);
   let peer = if let Some(identity) = opening.client_identity {
     if !ctmux_proto::supports_client_presence(protocol_version)
       || !matches!(
@@ -1103,7 +1129,7 @@ async fn handle_session_request(
     }
     ClientMessage::ListSessionClients => {
       if ctmux_proto::supports_client_presence(protocol_version) {
-        write_frame(
+        write_data_frame(
           &mut stream,
           &ServerMessage::SessionClients {
             sessions: sessions.list_with_clients(),
@@ -1120,7 +1146,7 @@ async fn handle_session_request(
       }
     }
     ClientMessage::ListSessions => {
-      write_frame(
+      write_data_frame(
         &mut stream,
         &ServerMessage::SessionList {
           sessions: sessions.list(),
@@ -1166,7 +1192,7 @@ async fn send_session_archive(
     return Ok(());
   }
   let Some(workspace) = &restart.workspace else {
-    write_frame(stream, &ServerMessage::ArchiveUnavailable).await?;
+    write_data_frame(stream, &ServerMessage::ArchiveUnavailable).await?;
     return Ok(());
   };
   let id = match sessions.view(session) {
@@ -1211,7 +1237,7 @@ async fn send_session_archive(
       return Ok(());
     }
   };
-  write_frame(
+  write_data_frame(
     stream,
     &ServerMessage::ArchiveReady {
       compressed_bytes: data.len() as u64,
@@ -1219,7 +1245,7 @@ async fn send_session_archive(
   )
   .await?;
   for chunk in data.chunks(ARCHIVE_CHUNK_BYTES) {
-    write_server_frame(
+    write_negotiated_frame(
       stream,
       &ServerMessage::ArchiveChunk {
         data: chunk.to_vec(),
@@ -1249,7 +1275,9 @@ async fn handle_rename_session_request(
     return Ok(());
   }
   match restart.run_while_accepting(|| sessions.rename(session, name)) {
-    Some(Ok(session)) => write_frame(stream, &ServerMessage::SessionRenamed { session }).await?,
+    Some(Ok(session)) => {
+      write_data_frame(stream, &ServerMessage::SessionRenamed { session }).await?;
+    }
     Some(Err(error)) => send_session_manager_error(stream, &error).await?,
     None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
   }
@@ -1355,7 +1383,7 @@ async fn write_view_result(
   match result {
     Ok(view) => {
       let view = view_for_contract(view, protocol_version);
-      write_frame(stream, &ServerMessage::ViewSnapshot { view }).await
+      write_data_frame(stream, &ServerMessage::ViewSnapshot { view }).await
     }
     Err(error) => send_session_manager_error(stream, &error).await,
   }
@@ -1387,7 +1415,7 @@ async fn handle_kill_session_request(
   }) {
     Some(Ok(Ok(()))) => {
       if flush_workspace_change(stream, sessions, restart).await? {
-        write_frame(stream, &ServerMessage::Success).await?;
+        write_data_frame(stream, &ServerMessage::Success).await?;
       }
     }
     Some(Ok(Err(error))) => send_control_error(stream, &error).await?,
@@ -1416,7 +1444,7 @@ async fn handle_kill_terminal_request(
   }) {
     Some(Ok(Some(Ok(())))) => {
       if flush_workspace_change(stream, sessions, restart).await? {
-        write_frame(stream, &ServerMessage::Success).await?;
+        write_data_frame(stream, &ServerMessage::Success).await?;
       }
     }
     Some(Ok(Some(Err(error)))) => send_control_error(stream, &error).await?,
@@ -1582,7 +1610,7 @@ async fn handle_create_session_request(
       if !flush_workspace_change(stream, &session_manager, &restart).await? {
         return Ok(());
       }
-      write_frame(
+      write_data_frame(
         stream,
         &ServerMessage::SessionCreated {
           session: session.info(),
@@ -1605,7 +1633,7 @@ async fn handle_shell_state_request(
 ) -> Result<(), ConnectionError> {
   match sessions.resolve(&session) {
     Ok(session) => {
-      write_frame(
+      write_data_frame(
         stream,
         &ServerMessage::ShellStateResponse {
           session: session.info(),
@@ -1848,6 +1876,7 @@ async fn handle_attach(
     request_running_command: request.request_running_command,
     superseded: attachment.superseded,
     pinned_history,
+    history_baseline: None,
     pending_history: None,
     pending_checkpoint: false,
     protocol_version: request.protocol_version,
@@ -1961,22 +1990,34 @@ struct LiveAttachment {
   request_running_command: bool,
   superseded: watch::Receiver<u64>,
   pinned_history: Option<PinnedHistory>,
+  history_baseline: Option<HistoryBaseline>,
   pending_history: Option<HistoryRequest>,
   pending_checkpoint: bool,
 }
 
 struct HistoryRequest {
   snapshot_id: String,
+  baseline_hash: Option<String>,
   offset: u64,
   max_bytes: u64,
+}
+
+/// The newest complete snapshot the client has verified on this connection.
+struct HistoryBaseline {
+  content_hash: String,
+  data: Arc<Vec<u8>>,
 }
 
 /// One bounded immutable transfer snapshot, not a persistent history log.
 struct PinnedHistory {
   manifest: TerminalHistoryManifest,
   data: Arc<Vec<u8>>,
+  delta_literals: Vec<u8>,
   last_access: Instant,
   served_end: usize,
+  acknowledged: bool,
+  // Contiguous prefix already sent under consecutive manifests with this hash.
+  previously_served_end: usize,
 }
 
 impl PinnedHistory {
@@ -2022,6 +2063,7 @@ impl PinnedHistory {
       truncated,
       content_hash: encoded.content_hash.clone(),
       scrollback_limit,
+      delta: None,
     };
     let recent = TerminalHistorySnapshot {
       format: history.format.clone(),
@@ -2041,8 +2083,11 @@ impl PinnedHistory {
       Self {
         manifest,
         data,
+        delta_literals: Vec::new(),
         last_access: Instant::now(),
         served_end: 0,
+        acknowledged: false,
+        previously_served_end: 0,
       },
       recent,
     ))
@@ -2052,8 +2097,37 @@ impl PinnedHistory {
     self.last_access.elapsed() >= HISTORY_SNAPSHOT_IDLE_TTL
   }
 
+  fn accepts(&self, snapshot_id: &str) -> bool {
+    self.manifest.snapshot_id == snapshot_id && !self.expired()
+  }
+
   fn complete(&self) -> bool {
-    self.served_end == self.data.len()
+    self.acknowledged || self.served_end == self.data.len()
+  }
+
+  fn served_prefix(&self) -> usize {
+    self.served_end.max(self.previously_served_end)
+  }
+
+  fn offer_delta(&mut self, baseline: &HistoryBaseline) {
+    if let Some((manifest, literals)) =
+      history_delta::build(&baseline.content_hash, &baseline.data, &self.data)
+    {
+      self.manifest.delta = Some(manifest);
+      self.delta_literals = literals;
+    }
+  }
+
+  fn acknowledge(&mut self, snapshot_id: &str, content_hash: &str) -> Option<HistoryBaseline> {
+    if !self.accepts(snapshot_id) || self.manifest.content_hash != content_hash {
+      return None;
+    }
+    self.acknowledged = true;
+    self.last_access = Instant::now();
+    Some(HistoryBaseline {
+      content_hash: self.manifest.content_hash.clone(),
+      data: Arc::clone(&self.data),
+    })
   }
 
   fn page(
@@ -2061,28 +2135,43 @@ impl PinnedHistory {
     request: &HistoryRequest,
     page_limit: usize,
   ) -> Result<ServerMessage, ErrorCode> {
-    if self.expired() || request.snapshot_id != self.manifest.snapshot_id {
+    if !self.accepts(&request.snapshot_id) {
       return Ok(ServerMessage::HistorySnapshotExpired {
         snapshot_id: request.snapshot_id.clone(),
       });
     }
+    let data = if let Some(hash) = &request.baseline_hash {
+      if self
+        .manifest
+        .delta
+        .as_ref()
+        .is_none_or(|delta| &delta.baseline_hash != hash)
+      {
+        return Ok(ServerMessage::HistoryDeltaUnavailable {
+          snapshot_id: request.snapshot_id.clone(),
+        });
+      }
+      self.delta_literals.as_slice()
+    } else {
+      self.data.as_slice()
+    };
     let offset = usize::try_from(request.offset).map_err(|_| ErrorCode::InvalidRequest)?;
-    if offset > self.data.len() || request.max_bytes == 0 {
+    if offset > data.len() || request.max_bytes == 0 {
       return Err(ErrorCode::InvalidRequest);
     }
     let max_bytes = usize::try_from(request.max_bytes)
       .unwrap_or(usize::MAX)
       .min(page_limit);
-    let end = offset.saturating_add(max_bytes).min(self.data.len());
-    if offset <= self.served_end {
+    let end = offset.saturating_add(max_bytes).min(data.len());
+    if request.baseline_hash.is_none() && offset <= self.served_end {
       self.served_end = self.served_end.max(end);
     }
     self.last_access = Instant::now();
     Ok(ServerMessage::HistoryPage {
       snapshot_id: self.manifest.snapshot_id.clone(),
       offset: request.offset,
-      data: self.data[offset..end].to_vec(),
-      next_offset: (end < self.data.len()).then_some(end as u64),
+      data: data[offset..end].to_vec(),
+      next_offset: (end < data.len()).then_some(end as u64),
     })
   }
 }
@@ -2208,10 +2297,11 @@ async fn drive_attachment(
           return Ok(AttachmentExit::Disconnected);
         }
       }
-      incoming = driver.attachment.reader.read_frame::<ClientMessage>() => {
-        let Some(message) = incoming? else {
+      incoming = driver.attachment.reader.read_sized_frame::<ClientMessage>() => {
+        let Some((message, bytes)) = incoming? else {
           return Ok(AttachmentExit::Disconnected);
         };
+        traffic::record_received(&message, bytes);
         if message == ClientMessage::Detach {
           attachment_guard.detach(&mut driver.attachment.writer, driver.deadline).await;
           return Ok(AttachmentExit::Detached);
@@ -2382,23 +2472,10 @@ impl AttachmentDriver {
     if Instant::now() >= self.deadline {
       return Ok(false);
     }
-    if let ClientMessage::PresentationApplied { sequence } = message {
-      if let Err(message) = self.accept_presentation_progress(sequence) {
-        return write_before_deadline(
-          &mut self.attachment.writer,
-          &ServerMessage::Error {
-            code: ErrorCode::InvalidRequest,
-            message: message.into(),
-          },
-          self.deadline,
-        )
-        .await
-        .map(|written| written.is_some());
-      }
-      self.renew_liveness();
-      return self.send_available_output().await;
-    }
     match message {
+      ClientMessage::PresentationApplied { sequence } => {
+        return self.process_presentation_progress(sequence).await;
+      }
       ClientMessage::AcquireLease { lease } => {
         self.renew_liveness();
         return self.process_lease_change(lease, true).await;
@@ -2431,25 +2508,37 @@ impl AttachmentDriver {
         offset,
         max_bytes,
       } => {
-        self.renew_liveness();
-        if self.attachment.pending_history.is_some() {
-          return write_before_deadline(
-            &mut self.attachment.writer,
-            &ServerMessage::Error {
-              code: ErrorCode::InvalidRequest,
-              message: "only one history page request may be pending".into(),
-            },
-            self.deadline,
-          )
-          .await
-          .map(|written| written.is_some());
-        }
-        self.attachment.pending_history = Some(HistoryRequest {
-          snapshot_id,
-          offset,
-          max_bytes,
-        });
-        return Ok(true);
+        return self
+          .queue_history_page(HistoryRequest {
+            snapshot_id,
+            baseline_hash: None,
+            offset,
+            max_bytes,
+          })
+          .await;
+      }
+      ClientMessage::HistoryDeltaRequest {
+        snapshot_id,
+        baseline_hash,
+        offset,
+        max_bytes,
+      } => {
+        return self
+          .queue_history_page(HistoryRequest {
+            snapshot_id,
+            baseline_hash: Some(baseline_hash),
+            offset,
+            max_bytes,
+          })
+          .await;
+      }
+      ClientMessage::HistoryReceived {
+        snapshot_id,
+        content_hash,
+      } => {
+        return self
+          .accept_history_receipt(&snapshot_id, &content_hash)
+          .await;
       }
       _ => {}
     }
@@ -2475,31 +2564,147 @@ impl AttachmentDriver {
     }
   }
 
+  async fn process_presentation_progress(
+    &mut self,
+    sequence: u64,
+  ) -> Result<bool, ConnectionError> {
+    if let Err(message) = self.accept_presentation_progress(sequence) {
+      return write_before_deadline(
+        &mut self.attachment.writer,
+        &ServerMessage::Error {
+          code: ErrorCode::InvalidRequest,
+          message: message.into(),
+        },
+        self.deadline,
+      )
+      .await
+      .map(|written| written.is_some());
+    }
+    self.renew_liveness();
+    self.send_available_output().await
+  }
+
+  async fn reject_incremental_history(&mut self) -> Result<bool, ConnectionError> {
+    write_before_deadline(
+      &mut self.attachment.writer,
+      &ServerMessage::Error {
+        code: ErrorCode::InvalidRequest,
+        message: "incremental history requires contract 1.4.26".into(),
+      },
+      self.deadline,
+    )
+    .await
+    .map(|written| written.is_some())
+  }
+
+  async fn accept_history_receipt(
+    &mut self,
+    snapshot_id: &str,
+    content_hash: &str,
+  ) -> Result<bool, ConnectionError> {
+    if !supports_incremental_history(self.attachment.protocol_version) {
+      return self.reject_incremental_history().await;
+    }
+    if let Some(baseline) = self
+      .attachment
+      .pinned_history
+      .as_mut()
+      .and_then(|history| history.acknowledge(snapshot_id, content_hash))
+    {
+      self.attachment.history_baseline = Some(baseline);
+      self.renew_liveness();
+    }
+    Ok(true)
+  }
+
+  async fn queue_history_page(&mut self, request: HistoryRequest) -> Result<bool, ConnectionError> {
+    if request.baseline_hash.is_some()
+      && !supports_incremental_history(self.attachment.protocol_version)
+    {
+      return self.reject_incremental_history().await;
+    }
+    self.renew_liveness();
+    if self
+      .attachment
+      .pinned_history
+      .as_ref()
+      .is_none_or(|history| !history.accepts(&request.snapshot_id))
+    {
+      // A page for a superseded snapshot cannot occupy the active page slot.
+      // The socket reader can receive the new snapshot's request before the
+      // write turn for an older one.
+      return write_before_deadline(
+        &mut self.attachment.writer,
+        &ServerMessage::HistorySnapshotExpired {
+          snapshot_id: request.snapshot_id,
+        },
+        self.deadline,
+      )
+      .await
+      .map(|written| written.is_some());
+    }
+    if self.attachment.pending_history.is_some() {
+      return write_before_deadline(
+        &mut self.attachment.writer,
+        &ServerMessage::Error {
+          code: ErrorCode::InvalidRequest,
+          message: "only one history page request may be pending".into(),
+        },
+        self.deadline,
+      )
+      .await
+      .map(|written| written.is_some());
+    }
+    self.attachment.pending_history = Some(request);
+    Ok(true)
+  }
+
   async fn send_history_page(&mut self) -> Result<bool, ConnectionError> {
     let Some(request) = self.attachment.pending_history.take() else {
       return Ok(true);
     };
     let protocol_version = self.attachment.protocol_version;
-    let response = self.attachment.pinned_history.as_mut().map_or_else(
-      || {
+    let (response, served_prefix) = if let Some(history) = &mut self.attachment.pinned_history {
+      // Literal offsets belong to the patch, not the full snapshot.
+      let served_prefix = if request.baseline_hash.is_none() {
+        history.served_prefix()
+      } else {
+        0
+      };
+      (
+        history.page(&request, history_page_bytes(protocol_version)),
+        served_prefix,
+      )
+    } else {
+      (
         Ok(ServerMessage::HistorySnapshotExpired {
-          snapshot_id: request.snapshot_id.clone(),
-        })
-      },
-      |history| history.page(&request, history_page_bytes(protocol_version)),
-    );
+          snapshot_id: request.snapshot_id,
+        }),
+        0,
+      )
+    };
     let message = response.unwrap_or_else(|code| ServerMessage::Error {
       message: "invalid history page offset or size".into(),
       code,
     });
-    write_server_before_deadline(
+    let repeated_bytes = match &message {
+      ServerMessage::HistoryPage { offset, data, .. } => served_prefix
+        .saturating_sub(usize::try_from(*offset).unwrap_or(usize::MAX))
+        .min(data.len()),
+      _ => 0,
+    };
+    let written = write_server_before_deadline(
       &mut self.attachment.writer,
       &message,
       protocol_version,
       self.deadline,
     )
-    .await
-    .map(|written| written.is_some())
+    .await?
+    .is_some();
+    if written && repeated_bytes != 0 {
+      traffic::record_history_resend(repeated_bytes);
+    }
+    Ok(written)
   }
 
   fn renew_liveness(&mut self) {
@@ -2609,7 +2814,9 @@ impl AttachmentDriver {
     if self.attachment.pending_checkpoint && self.attachment.in_flight_output.is_empty() {
       let snapshot = self.session.fresh_snapshot()?;
       self.attachment.pending_checkpoint = false;
-      return self.send_checkpoint(snapshot).await;
+      return self
+        .send_checkpoint(snapshot, CheckpointReason::ClientRequest)
+        .await;
     }
 
     let window_bytes = self.attachment.presentation_window_bytes;
@@ -2649,7 +2856,14 @@ impl AttachmentDriver {
         self.attachment.in_flight_output.is_empty(),
       )? {
         Some(LiveDelivery::Output(chunk)) => chunk,
-        Some(LiveDelivery::Checkpoint(snapshot)) => return self.send_checkpoint(*snapshot).await,
+        Some(LiveDelivery::Checkpoint(snapshot)) => {
+          let reason = if self.attachment.sent_sequence < snapshot.journal.earliest_sequence {
+            CheckpointReason::ReplayGap
+          } else {
+            CheckpointReason::GeometryChange
+          };
+          return self.send_checkpoint(*snapshot, reason).await;
+        }
         None => return Ok(true),
       };
       let sequence_end = chunk.sequence_end();
@@ -2678,16 +2892,40 @@ impl AttachmentDriver {
   async fn send_checkpoint(
     &mut self,
     mut snapshot: AttachSnapshot,
+    reason: CheckpointReason,
   ) -> Result<bool, ConnectionError> {
-    let pinned_history = pin_snapshot_history(&mut snapshot, self.attachment.protocol_version)?;
+    let mut pinned_history = pin_snapshot_history(&mut snapshot, self.attachment.protocol_version)?;
+    if let Some(history) = &mut pinned_history
+      && let Some(previous) = &self.attachment.pinned_history
+      && history.manifest.content_hash == previous.manifest.content_hash
+    {
+      history.previously_served_end = previous.served_prefix();
+    }
+    if supports_incremental_history(self.attachment.protocol_version)
+      && let Some(history) = &mut pinned_history
+      && let Some(baseline) = &self.attachment.history_baseline
+    {
+      history.offer_delta(baseline);
+    }
     let checkpoint = snapshot
       .checkpoint
       .expect("replacing snapshot has checkpoint");
     let sequence = checkpoint.sequence;
-    let history = snapshot
+    let mut history = snapshot
       .history
       .expect("replacing snapshot has paired history");
-    let message = ServerMessage::Checkpoint {
+    let inline = if let Some(pinned) = &mut pinned_history
+      && pinned.manifest.delta.is_some()
+    {
+      // The client can reconstruct this tail with the rest of the delta or
+      // use the still-pinned full snapshot when its own baseline changed.
+      let first_line =
+        std::mem::replace(&mut pinned.manifest.first_line, pinned.manifest.total_lines);
+      Some((first_line, std::mem::take(&mut history.lines)))
+    } else {
+      None
+    };
+    let mut message = ServerMessage::Checkpoint {
       checkpoint,
       history: Box::new(history),
       history_manifest: pinned_history
@@ -2695,12 +2933,32 @@ impl AttachmentDriver {
         .map(|history| Box::new(history.manifest.clone())),
       history_gap: snapshot.history_gap,
     };
-    if write_before_deadline(&mut self.attachment.writer, &message, self.deadline)
-      .await?
-      .is_none()
+    let mut written =
+      write_before_deadline(&mut self.attachment.writer, &message, self.deadline).await;
+    if matches!(
+      written,
+      Err(ConnectionError::Codec(CodecError::FrameTooLarge { .. }))
+    ) && let Some((first_line, lines)) = inline
+      && let Some(pinned) = &mut pinned_history
+      && let ServerMessage::Checkpoint {
+        history,
+        history_manifest,
+        ..
+      } = &mut message
     {
+      // An oversize frame is rejected before writing its length prefix, so it
+      // is safe to retry the original full-history checkpoint on this stream.
+      pinned.manifest.first_line = first_line;
+      pinned.manifest.delta = None;
+      pinned.delta_literals = Vec::new();
+      history.lines = lines;
+      *history_manifest = Some(Box::new(pinned.manifest.clone()));
+      written = write_before_deadline(&mut self.attachment.writer, &message, self.deadline).await;
+    }
+    if written?.is_none() {
       return Ok(false);
     }
+    traffic::record_checkpoint(reason);
     self.attachment.pinned_history = pinned_history;
     // The new manifest invalidates the previous transfer. Do not let an
     // obsolete queued request occupy the new snapshot's single page slot.
@@ -2854,7 +3112,7 @@ async fn write_before_deadline<W>(
 where
   W: tokio::io::AsyncWrite + Unpin,
 {
-  match timeout_at(deadline, write_frame(writer, message)).await {
+  match timeout_at(deadline, write_data_frame(writer, message)).await {
     Ok(result) => {
       result?;
       Ok(Some(()))
@@ -2874,7 +3132,7 @@ where
 {
   timeout_at(
     deadline,
-    write_server_frame(writer, message, protocol_version),
+    write_negotiated_frame(writer, message, protocol_version),
   )
   .await
   .ok()
@@ -2895,7 +3153,8 @@ where
   W: tokio::io::AsyncWrite + Unpin,
 {
   let terminal_size_mismatch = snapshot.session.terminal_size != client_terminal_size;
-  write_frame(
+  let includes_checkpoint = snapshot.checkpoint.is_some();
+  write_data_frame(
     writer,
     &ServerMessage::Attached {
       attachment_token,
@@ -2914,6 +3173,9 @@ where
     },
   )
   .await?;
+  if includes_checkpoint {
+    traffic::record_checkpoint(CheckpointReason::InitialAttach);
+  }
   Ok(())
 }
 
@@ -2962,7 +3224,7 @@ where
       let session_history = ctmux_proto::supports_session_statistics(protocol_version)
         .then(|| session.session_history_statistics())
         .flatten();
-      write_frame(
+      write_data_frame(
         writer,
         &ServerMessage::HeartbeatAck {
           nonce,
@@ -3079,7 +3341,7 @@ where
     .await?;
   match result {
     Ok(view) => {
-      write_frame(
+      write_data_frame(
         writer,
         &ServerMessage::ViewSnapshot {
           view: view_for_contract(view, protocol_version),
@@ -3197,7 +3459,7 @@ where
       },
     }
   };
-  write_frame(
+  write_data_frame(
     writer,
     &ServerMessage::PaneResizeResult {
       request_id: request.request_id,
@@ -3290,7 +3552,7 @@ where
         },
       }
     };
-  write_frame(
+  write_data_frame(
     writer,
     &ServerMessage::PaneMoveResult {
       request_id,
@@ -3401,7 +3663,7 @@ async fn send_error<W>(writer: &mut W, code: ErrorCode, message: &str) -> Result
 where
   W: tokio::io::AsyncWrite + Unpin,
 {
-  write_frame(
+  write_data_frame(
     writer,
     &ServerMessage::Error {
       code,
@@ -3449,6 +3711,7 @@ struct ConnectionTracker {
   changed: Arc<Notify>,
   data: AtomicUsize,
   data_changed: Notify,
+  traffic: Arc<traffic::Counters>,
 }
 
 impl ConnectionTracker {
@@ -3619,6 +3882,7 @@ mod tests {
   use ctmux_core::JournalBounds;
   use ctmux_proto::{
     LeaseStatus, MAX_HISTORY_PAGE_BYTES, SessionStatus, TerminalHistoryRow, normalize_history_rows,
+    read_frame,
   };
   use sha2::{Digest, Sha256};
   use tokio::time::timeout;
@@ -3743,6 +4007,7 @@ mod tests {
         .page(
           &HistoryRequest {
             snapshot_id: old.manifest.snapshot_id.clone(),
+            baseline_hash: None,
             offset: 0,
             max_bytes: 5,
           },
@@ -3754,6 +4019,59 @@ mod tests {
       assert!(old.expired());
       assert!(!new.expired());
     }
+  }
+
+  #[test]
+  fn delta_pages_wait_for_acknowledgement_and_allow_full_fallback() {
+    let row = |text: String| TerminalHistoryRow {
+      text,
+      wrapped: false,
+      styles: Vec::new(),
+    };
+    let mut rows = vec![row("baseline ".repeat(128))];
+    let physical = PhysicalHistory::new(rows.clone());
+    let (mut old, _) =
+      PinnedHistory::new(&history_fixture(&rows), &physical, 10_000, true).unwrap();
+    let old_id = old.manifest.snapshot_id.clone();
+    let old_hash = old.manifest.content_hash.clone();
+    assert!(old.acknowledge(&old_id, "stale hash").is_none());
+    assert!(!old.complete());
+    let baseline = old.acknowledge(&old_id, &old_hash).unwrap();
+    assert!(old.complete());
+    assert_eq!(old.served_prefix(), 0);
+
+    rows.push(row("appended".into()));
+    let physical = PhysicalHistory::new(rows.clone());
+    let (mut new, _) =
+      PinnedHistory::new(&history_fixture(&rows), &physical, 10_000, true).unwrap();
+    new.offer_delta(&baseline);
+    let mut request = HistoryRequest {
+      snapshot_id: new.manifest.snapshot_id.clone(),
+      baseline_hash: Some("stale hash".into()),
+      offset: 0,
+      max_bytes: MAX_HISTORY_PAGE_BYTES as u64,
+    };
+    assert!(matches!(
+      new.page(&request, MAX_HISTORY_PAGE_BYTES).unwrap(),
+      ServerMessage::HistoryDeltaUnavailable { snapshot_id } if snapshot_id == request.snapshot_id
+    ));
+    request.baseline_hash = Some(old_hash);
+    let expected_literals = new.data[baseline.data.len()..].to_vec();
+    assert!(matches!(
+      new.page(&request, MAX_HISTORY_PAGE_BYTES).unwrap(),
+      ServerMessage::HistoryPage { data, offset: 0, next_offset: None, .. } if data == expected_literals
+    ));
+    assert_eq!(new.served_prefix(), 0);
+    assert!(!new.complete());
+    let new_hash = new.manifest.content_hash.clone();
+    assert!(new.acknowledge(&old_id, &new_hash).is_none());
+    assert!(new.acknowledge(&request.snapshot_id, &new_hash).is_some());
+    assert!(new.complete());
+    request.baseline_hash = None;
+    assert!(matches!(
+      new.page(&request, MAX_HISTORY_PAGE_BYTES).unwrap(),
+      ServerMessage::HistoryPage { data, offset: 0, next_offset: None, .. } if data == *new.data
+    ));
   }
 
   #[test]
@@ -3859,6 +4177,7 @@ mod tests {
       loop {
         let request = HistoryRequest {
           snapshot_id: pinned.manifest.snapshot_id.clone(),
+          baseline_hash: None,
           offset,
           max_bytes: u64::MAX,
         };
@@ -3911,6 +4230,7 @@ mod tests {
     assert_eq!(pinned.manifest.first_line, 36);
     let mut request = HistoryRequest {
       snapshot_id: pinned.manifest.snapshot_id.clone(),
+      baseline_hash: None,
       offset: 0,
       max_bytes: 1,
     };
@@ -3958,6 +4278,7 @@ mod tests {
       PinnedHistory::new(&history_fixture(&rows), &physical, 10_000, true).unwrap();
     let request = HistoryRequest {
       snapshot_id: pinned.manifest.snapshot_id.clone(),
+      baseline_hash: None,
       offset: pinned.manifest.total_bytes - 1,
       max_bytes: 1,
     };

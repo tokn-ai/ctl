@@ -3,10 +3,91 @@
 use crate::{AttachmentEvent, ClientError};
 use ctl_core::protocol::ProtocolVersion;
 use ctmux_proto::{
-  ClientMessage, MAX_ENCODED_HISTORY_BYTES, TerminalCheckpoint, TerminalHistoryManifest,
-  TerminalHistoryRow, TerminalHistorySnapshot, history_page_bytes, normalize_history_rows,
+  ClientMessage, HistoryDeltaManifest, MAX_ENCODED_HISTORY_BYTES, MAX_HISTORY_DELTA_COPIES,
+  TerminalCheckpoint, TerminalHistoryManifest, TerminalHistoryRow, TerminalHistorySnapshot,
+  history_page_bytes, normalize_history_rows, supports_incremental_history,
 };
 use sha2::{Digest, Sha256};
+use std::{ops::Range, sync::Arc};
+
+pub(crate) struct HistoryBaseline {
+  pub(crate) content_hash: String,
+  pub(crate) bytes: Arc<Vec<u8>>,
+}
+
+struct HistoryDelta {
+  baseline: Arc<Vec<u8>>,
+  baseline_hash: String,
+  literal_bytes: u64,
+  total_bytes: usize,
+  copies: Vec<HistoryCopy>,
+}
+
+struct HistoryCopy {
+  baseline: Range<usize>,
+  target: Range<usize>,
+}
+
+impl HistoryDelta {
+  fn new(
+    manifest: &HistoryDeltaManifest,
+    baseline: &HistoryBaseline,
+    total_bytes: u64,
+  ) -> Option<Self> {
+    if manifest.baseline_hash != baseline.content_hash
+      || manifest.literal_bytes >= total_bytes
+      || manifest.copies.is_empty()
+      || manifest.copies.len() > MAX_HISTORY_DELTA_COPIES
+    {
+      return None;
+    }
+    let total_bytes = usize::try_from(total_bytes).ok()?;
+    let mut covered_bytes = 0;
+    let mut target_end = 0;
+    let mut copies = Vec::with_capacity(manifest.copies.len());
+    for copy in &manifest.copies {
+      let bytes = usize::try_from(copy.bytes).ok()?;
+      let baseline = checked_range(copy.baseline_offset, bytes, baseline.bytes.len())?;
+      let target = checked_range(copy.target_offset, bytes, total_bytes)?;
+      if bytes == 0 || target.start < target_end {
+        return None;
+      }
+      target_end = target.end;
+      covered_bytes += bytes;
+      copies.push(HistoryCopy { baseline, target });
+    }
+    if (total_bytes - covered_bytes) as u64 != manifest.literal_bytes {
+      return None;
+    }
+    Some(Self {
+      baseline: Arc::clone(&baseline.bytes),
+      baseline_hash: baseline.content_hash.clone(),
+      literal_bytes: manifest.literal_bytes,
+      total_bytes,
+      copies,
+    })
+  }
+
+  fn restore(&self, literals: &[u8]) -> Vec<u8> {
+    let mut result = Vec::with_capacity(self.total_bytes);
+    let mut literal_offset = 0;
+    for copy in &self.copies {
+      let gap = copy.target.start - result.len();
+      let next_offset = literal_offset + gap;
+      result.extend_from_slice(&literals[literal_offset..next_offset]);
+      result.extend_from_slice(&self.baseline[copy.baseline.clone()]);
+      literal_offset = next_offset;
+    }
+    result.extend_from_slice(&literals[literal_offset..]);
+    result
+  }
+}
+
+fn checked_range(start: u64, len: usize, bound: usize) -> Option<Range<usize>> {
+  let start = usize::try_from(start).ok()?;
+  let end = start.checked_add(len)?;
+  (end <= bound).then_some(start..end)
+}
 
 pub(crate) struct HistoryTransfer {
   manifest: TerminalHistoryManifest,
@@ -14,7 +95,15 @@ pub(crate) struct HistoryTransfer {
   history: TerminalHistorySnapshot,
   history_gap: bool,
   max_page_bytes: usize,
+  incremental: bool,
+  delta: Option<HistoryDelta>,
   bytes: Vec<u8>,
+}
+
+pub(crate) struct DecodedHistory {
+  bytes: Arc<Vec<u8>>,
+  rows: Vec<TerminalHistoryRow>,
+  lines: Vec<String>,
 }
 
 fn invalid(message: &str) -> ClientError {
@@ -51,6 +140,8 @@ impl HistoryTransfer {
       history,
       history_gap,
       max_page_bytes: history_page_bytes(protocol_version),
+      incremental: supports_incremental_history(protocol_version),
+      delta: None,
       bytes: Vec::new(),
     })
   }
@@ -64,15 +155,50 @@ impl HistoryTransfer {
   }
 
   pub(crate) fn request(&self) -> ClientMessage {
-    ClientMessage::HistoryRequest {
-      snapshot_id: self.manifest.snapshot_id.clone(),
-      offset: self.bytes.len() as u64,
-      max_bytes: self.max_page_bytes as u64,
+    let snapshot_id = self.manifest.snapshot_id.clone();
+    let offset = self.bytes.len() as u64;
+    let max_bytes = self.max_page_bytes as u64;
+    match &self.delta {
+      Some(delta) => ClientMessage::HistoryDeltaRequest {
+        snapshot_id,
+        baseline_hash: delta.baseline_hash.clone(),
+        offset,
+        max_bytes,
+      },
+      None => ClientMessage::HistoryRequest {
+        snapshot_id,
+        offset,
+        max_bytes,
+      },
     }
   }
 
+  pub(crate) fn prefer_delta(&mut self, baseline: &HistoryBaseline) -> bool {
+    if self.incremental
+      && let Some(manifest) = &self.manifest.delta
+    {
+      self.delta = HistoryDelta::new(manifest, baseline, self.manifest.total_bytes);
+    }
+    self.delta.is_some()
+  }
+
+  pub(crate) fn retry_full(&mut self) -> bool {
+    if self.delta.take().is_none() {
+      return false;
+    }
+    self.bytes.clear();
+    true
+  }
+
+  fn transfer_bytes(&self) -> u64 {
+    self
+      .delta
+      .as_ref()
+      .map_or(self.manifest.total_bytes, |delta| delta.literal_bytes)
+  }
+
   pub(crate) fn is_complete(&self) -> bool {
-    self.bytes.len() as u64 == self.manifest.total_bytes
+    self.bytes.len() as u64 == self.transfer_bytes()
   }
 
   pub(crate) fn accept_page(
@@ -81,12 +207,13 @@ impl HistoryTransfer {
     data: &[u8],
     next_offset: Option<u64>,
   ) -> Result<(), ClientError> {
+    let total_bytes = self.transfer_bytes();
     let end = offset.checked_add(data.len() as u64);
     if offset != self.bytes.len() as u64
       || data.len() > self.max_page_bytes
-      || end.is_none_or(|end| end > self.manifest.total_bytes)
+      || end.is_none_or(|end| end > total_bytes)
       || (data.is_empty() && !self.is_complete())
-      || next_offset != end.filter(|end| *end < self.manifest.total_bytes)
+      || next_offset != end.filter(|end| *end < total_bytes)
     {
       return Err(invalid(
         "history page is outside its requested snapshot range",
@@ -100,18 +227,53 @@ impl HistoryTransfer {
     (&self.manifest.content_hash, self.manifest.total_bytes)
   }
 
-  pub(crate) fn finish_cached(mut self, bytes: Vec<u8>) -> Result<AttachmentEvent, ClientError> {
+  pub(crate) fn use_cached_body(&mut self, bytes: Vec<u8>) {
+    self.delta = None;
     self.bytes = bytes;
-    self.finish().map(|(event, _)| event)
   }
 
-  pub(crate) fn finish(mut self) -> Result<(AttachmentEvent, Vec<u8>), ClientError> {
-    if !self.is_complete() || hex::encode(Sha256::digest(&self.bytes)) != self.manifest.content_hash
-    {
+  pub(crate) fn matches_baseline(&self, baseline: &HistoryBaseline) -> bool {
+    self.incremental
+      && self.manifest.content_hash == baseline.content_hash
+      && self.manifest.total_bytes == baseline.bytes.len() as u64
+  }
+
+  pub(crate) fn decode_baseline(
+    &self,
+    baseline: &HistoryBaseline,
+  ) -> Result<DecodedHistory, ClientError> {
+    debug_assert!(self.matches_baseline(baseline));
+    let (rows, lines) = self.decode_rows(&baseline.bytes)?;
+    Ok(DecodedHistory {
+      bytes: Arc::clone(&baseline.bytes),
+      rows,
+      lines,
+    })
+  }
+
+  pub(crate) fn decode(&mut self) -> Result<DecodedHistory, ClientError> {
+    if !self.is_complete() {
+      return Err(invalid("history snapshot is incomplete"));
+    }
+    let reconstructed = self.delta.as_ref().map(|delta| delta.restore(&self.bytes));
+    let encoded = reconstructed.as_deref().unwrap_or(&self.bytes);
+    if hex::encode(Sha256::digest(encoded)) != self.manifest.content_hash {
       return Err(invalid("history snapshot checksum does not match"));
     }
+    let (rows, lines) = self.decode_rows(encoded)?;
+    Ok(DecodedHistory {
+      bytes: Arc::new(reconstructed.unwrap_or_else(|| std::mem::take(&mut self.bytes))),
+      rows,
+      lines,
+    })
+  }
+
+  fn decode_rows(
+    &self,
+    encoded: &[u8],
+  ) -> Result<(Vec<TerminalHistoryRow>, Vec<String>), ClientError> {
     let mut rows = Vec::new();
-    for record in self.bytes.split_inclusive(|byte| *byte == b'\n') {
+    for record in encoded.split_inclusive(|byte| *byte == b'\n') {
       if record.last() != Some(&b'\n') {
         return Err(invalid("history snapshot contains an incomplete record"));
       }
@@ -124,10 +286,18 @@ impl HistoryTransfer {
     if rows.len() as u64 != self.manifest.total_rows {
       return Err(invalid("history snapshot row count does not match"));
     }
-    self.history.lines = normalize_history_rows(&rows);
-    if self.history.lines.len() as u64 != self.manifest.total_lines {
+    let lines = normalize_history_rows(&rows);
+    if lines.len() as u64 != self.manifest.total_lines {
       return Err(invalid("history snapshot line count does not match"));
     }
+    Ok((rows, lines))
+  }
+
+  pub(crate) fn into_synced(
+    mut self,
+    decoded: DecodedHistory,
+  ) -> (AttachmentEvent, HistoryBaseline) {
+    self.history.lines = decoded.lines;
     self.history.retained_bytes = self
       .history
       .lines
@@ -135,17 +305,26 @@ impl HistoryTransfer {
       .map(|line| line.len() as u64 + 1)
       .sum();
     self.history.truncated = self.manifest.truncated;
-    Ok((
+    (
       AttachmentEvent::HistorySynced {
         snapshot_id: self.manifest.snapshot_id,
         checkpoint: self.checkpoint,
         history: self.history,
-        rows,
+        rows: decoded.rows,
         scrollback_limit: self.manifest.scrollback_limit,
         history_gap: self.history_gap || self.manifest.truncated,
       },
-      self.bytes,
-    ))
+      HistoryBaseline {
+        content_hash: self.manifest.content_hash,
+        bytes: decoded.bytes,
+      },
+    )
+  }
+
+  #[cfg(test)]
+  fn finish(mut self) -> Result<(AttachmentEvent, HistoryBaseline), ClientError> {
+    let decoded = self.decode()?;
+    Ok(self.into_synced(decoded))
   }
 }
 
@@ -203,6 +382,7 @@ pub(crate) mod tests {
       truncated: false,
       content_hash: hex::encode(Sha256::digest(&bytes)),
       scrollback_limit: 10_000,
+      delta: None,
     };
     (manifest, checkpoint, history, bytes)
   }
@@ -291,6 +471,88 @@ pub(crate) mod tests {
       HistoryTransfer::new(bad, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
     transfer.accept_page(0, &bytes, None).unwrap();
     assert!(transfer.finish().is_err());
+  }
+
+  #[test]
+  fn mismatching_or_invalid_delta_descriptors_keep_the_full_transfer() {
+    let rows = [
+      TerminalHistoryRow {
+        text: "retained".into(),
+        wrapped: false,
+        styles: Vec::new(),
+      },
+      TerminalHistoryRow {
+        text: "appended".into(),
+        wrapped: false,
+        styles: Vec::new(),
+      },
+    ];
+    let (old, _, _, old_bytes) = fixture(5, "old", &rows[..1]);
+    let baseline = HistoryBaseline {
+      content_hash: old.content_hash,
+      bytes: Arc::new(old_bytes),
+    };
+    let (manifest, checkpoint, history, bytes) = fixture(9, "new", &rows);
+    let copy = ctmux_proto::HistoryDeltaCopy {
+      baseline_offset: 0,
+      target_offset: 0,
+      bytes: baseline.bytes.len() as u64,
+    };
+    let valid = HistoryDeltaManifest {
+      baseline_hash: baseline.content_hash.clone(),
+      literal_bytes: (bytes.len() - baseline.bytes.len()) as u64,
+      copies: vec![copy],
+    };
+    let cases = [
+      (
+        PROTOCOL_VERSION,
+        HistoryDeltaManifest {
+          baseline_hash: "0".repeat(64),
+          ..valid.clone()
+        },
+      ),
+      (
+        PROTOCOL_VERSION,
+        HistoryDeltaManifest {
+          copies: vec![copy, copy],
+          ..valid.clone()
+        },
+      ),
+      (
+        PROTOCOL_VERSION,
+        HistoryDeltaManifest {
+          copies: vec![ctmux_proto::HistoryDeltaCopy {
+            baseline_offset: u64::MAX,
+            ..copy
+          }],
+          ..valid.clone()
+        },
+      ),
+      (ctmux_proto::CONTRACT_V1_4_25, valid),
+    ];
+    for (version, delta) in cases {
+      let mut transfer = HistoryTransfer::new(
+        TerminalHistoryManifest {
+          delta: Some(delta),
+          ..manifest.clone()
+        },
+        checkpoint.clone(),
+        history.clone(),
+        false,
+        version,
+      )
+      .unwrap();
+      assert!(!transfer.prefer_delta(&baseline));
+      assert!(matches!(
+        transfer.request(),
+        ClientMessage::HistoryRequest { offset: 0, .. }
+      ));
+      transfer.accept_page(0, &bytes, None).unwrap();
+      assert!(matches!(
+        transfer.finish().unwrap().0,
+        AttachmentEvent::HistorySynced { rows: actual, .. } if actual == rows
+      ));
+    }
   }
 
   #[test]

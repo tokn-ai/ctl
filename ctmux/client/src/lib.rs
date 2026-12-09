@@ -13,7 +13,8 @@ pub use ctmux_proto::DEFAULT_PRESENTATION_WINDOW_BYTES;
 use ctmux_proto::{
   ClientMessage, CodecError, ErrorCode, FrameReader, LeaseKind, LeaseStatus, ResizeDirection,
   ServerMessage, SessionInfo, ShellState, TerminalCheckpoint, TerminalHistoryManifest,
-  TerminalHistoryRow, TerminalHistorySnapshot, TerminalSize, read_frame, write_frame,
+  TerminalHistoryRow, TerminalHistorySnapshot, TerminalSize, read_frame,
+  supports_incremental_history, write_frame,
 };
 pub use metrics::AttachmentStatistics;
 use std::collections::VecDeque;
@@ -1020,9 +1021,11 @@ pub struct AttachmentController<S> {
   events: mpsc::Sender<AttachmentEvent>,
   initial_checkpoint: Option<CheckpointDelivery>,
   history_transfer: Option<history_sync::HistoryTransfer>,
+  history_baseline: Option<history_sync::HistoryBaseline>,
   pending_history: Option<AttachmentEvent>,
   history_started: bool,
   history_requests: Option<watch::Sender<Option<ClientMessage>>>,
+  history_received: Option<watch::Sender<Option<ClientMessage>>>,
   history_cache: Option<AttachmentHistoryCache>,
   history_cache_lookup: Option<HistoryCacheLookup>,
   history_cache_write: Option<JoinHandle<()>>,
@@ -1332,7 +1335,10 @@ impl<S> AttachmentController<S> {
       .map(|(checkpoint, history)| CheckpointDelivery {
         checkpoint: checkpoint.clone(),
         history: history.clone(),
-        history_manifest: attached.history_manifest.clone(),
+        history_manifest: attached.history_manifest.clone().map(|mut manifest| {
+          manifest.delta = None;
+          manifest
+        }),
         history_gap: attached.history_gap,
         receipt: state.metrics.presentation_received(),
       });
@@ -1379,9 +1385,11 @@ impl<S> AttachmentController<S> {
         events,
         initial_checkpoint,
         history_transfer,
+        history_baseline: None,
         pending_history: None,
         history_started: false,
         history_requests: None,
+        history_received: None,
         history_cache: None,
         history_cache_lookup: None,
         history_cache_write: None,
@@ -1455,7 +1463,10 @@ impl<S> AttachmentController<S> {
     let (writer_status_sender, writer_status_receiver) = mpsc::unbounded_channel();
     let (presentation_progress_sender, presentation_progress_receiver) = watch::channel(None);
     let (history_request_sender, history_request_receiver) = watch::channel(None);
+    let (history_received_sender, history_received_receiver) = watch::channel(None);
     self.history_requests = Some(history_request_sender);
+    self.history_received =
+      supports_incremental_history(self.protocol_version).then_some(history_received_sender);
     let peer_activity = Arc::new(Mutex::new(Instant::now()));
     let reader = read_server_messages(
       reader,
@@ -1475,6 +1486,7 @@ impl<S> AttachmentController<S> {
         commands,
         presentation_progress: presentation_progress_receiver,
         history_requests: history_request_receiver,
+        history_received: history_received_receiver,
         statuses: writer_status_sender,
       },
     );
@@ -1678,6 +1690,15 @@ impl<S> AttachmentController<S> {
         self.expire_history_transfer(&snapshot_id);
         Ok(ControllerAction::Continue)
       }
+      ServerMessage::HistoryDeltaUnavailable { snapshot_id } => {
+        if let Some(transfer) = &mut self.history_transfer
+          && transfer.snapshot_id() == snapshot_id
+          && transfer.retry_full()
+        {
+          self.advance_history_transfer()?;
+        }
+        Ok(ControllerAction::Continue)
+      }
       ServerMessage::PtyGeometryChanged {
         terminal_size,
         observed_sequence,
@@ -1812,15 +1833,19 @@ impl<S> AttachmentController<S> {
     &mut self,
     checkpoint: TerminalCheckpoint,
     history: TerminalHistorySnapshot,
-    history_manifest: Option<TerminalHistoryManifest>,
+    mut history_manifest: Option<TerminalHistoryManifest>,
     history_gap: bool,
     receipt: metrics::PresentationReceipt,
     writer_statuses: &mut mpsc::UnboundedReceiver<WriterStatus>,
   ) -> Result<ControllerAction, ClientError> {
     self.accept_checkpoint(&checkpoint, &history)?;
+    let delta = history_manifest
+      .as_mut()
+      .and_then(|manifest| manifest.delta.take());
     self.history_transfer = history_manifest
       .clone()
-      .map(|manifest| {
+      .map(|mut manifest| {
+        manifest.delta = delta;
         history_sync::HistoryTransfer::new(
           manifest,
           checkpoint.clone(),
@@ -1868,6 +1893,25 @@ impl<S> AttachmentController<S> {
     if self.history_cache_lookup.is_some() {
       return Ok(());
     }
+    if let Some((transfer, baseline)) = self
+      .history_transfer
+      .as_mut()
+      .zip(self.history_baseline.as_ref())
+    {
+      // Use the verified in-memory history before consulting the disk.
+      if transfer.matches_baseline(baseline) {
+        let decoded = transfer.decode_baseline(baseline)?;
+        let transfer = self
+          .history_transfer
+          .take()
+          .expect("matching transfer exists");
+        self.publish_history(transfer, decoded, false);
+        return Ok(());
+      }
+      if transfer.prefer_delta(baseline) {
+        return self.advance_history_transfer();
+      }
+    }
     if let Some(cache) = self.history_cache.clone()
       && let Some(transfer) = self
         .history_transfer
@@ -1909,11 +1953,13 @@ impl<S> AttachmentController<S> {
       };
     }
     if let Some(bytes) = cached {
-      let transfer = self
+      let mut transfer = self
         .history_transfer
         .take()
         .expect("cache hit has a transfer");
-      self.pending_history = Some(transfer.finish_cached(bytes)?);
+      transfer.use_cached_body(bytes);
+      let decoded = transfer.decode()?;
+      self.publish_history(transfer, decoded, false);
       Ok(())
     } else {
       self.advance_history_transfer()
@@ -1921,39 +1967,60 @@ impl<S> AttachmentController<S> {
   }
 
   fn advance_history_transfer(&mut self) -> Result<(), ClientError> {
-    if self
-      .history_transfer
-      .as_ref()
-      .is_some_and(history_sync::HistoryTransfer::is_complete)
-    {
-      let transfer = self
-        .history_transfer
-        .take()
-        .expect("complete history transfer exists");
-      self.queue_history_request(None);
-      let (event, bytes) = transfer.finish()?;
-      self.pending_history = Some(event);
-      if let Some(cache) = self.history_cache.clone()
-        && self
-          .history_cache_write
-          .as_ref()
-          .is_none_or(JoinHandle::is_finished)
-      {
-        self.history_cache_write = Some(tokio::task::spawn_blocking(move || {
-          let _ = cache
-            .store
-            .save(&cache.session_id, &cache.terminal_id, &bytes);
-        }));
+    let Some(mut transfer) = self.history_transfer.take() else {
+      return Ok(());
+    };
+    if transfer.is_complete() {
+      match transfer.decode() {
+        Ok(decoded) => {
+          self.publish_history(transfer, decoded, true);
+          return Ok(());
+        }
+        Err(_) if transfer.retry_full() => {}
+        Err(error) => return Err(error),
       }
-    } else {
-      self.queue_history_request(
-        self
-          .history_transfer
-          .as_ref()
-          .map(history_sync::HistoryTransfer::request),
-      );
     }
+    self.queue_history_request(Some(transfer.request()));
+    self.history_transfer = Some(transfer);
     Ok(())
+  }
+
+  fn publish_history(
+    &mut self,
+    transfer: history_sync::HistoryTransfer,
+    decoded: history_sync::DecodedHistory,
+    persist: bool,
+  ) {
+    self.queue_history_request(None);
+    // Acknowledgement is separate from page requests, which can be replaced
+    // by a new checkpoint. It also completes cache hits and empty deltas.
+    let snapshot_id = self
+      .history_received
+      .as_ref()
+      .map(|_| transfer.snapshot_id().to_owned());
+    let (event, baseline) = transfer.into_synced(decoded);
+    if persist
+      && let Some(cache) = self.history_cache.clone()
+      && self
+        .history_cache_write
+        .as_ref()
+        .is_none_or(JoinHandle::is_finished)
+    {
+      let bytes = Arc::clone(&baseline.bytes);
+      self.history_cache_write = Some(tokio::task::spawn_blocking(move || {
+        let _ = cache
+          .store
+          .save(&cache.session_id, &cache.terminal_id, &bytes);
+      }));
+    }
+    if let Some((received, snapshot_id)) = self.history_received.as_ref().zip(snapshot_id) {
+      received.send_replace(Some(ClientMessage::HistoryReceived {
+        snapshot_id,
+        content_hash: baseline.content_hash.clone(),
+      }));
+      self.history_baseline = Some(baseline);
+    }
+    self.pending_history = Some(event);
   }
 
   fn process_history_page(
@@ -1972,7 +2039,11 @@ impl<S> AttachmentController<S> {
       // flight. Those pages never become part of the new projection.
       return Ok(ControllerAction::Continue);
     };
-    transfer.accept_page(offset, data, next_offset)?;
+    if let Err(error) = transfer.accept_page(offset, data, next_offset)
+      && !transfer.retry_full()
+    {
+      return Err(error);
+    }
     self.advance_history_transfer()?;
     Ok(ControllerAction::Continue)
   }
@@ -2411,6 +2482,7 @@ struct AttachmentWriterChannels {
   commands: mpsc::Receiver<AttachmentCommand>,
   presentation_progress: watch::Receiver<Option<u64>>,
   history_requests: watch::Receiver<Option<ClientMessage>>,
+  history_received: watch::Receiver<Option<ClientMessage>>,
   statuses: mpsc::UnboundedSender<WriterStatus>,
 }
 
@@ -2425,6 +2497,17 @@ async fn writer_failure(statuses: &mut mpsc::UnboundedReceiver<WriterStatus>) ->
       Some(WriterStatus::ConnectionClosed) | None => return std::future::pending().await,
     }
   }
+}
+
+async fn next_history_message(
+  channel: &mut watch::Receiver<Option<ClientMessage>>,
+) -> ClientMessage {
+  while channel.changed().await.is_ok() {
+    if let Some(message) = channel.borrow_and_update().clone() {
+      return message;
+    }
+  }
+  std::future::pending().await
 }
 
 async fn drive_attachment_writer<W>(
@@ -2444,7 +2527,6 @@ async fn drive_attachment_writer<W>(
   heartbeats.set_missed_tick_behavior(MissedTickBehavior::Delay);
   let mut heartbeat_nonce = 0_u64;
   let mut presentation_progress_open = true;
-  let mut history_requests_open = true;
   let mut resize_after_layout_reacquire = options.reacquire_layout_lease
     && options.resize_after_layout_reacquire.is_some()
     && !state.lease_status(LeaseKind::Layout).owned_by_client;
@@ -2489,6 +2571,15 @@ async fn drive_attachment_writer<W>(
           Err(error) => break WriterStatus::Fatal(error),
         }
       }
+      // A checkpoint requested by the consumer of HistorySynced should
+      // see the verified history as its baseline on the daemon.
+      message = next_history_message(&mut channels.history_received) => {
+        match send_attachment_message(&mut writer, &message).await {
+          Ok(true) => {}
+          Ok(false) => break WriterStatus::ConnectionClosed,
+          Err(error) => break WriterStatus::Fatal(error),
+        }
+      }
       command = channels.commands.recv() => {
         match command {
           Some(AttachmentCommand::Detach) | None => {
@@ -2507,18 +2598,11 @@ async fn drive_attachment_writer<W>(
           }
         }
       }
-      changed = channels.history_requests.changed(), if history_requests_open => {
-        if changed.is_err() {
-          history_requests_open = false;
-          continue;
-        }
-        let message = channels.history_requests.borrow_and_update().clone();
-        if let Some(message) = message {
-          match send_attachment_message(&mut writer, &message).await {
-            Ok(true) => {}
-            Ok(false) => break WriterStatus::ConnectionClosed,
-            Err(error) => break WriterStatus::Fatal(error),
-          }
+      message = next_history_message(&mut channels.history_requests) => {
+        match send_attachment_message(&mut writer, &message).await {
+          Ok(true) => {}
+          Ok(false) => break WriterStatus::ConnectionClosed,
+          Err(error) => break WriterStatus::Fatal(error),
         }
       }
     }
@@ -5050,6 +5134,8 @@ mod tests {
     .unwrap();
     assert!(matches!(next_attachment_event(&mut events).await,
       AttachmentEvent::HistorySynced { snapshot_id, rows, .. } if snapshot_id == "new" && rows == new_rows));
+    assert!(matches!(next_client_message(&mut daemon).await,
+      ClientMessage::HistoryReceived { snapshot_id, .. } if snapshot_id == "new"));
     assert!(
       tokio::time::timeout(
         Duration::from_millis(10),
@@ -5059,6 +5145,194 @@ mod tests {
       .is_err(),
       "obsolete expiration requested another checkpoint"
     );
+    drop(daemon);
+    runner.await.unwrap().unwrap();
+  }
+
+  async fn send_history_page(
+    stream: &mut tokio::io::DuplexStream,
+    snapshot_id: &str,
+    data: Vec<u8>,
+  ) {
+    write_frame(
+      stream,
+      &ServerMessage::HistoryPage {
+        snapshot_id: snapshot_id.into(),
+        offset: 0,
+        data,
+        next_offset: None,
+      },
+    )
+    .await
+    .unwrap();
+  }
+
+  async fn offer_history_checkpoint(
+    stream: &mut tokio::io::DuplexStream,
+    control: &AttachmentControl,
+    events: &mut AttachmentEvents,
+    snapshot_id: &str,
+    rows: &[TerminalHistoryRow],
+    baseline: Option<(&str, usize)>,
+  ) -> (String, Vec<u8>) {
+    let (mut manifest, checkpoint, history, bytes) =
+      history_sync::tests::fixture(5, snapshot_id, rows);
+    let content_hash = manifest.content_hash.clone();
+    manifest.delta =
+      baseline.map(
+        |(baseline_hash, baseline_length)| ctmux_proto::HistoryDeltaManifest {
+          baseline_hash: baseline_hash.into(),
+          literal_bytes: (bytes.len() - baseline_length) as u64,
+          copies: vec![ctmux_proto::HistoryDeltaCopy {
+            baseline_offset: 0,
+            target_offset: 0,
+            bytes: baseline_length as u64,
+          }],
+        },
+      );
+    write_frame(
+      stream,
+      &ServerMessage::Checkpoint {
+        checkpoint,
+        history: Box::new(history),
+        history_manifest: Some(Box::new(manifest)),
+        history_gap: false,
+      },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(next_attachment_event(events).await,
+      AttachmentEvent::Checkpoint { history_manifest: Some(manifest), .. }
+        if manifest.snapshot_id == snapshot_id && manifest.delta.is_none()));
+    control.acknowledge_checkpoint(5).await.unwrap();
+    assert_eq!(
+      next_client_message(stream).await,
+      ClientMessage::PresentationApplied { sequence: 5 },
+    );
+    (content_hash, bytes)
+  }
+
+  async fn expect_delta_request(
+    daemon: &mut tokio::io::DuplexStream,
+    expected_id: &str,
+    expected_hash: &str,
+  ) {
+    assert!(matches!(next_client_message(daemon).await,
+      ClientMessage::HistoryDeltaRequest { snapshot_id, baseline_hash, offset: 0, .. }
+        if snapshot_id == expected_id && baseline_hash == expected_hash));
+  }
+
+  async fn expect_received_history(
+    daemon: &mut tokio::io::DuplexStream,
+    events: &mut AttachmentEvents,
+    expected_id: &str,
+    expected_hash: &str,
+    expected_rows: &[TerminalHistoryRow],
+  ) {
+    assert!(matches!(next_attachment_event(events).await,
+      AttachmentEvent::HistorySynced { snapshot_id, rows, .. }
+        if snapshot_id == expected_id && rows == expected_rows));
+    assert_eq!(
+      next_client_message(daemon).await,
+      ClientMessage::HistoryReceived {
+        snapshot_id: expected_id.into(),
+        content_hash: expected_hash.into()
+      },
+    );
+  }
+
+  #[tokio::test]
+  async fn incremental_history_retains_verified_baselines_and_falls_back_to_full_pages() {
+    let mut rows = vec![TerminalHistoryRow {
+      styles: vec![ctmux_proto::TerminalHistoryStyleSpan {
+        start: 0,
+        length: 1,
+        style: ctmux_proto::TerminalStyle {
+          bold: true,
+          ..ctmux_proto::TerminalStyle::default()
+        },
+      }],
+      text: "界".into(),
+      wrapped: false,
+    }];
+    let (attached, old_bytes) = paged_attachment(5, "initial", &rows);
+    let initial_hash = attached
+      .history_manifest
+      .as_ref()
+      .unwrap()
+      .content_hash
+      .clone();
+    let (client, mut daemon) = tokio::io::duplex(4096);
+    let (controller, control, mut events) =
+      AttachmentController::new(client, &attached, controller_options()).unwrap();
+    let runner = tokio::spawn(controller.run());
+    assert!(matches!(
+      next_attachment_event(&mut events).await,
+      AttachmentEvent::Checkpoint { .. }
+    ));
+    control.acknowledge_checkpoint(5).await.unwrap();
+    expect_history_request(&mut daemon, "initial", 5).await;
+    send_history_page(&mut daemon, "initial", old_bytes.clone()).await;
+    assert!(matches!(next_attachment_event(&mut events).await,
+      AttachmentEvent::HistorySynced { rows: actual, .. } if actual == rows));
+    control.request_checkpoint().await.unwrap();
+    assert_eq!(
+      next_client_message(&mut daemon).await,
+      ClientMessage::HistoryReceived {
+        snapshot_id: "initial".into(),
+        content_hash: initial_hash.clone()
+      }
+    );
+    assert_eq!(
+      next_client_message(&mut daemon).await,
+      ClientMessage::RequestCheckpoint
+    );
+
+    let mut history_hash = initial_hash;
+    let mut history_len = old_bytes.len();
+    for name in ["delta", "unavailable", "corrupt"] {
+      rows.push(TerminalHistoryRow {
+        styles: Vec::new(),
+        text: name.into(),
+        wrapped: false,
+      });
+      let (hash, body) = offer_history_checkpoint(
+        &mut daemon,
+        &control,
+        &mut events,
+        name,
+        &rows,
+        Some((&history_hash, history_len)),
+      )
+      .await;
+      expect_delta_request(&mut daemon, name, &history_hash).await;
+      let literal = &body[history_len..];
+      history_len = body.len();
+      history_hash = hash;
+      match name {
+        "delta" => send_history_page(&mut daemon, name, literal.to_vec()).await,
+        "unavailable" => write_frame(
+          &mut daemon,
+          &ServerMessage::HistoryDeltaUnavailable {
+            snapshot_id: name.into(),
+          },
+        )
+        .await
+        .unwrap(),
+        "corrupt" => send_history_page(&mut daemon, name, vec![b'x'; literal.len()]).await,
+        _ => unreachable!(),
+      }
+      if name != "delta" {
+        assert!(matches!(next_client_message(&mut daemon).await,
+          ClientMessage::HistoryRequest { snapshot_id, offset: 0, .. } if snapshot_id == name));
+        assert!(events.try_recv().is_err());
+        send_history_page(&mut daemon, name, body).await;
+      }
+      expect_received_history(&mut daemon, &mut events, name, &history_hash, &rows).await;
+    }
+    offer_history_checkpoint(&mut daemon, &control, &mut events, "unchanged", &rows, None).await;
+    expect_received_history(&mut daemon, &mut events, "unchanged", &history_hash, &rows).await;
+
     drop(daemon);
     runner.await.unwrap().unwrap();
   }

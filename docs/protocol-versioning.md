@@ -1142,3 +1142,25 @@ existing behavior. `ctmux_control` stays at `1.1.3` (build 3). The private
 hotreload checkpoint carries durable history cursors and pending rows. An
 image that writes those cursors requires an incoming image that can read them.
 See [read-only archives](ctmux-protocol.md#read-only-archives-in-1425).
+
+## Ctmuxd data frame statistics
+
+`ctmux_control` advances from `1.1.3` (build 3) to `1.1.4` (build 4).
+The owner-only `get_frame_statistics` request returns `frame_statistics`
+with cumulative counts and encoded bytes by data frame type, reasons for
+checkpoints, and repeated history bytes. Clients negotiate `1.1.4` before
+requesting statistics. Older control contracts retain their operations.
+The `ctmux` data contract remains at `1.4.25` (build 25), including support
+for the previously published major-1 contracts.
+See [data frame statistics](ctmux-local-control.md#data-frame-statistics-114).
+
+## Incremental ctmux history
+
+`ctmux` advances from `1.4.25` (build 25) to `1.4.26` (build 26).
+History manifests can carry a delta against the last acknowledged scrollback
+on an attachment. The new `history_delta_request` reuses binary history pages
+to fetch changed bytes. `history_received` confirms verified history and
+`history_delta_unavailable` allows a full transfer of the same snapshot.
+Earlier major-1 contracts retain their existing history transfer.
+`ctmux_control` stays at `1.1.4` (build 4).
+See [incremental history](ctmux-protocol.md#incremental-history-in-1426).

@@ -1,6 +1,6 @@
 use super::{
   ARCHIVE_CHUNK_BYTES, CodecError, ProtocolVersion, ServerMessage, history_page_bytes,
-  supports_session_archive, uses_binary_server_frames, write_frame, write_frame_parts,
+  supports_session_archive, uses_binary_server_frames, write_frame_parts, write_sized_frame,
 };
 use tokio::io::AsyncWrite;
 
@@ -24,6 +24,24 @@ pub async fn write_server_frame<W>(
 where
   W: AsyncWrite + Unpin,
 {
+  write_sized_server_frame(writer, message, version)
+    .await
+    .map(|_| ())
+}
+
+/// Writes a server frame with the selected contract and returns its encoded byte length,
+/// including the length prefix.
+///
+/// # Errors
+/// Returns an error when encoding, writing, or flushing fails.
+pub async fn write_sized_server_frame<W>(
+  writer: &mut W,
+  message: &ServerMessage,
+  version: ProtocolVersion,
+) -> Result<usize, CodecError>
+where
+  W: AsyncWrite + Unpin,
+{
   if let ServerMessage::ArchiveChunk { data } = message {
     if !supports_session_archive(version) {
       return Err(CodecError::InvalidBinaryFrame(
@@ -35,7 +53,7 @@ where
     return write_frame_parts(writer, &mut prefix, data).await;
   }
   if !uses_binary_server_frames(version) {
-    return write_frame(writer, message).await;
+    return write_sized_frame(writer, message).await;
   }
 
   match message {
@@ -81,7 +99,7 @@ where
       prefix[15..prefix_len].copy_from_slice(snapshot_id.as_bytes());
       write_frame_parts(writer, &mut prefix[..prefix_len], data).await
     }
-    _ => write_frame(writer, message).await,
+    _ => write_sized_frame(writer, message).await,
   }
 }
 
@@ -195,7 +213,10 @@ fn history_next_offset(
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::{CONTRACT_V1_3_23, CONTRACT_V1_4_24, FrameReader, MAX_FRAME_SIZE, read_server_frame};
+  use crate::{
+    CONTRACT_V1_3_23, CONTRACT_V1_4_24, CONTRACT_V1_4_25, FrameReader, MAX_FRAME_SIZE,
+    read_server_frame, read_sized_frame, write_frame,
+  };
   use tokio::io::{AsyncWriteExt, duplex};
 
   #[tokio::test]
@@ -206,9 +227,10 @@ mod tests {
       data: vec![0, 27, 128, 255],
     };
     let mut binary = Vec::new();
-    write_server_frame(&mut binary, &output, CONTRACT_V1_4_24)
+    let binary_size = write_sized_server_frame(&mut binary, &output, CONTRACT_V1_4_24)
       .await
       .unwrap();
+    assert_eq!(binary_size, binary.len());
     assert_eq!(
       binary,
       [0, 0, 0, 13, 1, 1, 2, 3, 4, 5, 6, 7, 8, 0, 27, 128, 255]
@@ -227,10 +249,15 @@ mod tests {
     let mut json = Vec::new();
     write_frame(&mut json, &output).await.unwrap();
     let mut legacy = Vec::new();
-    write_server_frame(&mut legacy, &output, CONTRACT_V1_3_23)
+    let legacy_size = write_sized_server_frame(&mut legacy, &output, CONTRACT_V1_3_23)
       .await
       .unwrap();
+    assert_eq!(legacy_size, legacy.len());
     assert_eq!(legacy, json);
+    assert_eq!(
+      read_sized_frame(&mut legacy.as_slice()).await.unwrap(),
+      Some((output.clone(), legacy_size))
+    );
     for version in [CONTRACT_V1_3_23, CONTRACT_V1_4_24] {
       assert_eq!(
         read_server_frame(&mut legacy.as_slice(), version)
@@ -258,9 +285,10 @@ mod tests {
       next_offset: None,
     };
     let mut bytes = Vec::new();
-    write_server_frame(&mut bytes, &page, CONTRACT_V1_4_24)
+    let page_size = write_sized_server_frame(&mut bytes, &page, CONTRACT_V1_4_24)
       .await
       .unwrap();
+    assert_eq!(page_size, bytes.len());
     assert_eq!(bytes.len(), 4 + 11 + 2 + 65_536);
     assert_eq!(
       bytes[..19],
@@ -284,6 +312,19 @@ mod tests {
       reader.read_server_frame(CONTRACT_V1_4_24).await.unwrap(),
       None
     );
+  }
+
+  #[tokio::test]
+  async fn sized_archive_frame_counts_the_binary_tag_and_length_prefix() {
+    let chunk = ServerMessage::ArchiveChunk {
+      data: vec![0, 128, 255],
+    };
+    let mut encoded = Vec::new();
+    let byte_count = write_sized_server_frame(&mut encoded, &chunk, CONTRACT_V1_4_25)
+      .await
+      .unwrap();
+    assert_eq!(byte_count, encoded.len());
+    assert_eq!(encoded, [0, 0, 0, 4, ARCHIVE_CHUNK_TAG, 0, 128, 255]);
   }
 
   #[test]

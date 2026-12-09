@@ -1166,6 +1166,7 @@ mod tests {
       scrollback_limit: u64::MAX,
       truncated: true,
       content_hash: "a".repeat(64),
+      delta: None,
     });
     let json = serde_json::to_value(dto).unwrap();
     for field in [

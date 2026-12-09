@@ -48,6 +48,32 @@ error { code, message }
 Contract 1.0.1 error codes are `invalid_request`, `protocol_version_mismatch`,
 `restart_unsupported`, `restart_in_progress`, and `internal`.
 
+## Data frame statistics (1.1.4)
+
+Run `ctmuxd --frame-statistics` on the daemon's host to query the selected
+owner. Pass `--socket PATH` to select a different data endpoint. The command
+uses the existing control listener and does not start a daemon.
+
+After negotiating `1.1.4` or later, send `get_frame_statistics`. The
+`frame_statistics` reply carries a `statistics` object.
+
+- `uptime_ms` measures elapsed time since these counters started. Counters
+  reset when the daemon starts, including after hotreload.
+- `received` and `sent` map data frame types to `frames` and `bytes`. They count
+  fully decoded incoming frames and fully written outgoing frames, including
+  each four-byte length prefix. Types with zero traffic may be omitted.
+- `checkpoint_reasons` counts successfully sent checkpoints from
+  `client_request`, `replay_gap`, and `geometry_change`. `initial_attach` counts
+  checkpoints embedded in `attached` replies, including resumes that need one.
+- `repeated_history_pages` counts pages containing any previously sent history
+  bytes. `repeated_history_payload_bytes` counts just the overlap with the
+  previously served contiguous prefix, within a snapshot or across consecutive
+  unexpired, hash-identical snapshots on the same connection.
+
+Compare two samples of the same running daemon for rates. Counters are sampled
+independently while traffic continues. The reply contains only aggregate
+counts and elapsed time.
+
 ## Coordinated restart semantics
 
 The GUI preflights the control handshake while its current attachment remains

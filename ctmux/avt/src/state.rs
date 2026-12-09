@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::io::{self, BufRead, Write};
 
 use crate::parser::ParserState;
 use crate::terminal::state::TerminalState;
@@ -26,6 +27,35 @@ impl VtState {
     /// Format version of this checkpoint, independent of the ctmux wire protocol.
     pub fn version(&self) -> u32 {
         self.version
+    }
+
+    /// Writes both buffer grids as ASCII-framed UTF-8 text and then removes
+    /// their lines from the checkpoint. Serializing the remaining state with
+    /// serde preserves the buffer metadata for [`Self::read_compact_buffers`].
+    ///
+    /// # Errors
+    /// Returns an error if the state exceeds default import limits, violates an
+    /// emulator invariant, or the writer fails. The state is unchanged on error.
+    pub fn write_compact_buffers(&mut self, writer: impl Write) -> io::Result<()> {
+        self.validate(&StateLimits::default())
+            .map_err(io::Error::other)?;
+        self.terminal.write_compact_buffers(writer)
+    }
+
+    /// Restores both grids from the start of the reader using the checkpoint's
+    /// existing buffer metadata. Bytes after the second grid remain unread.
+    ///
+    /// # Errors
+    /// Returns an error for nonempty grids, invalid or oversized input, or an
+    /// I/O failure. The checkpoint is unchanged on error.
+    pub fn read_compact_buffers(
+        &mut self,
+        reader: impl BufRead,
+        limits: &StateLimits,
+    ) -> io::Result<()> {
+        validate_version("vt", self.version, VT_STATE_VERSION).map_err(io::Error::other)?;
+        self.parser.validate().map_err(io::Error::other)?;
+        self.terminal.read_compact_buffers(reader, limits)
     }
 
     pub(crate) fn new(parser: ParserState, terminal: TerminalState) -> Self {

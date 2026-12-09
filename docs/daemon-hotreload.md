@@ -61,6 +61,29 @@ recover, interactive ctlup can offer a restart. The user must type confirmation
 before the original daemon stops its jobs. Noninteractive and JSON invocations
 report the hotreload failure.
 
+## Large pane checkpoints
+
+The legacy handoff limits each serialized pane to 64 MiB and the entire
+checkpoint to 256 MiB. These bounds limit temporary file and memory use during
+staging and restore. The legacy JSON includes an object for every retained
+emulator cell, so a pane with ordinary dimensions and several thousand rows
+of scrollback can reach the encoded size limit.
+
+When the verified replacement supports the compact private handoff, the
+running daemon writes length-framed pane sections. Terminal grids use ASCII
+records and literal UTF-8 text. A style applies until the next change. Long
+runs of blanks are stored as counts, and trailing default blanks are implicit
+in the row width. Styled blanks and wide characters retain their original
+appearance and occupancy. Retained history text, checkpoint payloads, and
+PTY journal bytes are framed separately from the JSON metadata. The reader
+bounds each section before allocation and restores one pane at a time. The
+running daemon verifies the terminal and descriptor state before exec.
+
+The replacement can read either private format. For a replacement with only
+legacy support, the running daemon stages the legacy format. A daemon running
+the legacy writer still applies its original limits when handing off to a
+newer executable.
+
 ## Agreed behavior
 
 The user allows a brief automatic reconnect between clients and the daemon.

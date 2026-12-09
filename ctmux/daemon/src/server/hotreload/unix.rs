@@ -1,10 +1,12 @@
 use super::{Control, Job};
+use crate::COMPACT_HANDOFF_MARKER;
 use crate::handoff_file::{HandoffFile, read_inherited};
 use crate::server::{
   ConnectionTracker, DaemonConfig, DaemonEndpoints, DaemonError, EndpointStartupLock,
   RestartCoordinator, SessionManager, SocketGuard, attachment_liveness, daemon_runtime,
   endpoint_startup_lock_path, send_local_control_error, serve_with_workspace,
 };
+use crate::session::handoff::HandoffEncoding;
 use crate::workspace_runtime::{Workspace, report_unavailable};
 use ctl_core::{
   executable::PreparedExecutable,
@@ -26,11 +28,14 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 use std::os::unix::net::UnixListener as StdListener;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
+use tokio::io::AsyncReadExt as _;
 use tokio::net::UnixListener;
 use tokio::time::{Instant, timeout, timeout_at};
 
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(5);
+const FORMAT_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -107,6 +112,7 @@ struct Candidate {
   path: PathBuf,
   identity: ExecutableIdentity,
   lease: Option<Lease>,
+  handoff_encoding: HandoffEncoding,
 }
 
 #[derive(PartialEq, Eq)]
@@ -204,11 +210,16 @@ impl Candidate {
     if prepared.path != path || prepared.sha256_hex() != request.sha256 {
       return Err(invalid("ctmuxd handoff candidate changed after selection"));
     }
-    let candidate = Self {
+    let mut candidate = Self {
       path,
       identity,
       lease,
+      handoff_encoding: HandoffEncoding::Legacy,
     };
+    candidate.revalidate()?;
+    if supports_compact_handoff(&candidate.path).await {
+      candidate.handoff_encoding = HandoffEncoding::Compact;
+    }
     candidate.revalidate()?;
     Ok(candidate)
   }
@@ -219,6 +230,34 @@ impl Candidate {
     }
     Ok(())
   }
+}
+
+async fn supports_compact_handoff(path: &Path) -> bool {
+  timeout(FORMAT_PROBE_TIMEOUT, async {
+    let mut child = tokio::process::Command::new(path)
+      .arg("--internal-handoff-format")
+      .env_remove("CTLD_ASKPASS")
+      .env_remove("CTLD_IDENTITY_ASKPASS")
+      .stdin(Stdio::null())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::null())
+      .kill_on_drop(true)
+      .spawn()?;
+    let limit = COMPACT_HANDOFF_MARKER.len() + 1;
+    let mut stdout = child
+      .stdout
+      .take()
+      .ok_or_else(|| io::Error::other("missing ctmuxd handoff format response"))?
+      .take(limit as u64);
+    let mut response = Vec::with_capacity(limit);
+    stdout.read_to_end(&mut response).await?;
+    if response != COMPACT_HANDOFF_MARKER.as_bytes() {
+      return Ok::<_, io::Error>(false);
+    }
+    Ok(child.wait().await?.success())
+  })
+  .await
+  .is_ok_and(|result| result.is_ok_and(|supported| supported))
 }
 
 pub(in crate::server) async fn activate(
@@ -431,6 +470,7 @@ impl Cut {
     } = self;
     let result = sessions.with_staged_handoff(
       deadline.saturating_duration_since(Instant::now()),
+      candidate.handoff_encoding,
       |staged| {
         let mut file = HandoffFile::new(runtime_directory(&config.socket_path)?)?;
         file.write_header(Bootstrap {

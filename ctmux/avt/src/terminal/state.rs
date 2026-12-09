@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::io::{self, BufRead, Write};
 
 use super::{BufferType, Cursor, CursorKeysMode, DirtyLines, SavedCtx, Terminal};
-use crate::buffer::state::BufferState;
+use crate::buffer::state::{compact, BufferState};
 use crate::charset::Charset;
 use crate::pen::Pen;
 use crate::state::{
@@ -38,6 +39,24 @@ pub(crate) struct TerminalState {
 }
 
 impl TerminalState {
+    pub(crate) fn write_compact_buffers(&mut self, writer: impl Write) -> io::Result<()> {
+        compact::write_buffers(writer, &mut self.buffer, &mut self.other_buffer)
+    }
+
+    pub(crate) fn read_compact_buffers(
+        &mut self,
+        reader: impl BufRead,
+        limits: &StateLimits,
+    ) -> io::Result<()> {
+        compact::read_buffers(reader, &mut self.buffer, &mut self.other_buffer, limits)?;
+        if let Err(error) = self.validate(limits) {
+            self.buffer.clear_lines();
+            self.other_buffer.clear_lines();
+            return Err(io::Error::other(error));
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate(&self, limits: &StateLimits) -> Result<(), StateError> {
         validate_size(self.cols, self.rows, limits)?;
         validate_scrollback_limit(self.scrollback_limit, limits)?;

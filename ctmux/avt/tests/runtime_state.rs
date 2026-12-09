@@ -507,3 +507,91 @@ fn restore_limits_reject_valid_state_that_exceeds_the_callers_budget() {
     }
     assert!(Vt::from_state_with_limits(state, StateLimits::default()).is_ok());
 }
+
+#[test]
+fn compact_buffers_restore_both_grids_and_leave_following_bytes_unread() {
+    let mut original = terminal(false, Some(20));
+    original.feed_str(
+        "123456789012wrap\r\n\x1b[1;3;38;2;17;34;51mred 界\r\nnext\
+         \x1b[0m\r\n\x1b[4Ggap\r\n\x1b[48;5;123m   \x1b[2K\
+         \x1b[?1049h\x1b[2;4;34m画 alternate\x1b[2;3H\x1b7\x1b[?1006",
+    );
+    let _ = original.resize(19, 7);
+    let expected = original.export_state();
+    let mut metadata = expected.clone();
+    let mut grids = Vec::new();
+    metadata.write_compact_buffers(&mut grids).unwrap();
+    assert!(grids.windows(4).any(|window| window == b"skip"));
+    assert!(grids.windows(8).any(|window| window == b"wrapped\n"));
+    let serialized = serde_json::to_value(&metadata).unwrap();
+    assert_eq!(serialized["terminal"]["buffer"]["lines"], json!([]));
+    assert_eq!(serialized["terminal"]["other_buffer"]["lines"], json!([]));
+
+    let mut metadata: VtState = serde_json::from_value(serialized).unwrap();
+    grids.extend_from_slice(b"following section");
+    let mut input = grids.as_slice();
+    metadata
+        .read_compact_buffers(&mut input, &StateLimits::default())
+        .unwrap();
+    assert_eq!(input, b"following section");
+    assert_eq!(metadata, expected);
+    let mut restored = Vt::from_state(metadata).unwrap();
+    feed_both(
+        &mut original,
+        &mut restored,
+        "h\x1b8続\x1b[?1049l\r\ncontinued",
+    );
+}
+
+#[test]
+fn compact_buffers_keep_same_style_text_contiguous_across_rows() {
+    let mut original = Vt::builder().size(512, 4).scrollback_limit(100).build();
+    let text = "joined words ".repeat(19) + "done";
+    let lines = format!("{text}\r\n").repeat(80);
+    let input = format!("\x1b[1;38;5;123;48;2;4;6;8m{lines}");
+    original.feed_str(&input);
+    let expected = original.export_state();
+    let mut metadata = expected.clone();
+    let mut grids = Vec::new();
+    metadata.write_compact_buffers(&mut grids).unwrap();
+    let grids = std::str::from_utf8(&grids).unwrap();
+    assert_eq!(grids.matches("style ").count(), 1);
+    assert_eq!(grids.matches(&text).count(), 80);
+    assert!(grids.contains(&format!("spaces {}\n", 512 - text.len())));
+    assert!(
+        grids.len() <= 80 * (text.len() + 32) + 130,
+        "compact grid uses {} bytes",
+        grids.len()
+    );
+    metadata
+        .read_compact_buffers(grids.as_bytes(), &StateLimits::default())
+        .unwrap();
+    assert_eq!(metadata, expected);
+}
+
+#[test]
+fn compact_buffers_enforce_line_and_text_bounds_without_installing_partial_grids() {
+    let mut metadata = terminal(false, Some(8)).export_state();
+    let mut grids = Vec::new();
+    metadata.write_compact_buffers(&mut grids).unwrap();
+    let stripped = metadata.clone();
+    let limits = StateLimits {
+        max_cells: 119,
+        ..StateLimits::default()
+    };
+    let mut input = grids.as_slice();
+    assert!(metadata.read_compact_buffers(&mut input, &limits).is_err());
+    assert!(input.starts_with(b"row\n"));
+
+    for invalid in [
+        b"grid 5 5\nrow\ntext 49\n".as_slice(),
+        b"grid 5 5\nrow\nskip 12\ntext 1\nx\n",
+        b"grid 5 5\nrow\nskip 11\ntext 3\n\xe7\x95\x8c\n",
+        &grids[..grids.len() - 1],
+    ] {
+        assert!(metadata
+            .read_compact_buffers(invalid, &StateLimits::default())
+            .is_err());
+        assert_eq!(metadata, stripped);
+    }
+}

@@ -62,6 +62,26 @@ while IFS= read -r line; do
 done
 "#;
 
+const LARGE_HISTORY_SHELL: &str = r#"
+stty -echo -echonl -opost || exit 90
+printf '%s\n' "$$" > shell.pid.tmp
+mv shell.pid.tmp shell.pid || exit 92
+while IFS= read -r line; do
+  case "$line" in
+    seed)
+      row=1
+      while [ "$row" -le 5500 ]; do
+        printf '\033[38;2;140;160;180mretained-row-%04d\033[0m\r\n' "$row"
+        row=$((row + 1))
+      done
+      printf 'bulk-history-ready\r\n'
+      ;;
+    finish) exit 37 ;;
+    *) printf 'original-shell:%s\r\n' "$line" ;;
+  esac
+done
+"#;
+
 #[tokio::test]
 async fn production_hotreload_resumes_the_original_shell_and_transport_state() {
   let mut fixture = Fixture::start().unwrap();
@@ -69,6 +89,21 @@ async fn production_hotreload_resumes_the_original_shell_and_transport_state() {
   assert!(
     matches!(result, Ok(Ok(()))),
     "ctmuxd hotreload fixture failed: {result:?}\n{}",
+    fs::read_to_string(fixture.directory.0.join("daemon.log")).unwrap()
+  );
+}
+
+#[tokio::test]
+async fn production_hotreload_preserves_a_pane_with_large_styled_scrollback() {
+  let mut fixture = Fixture::start().unwrap();
+  let result = timeout(
+    Duration::from_secs(60),
+    exercise_large_history(&mut fixture),
+  )
+  .await;
+  assert!(
+    matches!(result, Ok(Ok(()))),
+    "ctmuxd large history hotreload failed: {result:?}\n{}",
     fs::read_to_string(fixture.directory.0.join("daemon.log")).unwrap()
   );
 }
@@ -280,6 +315,144 @@ async fn exercise(fixture: &mut Fixture) -> TestResult {
         .starts_with(b".handoff-")
     );
   }
+  Ok(())
+}
+
+async fn exercise_large_history(fixture: &mut Fixture) -> TestResult {
+  let socket = fixture.directory.0.join("s");
+  let client = Client::new(socket.clone());
+  let before = fixture.wait_for_control(&client).await?;
+  let size = TerminalSize {
+    columns: 120,
+    rows: 36,
+    ..TerminalSize::default()
+  };
+  let session = create_session(&socket, &fixture.directory.0, &size, LARGE_HISTORY_SHELL).await?;
+  let shell = fixture.remember_shell().await?;
+  let (mut stream, token, mut sequence) = attach(&socket, &session.terminal_id, &size).await?;
+  applied(&mut stream, sequence).await?;
+  input(&mut stream, b"seed\n").await?;
+  drain_bulk_output(&mut stream, &mut sequence).await?;
+
+  let candidate = fixture.directory.0.join("replacement");
+  fs::copy(env!("CARGO_BIN_EXE_ctmuxd"), &candidate)?;
+  let expected = PreparedExecutable::prepare(candidate.clone(), &[]).await?;
+  let receipt = client
+    .prepare_hotreload(candidate, &expected.info, &expected.sha256_hex())
+    .await?
+    .activate()
+    .await?;
+  assert_eq!(receipt.pid, before.pid);
+  assert_eq!(receipt.instance_id, before.instance_id);
+  assert_eq!(receipt.generation, before.generation + 1);
+  assert_eq!(birth_identity(shell.pid)?, shell);
+  expect_transport_closed(&mut stream).await?;
+
+  assert_large_scrollback(&socket, &session.terminal_id, size.clone()).await?;
+  let mut stream = resume(&socket, &session.terminal_id, size, &token, sequence).await?;
+  input(&mut stream, b"after\n").await?;
+  expect_output(&mut stream, &mut sequence, b"original-shell:after\r\n").await?;
+  applied(&mut stream, sequence).await?;
+  input(&mut stream, b"finish\n").await?;
+  assert!(matches!(
+    event(&mut stream).await?,
+    Some(ServerMessage::SessionEnded {
+      exit_code: Some(37),
+      ..
+    })
+  ));
+  drop(stream);
+  fixture.wait_for_exit().await
+}
+
+async fn drain_bulk_output(stream: &mut Stream, sequence: &mut u64) -> TestResult {
+  let marker = b"bulk-history-ready\r\n";
+  let mut tail = Vec::new();
+  while !tail.ends_with(marker) {
+    let Some(ServerMessage::Output {
+      sequence_start,
+      sequence_end,
+      data,
+    }) = event(stream).await?
+    else {
+      return Err("bulk history stopped before the shell's ready marker".into());
+    };
+    assert_eq!(sequence_start, *sequence);
+    *sequence = sequence_end;
+    tail.extend(data);
+    if tail.len() > marker.len() {
+      let remove = tail.len() - marker.len();
+      drop(tail.drain(..remove));
+    }
+    applied(stream, *sequence).await?;
+  }
+  Ok(())
+}
+
+async fn assert_large_scrollback(socket: &Path, pane: &str, size: TerminalSize) -> TestResult {
+  let mut observer = open(socket).await?;
+  write_frame(
+    &mut observer,
+    &ClientMessage::AttachSession {
+      session: pane.into(),
+      resume_from: None,
+      terminal_size: size,
+      request_input_lease: false,
+      request_layout_lease: false,
+      request_command_line: false,
+      request_running_command: false,
+      presentation_window_bytes: DEFAULT_PRESENTATION_WINDOW_BYTES,
+    },
+  )
+  .await?;
+  let Some(ServerMessage::Attached {
+    history_manifest: Some(manifest),
+    replay_from,
+    ..
+  }) = event(&mut observer).await?
+  else {
+    return Err("successor did not provide the pane's scrollback".into());
+  };
+  assert!(manifest.total_rows >= 5_400);
+  applied(&mut observer, replay_from).await?;
+  write_frame(
+    &mut observer,
+    &ClientMessage::HistoryRequest {
+      snapshot_id: manifest.snapshot_id.clone(),
+      offset: 0,
+      max_bytes: 4096,
+    },
+  )
+  .await?;
+  let Some(ServerMessage::HistoryPage {
+    snapshot_id,
+    offset: 0,
+    data,
+    ..
+  }) = event(&mut observer).await?
+  else {
+    return Err("successor did not send the pane's history page".into());
+  };
+  assert_eq!(snapshot_id, manifest.snapshot_id);
+  let first = data
+    .split(|byte| *byte == b'\n')
+    .find(|line| line.starts_with(b"{\"text\":\"retained-row-0001"))
+    .ok_or("successor lost the earliest row")?;
+  let first: ctmux_proto::TerminalHistoryRow = serde_json::from_slice(first)?;
+  assert_eq!(first.text.trim_end_matches(' '), "retained-row-0001");
+  assert_eq!(
+    first.styles.first().and_then(|span| span.style.foreground),
+    Some(ctmux_proto::TerminalColor::Rgb {
+      red: 140,
+      green: 160,
+      blue: 180
+    })
+  );
+  write_frame(&mut observer, &ClientMessage::Detach).await?;
+  assert!(matches!(
+    event(&mut observer).await?,
+    Some(ServerMessage::Detached)
+  ));
   Ok(())
 }
 

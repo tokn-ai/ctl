@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use super::{COMPACT_LENGTH_BYTES, take_compact_bytes};
 use super::{CheckpointError, CheckpointLimits, SavedTerminal, VERSION};
 use crate::session::TerminalState;
 use ctmux_core::mouse::{ModifyOtherKeys, MouseEncoding};
@@ -34,6 +36,21 @@ fn restore(terminal: &TerminalState) -> TerminalState {
       .unwrap(),
     bytes,
   );
+  #[cfg(unix)]
+  {
+    let compact = terminal
+      .encode_compact_runtime_checkpoint(limits())
+      .unwrap();
+    let compact_restored =
+      TerminalState::decode_compact_runtime_checkpoint(&compact, limits()).unwrap();
+    assert_equivalent(terminal, &compact_restored);
+    assert_eq!(
+      compact_restored
+        .encode_runtime_checkpoint(MAX_ENCODED_BYTES)
+        .unwrap(),
+      bytes,
+    );
+  }
   restored
 }
 
@@ -307,6 +324,115 @@ fn encode_and_decode_enforce_the_byte_limit() {
     state.encode_runtime_checkpoint(MAX_ENCODED_BYTES).unwrap(),
     original
   );
+}
+
+#[cfg(unix)]
+#[test]
+fn compact_checkpoint_preserves_styled_state_under_the_encoded_limit() {
+  let mut state = TerminalState::new(size(20, 3), 128, 1024);
+  state.append_output(
+    b"raw-history-only\r\nnew\r\n\x1b[1;38;2;10;20;30mwide \xe7\x95\x8c\r\n\x1b[?1006",
+    CHECKPOINT_EVERY_WRITE,
+  );
+  let json = state.encode_runtime_checkpoint(MAX_ENCODED_BYTES).unwrap();
+  let compact = state.encode_compact_runtime_checkpoint(limits()).unwrap();
+  assert!(compact.len() < json.len() / 2);
+  let mut metadata = compact.as_slice();
+  let raw = take_compact_bytes(&mut metadata).unwrap();
+  let text = b"raw-history-only";
+  assert!(raw.windows(text.len()).any(|window| window == text));
+  assert!(!metadata.windows(text.len()).any(|window| window == text));
+  assert!(raw.windows(4).any(|window| window == b"\x1b[1;"));
+  assert_eq!(
+    serde_json::from_slice::<SavedTerminal>(metadata)
+      .unwrap()
+      .delivery
+      .checkpoint
+      .payload,
+    b"",
+  );
+  let exact_limit = CheckpointLimits {
+    max_encoded_bytes: compact.len(),
+    ..limits()
+  };
+  assert_eq!(
+    state
+      .encode_compact_runtime_checkpoint(exact_limit)
+      .unwrap(),
+    compact
+  );
+  let mut restored =
+    TerminalState::decode_compact_runtime_checkpoint(&compact, exact_limit).unwrap();
+  assert_equivalent(&state, &restored);
+  assert_eq!(
+    restored
+      .encode_runtime_checkpoint(MAX_ENCODED_BYTES)
+      .unwrap(),
+    json
+  );
+  let too_small = CheckpointLimits {
+    max_encoded_bytes: compact.len() - 1,
+    ..limits()
+  };
+  assert!(matches!(
+    state.encode_compact_runtime_checkpoint(too_small),
+    Err(CheckpointError::EncodedLimit(limit)) if limit == too_small.max_encoded_bytes
+  ));
+  assert!(matches!(
+    TerminalState::decode_compact_runtime_checkpoint(&compact, too_small),
+    Err(CheckpointError::EncodedLimit(limit)) if limit == too_small.max_encoded_bytes
+  ));
+  let small_journal = CheckpointLimits {
+    max_journal_bytes: 127,
+    ..limits()
+  };
+  assert!(
+    state
+      .encode_compact_runtime_checkpoint(small_journal)
+      .is_err()
+  );
+  assert!(TerminalState::decode_compact_runtime_checkpoint(&compact, small_journal).is_err());
+  append_both(
+    &mut state,
+    &mut restored,
+    b"h\r\nsuffix",
+    CHECKPOINT_EVERY_WRITE,
+  );
+}
+
+#[cfg(unix)]
+#[test]
+fn compact_checkpoint_rejects_malformed_content() {
+  let state = TerminalState::new(size(10, 2), 128, 1024);
+  let mut compact = state.encode_compact_runtime_checkpoint(limits()).unwrap();
+  let (prefix, _) = compact.split_first_chunk::<COMPACT_LENGTH_BYTES>().unwrap();
+  let length = u32::from_be_bytes(*prefix);
+  assert!(matches!(
+    TerminalState::decode_compact_runtime_checkpoint(
+      &compact[..COMPACT_LENGTH_BYTES - 1],
+      limits()
+    ),
+    Err(CheckpointError::Invalid("missing compact content length"))
+  ));
+  assert!(matches!(
+    TerminalState::decode_compact_runtime_checkpoint(&compact[..COMPACT_LENGTH_BYTES], limits()),
+    Err(CheckpointError::Invalid("truncated compact content"))
+  ));
+  let content_end = COMPACT_LENGTH_BYTES + length as usize;
+  let mut metadata: serde_json::Value = serde_json::from_slice(&compact[content_end..]).unwrap();
+  metadata["pending_input"] = serde_json::json!([255]);
+  let mut hidden_content = compact[..content_end].to_vec();
+  serde_json::to_writer(&mut hidden_content, &metadata).unwrap();
+  assert!(matches!(
+    TerminalState::decode_compact_runtime_checkpoint(&hidden_content, limits()),
+    Err(CheckpointError::Invalid("compact content in JSON metadata"))
+  ));
+  compact.insert(content_end, b'x');
+  compact[..COMPACT_LENGTH_BYTES].copy_from_slice(&(length + 1).to_be_bytes());
+  assert!(matches!(
+    TerminalState::decode_compact_runtime_checkpoint(&compact, limits()),
+    Err(CheckpointError::Invalid("trailing compact content"))
+  ));
 }
 
 #[test]

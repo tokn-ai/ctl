@@ -3,7 +3,10 @@ use ctl_taskd::{DaemonConfig, default_data_directory, socket_path};
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
-#[command(version, about = "Per-user managed task daemon")]
+#[command(
+  version = ctl_core::version_with_build_date!(),
+  about = "Per-user managed task daemon"
+)]
 struct Arguments {
   /// Print component version/build/protocol metadata without starting the daemon.
   #[arg(long)]
@@ -27,7 +30,8 @@ fn main() {
     let info = ctl_core::embedded_component_info!("ctl-taskd", &ctl_taskd::COMPONENT_CONTRACTS);
     println!(
       "{}",
-      serde_json::to_string(&info).expect("component metadata serializes")
+      serde_json::to_string(&info.with_build_date(env!("CTL_BUILT_AT")))
+        .expect("component metadata serializes")
     );
     return;
   }

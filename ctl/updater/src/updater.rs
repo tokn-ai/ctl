@@ -78,7 +78,7 @@ pub(crate) fn main() {
     return;
   }
   if matches!(arguments.command, Command::ComponentInfo) {
-    if let Err(error) = crate::component_info::print() {
+    if let Err(error) = crate::component_info::print_with_build_date(env!("CTL_BUILT_AT")) {
       eprintln!("ctlup: {error}");
       std::process::exit(1);
     }

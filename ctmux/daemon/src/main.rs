@@ -4,7 +4,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 #[derive(Debug, Parser)]
-#[command(version, about = "Persistent local terminal session daemon")]
+#[command(
+  version = ctl_core::version_with_build_date!(),
+  about = "Persistent local terminal session daemon"
+)]
 #[cfg_attr(
   any(target_os = "linux", target_os = "macos"),
   expect(
@@ -63,7 +66,8 @@ fn main() {
     let info = ctl_core::embedded_component_info!("ctmuxd", &ctmux_ipc::COMPONENT_CONTRACTS);
     println!(
       "{}",
-      serde_json::to_string(&info).expect("component metadata serializes")
+      serde_json::to_string(&info.with_build_date(env!("CTL_BUILT_AT")))
+        .expect("component metadata serializes")
     );
     return;
   }

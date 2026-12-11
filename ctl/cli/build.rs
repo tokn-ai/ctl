@@ -1,4 +1,5 @@
 fn main() {
+  ctl_core::build_timestamp::emit();
   ctl_core::ctld_bundle_build::write(std::path::Path::new("ctl/cli"));
 
   println!("cargo:rustc-check-cfg=cfg(ctl_repository_tui_tests)");

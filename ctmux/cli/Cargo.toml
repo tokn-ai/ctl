@@ -19,6 +19,9 @@ path = "src/lib.rs"
 name = "ctmux"
 path = "src/main.rs"
 
+[build-dependencies]
+ctl-core = { workspace = true, features = ["build-timestamp"] }
+
 [dependencies]
 ctl-core = { workspace = true, features = ["bundles"] }
 serde_json.workspace = true

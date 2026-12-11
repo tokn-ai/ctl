@@ -1,5 +1,7 @@
 //! Shared foundations for ctl and ctmux components.
 
+#[cfg(feature = "build-timestamp")]
+pub mod build_timestamp;
 #[path = "bundles/layout.rs"]
 pub mod bundle_layout;
 #[cfg(all(feature = "bundles", any(unix, windows)))]

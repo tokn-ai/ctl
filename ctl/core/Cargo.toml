@@ -30,6 +30,7 @@ uuid = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true }
 
 [features]
+build-timestamp = ["dep:time"]
 presence = ["dep:uuid", "dep:rustix", "dep:serde_json", "rustix/system"]
 development = ["dep:hex", "dep:sha2"]
 ctld-bundle-build = ["development", "dep:serde_json", "dep:rustix"]

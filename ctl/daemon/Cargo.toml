@@ -44,6 +44,9 @@ security-framework = { version = "3.7", features = ["OSX_10_15"] }
 [lints]
 workspace = true
 
+[build-dependencies]
+ctl-core = { workspace = true, features = ["build-timestamp"] }
+
 [dev-dependencies]
 ctl-core = { workspace = true, features = ["test-fixtures"] }
 tokio = { workspace = true, features = ["test-util"] }

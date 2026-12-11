@@ -6,6 +6,19 @@ use serde::{Deserialize, Serialize};
 #[doc(hidden)]
 pub mod embedded;
 
+/// Formats the calling executable package's version and build date.
+#[macro_export]
+macro_rules! version_with_build_date {
+  () => {
+    concat!(
+      env!("CARGO_PKG_VERSION"),
+      " (built ",
+      env!("CTL_BUILT_AT"),
+      ")"
+    )
+  };
+}
+
 /// A protocol advertisement shared by runtime metadata and cross-build inspection.
 #[derive(Clone, Copy)]
 pub struct ProtocolContract {
@@ -130,6 +143,21 @@ impl ComponentInfo {
     Self {
       build: build_info(),
       protocols: contracts.iter().map(|contract| contract.info()).collect(),
+    }
+  }
+
+  /// Adds the timestamp to local executable queries without changing component identity.
+  #[must_use]
+  pub fn with_build_date<'a>(&'a self, built_at: &'a str) -> impl Serialize + 'a {
+    #[derive(Serialize)]
+    struct ExecutableInfo<'a> {
+      #[serde(flatten)]
+      component: &'a ComponentInfo,
+      built_at: &'a str,
+    }
+    ExecutableInfo {
+      component: self,
+      built_at,
     }
   }
 

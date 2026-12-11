@@ -19,7 +19,19 @@ pub const CONTRACTS: [ProtocolContract; 13] = ProtocolContract::join(&[
 /// Returns an error if the metadata cannot be serialized or written.
 pub fn print() -> io::Result<()> {
   let component = ComponentInfo::from_contracts(&CONTRACTS);
+  print_json(&component)
+}
+
+/// Writes component metadata and the calling executable's build date as JSON.
+/// # Errors
+/// Returns an error if the metadata cannot be serialized or written.
+pub fn print_with_build_date(built_at: &str) -> io::Result<()> {
+  let component = ComponentInfo::from_contracts(&CONTRACTS);
+  print_json(&component.with_build_date(built_at))
+}
+
+fn print_json(component: &impl serde::Serialize) -> io::Result<()> {
   let mut output = io::stdout().lock();
-  serde_json::to_writer(&mut output, &component)?;
+  serde_json::to_writer(&mut output, component)?;
   writeln!(output)
 }

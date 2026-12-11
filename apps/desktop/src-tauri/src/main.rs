@@ -2,5 +2,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-  ctmux_app_lib::run();
+  match std::env::args_os().nth(1).as_deref() {
+    Some(flag) if flag == "--version" || flag == "-V" => {
+      let build = ctmux_app_lib::DesktopBuildInfo::current();
+      println!("ctmux-app {} (built {})", build.version, build.built_at);
+    }
+    Some(flag) if flag == "--build-info" => {
+      let build = ctmux_app_lib::DesktopBuildInfo::current();
+      println!(
+        "{}",
+        serde_json::to_string(&build).expect("desktop build metadata serializes")
+      );
+    }
+    _ => ctmux_app_lib::run(),
+  }
 }

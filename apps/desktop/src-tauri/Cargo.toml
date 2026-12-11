@@ -13,7 +13,7 @@ name = "ctmux_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-ctl-core = { workspace = true, features = ["development"] }
+ctl-core = { workspace = true, features = ["development", "build-timestamp"] }
 tauri-build = { version = "2.7.6", features = [] }
 
 [dependencies]
@@ -41,6 +41,7 @@ hex.workspace = true
 sha2.workspace = true
 tauri = { version = "2.12.7", features = [] }
 thiserror.workspace = true
+time.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 zeroize.workspace = true

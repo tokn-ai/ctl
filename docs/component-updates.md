@@ -64,6 +64,16 @@ contract versions.
 `ctlup` installs and updates complete builds. `ctl` and `ctmux` perform runtime
 operations. The desktop uses the same Rust installation engine as `ctlup`.
 
+`--version` shows the executable's embedded UTC build date. The runtime and
+updater expose the same date as `built_at` in `--component-info` JSON.
+`ctlup --version` uses SemVer build metadata so older desktops can read it,
+and `ctlup -V` prints the short version. The desktop shows the date in About
+and exposes it through `ctmux-app --build-info`.
+Release jobs pass the workflow run's creation time in `CTL_BUILD_EPOCH` for
+every target and retry. This sets the executable timestamp without changing
+native dependency build inputs. Local builds can set `CTL_BUILD_EPOCH` or
+`SOURCE_DATE_EPOCH`, in Unix seconds, and otherwise use the build clock.
+
 Each channel selects one publication containing complete bundles for its
 installed targets. A target component contains `ctl`, `ctmux`, `ctl-agent`,
 `ctmuxd`, `ctl-taskd`, and `ctld`. Each account selects one native bundle for

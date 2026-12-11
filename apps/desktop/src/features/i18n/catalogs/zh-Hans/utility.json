@@ -93,6 +93,7 @@
   "about.current": "当前",
   "about.current_protocol": "当前协议",
   "about.desktop": "桌面应用",
+  "about.desktop_built_at": "构建于 {time}",
   "about.updater": "更新程序",
   "about.updater_not_installed": "未安装",
   "about.desktop_sha_unavailable": "SHA 不可用",

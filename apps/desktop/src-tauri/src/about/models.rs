@@ -7,15 +7,19 @@ pub struct DesktopBuildInfo {
   pub version: &'static str,
   pub channel: &'static str,
   pub source_revision: Option<&'static str>,
+  pub built_at: &'static str,
 }
 
 impl DesktopBuildInfo {
+  /// Returns metadata embedded when this desktop executable was built.
+  #[must_use]
   pub fn current() -> Self {
     let revision = env!("CTMUX_SOURCE_REVISION");
     Self {
       version: env!("CARGO_PKG_VERSION"),
       channel: env!("CTMUX_DESKTOP_BUILD_CHANNEL"),
       source_revision: (!revision.is_empty()).then_some(revision),
+      built_at: env!("CTL_BUILT_AT"),
     }
   }
 }

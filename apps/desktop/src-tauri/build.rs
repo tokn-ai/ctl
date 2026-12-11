@@ -9,6 +9,10 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+  ctl_core::build_timestamp::emit();
+  if std::path::Path::new("../dist").is_dir() {
+    println!("cargo:rerun-if-changed=../dist");
+  }
   println!("cargo:rerun-if-env-changed=CTL_DESKTOP_BUILD_CHANNEL");
   // A locally compiled app can follow the nightly update feed. Record how the
   // executable was built independently of that default and of ctlup selection.

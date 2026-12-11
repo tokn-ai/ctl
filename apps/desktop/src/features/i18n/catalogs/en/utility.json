@@ -93,6 +93,7 @@
   "about.current": "Current",
   "about.current_protocol": "Current protocol",
   "about.desktop": "Desktop application",
+  "about.desktop_built_at": "Built {time}",
   "about.updater": "Updater",
   "about.updater_not_installed": "Not installed",
   "about.desktop_sha_unavailable": "SHA unavailable",

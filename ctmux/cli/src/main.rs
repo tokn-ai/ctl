@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[derive(Debug, Parser)]
 #[command(
   name = "ctmux",
-  version,
+  version = ctl_core::version_with_build_date!(),
   about = "Persistent terminal sessions with a tmux-style interface"
 )]
 struct Arguments {
@@ -26,7 +26,8 @@ struct Arguments {
 
 #[tokio::main]
 async fn main() {
-  let _installation = if std::env::args_os().any(|argument| argument == "--component-info") {
+  let arguments = Arguments::parse();
+  let _installation = if arguments.component_info {
     None
   } else {
     ctl_core::installations::lease_current_executable().unwrap_or_else(|error| {
@@ -34,7 +35,7 @@ async fn main() {
       std::process::exit(1);
     })
   };
-  if let Err(error) = run(Arguments::parse()).await {
+  if let Err(error) = run(arguments).await {
     eprintln!("ctmux: {error}");
     std::process::exit(1);
   }
@@ -43,7 +44,10 @@ async fn main() {
 async fn run(arguments: Arguments) -> ctmux_tui::Result<()> {
   if arguments.component_info {
     let info = ctl_core::embedded_component_info!("ctmux", &ctmux_ipc::COMPONENT_CONTRACTS);
-    println!("{}", serde_json::to_string(&info)?);
+    println!(
+      "{}",
+      serde_json::to_string(&info.with_build_date(env!("CTL_BUILT_AT")))?
+    );
     return Ok(());
   }
   let socket = arguments.socket.unwrap_or_else(ctmux_ipc::socket_path);

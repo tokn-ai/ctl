@@ -7,7 +7,7 @@ use tokio::io::AsyncReadExt as _;
 
 #[derive(Debug, Parser)]
 #[command(
-  version,
+  version = ctl_core::version_with_build_date!(),
   arg_required_else_help = true,
   args_conflicts_with_subcommands = true,
   about = "SSH remote-command gateway for ctl services"
@@ -66,7 +66,10 @@ async fn main() {
 async fn run(arguments: Arguments) -> Result<(), MainError> {
   if arguments.component_info {
     let info = ctl_core::embedded_component_info!("ctl-agent", &ctl_agent::COMPONENT_CONTRACTS);
-    println!("{}", serde_json::to_string(&info)?);
+    println!(
+      "{}",
+      serde_json::to_string(&info.with_build_date(env!("CTL_BUILT_AT")))?
+    );
     return Ok(());
   }
   let _installation = ctl_core::installations::lease_current_executable()?;

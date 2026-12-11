@@ -6,6 +6,7 @@ use std::{ffi::OsString, path::PathBuf};
 #[command(
   name = "ctlup",
   version,
+  long_version = env!("CTLUP_VERSION"),
   about = "Install and update ctl without restarting running services"
 )]
 pub(super) struct Arguments {

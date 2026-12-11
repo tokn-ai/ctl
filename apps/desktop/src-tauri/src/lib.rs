@@ -34,6 +34,8 @@ mod transport;
 mod vpn;
 mod workspace;
 
+pub use about::DesktopBuildInfo;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager as _;

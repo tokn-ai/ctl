@@ -358,7 +358,18 @@ fn parse_binary_info(output: &[u8], component: &str) -> Result<ComponentVersionI
 
 pub(super) fn reported_binary_version(output: &[u8], component: &str) -> Result<String, String> {
   let text = std::str::from_utf8(output).map_err(|_| "Invalid helper version text")?;
-  let mut fields = text.split_whitespace();
+  let version_line = if let Some((version, stamp)) = text.trim().split_once(" (built ") {
+    let stamp = stamp.strip_suffix(')').ok_or("Invalid helper build date")?;
+    if !stamp.ends_with('Z')
+      || time::OffsetDateTime::parse(stamp, &time::format_description::well_known::Rfc3339).is_err()
+    {
+      return Err("Invalid helper build date".into());
+    }
+    version
+  } else {
+    text
+  };
+  let mut fields = version_line.split_whitespace();
   let name = fields.next();
   let version = fields.next().ok_or("Missing helper version")?;
   if name != Some(component) || fields.next().is_some() || semver::Version::parse(version).is_err()
@@ -513,15 +524,22 @@ mod tests {
   }
 
   #[test]
-  fn legacy_versions_are_only_accepted_for_the_expected_component() {
+  fn versions_with_and_without_build_dates_require_the_expected_component() {
     assert_eq!(
       reported_binary_version(b"ctmuxd 0.1.0\n", "ctmuxd").unwrap(),
       "0.1.0"
     );
+    assert_eq!(
+      reported_binary_version(b"ctmuxd 0.1.0 (built 2026-12-11T07:31:00Z)\n", "ctmuxd").unwrap(),
+      "0.1.0"
+    );
     for output in [
       b"ctld 0.1.0".as_slice(),
+      b"ctld 0.1.0 (built 2026-12-11T07:31:00Z)",
       b"ctmuxd invalid",
       b"ctmuxd 0.1.0 trailing",
+      b"ctmuxd 0.1.0 (built 2026-02-30T07:31:00Z)",
+      b"ctmuxd 0.1.0 (built 2026-12-11T07:31:00Z) trailing",
     ] {
       assert!(reported_binary_version(output, "ctmuxd").is_err());
     }

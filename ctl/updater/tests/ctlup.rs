@@ -467,6 +467,32 @@ fn passive_status_and_metadata_do_not_prepare_an_installation() {
   assert!(output.status.success());
   let info: ComponentInfo = serde_json::from_slice(&output.stdout).unwrap();
   assert!(info.is_valid());
+  let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+  let built_at = metadata["built_at"].as_str().unwrap();
+  let stamp =
+    time::OffsetDateTime::parse(built_at, &time::format_description::well_known::Rfc3339).unwrap();
+  assert!(stamp.offset().is_utc());
+  let output = home.command(&["--version"]).output().unwrap();
+  assert!(output.status.success());
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    format!(
+      "ctlup {}{}built.{}\n",
+      info.build.version,
+      if info.build.version.contains('+') {
+        '.'
+      } else {
+        '+'
+      },
+      built_at.replace(':', "")
+    )
+  );
+  let output = home.command(&["-V"]).output().unwrap();
+  assert!(output.status.success());
+  assert_eq!(
+    String::from_utf8(output.stdout).unwrap(),
+    format!("ctlup {}\n", info.build.version)
+  );
   assert!(!home.0.join(".tokn").exists());
 }
 

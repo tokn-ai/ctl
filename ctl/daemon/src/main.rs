@@ -2,7 +2,10 @@ use clap::Parser;
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
-#[command(version, about = "Per-user SSH connection and credential broker")]
+#[command(
+  version = ctl_core::version_with_build_date!(),
+  about = "Per-user SSH connection and credential broker"
+)]
 // These are independent command-line switches, not mutable application state.
 #[allow(clippy::struct_excessive_bools)]
 struct Arguments {
@@ -162,7 +165,8 @@ fn print_component_info() {
   let metadata = ctl_core::embedded_component_info!("ctld", &ctl_ipc::lifecycle::DAEMON_CONTRACTS);
   println!(
     "{}",
-    serde_json::to_string(&metadata).expect("component metadata")
+    serde_json::to_string(&metadata.with_build_date(env!("CTL_BUILT_AT")))
+      .expect("component metadata")
   );
 }
 

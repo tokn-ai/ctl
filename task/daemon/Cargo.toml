@@ -11,6 +11,9 @@ categories = ["command-line-utilities"]
 keywords = ["ctl", "tasks", "daemon"]
 publish = ["crates-io"]
 
+[build-dependencies]
+ctl-core = { workspace = true, features = ["build-timestamp"] }
+
 [dependencies]
 ctl-core = { workspace = true, features = ["bundles"] }
 ctmux-ipc.workspace = true

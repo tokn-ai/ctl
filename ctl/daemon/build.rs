@@ -1,4 +1,5 @@
 fn main() {
+  ctl_core::build_timestamp::emit();
   println!("cargo:rustc-check-cfg=cfg(ctld_repository_vpn_tests)");
   // Published crates omit Docker scripts; this regression runs in the repository.
   let scripts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docker/openconnect");

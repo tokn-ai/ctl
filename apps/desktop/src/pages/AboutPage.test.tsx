@@ -66,7 +66,7 @@ function renderPage(ui: ReactElement) {
 beforeEach(() => {
   notifications = new NotificationStore();
   vi.resetAllMocks();
-  api.desktop.mockResolvedValue({ version: "0.1.5", channel: "local", source_revision: "12121212".repeat(5) });
+  api.desktop.mockResolvedValue({ version: "0.1.5", channel: "local", source_revision: "12121212".repeat(5), built_at: "2026-12-11T07:31:00Z" });
   api.updater.mockResolvedValue({ version: "0.1.3", channel: "stable", source_revision: null });
   api.runtime.mockResolvedValue({ active: null, build_label: null, missing: false, origin: null });
   api.sync.mockResolvedValue({ state: "installed" });

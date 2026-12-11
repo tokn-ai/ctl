@@ -8,6 +8,7 @@ export interface DesktopBuildInfo {
   channel: BundleChannel | "local" | "dev" | "prerelease";
   version: string;
   source_revision: string | null;
+  built_at: string;
 }
 export interface UpdaterBuildInfo {
   version: string;

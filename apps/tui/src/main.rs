@@ -2,7 +2,10 @@ use clap::Parser;
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
-#[command(version, about = "A tmux-style client for local ctmux sessions")]
+#[command(
+  version = ctl_core::version_with_build_date!(),
+  about = "A tmux-style client for local ctmux sessions"
+)]
 struct Arguments {
   /// Attach to a session by name or ID. Defaults to the first running session.
   session: Option<String>,

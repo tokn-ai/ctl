@@ -42,11 +42,15 @@ jobs:
     if: ${{ !inputs.recover_pages }}
     name: Bundle metadata
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
     outputs:
       app_version: ${{ steps.metadata.outputs.app_version }}
       bundle_id: ${{ steps.metadata.outputs.bundle_id }}
       git_revision: ${{ steps.metadata.outputs.git_revision }}
       desktop_build_channel: ${{ steps.metadata.outputs.desktop_build_channel }}
+      source_date_epoch: ${{ steps.build_timestamp.outputs.source_date_epoch }}
       apple_signing_enabled: ${{ steps.apple_signing.outputs.enabled }}
     steps:
       - name: Check out repository
@@ -91,6 +95,20 @@ jobs:
           echo "bundle_id=$bundle_id" >> "$GITHUB_OUTPUT"
           echo "git_revision=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "desktop_build_channel=$desktop_build_channel" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve the original workflow build timestamp
+        id: build_timestamp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          # A rerun keeps this run ID and creation time, even when only some targets rebuild.
+          source_date_epoch=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at | fromdateiso8601')
+          if [[ ! "$source_date_epoch" =~ ^[0-9]+$ ]]; then
+            echo 'Could not resolve the bundle workflow creation time.' >&2
+            exit 1
+          fi
+          printf 'source_date_epoch=%s\n' "$source_date_epoch" >> "$GITHUB_OUTPUT"
 
       - name: Detect Apple signing configuration
         id: apple_signing
@@ -137,6 +155,8 @@ jobs:
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    env:
+      CTL_BUILD_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -201,6 +221,8 @@ jobs:
     needs: metadata
     runs-on: windows-2025
     timeout-minutes: 30
+    env:
+      CTL_BUILD_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -504,6 +526,8 @@ jobs:
         target: [x86_64-apple-darwin, aarch64-apple-darwin]
     runs-on: macos-latest
     timeout-minutes: 45
+    env:
+      CTL_BUILD_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
     steps:
       - name: Require Apple distribution signing configuration
         if: needs.metadata.outputs.apple_signing_enabled != 'true'
@@ -645,6 +669,8 @@ jobs:
             bundle_config: bundle.macos.conf.json
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    env:
+      CTL_BUILD_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -857,6 +883,8 @@ jobs:
             target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    env:
+      CTL_BUILD_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
     defaults:
       run:
         shell: pwsh

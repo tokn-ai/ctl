@@ -24,7 +24,7 @@ use ctmux_cli::Command as CtmuxCommand;
 #[derive(Debug, Parser)]
 #[command(
   name = "ctl",
-  version,
+  version = ctl_core::version_with_build_date!(),
   about = "Route control commands locally or over OpenSSH"
 )]
 struct Arguments {
@@ -195,7 +195,7 @@ pub fn run() {
   }
   let mut arguments = Arguments::parse();
   if matches!(arguments.command, Command::ComponentInfo) {
-    if let Err(error) = component_info::print() {
+    if let Err(error) = component_info::print_with_build_date(env!("CTL_BUILT_AT")) {
       eprintln!("ctl: {error}");
       std::process::exit(1);
     }

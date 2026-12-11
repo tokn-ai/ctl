@@ -6,6 +6,10 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 /// # Panics
 ///
 /// Panics if the timestamp cannot be represented as RFC 3339.
+#[expect(
+  clippy::must_use_candidate,
+  reason = "build scripts may need only the Cargo directives written to stdout"
+)]
 pub fn emit() -> String {
   println!("cargo:rerun-if-changed=src");
   println!("cargo:rerun-if-changed=Cargo.toml");

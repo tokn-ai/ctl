@@ -65,12 +65,7 @@ async fn main() {
 
 async fn run(arguments: Arguments) -> Result<(), MainError> {
   if arguments.component_info {
-    let info = ctl_core::embedded_component_info!("ctl-agent", &ctl_agent::COMPONENT_CONTRACTS);
-    println!(
-      "{}",
-      serde_json::to_string(&info.with_build_date(env!("CTL_BUILT_AT")))?
-    );
-    return Ok(());
+    return print_component_info();
   }
   let _installation = ctl_core::installations::lease_current_executable()?;
   match arguments
@@ -164,6 +159,15 @@ async fn run(arguments: Arguments) -> Result<(), MainError> {
       println!("{}", serde_json::to_string(&catalog)?);
     }
   }
+  Ok(())
+}
+
+fn print_component_info() -> Result<(), MainError> {
+  let info = ctl_core::embedded_component_info!("ctl-agent", &ctl_agent::COMPONENT_CONTRACTS);
+  println!(
+    "{}",
+    serde_json::to_string(&info.with_build_date(env!("CTL_BUILT_AT")))?
+  );
   Ok(())
 }
 

@@ -1,0 +1,42 @@
+.view-pane-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.view-pane-toolbar .restore-panes {
+  background: var(--selection);
+  color: var(--accent-strong);
+  white-space: nowrap;
+}
+
+.view-pane-toolbar .restore-panes:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.view-pane-toolbar .control-popover-content {
+  gap: 2px;
+}
+
+.view-pane-toolbar .control-popover-content > button {
+  gap: 9px;
+  color: var(--text);
+}
+
+.view-pane-toolbar .control-popover-content > .terminate-pane {
+  color: var(--danger);
+  margin-top: 5px;
+}
+
+.view-pane-toolbar .control-popover-content > button:disabled {
+  color: var(--muted);
+  background: transparent;
+  opacity: .65;
+  cursor: default;
+}
+
+.view-pane-toolbar .control-popover-content > .pane-zoom-hint {
+  padding: 0 7px 5px 31px;
+  font-size: 11px;
+}

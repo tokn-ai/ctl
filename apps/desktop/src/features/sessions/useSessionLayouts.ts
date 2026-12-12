@@ -151,9 +151,12 @@ export function useSessionLayouts(options: Options) {
   });
 
   const layouts = new Map<string, ViewLayout>();
+  const zoomed_session_keys = new Set<string>();
   for (const [key, entry] of observations) {
     const session = sources.current.get(key)?.session;
-    if (session && observationMatches(entry, session)) layouts.set(key, entry.view.layout);
+    if (!session || !observationMatches(entry, session)) continue;
+    layouts.set(key, entry.view.layout);
+    if (entry.view.zoomed_terminal_id) zoomed_session_keys.add(key);
   }
   // A pane's PTY size is only part of a split. Read the whole grid from
   // the same confirmed revision that supplies the tab's layout icon.
@@ -164,5 +167,5 @@ export function useSessionLayouts(options: Options) {
     if (session.view_id || session.terminal_size_known === false) return null;
     return knownTerminalSize(session.terminal_size) ? session.terminal_size : null;
   }
-  return { layouts, observeView, canvasSize };
+  return { layouts, zoomed_session_keys, observeView, canvasSize };
 }

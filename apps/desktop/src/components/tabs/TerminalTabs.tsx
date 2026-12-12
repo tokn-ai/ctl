@@ -36,6 +36,7 @@ interface TerminalTabsProps {
   attachment_states: ReadonlyMap<string, AttachmentViewState>;
   shellStates: ReadonlyMap<string, ShellStateSummary>;
   session_layouts?: ReadonlyMap<string, ViewLayout>;
+  zoomed_session_keys?: ReadonlySet<string>;
   host_colors?: Readonly<Record<string, string>>;
   unseen_output_keys?: ReadonlySet<string>;
   pinned_tab_keys?: readonly string[];
@@ -357,6 +358,7 @@ export function TerminalTabs({
   attachment_states,
   shellStates,
   session_layouts,
+  zoomed_session_keys,
   host_colors = {},
   unseen_output_keys,
   pinned_tab_keys = [],
@@ -433,6 +435,7 @@ export function TerminalTabs({
     const label = directories[index];
     const host_id = tab.target.kind === "local" ? "local" : tab.target.host_id ?? host_key;
     const layout = session_layouts?.get(key);
+    const zoomed = zoomed_session_keys?.has(key);
     const status = terminalTabStatus(tab, attachment_states.get(key));
     return {
       tab_key: key,
@@ -458,10 +461,10 @@ export function TerminalTabs({
             ? <DirectoryLabel class_name="terminal-tab-path" directory={directory}
                 distinct_suffix={label.suffix} keep_start={label.keep_start} />
             : null}
-          title_context={title_context}
+          title_context={zoomed ? [t("pane.zoomed"), title_context].filter(Boolean).join(" · ") : title_context}
           close_label={t("tabs.close", { name: tab.name })}
           close_hint={t("tabs.close_session_hint")}
-          icon={(
+          icon={zoomed ? <Icon name="expand" size={16} class_name="terminal-tab-zoom" /> : (
             <SessionIcon
               shell_type={shell_state?.shell_type}
               layout={layout}

@@ -2395,6 +2395,7 @@ function TerminalWorkbench() {
                 on_close_task={closeTaskTab}
                 shellStates={displayedTabShellStates}
                 session_layouts={session_layouts.layouts}
+                zoomed_session_keys={session_layouts.zoomed_session_keys}
                 activeSessionKey={activeTabKey}
                 canCreate={
                   currentWorkingDirectory !== null &&

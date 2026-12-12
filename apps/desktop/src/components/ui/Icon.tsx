@@ -32,6 +32,8 @@ const paths = {
   search: <><circle cx="10" cy="10" r="6" /><path d="m15 15 6 6" /></>,
   more: <path d="M5 12h.01M12 12h.01M19 12h.01" />,
   panel_left: <><rect x="3" y="3" width="18" height="18" rx="1" /><path d="M9 3v18" /></>,
+  split_right: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M12 4v16m2-8h5m-2.5-2.5v5" /></>,
+  split_below: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 12h18m-11.5 4h5M12 14v4" /></>,
   expand: <path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" />,
   collapse: <path d="M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5" />,
 } satisfies Record<string, ReactNode>;

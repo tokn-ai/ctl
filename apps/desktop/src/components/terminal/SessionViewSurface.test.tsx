@@ -944,7 +944,8 @@ describe("session compositor", () => {
   });
 
   it("retains a failed split in notifications across successful background refreshes and retry", async () => {
-    vi.useFakeTimers();
+    // Advance the refresh timeout without stopping jsdom's focus frames.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mocks.request.mockResolvedValueOnce(initial)
       .mockRejectedValueOnce(new Error("Could not spawn shell"))
       .mockResolvedValueOnce(initial)
@@ -1017,7 +1018,7 @@ describe("session compositor", () => {
   });
 
   it("retains the ended pane until dismissed, then transfers the survivor", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mocks.request.mockResolvedValueOnce(split).mockResolvedValue({ ...initial, layout: { kind: "terminal", terminal_id: "b" }, panes: [{ terminal_id: "b", left: 0, top: 0, columns: 80, rows: 24 }], terminals: [terminal("b")] });
     let finish_detach!: () => void;
     mocks.detach.mockImplementationOnce(() => new Promise<void>((resolve) => { finish_detach = resolve; }));
@@ -1064,6 +1065,120 @@ describe("session compositor", () => {
     fireEvent.keyDown(second, { key: "v", code: "KeyV" });
     await waitFor(() => expect(mocks.request).toHaveBeenLastCalledWith(session.target, expect.objectContaining({ kind: "split", terminal_id: "b" })));
     expect(mocks.unmount).not.toHaveBeenCalled();
+  });
+
+  it.each(["menu", "palette"])("zooms the selected split via the %s with no prefix and restores its focus after confirmation", async (source) => {
+    mocks.request.mockResolvedValue(split);
+    mocks.zoom.mockResolvedValueOnce(undefined);
+    const actions = props();
+    const commands = vi.fn<(commands: AppCommand[]) => void>();
+    const zoom = () => commands.mock.lastCall![0].find((command) => command.id === "pane.zoom")!;
+    render(<SessionViewSurface {...actions} on_pane_commands={commands}
+      prefix_settings={{ document: { schema_version: 1, overrides: [], prefix: { key: null, bindings: [] } }, bindings: new Map(), platform: "other" }} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [first, second] = screen.getAllByLabelText("Terminal input");
+    const primary = first.closest<HTMLElement>(".view-pane")!;
+    act(() => second.focus());
+    expect(zoom()).toMatchObject({ title: "Zoom pane", enabled: true, focusTerminalAfterRun: false });
+    if (source === "menu") {
+      const button = paneAction("Zoom pane");
+      act(() => button.focus());
+      fireEvent.click(button);
+    } else {
+      act(() => second.blur());
+      act(() => { void zoom().run(); });
+    }
+    expect(mocks.zoom).toHaveBeenCalledExactlyOnceWith("b");
+    expect(primary.style.visibility).toBe("visible");
+    expect(screen.queryByRole("button", { name: "Restore panes" })).toBeNull();
+    expect(zoom().enabled).toBe(false);
+
+    act(() => publishSessionView({ session, attachment_id: "primary-owner", view: { ...split, revision: "2", zoomed_terminal_id: "b" } }));
+    await waitFor(() => expect(zoom()).toMatchObject({ title: "Restore panes", enabled: true }));
+    expect(primary.style.visibility).toBe("hidden");
+    const restore = screen.getByRole<HTMLButtonElement>("button", { name: "Restore panes" });
+    expect(restore.closest(".control-popover")).toBeNull();
+    if (source === "menu") {
+      const menu = screen.getByRole("button", { name: "Pane actions" });
+      if (menu.getAttribute("aria-expanded") !== "true") fireEvent.click(menu);
+      expect(screen.getAllByRole("button", { name: "Restore panes" })).toEqual([restore]);
+      expect(screen.queryByRole("button", { name: "Zoom pane" })).toBeNull();
+      act(() => restore.focus());
+      fireEvent.click(restore);
+    } else {
+      act(() => second.blur());
+      await act(async () => { await zoom().run(); });
+    }
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(mocks.zoom.mock.calls).toEqual([["b"], [null]]);
+    expect(primary.style.visibility).toBe("visible");
+    expect(zoom()).toMatchObject({ title: "Zoom pane", enabled: true });
+    expect(screen.queryByRole("button", { name: "Restore panes" })).toBeNull();
+    expect(actions.onInput).not.toHaveBeenCalled();
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(mocks.detach).not.toHaveBeenCalled();
+    expect(mocks.unmount).not.toHaveBeenCalled();
+  });
+
+  it("does not pull focus away from the tab strip on a late zoom acknowledgement", async () => {
+    mocks.request.mockResolvedValue(split);
+    mocks.zoom.mockResolvedValueOnce(undefined);
+    render(<><button role="tab">Another shell</button><SessionViewSurface {...props()} /></>);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const tab = screen.getByRole("tab");
+    fireEvent.click(paneAction("Zoom pane"));
+    act(() => tab.focus());
+    act(() => publishSessionView({ session, attachment_id: "primary-owner", view: {
+      ...split, revision: "2", zoomed_terminal_id: "a",
+    } }));
+    await screen.findByRole("button", { name: "Restore panes" });
+    await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(document.activeElement).toBe(tab);
+  });
+
+  it("does not offer zoom for a single pane", async () => {
+    mocks.request.mockResolvedValue(initial);
+    const commands = vi.fn<(commands: AppCommand[]) => void>();
+    render(<SessionViewSurface {...props()} on_pane_commands={commands} />);
+    await waitFor(() => expect(commands.mock.lastCall?.[0].find((command) => command.id === "pane.split_right")?.enabled).toBe(true));
+    expect(commands.mock.lastCall![0].find((command) => command.id === "pane.zoom")?.enabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Pane actions" }));
+    expect(screen.queryByRole<HTMLButtonElement>("button", { name: "Zoom pane" })?.disabled).not.toBe(false);
+    expect(screen.queryByRole("button", { name: "Restore panes" })).toBeNull();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+  });
+
+  it("reflects remote zoom without taking resize control from the owner", async () => {
+    stop_control();
+    const acquire = vi.fn(async () => {});
+    stop_control = registerAttachmentControl({
+      attachmentId: () => "observer", session: () => session,
+      layoutOwned: () => false, layoutLease: () => ({ held: true, owned_by_client: false }),
+      requestResizeControl: acquire, setViewZoom: mocks.zoom, resizePane: mocks.resize, resizeDivider: mocks.divider,
+      resizeWithWindow: () => false, toggleResizeWithWindow: async () => {},
+      enqueueViewportResize: () => {}, proposeViewportSize: () => null,
+      reconnect: async () => null, reset: () => {},
+    });
+    mocks.request.mockResolvedValue(split);
+    const commands = vi.fn<(commands: AppCommand[]) => void>();
+    const zoom = () => commands.mock.lastCall![0].find((command) => command.id === "pane.zoom");
+    render(<SessionViewSurface {...props()} on_pane_commands={commands} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [first] = screen.getAllByLabelText("Terminal input");
+    expect(paneAction("Zoom pane").disabled).toBe(true);
+    expect(zoom()).toMatchObject({ title: "Zoom pane", enabled: false });
+    act(() => publishSessionView({ session, attachment_id: "observer", view: { ...split, revision: "2", zoomed_terminal_id: "b" } }));
+    const restore = await screen.findByRole<HTMLButtonElement>("button", { name: "Restore panes" });
+    expect(restore.disabled).toBe(true);
+    expect(restore.title).toMatch(/resize control/i);
+    expect(zoom()).toMatchObject({ title: "Restore panes", enabled: false });
+    fireEvent.click(restore);
+    expect(first.closest<HTMLElement>(".view-pane")?.style.visibility).toBe("hidden");
+    act(() => publishSessionView({ session, attachment_id: "observer", view: { ...split, revision: "3" } }));
+    expect(screen.queryByRole("button", { name: "Restore panes" })).toBeNull();
+    expect(first.closest<HTMLElement>(".view-pane")?.style.visibility).toBe("visible");
+    expect(acquire).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
   });
 
   it("zooms through the resize owner and moves panes through revision-checked layouts without remounting", async () => {

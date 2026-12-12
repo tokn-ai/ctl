@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useAttachment } from "../../features/attachment/useAttachment";
+import { useResizeControl } from "../../features/attachment/useResizeControl";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { resizeSessionPane, setSessionViewZoom, subscribeSessionViews } from "../../features/attachment/componentActions";
 import { useAttachmentNotifications } from "../../features/notifications/useAttachmentNotifications";
@@ -18,7 +19,7 @@ import { errorCode, localizedErrorText } from "../../lib/errors";
 import { sessionView } from "../../lib/tauri";
 import type { AttachmentViewState, ResizeDirection, SessionSummary, SessionView, ShellStateSummary, ViewAction } from "../../lib/types";
 import { terminalPaneTitle } from "../../lib/shellState";
-import { ControlPopover } from "../ui/ControlPopover";
+import { PaneActions } from "./PaneActions";
 import { Icon } from "../ui/Icon";
 import { TerminalSurface } from "./TerminalSurface";
 import { TerminalFind } from "./TerminalFind";
@@ -38,6 +39,14 @@ const atLatestOutput = () => AT_LATEST_OUTPUT;
 
 function paneKey(session_key: string, terminal_id: string) {
   return JSON.stringify([session_key, terminal_id]);
+}
+
+function focusPaneInput(pane: HTMLElement | undefined) {
+  if (!pane?.isConnected || pane.closest("[hidden], [inert]") || pane.style.visibility === "hidden") return;
+  const find = pane.querySelector<HTMLInputElement>(".terminal-find-bar input");
+  const input = Array.from(pane.querySelectorAll<HTMLTextAreaElement>("textarea:not(:disabled)"))
+    .find((element) => !element.closest("[hidden], [inert]"));
+  (find ?? input)?.focus({ preventScroll: true });
 }
 
 interface Props extends SurfaceProps {
@@ -357,7 +366,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     const frame = requestAnimationFrame(() => {
       // A restored or shared zoom can arrive while the user is browsing tabs.
       if (document.activeElement !== document.body && !canvas_element.current?.contains(document.activeElement)) return;
-      pane_elements.current.get(active_zoom)?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+      focusPaneInput(pane_elements.current.get(active_zoom));
     });
     return () => cancelAnimationFrame(frame);
   }, [active_zoom, key]);
@@ -422,6 +431,34 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
   }
   const focused_ended = ended_ids.has(focused ?? "") || (focused === primary_id && primary_ended.current);
   const can_split = connected && Boolean(current_view && focused) && !busy && ended_ids.size === 0 && !primary_ended.current;
+  const owns_layout = useResizeControl(session, null) === "owned";
+  const zoom_available = pane_visible && can_split && (panes.length > 1 || !!active_zoom);
+  const zoom_hint = zoom_available && !owns_layout ? t("pane.zoom_owner_hint") : undefined;
+  const can_zoom = zoom_available && owns_layout;
+  const zoom_title = active_zoom ? "pane.restore" : "pane.zoom";
+  const focus_frame = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (focus_frame.current !== null) cancelAnimationFrame(focus_frame.current);
+    focus_frame.current = null;
+  }, [key]);
+  function returnToFocusedPane() {
+    if (!focused) return;
+    const pane = pane_elements.current.get(focused);
+    const source = document.activeElement;
+    if (focus_frame.current !== null) cancelAnimationFrame(focus_frame.current);
+    // Return when the menu closes, independently of server latency. Respect
+    // anyone who has already moved to a different control.
+    focus_frame.current = requestAnimationFrame(() => {
+      focus_frame.current = null;
+      if (document.activeElement === source || document.activeElement === document.body) focusPaneInput(pane);
+    });
+  }
+  const toggle_zoom = useRef<() => Promise<void>>(async () => {});
+  toggle_zoom.current = async () => {
+    if (!zoom_available || !focused) return;
+    returnToFocusedPane();
+    await changeZoom(active_zoom ? null : focused);
+  };
   const can_resize = connected && panes.length > 1 && Boolean(focused) && (!busy || resize_worker.current !== null) && ended_ids.size === 0 && !primary_ended.current;
   const resize_focused = useRef<(direction: ResizeDirection, amount: number) => void>(() => {});
   resize_focused.current = (direction, amount) => {
@@ -463,14 +500,14 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
   const split_focused = useRef<(axis: "horizontal" | "vertical") => Promise<void>>(async () => {});
   split_focused.current = async (axis) => {
     if (!can_split || !focused || !session) return;
+    returnToFocusedPane();
     await mutate({ kind: "split", terminal_id: focused, axis, terminal_size: session.terminal_size, working_directory: null });
-    requestAnimationFrame(() => pane_elements.current.get(focused)?.querySelector<HTMLTextAreaElement>("textarea")?.focus());
   };
   const toggle_focused = useRef<() => void>(() => {});
   toggle_focused.current = () => {
     if (focused === primary_id) on_toggle_input?.();
     else if (focused) void pane_toggle_inputs.current.get(focused)?.();
-    requestAnimationFrame(() => focused && pane_elements.current.get(focused)?.querySelector<HTMLTextAreaElement>("textarea")?.focus());
+    returnToFocusedPane();
   };
   useEffect(() => {
     if (!on_pane_commands) return;
@@ -487,6 +524,11 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
         run: () => jump_latest.current(),
       }),
       localizeCommand(locale, { id: "terminal.toggle_input", category, title: message("pane.toggle_input"), enabled: can_split, focusTerminalAfterRun: false, run: () => toggle_focused.current() }),
+      localizeCommand(locale, {
+        id: "pane.zoom", category, title: message(zoom_title),
+        keywords: ["zoom", "maximize", "restore"], enabled: can_zoom, disabledReason: zoom_hint,
+        focusTerminalAfterRun: false, run: () => toggle_zoom.current(),
+      }),
       ...(["left", "right", "up", "down"] as const).map((direction) => localizeCommand(locale, {
         id: `pane.resize_${direction}`, category, title: message(`pane.resize_${direction}`),
         keywords: ["resize", "divider"], enabled: can_resize, focusTerminalAfterRun: false,
@@ -495,7 +537,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
       localizeCommand(locale, { id: "pane.split_right", category, title: message("pane.split_right"), keywords: ["split right", "horizontal"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("horizontal") }),
       localizeCommand(locale, { id: "pane.split_below", category, title: message("pane.split_below"), keywords: ["split below", "vertical"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("vertical") }),
     ]);
-  }, [on_pane_commands, can_find, can_jump, can_split, can_resize, locale]);
+  }, [on_pane_commands, can_find, can_jump, can_split, can_resize, can_zoom, zoom_hint, zoom_title, locale]);
   useEffect(() => () => on_pane_commands?.([]), [on_pane_commands]);
   const prefix_map = resolvePrefix(prefix_settings?.document ?? { schema_version: 1, overrides: [], prefix: { key: null, bindings: [] } }, prefix_settings?.bindings ?? new Map(), prefix_settings?.platform ?? "other");
   const prefix = useTerminalPrefix({
@@ -528,7 +570,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
             requestAnimationFrame(() => pane_elements.current.get(neighbor)?.querySelector<HTMLTextAreaElement>("textarea")?.focus());
           }
         })();
-      } else if (action === "pane.zoom") void changeZoom(active_zoom ? null : focused);
+      } else if (action === "pane.zoom") void toggle_zoom.current();
       else if (action === "pane.split_right" || action === "pane.split_below") {
         void split_focused.current(action === "pane.split_right" ? "horizontal" : "vertical");
       } else if (action === "pane.promote") void mutate({ kind: "promote", terminal_id: focused, name: null });
@@ -550,18 +592,16 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
   } : { inset: 0 };
 
   function controls(terminal_id: string, state?: ShellStateSummary | null, input_control?: ReactNode) {
-    const label = terminalPaneTitle(state, locale);
-    return <div className="view-pane-toolbar">
-      {input_control}
-      <ControlPopover key={terminal_id} label={t("pane.action_menu")} trigger_content={<Icon name="more" size={14} />}>
-        <span>{label}</span>
-        <button disabled={!can_find} onClick={() => open_find.current()}>{t("terminal.find_label")}</button>
-        <button disabled={!connected || busy || ended_ids.size > 0 || primary_ended.current} title={t("pane.split_right_hint")} onClick={() => void mutate({ kind: "split", terminal_id, axis: "horizontal", terminal_size: session!.terminal_size, working_directory: null })}>{t("pane.split_right_button")}</button>
-        <button disabled={!connected || busy || ended_ids.size > 0 || primary_ended.current} title={t("pane.split_below_hint")} onClick={() => void mutate({ kind: "split", terminal_id, axis: "vertical", terminal_size: session!.terminal_size, working_directory: null })}>{t("pane.split_below_button")}</button>
-        <button disabled={!connected || busy || ended_ids.size > 0 || primary_ended.current} onClick={() => void mutate({ kind: "kill_terminal", terminal_id })}>{t("pane.terminate")}</button>
-        {panes.length > 1 && <button disabled={!connected || busy || ended_ids.size > 0 || primary_ended.current} onClick={() => void mutate({ kind: "promote", terminal_id, name: null })}>{t("pane.promote")}</button>}
-      </ControlPopover>
-    </div>;
+    return <PaneActions key={terminal_id}
+      label={terminalPaneTitle(state, locale)} input_control={input_control}
+      multiple={panes.length > 1} zoomed={!!active_zoom} zoom_hint={zoom_hint}
+      can_zoom={can_zoom} can_find={can_find} can_change={can_split}
+      on_find={() => open_find.current()}
+      on_zoom={() => void toggle_zoom.current()}
+      on_split={(axis) => void split_focused.current(axis)}
+      on_promote={() => void mutate({ kind: "promote", terminal_id, name: null })}
+      on_terminate={() => void mutate({ kind: "kill_terminal", terminal_id })}
+    />;
   }
 
   // Keep secondary panes mounted for every opened session, even when hidden.

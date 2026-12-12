@@ -8,6 +8,7 @@ import type {
   AttachmentInputRequest,
   AttachmentLeaseRequest,
   AttachmentResizeRequest,
+  AttachmentViewZoomRequest,
   BundleChannel,
   CheckpointEvent,
   ConnectionTarget,
@@ -130,6 +131,7 @@ let definitions = structuredClone(previewDefinitions);
 let keybindings: KeybindingsDocument = { schema_version: 1, overrides: [] };
 const attachments = new Map<string, {
   channel: Channel<AttachmentEvent>;
+  owns_layout: boolean;
   sequence: number;
   session: SessionSummary;
   uploaded_bytes: number;
@@ -609,6 +611,7 @@ mockIPC((command, payload) => {
       const on_event = channel<AttachmentEvent>(payload, "on_event");
       channel<string>(payload, "on_opening").onmessage(attachment_id);
       attachments.set(attachment_id, { channel: on_event, sequence: Number(data.resume_from ?? 0), session,
+        owns_layout: data.request_layout_lease,
         uploaded_bytes: 0, downloaded_bytes: 0 });
       if (data.resume_from === null) {
         if (view && pane) emitSplitCheckpoint(on_event, attachment_id, session, terminal_size, pane !== view.terminals[0]);
@@ -643,11 +646,44 @@ mockIPC((command, payload) => {
       attachment?.channel.onmessage({ event_type: "pty_geometry_changed", attachment_id: data.attachment_id, event_id: `geometry-${++revision}`, terminal_size: data.terminal_size, observed_sequence: String(attachment.sequence) });
       return;
     }
+    case "set_attachment_view_zoom": {
+      const { attachment_id, terminal_id } = request<AttachmentViewZoomRequest>(payload);
+      const owner = attachments.get(attachment_id);
+      if (!split_view || !owner?.owns_layout || owner.session.view_id !== split_view.view_id) {
+        throw new Error("Take resize control to zoom the sample split.");
+      }
+      if (terminal_id !== null && !split_view.panes.some((pane) => pane.terminal_id === terminal_id)) {
+        throw new Error("The sample pane no longer exists.");
+      }
+      const { panes, canvas_size } = split_view;
+      const terminals = split_view.terminals.map((terminal) => {
+        const pane = panes.find((item) => item.terminal_id === terminal.terminal_id)!;
+        const terminal_size = terminal.terminal_id === terminal_id
+          ? canvas_size : { ...canvas_size, columns: pane.columns, rows: pane.rows };
+        return { ...terminal, terminal_size };
+      });
+      split_view = { ...split_view, terminals, zoomed_terminal_id: terminal_id, revision: String(++revision) };
+      for (const [id, attachment] of attachments) {
+        if (attachment.session.view_id !== split_view.view_id) continue;
+        attachment.channel.onmessage({ event_type: "view_changed", attachment_id: id, view: split_view });
+        const next = terminals.find((item) => item.terminal_id === attachment.session.terminal_id)?.terminal_size;
+        const old = attachment.session.terminal_size;
+        if (!next || (old.columns === next.columns && old.rows === next.rows)) continue;
+        attachment.session = { ...attachment.session, terminal_size: next };
+        attachment.channel.onmessage({
+          event_type: "pty_geometry_changed", attachment_id: id, event_id: `geometry-${++revision}`,
+          terminal_size: next, observed_sequence: String(attachment.sequence),
+        });
+      }
+      return;
+    }
     case "acquire_attachment_lease":
     case "release_attachment_lease": {
       const data = request<AttachmentLeaseRequest>(payload);
       const owned = command === "acquire_attachment_lease";
-      attachments.get(data.attachment_id)?.channel.onmessage({ event_type: "lease_status", attachment_id: data.attachment_id, lease: data.lease, status: { held: owned, owned_by_client: owned } });
+      const attachment = attachments.get(data.attachment_id);
+      if (attachment && data.lease === "layout") attachment.owns_layout = owned;
+      attachment?.channel.onmessage({ event_type: "lease_status", attachment_id: data.attachment_id, lease: data.lease, status: { held: owned, owned_by_client: owned } });
       return;
     }
     case "load_task_definitions":

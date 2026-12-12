@@ -274,6 +274,25 @@ describe("TerminalTabs", () => {
     expect(within(remaining).getByText("Build pool 01")).toBeTruthy();
   });
 
+  it("describes zoomed background tabs and restores their layout icons when shared zoom ends", () => {
+    const single = session("single");
+    const split = session("split");
+    const tabs = (zoomed: boolean) => <TerminalTabs
+      tabs={[single, split]} attachment_states={new Map()} shellStates={new Map()}
+      activeSessionKey={sessionKey(single)} canCreate
+      zoomed_session_keys={new Set(zoomed ? [sessionKey(split)] : [])}
+      on_browse={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()} onCreate={vi.fn()}
+    />;
+    const page = render(tabs(true));
+    const background = screen.getByRole("tab", { selected: false });
+    expect(background.getAttribute("aria-description")).toContain("Pane zoomed");
+    expect(background.title).toContain("Pane zoomed");
+    expect(background.querySelector(".terminal-tab-zoom")).toBeTruthy();
+    page.rerender(tabs(false));
+    expect(background.title).not.toContain("Pane zoomed");
+    expect(background.querySelector(".terminal-tab-zoom")).toBeNull();
+  });
+
   it("uses shell icons for single sessions and layout icons for split sessions", () => {
     const single = session("single");
     const split = session("split");

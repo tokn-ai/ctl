@@ -127,12 +127,15 @@ describe("session layout observations", () => {
   it("uses attached view events without supplemental lookups on heartbeat timestamps", async () => {
     const owner = session();
     const { result, initial, rerender } = setup({ attached_session_keys: new Set([sessionKey(owner)]) });
-    const newer = view(owner, "4");
+    const newer = { ...view(owner, "4"), zoomed_terminal_id: "left" };
     act(() => publishSessionView({ session: owner, attachment_id: "attachment", view: newer }));
     expect(result.current.layouts.get(sessionKey(owner))).toEqual(newer.layout);
     const older = { ...view(owner, "3"), layout: { kind: "terminal" as const, terminal_id: "older" } };
     act(() => publishSessionView({ session: owner, attachment_id: "attachment", view: older }));
     expect(result.current.layouts.get(sessionKey(owner))).toEqual(newer.layout);
+    expect(result.current.zoomed_session_keys.has(sessionKey(owner))).toBe(true);
+    act(() => publishSessionView({ session: owner, attachment_id: "attachment", view: view(owner, "5") }));
+    expect(result.current.zoomed_session_keys.size).toBe(0);
     rerender({ ...initial, sessions: [{ ...owner, last_seen_at_ms: 2000 }] });
     await act(async () => undefined);
     expect(sessionView).not.toHaveBeenCalled();

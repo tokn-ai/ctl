@@ -6,6 +6,7 @@ import { sessionKey, targetKey, targetLabel } from "../../features/targets/targe
 import { displayWorkingDirectory } from "../../lib/shellState";
 import type { SessionSummary, ShellStateSummary, WorkspaceHost } from "../../lib/types";
 import { Icon } from "../ui/Icon";
+import { DirectoryLabel } from "../ui/DirectoryLabel";
 import "./WorkspaceStart.css";
 
 interface EmptyWorkspaceProps {
@@ -62,7 +63,7 @@ export function EmptyWorkspace({ sessions, hosts, connectable_host_keys, shell_s
                         <span title={host_label}>{host_label}</span>
                         {directory && <>
                           <span aria-hidden="true">·</span>
-                          <bdi dir="ltr" title={directory}>{directory}</bdi>
+                          <DirectoryLabel directory={directory} />
                         </>}
                       </span>
                     </span>

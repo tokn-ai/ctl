@@ -410,14 +410,6 @@ button:disabled {
   max-width: 52%;
 }
 
-.session-directory {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  direction: rtl;
-  text-align: left;
-}
-
 .session-age {
   flex: 0 0 auto;
 }

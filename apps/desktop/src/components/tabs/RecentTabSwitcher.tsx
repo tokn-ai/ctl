@@ -2,6 +2,7 @@ import { useState, type CSSProperties } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { filterRecentTabs, type RecentTabOption } from "../../features/tabs/recentTabs";
 import { SearchPicker } from "../commands/SearchPicker";
+import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { Icon } from "../ui/Icon";
 import "./RecentTabSwitcher.css";
 
@@ -70,7 +71,7 @@ export function RecentTabSwitcher({ tabs, active_key, unseen_output_keys, on_sel
                 {tab.status ? <><span aria-hidden="true">·</span><span id={`${id}-status`} className="recent-tab-status">{tab.status}</span></> : null}
                 {tab.directory ? <>
                   <span aria-hidden="true">·</span>
-                  <span id={`${id}-directory`} className="recent-tab-directory" title={tab.directory}><bdi dir="ltr">{tab.directory}</bdi></span>
+                  <DirectoryLabel id={`${id}-directory`} directory={tab.directory} />
                 </> : null}
               </span>
             </span>

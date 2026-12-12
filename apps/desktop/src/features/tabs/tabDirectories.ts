@@ -1,3 +1,5 @@
+import { isWindowsDirectory } from "../../lib/directory";
+
 interface FolderBranch {
   /** Null when more than one distinct directory shares this suffix. */
   directory: string | null;
@@ -14,7 +16,7 @@ export function tabDirectoryLabels(tabs: readonly TabDirectory[]): (string | nul
   const hosts = new Map<string, Map<string, FolderBranch>>();
   const folders = tabs.map(({ host_key, directory }) => {
     if (!directory) return null;
-    const windows = /^(?:[a-z]:[\\/]|\\|~\\)/i.test(directory);
+    const windows = isWindowsDirectory(directory);
     const path = directory.replace(windows ? /[\\/]+$/ : /\/+$/, "");
     if (!path || (windows && /^[a-z]:$/i.test(path))) return { path: directory, suffixes: [] };
 

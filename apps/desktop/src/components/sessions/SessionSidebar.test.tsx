@@ -916,7 +916,11 @@ describe("SessionSidebar", () => {
     expect(row.querySelector("small")?.title).toContain(hint);
     const folder = row.querySelector(".session-directory");
     expect(folder?.getAttribute("title")).toBe(directory);
-    expect(folder?.querySelector('bdi[dir="ltr"]')?.textContent).toBe(directory);
+    const path = folder?.querySelector('bdi[dir="ltr"]');
+    expect(path?.textContent).toBe(directory);
+    expect(Array.from(path?.children ?? [], (part) => part.textContent)).toEqual(["~", "/projects", "/workspace", "/frontend"]);
+    expect(path?.lastChild?.nodeType).toBe(Node.TEXT_NODE);
+    expect(path?.lastChild?.textContent).toBe("/src");
   });
 
   it("shows the session name, running command, and working directory", () => {
@@ -961,7 +965,7 @@ describe("SessionSidebar", () => {
     const row = screen.getByRole("button", { name: "~/desktop — first" });
     expect(row.title).toBe("~/desktop");
     expect(row.querySelector("strong")?.textContent).toBe("first");
-    expect(within(row).getAllByText("~/desktop")).toHaveLength(1);
+    expect(row.textContent?.match(/~\/desktop/g)).toHaveLength(1);
     expect(row.querySelector(".session-activity")).toBeNull();
   });
 
@@ -974,7 +978,7 @@ describe("SessionSidebar", () => {
     for (const name of ["first", "second"]) {
       const row = screen.getByRole("button", { name: `~/desktop — zsh — ${name}` });
       expect(row.querySelector("strong")?.textContent).toBe(name);
-      expect(within(row).getByText("~/desktop")).toBeTruthy();
+      expect(row.querySelector(".session-directory")?.textContent).toBe("~/desktop");
     }
   });
 

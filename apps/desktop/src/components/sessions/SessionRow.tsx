@@ -8,6 +8,7 @@ import { commandBesideName, formatTerminalTitle } from "../../features/tabs/term
 import { displayWorkingDirectory } from "../../lib/shellState";
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, ViewLayout } from "../../lib/types";
 import { Icon } from "../ui/Icon";
+import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { SessionIcon, sessionIconLabel } from "./SessionIcon";
 
 interface SessionRowProps {
@@ -126,7 +127,7 @@ export function SessionRow({
             </span> : null}
             {directory ? <>
               <span aria-hidden="true">·</span>
-              <span className="session-directory" title={directory}><bdi dir="ltr">{directory}</bdi></span>
+              <DirectoryLabel class_name="session-directory" directory={directory} />
             </> : null}
           </small>
         </span>

@@ -69,15 +69,9 @@
 
 .recent-tab-title,
 .recent-tab-host,
-.recent-tab-status,
-.recent-tab-directory {
+.recent-tab-status {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.recent-tab-directory {
-  direction: rtl;
-  text-align: left;
 }

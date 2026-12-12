@@ -1,0 +1,12 @@
+.directory-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.directory-label > bdi > span {
+  display: inline-block;
+}

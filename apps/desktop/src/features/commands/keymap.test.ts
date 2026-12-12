@@ -18,6 +18,19 @@ function document(command_id: string, text: string): KeybindingsDocument {
 }
 
 describe("configurable command keymap", () => {
+  it.each(["macos", "other"] as const)("keeps text size shortcuts editable on %s", (platform) => {
+    for (const [id, key] of [
+      [COMMAND_IDS.increaseTextSize, "Primary+="],
+      [COMMAND_IDS.decreaseTextSize, "Primary+-"],
+      [COMMAND_IDS.resetTextSize, "Primary+0"],
+    ]) {
+      expect(editableKeybinding(resolveKeymap(EMPTY_KEYBINDINGS, platform).get(id))).toBe(key);
+      const bindings = resolveKeymap(document(COMMAND_IDS.focus, key), platform);
+      expect(bindings.has(id)).toBe(false);
+      expect(bindings.get(COMMAND_IDS.focus)).toEqual(parseKeybinding(key));
+    }
+  });
+
   it("preserves platform defaults and supports overrides, unbinding, and reset", () => {
     expect(defaultKeybindings("macos").get(COMMAND_IDS.close)?.shift).toBe(
       false,

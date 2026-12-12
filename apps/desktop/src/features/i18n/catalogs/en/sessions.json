@@ -199,6 +199,8 @@
   "layout.resize_with_window": "Resize with window",
   "layout.stop_following_window": "Stop following window size and retain resize control",
   "layout.summary": "Layout · {summary}",
+  "layout.text_size": "Text size",
+  "layout.text_size_px": "{size} px",
   "layout.take": "Take resize control",
   "layout.take_hint": "Take shared view resize control for pane sizing and zoom",
   "layout.unavailable": "Unavailable",

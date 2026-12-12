@@ -15,6 +15,8 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   BracketLeft: "[",
   BracketRight: "]",
   Comma: ",",
+  Equal: "=",
+  Minus: "-",
   Period: ".",
   Slash: "/",
   Space: "Space",

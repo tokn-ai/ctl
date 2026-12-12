@@ -550,6 +550,24 @@ describe("workspace-backed terminal page", () => {
     expect(screen.getByRole("navigation", { name: "Workspace tabs" })).toBe(tabs);
   });
 
+  it("adjusts text from the keyboard without sending input or reconnecting", async () => {
+    const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
+    Object.assign(attachment.state, { phase: "attached", session });
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    const connection_count = attachment.connect.mock.calls.length;
+    for (const [code, size] of [["Equal", 14], ["Minus", 13], ["Minus", 12], ["Digit0", 13]] as const) {
+      shortcut(code, false);
+      const layout = screen.getByRole("button", { name: /^Layout/ });
+      fireEvent.click(layout);
+      expect(await screen.findByText(`${size} px`)).toBeTruthy();
+      fireEvent.click(layout);
+    }
+    expect(attachment.handleInput).not.toHaveBeenCalled();
+    expect(attachment.detach).not.toHaveBeenCalled();
+    expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
+  });
+
   it("enters Focus Mode from Commands and keeps the same SSH terminal, host and shell Escape", async () => {
     const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
     Object.assign(attachment.state, { phase: "attached", session });

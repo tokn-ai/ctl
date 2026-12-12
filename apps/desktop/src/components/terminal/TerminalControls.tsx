@@ -1,4 +1,6 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { useTerminalTextSize } from "../../features/terminal/TerminalTextSizeContext";
+import { MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../../features/terminal/terminalTextSize";
 import { ControlPopover } from "../ui/ControlPopover";
 import { Icon } from "../ui/Icon";
 import type { AttachmentViewState } from "../../lib/types";
@@ -60,8 +62,35 @@ export function TerminalControls({
           <Icon name="monitor" size={14} />
           {state.resize_with_window ? t("layout.auto_resize") : t("layout.fixed_size")}
         </button>
+        <TerminalTextSizeControl />
       </ControlPopover>
       {layout_message ? <span className="status-item status-tone-warning" role="status" title={formatText(layout_message)}>{t("layout.attention")}</span> : null}
+    </div>
+  );
+}
+
+function TerminalTextSizeControl() {
+  const { t } = useLocale();
+  const { size, adjust } = useTerminalTextSize();
+  const decrease = t("command.decrease_text_size");
+  const increase = t("command.increase_text_size");
+  const reset = t("command.reset_text_size");
+  return (
+    <div className="terminal-text-size">
+      <span>{t("layout.text_size")}</span>
+      <div className="terminal-text-size-buttons">
+        <button type="button" title={decrease} aria-label={decrease} disabled={size === MIN_TEXT_SIZE}
+          onClick={() => adjust("decrease")}>
+          <Icon name="minus" size={14} />
+        </button>
+        <button type="button" title={reset} aria-label={reset} onClick={() => adjust("reset")}>
+          <span aria-live="polite">{t("layout.text_size_px", { size })}</span>
+        </button>
+        <button type="button" title={increase} aria-label={increase} disabled={size === MAX_TEXT_SIZE}
+          onClick={() => adjust("increase")}>
+          <Icon name="plus" size={14} />
+        </button>
+      </div>
     </div>
   );
 }

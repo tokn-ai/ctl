@@ -10,6 +10,7 @@ import { translate, type Locale } from "../i18n/messages";
 import { installTerminalLinks } from "./terminalLinks";
 import { AT_LATEST_OUTPUT, LatestOutput, type LatestOutputStatus } from "./latestOutput";
 import { TerminalFind, type TerminalFindQuery } from "./terminalFind";
+import { DEFAULT_TEXT_SIZE, validTextSize } from "./terminalTextSize";
 import {
   TerminalPresenter,
   type ProposedDimensions,
@@ -170,6 +171,7 @@ export class XtermRenderer {
   private active: CachedTerminal | null;
   private selected_key: string | null = null;
   private locale: Locale;
+  private font_size = DEFAULT_TEXT_SIZE;
 
   constructor(
     private readonly container: HTMLElement,
@@ -183,6 +185,14 @@ export class XtermRenderer {
     this.locale = locale;
     this.active = this.createTerminal(initialSize);
     XtermRenderer.renderers.add(this);
+  }
+
+  setFontSize(size: number): void {
+    if (this.disposed || size === this.font_size || !validTextSize(size)) return;
+    this.font_size = size;
+    // Cached tabs refresh after becoming visible in showTerminal.
+    this.active?.presenter.refresh();
+    this.scheduleCellMeasurement();
   }
 
   setLocale(locale: Locale): void {
@@ -556,7 +566,27 @@ export class XtermRenderer {
     });
     measurement_host.append(mount);
     document.body.append(measurement_host);
+    const applyFontSize = () => {
+      if (terminal.options.fontSize === this.font_size) return;
+      // A split can still be hidden by its parent even when this adapter
+      // is active. xterm measures glyphs synchronously on a font change.
+      const hidden = mount.closest("[hidden]");
+      if (hidden) {
+        document.body.append(measurement_host);
+        measurement_host.append(mount);
+      }
+      try {
+        terminal.options.fontSize = this.font_size;
+      } finally {
+        if (hidden) {
+          container.append(mount);
+          measurement_host.remove();
+        }
+      }
+    };
     const activate = (scrollback_offset = 0) => {
+      // The user may have changed size while this history was replaying.
+      applyFontSize();
       const restore_focus = container.contains(document.activeElement);
       if (mount.parentElement !== container) {
         container.querySelectorAll(".xterm-screen").forEach((screen) => this.cellObserver?.unobserve(screen));
@@ -581,7 +611,7 @@ export class XtermRenderer {
       cursorBlink: true,
       cursorStyle: "bar",
       fontFamily: '"Berkeley Mono", "SFMono-Regular", Consolas, monospace',
-      fontSize: 13,
+      fontSize: this.font_size,
       lineHeight: 1.18,
       scrollback: options.scrollback_limit ?? DEFAULT_SCROLLBACK_LINES,
       theme: {
@@ -628,7 +658,10 @@ export class XtermRenderer {
 
     return {
       activate,
-      refresh: () => terminal.refresh(0, terminal.rows - 1),
+      refresh: () => {
+        applyFontSize();
+        terminal.refresh(0, terminal.rows - 1);
+      },
       viewportOffset: () => terminal.buffer.active.baseY - terminal.buffer.active.viewportY,
       copyPrimaryRows: () => {
         const buffer = terminal.buffer.normal;

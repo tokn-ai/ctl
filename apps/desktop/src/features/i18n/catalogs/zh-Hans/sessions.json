@@ -199,6 +199,8 @@
   "layout.resize_with_window": "随窗口调整大小",
   "layout.stop_following_window": "停止随窗口调整大小并保留控制权",
   "layout.summary": "布局 · {summary}",
+  "layout.text_size": "字号",
+  "layout.text_size_px": "{size} 像素",
   "layout.take": "获取大小调整控制权",
   "layout.take_hint": "获取共享视图的大小调整控制权，以调整或缩放窗格",
   "layout.unavailable": "不可用",

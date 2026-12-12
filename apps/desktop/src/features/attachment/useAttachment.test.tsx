@@ -47,6 +47,7 @@ vi.mock("@xterm/xterm", async () => {
         const dispose = vi.fn(() => terminal.dispose());
         let input: HTMLTextAreaElement | null = null;
         return {
+          get options() { return terminal.options; },
           get buffer() { return terminal.buffer; },
           get cols() { return terminal.cols; },
           get rows() { return terminal.rows; },

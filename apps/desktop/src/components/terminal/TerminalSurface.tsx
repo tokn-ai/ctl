@@ -1,4 +1,5 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { useTerminalTextSize } from "../../features/terminal/TerminalTextSizeContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { useEffect, useId, useRef } from "react";
 import type { AttachmentViewState, ConnectionPhase, ConnectionTarget, TerminalSize } from "../../lib/types";
@@ -53,6 +54,7 @@ export function TerminalSurface({
   file_context,
 }: TerminalSurfaceProps) {
   const { t, locale } = useLocale();
+  const { size: text_size } = useTerminalTextSize();
   const locale_ref = useRef(locale);
   locale_ref.current = locale;
   const renderer_ref = useRef<XtermRenderer | null>(null);
@@ -148,6 +150,7 @@ export function TerminalSurface({
   }, [link_notification_key, copy_notification_key]);
 
   useEffect(() => { renderer_ref.current?.setLocale(locale); }, [locale]);
+  useEffect(() => { renderer_ref.current?.setFontSize(text_size); }, [text_size]);
 
   return (
     <div className={`terminal-shell${disconnected ? " terminal-disconnected" : ""}`} onKeyDownCapture={(event) => {

@@ -28,6 +28,7 @@ vi.mock("../../features/terminal/XtermRenderer", () => ({ XtermRenderer: class {
     mocks.open_file = open_file;
   }
   setLocale() {}
+  setFontSize() {}
   dispose = mocks.dispose;
 } }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });

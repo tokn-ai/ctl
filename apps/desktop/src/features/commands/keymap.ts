@@ -30,6 +30,9 @@ export function defaultKeybindings(
     [COMMAND_IDS.close, { code: "KeyE", primary: true, shift: nativeShift }],
     [COMMAND_IDS.switchTab, { code: "KeyO", primary: true, shift: true }],
     [COMMAND_IDS.findTerminal, { code: "KeyF", primary: true, shift: nativeShift }],
+    [COMMAND_IDS.increaseTextSize, { code: "Equal", primary: true }],
+    [COMMAND_IDS.decreaseTextSize, { code: "Minus", primary: true }],
+    [COMMAND_IDS.resetTextSize, { code: "Digit0", primary: true }],
     [COMMAND_IDS.latestOutput, { code: nativeShift ? "End" : "ArrowDown", primary: true, shift: nativeShift }],
     [COMMAND_IDS.nextTab, { code: "BracketRight", primary: true, shift: true }],
     [
@@ -169,6 +172,9 @@ export function resolveKeymap(
     COMMAND_IDS.switchTab,
     COMMAND_IDS.findTerminal,
     COMMAND_IDS.latestOutput,
+    COMMAND_IDS.increaseTextSize,
+    COMMAND_IDS.decreaseTextSize,
+    COMMAND_IDS.resetTextSize,
     COMMAND_IDS.reopenClosedTab,
     ...NUMBERED_TAB_COMMAND_IDS,
   ]) {

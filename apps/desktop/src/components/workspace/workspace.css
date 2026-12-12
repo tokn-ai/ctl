@@ -316,6 +316,34 @@
   line-height: 1.5;
 }
 
+.terminal-text-size {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 6px 0;
+  border-top: 1px solid var(--border);
+}
+
+.terminal-text-size-buttons {
+  display: flex;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.terminal-text-size-buttons button {
+  min-height: 26px;
+  color: var(--text);
+}
+
+.terminal-text-size-buttons button:disabled {
+  opacity: 0.45;
+  background: none;
+  cursor: default;
+}
+
 .status-bar .active-control {
   color: var(--text);
   background: var(--selection);

@@ -52,6 +52,7 @@ import { ArchiveBrowser } from "../components/sessions/ArchiveBrowser";
 import { SessionSidebar } from "../components/sessions/SessionSidebar";
 import { StatusBar } from "../components/status/StatusBar";
 import { TerminalStatisticsProvider } from "../features/statistics/TerminalStatisticsContext";
+import { TerminalTextSizeProvider, useTerminalTextSize } from "../features/terminal/TerminalTextSizeContext";
 import { NotificationBell, Notifications } from "../components/notifications/Notifications";
 import { NotificationStore } from "../features/notifications/NotificationStore";
 import { NotificationProvider, useNotificationEnvironment } from "../features/notifications/NotificationContext";
@@ -204,11 +205,22 @@ async function verifyHostConnectionStatus(target: SshConnectionTarget): Promise<
 
 export function TerminalPage() {
   const [notifications] = useState(() => new NotificationStore());
-  return <NotificationProvider store={notifications}><ManualReconnectProvider><TerminalStatisticsProvider><TerminalWorkbench /></TerminalStatisticsProvider></ManualReconnectProvider></NotificationProvider>;
+  return (
+    <NotificationProvider store={notifications}>
+      <ManualReconnectProvider>
+        <TerminalStatisticsProvider>
+          <TerminalTextSizeProvider>
+            <TerminalWorkbench />
+          </TerminalTextSizeProvider>
+        </TerminalStatisticsProvider>
+      </ManualReconnectProvider>
+    </NotificationProvider>
+  );
 }
 
 function TerminalWorkbench() {
   const { t, locale, formatText } = useLocale();
+  const { adjust: adjustTextSize } = useTerminalTextSize();
   const preview_focused = useFilePreview()?.focused ?? false;
   const { store: notifications, attachments: attachmentNotifications } = useNotificationEnvironment()!;
   const notifyFailure = useCallback((title: DisplayText, source: DisplayText, failure: unknown, detail?: DisplayText, operation_id?: string) => {
@@ -1695,6 +1707,25 @@ function TerminalWorkbench() {
       }
     },
   });
+  for (const [id, title, action] of [
+    [COMMAND_IDS.increaseTextSize, "command.increase_text_size", "increase"],
+    [COMMAND_IDS.decreaseTextSize, "command.decrease_text_size", "decrease"],
+    [COMMAND_IDS.resetTextSize, "command.reset_text_size", "reset"],
+  ] as const) {
+    addCommands({
+      id,
+      title: message(title),
+      category: message("command.category_view"),
+      keywords: ["font", "zoom", "text"],
+      enabled: show_terminal && !!observed_session,
+      keybinding: keybindings.bindings.get(id),
+      focusTerminalAfterRun: false,
+      run: () => {
+        adjustTextSize(action);
+        resumeActivePane();
+      },
+    });
+  }
   // A utility page can hide even a single tab with fresh output.
   const can_switch_tab = workspace.ready && !workspace.closing &&
     !daemonRestartBlocksInteractions() && open_tab_keys.size > (utility_page ? 0 : 1);

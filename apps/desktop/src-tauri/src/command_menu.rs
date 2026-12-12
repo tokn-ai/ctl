@@ -277,6 +277,9 @@ mod tests {
         "tab.switch" => shortcut(id, "KeyO", true),
         "terminal.find" => shortcut(id, "KeyF", false),
         "terminal.latest_output" => shortcut(id, "ArrowDown", false),
+        "terminal.increase_text_size" => shortcut(id, "Equal", false),
+        "terminal.decrease_text_size" => shortcut(id, "Minus", false),
+        "terminal.reset_text_size" => shortcut(id, "Digit0", false),
         _ => binding(id),
       })
       .collect();

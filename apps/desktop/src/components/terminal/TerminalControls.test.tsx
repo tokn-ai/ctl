@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { initialAttachmentState } from "../../features/attachment/attachmentState";
+import { TerminalTextSizeProvider } from "../../features/terminal/TerminalTextSizeContext";
 import { TerminalControls } from "./TerminalControls";
 
 afterEach(cleanup);
@@ -14,6 +15,58 @@ function props() {
 }
 
 describe("terminal toolbar resize controls", () => {
+  describe("local text size", () => {
+    const storage_key = "ctmux.desktop.terminal_text_size";
+    const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+    function open(actions = props()) {
+      const view = render(<TerminalTextSizeProvider><TerminalControls {...actions} /></TerminalTextSizeProvider>);
+      fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
+      return view;
+    }
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      localStorage.removeItem(storage_key);
+    });
+
+    it("persists the local preference without taking resize control or closing Layout", () => {
+      const actions = props();
+      const view = open(actions);
+      fireEvent.click(button("Increase Terminal Text Size"));
+      expect(screen.getByText("14 px")).toBeTruthy();
+      expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
+      expect(actions.onRequestResizeControl).not.toHaveBeenCalled();
+      view.unmount();
+
+      open();
+      expect(screen.getByText("14 px")).toBeTruthy();
+      fireEvent.click(button("Reset Terminal Text Size"));
+      expect(screen.getByText("13 px")).toBeTruthy();
+      expect(localStorage.getItem(storage_key)).toBeNull();
+    });
+
+    it.each(["7", "33", "14.5", "NaN"])("ignores an invalid size of %s", (stored) => {
+      localStorage.setItem(storage_key, stored);
+      open();
+      expect(screen.getByText("13 px")).toBeTruthy();
+    });
+
+    it.each([[9, "Decrease", 8], [31, "Increase", 32]] as const)("stops at the size limit from %s px", (start, action, limit) => {
+      localStorage.setItem(storage_key, String(start));
+      open();
+      const control = button(`${action} Terminal Text Size`);
+      fireEvent.click(control);
+      expect(control.disabled).toBe(true);
+      expect(screen.getByText(`${limit} px`)).toBeTruthy();
+    });
+
+    it("keeps working when storage is unavailable", () => {
+      vi.stubGlobal("localStorage", undefined);
+      open();
+      fireEvent.click(button("Decrease Terminal Text Size"));
+      expect(screen.getByText("12 px")).toBeTruthy();
+    });
+  });
+
   it("leaves disconnected-session recovery in the session banner", () => {
     const actions = props();
     render(<TerminalControls {...actions} state={{ ...actions.state, phase: "error" }} />);

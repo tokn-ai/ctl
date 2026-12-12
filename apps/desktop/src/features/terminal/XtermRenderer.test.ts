@@ -970,6 +970,77 @@ describe("resizing with history", () => {
 });
 
 describe("terminal font measurement", () => {
+  it("changes the live font in place without disturbing input focus, scrollback or the replay cursor", async () => {
+    const output = encoder.encode("older\r\ncurrent\r\nlast");
+    await renderer.write(output, String(output.length), "0");
+    const terminal = activeTerminal();
+    expect(terminal.options.fontSize).toBe(13);
+    renderer.focus();
+    const textarea = container.querySelector("textarea")!;
+    terminal.scrollToTop();
+
+    for (const font_size of [17, 13]) {
+      renderer.setFontSize(font_size);
+      expect(activeTerminal()).toBe(terminal);
+      expect(terminal.options.fontSize).toBe(font_size);
+      expect(document.activeElement).toBe(textarea);
+      expect(terminal.buffer.active.viewportY).toBe(0);
+      expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("older");
+      expect(terminal.buffer.active.getLine(2)?.translateToString(true)).toBe("last");
+      expect(renderer.resumeSequence()).toBe(String(output.length));
+    }
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("uses the selected font when showing earlier and newly cached sessions", async () => {
+    const first: SessionSummary = { target: { kind: "local" }, session_id: "first", name: "first",
+      status: "running", terminal_size: size, next_sequence: "0" };
+    const visible = () => activeTerminal(container.querySelector<HTMLElement>(".terminal-session:not([hidden])")!);
+    renderer.selectSession(first);
+    await renderer.write(encoder.encode("first"), "5", "0");
+    const cached = visible();
+    renderer.selectSession({ ...first, session_id: "other" });
+    renderer.setFontSize(16);
+    const later = { ...first, session_id: "later" };
+    await renderer.sessionRenderer(later).write(encoder.encode("new"), "3", "0");
+
+    renderer.selectSession(first);
+    expect(visible()).toBe(cached);
+    expect(cached.options.fontSize).toBe(16);
+    expect(cached.element?.querySelector<HTMLElement>(".xterm-rows")?.style.letterSpacing).toBe("0px");
+    expect(cached.buffer.active.getLine(0)?.translateToString(true)).toBe("first");
+    expect(renderer.resumeSequence()).toBe("5");
+    renderer.selectSession(later);
+    expect(visible().options.fontSize).toBe(16);
+    expect(visible().buffer.active.getLine(0)?.translateToString(true)).toBe("new");
+    expect(renderer.resumeSequence()).toBe("3");
+  });
+
+  it("keeps the latest font when a history replay started at the old size becomes visible", async () => {
+    const payload = encoder.encode("live");
+    await renderer.restoreCheckpoint(size, [], payload, new Uint8Array(), "4", "snapshot");
+    const pending = renderer.syncHistory({ terminal_size: size, rows: [{ text: "older", wrapped: false }],
+      payload, input_prefix: new Uint8Array(), sequence: "4", snapshot_id: "snapshot", scrollback_limit: "10000" });
+    expect(document.querySelector(".terminal-measurement")).not.toBeNull();
+    renderer.setFontSize(15);
+    expect(await pending).toBe(true);
+    expect(activeTerminal().options.fontSize).toBe(15);
+    expect(activeTerminal().buffer.normal.getLine(0)?.translateToString(true)).toBe("older");
+    expect(renderer.resumeSequence()).toBe("4");
+  });
+
+  it("measures a font change in a hidden split without leaving its contents offscreen", async () => {
+    await renderer.write(encoder.encode("split"), "5", "0");
+    const rows = rowContainer();
+    container.hidden = true;
+    renderer.setFontSize(18);
+    container.hidden = false;
+    expect(activeTerminal().options.fontSize).toBe(18);
+    expect(rowContainer()).toBe(rows);
+    expect(rows.style.letterSpacing).toBe("0px");
+    expect(document.querySelector(".terminal-measurement")).toBeNull();
+  });
+
   it("opens the live terminal with measurable glyph widths", async () => {
     await renderer.write(encoder.encode("compact"), "7", "0");
     expect(rowContainer().style.letterSpacing).toBe("0px");

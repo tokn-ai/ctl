@@ -100,6 +100,18 @@ function renderHostConnection(
   };
 }
 
+function mockListResizeObserver() {
+  let resized: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private callback: () => void) {}
+    observe(element: Element) {
+      if (element.matches(".session-list")) resized = this.callback;
+    }
+    disconnect() {}
+  });
+  return () => act(() => resized());
+}
+
 function listGeometry(height = 120) {
   const list = document.querySelector<HTMLElement>(".session-list")!;
   list.getBoundingClientRect = () => new DOMRect(10, 24, 220, height);
@@ -211,14 +223,7 @@ describe("SessionSidebar", () => {
   });
 
   it("reveals a pending selection once the hidden sidebar has a height", () => {
-    let resized: () => void;
-    vi.stubGlobal("ResizeObserver", class {
-      constructor(private callback: () => void) {}
-      observe(element: Element) {
-        if (element.matches(".session-list")) resized = this.callback;
-      }
-      disconnect() {}
-    });
+    const resized = mockListResizeObserver();
     const props = renderHostConnection(undefined, { sessions: [session] });
     const { list, place, resize } = listGeometry(0);
     place(screen.getByRole("button", { name: "Shell — first" }).closest(".session-row")!, 208);
@@ -226,13 +231,13 @@ describe("SessionSidebar", () => {
     expect(list.scrollTop).toBe(0);
 
     resize(120);
-    act(() => resized());
+    resized();
     expect(list.scrollTop).toBe(128);
 
     list.scrollTop = 16;
     fireEvent.scroll(list);
     resize(140);
-    act(() => resized());
+    resized();
     expect(list.scrollTop).toBe(16);
   });
 
@@ -244,6 +249,39 @@ describe("SessionSidebar", () => {
     expect(document.activeElement).toBe(filter);
     return { user, trigger, filter };
   }
+
+  it("reveals a filtered selection made while hidden only once across sidebar toggles", async () => {
+    const resized = mockListResizeObserver();
+    const matches = Array.from({ length: 8 }, (_, index) => ({
+      ...session, target: remoteHost, session_id: String(index), name: `Build ${index}`,
+    }));
+    const props = renderHostConnection(undefined, {
+      sessions: [session, ...matches],
+      selectedSessionKey: sessionKey(matches[0]),
+    });
+    const { list, place, resize } = listGeometry();
+    resized();
+    const { user, filter } = await openFilter();
+    await user.type(filter, "build");
+    place(screen.getByRole("button", { name: "Shell — Build 7" }).closest(".session-row")!, 320);
+
+    resize(0);
+    resized();
+    props.update({ selectedSessionKey: sessionKey(matches[7]) });
+    expect(list.scrollTop).toBe(0);
+    resize(120);
+    resized();
+    expect(list.scrollTop).toBe(240);
+
+    list.scrollTop = 40;
+    fireEvent.scroll(list);
+    resize(0);
+    resized();
+    resize(120);
+    resized();
+    expect(list.scrollTop).toBe(40);
+    expect(filter.value).toBe("build");
+  });
 
   it("temporarily reveals matches inside a collapsed host until the filter is cleared or closed", async () => {
     renderHostConnection(undefined, { sessions: [session, { ...secondSession, target: remoteHost }] });
@@ -434,6 +472,24 @@ describe("SessionSidebar", () => {
     expect(status.getAttribute("aria-description")).toContain("Checking SSH…");
     expect(status.getAttribute("aria-description")).toContain("Office");
     expect(status.getAttribute("aria-description")).toContain("Waiting for the SSH connection");
+  });
+
+  it("names the active session in the tooltip describing a focused collapsed host", () => {
+    const active = { ...secondSession, target: remoteHost, name: "Release logs" };
+    renderHostConnection({ state: "connected", method_names: ["Office"], message: null }, {
+      sessions: [{ ...session, target: remoteHost }, active],
+      selectedSessionKey: sessionKey(active),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Build machine" }));
+    const trigger = screen.getByRole("button", { name: "Expand Build machine" });
+    const { place } = listGeometry();
+    place(trigger, 0, 38);
+    place(trigger.closest(".host-group-header")!, 0, 38);
+    fireEvent.focus(trigger);
+    const card = screen.getByRole("tooltip");
+    expect(trigger.getAttribute("aria-describedby")).toBe(card.id);
+    expect(card.textContent).toContain("Office");
+    expect(card.textContent).toContain(active.name);
   });
 
   it.each([false, true])("opens host details on keyboard focus with sessions present=%s", (has_sessions) => {

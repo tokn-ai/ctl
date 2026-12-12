@@ -259,9 +259,11 @@ export function SessionSidebar({
           ? presentation.connection_label
           : presentation.label;
         const host_error = targetErrors.get(key);
-        const details_description = [presentation.description,
+        const description = [active_hint, presentation.description].filter(Boolean).join("\n");
+        const details_description = [
+          description,
           ...presentation.details.map((detail) => t("sidebar.detail", { label: detail.label, value: detail.value })),
-        ].join("\n");
+        ].filter(Boolean).join("\n");
         const connectionBusy = connection?.state === "connecting" ||
           connection?.state === "disconnecting" || operation?.state === "pending";
         const showDisconnect = onDisconnectHost && (
@@ -307,7 +309,7 @@ export function SessionSidebar({
                 label={presentation.label}
                 tone={presentation.tone}
                 details={presentation.details}
-                description={presentation.description}
+                description={description}
               >{(trigger_props) => can_expand ? <button
                 {...trigger_props}
                 className="host-group-toggle"
@@ -316,7 +318,7 @@ export function SessionSidebar({
                 aria-current={active_child ? "true" : undefined}
                 aria-controls={childrenId}
                 aria-label={t("sidebar.toggle_host", { expanded: String(expanded), host: targetLabel(target, locale) })}
-                aria-description={[active_hint, details_description].filter(Boolean).join("\n")}
+                aria-description={details_description}
                 onClick={() => toggleHost(key)}
               >
                 {heading}

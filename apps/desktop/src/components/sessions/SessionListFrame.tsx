@@ -12,11 +12,11 @@ interface Props {
   on_query(value: string): void;
 }
 
-/** Keep the surrounding workspace and the terminal's keyboard focus stationary. */
+/** Scroll just the list. A hidden viewport needs another attempt when shown. */
 function revealRow(list: HTMLElement, row: HTMLElement | null) {
-  if (!row) return;
+  if (!row) return true;
   const bounds = list.getBoundingClientRect();
-  if (!bounds.height) return;
+  if (!bounds.height) return false;
   const { top, bottom, height } = row.getBoundingClientRect();
   const heading = row.closest(".session-group")?.firstElementChild;
   const inset = heading && heading !== row ? heading.getBoundingClientRect().height : 0;
@@ -26,6 +26,7 @@ function revealRow(list: HTMLElement, row: HTMLElement | null) {
   } else if (bottom > bounds.bottom) {
     list.scrollTop += Math.ceil(bottom - bounds.bottom);
   }
+  return true;
 }
 
 /** Moving around a filtered list only changes focus. Session buttons own activation. */
@@ -37,6 +38,7 @@ export function SessionListFrame({ actions, children, query, selected_key, activ
   const search = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const saved_scroll = useRef<{ top: number; key: string | null } | null>(null);
+  const pending_reveal = useRef(false);
   const previous = useRef<{ row: HTMLElement | null; key: string | null; query: string } | null>(null);
 
   function change(value: string) {
@@ -53,15 +55,16 @@ export function SessionListFrame({ actions, children, query, selected_key, activ
     const row = active_row.current;
     const last = previous.current;
     previous.current = { row, key: selected_key, query };
+    if (last?.query !== query) pending_reveal.current = false;
     if (saved_scroll.current && !query.trim()) {
       const saved = saved_scroll.current;
       saved_scroll.current = null;
       if (saved.key === selected_key) viewport.scrollTop = saved.top;
-      else revealRow(viewport, row);
+      else pending_reveal.current = !revealRow(viewport, row);
     } else if (query.trim() && last?.query !== query) {
       viewport.scrollTop = 0;
     } else if (last?.key !== selected_key || last?.row !== row) {
-      revealRow(viewport, row);
+      pending_reveal.current = !revealRow(viewport, row);
     }
   });
 
@@ -72,7 +75,9 @@ export function SessionListFrame({ actions, children, query, selected_key, activ
     const observer = new ResizeObserver(() => {
       const was_visible = visible;
       visible = viewport.getBoundingClientRect().height > 0;
-      if (visible && !was_visible && !saved_scroll.current) revealRow(viewport, active_row.current);
+      if (visible && (pending_reveal.current || (!was_visible && !saved_scroll.current))) {
+        pending_reveal.current = !revealRow(viewport, active_row.current);
+      }
     });
     observer.observe(viewport);
     return () => observer.disconnect();

@@ -16,9 +16,35 @@
   direction: ltr;
 }
 
-.directory-label:has(> .directory-first) {
+.directory-label:has(> .directory-first, > mark) {
   display: flex;
   direction: ltr;
+}
+
+.directory-label > mark {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 2px;
+  background: var(--accent-strong);
+  color: var(--surface-0);
+}
+
+.directory-before {
+  flex: 1 0 1.5em;
+  max-width: max-content;
+}
+
+.directory-before + mark {
+  max-width: calc(100% - 1.5em);
+}
+
+/* When only the ellipsis fits, give the line an empty final box so
+   text-overflow can clip the entire leaf, including its last character. */
+.directory-label > mark + .directory-label > bdi::after {
+  content: "";
+  display: inline-block;
 }
 
 /* Reserve a small part of a narrow label for the shared leaf. A short

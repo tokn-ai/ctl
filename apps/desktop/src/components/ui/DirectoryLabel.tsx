@@ -1,25 +1,50 @@
 import { memo } from "react";
-import { directoryParts } from "../../lib/directory";
+import { useLocale } from "../../features/i18n/LocaleContext";
+import { directoryParts, isWindowsDirectory } from "../../lib/directory";
+import { searchFragment } from "../../lib/searchTerms";
 import "./DirectoryLabel.css";
 
 interface Props {
   directory: string;
+  query?: string;
   /** The shortest suffix that tells this directory apart from its peers. */
   distinct_suffix?: string;
   keep_start?: boolean;
   class_name?: string;
 }
 
-/** Let native ellipsis drop whole parents and only clip characters inside an oversized leaf. */
-export const DirectoryLabel = memo(function DirectoryLabel({ directory, distinct_suffix, keep_start, class_name }: Props) {
+function folderRun(parts: string[], ending?: string) {
+  return <bdi dir="ltr">{parts.map((part, index) => <span key={index}>{part}</span>)}{ending}</bdi>;
+}
+
+/** Let native ellipsis drop whole folders before clipping the primary text. */
+export const DirectoryLabel = memo(function DirectoryLabel({ directory, distinct_suffix, keep_start, class_name, query }: Props) {
+  const { locale } = useLocale();
+  const className = class_name ? `directory-label ${class_name}` : "directory-label";
+  const fragment = query && searchFragment(directory, query, locale);
+  if (fragment) {
+    const separator = fragment.before.match(isWindowsDirectory(directory) ? /[\\/]+$/ : /\/+$/)?.[0] ?? "";
+    const prefix = fragment.before.slice(0, fragment.before.length - separator.length);
+    const suffix = directoryParts(directory, fragment.after);
+    const leaf = suffix.pop();
+    return (
+      <span className={className} title={directory}>
+        {fragment.before && <span className="directory-label directory-before">
+          {folderRun(directoryParts(directory, prefix), separator)}
+        </span>}
+        <mark dir="ltr">{fragment.match}</mark>
+        {fragment.after && <span className="directory-label">{folderRun(suffix, leaf)}</span>}
+      </span>
+    );
+  }
   const parents = directoryParts(directory, distinct_suffix);
   const leaf = parents.pop();
   // If several paths end in the same folders, hiding the first folder of
   // the distinguishing suffix would make their labels identical again.
   const first = distinct_suffix ? parents.shift() : undefined;
-  const tail = <bdi dir="ltr">{parents.map((part, index) => <span key={index}>{part}</span>)}{leaf}</bdi>;
+  const tail = folderRun(parents, leaf);
   return (
-    <span className={class_name ? `directory-label ${class_name}` : "directory-label"}
+    <span className={className}
       data-keep-start={keep_start || undefined}
       title={distinct_suffix ? undefined : directory}>
       {first ? <>

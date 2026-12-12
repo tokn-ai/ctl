@@ -408,6 +408,7 @@ export function SessionSidebar({
                 return (
                   <SessionRow
                     key={identity}
+                    query={query}
                     active_row={expanded ? active_row : undefined}
                     session={session}
                     shell_state={shellStates.get(identity)}

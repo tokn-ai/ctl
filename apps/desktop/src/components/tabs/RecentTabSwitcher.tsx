@@ -65,7 +65,7 @@ export function RecentTabSwitcher({ tabs, active_key, unseen_output_keys, on_sel
                 {tab.status ? <><span aria-hidden="true">·</span><span className="recent-tab-status">{tab.status}</span></> : null}
                 {tab.directory ? <>
                   <span aria-hidden="true">·</span>
-                  <DirectoryLabel directory={tab.directory} />
+                  <DirectoryLabel directory={tab.directory} query={query} />
                 </> : null}
               </span>
             </span>

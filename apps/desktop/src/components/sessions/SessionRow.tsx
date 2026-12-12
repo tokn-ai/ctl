@@ -13,6 +13,7 @@ import { SessionIcon, sessionIconLabel } from "./SessionIcon";
 
 interface SessionRowProps {
   session: SessionSummary;
+  query: string;
   shell_state?: ShellStateSummary | null;
   layout?: ViewLayout;
   selected: boolean;
@@ -47,6 +48,7 @@ function sidebarTitle(
 
 export function SessionRow({
   session,
+  query,
   shell_state = null,
   layout,
   selected,
@@ -127,7 +129,7 @@ export function SessionRow({
             </span> : null}
             {directory ? <>
               <span aria-hidden="true">·</span>
-              <DirectoryLabel class_name="session-directory" directory={directory} />
+              <DirectoryLabel class_name="session-directory" directory={directory} query={query} />
             </> : null}
           </small>
         </span>

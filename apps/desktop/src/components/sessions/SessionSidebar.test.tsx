@@ -250,6 +250,33 @@ describe("SessionSidebar", () => {
     return { user, trigger, filter };
   }
 
+  it("highlights a matching parent folder without changing the session path or accessible name", async () => {
+    const directory = "~/Projects/client/src";
+    const props = renderHostConnection(undefined, {
+      sessions: [session],
+      shellStates: new Map([[sessionKey(session), { ...shellState, cwd_display: directory }]]),
+    });
+    function highlighted(root = document.body) {
+      const name = `${directory} — ${shellState.running_command} — first`;
+      const row = within(root).getByRole("button", { name });
+      const folder = row.querySelector<HTMLElement>(".session-directory")!;
+      expect(folder.title).toBe(directory);
+      expect(folder.textContent).toBe(directory);
+      return folder.querySelector("mark")?.textContent;
+    }
+    const initial = document.createElement("div");
+    initial.innerHTML = renderToStaticMarkup(<SessionSidebar {...props} />);
+    expect(highlighted(initial)).toBeUndefined();
+
+    const { user, filter } = await openFilter();
+    await user.type(filter, "first PROjects");
+    expect(highlighted()).toBe("Projects");
+    await user.clear(filter);
+    expect(highlighted()).toBeUndefined();
+    await user.type(filter, "first");
+    expect(highlighted()).toBeUndefined();
+  });
+
   it("reveals a filtered selection made while hidden only once across sidebar toggles", async () => {
     const resized = mockListResizeObserver();
     const matches = Array.from({ length: 8 }, (_, index) => ({

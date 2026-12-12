@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RecentTabOption } from "../../features/tabs/recentTabs";
 import { RecentTabSwitcher } from "./RecentTabSwitcher";
@@ -28,6 +29,32 @@ function renderSwitcher(unseen_output_keys?: ReadonlySet<string>) {
 }
 
 describe("RecentTabSwitcher", () => {
+  it("highlights a matching parent folder without changing the tab path or accessible name", async () => {
+    const directory = "/srv/Projects/client/src";
+    const switcher = <RecentTabSwitcher tabs={[{ ...tabs[1], directory }]} active_key={null}
+      on_select={vi.fn()} on_dismiss={vi.fn()} />;
+    function highlighted(root = document.body) {
+      const option = within(root).getByRole("option", { name: `Build Staging Saved ${directory}` });
+      const folder = option.querySelector<HTMLElement>(".directory-label")!;
+      expect(folder.title).toBe(directory);
+      expect(folder.textContent).toBe(directory);
+      return folder.querySelector("mark")?.textContent;
+    }
+    const initial = document.createElement("div");
+    initial.innerHTML = renderToStaticMarkup(switcher);
+    expect(highlighted(initial)).toBeUndefined();
+
+    const user = userEvent.setup();
+    render(switcher);
+    const search = screen.getByRole("combobox", { name: "Find a tab" });
+    await user.type(search, "Staging PROjects");
+    expect(highlighted()).toBe("Projects");
+    await user.clear(search);
+    expect(highlighted()).toBeUndefined();
+    await user.type(search, "Staging");
+    expect(highlighted()).toBeUndefined();
+  });
+
   it("combines unseen output with typed filters and keeps keyboard focus in search", async () => {
     const { select, dialog, search } = renderSwitcher(new Set([tabs[2].tab_key]));
     const user = userEvent.setup();

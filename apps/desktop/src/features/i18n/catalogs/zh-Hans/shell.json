@@ -113,6 +113,8 @@
   "nav.language_english": "English",
   "nav.language_system": "跟随系统",
   "nav.ports": "端口",
+  "nav.resize_sidebar": "调整侧边栏宽度",
+  "nav.resize_sidebar_hint": "拖动或按左右方向键调整宽度。双击或按回车键恢复默认宽度。",
   "nav.running_tasks": "{v1, plural, other {# 个正在运行的任务}}",
   "nav.sessions_hint": "主机和会话",
   "nav.status_unavailable": "状态不可用",

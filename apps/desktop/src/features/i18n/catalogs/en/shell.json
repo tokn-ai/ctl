@@ -113,6 +113,8 @@
   "nav.language_english": "English",
   "nav.language_system": "System",
   "nav.ports": "Ports",
+  "nav.resize_sidebar": "Resize sidebar",
+  "nav.resize_sidebar_hint": "Drag or use the left and right arrows. Double-click or press Enter to reset.",
   "nav.running_tasks": "{v1, plural, one {# running task} other {# running tasks}}",
   "nav.sessions_hint": "Hosts and sessions",
   "nav.status_unavailable": "Status unavailable",

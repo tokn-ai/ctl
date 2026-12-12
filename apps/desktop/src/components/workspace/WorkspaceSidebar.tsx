@@ -4,6 +4,7 @@ import type { LocalePreference } from "../../features/i18n/messages";
 import { Icon } from "../ui/Icon";
 import type { ReactNode } from "react";
 import type { VpnState, WorkspaceSidebarView } from "../../lib/types";
+import { SidebarFrame } from "./SidebarFrame";
 import "./workspace.css";
 
 interface Props {
@@ -59,7 +60,7 @@ export function WorkspaceSidebar({
     ? t("nav.incomplete_inventory", { v1: vpn_activity_description }) : vpn_activity_description;
 
   return (
-    <aside hidden={hidden} className="workspace-sidebar" aria-label={t("nav.workspace")} id="workspace-sidebar">
+    <SidebarFrame hidden={hidden}>
       <div className="workspace-rail">
         <nav className="workspace-navigation" aria-label={t("nav.tools")}>
           <button type="button" title={t("nav.sessions_hint")} aria-label={t("command.category_sessions")} aria-pressed={selected === "sessions"} onClick={() => onSelect("sessions")}>
@@ -101,6 +102,6 @@ export function WorkspaceSidebar({
         <div hidden={selected !== "ports"}>{ports}</div>
         <div hidden={selected !== "vpn"}>{vpn}</div>
       </div>
-    </aside>
+    </SidebarFrame>
   );
 }

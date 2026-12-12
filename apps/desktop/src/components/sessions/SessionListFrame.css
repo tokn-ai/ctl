@@ -23,7 +23,7 @@
   align-items: center;
   min-height: 30px;
   padding: 0 2px 0 8px;
-  margin: 0 8px 8px;
+  margin: 0 calc(8px - var(--divider-gutter, 0px)) 8px 8px;
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--surface-0);

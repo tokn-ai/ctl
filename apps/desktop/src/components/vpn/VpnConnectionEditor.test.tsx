@@ -13,6 +13,28 @@ const connection: VpnConnection = {
 afterEach(cleanup);
 
 describe("VPN connection editor", () => {
+  it("remounts private fields when switching providers and keeps the connection name", async () => {
+    const user = userEvent.setup();
+    render(<VpnConnectionEditor connection={null} saving={false} error={null} on_save={vi.fn()} on_close={vi.fn()} />);
+    const provider = screen.getByRole("combobox", { name: "Provider" });
+    await user.type(screen.getByLabelText("Name"), "Lab");
+    const server = screen.getByLabelText("VPN server");
+    await user.type(server, "vpn.example.test");
+    await user.type(screen.getByLabelText("Username"), "first");
+    await user.type(screen.getByLabelText("Password"), "draft");
+    await user.selectOptions(provider, "openvpn");
+    expect(screen.getByLabelText(/OpenVPN configuration/)).not.toBe(server);
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "Lab");
+    expect(screen.getByLabelText("Username")).toHaveProperty("value", "");
+    expect(screen.getByLabelText("Password")).toHaveProperty("value", "");
+    await user.type(screen.getByLabelText("Username"), "second");
+    await user.selectOptions(provider, "openconnect");
+    expect(screen.getByLabelText("Username")).toHaveProperty("value", "first");
+    expect(screen.getByLabelText("Password")).toHaveProperty("value", "");
+    await user.selectOptions(provider, "openvpn");
+    expect(screen.getByLabelText("Username")).toHaveProperty("value", "");
+  });
+
   it("saves entered settings and clears the masked draft before the request finishes", async () => {
     const user = userEvent.setup();
     let finish!: (saved: boolean) => void;

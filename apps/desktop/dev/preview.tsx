@@ -57,6 +57,7 @@ import {
 import { previewComponentVersions, previewComponentBundles, previewReplacementStatus } from "./aboutFixtures";
 import { previewRuntime, previewUpdateCatalog, sample_builds } from "./runtimeFixtures";
 import { previewCredentials, previewIdentityFiles } from "./credentialsFixtures";
+import { previewVpnSummary } from "./vpnFixtures";
 
 // This entry is intentionally absent from index.html and the production build.
 // The official Tauri mocks intercept every IPC call; nothing reaches a daemon,
@@ -155,7 +156,12 @@ const stopped_vpn: VpnStatus = {
   vpn_url: null, username: null,
 };
 const vpn_param = new URLSearchParams(location.search).get("vpn");
-let vpn_snapshot: VpnSnapshot = { supports_multiple: vpn_param !== "legacy", supports_tailscale_enrollment: vpn_param !== "legacy", supported_providers: vpn_param === "legacy" ? ["openconnect"] : ["openconnect", "tailscale"], connections: [] };
+const vpn_snapshot: VpnSnapshot = {
+  supports_multiple: vpn_param !== "legacy",
+  supports_tailscale_enrollment: vpn_param !== "legacy",
+  supported_providers: vpn_param === "legacy" ? ["openconnect"] : ["openconnect", "tailscale", "openvpn"],
+  connections: [],
+};
 const signed_in_tailnets = new Set<string>();
 const vpn_enrollments = new Map<string, { connection: TailscaleVpnConnection; created_at: number; adopted: boolean }>();
 const enrollment_param = new URLSearchParams(location.search).get("enrollment");
@@ -439,11 +445,7 @@ mockIPC((command, payload) => {
     }
     case "save_vpn_connection": {
       const { connection } = request<{ connection: VpnConnectionInput }>(payload);
-      const prior = vpn_connections.connections.find((item) => item.connection_id === connection.connection_id);
-      const summary = connection.provider === "tailscale" ? connection : (() => {
-        const { password, ...settings } = connection;
-        return { ...settings, has_password: password !== null || (prior?.provider !== "tailscale" && prior?.has_password === true) };
-      })();
+      const summary = previewVpnSummary(connection, vpn_connections.connections);
       vpn_connections = {
         revision: `preview-vpn-${++revision}`,
         connections: [
@@ -471,8 +473,8 @@ mockIPC((command, payload) => {
       const status: VpnStatus = {
         provider: connection.provider ?? "openconnect",
         vpn_id: connection_id, state: connected ? "connected" : "starting", running: connected, connection_id,
-        ...(tailscale ? { hostname: connection.hostname, auth_url: connected ? null : "https://login.tailscale.com/a/examplePreview" }
-          : { vpn_url: connection.url, username: connection.username }),
+        ...(tailscale && { hostname: connection.hostname, auth_url: connected ? null : "https://login.tailscale.com/a/examplePreview" }),
+        ...("url" in connection && { vpn_url: connection.url, username: connection.username }),
         endpoint: connected ? `socks5h://127.0.0.1:${next_vpn_port++}` : null, container_name: `preview-${connection_id}`,
       };
       vpn_snapshot.connections = [...vpn_snapshot.connections.filter((item) => item.vpn_id !== connection_id), status];

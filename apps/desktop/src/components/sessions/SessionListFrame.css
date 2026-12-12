@@ -1,3 +1,18 @@
+.session-sidebar .session-list {
+  container: sessions / size;
+}
+
+/* Leave enough room for a complete row as well as its host or task heading. */
+@container sessions (min-height: 88px) {
+  .session-list .host-group-header,
+  .session-list .session-group > h3 {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--surface-1);
+  }
+}
+
 .sidebar-header .session-filter-trigger[aria-expanded="true"] {
   color: var(--text);
   background: var(--selection);

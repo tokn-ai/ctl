@@ -108,6 +108,10 @@ function listGeometry(height = 120) {
     place(element: Element, top: number, row_height = 40) {
       element.getBoundingClientRect = () => new DOMRect(10, 24 + top - list.scrollTop, 220, row_height);
     },
+    pinHostHeader(group: Element, header_height: number) {
+      const header = group.querySelector(".host-group-header")!;
+      header.getBoundingClientRect = () => new DOMRect(10, 24, 220, header_height);
+    },
     resize(next_height: number) {
       height = next_height;
     },
@@ -164,6 +168,20 @@ describe("SessionSidebar", () => {
     expect(document.activeElement).toBe(trigger);
     expect(props.onSelect).not.toHaveBeenCalled();
     expect(onSelectTask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { height: 120, expected: 112 },
+    { height: 77, expected: 150 },
+  ])("reserves space for the sticky heading only when it fits with the selected row at $height px", ({ height, expected }) => {
+    const props = renderHostConnection(undefined, { sessions: [session] });
+    const { list, place, pinHostHeader } = listGeometry(height);
+    pinHostHeader(screen.getByRole("region", { name: "local sessions" }), 38);
+    place(screen.getByRole("button", { name: "Shell — first" }).closest(".session-row")!, 150);
+    list.scrollTop = 200;
+
+    props.update({ selectedSessionKey: sessionKey(session) });
+    expect(list.scrollTop).toBe(expected);
   });
 
   it("reveals the collapsed host and names its selected session without expanding or connecting", () => {
@@ -273,6 +291,32 @@ describe("SessionSidebar", () => {
     expect(props.onSelect).not.toHaveBeenCalled();
     expect(props.onConnectHost).not.toHaveBeenCalled();
     expect(props.onNewShell).not.toHaveBeenCalled();
+  });
+
+  it("keeps keyboard search results visible below the sticky host heading without activating them", async () => {
+    const props = renderHostConnection(undefined, {
+      sessions: [session, secondSession].map((item) => ({ ...item, target: remoteHost })),
+    });
+    const { user, filter } = await openFilter();
+    await user.type(filter, "build");
+    const { list, place, pinHostHeader } = listGeometry();
+    pinHostHeader(screen.getByRole("region", { name: "Build machine sessions" }), 38);
+    const first = screen.getByRole("button", { name: "Shell — first" });
+    const second = screen.getByRole("button", { name: "Shell — second" });
+    place(first.closest(".session-row")!, 150);
+    place(second.closest(".session-row")!, 202);
+
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(first);
+    expect(list.scrollTop).toBe(70);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(second);
+    expect(list.scrollTop).toBe(122);
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(first);
+    expect(list.scrollTop).toBe(112);
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
   });
 
   it("keeps an empty result visible when Escape is part of IME composition", async () => {

@@ -18,8 +18,11 @@ function revealRow(list: HTMLElement, row: HTMLElement | null) {
   const bounds = list.getBoundingClientRect();
   if (!bounds.height) return;
   const { top, bottom, height } = row.getBoundingClientRect();
-  if (top < bounds.top || height > bounds.height) {
-    list.scrollTop += Math.floor(top - bounds.top);
+  const heading = row.closest(".session-group")?.firstElementChild;
+  const inset = heading && heading !== row ? heading.getBoundingClientRect().height : 0;
+  const start = bounds.top + (height + inset <= bounds.height ? inset : 0);
+  if (top < start || height > bounds.height) {
+    list.scrollTop += Math.floor(top - start);
   } else if (bottom > bounds.bottom) {
     list.scrollTop += Math.ceil(bottom - bounds.bottom);
   }
@@ -101,7 +104,7 @@ export function SessionListFrame({ actions, children, query, selected_key, activ
     const next = index + (event.key === "ArrowDown" ? 1 : -1);
     event.preventDefault();
     if (next < 0) search.current?.focus();
-    else rows[next]?.focus();
+    else rows[next]?.focus({ preventScroll: true });
   }
 
   const label = t("sidebar.search");
@@ -157,7 +160,18 @@ export function SessionListFrame({ actions, children, query, selected_key, activ
           </div>
         )}
       </div>
-      <div ref={list} id={list_id} className="session-list">{children}</div>
+      <div
+        ref={list}
+        id={list_id}
+        className="session-list"
+        onFocus={(event) => {
+          if (event.target.matches(":focus-visible")) {
+            revealRow(event.currentTarget, event.target.closest(".session-row"));
+          }
+        }}
+      >
+        {children}
+      </div>
     </aside>
   );
 }

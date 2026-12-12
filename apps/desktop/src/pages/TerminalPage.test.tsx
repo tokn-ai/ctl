@@ -458,7 +458,7 @@ function interactiveTaskWorkspace() {
     last_run: null,
   };
   api.taskRequest.mockResolvedValue({ type: "task_list", tasks: [task] });
-  return { source, task_session };
+  return { source, task_session, task };
 }
 
 function sidebarAction(name: string): HTMLElement {
@@ -5562,6 +5562,64 @@ describe("workspace-backed terminal page", () => {
     expect(button.disabled).toBe(true);
     expect(button.hasAttribute("aria-description")).toBe(false);
     expect(attachment.selectExisting).toHaveBeenCalledWith(key);
+    expectNoSshActivation();
+  });
+
+  it("closes a background task tab from the sidebar and reopens its running terminal", async () => {
+    const { task_session } = interactiveTaskWorkspace();
+    render(<TerminalPage />);
+    const name = "Task actions for Build";
+    const trigger = await screen.findByRole("button", { name });
+    const active = screen.getByRole("tab", { name: "source on local", selected: true });
+    const build = screen.getByRole("tab", { name: "Build on Local" });
+    fireEvent.click(trigger);
+    const open = within(screen.getByRole("menu", { name }));
+    expect(open.getByRole("menuitem", { name: "Stop task" })).toBeTruthy();
+    fireEvent.click(open.getByRole("menuitem", { name: "Close tab" }));
+    await waitFor(() => expect(build.isConnected).toBe(false));
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    expect(attachment.detach).not.toHaveBeenCalled();
+    expect(attachment.selectExisting).not.toHaveBeenCalled();
+    expectNoSshActivation();
+
+    api.inspectKnownSessions.mockResolvedValueOnce([
+      { session_id: task_session.session_id, session: task_session, shell_state: null, error: null },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name }));
+    const closed = within(screen.getByRole("menu", { name }));
+    expect(closed.getByRole("menuitem", { name: "Stop task" })).toBeTruthy();
+    fireEvent.click(closed.getByRole("menuitem", { name: "Open tab" }));
+    await screen.findByRole("tab", { name: "Build on Local", selected: true });
+    await waitFor(() => expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(
+      task_session, expect.objectContaining({ resize_with_window: true }),
+    ));
+    expect(api.taskRequest.mock.calls.every(([request]) => request.type === "list_tasks")).toBe(true);
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it("stops only the chosen background task from the sidebar and keeps its tab", async () => {
+    const { task } = interactiveTaskWorkspace();
+    render(<TerminalPage />);
+    const name = "Task actions for Build";
+    const trigger = await screen.findByRole("button", { name });
+    const active = screen.getByRole("tab", { name: "source on local", selected: true });
+    const build = screen.getByRole("tab", { name: "Build on Local" });
+    const stopped = { ...task, desired_state: "stopped", active_run: null };
+    api.taskRequest.mockImplementation(async (request) => request.type === "stop_task"
+      ? { type: "task_status", task: stopped }
+      : { type: "task_list", tasks: [stopped] });
+    fireEvent.click(trigger);
+    const menu = within(screen.getByRole("menu", { name }));
+    fireEvent.click(menu.getByRole("menuitem", { name: "Stop task" }));
+    await waitFor(() => expect(trigger.isConnected).toBe(false));
+    expect(api.taskRequest.mock.calls.filter(([request]) => request.type !== "list_tasks")).toEqual([
+      [{ type: "stop_task", task: task.task_id }],
+    ]);
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    expect(screen.getByRole("tab", { name: "Build on Local" })).toBe(build);
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(attachment.detach).not.toHaveBeenCalled();
     expectNoSshActivation();
   });
 

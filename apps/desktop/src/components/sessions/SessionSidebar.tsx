@@ -1,7 +1,6 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { useId, useMemo, useRef, useState } from "react";
-import { Icon } from "../ui/Icon";
-import { SearchLabel } from "../ui/SearchLabel";
+import { TaskSessionRow } from "./TaskSessionRow";
 import { buildSidebarSessions, sidebarTaskKey } from "../../features/sessions/sidebarSessions";
 import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
 import { readPreference, savePreference } from "../../lib/displayPreferences";
@@ -49,7 +48,7 @@ interface SessionSidebarProps {
   session_layouts?: ReadonlyMap<string, ViewLayout>;
   selectedSessionKey: string | null;
   unseen_output_keys?: ReadonlySet<string>;
-  openTabSessionKeys: ReadonlySet<string>;
+  openTabKeys: ReadonlySet<string>;
   loading: boolean;
   list_error?: string | null;
   on_retry?(): void;
@@ -74,6 +73,7 @@ interface SessionSidebarProps {
   on_rename(session: SessionSummary): void;
   folder_actions?(session: SessionSummary): MenuAction[];
   onSelectTask?(task: ManagedTask): void;
+  onCloseTaskTab?(key: string): void;
   onStopTask?(task: ManagedTask): void;
 }
 
@@ -93,7 +93,7 @@ export function SessionSidebar({
   session_layouts,
   selectedSessionKey,
   unseen_output_keys,
-  openTabSessionKeys,
+  openTabKeys,
   loading,
   list_error,
   on_retry,
@@ -118,6 +118,7 @@ export function SessionSidebar({
   on_rename,
   folder_actions,
   onSelectTask,
+  onCloseTaskTab,
   onStopTask,
 }: SessionSidebarProps) {
   const { t, locale, formatText } = useLocale();
@@ -216,47 +217,21 @@ export function SessionSidebar({
             {t("sidebar.tasks")} <span>{taskSessions.length}</span>
           </h3>
           {taskSessions.map((task) => {
-            const run = task.active_run!;
             const tab_key = sidebarTaskKey(task);
-            const selected = selectedSessionKey === tab_key;
-            const unseen = unseen_output_keys?.has(tab_key);
-            const output_hint = unseen ? t("tabs.unseen_output") : undefined;
-            return (
-              <div
-                className={`session-row task-session-row ${selected ? "active" : ""}`}
-                data-unseen-output={unseen || undefined}
-                key={task.task_id}
-                ref={selected ? active_row : undefined}
-              >
-                <button
-                  className="session-select"
-                  data-search-key={tab_key}
-                  type="button"
-                  onClick={() => onSelectTask?.(task)}
-                  aria-current={selected ? "true" : undefined}
-                  aria-label={t("sidebar.interactive_task", { name: task.definition.name })}
-                  aria-description={output_hint}
-                  title={[task.definition.name, output_hint].filter(Boolean).join("\n")}
-                >
-                  <Icon name="tasks" class_name="session-icon" />
-                  <span className="session-copy">
-                    <strong><SearchLabel text={task.definition.name} query={query} /></strong>
-                    <small>{t("sidebar.task_status", { status: t(`tasks.state_${run.state}`) })}</small>
-                  </span>
-                </button>
-                <div className="session-actions">
-                  <button
-                    className="session-action session-close"
-                    type="button"
-                    onClick={() => onStopTask?.(task)}
-                    aria-label={t("sidebar.stop_task", { name: task.definition.name })}
-                    title={t("sidebar.stop_task_hint")}
-                  >
-                    <Icon name="stop" size={14} />
-                  </button>
-                </div>
-              </div>
-            );
+            // A replacement run must not inherit an open Stop menu.
+            return <TaskSessionRow
+              key={JSON.stringify([task.task_id, task.active_run?.run_id])}
+              task={task}
+              tab_key={tab_key}
+              tab_open={openTabKeys.has(tab_key)}
+              selected={selectedSessionKey === tab_key}
+              unseen={unseen_output_keys?.has(tab_key)}
+              query={query}
+              active_row={active_row}
+              on_select={onSelectTask}
+              on_close_tab={onCloseTaskTab}
+              on_stop={onStopTask}
+            />;
           })}
         </section>
       ) : null}
@@ -325,7 +300,7 @@ export function SessionSidebar({
                     unseen_output={unseen_output_keys?.has(identity)}
                     closing={closingSessionKeys.has(identity)}
                     disconnecting={identity === disconnectingSessionKey}
-                    tab_open={openTabSessionKeys.has(identity)}
+                    tab_open={openTabKeys.has(identity)}
                     attachment={attachmentStates?.get(identity)}
                     now_ms={now_ms}
                     on_select={onSelect}

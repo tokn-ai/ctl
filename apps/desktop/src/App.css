@@ -339,12 +339,6 @@ button:disabled {
   background: var(--surface-3);
 }
 
-.session-close:hover:not(:disabled) {
-  color: #ffd0d0;
-  border-color: #694242;
-  background: #3b2628;
-}
-
 .session-copy {
   display: flex;
   min-width: 0;

@@ -1497,7 +1497,7 @@ function TerminalWorkbench() {
     refresh_guard: refreshGuardRef.current,
   });
 
-  const openTabSessionKeys = new Set(tabs.map(sessionKey));
+  const openTabKeys = new Set([...tabs.map(sessionKey), ...workspace.task_tabs.map(workspaceTabKey)]);
   const attachment_states = new Map(attachment.states.flatMap((state) =>
     state.session ? [[sessionKey(state.session), state] as const] : [],
   ));
@@ -2392,7 +2392,7 @@ function TerminalWorkbench() {
                   session_layouts={session_layouts.layouts}
                   selectedSessionKey={activeTabKey}
                   unseen_output_keys={unseen_output_keys}
-                  openTabSessionKeys={openTabSessionKeys}
+                  openTabKeys={openTabKeys}
                   loading={loading || !workspace.ready}
                   list_error={listError === null ? null : formatText(listError)}
                   on_retry={() => { void refresh(); }}
@@ -2427,9 +2427,8 @@ function TerminalWorkbench() {
                     })
                   }
                   onSelectTask={taskWorkspace.openTask}
-                  onStopTask={(task) =>
-                    void taskWorkspace.action(task, "stop_task")
-                  }
+                  onCloseTaskTab={canChangeWorkspaceTabs() ? closeTaskTab : undefined}
+                  onStopTask={taskWorkspace.busy ? undefined : (task) => void taskWorkspace.action(task, "stop_task")}
                   onAddExisting={() =>
                     executeCommandById(COMMAND_IDS.addExistingSession)
                   }
@@ -2744,7 +2743,7 @@ function TerminalWorkbench() {
           <SessionActionDialog
             action={confirmation.action}
             session={sessions.find((session) => sessionKey(session) === confirmation.session_key)}
-            tab_open={openTabSessionKeys.has(confirmation.session_key)}
+            tab_open={openTabKeys.has(confirmation.session_key)}
             shortcut={closeShortcutLabel}
             on_cancel={cancelSessionAction}
             on_confirm={(session) => confirmSessionAction(confirmation.action, session)}

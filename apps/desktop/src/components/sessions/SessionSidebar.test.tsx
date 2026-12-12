@@ -76,7 +76,7 @@ function renderHostConnection(
     sessions: [{ ...session, target: remoteHost }],
     shellStates: new Map(),
     selectedSessionKey: null,
-    openTabSessionKeys: new Set<string>(),
+    openTabKeys: new Set<string>(),
     loading: false,
     creating: false,
     closingSessionKeys: new Set<string>(),
@@ -532,7 +532,7 @@ describe("SessionSidebar", () => {
     const props = renderHostConnection(undefined, {
       sessions: [session, remote, other],
       interactiveTasks: [interactiveTask()],
-      openTabSessionKeys: new Set([sessionKey(session), sessionKey(remote), sessionKey(other)]),
+      openTabKeys: new Set([sessionKey(session), sessionKey(remote), sessionKey(other)]),
       unseen_output_keys: new Set([sessionKey(remote), "task:local:task-1"]),
     });
     const local = screen.getByRole("button", { name: "Shell — first" });
@@ -1026,7 +1026,7 @@ describe("SessionSidebar", () => {
       sessions: [background, active],
       hosts: [{ ...hostFromTarget(remoteHost), source: "tailscale" }],
       selectedSessionKey: sessionKey(active),
-      openTabSessionKeys: new Set([sessionKey(background), sessionKey(active)]),
+      openTabKeys: new Set([sessionKey(background), sessionKey(active)]),
       unseen_output_keys: new Set([sessionKey(background)]),
     });
     expect(document.querySelector(".host-group-unseen")).toBeNull();
@@ -1441,7 +1441,7 @@ describe("SessionSidebar", () => {
         sessions={[session]}
         shellStates={new Map()}
         selectedSessionKey={sessionKey(session)}
-        openTabSessionKeys={new Set([sessionKey(session)])}
+        openTabKeys={new Set([sessionKey(session)])}
         loading={false}
         creating={false}
         closingSessionKeys={new Set()}
@@ -1616,7 +1616,7 @@ describe("SessionSidebar", () => {
     it("keeps one action button per row and separates termination from closing or removing", async () => {
       const user = userEvent.setup();
       const props = renderHostConnection(undefined, {
-        sessions: [session], openTabSessionKeys: new Set([sessionKey(session)]),
+        sessions: [session], openTabKeys: new Set([sessionKey(session)]),
       });
       const row = screen.getByRole("button", { name: "Shell — first" });
       const more = trigger("first");
@@ -1652,7 +1652,7 @@ describe("SessionSidebar", () => {
       const props = renderHostConnection(undefined, {
         sessions: [session, secondSession, listedOnlySession],
         selectedSessionKey: sessionKey(session),
-        openTabSessionKeys: new Set([sessionKey(session), sessionKey(secondSession)]),
+        openTabKeys: new Set([sessionKey(session), sessionKey(secondSession)]),
       });
       await user.click(trigger("second"));
       expect(within(menu("second")).queryByRole("menuitem", { name: "Open tab" })).toBeNull();
@@ -1664,7 +1664,7 @@ describe("SessionSidebar", () => {
       expect(document.activeElement).toBe(row);
       await user.keyboard("{Enter}");
       expect(props.onSelect).not.toHaveBeenCalled();
-      props.update({ openTabSessionKeys: new Set([sessionKey(session)]) });
+      props.update({ openTabKeys: new Set([sessionKey(session)]) });
       expect(document.activeElement).toBe(row);
       await user.click(trigger("listed-only"));
       expect(within(menu("listed-only")).queryByRole("menuitem", { name: "Close tab" })).toBeNull();
@@ -1679,7 +1679,7 @@ describe("SessionSidebar", () => {
       const remote = { ...session, target: remoteHost };
       const props = renderHostConnection(undefined, {
         sessions: [session, remote], selectedSessionKey: sessionKey(session),
-        openTabSessionKeys: new Set([sessionKey(session)]),
+        openTabKeys: new Set([sessionKey(session)]),
       });
       const group = within(screen.getByRole("region", { name: "Build machine sessions" }));
       const row = group.getByRole("button", { name: "Shell — first" });
@@ -1747,7 +1747,7 @@ describe("SessionSidebar", () => {
     it("blocks row actions while a tab is disconnecting or its session is terminating", () => {
       renderHostConnection(undefined, {
         sessions: [session, secondSession],
-        openTabSessionKeys: new Set([sessionKey(session), sessionKey(secondSession)]),
+        openTabKeys: new Set([sessionKey(session), sessionKey(secondSession)]),
         disconnectingSessionKey: sessionKey(session),
         closingSessionKeys: new Set([sessionKey(secondSession)]),
       });
@@ -1779,7 +1779,7 @@ describe("SessionSidebar", () => {
         sessions={[session]}
         shellStates={new Map()}
         selectedSessionKey={sessionKey(session)}
-        openTabSessionKeys={new Set([sessionKey(session)])}
+        openTabKeys={new Set([sessionKey(session)])}
         loading={false}
         creating={false}
         closingSessionKeys={new Set()}
@@ -1864,6 +1864,62 @@ describe("SessionSidebar", () => {
     };
   }
 
+  it("opens the task menu without selecting the task and keeps Stop separate from tab actions", async () => {
+    const user = userEvent.setup();
+    const task = interactiveTask();
+    const key = "task:local:task-1";
+    const props = renderHostConnection(undefined, {
+      interactiveTasks: [task], openTabKeys: new Set([key]),
+      onSelectTask: vi.fn(), onCloseTaskTab: vi.fn(), onStopTask: vi.fn(),
+    });
+    const row = screen.getByRole("button", { name: "Dev server — interactive task" });
+    const trigger = screen.getByRole("button", { name: "Task actions for Dev server" });
+    expect(row.closest(".session-row")?.querySelectorAll(".session-action")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Stop Dev server" })).toBeNull();
+    row.focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    const close = screen.getByRole("menuitem", { name: "Close tab" });
+    expect(document.activeElement).toBe(close);
+    expect(close.textContent).toContain("Doesn’t stop the task");
+    expect(screen.getByRole("menuitem", { name: "Stop task" }).hasAttribute("data-danger")).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(row);
+    expect(props.onSelectTask).not.toHaveBeenCalled();
+    fireEvent.contextMenu(row);
+    await user.keyboard("{Enter}");
+    expect(props.onCloseTaskTab).toHaveBeenCalledExactlyOnceWith(key);
+    expect(document.activeElement).toBe(row);
+    props.update({ openTabKeys: new Set() });
+    await user.click(trigger);
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Open tab" }));
+    await user.keyboard("{Enter}");
+    expect(props.onSelectTask).toHaveBeenCalledExactlyOnceWith(task);
+    expect(props.onStopTask).not.toHaveBeenCalled();
+    expect(props.onRequestClose).not.toHaveBeenCalled();
+    expect(props.onDisconnect).not.toHaveBeenCalled();
+  });
+
+  it("dismisses the old Stop action on a replacement run and disables it during a task mutation", async () => {
+    const user = userEvent.setup();
+    const task = interactiveTask();
+    const props = renderHostConnection(undefined, {
+      interactiveTasks: [task], onSelectTask: vi.fn(), onStopTask: vi.fn(),
+    });
+    const trigger = () => screen.getByRole("button", { name: "Task actions for Dev server" });
+    await user.click(trigger());
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Stop task" }));
+    const replacement = { ...task, active_run: { ...task.active_run!, run_id: "next-run" } };
+    props.update({ interactiveTasks: [replacement], onStopTask: undefined });
+    expect(screen.queryByRole("menu")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(props.onStopTask).not.toHaveBeenCalled();
+    await user.click(trigger());
+    expect(screen.getByRole("menuitem", { name: "Stop task" }).hasAttribute("disabled")).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(trigger());
+  });
+
   it("groups ordinary sessions by host and lists active interactive tasks separately", () => {
     const remote = { kind: "ssh" as const, destination: "build-host" };
     const remoteSession = { ...secondSession, target: remote };
@@ -1876,7 +1932,7 @@ describe("SessionSidebar", () => {
         interactiveTasks={[interactiveTask()]}
         shellStates={new Map()}
         selectedSessionKey="task:local:task-1"
-        openTabSessionKeys={new Set()}
+        openTabKeys={new Set()}
         loading={false}
         creating={false}
         closingSessionKeys={new Set()}

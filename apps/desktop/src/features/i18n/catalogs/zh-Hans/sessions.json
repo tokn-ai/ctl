@@ -530,7 +530,7 @@
   "sidebar.settings_for": "{host}的主机设置",
   "sidebar.shell": "Shell",
   "sidebar.ssh_config_source": "来自 SSH 配置，仅在自定义后保存",
-  "sidebar.stop_task": "停止{name}",
+  "sidebar.task_actions": "任务操作 · {name}",
   "sidebar.stop_task_hint": "停止任务及其终端",
   "sidebar.tailscale_source": "由 Tailscale 发现，仅在自定义后保存",
   "sidebar.task_status": "交互式 · {status}",

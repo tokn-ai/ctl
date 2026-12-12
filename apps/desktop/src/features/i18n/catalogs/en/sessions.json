@@ -530,7 +530,7 @@
   "sidebar.settings_for": "Host settings for {host}",
   "sidebar.shell": "Shell",
   "sidebar.ssh_config_source": "From SSH config; saved only when customized",
-  "sidebar.stop_task": "Stop {name}",
+  "sidebar.task_actions": "Task actions for {name}",
   "sidebar.stop_task_hint": "Stop the task and its terminal",
   "sidebar.tailscale_source": "Discovered from Tailscale; saved only when customized",
   "sidebar.task_status": "Interactive · {status}",

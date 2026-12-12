@@ -737,6 +737,8 @@ out of the terminal and tab strip. The native window title is the only title bar
 The current session’s **…** menu stays visible while you type in the terminal.
 Hover or focus any other session to reveal its menu. Right-click a row or
 press **Shift+F10** to open the same menu.
+For an interactive task, **Close tab** leaves the task running. Use **Open tab**
+to return to it or **Stop task** to stop the task and its terminal.
 Press **F2** on a focused session row or tab to rename that session.
 The terminal keeps its own F2 input, and custom shortcuts take precedence.
 **Rename session…** changes the name for everyone using the session. The dialog

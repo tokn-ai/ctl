@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useCallback, useId, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { attachmentPhaseLabel } from "../../features/attachment/attachmentState";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { translate, type Locale } from "../../features/i18n/messages";
@@ -12,6 +12,7 @@ import { Icon } from "../ui/Icon";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { SearchLabel } from "../ui/SearchLabel";
 import { SessionIcon, sessionIconLabel } from "./SessionIcon";
+import { SessionMenu } from "./SessionMenu";
 
 interface SessionRowProps {
   session: SessionSummary;
@@ -24,7 +25,7 @@ interface SessionRowProps {
   unseen_output?: boolean;
   closing: boolean;
   disconnecting: boolean;
-  can_disconnect: boolean;
+  tab_open: boolean;
   attachment?: AttachmentViewState;
   now_ms: number;
   active_row?: RefObject<HTMLDivElement | null>;
@@ -62,7 +63,7 @@ export function SessionRow({
   unseen_output,
   closing,
   disconnecting,
-  can_disconnect,
+  tab_open,
   attachment,
   now_ms,
   active_row,
@@ -72,6 +73,25 @@ export function SessionRow({
   on_close,
 }: SessionRowProps) {
   const { t, locale, formatText } = useLocale();
+  const menu_id = useId();
+  const menu_label = t("sidebar.session_actions", { name: session.name });
+  const busy = closing || disconnecting;
+  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
+  const dismiss = useCallback(() => setTrigger(null), []);
+  const context_actions = {
+    onContextMenu(event: MouseEvent<HTMLButtonElement>) {
+      event.preventDefault();
+      if (!busy) setTrigger(event.currentTarget);
+    },
+    onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+      if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!busy) setTrigger(event.currentTarget);
+      }
+    },
+  };
   const { full_title, activity, directory } = sidebarTitle(session, shell_state, locale);
   const saved = session.status === "unknown" && (!attachment || attachment.phase === "idle");
   const attached = attachment?.phase === "attached";
@@ -122,11 +142,16 @@ export function SessionRow({
       ref={selected ? active_row : undefined}
     >
       <button
+        {...context_actions}
         className="session-select"
         data-search-key={session_key}
         type="button"
-        onClick={() => on_select(session)}
-        disabled={closing}
+        onClick={() => {
+          dismiss();
+          on_select(session);
+        }}
+        disabled={busy}
+        aria-keyshortcuts="Shift+F10"
         aria-current={selected ? "true" : undefined}
         aria-label={t("sidebar.session_label", { title: full_title, name: session.name })}
         aria-description={description}
@@ -157,46 +182,23 @@ export function SessionRow({
       </button>
       <div className="session-actions">
         <button
-          className="session-action"
+          {...context_actions}
+          className="session-action session-menu-trigger"
           type="button"
-          onClick={() => on_forget(session)}
-          disabled={closing || disconnecting}
-          aria-label={t("sidebar.forget_session", { name: session.name })}
-          title={t("sidebar.forget_hint")}
+          aria-label={menu_label}
+          title={menu_label}
+          aria-haspopup="menu"
+          aria-controls={trigger ? menu_id : undefined}
+          aria-expanded={!!trigger}
+          onClick={(event) => setTrigger(trigger ? null : event.currentTarget)}
+          disabled={busy}
         >
-          <Icon name="minus" size={14} />
-        </button>
-        {can_disconnect ? (
-          <button
-            className="session-action"
-            type="button"
-            onClick={() => on_disconnect(session)}
-            disabled={disconnecting || closing}
-            aria-label={t("sidebar.disconnect_session", { name: session.name })}
-            title={t("sidebar.disconnect_session_hint")}
-          >
-            {disconnecting ? (
-              <span aria-hidden="true">…</span>
-            ) : (
-              <Icon name="unplug" size={14} />
-            )}
-          </button>
-        ) : null}
-        <button
-          className="session-action session-close"
-          type="button"
-          onClick={() => on_close(session)}
-          disabled={closing || disconnecting}
-          aria-label={t("sidebar.terminate_session", { name: session.name })}
-          title={t("sidebar.terminate_session_hint")}
-        >
-          {closing ? (
-            <span aria-hidden="true">…</span>
-          ) : (
-            <Icon name="stop" size={14} />
-          )}
+          <Icon name="more" />
         </button>
       </div>
+      {trigger && <SessionMenu id={menu_id} label={menu_label} trigger={trigger} on_close={dismiss}
+        tab_open={tab_open} on_tab={() => tab_open ? on_disconnect(session) : on_select(session)}
+        on_remove={() => on_forget(session)} on_terminate={() => on_close(session)} />}
     </div>
   );
 }

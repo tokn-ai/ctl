@@ -14,7 +14,7 @@ import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { TabViewport, revealTab } from "./TabViewport";
 import { TabHostLabel } from "./TabHostLabel";
 import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
-import { TabMenu } from "./TabMenu";
+import { ActionMenu } from "../ui/ActionMenu";
 import { TabLaunchMenu } from "./TabLaunchMenu";
 import "./TerminalTabs.css";
 
@@ -600,7 +600,7 @@ export function TerminalTabs({
       {trailing_actions}
       {reorderable ? <span className="terminal-tab-announcement" role="status" aria-atomic="true">{announcement}</span> : null}
       {actions && action_tab && (on_toggle_pin || reorderable || action_tab.session && on_rename) ? (
-        <TabMenu
+        <ActionMenu
           trigger={actions.trigger}
           label={t("tabs.session_actions", { name: action_tab.title })}
           on_close={closeActions}
@@ -648,7 +648,7 @@ export function TerminalTabs({
               {t(label)}
             </button>
           )) : null}
-        </TabMenu>
+        </ActionMenu>
       ) : null}
     </nav>
   );

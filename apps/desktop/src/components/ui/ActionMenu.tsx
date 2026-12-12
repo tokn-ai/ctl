@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import "../ui/controlPopover.css";
-import "./TabMenu.css";
+import "./controlPopover.css";
+import "./ActionMenu.css";
 
-interface TabMenuProps {
+interface ActionMenuProps {
   id?: string;
   label: string;
+  class_name?: string;
   trigger: HTMLButtonElement;
   align?: "start" | "end";
   initial_focus?: "first" | "last";
@@ -16,15 +17,22 @@ function enabledItems(menu: HTMLElement) {
   return [...menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:enabled')];
 }
 
-/** Shared keyboard behavior for tab actions and the tab bar's dropdown. */
-export function TabMenu({ id, label, trigger, align = "start", initial_focus = "first", on_close, children }: TabMenuProps) {
+/** Keep menus on screen, including actions for the last visible row. */
+export function ActionMenu({ id, label, class_name, trigger, align = "start", initial_focus = "first", on_close, children }: ActionMenuProps) {
   const menu = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!trigger.isConnected || trigger.disabled || trigger.closest("[hidden], [inert]")) on_close();
+  });
+
   useLayoutEffect(() => {
     const element = menu.current!;
     const rect = trigger.getBoundingClientRect();
     const left = align === "start" ? rect.left : rect.right - element.offsetWidth;
     element.style.left = `clamp(8px, ${left}px, calc(100vw - ${element.offsetWidth + 8}px))`;
-    element.style.top = `${rect.bottom + 4}px`;
+    const below = rect.bottom + 4;
+    const above = rect.top - element.offsetHeight - 4;
+    const top = below + element.offsetHeight > window.innerHeight - 8 && above >= 8 ? above : below;
+    element.style.top = `clamp(8px, ${top}px, calc(100dvh - ${element.offsetHeight + 8}px))`;
     const items = enabledItems(element);
     const item = items[initial_focus === "last" ? items.length - 1 : 0];
     (item ?? element).focus({ preventScroll: true });
@@ -35,12 +43,17 @@ export function TabMenu({ id, label, trigger, align = "start", initial_focus = "
       if (id && trigger.contains(event.target)) return;
       on_close();
     };
+    const closeOnScroll = (event: Event) => {
+      if (event.target instanceof Node && event.target.contains(trigger)) on_close();
+    };
     document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("focusin", closeOutside);
+    document.addEventListener("scroll", closeOnScroll, true);
     window.addEventListener("resize", on_close);
     return () => {
       document.removeEventListener("pointerdown", closeOutside);
       document.removeEventListener("focusin", closeOutside);
+      document.removeEventListener("scroll", closeOnScroll, true);
       window.removeEventListener("resize", on_close);
     };
   }, [trigger, align, initial_focus, id, on_close]);
@@ -49,7 +62,7 @@ export function TabMenu({ id, label, trigger, align = "start", initial_focus = "
     <div
       id={id}
       ref={menu}
-      className="control-popover-content terminal-tab-actions"
+      className={["control-popover-content", "action-menu", class_name].filter(Boolean).join(" ")}
       role="menu"
       tabIndex={-1}
       aria-label={label}

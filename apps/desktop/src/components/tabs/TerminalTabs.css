@@ -349,6 +349,41 @@
   }
 }
 
+.terminal-tabs .action-menu:has(.terminal-tab-launch-item) {
+  width: min(292px, calc(100vw - 16px));
+  gap: 2px;
+  padding: 5px;
+}
+
+.action-menu > .terminal-tab-launch-item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  padding: 7px 10px;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.terminal-tab-launch-item :is(svg, kbd, small) {
+  color: var(--muted);
+}
+
+.terminal-tab-launch-item kbd {
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.terminal-tab-launch-item small {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .terminal-tabs button:hover:not(:disabled) {
   color: var(--text);
   background: #ffffff0d;

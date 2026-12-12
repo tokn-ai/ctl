@@ -1,0 +1,29 @@
+.control-popover-content.action-menu {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  width: min(200px, calc(100vw - 16px));
+  padding: 4px;
+}
+
+.action-menu > button {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.action-menu > button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.action-menu > button:focus {
+  background: var(--surface-3);
+  box-shadow: inset 2px 0 var(--accent-strong);
+}
+
+.action-menu > button:focus svg {
+  color: var(--accent-strong);
+}

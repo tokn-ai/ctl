@@ -1312,18 +1312,19 @@ function TerminalWorkbench() {
       ) {
         return;
       }
+      if (!paletteOpen) rememberQuickNavigationOrigin();
       setPaletteOpen(false);
       pendingCloseSessionKeyRef.current = identity;
       setPendingCloseSessionKey(identity);
     },
-    [daemonRestartBlocksInteractions],
+    [daemonRestartBlocksInteractions, paletteOpen],
   );
 
-  const cancelClose = useCallback(() => {
+  function cancelClose() {
     pendingCloseSessionKeyRef.current = null;
     setPendingCloseSessionKey(null);
-    requestAnimationFrame(() => renderer?.focus());
-  }, [renderer]);
+    restoreQuickNavigationOrigin();
+  }
 
   const confirmClose = useCallback(
     (session: SessionSummary) => {
@@ -1334,6 +1335,7 @@ function TerminalWorkbench() {
         return;
       }
       // Consume the confirmation before starting async work or rerendering.
+      quick_navigation_origin.current = null;
       pendingCloseSessionKeyRef.current = null;
       setPendingCloseSessionKey(null);
       return close(session);
@@ -1564,7 +1566,10 @@ function TerminalWorkbench() {
       showAddHost: openAddHost,
       showAddRoutedHost: openAddHost,
       showAddExistingSession: () => setImportOpen(true),
-      forgetSession: (session) => setPendingForget(session),
+      forgetSession: (session) => {
+        if (!paletteOpen) rememberQuickNavigationOrigin();
+        setPendingForget(session);
+      },
       showNewShell: (target) => {
         if (!daemonRestartBlocksInteractions()) {
           setNewShellTargetKey(target ? targetKey(target) : undefined);
@@ -2223,7 +2228,7 @@ function TerminalWorkbench() {
         origin.focus({ preventScroll: true });
         if (document.activeElement === origin) return;
       }
-      if (!utility_page) renderer?.focus();
+      resumeActivePane();
     });
   }
 
@@ -2674,9 +2679,13 @@ function TerminalWorkbench() {
             title={t("shell.remove_from_workspace")}
             description={t("shell.forget_and_close", { v1: pendingForget.name })}
             mode={{ kind: "confirm", confirm_label: t("shell.remove_from_workspace") }}
-            onCancel={() => setPendingForget(null)}
+            onCancel={() => {
+              setPendingForget(null);
+              restoreQuickNavigationOrigin();
+            }}
             onSubmit={() => {
               const session = pendingForget;
+              quick_navigation_origin.current = null;
               setPendingForget(null);
               return forgetSession(session).catch((failure) =>
                 notifyFailure(message("shell.remove_session_failed"), message("command.category_sessions"), failure),

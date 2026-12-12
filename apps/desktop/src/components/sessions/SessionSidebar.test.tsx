@@ -686,7 +686,7 @@ describe("SessionSidebar", () => {
 
   it("leaves action buttons, composition, modifier shortcuts and search editing keys alone", async () => {
     renderHostConnection(undefined, { sessions: [session, secondSession] });
-    const action = screen.getByRole("button", { name: "Terminate first" });
+    const action = screen.getByRole("button", { name: "New shell on local" });
     action.focus();
     for (const key of ["ArrowUp", "ArrowDown", "Home", "End"]) {
       expect(fireEvent.keyDown(action, { key })).toBe(true);
@@ -1299,7 +1299,8 @@ describe("SessionSidebar", () => {
       />,
     );
 
-    expect(markup).toContain('aria-label="Terminate first"');
+    expect(markup).toContain('aria-label="Session actions for first"');
+    expect(markup).not.toContain('role="menuitem"');
     expect(markup).toContain('aria-label="Add or manage sessions"');
     expect(markup).not.toContain('aria-label="Add host with gateways"');
     expect(markup).not.toContain("session-close-confirmation");
@@ -1413,36 +1414,129 @@ describe("SessionSidebar", () => {
     }
   });
 
-  it("shows Disconnect for every open tab, not merely the active attachment", () => {
-    const markup = renderToStaticMarkup(
-      <SessionSidebar
-        targets={[session.target]}
-        targetErrors={new Map()}
-        sessions={[session, secondSession, listedOnlySession]}
-        shellStates={new Map()}
-        selectedSessionKey={sessionKey(session)}
-        openTabSessionKeys={
-          new Set([sessionKey(session), sessionKey(secondSession)])
-        }
-        loading={false}
-        creating={false}
-        closingSessionKeys={new Set()}
-        disconnectingSessionKey={null}
-        onRefresh={vi.fn()}
-        onSelect={vi.fn()}
-        onNewShell={vi.fn()}
-        onDisconnect={vi.fn()}
-        onRequestClose={vi.fn()}
-        onAddHost={vi.fn()}
-        onConnectHost={vi.fn()}
-        onAddExisting={vi.fn()}
-        onForget={vi.fn()}
-      />,
-    );
+  describe("session actions", () => {
+    const trigger = (name: string) => screen.getByRole("button", { name: `Session actions for ${name}` });
+    const menu = (name: string) => screen.getByRole("menu", { name: `Session actions for ${name}` });
 
-    expect(markup).toContain('aria-label="Disconnect from first"');
-    expect(markup).toContain('aria-label="Disconnect from second"');
-    expect(markup).not.toContain('aria-label="Disconnect from listed-only"');
+    it("keeps one action button per row and separates termination from closing or removing", async () => {
+      const user = userEvent.setup();
+      const props = renderHostConnection(undefined, {
+        sessions: [session], openTabSessionKeys: new Set([sessionKey(session)]),
+      });
+      const row = screen.getByRole("button", { name: "Shell — first" });
+      const more = trigger("first");
+      expect(within(row.closest<HTMLElement>(".session-row")!).getAllByRole("button")).toEqual([row, more]);
+      expect(more.getAttribute("aria-haspopup")).toBe("menu");
+      expect(more.getAttribute("aria-expanded")).toBe("false");
+      await user.click(more);
+      expect(more.getAttribute("aria-expanded")).toBe("true");
+      const actions = within(menu("first"));
+      const close = actions.getByRole("menuitem", { name: "Close tab" });
+      const remove = actions.getByRole("menuitem", { name: "Remove from workspace…" });
+      const terminate = actions.getByRole("menuitem", { name: "Terminate session…" });
+      expect(actions.getAllByRole("menuitem")).toEqual([close, remove, terminate]);
+      expect(actions.getByRole("separator").nextElementSibling).toBe(terminate);
+      expect(document.activeElement).toBe(close);
+      await user.keyboard("{End}");
+      expect(document.activeElement).toBe(terminate);
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(more);
+      expect(more.getAttribute("aria-expanded")).toBe("false");
+      expect(props.onRequestClose).not.toHaveBeenCalled();
+      expect(props.onDisconnect).not.toHaveBeenCalled();
+      expect(props.onForget).not.toHaveBeenCalled();
+      expect(props.onSelect).not.toHaveBeenCalled();
+      await user.click(row);
+      expect(props.onSelect).toHaveBeenCalledExactlyOnceWith(session);
+    });
+
+    it("offers Close tab for inactive tabs and Open tab for listed sessions", async () => {
+      const user = userEvent.setup();
+      const props = renderHostConnection(undefined, {
+        sessions: [session, secondSession, listedOnlySession],
+        selectedSessionKey: sessionKey(session),
+        openTabSessionKeys: new Set([sessionKey(session), sessionKey(secondSession)]),
+      });
+      await user.click(trigger("second"));
+      expect(within(menu("second")).queryByRole("menuitem", { name: "Open tab" })).toBeNull();
+      await user.click(within(menu("second")).getByRole("menuitem", { name: "Close tab" }));
+      expect(props.onDisconnect).toHaveBeenCalledExactlyOnceWith(secondSession);
+      expect(props.onSelect).not.toHaveBeenCalled();
+      await user.click(trigger("listed-only"));
+      expect(within(menu("listed-only")).queryByRole("menuitem", { name: "Close tab" })).toBeNull();
+      await user.click(within(menu("listed-only")).getByRole("menuitem", { name: "Open tab" }));
+      expect(props.onSelect).toHaveBeenCalledExactlyOnceWith(listedOnlySession);
+      expect(props.onRequestClose).not.toHaveBeenCalled();
+      expect(props.onForget).not.toHaveBeenCalled();
+    });
+
+    it("targets the right-clicked session even when another host has the same name and ID", async () => {
+      const user = userEvent.setup();
+      const remote = { ...session, target: remoteHost };
+      const props = renderHostConnection(undefined, {
+        sessions: [session, remote], selectedSessionKey: sessionKey(session),
+        openTabSessionKeys: new Set([sessionKey(session)]),
+      });
+      const group = within(screen.getByRole("region", { name: "Build machine sessions" }));
+      const row = group.getByRole("button", { name: "Shell — first" });
+      const more = group.getByRole("button", { name: "Session actions for first" });
+      expect(fireEvent.contextMenu(row.querySelector("strong")!)).toBe(false);
+      await user.click(within(menu("first")).getByRole("menuitem", { name: "Remove from workspace…" }));
+      expect(props.onForget).toHaveBeenCalledExactlyOnceWith(remote);
+      expect(fireEvent.contextMenu(more)).toBe(false);
+      await user.click(within(menu("first")).getByRole("menuitem", { name: "Terminate session…" }));
+      expect(props.onRequestClose).toHaveBeenCalledExactlyOnceWith(remote);
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onConnectHost).not.toHaveBeenCalled();
+      expect(props.onDisconnect).not.toHaveBeenCalled();
+    });
+
+    it.each(["{Shift>}{F10}{/Shift}", "{ContextMenu}"])("opens from the row with %s and returns focus on Escape", async (key) => {
+      const user = userEvent.setup();
+      const props = renderHostConnection(undefined, { sessions: [session, secondSession] });
+      const row = screen.getByRole("button", { name: "Shell — second" });
+      row.focus();
+      await user.keyboard(key);
+      expect(document.activeElement).toBe(within(menu("second")).getByRole("menuitem", { name: "Open tab" }));
+      await user.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(within(menu("second")).getByRole("menuitem", { name: "Remove from workspace…" }));
+      await user.keyboard("{Escape}");
+      expect(document.activeElement).toBe(row);
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onForget).not.toHaveBeenCalled();
+    });
+
+    it("dismisses a menu when its row scrolls away, becomes busy or is hidden", () => {
+      const props = renderHostConnection(undefined, { sessions: [session] });
+      fireEvent.click(trigger("first"));
+      expect(menu("first")).toBeTruthy();
+      fireEvent.scroll(document.querySelector(".session-list")!);
+      expect(screen.queryByRole("menu")).toBeNull();
+      fireEvent.click(trigger("first"));
+      props.update({ disconnectingSessionKey: sessionKey(session) });
+      expect(screen.queryByRole("menu")).toBeNull();
+      props.update({ disconnectingSessionKey: null });
+      fireEvent.click(trigger("first"));
+      fireEvent.click(screen.getByRole("button", { name: "Collapse local" }));
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(props.onSelect).not.toHaveBeenCalled();
+    });
+
+    it("blocks row actions while a tab is disconnecting or its session is terminating", () => {
+      renderHostConnection(undefined, {
+        sessions: [session, secondSession],
+        openTabSessionKeys: new Set([sessionKey(session), sessionKey(secondSession)]),
+        disconnectingSessionKey: sessionKey(session),
+        closingSessionKeys: new Set([sessionKey(secondSession)]),
+      });
+      for (const name of ["first", "second"]) {
+        expect(trigger(name)).toHaveProperty("disabled", true);
+        fireEvent.contextMenu(screen.getByRole("button", { name: `Shell — ${name}` }));
+        expect(screen.queryByRole("menu")).toBeNull();
+      }
+    });
   });
 
   it("keeps empty hosts actionable and supports keyboard disclosure without disconnecting sessions", async () => {

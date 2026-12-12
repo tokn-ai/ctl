@@ -4,7 +4,7 @@ import { useCommandEnvironment, useEffectiveCommands, type CommandEnvironment } 
 import { detectShortcutPlatform, formatKeybinding } from "../../features/commands/keybindings";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { Icon } from "../ui/Icon";
-import { TabMenu } from "./TabMenu";
+import { ActionMenu } from "../ui/ActionMenu";
 
 const actions = [
   [COMMAND_IDS.newShell, "terminal"],
@@ -68,13 +68,13 @@ export function TabLaunchMenu() {
       <Icon name="chevron_down" size={14} />
     </button>
     {anchor && (
-      <TabMenu id={id} label={label} {...anchor} align="end" on_close={close}>
+      <ActionMenu id={id} label={label} {...anchor} align="end" on_close={close}>
         <LaunchItems environment={environment} on_select={(command_id) => {
           close();
           anchor.trigger.focus({ preventScroll: true });
           environment.dispatcher.execute(command_id);
         }} />
-      </TabMenu>
+      </ActionMenu>
     )}
   </>;
 }

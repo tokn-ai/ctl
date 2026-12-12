@@ -477,7 +477,7 @@ export function SessionSidebar({
                     unseen_output={unseen_output_keys?.has(identity)}
                     closing={closingSessionKeys.has(identity)}
                     disconnecting={identity === disconnectingSessionKey}
-                    can_disconnect={openTabSessionKeys.has(identity)}
+                    tab_open={openTabSessionKeys.has(identity)}
                     attachment={attachmentStates?.get(identity)}
                     now_ms={now_ms}
                     on_select={onSelect}

@@ -289,7 +289,7 @@
   }
 
   .host-group-header:not(:hover, :focus-within) > .host-group-actions,
-  .session-list .session-row:not(:hover, :focus-within) > .session-actions {
+  .session-list .session-row:not(:hover, :focus-within, :has(.session-menu-trigger[aria-expanded="true"])) > .session-actions {
     width: 0;
     padding: 0;
     overflow: hidden;
@@ -300,4 +300,13 @@
 
 .session-list .session-action:focus-visible {
   outline-offset: -2px;
+}
+
+.session-menu-trigger {
+  width: 26px;
+}
+
+.session-menu-trigger[aria-expanded="true"] {
+  color: var(--text);
+  background: var(--surface-3);
 }

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -71,7 +72,7 @@ describe("TerminalTabs", () => {
     expect(markup).toContain('class="terminal-tab-name"><bdi>second</bdi>');
     expect(markup).toContain('<bdi dir="ltr">workspace</bdi>');
     expect(markup).toContain('class="terminal-tab-command">cargo test');
-    expect(markup).toContain('title="Close tab and keep the session running"');
+    expect(markup).toContain('title="Close tab without stopping the session"');
     expect(markup).toContain('aria-label="New tab in current folder"');
   });
 
@@ -384,6 +385,22 @@ describe("WorkspaceTabs session actions", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  it("closes the focused background tab from the keyboard without activating it", async () => {
+    const user = userEvent.setup();
+    const { remote, execute_command } = renderTabs();
+    const active = screen.getByRole("tab", { selected: true });
+    screen.getByRole("tab", { name: "shell on Builder" }).focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}{End}");
+    const close = screen.getByRole("menuitem", { name: "Close tab" });
+    expect(close.getAttribute("aria-description")).toBe("Keeps the session in the list");
+    expect(document.activeElement).toBe(close);
+    expect(close.previousElementSibling?.getAttribute("role")).toBe("separator");
+    await user.keyboard("{Enter}");
+    expect(execute_command).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.disconnect, { session_key: sessionKey(remote) });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(active);
+  });
+
   it("opens tab actions from the keyboard and returns focus on Escape", () => {
     const { execute_command } = renderTabs();
     const tab = screen.getByRole("tab", { name: "shell on Builder" });
@@ -418,7 +435,7 @@ describe("tab pinning", () => {
     const mounted = render(strip(false));
     const tab = screen.getByRole("tab", { name: label });
     fireEvent.keyDown(tab, { key: "F10", shiftKey: true });
-    const pin = screen.getByRole("menuitem", { name: "Pin Tab" });
+    const pin = screen.getByRole("menuitem", { name: "Pin tab" });
     expect(document.activeElement).toBe(pin);
     fireEvent.click(pin);
     expect(toggle).toHaveBeenCalledExactlyOnceWith(key);
@@ -428,7 +445,7 @@ describe("tab pinning", () => {
     expect(tab.parentElement?.getAttribute("data-pinned")).toBe("true");
     expect(tab.getAttribute("aria-description")).toContain("Pinned tab");
     fireEvent.contextMenu(tab);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Unpin Tab" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unpin tab" }));
     expect(toggle.mock.calls).toEqual([[key], [key]]);
     expect(select).not.toHaveBeenCalled();
     mounted.rerender(strip(false));
@@ -448,7 +465,7 @@ describe("tab pinning", () => {
     render(<Fixture />);
     const background = screen.getByRole("tab", { name: "Build on Local", selected: false });
     fireEvent.contextMenu(background);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Pin Tab" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Pin tab" }));
     expect(screen.getAllByRole("tab")[0]).toBe(background);
     expect(background.parentElement?.getAttribute("data-pinned")).toBe("true");
     expect(background.getAttribute("aria-description")).toContain("Pinned tab · Unseen output");
@@ -794,8 +811,8 @@ describe("tab reordering", () => {
       renderReorderable(300, [task_key, sessionKey(first)]);
     fireEvent.contextMenu(task_tab);
     const menu = within(screen.getByRole("menu", { name: "Actions for Build" }));
-    expect(menu.getByRole<HTMLButtonElement>("menuitem", { name: "Move Tab Right" }).disabled).toBe(true);
-    fireEvent.keyDown(menu.getByRole("menuitem", { name: "Move Tab Left" }), { key: "Escape" });
+    expect(menu.getByRole<HTMLButtonElement>("menuitem", { name: "Move right" }).disabled).toBe(true);
+    fireEvent.keyDown(menu.getByRole("menuitem", { name: "Move left" }), { key: "Escape" });
     fireEvent.keyDown(task_tab, { key: "ArrowRight", shiftKey: true });
 
     fireEvent.pointerDown(last_tab, pointer(250));
@@ -885,8 +902,8 @@ describe("tab reordering", () => {
 
     fireEvent.contextMenu(task_tab);
     const menu = within(screen.getByRole("menu", { name: "Actions for Build" }));
-    expect(menu.getByRole<HTMLButtonElement>("menuitem", { name: "Move Tab Left" }).disabled).toBe(true);
-    const move_right = menu.getByRole("menuitem", { name: "Move Tab Right" });
+    expect(menu.getByRole<HTMLButtonElement>("menuitem", { name: "Move left" }).disabled).toBe(true);
+    const move_right = menu.getByRole("menuitem", { name: "Move right" });
     expect(document.activeElement).toBe(move_right);
     fireEvent.click(move_right);
     expect(reorder).toHaveBeenLastCalledWith(task_key, sessionKey(first), "after");

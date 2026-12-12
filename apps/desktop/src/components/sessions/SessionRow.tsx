@@ -173,7 +173,7 @@ export function SessionRow({
       <div className="session-actions">
         <SidebarMenu menu={menu} label={menu_label} actions={() => [
           tab_open ? {
-            icon: "close", title: t("shell.close_tab"), detail: t("sidebar.close_tab_hint"),
+            icon: "close", title: t("shell.close_tab"), detail: t("tabs.close_session_detail"),
             run: () => {
               // The menu button becomes disabled during close. The session stays.
               row_button.current?.focus({ preventScroll: true });

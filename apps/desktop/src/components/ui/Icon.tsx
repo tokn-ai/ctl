@@ -28,6 +28,7 @@ const paths = {
   command: <path d="M9 9V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z" />,
   keyboard: <><rect x="2" y="5" width="20" height="14" rx="2" /><path d="M5.5 9h1m3 0h1m3 0h1m3 0h1M5.5 12h1m3 0h1m3 0h1m3 0h1M7 16h10" /></>,
   check: <path d="m5 12 4 4L19 6" />,
+  arrow_left: <path d="M20 12H4m6-6-6 6 6 6" />,
   arrow_right: <path d="M4 12h16m-6-6 6 6-6 6" />,
   minus: <path d="M5 12h14" />,
   more: <g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></g>,

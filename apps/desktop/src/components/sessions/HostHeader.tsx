@@ -10,7 +10,8 @@ import { Icon } from "../ui/Icon";
 import { SearchLabel } from "../ui/SearchLabel";
 import { HostColorPicker } from "./HostColorPicker";
 import { HostDetailsCard } from "./HostDetailsCard";
-import { SidebarMenu, useSidebarMenu, type MenuAction } from "./SidebarMenu";
+import type { MenuAction } from "../ui/ActionMenu";
+import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
 
 interface Props {
   target: ConnectionTarget;

@@ -1,7 +1,8 @@
 import type { RefObject } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { Icon } from "../ui/Icon";
-import { SidebarMenu, useSidebarMenu, type MenuAction } from "./SidebarMenu";
+import type { MenuAction } from "../ui/ActionMenu";
+import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
 
 export interface SessionListActions {
   creating: boolean;

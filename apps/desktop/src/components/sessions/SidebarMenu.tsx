@@ -1,8 +1,7 @@
-import { Fragment, useCallback, useId, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useCallback, useId, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { ActionMenu } from "../ui/ActionMenu";
-import { Icon, type IconName } from "../ui/Icon";
-import "./SidebarMenu.css";
+import { ActionMenu, type MenuAction } from "../ui/ActionMenu";
+import { Icon } from "../ui/Icon";
 
 /** Keep the originating control for positioning and for returning keyboard focus. */
 export function useSidebarMenu(disabled = false) {
@@ -26,20 +25,6 @@ export function useSidebarMenu(disabled = false) {
     setTrigger(trigger ? null : event.currentTarget);
   }
   return { trigger, dismiss, disabled, context_actions, toggle };
-}
-
-export interface MenuAction {
-  icon: IconName;
-  title: string;
-  label?: string;
-  detail?: string;
-  tooltip?: string;
-  disabled?: boolean;
-  checked?: boolean;
-  controls?: string;
-  separator?: boolean;
-  danger?: boolean;
-  run(): void;
 }
 
 interface Props {
@@ -69,25 +54,8 @@ export function SidebarMenu({ menu, label, actions }: Props) {
     {/* The list clips its children and has sticky headings above the rows. */}
     {trigger && createPortal(
       <ActionMenu id={id} label={label} class_name="session-menu" trigger={trigger}
-        anchor={trigger.closest<HTMLElement>(".host-group-header, .session-row")} align="end" on_close={dismiss}>
-        {actions().map((action) => <Fragment key={action.title}>
-          {(action.separator || action.danger) && <div role="separator" />}
-          <button type="button" role={action.checked === undefined ? "menuitem" : "menuitemcheckbox"} tabIndex={-1}
-            aria-checked={action.checked} aria-controls={action.controls}
-            aria-label={action.label ?? action.title} aria-description={action.detail}
-            title={action.tooltip} disabled={action.disabled} data-danger={action.danger || undefined}
-            onClick={() => {
-              dismiss();
-              trigger.focus({ preventScroll: true });
-              action.run();
-            }}
-          >
-            <Icon name={action.icon} size={15} />
-            <span>{action.title}{action.detail && <small>{action.detail}</small>}</span>
-            {action.checked && <Icon class_name="menu-check" name="check" size={15} />}
-          </button>
-        </Fragment>)}
-      </ActionMenu>,
+        anchor={trigger.closest<HTMLElement>(".host-group-header, .session-row")} align="end"
+        actions={actions()} on_close={dismiss} />,
       document.body,
     )}
   </>;

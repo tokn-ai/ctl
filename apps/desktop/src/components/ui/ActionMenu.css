@@ -27,3 +27,51 @@
 .action-menu > button:focus svg {
   color: var(--accent-strong);
 }
+
+.action-menu.action-list {
+  width: min(230px, calc(100vw - 16px));
+  gap: 2px;
+  padding: 5px;
+}
+
+.action-list > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.action-list > button:enabled:is(:hover, :focus) {
+  background: var(--surface-3);
+  outline-offset: -2px;
+  outline-color: var(--muted);
+  box-shadow: none;
+}
+
+.action-list > button:focus svg {
+  color: inherit;
+}
+
+.action-list .menu-check {
+  margin-inline-start: auto;
+}
+
+.action-list small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.action-list [role="separator"] {
+  flex: 0 0 1px;
+  margin: 3px 6px;
+  background: var(--border);
+}
+
+.action-list > button[data-danger] {
+  color: var(--danger);
+}

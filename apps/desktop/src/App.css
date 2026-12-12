@@ -52,6 +52,9 @@ select {
 
 button {
   color: inherit;
+  /* WebKit selects the word under a secondary click even on custom menus. */
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 [hidden] {

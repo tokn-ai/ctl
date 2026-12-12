@@ -4796,7 +4796,62 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.detach).not.toHaveBeenCalled();
   });
 
-  it("restores a closed task to its original pinned slot on undo", async () => {
+  it("keeps the reopen menu within keyboard reach after closing the last tab", async () => {
+    render(<TerminalPage />);
+    const tab = await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    fireEvent.keyDown(tab, { key: "ContextMenu" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close tab" }));
+    await screen.findByRole("region", { name: "Open a terminal" });
+    await waitForReopen(true);
+    const options = screen.getByRole("button", { name: "More tab options" });
+    expect(document.activeElement).toBe(options);
+    fireEvent.keyDown(options, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Reopen Closed Tab" }));
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+  });
+
+  function closeFromTabMenu(name: string) {
+    fireEvent.contextMenu(screen.getByRole("tab", { name, selected: false }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close tab" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+  }
+
+  it("closes only the targeted background tab when the active host has the same session ID", async () => {
+    const { saved, source } = newTabWorkspace();
+    const remote = { kind: "session", host_id: "test-id", session_id: source.session_id } as const;
+    const original_tabs = saved.document.tabs;
+    saved.document.sessions.push({ ...saved.document.sessions[1], host_id: remote.host_id });
+    saved.document.tabs = [...original_tabs, remote];
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    render(<TerminalPage />);
+    const active = await screen.findByRole("tab", { name: "source on local", selected: true });
+    const connections = attachment.connect.mock.calls.length;
+
+    closeFromTabMenu("source on test");
+    await waitForReopen(true);
+    expect(document.activeElement).toBe(active);
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    expect(screen.queryByRole("tab", { name: "source on test" })).toBeNull();
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: original_tabs, active_tab: saved.document.active_tab,
+      sessions: expect.arrayContaining([expect.objectContaining({ host_id: remote.host_id, session_id: remote.session_id })]),
+    }));
+    expect(attachment.detach).not.toHaveBeenCalled();
+    expect(attachment.selectExisting).not.toHaveBeenCalled();
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(api.killSession).not.toHaveBeenCalled();
+
+    nativeCommand(COMMAND_IDS.reopenClosedTab);
+    await screen.findByRole("tab", { name: "source on test", selected: true });
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: saved.document.tabs, active_tab: remote,
+    }));
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each(["button", "menu"])("restores a task closed via the tab %s to its original pinned slot on undo", async (trigger) => {
     const { saved } = newTabWorkspace();
     const [first, source, task, last] = saved.document.tabs;
     api.loadWorkspace.mockResolvedValue({ ...saved, document: {
@@ -4804,7 +4859,8 @@ describe("workspace-backed terminal page", () => {
     } });
     render(<TerminalPage />);
     await screen.findByRole("tab", { name: "source on local", selected: true });
-    fireEvent.click(screen.getByRole("button", { name: "Close Saved task tab" }));
+    if (trigger === "menu") closeFromTabMenu("Saved task on Local");
+    else fireEvent.click(screen.getByRole("button", { name: "Close Saved task tab" }));
     await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
       tabs: [first, source, last], pinned_tabs: [first], active_tab: source,
     }));

@@ -1,8 +1,23 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
+import { Icon, type IconName } from "./Icon";
 import "./controlPopover.css";
 import "./ActionMenu.css";
 
-interface ActionMenuProps {
+export interface MenuAction {
+  icon: IconName;
+  title: string;
+  label?: string;
+  detail?: string;
+  tooltip?: string;
+  disabled?: boolean;
+  checked?: boolean;
+  controls?: string;
+  separator?: boolean;
+  danger?: boolean;
+  run(): void;
+}
+
+type ActionMenuProps = {
   id?: string;
   label: string;
   class_name?: string;
@@ -12,15 +27,14 @@ interface ActionMenuProps {
   align?: "start" | "end";
   initial_focus?: "first" | "last";
   on_close(): void;
-  children: ReactNode;
-}
+} & ({ children: ReactNode; actions?: never } | { actions: readonly MenuAction[]; children?: never });
 
 function enabledItems(menu: HTMLElement) {
   return [...menu.querySelectorAll<HTMLButtonElement>('button:is([role="menuitem"], [role="menuitemcheckbox"]):enabled')];
 }
 
 /** Keep menus on screen, including actions for the last visible row. */
-export function ActionMenu({ id, label, class_name, trigger, anchor, align = "start", initial_focus = "first", on_close, children }: ActionMenuProps) {
+export function ActionMenu({ id, label, class_name, trigger, anchor, align = "start", initial_focus = "first", on_close, actions, children }: ActionMenuProps) {
   const menu = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!trigger.isConnected || trigger.matches(':disabled, [aria-disabled="true"]') ||
@@ -65,7 +79,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
     <div
       id={id}
       ref={menu}
-      className={["control-popover-content", "action-menu", class_name].filter(Boolean).join(" ")}
+      className={["control-popover-content", "action-menu", actions && "action-list", class_name].filter(Boolean).join(" ")}
       role="menu"
       tabIndex={-1}
       aria-label={label}
@@ -89,7 +103,23 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
         }
       }}
     >
-      {children}
+      {actions ? actions.map((action) => <Fragment key={action.title}>
+        {(action.separator || action.danger) && <div role="separator" />}
+        <button type="button" role={action.checked === undefined ? "menuitem" : "menuitemcheckbox"} tabIndex={-1}
+          aria-checked={action.checked} aria-controls={action.controls}
+          aria-label={action.label ?? action.title} aria-description={action.detail}
+          title={action.tooltip} disabled={action.disabled} data-danger={action.danger || undefined}
+          onClick={() => {
+            on_close();
+            trigger.focus({ preventScroll: true });
+            action.run();
+          }}
+        >
+          <Icon name={action.icon} size={15} />
+          <span>{action.title}{action.detail && <small>{action.detail}</small>}</span>
+          {action.checked && <Icon class_name="menu-check" name="check" size={15} />}
+        </button>
+      </Fragment>) : children}
     </div>
   );
 }

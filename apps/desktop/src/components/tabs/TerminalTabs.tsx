@@ -14,7 +14,7 @@ import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { TabViewport, revealTab } from "./TabViewport";
 import { TabHostLabel } from "./TabHostLabel";
 import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
-import { ActionMenu } from "../ui/ActionMenu";
+import { ActionMenu, type MenuAction } from "../ui/ActionMenu";
 import { TabLaunchMenu } from "./TabLaunchMenu";
 import "./TerminalTabs.css";
 
@@ -75,7 +75,7 @@ interface WorkspaceTabProps {
   icon: ReactNode;
   children: ReactNode;
   on_select(): void;
-  on_close(): void;
+  on_close?(): void;
   on_actions?(trigger: HTMLButtonElement): void;
   actions_open?: boolean;
   reorderable: boolean;
@@ -153,6 +153,7 @@ function WorkspaceTab({
         type="button"
         aria-label={close_label}
         title={close_hint}
+        disabled={!on_close}
         onClick={on_close}
       >
         <Icon name="close" size={14} />
@@ -185,6 +186,21 @@ function tabButton(target: EventTarget | null): HTMLButtonElement | null {
 
 function buttonTabKey(trigger: HTMLButtonElement): string | undefined {
   return trigger.closest<HTMLElement>(".terminal-tab")?.dataset.tabKey;
+}
+
+/** The workspace handles active-tab changes once the close commits. A
+ * background close leaves the selection untouched, so return focus now,
+ * before any asynchronous work can race with a new user selection. */
+function focusAfterMenuClose(trigger: HTMLButtonElement) {
+  const list = trigger.closest('[role="tablist"]');
+  const selected = list?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
+  if (selected && selected !== trigger) {
+    selected.focus({ preventScroll: true });
+    revealTab(selected.closest(".terminal-tab"));
+  } else if (list?.childElementCount === 1) {
+    list.closest(".terminal-tabs")?.querySelector<HTMLButtonElement>(".terminal-tab-launch")
+      ?.focus({ preventScroll: true });
+  }
 }
 
 function insideList(bounds: DOMRect, x: number, y: number): boolean {
@@ -422,10 +438,12 @@ export function TerminalTabs({
     const layout = session_layouts?.get(key);
     const zoomed = zoomed_session_keys?.has(key);
     const status = terminalTabStatus(tab, attachment_states.get(key));
+    const close = () => onClose(tab);
     return {
       tab_key: key,
       title: name,
       session: tab,
+      close,
       node: (
         <WorkspaceTab
           key={key}
@@ -457,8 +475,8 @@ export function TerminalTabs({
             />
           )}
           on_select={() => onSelect(tab)}
-          on_close={() => onClose(tab)}
-          on_actions={on_rename || on_toggle_pin || reorderable ? (trigger) => openActions(key, trigger) : undefined}
+          on_close={close}
+          on_actions={(trigger) => openActions(key, trigger)}
           actions_open={actions?.tab_key === key}
           {...dragProps(key)}
         >
@@ -474,11 +492,13 @@ export function TerminalTabs({
     };
   });
   const extraNodes = extra_tabs.map((tab) => {
+    const close = on_close_extra && (() => on_close_extra(tab.tab_key));
     const host_id = tab.host_id ?? (tab.host.toLowerCase() === "local" ? "local" : tab.host);
     return {
       tab_key: tab.tab_key,
       title: tab.title,
       session: null,
+      close,
       node: (
         <WorkspaceTab
           key={tab.tab_key}
@@ -497,8 +517,8 @@ export function TerminalTabs({
           close_hint={t("tabs.close_task_hint")}
           icon={<span className={`task-state-dot ${tab.status}`} aria-hidden="true" />}
           on_select={() => on_select_extra?.(tab.tab_key)}
-          on_close={() => on_close_extra?.(tab.tab_key)}
-          on_actions={on_toggle_pin || reorderable ? (trigger) => openActions(tab.tab_key, trigger) : undefined}
+          on_close={close}
+          on_actions={close || on_toggle_pin || reorderable ? (trigger) => openActions(tab.tab_key, trigger) : undefined}
           actions_open={actions?.tab_key === tab.tab_key}
           {...dragProps(tab.tab_key)}
         >
@@ -509,8 +529,41 @@ export function TerminalTabs({
   });
   const by_key = new Map([...terminalNodes, ...extraNodes].map((tab) => [tab.tab_key, tab]));
   const action_tab = actions && by_key.get(actions.tab_key);
-  const move_left = action_tab && tabMovePlacement(ordered_keys, action_tab.tab_key, -1, pinned_tab_keys);
-  const move_right = action_tab && tabMovePlacement(ordered_keys, action_tab.tab_key, 1, pinned_tab_keys);
+
+  function tabActions({ tab_key, trigger }: TabActions, { session, close }: NonNullable<typeof action_tab>) {
+    const items: MenuAction[] = [];
+    if (session && on_rename) items.push({
+      icon: "edit", title: t("session.rename_menu"), disabled: can_rename && !can_rename(tab_key),
+      run: () => on_rename(session),
+    });
+    if (on_toggle_pin) items.push({
+      icon: "pin", title: t(pinned_keys.has(tab_key) ? "tabs.unpin" : "tabs.pin"),
+      run: () => {
+        pin_trigger.current = trigger;
+        on_toggle_pin(tab_key);
+      },
+    });
+    if (reorderable) {
+      for (const direction of [-1, 1] as const) {
+        const placement = tabMovePlacement(ordered_keys, tab_key, direction, pinned_tab_keys);
+        items.push({
+          icon: direction === -1 ? "arrow_left" : "arrow_right",
+          title: t(direction === -1 ? "tabs.move_left" : "tabs.move_right"),
+          disabled: !placement,
+          run: () => { if (placement) applyMove(tab_key, placement, trigger); },
+        });
+      }
+    }
+    if (close) items.push({
+      icon: "close", title: t("shell.close_tab"), separator: items.length > 0,
+      detail: t(session ? "tabs.close_session_detail" : "tabs.close_task_detail"),
+      run: () => {
+        focusAfterMenuClose(trigger);
+        close();
+      },
+    });
+    return items;
+  }
 
   const shouldFollow = useCallback(() => !pin_trigger.current && !pending_move.current, []);
 
@@ -578,7 +631,6 @@ export function TerminalTabs({
         order={ordered_keys}
         active_key={activeSessionKey}
         should_follow={shouldFollow}
-        data-reorderable={reorderable || undefined}
         data-dragging={Boolean(drag.preview) || undefined}
         onKeyDown={handleTabKeys}
         onScroll={actions ? () => setActions(null) : undefined}
@@ -601,57 +653,13 @@ export function TerminalTabs({
       </div>
       {trailing_actions}
       {reorderable ? <span className="terminal-tab-announcement" role="status" aria-atomic="true">{announcement}</span> : null}
-      {actions && action_tab && (on_toggle_pin || reorderable || action_tab.session && on_rename) ? (
+      {actions && action_tab ? (
         <ActionMenu
           trigger={actions.trigger}
           label={t("tabs.session_actions", { name: action_tab.title })}
           on_close={closeActions}
-        >
-          {on_rename && action_tab.session ? <button
-            type="button"
-            role="menuitem"
-            disabled={can_rename && !can_rename(action_tab.tab_key)}
-            tabIndex={-1}
-            onClick={() => {
-              setActions(null);
-              actions.trigger.focus({ preventScroll: true });
-              if (action_tab.session) on_rename(action_tab.session);
-            }}
-          >
-            {t("session.rename_menu")}
-          </button> : null}
-          {on_toggle_pin ? <button
-            type="button"
-            role="menuitem"
-            tabIndex={-1}
-            onClick={() => {
-              pin_trigger.current = actions.trigger;
-              setActions(null);
-              on_toggle_pin(action_tab.tab_key);
-            }}
-          >
-            {t(pinned_keys.has(action_tab.tab_key) ? "command.unpin_tab" : "command.pin_tab")}
-          </button> : null}
-          {reorderable ? ([
-            [move_left, "command.move_tab_left"], [move_right, "command.move_tab_right"],
-          ] as const).map(([placement, label]) => (
-            <button
-              key={label}
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              disabled={!placement}
-              onClick={() => {
-                if (!placement) return;
-                setActions(null);
-                actions.trigger.focus({ preventScroll: true });
-                applyMove(action_tab.tab_key, placement, actions.trigger);
-              }}
-            >
-              {t(label)}
-            </button>
-          )) : null}
-        </ActionMenu>
+          actions={tabActions(actions, action_tab)}
+        />
       ) : null}
     </nav>
   );

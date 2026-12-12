@@ -110,6 +110,13 @@ describe("configurable command keymap", () => {
     );
   });
 
+  it.each(["macos", "other"] as const)("lets users choose the next unseen tab shortcut on %s", (platform) => {
+    const id = COMMAND_IDS.nextUnseenTab;
+    expect(defaultKeybindings(platform).has(id)).toBe(false);
+    const settings = document(id, "Alt+F2");
+    expect(resolveKeymap(settings, platform).get(id)).toEqual(parseKeybinding("Alt+F2"));
+  });
+
   it("gives an existing assignment precedence over the tab switcher's default", () => {
     const settings = document(COMMAND_IDS.focus, "Primary+Shift+O");
     const bindings = resolveKeymap(settings, "macos");

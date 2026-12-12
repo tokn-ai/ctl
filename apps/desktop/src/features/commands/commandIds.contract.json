@@ -19,6 +19,7 @@
   "session.refresh",
   "tab.switch",
   "tab.next",
+  "tab.next_unseen_output",
   "tab.previous",
   "tab.move_left",
   "tab.move_right",

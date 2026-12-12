@@ -19,6 +19,7 @@ export const COMMAND_IDS = {
   refreshSessions: "session.refresh",
   switchTab: "tab.switch",
   nextTab: "tab.next",
+  nextUnseenTab: "tab.next_unseen_output",
   previousTab: "tab.previous",
   moveTabLeft: "tab.move_left",
   moveTabRight: "tab.move_right",

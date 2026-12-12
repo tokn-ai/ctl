@@ -31,6 +31,19 @@ function session(id: string): SessionSummary {
 }
 
 describe("terminal tab state", () => {
+  it("skips quiet tabs and wraps to a pinned tab regardless of output arrival order", () => {
+    const task = "task:local:build";
+    const order = renderedTabOrder(["first", "shell", task, "remote"], ["first", "shell", "remote", task], [task]);
+    const unseen = new Set([task, "closed", "remote"]);
+    expect(adjacentTabKey(order, "first", 1, unseen)).toBe("remote");
+    expect(adjacentTabKey(order, "remote", 1, unseen)).toBe(task);
+    expect(adjacentTabKey(order, "first", -1, unseen)).toBe(task);
+    expect(adjacentTabKey(order, null, 1, unseen)).toBe(task);
+    expect(adjacentTabKey(order, "closed", -1, unseen)).toBe("remote");
+    expect(adjacentTabKey(order, "first", 1, new Set(["closed"]))).toBeNull();
+    expect(adjacentTabKey(order, task, 1, new Set())).toBeNull();
+  });
+
   it("cycles through the visible order including pinned tasks and starts at an edge without a selection", () => {
     const task = "task:local:build";
     const order = renderedTabOrder(["shell", task, "remote"], ["shell", "remote", task], [task]);

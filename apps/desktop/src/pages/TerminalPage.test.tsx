@@ -1379,6 +1379,37 @@ describe("workspace-backed terminal page", () => {
     expectNoSshActivation();
   });
 
+  it("jumps to unseen output in pinned order without reconnecting a saved SSH tab", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
+    const { remembered, background_key } = sshTabsWithTask();
+    api.loadKeybindings.mockResolvedValue({
+      path: "keybindings.json", revision: null, document: { schema_version: 1, overrides: [
+        { command_id: COMMAND_IDS.nextUnseenTab, keybinding: { primary: false, alt: true, code: "F2" } },
+      ] },
+    });
+    render(<TerminalPage />);
+    const task = await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    const button = screen.getByRole("button", { name: "Switch tab" });
+    act(() => {
+      attachment.on_live_output!(sessionKey(remembered));
+      attachment.on_live_output!(background_key);
+    });
+    expect(screen.getByRole("tab", { selected: true })).toBe(task);
+    expect(button.textContent).toBe("2");
+    fireEvent.keyDown(window, { code: "F2", altKey: true });
+    await screen.findByRole("tab", { name: "background on unused", selected: true });
+    expect(attachment.selectExisting).toHaveBeenCalledWith(background_key);
+    expect(button.textContent).toBe("1");
+
+    nativeCommand(COMMAND_IDS.nextUnseenTab);
+    const saved = await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    await waitFor(() => expect(document.activeElement).toBe(saved));
+    expect(button.textContent).toBe("");
+    nativeCommand(COMMAND_IDS.nextUnseenTab);
+    expect(screen.getByRole("tab", { selected: true })).toBe(saved);
+    expectNoSshActivation();
+  });
+
   it("browses saved SSH tabs with Previous Tab and Next Tab until Connect host is requested", async () => {
     const { remembered, background_key } = sshTabsWithTask();
     render(<TerminalPage />);

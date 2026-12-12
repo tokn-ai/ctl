@@ -79,6 +79,7 @@ function setup(
     targets: [{ kind: "local" }],
     sessions,
     tab_order: tabs.map(sessionKey),
+    unseen_output_keys: new Set<string>(),
     activeSessionKey: identityFor(activeSessionId),
     attachmentSessionKey: identityFor(attachmentSessionId),
     phase,
@@ -237,6 +238,22 @@ describe("terminal commands", () => {
     expect(actions.showNewShell).toHaveBeenCalledOnce();
     command.run({ target_key: "local" });
     expect(actions.showNewShell).toHaveBeenLastCalledWith({ kind: "local" });
+  });
+
+  it("only browses tabs with unseen output when navigation is available", () => {
+    const { actions, context } = setup();
+    const id = COMMAND_IDS.nextUnseenTab;
+    const empty = findCommand(buildTerminalCommands(context, actions), id);
+    expect(empty.enabled).toBe(false);
+    expect(empty.disabledReason).toBe("No tabs have unseen output.");
+    const active = { ...context, unseen_output_keys: new Set([context.tab_order[1]]) };
+    const jump = findCommand(buildTerminalCommands(active, actions), id);
+    expect(jump.enabled).toBe(true);
+    expect(jump.focusTerminalAfterRun).toBe(false);
+    jump.run();
+    expect(actions.browseAdjacentTab).toHaveBeenCalledExactlyOnceWith(1, active.unseen_output_keys);
+    expect(actions.selectSession).not.toHaveBeenCalled();
+    expect(findCommand(buildTerminalCommands({ ...active, restartingDaemon: true }, actions), id).enabled).toBe(false);
   });
 
   it("browses mixed tabs without invoking session activation or forcing terminal focus", () => {

@@ -18,6 +18,7 @@ interface TerminalCommandContext {
   connectableHostKeys?: ReadonlySet<string>;
   sessions: readonly SessionSummary[];
   tab_order: readonly string[];
+  unseen_output_keys: ReadonlySet<string>;
   activeSessionKey: string | null;
   attachmentSessionKey: string | null;
   phase: ConnectionPhase;
@@ -49,7 +50,7 @@ interface TerminalCommandActions {
   openShellTab(): void;
   refreshSessions(): void;
   selectSession(session: SessionSummary): void | Promise<void>;
-  browseAdjacentTab(direction: -1 | 1): void;
+  browseAdjacentTab(direction: -1 | 1, eligible?: ReadonlySet<string>): void;
   browseTabAt(index: number): void;
   disconnectSession(session: SessionSummary): void | Promise<void>;
   requestCloseSession(session: SessionSummary): void;
@@ -267,6 +268,19 @@ export function buildTerminalCommands(
         : t("command.no_other_tabs"),
       focusTerminalAfterRun: false,
       run: () => actions.browseAdjacentTab(1),
+    },
+    {
+      id: COMMAND_IDS.nextUnseenTab,
+      allow_concurrent: true,
+      category: message("command.category_view"),
+      title: message("command.next_unseen_tab"),
+      keywords: ["tab", "activity", "unread", "background"],
+      enabled: context.unseen_output_keys.size > 0 && !daemonRestartInteractionBlocked,
+      disabledReason: daemonRestartInteractionBlocked
+        ? daemonRestartInteractionDisabledReason
+        : t("command.no_unseen_tabs"),
+      focusTerminalAfterRun: false,
+      run: () => actions.browseAdjacentTab(1, context.unseen_output_keys),
     },
     {
       id: COMMAND_IDS.previousTab,

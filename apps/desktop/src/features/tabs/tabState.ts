@@ -27,11 +27,18 @@ export function adjacentTabKey(
   order: readonly string[],
   current: string | null,
   direction: -1 | 1,
+  eligible?: ReadonlySet<string>,
 ): string | null {
-  if (!order.length) return null;
-  const index = current === null ? -1 : order.indexOf(current);
-  if (index < 0) return direction === 1 ? order[0] : order[order.length - 1];
-  return order[(index + direction + order.length) % order.length];
+  if (!order.length || eligible?.size === 0) return null;
+  let index = current === null ? -1 : order.indexOf(current);
+  if (index < 0 && direction < 0) index = 0;
+  // Walk the visible order once. Output arrival order need not match tab order.
+  for (let i = 0; i < order.length; i++) {
+    index = (index + direction + order.length) % order.length;
+    const key = order[index];
+    if (!eligible || eligible.has(key)) return key;
+  }
+  return null;
 }
 
 export function tabMovePlacement(

@@ -1500,6 +1500,7 @@ function TerminalWorkbench() {
       connectableHostKeys,
       sessions,
       tab_order: workspace.tab_order,
+      unseen_output_keys,
       activeSessionKey: activeTabKey,
       attachmentSessionKey: attachedSessionKey,
       phase: attachment.state.phase,
@@ -1544,9 +1545,9 @@ function TerminalWorkbench() {
       refreshSessions: () => void workspace.refreshHostDiscovery().then(() =>
         Promise.all([refresh(), hostConnections.refresh()])),
       selectSession: (session) => activateTab(session, { exact_session_id: true }),
-      browseAdjacentTab: (direction) => {
+      browseAdjacentTab: (direction, eligible) => {
         const current = workspace.viewRef.current;
-        const key = adjacentTabKey(workspaceTabOrder(current), current.active_tab_key, direction);
+        const key = adjacentTabKey(workspaceTabOrder(current), current.active_tab_key, direction, eligible);
         if (key) browseWorkspaceTab(key, "content");
       },
       browseTabAt: (index) => {

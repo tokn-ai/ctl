@@ -182,6 +182,16 @@
   padding: 0;
   align-self: stretch;
   outline-offset: -2px;
+  border-radius: inherit;
+}
+
+.session-list .session-select:focus-visible,
+.session-list .host-group-toggle:focus-visible {
+  outline-color: var(--muted);
+}
+
+.session-list .host-group-toggle {
+  border-radius: 6px;
 }
 
 .session-list .session-select > :first-child {

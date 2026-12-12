@@ -83,6 +83,23 @@ describe("EmptyWorkspace", () => {
     expect(within(screen.getByRole("list")).getAllByRole("button")).toHaveLength(4);
   });
 
+  it("browses a short remembered list without a filter until a session is activated", async () => {
+    const user = userEvent.setup();
+    const { props, run } = setup([local, remote, client], (_, args) => args.session_key !== sessionKey(remote));
+    render(<EmptyWorkspace {...props} />);
+    const [first, , last] = within(screen.getByRole("list")).getAllByRole("button");
+    first.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(last);
+    await user.keyboard("{Home}");
+    expect(document.activeElement).toBe(first);
+    expect(run).not.toHaveBeenCalled();
+    await user.keyboard("{End}");
+    expect(document.activeElement).toBe(last);
+    await user.keyboard(" ");
+    expect(run).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.selectSession, { session_key: sessionKey(client) });
+  });
+
   it("combines session, host and displayed folder terms and opens only the clicked match", async () => {
     const { run, user, search, list } = renderSearch();
     await user.type(search, "BUILD dEVElop PROjects{Enter}");

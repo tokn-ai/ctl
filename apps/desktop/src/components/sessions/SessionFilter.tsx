@@ -54,33 +54,37 @@ interface Navigation {
   field: HTMLInputElement | null;
   list: HTMLElement | null;
   row_selector: string;
-  allow_without_filter?: boolean;
   prevent_scroll?: boolean;
   dismiss?(): void;
 }
 
-/** Only move focus. The session buttons own activation, including Enter and Space. */
+/** Rows can be browsed independently of the search field. Let the controls
+ * handle activation and leave Home and End to text editing inside the field. */
 export function handleSessionFilterKeys(event: KeyboardEvent<HTMLElement>, {
-  field, list, row_selector, allow_without_filter, prevent_scroll, dismiss,
+  field, list, row_selector, prevent_scroll, dismiss,
 }: Navigation) {
-  if ((!field && !allow_without_filter) || !list || event.defaultPrevented || event.nativeEvent.isComposing ||
+  if (!list || event.defaultPrevented || event.nativeEvent.isComposing ||
     event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
-  if (target !== field && !target.matches(".session-filter-clear") &&
-    !(list.contains(target) && target.matches(row_selector))) return;
-  if (event.key === "Escape" && dismiss) {
+  const row = list.contains(target) && target.matches(row_selector);
+  if (!row && target !== field && !target.matches(".session-filter-clear")) return;
+  if (event.key === "Escape" && field && dismiss) {
     event.preventDefault();
     event.stopPropagation();
     dismiss();
     return;
   }
-  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-  const rows = [...list.querySelectorAll<HTMLElement>(row_selector)]
-    .filter((row) => row.matches(":enabled") && !row.closest("[hidden]"));
-  const index = rows.findIndex((row) => row === target);
-  const next = index + (event.key === "ArrowDown" ? 1 : -1);
+  const boundary = row && (event.key === "Home" || event.key === "End");
+  if (!boundary && event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
   event.preventDefault();
+  const rows = [...list.querySelectorAll<HTMLElement>(row_selector)]
+    .filter((entry) => entry.matches(":enabled") && !entry.closest("[hidden]"));
+  if (boundary) {
+    rows[event.key === "Home" ? 0 : rows.length - 1]?.focus({ preventScroll: prevent_scroll });
+    return;
+  }
+  const next = rows.indexOf(target) + (event.key === "ArrowDown" ? 1 : -1);
   if (next < 0) field?.focus();
   else rows[next]?.focus({ preventScroll: prevent_scroll });
 }

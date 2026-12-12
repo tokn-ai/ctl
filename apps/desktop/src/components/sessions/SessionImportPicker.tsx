@@ -114,7 +114,7 @@ function ImportChoices({ title, available, submission, setSubmission, onAdd, onR
         return;
       }
       handleSessionFilterKeys(event, {
-        field: field.current, list: list.current, row_selector: 'input[type="checkbox"]', allow_without_filter: reviewing,
+        field: field.current, list: list.current, row_selector: 'input[type="checkbox"]',
       });
     }}>
     <header className="quick-input-heading">

@@ -479,6 +479,61 @@ describe("SessionSidebar", () => {
     expectOriginalGroups();
   });
 
+  it("browses tasks and visible sessions without opening search or changing the active session", async () => {
+    const user = userEvent.setup();
+    const remote = { ...listedOnlySession, target: remoteHost, name: "Release" };
+    const props = renderHostConnection(undefined, {
+      sessions: [session, secondSession, remote], interactiveTasks: [interactiveTask()],
+      closingSessionKeys: new Set([sessionKey(secondSession)]),
+      selectedSessionKey: sessionKey(session), onSelectTask: vi.fn(),
+    });
+    const task = screen.getByRole("button", { name: "Dev server — interactive task" });
+    const active = screen.getByRole("button", { name: "Shell — first" });
+    const last = screen.getByRole("button", { name: "Shell — Release" });
+    task.focus();
+    await user.keyboard("{ArrowUp}{ArrowDown}");
+    expect(document.activeElement).toBe(active);
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(document.activeElement).toBe(last);
+    await user.keyboard("{Home}");
+    expect(document.activeElement).toBe(task);
+    await user.keyboard("{End}");
+    expect(document.activeElement).toBe(last);
+    expect(fireEvent.keyDown(last, { key: "Escape" })).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Collapse Build machine" }));
+    task.focus();
+    await user.keyboard("{End}{ArrowDown}");
+    expect(document.activeElement).toBe(active);
+    expect(active.getAttribute("aria-current")).toBe("true");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+    expect(props.onSelectTask).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(props.onSelect).toHaveBeenCalledExactlyOnceWith(session);
+  });
+
+  it("leaves action buttons, composition, modifier shortcuts and search editing keys alone", async () => {
+    renderHostConnection(undefined, { sessions: [session, secondSession] });
+    const action = screen.getByRole("button", { name: "Terminate first" });
+    action.focus();
+    for (const key of ["ArrowUp", "ArrowDown", "Home", "End"]) {
+      expect(fireEvent.keyDown(action, { key })).toBe(true);
+      expect(document.activeElement).toBe(action);
+    }
+    const row = screen.getByRole("button", { name: "Shell — first" });
+    row.focus();
+    expect(fireEvent.keyDown(row, { key: "End", ctrlKey: true })).toBe(true);
+    expect(fireEvent.keyDown(row, { key: "ArrowDown", isComposing: true })).toBe(true);
+    expect(document.activeElement).toBe(row);
+    const { user, filter } = await openFilter();
+    await user.type(filter, "local{Home}");
+    expect(filter.selectionStart).toBe(0);
+    await user.keyboard("{End}");
+    expect(filter.selectionStart).toBe(5);
+    expect(document.activeElement).toBe(filter);
+  });
+
   it("moves between the filter and the first enabled result without starting an SSH session", async () => {
     const closing = { ...session, target: remoteHost, name: "deploy old" };
     const available = { ...secondSession, target: remoteHost, name: "deploy logs" };

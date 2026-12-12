@@ -19,7 +19,7 @@ import type { useWorkspace } from "../workspace/useWorkspace";
 import { workspaceTabKey } from "../workspace/workspaceModel";
 import { captureClosedWorkspaceTab, type ClosedTabPosition } from "../workspace/workspaceTabs";
 import { sessionKey } from "../targets/targets";
-import { sameDefinition, TaskDefinitionValidationError } from "./taskModel";
+import { managedTaskFor, matchesLocalTask, sameDefinition, TaskDefinitionValidationError } from "./taskModel";
 import { useNotificationEnvironment } from "../notifications/NotificationContext";
 import { COMMAND_IDS } from "../commands/commandIds";
 import { persistTaskWorkspace, TaskWorkspaceSaveError } from "./taskWorkspacePersistence";
@@ -70,13 +70,7 @@ export function useTaskWorkspace(
     workspace.task_tabs.find(
       (tab) => workspaceTabKey(tab) === workspace.active_tab_key,
     ) ?? null;
-  const activeTask =
-    active?.kind === "task"
-      ? (tasks.find(
-          (task) =>
-            task.task_id === active.task_id && active.host_id === "local",
-        ) ?? null)
-      : null;
+  const activeTask = managedTaskFor(tasks, active) ?? null;
   const activeReference = active?.kind === "task" ? workspace.task_references.find((item) =>
     item.host_id === active.host_id && item.task_id === active.task_id) : undefined;
   const activeSaved = activeReference ? catalog.get(activeReference.definition_scope ?? GLOBAL_DEFINITION_SCOPE)?.definitions.find((item) =>
@@ -189,10 +183,7 @@ export function useTaskWorkspace(
   const remember = (task: ManagedTask) => {
     const view = workspaceRef.current;
     view.update("task_references", (references) =>
-      references.some(
-        (reference) =>
-          reference.task_id === task.task_id && reference.host_id === "local",
-      )
+      references.some((reference) => matchesLocalTask(reference, task.task_id))
         ? references
         : [
             ...references,
@@ -210,7 +201,7 @@ export function useTaskWorkspace(
     remember(task);
     const sessionId = task.active_run?.interactive?.session_id;
     const view = workspaceRef.current;
-    const reference = view.task_references.find((item) => item.host_id === "local" && item.task_id === task.task_id);
+    const reference = view.task_references.find((item) => matchesLocalTask(item, task.task_id));
     const source = reference?.definition_scope ?? GLOBAL_DEFINITION_SCOPE;
     if (reference?.definition_id && !catalog.get(source))
       void catalog.load(source).catch(() => undefined);
@@ -315,7 +306,7 @@ export function useTaskWorkspace(
         );
       if (response.type === "task_removed") {
         workspace.update("task_references", (references) =>
-          references.filter((item) => item.host_id !== "local" || item.task_id !== task.task_id),
+          references.filter((item) => !matchesLocalTask(item, task.task_id)),
         );
         setTasks((current) =>
           current.filter((item) => item.task_id !== task.task_id),
@@ -446,7 +437,7 @@ export function useTaskWorkspace(
         });
         workspace.update("task_references", (references) =>
           references.map((item) =>
-            item.task_id === task.task_id
+            matchesLocalTask(item, task.task_id)
               ? { ...item, applied_revision: definition.revision }
               : item,
           ),
@@ -477,9 +468,7 @@ export function useTaskWorkspace(
       }),
     recreate: (task_id: string) =>
       perform(async () => {
-        const reference = workspace.task_references.find(
-          (item) => item.task_id === task_id,
-        );
+        const reference = workspace.task_references.find((item) => matchesLocalTask(item, task_id));
         const source = reference?.definition_scope ?? GLOBAL_DEFINITION_SCOPE;
         const latest = await catalog.load(source);
         const definition = latest.definitions.find(

@@ -1,9 +1,9 @@
-import type { ComponentProps } from "react";
+import { useMemo, type ComponentProps } from "react";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import type { CommandArguments } from "../../features/commands/types";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { sessionKey } from "../../features/targets/targets";
-import { taskState } from "../../features/tasks/taskModel";
+import { managedTaskFor, taskState } from "../../features/tasks/taskModel";
 import { workspaceTabKey } from "../../features/workspace/workspaceModel";
 import type { ManagedTask, TaskTab, WorkspaceHost } from "../../lib/types";
 import { Icon } from "../ui/Icon";
@@ -43,6 +43,18 @@ export function WorkspaceTabs({
   const { t } = useLocale();
   const sidebar_label = sidebar_visible ? t("shell.hide_sidebar") : t("shell.show_sidebar");
   const switch_tab_label = t("tabs.switcher_title");
+  const extra_tabs = useMemo(() => task_tabs.map((tab) => {
+    const task = managedTaskFor(tasks, tab);
+    return {
+      tab_key: workspaceTabKey(tab),
+      title: task?.definition.name ?? t("shell.saved_task"),
+      host: tab.host_id === "local"
+        ? t("shell.local")
+        : hosts.find((host) => host.host_id === tab.host_id)?.name ?? tab.host_id,
+      host_id: tab.host_id,
+      status: task ? taskState(task) : "unknown" as const,
+    };
+  }), [task_tabs, tasks, hosts, t]);
 
   return <TerminalTabs
     {...terminal_tabs}
@@ -84,18 +96,7 @@ export function WorkspaceTabs({
         <Icon name="command" />
       </button>
     </>}
-    extra_tabs={task_tabs.map((tab) => {
-      const task = tasks.find((item) => item.task_id === tab.task_id);
-      return {
-        tab_key: workspaceTabKey(tab),
-        title: task?.definition.name ?? t("shell.saved_task"),
-        host: tab.host_id === "local"
-          ? t("shell.local")
-          : hosts.find((host) => host.host_id === tab.host_id)?.name ?? tab.host_id,
-        host_id: tab.host_id,
-        status: task ? taskState(task) : "unknown",
-      };
-    })}
+    extra_tabs={extra_tabs}
     on_select_extra={(key) => {
       const tab = task_tabs.find((item) => workspaceTabKey(item) === key);
       if (tab) on_open_task(tab);

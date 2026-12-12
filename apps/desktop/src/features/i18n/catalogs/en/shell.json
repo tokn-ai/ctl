@@ -233,7 +233,6 @@
   "shell.tab_closed": "Tab closed",
   "shell.tab_open_failed": "Shell created; tab could not open",
   "shell.tab_open_failed_detail": "Shell {session} was created, but opening its tab failed. Select the existing session to retry. {detail}",
-  "shell.task_definition": "Task definition",
   "shell.terminate_confirm": "Terminate {v1} for all clients? This cannot be undone.{v2}",
   "shell.terminate_failed": "Could not terminate session",
   "shell.terminate_session": "Terminate session",

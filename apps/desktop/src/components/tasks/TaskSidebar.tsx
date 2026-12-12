@@ -1,21 +1,49 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { TaskWorkspace } from "../../features/tasks/useTaskWorkspace";
-import type { SavedTaskDefinition, TaskReference } from "../../lib/types";
+import type { SavedTaskDefinition, TaskReference, WorkspaceHost } from "../../lib/types";
 import { definitionScopeKey, definitionScopeLabel, GLOBAL_DEFINITION_SCOPE } from "../../features/tasks/useTaskDefinitions";
 import { TaskDefinitionSource } from "./TaskDefinitionSource";
 import { InlineFeedback } from "../feedback/InlineFeedback";
-import { taskState } from "../../features/tasks/taskModel";
+import { managedTaskFor, taskState } from "../../features/tasks/taskModel";
 import { Icon } from "../ui/Icon";
 export function TaskSidebar({
   model,
   definitions,
+  hosts,
   references,
 }: {
   model: TaskWorkspace;
   definitions: SavedTaskDefinition[];
+  hosts: readonly WorkspaceHost[];
   references: TaskReference[];
 }) {
   const { t, locale, intl } = useLocale();
+  const remote = references.filter((reference) => reference.host_id !== "local");
+
+  function savedRow(reference: TaskReference) {
+    const selected = model.active?.host_id === reference.host_id && model.active.task_id === reference.task_id;
+    const host = hosts.find((item) => item.host_id === reference.host_id)?.name ?? reference.host_id;
+    const name = model.savedForReference(reference)?.definition.name ?? t("tasks.saved_task");
+    const description = reference.host_id === "local"
+      ? model.connection_error ? t("tasks.unavailable") : t("tasks.not_registered")
+      : host;
+    return (
+      <button
+        className="task-sidebar-row task-row-main"
+        key={JSON.stringify([reference.host_id, reference.task_id])}
+        aria-label={`${name} ${description}`}
+        aria-current={selected || undefined}
+        onClick={() => model.open({ kind: "task", host_id: reference.host_id, task_id: reference.task_id })}
+      >
+        <span className="task-state-dot unknown" />
+        <span>
+          {name}
+          <small className="task-reference-description" title={description}>{description}</small>
+        </span>
+      </button>
+    );
+  }
+
   return (
     <section className="task-sidebar" aria-label={t("tasks.title")}>
       <header>
@@ -140,50 +168,30 @@ export function TaskSidebar({
             <p className="task-sidebar-note">{t("tasks.empty_list")}
             </p>
           ) : null}
-          {model.tasks.map((task) => (
-            <button
-              className={`task-sidebar-row task-row-main ${model.active?.kind === "task" && model.active.task_id === task.task_id ? "selected" : ""}`}
-              key={task.task_id}
-              onClick={() => model.openTask(task)}
-            >
-              <span className={`task-state-dot ${taskState(task)}`} />
-              <span>
-                {task.definition.name}
-                <small>{t(`tasks.state_${taskState(task)}`)}</small>
-              </span>
-            </button>
-          ))}
-          {references
-            .filter(
-              (reference) =>
-                reference.host_id !== "local" ||
-                !model.tasks.some((task) => task.task_id === reference.task_id),
-            )
-            .map((reference) => (
+          {model.tasks.map((task) => {
+            const state = taskState(task);
+            const label = t(`tasks.state_${state}`);
+            return (
               <button
                 className="task-sidebar-row task-row-main"
-                key={`${reference.host_id}:${reference.task_id}`}
-                onClick={() =>
-                  model.open({
-                    kind: "task",
-                    host_id: reference.host_id,
-                    task_id: reference.task_id,
-                  })
-                }
+                aria-label={`${task.definition.name} ${label}`}
+                aria-current={model.activeTask?.task_id === task.task_id || undefined}
+                key={task.task_id}
+                onClick={() => model.openTask(task)}
               >
-                <span className="task-state-dot unknown" />
+                <span className={`task-state-dot ${state}`} />
                 <span>
-                  {model.savedForReference(reference)?.definition.name ?? t("tasks.saved_task")}
-                  <small>
-                    {reference.host_id === "local"
-                      ? model.connection_error
-                        ? t("tasks.unavailable")
-                        : t("tasks.not_registered")
-                      : t("tasks.remote_unsupported")}
-                  </small>
+                  {task.definition.name}
+                  <small>{label}</small>
                 </span>
               </button>
-            ))}
+            );
+          })}
+          {references.filter((ref) => ref.host_id === "local" && !managedTaskFor(model.tasks, ref)).map(savedRow)}
+          {remote.length > 0 && <>
+            <h3>{t("tasks.remote_tasks")} <span>{t("tasks.remote_unsupported")}</span></h3>
+            {remote.map(savedRow)}
+          </>}
         </div>
       </div>
     </section>

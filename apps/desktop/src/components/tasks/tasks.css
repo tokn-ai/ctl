@@ -61,7 +61,7 @@
 .task-sidebar-row:hover {
   background: var(--surface-2);
 }
-.task-sidebar-row.selected {
+.task-sidebar-row[aria-current="true"] {
   background: color-mix(in srgb, var(--accent) 25%, var(--surface-1));
 }
 .task-row-main {
@@ -83,10 +83,15 @@
 }
 .task-row-main small {
   display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11px;
   color: var(--muted);
   margin-top: 2px;
   text-transform: capitalize;
+}
+.task-row-main .task-reference-description {
+  text-transform: none;
 }
 .task-definition-icon {
   flex: 0 0 auto;

@@ -1,5 +1,16 @@
-import type { ManagedTask, TaskDefinition, TaskRun } from "../../lib/types";
+import type { ManagedTask, TaskDefinition, TaskReference, TaskRun } from "../../lib/types";
 import { LocalizedError, type MessageValues } from "../i18n/messages";
+
+type TaskIdentity = Pick<TaskReference, "host_id" | "task_id">;
+
+/** The desktop task daemon reports only local registrations. IDs are per host. */
+export function managedTaskFor(tasks: readonly ManagedTask[], identity: TaskIdentity | null) {
+  return identity?.host_id === "local" ? tasks.find((task) => task.task_id === identity.task_id) : undefined;
+}
+
+export function matchesLocalTask(reference: TaskIdentity, task_id: string) {
+  return reference.host_id === "local" && reference.task_id === task_id;
+}
 
 export function taskState(task: ManagedTask): TaskRun["state"] {
   return task.active_run?.state ?? task.last_run?.state ?? "stopped";

@@ -233,7 +233,6 @@
   "shell.tab_closed": "标签页已关闭",
   "shell.tab_open_failed": "Shell 已创建，但无法打开标签页",
   "shell.tab_open_failed_detail": "Shell {session} 已创建，但无法打开其标签页。请选择现有会话以重试。{detail}",
-  "shell.task_definition": "任务定义",
   "shell.terminate_confirm": "要终止所有客户端的 {v1} 吗？此操作无法撤销。{v2}",
   "shell.terminate_failed": "无法终止会话",
   "shell.terminate_session": "终止会话",

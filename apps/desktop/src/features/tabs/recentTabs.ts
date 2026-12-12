@@ -2,7 +2,7 @@ import { searchTerms } from "../../lib/searchTerms";
 import type { AttachmentViewState, ManagedTask, SessionSummary, ShellStateSummary, TaskTab, WorkspaceHost } from "../../lib/types";
 import { translate, type Locale } from "../i18n/messages";
 import { sessionKey, targetKey, targetLabel } from "../targets/targets";
-import { taskState } from "../tasks/taskModel";
+import { managedTaskFor, taskState } from "../tasks/taskModel";
 import { hostColor, hostIdColor } from "../workspace/hostColor";
 import { workspaceTabKey } from "../workspace/workspaceModel";
 import { terminalTabStatus } from "./terminalTabStatus";
@@ -67,8 +67,7 @@ export function buildRecentTabs({
   for (const tab of task_tabs) {
     const tab_key = workspaceTabKey(tab);
     const local = tab.host_id === "local";
-    // Only the local task daemon contributes ManagedTask records to this window.
-    const task = local ? tasks.find((item) => item.task_id === tab.task_id) : undefined;
+    const task = managedTaskFor(tasks, tab);
     const host = hosts.find((item) => item.host_id === tab.host_id);
     open_tabs.set(tab_key, {
       tab_key,

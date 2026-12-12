@@ -6,6 +6,7 @@ import { credentialTargets } from "../features/credentials/credentialTargets";
 import { useComponentActionEvents } from "../features/about/useComponentActionEvents";
 import { componentResetMatches } from "../features/attachment/componentActions";
 import { useTaskWorkspace } from "../features/tasks/useTaskWorkspace";
+import { managedTaskFor } from "../features/tasks/taskModel";
 import { TaskSidebar } from "../components/tasks/TaskSidebar";
 import { TaskEditor } from "../components/tasks/TaskEditor";
 import { workspaceTabKey } from "../features/workspace/workspaceModel";
@@ -272,10 +273,7 @@ function TerminalWorkbench() {
   const interactive_task_tab_keys = useMemo(() => {
     const tab_keys = new Map<string, string>();
     for (const tab of workspace.task_tabs) {
-      if (tab.kind !== "task" || tab.host_id !== "local") continue;
-      const session_id = taskWorkspace.tasks.find(
-        (task) => task.task_id === tab.task_id,
-      )?.active_run?.interactive?.session_id;
+      const session_id = managedTaskFor(taskWorkspace.tasks, tab)?.active_run?.interactive?.session_id;
       if (session_id) {
         tab_keys.set(sessionKey({ target: { kind: "local" }, session_id }), workspaceTabKey(tab));
       }
@@ -1491,8 +1489,8 @@ function TerminalWorkbench() {
   useWindowTitle(
     utility_page ? (utility_page === "about" ? t("command.category_about") : t("command.category_credentials")) : taskWorkspace.active
       ? (taskWorkspace.activeTask?.definition.name ??
-          taskWorkspace.saved?.definition.name ??
-          t("shell.task_definition"))
+          taskWorkspace.activeSaved?.definition.name ??
+          t("shell.saved_task"))
       : compactTerminalTitleParts(activeTitle),
   );
 
@@ -2191,7 +2189,8 @@ function TerminalWorkbench() {
               vpn_active_count={vpn_activity.active_count}
               vpn_status_stale={vpn.status_stale}
               vpn_inventory_incomplete={vpn_activity.inventory_incomplete}
-              tasks={<TaskSidebar model={taskWorkspace} definitions={taskWorkspace.definitions} references={workspace.task_references} />}
+              tasks={<TaskSidebar model={taskWorkspace} definitions={taskWorkspace.definitions}
+                hosts={workspace.hosts} references={workspace.task_references} />}
               running_task_count={taskWorkspace.tasks.filter((task) => !!task.active_run).length}
               sessions={
                 <SessionSidebar

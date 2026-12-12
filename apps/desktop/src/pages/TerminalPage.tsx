@@ -741,6 +741,12 @@ function TerminalWorkbench() {
     await workspace.replaceView((current) => updateHostSettings(current, promoteHost(host)));
   }
 
+  function openHostSettings(target: ConnectionTarget) {
+    if (target.kind !== "ssh" || !target.host_id) return;
+    if (!paletteOpen) rememberQuickNavigationOrigin();
+    setHostSettingsId(target.host_id);
+  }
+
   const connectHostMethod = useCallback((target: ConnectionTarget, method_id?: string, resume_session_key?: string) => {
     if (target.kind !== "ssh") return;
     setHostSettingsId(null);
@@ -793,6 +799,7 @@ function TerminalWorkbench() {
         }
         showSavedShellTab(session);
         if (session.status !== "exited" && session.status !== "missing" && connectableHostKeys.has(targetKey(session.target))) {
+          rememberQuickNavigationOrigin();
           connectHostMethod(session.target, undefined, identity);
         }
         return;
@@ -921,6 +928,7 @@ function TerminalWorkbench() {
       const verified = await prepareHostTarget(target);
       if (verified.kind !== "ssh") return;
       await portForwarding.refreshTarget(verified);
+      if (!paletteOpen) rememberQuickNavigationOrigin();
       setPortForwardTarget(verified);
     } catch (failure) {
       notifyFailure(message("shell.open_forwarding_failed"), message("shell.port_forwarding"), failure);
@@ -1615,20 +1623,18 @@ function TerminalWorkbench() {
       focusTerminal: resumeActivePane,
       requestDaemonRestart,
       connectHost: (target) => {
+        if (!paletteOpen) rememberQuickNavigationOrigin();
         setPaletteOpen(false);
         const resume_key = saved_tab && sameTarget(saved_tab.target, target) ? sessionKey(saved_tab) : undefined;
         connectHostMethod(target, undefined, resume_key);
       },
       showConnectHost: () => {
+        if (!paletteOpen) rememberQuickNavigationOrigin();
         setPaletteOpen(false);
         setConnectPicker({});
       },
-      configureHost: (target) => {
-        if (target.kind === "ssh") setHostSettingsId(target.host_id!);
-      },
-      removeHost: (target) => {
-        if (target.kind === "ssh") setHostSettingsId(target.host_id!);
-      },
+      configureHost: openHostSettings,
+      removeHost: openHostSettings,
       managePortForwards: (target) => { void managePortForwards(target); },
       saveWorkspace: () => persistWorkspace(true).catch(() => {}),
       configureKeybindings: () => setKeybindingsOpen(true),
@@ -2601,7 +2607,7 @@ function TerminalWorkbench() {
             }}
             onClose={() => {
               setPortForwardTarget(null);
-              requestAnimationFrame(() => renderer?.focus());
+              restoreQuickNavigationOrigin();
             }}
           />
         ) : keybindingsOpen ? (
@@ -2684,7 +2690,10 @@ function TerminalWorkbench() {
             targets={connectableTargets}
             hosts={workspace.hosts}
             previous={connectPicker.previous}
-            onCancel={() => setConnectPicker(null)}
+            onCancel={() => {
+              setConnectPicker(null);
+              restoreQuickNavigationOrigin();
+            }}
             onSelect={(choice) => {
               const target = connectableTargets.find((candidate) => targetKey(candidate) === choice.target_key);
               if (!target) return;
@@ -2759,7 +2768,10 @@ function TerminalWorkbench() {
             on_remove={settingsHost.source !== "ssh_config" && settingsHost.source !== "tailscale" ? async () => {
               await removeHost(hostTarget(settingsHost, workspace.ssh_gateways, undefined, workspace.hosts));
             } : undefined}
-            onClose={() => setHostSettingsId(null)}
+            onClose={() => {
+              setHostSettingsId(null);
+              restoreQuickNavigationOrigin();
+            }}
           />
         ) : hostFlow !== null ? (
           <ConnectHostFlow
@@ -2816,7 +2828,12 @@ function TerminalWorkbench() {
                 setConnectPicker({ previous: hostFlow.picker_choice });
                 return;
               }
-              requestAnimationFrame(() => renderer?.focus());
+              if (outcome !== "connected") {
+                restoreQuickNavigationOrigin();
+              } else if (!portForwardUpdateTarget) {
+                quick_navigation_origin.current = null;
+                resumeActivePane();
+              }
             }}
           />
         ) : daemonRestartConfirmationPending ? (

@@ -192,7 +192,14 @@ export function PortForwardingDialog({
   }
 
   return (
-    <QuickInputFrame title={t("ports.title")} onDismiss={onClose} className="port-forward-dialog">
+    <QuickInputFrame title={t("ports.title")} onDismiss={onClose} className="port-forward-dialog"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
+    >
       <header className="quick-input-heading">
         <strong>{t("ports.title_target", { host: targetLabel(target, locale) })}</strong>
         <button type="button" onClick={onClose}>{t("ports.close")}</button>

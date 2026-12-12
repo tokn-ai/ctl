@@ -3615,6 +3615,26 @@ describe("workspace-backed terminal page", () => {
     }));
   }
 
+  it.each(["Host settings for test", "Port forwarding for test", "Connect to test"])(
+    "returns focus to the host menu trigger after Escape from %s",
+    async (action) => {
+      savedHostWithTwoMethods("offline");
+      render(<TerminalPage />);
+      const trigger = await screen.findByRole("button", { name: "Host actions for test" });
+      await chooseHostAction("test", action);
+      const dialog = await screen.findByRole("dialog");
+      if (action === "Connect to test") {
+        expect(within(dialog).getByRole("combobox", { name: "Filter connection methods" })).toBeTruthy();
+      }
+      fireEvent.keyDown(document.activeElement ?? dialog, { key: "Escape" });
+      await waitFor(() => expect(document.activeElement).toBe(trigger));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(api.probeSshHost).not.toHaveBeenCalled();
+      expect(attachment.connect).not.toHaveBeenCalled();
+      expect(attachment.detach).not.toHaveBeenCalled();
+    },
+  );
+
   it("opens the exact saved session through its verified SSH method without another probe", async () => {
     savedHostWithTwoMethods("default");
     render(<TerminalPage />);

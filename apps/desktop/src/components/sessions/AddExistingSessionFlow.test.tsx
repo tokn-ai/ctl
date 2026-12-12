@@ -64,6 +64,87 @@ function renderFlow({ known = [], hosts }: { known?: SessionSummary[]; hosts?: W
 }
 
 describe("explicit discovery", () => {
+  async function filteredBatch() {
+    const sessions = ["build-one", "logs", "build-two", "other"].map(session);
+    list.mockResolvedValue({ sessions, shell_states: {} });
+    const user = userEvent.setup();
+    const { onAdd, onClose } = renderFlow();
+    await user.click(screen.getByRole("option", { name: "remote" }));
+    const search = await screen.findByRole("searchbox");
+    await user.click(screen.getByRole("checkbox", { name: /logs/ }));
+    await user.type(search, "build");
+    const review = () => user.click(screen.getByRole("button", { name: "Review selected" }));
+    return { sessions, user, review, onAdd, onClose };
+  }
+
+  it("selects and clears only visible matches, returning to the filter when review empties", async () => {
+    const { user, review, onAdd, onClose } = await filteredBatch();
+    await user.click(screen.getByRole("checkbox", { name: /one/ }));
+    await user.click(screen.getByRole("button", { name: /Select matches/ }));
+    expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(2);
+    await user.click(screen.getByRole("button", { name: /Clear matches/ }));
+    expect(screen.queryByRole("checkbox", { checked: true })).toBeNull();
+    await review();
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+    await user.click(screen.getByRole("checkbox", { name: /logs/, checked: true }));
+    const search = screen.getByRole<HTMLInputElement>("searchbox");
+    expect(search.value).toBe("build");
+    expect(document.activeElement).toBe(search);
+    await user.clear(search);
+    expect(screen.queryByRole("checkbox", { checked: true })).toBeNull();
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("reviews hidden selections, restores the query on Escape and submits the edited batch", async () => {
+    const { sessions, user, review, onAdd, onClose } = await filteredBatch();
+    await user.click(screen.getByRole("button", { name: /Select matches/ }));
+    await review();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+    expect(document.activeElement).toBe(screen.getByRole("checkbox", { name: /one/ }));
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByRole("checkbox", { name: /logs/ }));
+    await user.keyboard("{ArrowUp}{Enter}");
+    expect(screen.queryByRole("checkbox", { name: /one/ })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("checkbox", { name: /logs/, checked: true }));
+    await user.keyboard("{Escape}");
+    const search = screen.getByRole<HTMLInputElement>("searchbox");
+    fireEvent.keyDown(search, { key: "Escape", repeat: true });
+    expect(search.value).toBe("build");
+    expect(document.activeElement).toBe(search);
+    expect(onClose).not.toHaveBeenCalled();
+    await review();
+    await user.click(screen.getByRole("button", { name: "Add 2 sessions" }));
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith([
+      { session: sessions[1], shell_state: null }, { session: sessions[2], shell_state: null },
+    ]);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("clears the review when a workspace refresh remembers the last selection", async () => {
+    const sessions = ["release", "build"].map(session);
+    list.mockResolvedValue({ sessions, shell_states: {} });
+    const user = userEvent.setup();
+    const { updateKnown, onAdd } = renderFlow();
+    await user.click(screen.getByRole("option", { name: "remote" }));
+    await user.click(await screen.findByRole("button", { name: "Select all" }));
+    expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(2);
+    await user.click(screen.getByRole("button", { name: "Clear all" }));
+    expect(screen.queryByRole("checkbox", { checked: true })).toBeNull();
+    await user.click(screen.getByRole("checkbox", { name: /build/ }));
+    await user.click(screen.getByRole("button", { name: "Review selected" }));
+    updateKnown([sessions[1]]);
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+    updateKnown([]);
+    await user.click(screen.getByRole("checkbox", { name: /release/ }));
+    expect(screen.getByRole("checkbox", { name: /build/, checked: false })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("checkbox", { name: /release/ }));
+    updateKnown([sessions[0]]);
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+    expect(onAdd).not.toHaveBeenCalled();
+  });
+
   it("keeps selections across filters and saves one batch in discovery order", async () => {
     const build = { ...session("shell-42"), name: "Build" };
     const logs = { ...session("shell-73"), name: "Logs" };

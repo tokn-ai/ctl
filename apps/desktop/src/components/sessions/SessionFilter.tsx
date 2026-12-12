@@ -54,15 +54,16 @@ interface Navigation {
   field: HTMLInputElement | null;
   list: HTMLElement | null;
   row_selector: string;
+  allow_without_filter?: boolean;
   prevent_scroll?: boolean;
   dismiss?(): void;
 }
 
 /** Only move focus. The session buttons own activation, including Enter and Space. */
 export function handleSessionFilterKeys(event: KeyboardEvent<HTMLElement>, {
-  field, list, row_selector, prevent_scroll, dismiss,
+  field, list, row_selector, allow_without_filter, prevent_scroll, dismiss,
 }: Navigation) {
-  if (!field || !list || event.defaultPrevented || event.nativeEvent.isComposing ||
+  if ((!field && !allow_without_filter) || !list || event.defaultPrevented || event.nativeEvent.isComposing ||
     event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
@@ -80,6 +81,6 @@ export function handleSessionFilterKeys(event: KeyboardEvent<HTMLElement>, {
   const index = rows.findIndex((row) => row === target);
   const next = index + (event.key === "ArrowDown" ? 1 : -1);
   event.preventDefault();
-  if (next < 0) field.focus();
+  if (next < 0) field?.focus();
   else rows[next]?.focus({ preventScroll: prevent_scroll });
 }

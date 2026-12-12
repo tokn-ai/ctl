@@ -85,7 +85,23 @@
 .session-import-row:has(:disabled) { cursor: default; }
 .session-import-row:has(:focus-visible) { outline: 1px solid var(--accent-strong); outline-offset: -1px; }
 
-.session-import-picker footer { justify-content: space-between; }
+.session-import-picker footer { flex-wrap: wrap; }
+.session-import-picker footer > span { margin-inline-end: auto; }
+.session-import-visible,
+.session-import-picker .session-import-review {
+  padding: 6px 9px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  background: transparent;
+  font-size: 12px;
+  cursor: pointer;
+}
+.session-import-visible:enabled:hover,
+.session-import-picker .session-import-review:hover {
+  background: var(--surface-1);
+  border-color: var(--accent-strong);
+}
 .session-import-picker .session-import-submit { padding: 7px 14px; font-weight: 550; flex: none; }
 .session-import-picker button:disabled { opacity: .55; cursor: default; }
 .session-import-picker .inline-feedback { padding: 10px 12px 0; overflow-y: auto; overflow-wrap: anywhere; }

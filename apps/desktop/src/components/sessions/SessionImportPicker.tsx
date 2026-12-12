@@ -3,11 +3,8 @@ import { useCommandScope } from "../../features/commands/CommandContext";
 import { QUICK_INPUT_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
-import { sessionKey } from "../../features/targets/targets";
 import { availableImports, type SessionImport } from "../../features/workspace/sessionImport";
 import { localizedErrorText } from "../../lib/errors";
-import { searchTerms } from "../../lib/searchTerms";
-import { displayWorkingDirectory } from "../../lib/shellState";
 import type { SessionListResponse, SessionSummary } from "../../lib/types";
 import { QuickInput } from "../commands/QuickInput";
 import { QuickInputFrame } from "../commands/QuickInputFrame";
@@ -15,6 +12,7 @@ import { InlineFeedback } from "../feedback/InlineFeedback";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { SearchLabel } from "../ui/SearchLabel";
 import { handleSessionFilterKeys, SessionFilter } from "./SessionFilter";
+import { useImportSelection } from "./useImportSelection";
 import "./sessionImportPicker.css";
 
 export interface ImportActions {
@@ -53,46 +51,27 @@ function ImportChoices({ title, available, submission, setSubmission, onAdd, onR
     setSubmission(value: Submission): void;
   }) {
   const { t, locale, formatText } = useLocale();
-  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
-  const [query, setQuery] = useState("");
+  const {
+    rows, entries, checked, field, list, query, setFilter, reviewing,
+    filtered, all_selected, hidden, toggle, toggleVisible, toggleReview,
+  } = useImportSelection(available, submission?.entries, locale);
   const [unavailable, setUnavailable] = useState(false);
-  const field = useRef<HTMLInputElement>(null);
   const list_id = useId();
-  const list = useRef<HTMLDivElement>(null);
   const submit_button = useRef<HTMLButtonElement>(null);
   const pending = !!submission && !submission.error;
-  const entries = submission?.entries ?? available.filter(({ session }) => checked.has(sessionKey(session)));
-  const matches = !submission && searchTerms(query, locale);
-  const rows = (submission?.entries ?? available).flatMap(({ session, shell_state }) => {
-    const directory = shell_state && displayWorkingDirectory(shell_state);
-    return !matches || matches(session.name, directory, session.session_id)
-      ? [{ session, key: sessionKey(session), directory }] : [];
-  });
-  const hidden = entries.length - rows.filter(({ key }) => checked.has(key)).length;
+  const back = reviewing ? toggleReview : onBack;
   const can_submit = entries.length > 0 && !pending;
 
-  useLayoutEffect(() => {
-    if (list.current) list.current.scrollTop = 0;
-  }, [query, submission]);
   useLayoutEffect(() => {
     if (submission?.error) submit_button.current?.focus();
     else if (pending) list.current?.focus();
   }, [submission, pending]);
 
-  function toggle(key: string) {
-    if (submission) return;
-    setChecked((previous) => {
-      const next = new Set(previous);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }
-
   function dismiss() {
     if (pending) return;
+    if (reviewing) return toggleReview();
     if (!query || submission) return onClose();
-    setQuery("");
+    setFilter("");
     field.current?.focus();
   }
 
@@ -115,7 +94,7 @@ function ImportChoices({ title, available, submission, setSubmission, onAdd, onR
   const category = t("command.category_dialog");
   const dispatcher = useCommandScope({ commands: [
     { id: QUICK_INPUT_IDS.cancel, category, title: t("dialog.command_cancel"), enabled: !pending, run: dismiss },
-    { id: QUICK_INPUT_IDS.back, category, title: t("dialog.command_back"), enabled: !submission, run: onBack },
+    { id: QUICK_INPUT_IDS.back, category, title: t("dialog.command_back"), enabled: !submission, run: back },
     { id: QUICK_INPUT_IDS.accept, category, title: t("dialog.command_accept"), enabled: can_submit, run: save },
   ] });
   const submit = () => dispatcher.execute(QUICK_INPUT_IDS.accept);
@@ -124,7 +103,7 @@ function ImportChoices({ title, available, submission, setSubmission, onAdd, onR
     onKeyDown={(event) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        dismiss();
+        if (!event.repeat) dismiss();
         return;
       }
       if (submission) return;
@@ -134,21 +113,28 @@ function ImportChoices({ title, available, submission, setSubmission, onAdd, onR
         else list.current?.querySelector<HTMLInputElement>("input")?.focus();
         return;
       }
-      handleSessionFilterKeys(event, { field: field.current, list: list.current, row_selector: 'input[type="checkbox"]' });
+      handleSessionFilterKeys(event, {
+        field: field.current, list: list.current, row_selector: 'input[type="checkbox"]', allow_without_filter: reviewing,
+      });
     }}>
     <header className="quick-input-heading">
-      {!submission && <button type="button" aria-label={t("dialog.previous")} onClick={onBack}>←</button>}
+      {!submission && <button type="button" aria-label={t("dialog.previous")} onClick={back}>←</button>}
       <strong title={title}>{title}</strong>
       <button type="button" disabled={pending} onClick={onClose}>{t(submission ? "common.close" : "dialog.cancel")}</button>
     </header>
-    {!submission && <>
-      <p className="quick-input-description">{t("session_import.available")}</p>
-      <div className="session-import-tools">
-        <SessionFilter input_ref={field} list_id={list_id} auto_focus
-          query={query} on_query={setQuery} label={t("session_import.filter")} />
-        <span aria-live="polite">{t("workspace.session_count", { count: rows.length, total: available.length })}</span>
-      </div>
-    </>}
+    {!submission && <p className="quick-input-description">
+      {t(reviewing ? "session_import.review_hint" : "session_import.available")}
+    </p>}
+    {!submission && !reviewing && <div className="session-import-tools">
+      <SessionFilter input_ref={field} list_id={list_id} auto_focus
+        query={query} on_query={setFilter} label={t("session_import.filter")} />
+      <span aria-live="polite">{t("workspace.session_count", { count: rows.length, total: available.length })}</span>
+      <button type="button" className="session-import-visible" disabled={!rows.length} onClick={toggleVisible}>
+        {all_selected
+          ? t(filtered ? "session_import.clear_matches" : "session_import.clear_all")
+          : t(filtered ? "session_import.select_matches" : "session_import.select_all")}
+      </button>
+    </div>}
     <div className="session-import-results" id={list_id} ref={list} tabIndex={-1}
       role="group" aria-label={title}>
       {!rows.length && <p className="session-filter-empty" role="status">{t("session_import.no_matches")}</p>}
@@ -169,6 +155,10 @@ function ImportChoices({ title, available, submission, setSubmission, onAdd, onR
     <footer className="quick-input-actions">
       <span role="status">{pending ? t("session_import.saving") : hidden > 0
         ? t("session_import.hidden", { count: hidden }) : t("session_import.selected", { count: entries.length })}</span>
+      {!submission && entries.length > 0 && <button type="button" className="session-import-review"
+        aria-controls={list_id} onClick={toggleReview}>
+        {t(reviewing ? "session_import.back_to_results" : "session_import.review")}
+      </button>}
       <button type="button" className="session-import-submit button-primary" ref={submit_button}
         disabled={!can_submit} onClick={submit}>
         {submission?.error ? t("session_import.retry_save") : t("session_import.add", { count: entries.length })}

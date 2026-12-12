@@ -6,7 +6,7 @@ import { credentialTargets } from "../features/credentials/credentialTargets";
 import { useComponentActionEvents } from "../features/about/useComponentActionEvents";
 import { componentResetMatches } from "../features/attachment/componentActions";
 import { useTaskWorkspace } from "../features/tasks/useTaskWorkspace";
-import { managedTaskFor } from "../features/tasks/taskModel";
+import { interactiveSessionId, managedTaskFor } from "../features/tasks/taskModel";
 import { TaskSidebar } from "../components/tasks/TaskSidebar";
 import { TaskEditor } from "../components/tasks/TaskEditor";
 import { workspaceTabKey } from "../features/workspace/workspaceModel";
@@ -286,10 +286,15 @@ function TerminalWorkbench() {
   );
   const taskWorkspaceRef = useRef(taskWorkspace);
   taskWorkspaceRef.current = taskWorkspace;
+  const managed_session_ids = useMemo(
+    () => new Set(taskWorkspace.tasks.flatMap((task) => interactiveSessionId(task) ?? [])),
+    [taskWorkspace.tasks],
+  );
   const interactive_task_tab_keys = useMemo(() => {
     const tab_keys = new Map<string, string>();
     for (const tab of workspace.task_tabs) {
-      const session_id = managedTaskFor(taskWorkspace.tasks, tab)?.active_run?.interactive?.session_id;
+      const task = managedTaskFor(taskWorkspace.tasks, tab);
+      const session_id = task && interactiveSessionId(task);
       if (session_id) {
         tab_keys.set(sessionKey({ target: { kind: "local" }, session_id }), workspaceTabKey(tab));
       }
@@ -762,9 +767,7 @@ function TerminalWorkbench() {
       const managed =
         requestedSession.target.kind === "local"
           ? taskWorkspaceRef.current.tasks.find(
-              (task) =>
-                task.active_run?.interactive?.session_id ===
-                requestedSession.session_id,
+              (task) => interactiveSessionId(task) === requestedSession.session_id,
             )
           : undefined;
       if (managed) {
@@ -2601,6 +2604,8 @@ function TerminalWorkbench() {
         ) : newShellOpen ? (
           <NewShellFlow
             initial_target_key={new_shell_target_key}
+            folders={{ sessions, shell_states: displayedSessionShellStates, active_key: activeTabKey,
+              recent_keys: recent_tab_keys, managed_ids: managed_session_ids }}
             targets={connectionTargets}
             hosts={workspace.hosts}
             gateways={workspace.ssh_gateways}

@@ -1,6 +1,8 @@
 import { type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { useEffect, useRef, useState } from "react";
+import { directoryDraftKey, type ShellFolderSources } from "../../features/sessions/shellFolders";
+import { ShellDirectoryPicker, type DirectoryDraft } from "./ShellDirectoryPicker";
 import { QuickInput } from "../commands/QuickInput";
 import { ConnectHostFlow } from "./ConnectHostFlow";
 import { HostPicker, type HostSelection } from "./HostPicker";
@@ -14,6 +16,7 @@ import type { ConnectionTarget, HostConnectionChange, RemoteIdentity, WorkspaceH
 
 interface NewShellFlowProps {
   targets: readonly ConnectionTarget[];
+  folders?: ShellFolderSources;
   initial_target_key?: string;
   hosts?: readonly WorkspaceHost[];
   gateways?: readonly WorkspaceSshGateway[];
@@ -38,6 +41,7 @@ type ShellStep =
 /** Collect inputs without contacting any host until the final submission. */
 export function NewShellFlow({
   targets,
+  folders,
   initial_target_key,
   hosts,
   gateways,
@@ -51,7 +55,7 @@ export function NewShellFlow({
   const [step, setStep] = useState<ShellStep>(() => initial_target_key
     ? { kind: "directory", choice: { target_key: initial_target_key, query: "" } }
     : { kind: "host" });
-  const [workingDirectory, setWorkingDirectory] = useState("");
+  const drafts = useRef(new Map<string, DirectoryDraft>());
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<DisplayText | null>(null);
   const [connecting, setConnecting] = useState<ConnectionTarget | null>(null);
@@ -81,12 +85,10 @@ export function NewShellFlow({
     onClose();
   }
 
-  function submit(value: string) {
+  function submit(working_directory: string | null) {
     if (!target || busyRef.current || closedRef.current) return;
     busyRef.current = true;
-    setWorkingDirectory(value);
     setError(null);
-    const working_directory = value.trim() || null;
     if (target.kind === "ssh") {
       pendingDirectoryRef.current = { working_directory };
       setConnecting(target);
@@ -183,27 +185,19 @@ export function NewShellFlow({
     setStep({ kind: "host", previous: step.choice });
     return null;
   }
-  return (
-    <QuickInput
-      key={`directory:${targetKey(target)}`}
-      title={t("new_shell.directory")}
-      description={t("new_shell.directory_hint", { host: targetLabel(target, locale), ssh: String(target.kind === "ssh") })}
-      error={error ? formatText(error) : null}
-      mode={{
-        kind: "input",
-        label: t("new_shell.working_directory"),
-        initial_value: workingDirectory,
-        placeholder: t("new_shell.home_directory"),
-        submit_label: t("new_shell.create"),
-      }}
-      onChange={setWorkingDirectory}
-      onSubmit={submit}
-      onBack={() => {
-        if (busyRef.current) return;
-        setStep({ kind: "host", previous: step.choice });
-        setError(null);
-      }}
-      onCancel={close}
-    />
-  );
+  const draft_key = directoryDraftKey(target);
+  return <ShellDirectoryPicker key={draft_key} target={target} folders={folders}
+    draft={drafts.current.get(draft_key)} error={error ? formatText(error) : null}
+    onChange={(draft) => {
+      drafts.current.set(draft_key, draft);
+      setError(null);
+    }}
+    onSubmit={submit}
+    onBack={() => {
+      if (busyRef.current) return;
+      setStep({ kind: "host", previous: step.choice });
+      setError(null);
+    }}
+    onCancel={close}
+  />;
 }

@@ -10,7 +10,8 @@ import {
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ConnectionTarget, WorkspaceHost } from "../../lib/types";
+import { sessionKey } from "../../features/targets/targets";
+import type { ConnectionTarget, SessionSummary, ShellStateSummary, WorkspaceHost } from "../../lib/types";
 import { NewShellFlow } from "./NewShellFlow";
 import { probeSshHost, cancelSshProbe } from "../../lib/tauri";
 
@@ -35,6 +36,26 @@ const remote: ConnectionTarget = {
   user: "ctmux",
   identity_file: "/keys/test",
 };
+
+function recentFolders() {
+  const sessions: SessionSummary[] = [];
+  const shell_states = new Map<string, ShellStateSummary>();
+  function add(target: ConnectionTarget, name: string, folder: string) {
+    const session: SessionSummary = {
+      target, session_id: name, name, status: "running", next_sequence: "1",
+      terminal_size: { columns: 80, rows: 24, pixel_width: null, pixel_height: null },
+    };
+    sessions.push(session);
+    shell_states.set(sessionKey(session), {
+      shell_type: "zsh", cwd: `/work/${folder}`, cwd_display: `~/${folder}`,
+      prompt_phase: "at_prompt", running_command: null, tui_hint: "inline", revision: "1", observed_sequence: "1",
+    });
+  }
+  add(local, "Editor", "Release notes");
+  add(local, "Logs", "Archive");
+  add(remote, "Builder", "Build  files");
+  return { sessions, shell_states };
+}
 
 afterEach(cleanup);
 
@@ -94,6 +115,82 @@ describe("new-shell quick-input flow", () => {
     await user.keyboard("{Enter}");
     await waitFor(() => expect(close).toHaveBeenCalledOnce());
     expect(create).toHaveBeenCalledExactlyOnceWith(local, null);
+  });
+
+  it("filters by session and folder, then fills the editable raw path before Enter creates", async () => {
+    const { user, create } = setup({ folders: recentFolders(), initial_target_key: "local" });
+    const field = screen.getByRole("combobox", { name: "Working directory" });
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    await user.type(field, "eDit  NoTeS");
+    const match = screen.getByRole("option");
+    expect(match.textContent).toContain("~/Release notes");
+    expect(match.textContent).toContain("Editor");
+    await user.keyboard("{ArrowDown}");
+    expect(field.getAttribute("aria-activedescendant")).toBe(match.id);
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(field);
+    expect(field).toHaveProperty("value", "/work/Release notes");
+    expect(create).not.toHaveBeenCalled();
+    await user.keyboard("{End}/draft{Enter}");
+    expect(create).toHaveBeenCalledExactlyOnceWith(local, "/work/Release notes/draft");
+  });
+
+  it("fills a remote folder on click and verifies SSH only after Create shell", async () => {
+    const { user, create, verify, close } = setup({ folders: recentFolders(), initial_target_key: "host:remote-id" });
+    const field = screen.getByRole("combobox", { name: "Working directory" });
+    await user.click(screen.getByRole("option", { name: /Builder/ }));
+    expect(document.activeElement).toBe(field);
+    expect(field).toHaveProperty("value", "/work/Build  files");
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Create shell" }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(probeSshHost).toHaveBeenCalledOnce();
+    expect(verify).toHaveBeenCalledOnce();
+    expect(create).toHaveBeenCalledExactlyOnceWith(remote, "/work/Build  files");
+  });
+
+  it.each(["", "~/Release"])("submits an unselected draft %j even with matching suggestions", async (draft) => {
+    const { user, create } = setup({ folders: recentFolders(), initial_target_key: "local" });
+    if (draft) await user.keyboard(draft);
+    expect(screen.getByRole("option", { name: /Editor/ })).toBeTruthy();
+    await user.keyboard("{Enter}");
+    expect(create).toHaveBeenCalledExactlyOnceWith(local, draft || null);
+  });
+
+  it("does not submit the text filter if its highlighted folder disappears", async () => {
+    const { user, create, props, view } = setup({ folders: recentFolders(), initial_target_key: "local" });
+    await user.keyboard("notes{ArrowDown}");
+    view.rerender(<StrictMode><NewShellFlow {...props} folders={{ sessions: [], shell_states: new Map() }} /></StrictMode>);
+    await user.keyboard("{Enter}");
+    expect(create).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Working directory")).toHaveProperty("value", "notes");
+  });
+
+  it("preserves trailing spaces in selected paths", async () => {
+    const folders = recentFolders();
+    const shell = folders.shell_states.get(sessionKey(folders.sessions[0]))!;
+    shell.cwd = "/work/Release notes ";
+    const { user, create } = setup({ folders, initial_target_key: "local" });
+    await user.click(screen.getByRole("option", { name: /Editor/ }));
+    await user.keyboard("{Enter}");
+    expect(create).toHaveBeenCalledExactlyOnceWith(local, "/work/Release notes ");
+  });
+
+  it("keeps directory drafts separate when going back and switching hosts", async () => {
+    const { user, create } = setup({ folders: recentFolders(), initial_target_key: "local" });
+    const back = () => user.click(screen.getByRole("button", { name: "Previous step" }));
+    await user.click(screen.getByRole("option", { name: /Editor/ }));
+    await back();
+    await user.click(screen.getByRole("option", { name: "remote" }));
+    expect(screen.getByLabelText("Working directory")).toHaveProperty("value", "");
+    await user.keyboard("/other folder");
+    await back();
+    await user.click(screen.getByRole("option", { name: "Local" }));
+    expect(screen.getByLabelText("Working directory")).toHaveProperty("value", "/work/Release notes");
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("preserves the host search, keyboard selection and directory draft through Back", async () => {

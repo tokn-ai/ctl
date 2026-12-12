@@ -1,0 +1,78 @@
+.shell-directory-picker {
+  display: flex;
+  flex-direction: column;
+  width: min(600px, 100%);
+  max-height: calc(92vh - 14px);
+  border-radius: 7px;
+}
+
+.shell-directory-picker form,
+.shell-directory-field,
+.shell-folder-heading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.shell-directory-picker form { padding: 0 12px 12px; }
+
+.shell-directory-field {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 5px 0 9px;
+}
+
+.shell-directory-field:focus-within { border-color: var(--accent); }
+.shell-directory-field input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  padding: 0;
+  border: 0;
+  outline: none;
+}
+
+.shell-directory-picker .button-primary {
+  min-height: 34px;
+  min-width: 102px;
+  padding-inline: 12px;
+  border: 1px solid;
+  border-radius: 4px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.shell-directory-picker .button-primary:hover { filter: brightness(1.12); }
+.shell-directory-picker > .quick-input-description { max-height: 16vh; overflow-y: auto; }
+.shell-directory-picker .inline-feedback { padding: 0 12px 12px; overflow-y: auto; }
+.shell-folder-heading {
+  border-top: 1px solid var(--border);
+  justify-content: space-between;
+  color: var(--muted);
+  padding: 10px 14px 5px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.shell-folder-heading strong,
+.shell-folder-session {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shell-folder-heading > span { flex: none; }
+.shell-folder-heading + .command-palette-results { padding-block: 3px 6px; }
+.shell-directory-picker .command-palette-option { gap: 9px; min-height: 36px; font-size: 13px; }
+.shell-directory-picker .command-palette-option:enabled:hover { background: var(--surface-1); }
+.shell-directory-picker .command-palette-option.selected { border-color: var(--accent); }
+.shell-directory-picker .command-palette-option > .directory-label { flex: 1; }
+.shell-directory-picker .command-palette-option svg { color: var(--muted); }
+.shell-directory-picker .command-palette-option.selected svg { color: var(--accent-strong); }
+.shell-folder-session, .shell-folder-count { color: var(--muted); font-size: 12px; }
+.shell-folder-session { max-width: 32%; }
+.shell-folder-count { font-size: 11px; font-variant-numeric: tabular-nums; }

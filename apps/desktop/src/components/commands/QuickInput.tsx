@@ -69,7 +69,6 @@ export function QuickInput({
   const selectedIndex = enabledChoices.findIndex((choice) => choice.id === (selectedId ?? enabledChoices[0]?.id));
   const selectedChoice = enabledChoices[selectedIndex];
   const inputValue = useRef<() => string>(() => "");
-  const environment = useCommandEnvironment();
   const dispatcher = useCommandScope({
     commands: [
       {
@@ -116,10 +115,6 @@ export function QuickInput({
   const submit = (value: string) => {
     dispatcher.execute(QUICK_INPUT_IDS.accept, { value });
   };
-  const platform = detectShortcutPlatform();
-  const cancelKey = environment
-    ? environment.keybinding(QUICK_INPUT_IDS.cancel)
-    : defaultKeybindings(platform).get(QUICK_INPUT_IDS.cancel);
   return (
     <QuickInputFrame
       title={title}
@@ -146,26 +141,8 @@ export function QuickInput({
         }
       }}
     >
-      <header className="quick-input-heading">
-        {onBack ? (
-          <button
-            type="button"
-            aria-label={t("dialog.previous")}
-            onClick={() => dispatcher.execute(QUICK_INPUT_IDS.back)}
-          >
-            ←
-          </button>
-        ) : null}
-        <strong>{title}</strong>
-        <button
-          type="button"
-          onClick={cancel}
-          disabled={cancel_disabled}
-          aria-label={t("dialog.cancel_input")}
-        >
-          {cancelKey ? formatKeybinding(cancelKey, platform) : t("dialog.cancel")}
-        </button>
-      </header>
+      <QuickInputHeading title={title} onCancel={cancel} cancel_disabled={cancel_disabled}
+        onBack={onBack ? () => dispatcher.execute(QUICK_INPUT_IDS.back) : undefined} />
       {description ? (
         <p className="quick-input-description">{description}</p>
       ) : null}
@@ -254,5 +231,37 @@ export function QuickInput({
         </p>
       ) : null}
     </QuickInputFrame>
+  );
+}
+
+export function QuickInputHeading({ title, onBack, onCancel, cancel_disabled }:
+  Pick<QuickInputProps, "title" | "onBack" | "onCancel" | "cancel_disabled">) {
+  const { t } = useLocale();
+  const environment = useCommandEnvironment();
+  const platform = detectShortcutPlatform();
+  const cancelKey = environment
+    ? environment.keybinding(QUICK_INPUT_IDS.cancel)
+    : defaultKeybindings(platform).get(QUICK_INPUT_IDS.cancel);
+  return (
+    <header className="quick-input-heading">
+      {onBack ? (
+        <button
+          type="button"
+          aria-label={t("dialog.previous")}
+          onClick={onBack}
+        >
+          ←
+        </button>
+      ) : null}
+      <strong>{title}</strong>
+      <button
+        type="button"
+        onClick={onCancel}
+        disabled={cancel_disabled}
+        aria-label={t("dialog.cancel_input")}
+      >
+        {cancelKey ? formatKeybinding(cancelKey, platform) : t("dialog.cancel")}
+      </button>
+    </header>
   );
 }

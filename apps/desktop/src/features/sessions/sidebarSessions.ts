@@ -8,6 +8,7 @@ import type {
 } from "../../lib/types";
 import type { Locale } from "../i18n/messages";
 import { hostSearchText } from "../targets/hostSearch";
+import { interactiveSessionId } from "../tasks/taskModel";
 import { LOCAL_TARGET, sessionKey, targetKey, targetLabel } from "../targets/targets";
 
 interface SidebarSources {
@@ -34,11 +35,11 @@ export function buildSidebarSessions({
   const task_session_ids = new Set<string>();
   for (const task of interactive_tasks) {
     const { definition } = task;
-    const terminal = task.active_run?.interactive;
-    if (definition.execution_mode !== "interactive" || !terminal?.session_id || terminal.released) continue;
+    const session_id = interactiveSessionId(task);
+    if (!session_id) continue;
     // A hidden task still owns its local terminal. Never list it as an ordinary session.
-    task_session_ids.add(terminal.session_id);
-    if (!matches || matches(targetLabel(LOCAL_TARGET, locale), task.task_id, terminal.session_id,
+    task_session_ids.add(session_id);
+    if (!matches || matches(targetLabel(LOCAL_TARGET, locale), task.task_id, session_id,
       definition.name, definition.program, definition.working_directory)) {
       task_sessions.push(task);
     }

@@ -1,0 +1,138 @@
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCommandScope } from "../../features/commands/CommandContext";
+import { QUICK_INPUT_IDS } from "../../features/commands/commandIds";
+import { useLocale } from "../../features/i18n/LocaleContext";
+import { matchingFolders, shellFolders, type ShellFolderSources } from "../../features/sessions/shellFolders";
+import { targetLabel } from "../../features/targets/targets";
+import type { ConnectionTarget } from "../../lib/types";
+import { QuickInputHeading } from "../commands/QuickInput";
+import { QuickInputFrame } from "../commands/QuickInputFrame";
+import { InlineFeedback } from "../feedback/InlineFeedback";
+import { DirectoryLabel } from "../ui/DirectoryLabel";
+import { Icon } from "../ui/Icon";
+import { SearchLabel } from "../ui/SearchLabel";
+import "./shellDirectoryPicker.css";
+
+export interface DirectoryDraft {
+  value: string;
+  from_folder: boolean;
+}
+
+interface Props {
+  target: ConnectionTarget;
+  folders?: ShellFolderSources;
+  draft?: DirectoryDraft;
+  error: string | null;
+  onChange(draft: DirectoryDraft): void;
+  onSubmit(directory: string | null): void;
+  onBack(): void;
+  onCancel(): void;
+}
+
+/** Choosing a folder fills the editable path. Only a separate submission can start a shell. */
+export function ShellDirectoryPicker({ target, folders, draft, error, onChange, onSubmit, onBack, onCancel }: Props) {
+  const { t, locale } = useLocale();
+  const [{ value, from_folder }, setDraft] = useState<DirectoryDraft>(draft ?? { value: "", from_folder: false });
+  const [selected, setSelected] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const list_id = useId();
+  const options = useMemo(() => shellFolders(target, folders), [target, folders]);
+  const rows = matchingFolders(options, value, locale);
+  const index = rows.findIndex(({ cwd }) => cwd === selected);
+  const host = target.kind === "local" ? t("new_shell.local") : targetLabel(target, locale);
+  const title = t("new_shell.directory");
+  const label = target.kind === "local" ? t("new_shell.local_folders") : t("new_shell.folders", { host });
+
+  useLayoutEffect(() => {
+    if (!list.current) return;
+    if (index < 0) list.current.scrollTop = 0;
+    else list.current.children[index]?.scrollIntoView?.({ block: "nearest" });
+  }, [index, value]);
+
+  function edit(value: string, from_folder = false) {
+    setSelected(null);
+    const next = { value, from_folder };
+    setDraft(next);
+    onChange(next);
+  }
+
+  function fill(cwd: string) {
+    edit(cwd, true);
+    input.current?.focus();
+  }
+
+  function accept() {
+    if (selected !== null) {
+      // A refresh might have removed the highlighted path. Never submit the filter in its place.
+      if (index >= 0) fill(rows[index].cwd);
+      else setSelected(null);
+      return;
+    }
+    onSubmit(from_folder ? value : value.trim() || null);
+  }
+
+  const category = t("command.category_dialog");
+  const dispatcher = useCommandScope({ commands: [
+    { id: QUICK_INPUT_IDS.cancel, category, title: t("dialog.command_cancel"), enabled: true, run: onCancel },
+    { id: QUICK_INPUT_IDS.back, category, title: t("dialog.command_back"), enabled: true, run: onBack },
+    { id: QUICK_INPUT_IDS.accept, category, title: t("dialog.command_accept"), enabled: true, run: accept },
+  ] });
+  const cancel = () => dispatcher.execute(QUICK_INPUT_IDS.cancel);
+  const clear = t("new_shell.clear_directory");
+  return <QuickInputFrame className="shell-directory-picker" title={title} onDismiss={cancel}>
+    <QuickInputHeading title={title} onCancel={cancel} onBack={() => dispatcher.execute(QUICK_INPUT_IDS.back)} />
+    <p className="quick-input-description">
+      {t("new_shell.directory_hint", { host, ssh: String(target.kind === "ssh") })}
+    </p>
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      dispatcher.execute(QUICK_INPUT_IDS.accept);
+    }}>
+      <div className="shell-directory-field">
+        <Icon name="folder" size={16} />
+        <input ref={input} type="text" aria-label={t("new_shell.working_directory")}
+          role={options.length ? "combobox" : undefined}
+          aria-autocomplete={options.length ? "list" : undefined}
+          aria-controls={options.length ? list_id : undefined}
+          aria-expanded={options.length ? !!rows.length : undefined}
+          aria-activedescendant={index < 0 ? undefined : `${list_id}-${index}`}
+          value={value} placeholder={t("new_shell.home_directory")} autoFocus autoComplete="off" spellCheck={false}
+          onChange={(event) => edit(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (event.key === "Enter" && event.repeat) event.preventDefault();
+            if (!rows.length || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+            event.preventDefault();
+            const move = event.key === "ArrowDown" ? 1 : -1;
+            const start = index < 0 && move < 0 ? 0 : index;
+            setSelected(rows[(start + move + rows.length) % rows.length].cwd);
+          }} />
+        {value && <button type="button" className="icon-button" aria-label={clear} title={clear}
+          onClick={() => { edit(""); input.current?.focus(); }}><Icon name="close" size={14} /></button>}
+      </div>
+      <button className="button-primary" type="submit">{t(index < 0 ? "new_shell.create" : "new_shell.use_folder")}</button>
+    </form>
+    {error && <InlineFeedback>{error}</InlineFeedback>}
+    {options.length > 0 && <>
+      <div className="shell-folder-heading"><strong>{label}</strong>
+        <span aria-live="polite">{t("workspace.session_count", { count: rows.length, total: options.length })}</span>
+      </div>
+      <div id={list_id} role="listbox" ref={list} aria-label={label} hidden={!rows.length}
+        className="command-palette-results">
+        {rows.map(({ cwd, path, name, count }, i) => (
+          <button key={cwd} type="button" role="option" tabIndex={-1} aria-selected={index === i}
+            aria-label={`${path} · ${name}${count > 1 ? " +" + (count - 1) : ""}`}
+            title={`${cwd} · ${name}`} id={`${list_id}-${i}`}
+            className={`command-palette-option${i === index ? " selected" : ""}`} onClick={() => fill(cwd)}>
+            <Icon name="folder" size={15} />
+            <DirectoryLabel directory={path} query={value} />
+            <span className="shell-folder-session"><SearchLabel text={name} query={value} /></span>
+            {count > 1 && <span className="shell-folder-count">+{count - 1}</span>}
+          </button>
+        ))}
+      </div>
+      {!rows.length && <p role="status" className="quick-input-description">{t("new_shell.no_folders")}</p>}
+    </>}
+  </QuickInputFrame>;
+}

@@ -192,6 +192,7 @@ export class TerminalFind {
   private scroll: IDisposable | null = null;
   private overlay: HTMLDivElement | null = null;
   private current = -1;
+  private resume_range?: IBufferRange;
   private dirty = false;
   private reveal_on_publish = false;
   private reveal_on_paint = false;
@@ -211,11 +212,16 @@ export class TerminalFind {
     else this.publish(EMPTY_STATUS);
   }
 
-  find({ term, case_sensitive = false, whole_word = false }: TerminalFindQuery): void {
+  selectedRange(): IBufferRange | undefined {
+    return this.selected?.range;
+  }
+
+  find({ term, case_sensitive = false, whole_word = false }: TerminalFindQuery, resume_range?: IBufferRange): void {
     const next = normalizeForSearch(term, case_sensitive);
     if (next === this.query.term && case_sensitive === this.query.case_sensitive && whole_word === this.query.whole_word) return;
     this.reset();
     this.query = { term: next, case_sensitive, whole_word };
+    this.resume_range = resume_range;
     if (next && this.terminal) this.start();
     else this.publish(EMPTY_STATUS);
   }
@@ -268,6 +274,7 @@ export class TerminalFind {
   }
 
   private reset(): void {
+    this.resume_range = undefined;
     if (this.timer !== null) clearTimeout(this.timer);
     if (this.repaint !== null) cancelAnimationFrame(this.repaint);
     this.timer = null;
@@ -393,8 +400,10 @@ export class TerminalFind {
     this.index = index;
     this.scan = null;
     this.current = Math.min(matches.lowerBound(previous), matches.length - 1);
-    // Start on the occurrence the user selected, even if earlier hits are visible.
-    const selection = this.reveal_on_publish && this.terminal?.getSelectionPosition();
+    // A restored position is a hint. If the terminal changed while hidden,
+    // use the viewport match unless both ends still identify a real result.
+    const selection = this.reveal_on_publish && (this.resume_range ?? this.terminal?.getSelectionPosition());
+    this.resume_range = undefined;
     if (selection && matches.length) {
       const first = (selection.start.y - shift) * columns + selection.start.x;
       const last = (selection.end.y - shift) * columns + selection.end.x;

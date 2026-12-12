@@ -471,6 +471,45 @@ describe("session compositor", () => {
     expect(secondary_renderer.find).toHaveBeenLastCalledWith({ term: "MatchA", case_sensitive: true, whole_word: true });
   });
 
+  it("suspends a hidden search and restores it without stealing focus from tab navigation", async () => {
+    mocks.request.mockResolvedValue(split);
+    const commands = vi.fn<(commands: AppCommand[]) => void>();
+    const actions = { ...props(), on_pane_commands: commands };
+    const tab = document.createElement("button");
+    document.body.append(tab);
+    const surface = (visible: boolean, focus_request?: PaneFocusRequest) =>
+      <SessionViewSurface {...actions} pane_visible={visible} input_enabled={visible} focus_request={focus_request} />;
+    const mounted = render(surface(true));
+    try {
+      await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+      act(() => screen.getAllByLabelText("Terminal input")[1].focus());
+      expect(screen.getAllByLabelText("Terminal input")[1].closest(".view-pane")?.getAttribute("data-active")).toBe("true");
+      const open = commands.mock.lastCall?.[0].find((command) => command.id === COMMAND_IDS.findTerminal);
+      expect(open?.enabled).toBe(true);
+      act(() => { open?.run(); });
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: "build" } });
+      fireEvent.click(screen.getByRole("button", { name: "Match case" }));
+      act(() => tab.focus());
+      mounted.rerender(surface(false));
+      expect(screen.queryByRole("searchbox")).toBeNull();
+      expect(secondary_renderer.clearFind).toHaveBeenCalledOnce();
+      secondary_renderer.find.mockClear();
+      mounted.rerender(surface(true));
+      const input = screen.getByRole<HTMLInputElement>("searchbox");
+      expect(input.value).toBe("build");
+      expect(document.activeElement).toBe(tab);
+      expect(secondary_renderer.find).toHaveBeenCalledExactlyOnceWith({ term: "build", case_sensitive: true, whole_word: false });
+      mounted.rerender(surface(true, { session_key: sessionKey(session), active_pane: true }));
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      fireEvent.keyDown(input, { key: "Escape" });
+      mounted.rerender(surface(false));
+      mounted.rerender(surface(true));
+      expect(screen.queryByRole("searchbox")).toBeNull();
+    } finally {
+      tab.remove();
+    }
+  });
+
   it("reveals the focused split's offscreen cursor and restores focus on return to latest output", async () => {
     Object.assign(secondary_renderer.latest, { above_latest: true, new_output: true });
     mocks.request.mockResolvedValue(split);

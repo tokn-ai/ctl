@@ -7,6 +7,7 @@ import { TerminalFindMap } from "./TerminalFindMap";
 import "./TerminalFindBar.css";
 
 interface TerminalFindBarProps {
+  focus_on_mount?: boolean;
   query: Required<TerminalFindQuery>;
   result: TerminalFindStatus;
   on_query_change(query: Required<TerminalFindQuery>): void;
@@ -17,14 +18,15 @@ interface TerminalFindBarProps {
 }
 
 export function TerminalFindBar({
-  query, result, on_query_change, on_previous, on_next, on_seek, on_close,
+  query, result, on_query_change, on_previous, on_next, on_seek, on_close, focus_on_mount = true,
 }: TerminalFindBarProps) {
   const { t } = useLocale();
   const input = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
+    if (!focus_on_mount) return;
     input.current?.focus({ preventScroll: true });
     input.current?.select();
-  }, []);
+  }, [focus_on_mount]);
   const { term } = query;
   const { total, current, searching } = result;
   const label = t("terminal.find_label");

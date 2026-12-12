@@ -44,11 +44,12 @@ export function useSessionViewCache(
   }, []);
 
   function setFocusedId(id: string | null) {
-    if (!id || !current_view) return;
+    if (!id || !session || !current_view) return;
     setEntries((previous) => {
       const entry = previous.get(key);
-      if (!entry || entry.view.view_id !== current_view.view_id || entry.focused_id === id) return previous;
-      return new Map(previous).set(key, { ...entry, focused_id: id });
+      // The first focus event can precede the effect that caches this view.
+      if (entry?.view.view_id === current_view.view_id && entry.focused_id === id) return previous;
+      return new Map(previous).set(key, { session, view: current_view, focused_id: id });
     });
   }
 

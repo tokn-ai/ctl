@@ -58,6 +58,24 @@ async function matches(total: number): Promise<void> {
 }
 
 describe("terminal scrollback search", () => {
+  it("resumes an exact match after releasing the index and ignores a stale range", async () => {
+    const text = encoder.encode("log log log");
+    await renderer.write(text, String(text.length));
+    renderer.find({ term: "log" });
+    await matches(3);
+    renderer.navigateFind(1);
+    const range = renderer.getFindRange();
+    expect(range?.start).toEqual({ x: 4, y: 0 });
+    renderer.clearFind();
+    renderer.find({ term: "log" }, range);
+    await matches(3);
+    expect(renderer.getFindStatus().current).toBe(2);
+    renderer.clearFind();
+    renderer.find({ term: "log" }, { start: { x: 4, y: 0 }, end: { x: 6, y: 0 } });
+    await matches(3);
+    expect(renderer.getFindStatus().current).toBe(1);
+  });
+
   it("starts at the selected occurrence, including a soft wrap, then navigates normally", async () => {
     const text = encoder.encode("foo bar\r\n123456789foo bar\r\nfoo bar");
     await renderer.write(text, String(text.length));

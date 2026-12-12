@@ -12,7 +12,8 @@ import { useNotificationEnvironment } from "../../features/notifications/Notific
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { adjacentPane, swapPanes } from "../../features/terminal/viewLayout";
 import { useSessionViewCache } from "../../features/terminal/useSessionViewCache";
-import type { PaneFocusRequest, TerminalLocation } from "../../features/terminal/terminalLocation";
+import { useSessionFind } from "../../features/terminal/useSessionFind";
+import type { PaneFocusRequest } from "../../features/terminal/terminalLocation";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { AT_LATEST_OUTPUT } from "../../features/terminal/latestOutput";
 import { sessionKey } from "../../features/targets/targets";
@@ -93,7 +94,6 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     });
     return () => { stop(); renderer.setViewport(null); };
   }, [renderer, viewport]);
-  const [find_location, setFindLocation] = useState<TerminalLocation | null>(null);
   const canvas_element = useRef<HTMLDivElement>(null);
   const primary_element = useRef<HTMLDivElement>(null);
   const handled_focus = useRef<PaneFocusRequest | null>(null);
@@ -311,10 +311,8 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     active_renderer?.getLatestOutputStatus ?? atLatestOutput,
   );
   const can_jump = can_find && latest_output.above_latest;
-  const active_find = can_find && find_location?.session_key === key && find_location.terminal_id === (focused ?? null);
-  useEffect(() => {
-    if (find_location && !active_find) setFindLocation(null);
-  }, [active_find, find_location]);
+  const find = useSessionFind({ session_key: key, terminal_id: focused, open_session_keys, views: rendered_views });
+  const active_find = can_find && !!find.draft;
   const open_find = useRef<() => void>(() => {});
   open_find.current = () => {
     if (!can_find) return;
@@ -324,14 +322,14 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
         pane?.querySelector<HTMLInputElement>(".terminal-find-bar input")?.focus({ preventScroll: true });
       });
     } else {
-      setFindLocation({ session_key: key, terminal_id: focused ?? null });
+      find.open();
     }
   };
   const jump_latest = useRef<() => void>(() => {});
   jump_latest.current = () => {
     if (!can_jump || !active_renderer) return;
     const pane = focused ? pane_elements.current.get(focused) : primary_element.current;
-    setFindLocation(null);
+    find.close();
     active_renderer.clearFind();
     const cursor = active_renderer.jumpToLatestOutput();
     if (viewport && cursor) revealPaneRect(viewport, cursor);
@@ -341,7 +339,8 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     });
   };
   const pane_overlays = (active_find || (can_jump && input_enabled)) && <PaneOverlays viewport={viewport} finding={active_find}>
-    {active_find && active_renderer && <TerminalFind renderer={active_renderer} on_dismiss={() => setFindLocation(null)} />}
+    {active_find && active_renderer && find.draft &&
+      <TerminalFind key={key} renderer={active_renderer} draft={find.draft} on_dismiss={find.close} />}
     {can_jump && input_enabled && <LatestOutputButton new_output={latest_output.new_output} on_return={() => jump_latest.current()} />}
   </PaneOverlays>;
   useEffect(() => {

@@ -1,5 +1,5 @@
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type IBufferRange } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { encodeTerminalBinary, encodeTerminalText } from "../../lib/bytes";
 import type { FileLink, SessionSummary, TerminalSize } from "../../lib/types";
@@ -151,10 +151,11 @@ export class XtermRenderer {
     // Rectangular selections can include line breaks even across soft wraps.
     return /[\r\n]/.test(text) ? "" : text;
   }
-  find(query: TerminalFindQuery): void {
+  getFindRange(): IBufferRange | undefined { return this.terminalFind.selectedRange(); }
+  find(query: TerminalFindQuery, resume_range?: IBufferRange): void {
     if (this.disposed) return;
     this.terminalFind.setTerminal(this.active ? this.adapters.get(this.active.container) ?? null : null);
-    this.terminalFind.find(query);
+    this.terminalFind.find(query, resume_range);
   }
   navigateFind(direction: 1 | -1): void { this.terminalFind.navigate(direction); }
   seekFind(position: number): void { this.terminalFind.seek(position); }

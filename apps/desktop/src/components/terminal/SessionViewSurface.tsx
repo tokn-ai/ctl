@@ -14,7 +14,7 @@ import { InlineFeedback } from "../feedback/InlineFeedback";
 import { adjacentPane, swapPanes } from "../../features/terminal/viewLayout";
 import { useSessionViewCache } from "../../features/terminal/useSessionViewCache";
 import { useSessionFind } from "../../features/terminal/useSessionFind";
-import type { PaneFocusRequest } from "../../features/terminal/terminalLocation";
+import { paneKey, type PaneFocusRequest } from "../../features/terminal/terminalLocation";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { AT_LATEST_OUTPUT } from "../../features/terminal/latestOutput";
 import { sessionKey } from "../../features/targets/targets";
@@ -42,10 +42,6 @@ import { localizeCommand, type AppCommand, type Keybinding, type ShortcutPlatfor
 type SurfaceProps = ComponentProps<typeof TerminalSurface>;
 const noLatestOutputSubscription = () => () => {};
 const atLatestOutput = () => AT_LATEST_OUTPUT;
-
-function paneKey(session_key: string, terminal_id: string) {
-  return JSON.stringify([session_key, terminal_id]);
-}
 
 function focusPaneInput(pane: HTMLElement | undefined, { resume = true, reveal = false } = {}) {
   if (!pane?.isConnected || pane.closest("[hidden], [inert]") || pane.style.visibility === "hidden") return;
@@ -324,7 +320,9 @@ export function SessionViewSurface({
     active_renderer?.getLatestOutputStatus ?? atLatestOutput,
   );
   const can_jump = can_find && latest_output.above_latest;
-  const find = useSessionFind({ session_key: key, terminal_id: focused, open_session_keys, views: rendered_views });
+  const find = useSessionFind({
+    session_key: key, session_view_id: session?.view_id, terminal_id: focused, open_session_keys, views: rendered_views,
+  });
   const active_find = can_find && !!find.draft;
   const open_find = useRef<() => void>(() => {});
   open_find.current = () => {
@@ -353,7 +351,7 @@ export function SessionViewSurface({
   };
   const pane_overlays = (active_find || (can_jump && input_enabled)) && <PaneOverlays viewport={viewport} finding={active_find}>
     {active_find && active_renderer && find.draft &&
-      <TerminalFind key={key} renderer={active_renderer} draft={find.draft} on_dismiss={find.close} />}
+      <TerminalFind key={find.pane_key} renderer={active_renderer} draft={find.draft} on_dismiss={find.close} />}
     {can_jump && input_enabled && <LatestOutputButton new_output={latest_output.new_output} on_return={() => jump_latest.current()} />}
   </PaneOverlays>;
   useEffect(() => {

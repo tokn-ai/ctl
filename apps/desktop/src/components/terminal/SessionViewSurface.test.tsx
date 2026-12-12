@@ -677,14 +677,67 @@ describe("session compositor", () => {
     expect(renderer.find).toHaveBeenLastCalledWith({ term: "Root", case_sensitive: false, whole_word: false });
     fireEvent.click(screen.getByRole("button", { name: "Match case", pressed: false }));
     expect(renderer.find).toHaveBeenLastCalledWith({ term: "Root", case_sensitive: true, whole_word: false });
-    fireEvent.keyDown(primary_field, { key: "Escape" });
+    act(() => second.focus());
+    expect(document.activeElement).toBe(second);
+    expect(screen.getByRole<HTMLInputElement>("searchbox").value).toBe("MatchA");
+    expect(secondary_renderer.find).toHaveBeenLastCalledWith({ term: "MatchA", case_sensitive: true, whole_word: true });
     expect(renderer.clearFind).toHaveBeenCalledOnce();
+    act(() => first.focus());
+    expect(document.activeElement).toBe(first);
+    const restored = screen.getByRole<HTMLInputElement>("searchbox");
+    expect(restored.value).toBe("Root");
+    expect(renderer.find).toHaveBeenLastCalledWith({ term: "Root", case_sensitive: true, whole_word: false });
+    expect(renderer.getFindSelection).toHaveBeenCalledOnce();
+    fireEvent.keyDown(restored, { key: "Escape" });
+    expect(renderer.clearFind).toHaveBeenCalledTimes(2);
 
     const reopened = openFind();
     expect(reopened.value).toBe("");
     fireEvent.change(reopened, { target: { value: "Root" } });
     expect(renderer.find).toHaveBeenLastCalledWith({ term: "Root", case_sensitive: false, whole_word: false });
     expect(secondary_renderer.find).toHaveBeenLastCalledWith({ term: "MatchA", case_sensitive: true, whole_word: true });
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(mocks.unmount).not.toHaveBeenCalled();
+  });
+
+  it("restores the selected match after another pane returns to latest output", async () => {
+    mocks.request.mockResolvedValue(split);
+    const range = { start: { x: 3, y: 6 }, end: { x: 8, y: 6 } };
+    const latest = { above_latest: false, new_output: false };
+    let status = { current: 0, total: 0, searching: false };
+    let publish!: () => void;
+    const renderer = {
+      ...secondary_renderer, setViewport: vi.fn(), observeCellDimensions: () => () => {},
+      getFindStatus: () => status, getFindRange: () => range, find: vi.fn(), clearFind: vi.fn(),
+      subscribeFind: (listener: () => void) => { publish = listener; return () => {}; },
+      getLatestOutputStatus: () => latest,
+    } as unknown as XtermRenderer;
+    Object.assign(secondary_renderer.latest, { above_latest: true });
+    const commands = vi.fn<(commands: AppCommand[]) => void>();
+    render(<SessionViewSurface {...props()} renderer={renderer} on_pane_commands={commands} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [first, second] = screen.getAllByLabelText("Terminal input");
+    function run(id: string) {
+      const command = commands.mock.lastCall![0].find((item) => item.id === id)!;
+      expect(command.enabled).toBe(true);
+      act(() => { command.run(); });
+    }
+    run(COMMAND_IDS.findTerminal);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "build" } });
+    act(() => {
+      status = { current: 2, total: 4, searching: false };
+      publish();
+    });
+    act(() => second.focus());
+    run(COMMAND_IDS.findTerminal);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "log" } });
+    run(COMMAND_IDS.latestOutput);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    act(() => first.focus());
+    expect(renderer.find).toHaveBeenLastCalledWith({ term: "build", case_sensitive: false, whole_word: false }, range);
+    expect(document.activeElement).toBe(first);
+    act(() => second.focus());
+    expect(screen.queryByRole("searchbox")).toBeNull();
   });
 
   it("suspends a hidden search and restores it without stealing focus from tab navigation", async () => {

@@ -1,0 +1,135 @@
+import { useEffect, useId, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
+import { useCommandEnvironment, useCommandScope } from "../../features/commands/CommandContext";
+import { QUICK_INPUT_IDS } from "../../features/commands/commandIds";
+import { detectShortcutPlatform, formatKeybinding } from "../../features/commands/keybindings";
+import { defaultKeybindings } from "../../features/commands/keymap";
+import { useLocale } from "../../features/i18n/LocaleContext";
+import { Icon } from "../ui/Icon";
+import { QuickInputFrame } from "./QuickInputFrame";
+import "./SearchPicker.css";
+
+interface SearchPickerProps<T> {
+  title: string;
+  search_label: string;
+  empty_label: string;
+  query: string;
+  on_query(query: string): void;
+  items: readonly T[];
+  item_key(item: T): string;
+  default_key?: string | null;
+  on_select(key: string): void | Promise<void>;
+  on_dismiss(): void;
+  render_option(item: T, props: ComponentPropsWithRef<"button"> & { id: string; className: string }): ReactNode;
+  class_name?: string;
+  footer?: ReactNode;
+}
+
+/** The caller owns filtering and item identity. Selection never leaves the search field on arrow keys. */
+export function SearchPicker<T>({
+  title, search_label, empty_label, query, on_query, items, item_key, default_key,
+  on_select, on_dismiss, render_option, class_name, footer,
+}: SearchPickerProps<T>) {
+  const { t } = useLocale();
+  const list_id = useId();
+  const selected_option = useRef<HTMLButtonElement>(null);
+  const [highlight_key, setHighlightKey] = useState<string | null>(null);
+  const keys = items.map(item_key);
+  const highlight_index = highlight_key === null ? -1 : keys.indexOf(highlight_key);
+  const selected_index = highlight_index >= 0 ? highlight_index : Math.max(0, default_key ? keys.indexOf(default_key) : 0);
+  const selected_key = keys[selected_index];
+  const option_id = (index: number) => `${list_id}-option-${index}`;
+  const close_label = t("common.close");
+  const platform = detectShortcutPlatform();
+  const environment = useCommandEnvironment();
+  const cancel_binding = environment
+    ? environment.keybinding(QUICK_INPUT_IDS.cancel)
+    : defaultKeybindings(platform).get(QUICK_INPUT_IDS.cancel);
+  const dispatcher = useCommandScope({
+    commands: [
+      {
+        id: QUICK_INPUT_IDS.cancel, category: t("command.category_dialog"),
+        title: close_label, enabled: true, run: on_dismiss,
+      },
+      {
+        id: QUICK_INPUT_IDS.accept, category: t("command.category_dialog"),
+        title, enabled: selected_key !== undefined,
+        run: ({ value = selected_key } = {}) => {
+          if (keys.includes(value)) return on_select(value);
+        },
+      },
+    ],
+  });
+
+  useEffect(() => {
+    selected_option.current?.scrollIntoView?.({ block: "nearest" });
+  }, [selected_key, selected_index, query]);
+
+  const dismiss = () => { dispatcher.execute(QUICK_INPUT_IDS.cancel); };
+
+  return (
+    <QuickInputFrame
+      title={title}
+      className={`search-picker ${class_name ?? ""}`}
+      onDismiss={dismiss}
+      onKeyDown={(event) => {
+        if (event.target instanceof HTMLButtonElement && event.target.getAttribute("role") !== "option") return;
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          if (!keys.length) return;
+          event.preventDefault();
+          const step = event.key === "ArrowDown" ? 1 : -1;
+          setHighlightKey(keys[(selected_index + step + keys.length) % keys.length]);
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          dispatcher.execute(QUICK_INPUT_IDS.accept);
+        }
+      }}
+    >
+      <header className="quick-input-heading search-picker-heading">
+        <h2>{title}</h2>
+        <button type="button" aria-label={close_label} onClick={dismiss}>
+          {cancel_binding ? formatKeybinding(cancel_binding, platform) : close_label}
+        </button>
+      </header>
+      <div className="command-palette-input-row search-picker-search">
+        <Icon name="search" />
+        <input
+          value={query}
+          onChange={(event) => {
+            on_query(event.currentTarget.value);
+            setHighlightKey(null);
+          }}
+          role="combobox"
+          aria-label={search_label}
+          aria-autocomplete="list"
+          aria-controls={list_id}
+          aria-expanded={items.length > 0}
+          aria-activedescendant={selected_key !== undefined ? option_id(selected_index) : undefined}
+          placeholder={search_label}
+          autoComplete="off"
+          spellCheck={false}
+          autoFocus
+        />
+      </div>
+      {!items.length && <p className="command-palette-empty" role="status">{empty_label}</p>}
+      <div id={list_id} className="command-palette-results" role="listbox" aria-label={title} hidden={!items.length}>
+        {items.map((item, index) => {
+          const highlighted = index === selected_index;
+          const key = keys[index];
+          return render_option(item, {
+            id: option_id(index),
+            ref: highlighted ? selected_option : undefined,
+            type: "button",
+            role: "option",
+            tabIndex: -1,
+            "aria-selected": highlighted,
+            className: `command-palette-option${highlighted ? " selected" : ""}`,
+            onFocus: () => setHighlightKey(key),
+            onClick: () => dispatcher.execute(QUICK_INPUT_IDS.accept, { value: key }),
+          });
+        })}
+      </div>
+      {footer}
+    </QuickInputFrame>
+  );
+}

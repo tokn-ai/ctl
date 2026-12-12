@@ -1,0 +1,53 @@
+.command-palette.search-picker {
+  width: min(550px, 100%);
+  border-radius: 7px;
+}
+
+.search-picker .search-picker-heading {
+  justify-content: space-between;
+  padding: 10px 12px 6px;
+}
+
+.search-picker-heading h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.search-picker .search-picker-search {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  padding: 4px 9px;
+  margin: 0 12px 7px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-1);
+}
+
+.search-picker .search-picker-search:focus-within {
+  border-color: var(--accent);
+}
+
+.search-picker .command-palette-results {
+  border-top: 1px solid var(--border);
+}
+
+.search-picker .command-palette-option {
+  gap: 9px;
+  padding: 7px 9px;
+  text-align: start;
+}
+
+.search-picker .command-palette-option.selected {
+  border-color: var(--accent);
+}
+
+.search-picker .command-palette-option:hover:not(.selected) {
+  background: var(--surface-1);
+}
+
+.search-picker .command-palette-empty {
+  margin: 0;
+}

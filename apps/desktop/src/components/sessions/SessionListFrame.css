@@ -47,3 +47,9 @@
   line-height: 1.4;
   color: var(--muted);
 }
+
+.host-group-header:has(.host-group-toggle[aria-current="true"]) {
+  border-radius: 6px;
+  background: var(--selection);
+  box-shadow: inset 2px 0 var(--accent-strong);
+}

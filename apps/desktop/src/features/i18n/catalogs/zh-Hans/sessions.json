@@ -462,6 +462,7 @@
   "sidebar.revision": "修订版：{revision}",
   "sidebar.saved_hint": "会话恢复后尚未检查其运行状态。",
   "sidebar.session_label": "{title} — {name}",
+  "sidebar.active_session": "当前会话 · {name}",
   "sidebar.sessions_panel": "ctmux 会话",
   "sidebar.settings_for": "{host}的主机设置",
   "sidebar.shell": "Shell",

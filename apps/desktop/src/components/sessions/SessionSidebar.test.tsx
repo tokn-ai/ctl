@@ -63,9 +63,11 @@ const remoteHost: ConnectionTarget = {
   remote_info: { remote_id: "remote-1", agent_version: "0.1.0" },
 };
 
+type SidebarProps = Parameters<typeof SessionSidebar>[0];
+
 function renderHostConnection(
   connection?: HostConnectionStatus,
-  overrides: Partial<Parameters<typeof SessionSidebar>[0]> = {},
+  overrides: Partial<SidebarProps> = {},
 ) {
   const props = {
     targets: [session.target, remoteHost],
@@ -91,13 +93,31 @@ function renderHostConnection(
     onForget: vi.fn(),
     ...overrides,
   };
-  render(<SessionSidebar {...props} />);
-  return props;
+  const { rerender } = render(<SessionSidebar {...props} />);
+  return {
+    ...props,
+    update: (changes: Partial<SidebarProps>) => rerender(<SessionSidebar {...props} {...changes} />),
+  };
+}
+
+function listGeometry(height = 120) {
+  const list = document.querySelector<HTMLElement>(".session-list")!;
+  list.getBoundingClientRect = () => new DOMRect(10, 24, 220, height);
+  return {
+    list,
+    place(element: Element, top: number, row_height = 40) {
+      element.getBoundingClientRect = () => new DOMRect(10, 24 + top - list.scrollTop, 220, row_height);
+    },
+    resize(next_height: number) {
+      height = next_height;
+    },
+  };
 }
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 it("keeps a session refresh error beside remembered data with a local retry", async () => {
@@ -111,6 +131,93 @@ it("keeps a session refresh error beside remembered data with a local retry", as
 });
 
 describe("SessionSidebar", () => {
+  it("reveals a newly selected shell or task without changing focus or undoing manual scrolling", () => {
+    const onSelectTask = vi.fn();
+    const props = renderHostConnection(undefined, {
+      sessions: [session, secondSession],
+      interactiveTasks: [interactiveTask()],
+      onSelectTask,
+    });
+    const { list, place } = listGeometry();
+    const task = screen.getByRole("button", { name: "Dev server — interactive task" });
+    place(task.closest(".session-row")!, 8);
+    place(screen.getByRole("button", { name: "Shell — first" }).closest(".session-row")!, 82);
+    place(screen.getByRole("button", { name: "Shell — second" }).closest(".session-row")!, 208);
+    const trigger = screen.getByRole("button", { name: "Search hosts and sessions" });
+    trigger.focus();
+
+    const key = sessionKey(secondSession);
+    props.update({ selectedSessionKey: key });
+    expect(list.scrollTop).toBe(128);
+    expect(document.activeElement).toBe(trigger);
+
+    list.scrollTop = 72;
+    fireEvent.scroll(list);
+    props.update({ selectedSessionKey: key, shellStates: new Map([[key, shellState]]) });
+    expect(list.scrollTop).toBe(72);
+    props.update({ selectedSessionKey: sessionKey(session) });
+    expect(list.scrollTop).toBe(72);
+
+    props.update({ selectedSessionKey: "task:local:task-1" });
+    expect(list.scrollTop).toBe(8);
+    expect(task.getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement).toBe(trigger);
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(onSelectTask).not.toHaveBeenCalled();
+  });
+
+  it("reveals the collapsed host and names its selected session without expanding or connecting", () => {
+    const remote = { ...secondSession, target: remoteHost, name: "Release logs" };
+    const props = renderHostConnection(undefined, {
+      sessions: [session, { ...listedOnlySession, target: remoteHost }, remote],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Build machine" }));
+    const toggle = screen.getByRole("button", { name: "Expand Build machine" });
+    const { list, place } = listGeometry();
+    place(toggle.closest(".host-group-header")!, 190, 30);
+    place(screen.getByRole("button", { name: "Shell — first" }).closest(".session-row")!, 50);
+
+    props.update({ selectedSessionKey: sessionKey(remote) });
+    expect(list.scrollTop).toBe(100);
+    expect(toggle.getAttribute("aria-current")).toBe("true");
+    expect(toggle.getAttribute("aria-description")).toContain(remote.name);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Shell — Release logs" })).toBeNull();
+
+    props.update({ selectedSessionKey: sessionKey(session) });
+    expect(toggle.hasAttribute("aria-current")).toBe(false);
+    expect(toggle.getAttribute("aria-description")).not.toContain(remote.name);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("reveals a pending selection once the hidden sidebar has a height", () => {
+    let resized: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: () => void) {}
+      observe(element: Element) {
+        if (element.matches(".session-list")) resized = this.callback;
+      }
+      disconnect() {}
+    });
+    const props = renderHostConnection(undefined, { sessions: [session] });
+    const { list, place, resize } = listGeometry(0);
+    place(screen.getByRole("button", { name: "Shell — first" }).closest(".session-row")!, 208);
+    props.update({ selectedSessionKey: sessionKey(session) });
+    expect(list.scrollTop).toBe(0);
+
+    resize(120);
+    act(() => resized());
+    expect(list.scrollTop).toBe(128);
+
+    list.scrollTop = 16;
+    fireEvent.scroll(list);
+    resize(140);
+    act(() => resized());
+    expect(list.scrollTop).toBe(16);
+  });
+
   async function openFilter() {
     const user = userEvent.setup();
     const trigger = screen.getByRole("button", { name: "Search hosts and sessions" });
@@ -883,11 +990,8 @@ describe("SessionSidebar", () => {
     expect(screen.queryByRole("button", { name: "Add host with gateways" })).toBeNull();
   });
 
-  it("groups ordinary sessions by host and lists active interactive tasks separately", () => {
-    const remote = { kind: "ssh" as const, destination: "build-host" };
-    const remoteSession = { ...secondSession, target: remote };
-    const taskSession = { ...listedOnlySession, session_id: "task-session" };
-    const task: ManagedTask = {
+  function interactiveTask(): ManagedTask {
+    return {
       task_id: "task-1",
       definition: {
         name: "Dev server",
@@ -912,12 +1016,18 @@ describe("SessionSidebar", () => {
       },
       last_run: null,
     };
+  }
+
+  it("groups ordinary sessions by host and lists active interactive tasks separately", () => {
+    const remote = { kind: "ssh" as const, destination: "build-host" };
+    const remoteSession = { ...secondSession, target: remote };
+    const taskSession = { ...listedOnlySession, session_id: "task-session" };
     const markup = renderToStaticMarkup(
       <SessionSidebar
         targets={[session.target, remote]}
         targetErrors={new Map()}
         sessions={[session, remoteSession, taskSession]}
-        interactiveTasks={[task]}
+        interactiveTasks={[interactiveTask()]}
         shellStates={new Map()}
         selectedSessionKey="task:local:task-1"
         openTabSessionKeys={new Set()}

@@ -8,6 +8,38 @@ import { QuickInput } from "./QuickInput";
 afterEach(cleanup);
 
 describe("QuickInput interactions", () => {
+  it("skips unavailable choices on focus, wraparound, and submit", async () => {
+    const submit = vi.fn();
+    const choices = [
+      { id: "offline", label: "Offline", disabled: true },
+      { id: "direct", label: "Direct" },
+      { id: "removed", label: "Removed", disabled: true },
+      { id: "via", label: "Gateway" },
+    ];
+    render(<QuickInput title="Route" mode={{ kind: "pick", choices }} onSubmit={submit} onCancel={vi.fn()} />);
+    const user = userEvent.setup();
+    expect(document.activeElement).toBe(screen.getByRole("option", { name: "Direct" }));
+    await user.click(screen.getByRole("option", { name: "Offline" }));
+    expect(submit).not.toHaveBeenCalled();
+    screen.getByRole("option", { name: "Direct" }).focus();
+    await user.keyboard("{ArrowUp}{ArrowDown}{ArrowDown}{Enter}");
+    expect(submit).toHaveBeenCalledExactlyOnceWith("via");
+  });
+
+  it("does not silently switch when an option becomes unavailable", () => {
+    const onSubmit = vi.fn();
+    const direct = { id: "direct", label: "Direct" };
+    const fallback = { id: "other", label: "Other" };
+    const props = { title: "Route", onSubmit, onCancel: vi.fn() };
+    const { rerender } = render(<QuickInput {...props} mode={{ kind: "pick", choices: [direct, fallback] }} />);
+    rerender(<QuickInput {...props} mode={{ kind: "pick", choices: [{ ...direct, disabled: true }, fallback] }} />);
+    expect(screen.queryByRole("option", { selected: true })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("option", { name: "Other" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("other");
+  });
+
   it("keeps the selected gateway when asynchronous VPN choices are inserted or reordered", async () => {
     const submit = vi.fn();
     const cancel = vi.fn();

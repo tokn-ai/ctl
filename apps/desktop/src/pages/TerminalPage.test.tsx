@@ -2889,19 +2889,41 @@ describe("workspace-backed terminal page", () => {
     expect(api.killSession).not.toHaveBeenCalled();
   });
 
-  it.each(["picker", "sidebar"])("offers a working alternative when the preferred SSH alias is missing via %s", async (entry) => {
+  function hostsWithMissingAlias() {
+    const hosts = hostSnapshot();
+    hosts.document.hosts[0].connection_methods[0].ssh_config_alias = "removed-alias";
+    hosts.document.hosts[0].connection_methods.push({
+      method_id: "backup", name: "Backup", target: { kind: "ssh", destination: "backup.example" },
+    });
+    return hosts;
+  }
+
+  function mockMissingAliasWithBackup() {
     let connected = false;
     api.sshConnectionStatus.mockImplementation(async () => ({ connected, manually_disconnected: false }));
     api.probeSshHost.mockImplementationOnce(async () => {
       connected = true;
       return remoteInfo;
     });
-    const catalog = hostSnapshot();
-    catalog.document.hosts[0].connection_methods[0].ssh_config_alias = "removed-alias";
-    catalog.document.hosts[0].connection_methods.push({
-      method_id: "backup", name: "Backup", target: { kind: "ssh", destination: "backup.example" },
-    });
-    api.loadHosts.mockResolvedValue(catalog);
+    const hosts = hostsWithMissingAlias();
+    api.loadHosts.mockResolvedValue(hosts);
+    return hosts.document;
+  }
+
+  async function selectedBackupMethod() {
+    const backup = await screen.findByRole("option", { name: /^Backup/, selected: true });
+    const preferred = screen.getByRole("option", { name: /^SSH/, selected: false });
+    expect(preferred).toHaveProperty("disabled", true);
+    expect(preferred.textContent).toContain("Unavailable");
+    expect(backup).toHaveProperty("disabled", false);
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.inspectKnownSessions).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+    return backup;
+  }
+
+  it.each(["picker", "sidebar"])("offers a working alternative when the preferred SSH alias is missing via %s", async (entry) => {
+    mockMissingAliasWithBackup();
     render(<TerminalPage />);
     await screen.findByRole("button", { name: "Host settings for test" });
     if (entry === "picker") {
@@ -2912,16 +2934,70 @@ describe("workspace-backed terminal page", () => {
       expect(connect).toHaveProperty("disabled", false);
       fireEvent.click(connect);
     }
-    const preferred = screen.getByRole("option", { name: /^SSH/ });
-    expect(preferred.getAttribute("aria-selected")).toBe("true");
-    expect(preferred.textContent).toContain("Unavailable");
-    expect(api.probeSshHost).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("option", { name: /^Backup/ }));
+    fireEvent.click(await selectedBackupMethod());
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(api.probeSshHost).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       host_id: "test-id", method_id: "backup", destination: "backup.example",
     }), expect.any(String), expect.any(Function));
     expect(api.updateHosts.mock.calls.slice(-1)[0][1].hosts[0].preferred_method_id).toBe("default");
+  });
+
+  it.each(["saved tab", "empty workspace"])("opens the chosen SSH session via a backup from the %s when the preferred alias is missing", async (entry) => {
+    const hosts = mockMissingAliasWithBackup();
+    const saved = snapshot();
+    saved.document.sessions.unshift({
+      host_id: "test-id", session_id: "first-id", name: "first shell", last_known_cwd: "/first", last_known_cwd_display: "~/first",
+    });
+    if (entry === "saved tab") {
+      saved.document.tabs.unshift({ kind: "session", host_id: "test-id", session_id: "first-id" });
+    } else {
+      saved.document.tabs = [];
+      saved.document.active_tab = null;
+    }
+    api.loadWorkspace.mockResolvedValue(saved);
+    const { sessions, shell_states } = restoreWorkspace(saved.document, hosts);
+    let finish!: () => void;
+    api.inspectKnownSessions.mockImplementation((target: ConnectionTarget, ids: string[]) => new Promise((resolve) => {
+      finish = () => resolve(sessions.filter((session) => ids.includes(session.session_id)).map((session) => ({
+        session_id: session.session_id,
+        session: { ...session, target, status: "running", next_sequence: "42" },
+        shell_state: shell_states.get(sessionKey(session)) ?? null, error: null,
+      })));
+    }));
+    render(<TerminalPage />);
+    const action = entry === "saved tab"
+      ? within(await screen.findByRole("region", { name: "remembered" })).getByRole("button", { name: "Choose connection" })
+      : within(await screen.findByRole("list", { name: "Remembered sessions" })).getByRole("button", { name: /remembered.*test/i });
+    expectNoSshActivation();
+    fireEvent.click(action);
+    fireEvent.click(await selectedBackupMethod());
+
+    const route = expect.objectContaining({ host_id: "test-id", method_id: "backup", destination: "backup.example" });
+    await waitFor(() => expect(api.inspectKnownSessions).toHaveBeenCalledExactlyOnceWith(route, expect.arrayContaining(["known-id"])));
+    expect(api.probeSshHost).toHaveBeenCalledExactlyOnceWith(route, expect.any(String), expect.any(Function));
+    expect(attachment.connect).not.toHaveBeenCalled();
+    await act(async () => finish());
+    await waitFor(() => expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ target: route, session_id: "known-id", next_sequence: "42" }),
+      expect.objectContaining({ exact_session_id: true }),
+    ));
+    expect(screen.getByRole("tab", { name: "remembered on test", selected: true })).toBeTruthy();
+    expect(api.updateHosts.mock.lastCall?.[1].hosts[0].preferred_method_id).toBe("default");
+  });
+
+  it.each(["host missing", "all methods unavailable"])("offers only Close tab for a saved SSH session with %s", async (reason) => {
+    const hosts = hostsWithMissingAlias();
+    if (reason === "host missing") hosts.document.hosts.shift();
+    else hosts.document.hosts[0].connection_methods[1].ssh_config_alias = "removed-backup";
+    api.loadHosts.mockResolvedValue(hosts);
+    render(<TerminalPage />);
+    const saved = within(await screen.findByRole("region", { name: "remembered" }));
+    expect(saved.getByText("This host is no longer available.")).toBeTruthy();
+    expect(saved.getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(saved.getByRole("button", { name: "Close tab" }));
+    const empty = await screen.findByRole("region", { name: "Open a terminal" });
+    expect(within(empty).queryByRole("list", { name: "Remembered sessions" })).toBeNull();
+    expectNoSshActivation();
   });
 
   it.each([false, true])("removes only unshared host credentials (gateway route: %s)", async (routed) => {

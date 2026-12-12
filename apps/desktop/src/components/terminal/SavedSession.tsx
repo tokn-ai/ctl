@@ -9,22 +9,25 @@ import "./WorkspaceStart.css";
 
 interface SavedSessionProps {
   session: SessionSummary;
+  connectable_host_keys: ReadonlySet<string>;
   directory: string | null;
   dispatcher: CommandDispatcher;
 }
 
-export function SavedSession({ session, directory, dispatcher }: SavedSessionProps) {
+export function SavedSession({ session, connectable_host_keys, directory, dispatcher }: SavedSessionProps) {
   const { locale, t } = useLocale();
   useSyncExternalStore(dispatcher.subscribe, dispatcher.snapshot);
   const title_id = useId();
   const { target } = session;
   const remote = target.kind === "ssh";
   const ended = session.status === "missing" || session.status === "exited";
-  const unavailable = remote && !!target.unavailable;
+  const unavailable = remote && !connectable_host_keys.has(targetKey(target));
+  const choose_method = remote && !!target.unavailable && !unavailable && !ended;
   const close = ended || unavailable;
   const command = close ? COMMAND_IDS.disconnect : remote ? COMMAND_IDS.connectHost : COMMAND_IDS.selectSession;
   const args = command === COMMAND_IDS.connectHost ? { target_key: targetKey(target) } : { session_key: sessionKey(session) };
-  const label = close ? t("shell.close_tab") : remote ? t("shell.connect_host") : t("shell.connect_session");
+  const label = close ? t("shell.close_tab") : choose_method ? t("shell.choose_connection")
+    : remote ? t("shell.connect_host") : t("shell.connect_session");
 
   return (
     <section className="workspace-start saved-session" aria-labelledby={title_id}>
@@ -40,6 +43,7 @@ export function SavedSession({ session, directory, dispatcher }: SavedSessionPro
         </dl>
         {ended && <p role="status">{session.status === "missing" ? t("shell.session_missing") : t("shell.session_exited")}</p>}
         {unavailable && !ended && <p role="status">{t("shell.host_unavailable")}</p>}
+        {choose_method && <p role="status">{t("shell.saved_connection_unavailable")}</p>}
         <div className="workspace-start-actions">
           <button type="button" className="button-primary" disabled={!dispatcher.canExecute(command, args)}
             onClick={() => dispatcher.execute(command, args)}>

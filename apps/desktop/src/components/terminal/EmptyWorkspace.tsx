@@ -2,7 +2,7 @@ import { useId, useSyncExternalStore } from "react";
 import type { CommandDispatcher } from "../../features/commands/CommandDispatcher";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { sessionKey, targetLabel } from "../../features/targets/targets";
+import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
 import { displayWorkingDirectory } from "../../lib/shellState";
 import type { SessionSummary, ShellStateSummary, WorkspaceHost } from "../../lib/types";
 import { Icon } from "../ui/Icon";
@@ -11,19 +11,20 @@ import "./WorkspaceStart.css";
 interface EmptyWorkspaceProps {
   sessions: readonly SessionSummary[];
   hosts: readonly WorkspaceHost[];
+  connectable_host_keys: ReadonlySet<string>;
   shell_states: ReadonlyMap<string, ShellStateSummary>;
   dispatcher: CommandDispatcher;
 }
 
-export function EmptyWorkspace({ sessions, hosts, shell_states, dispatcher }: EmptyWorkspaceProps) {
+export function EmptyWorkspace({ sessions, hosts, connectable_host_keys, shell_states, dispatcher }: EmptyWorkspaceProps) {
   const { locale, t } = useLocale();
   useSyncExternalStore(dispatcher.subscribe, dispatcher.snapshot);
   const title_id = useId();
   const remembered_id = useId();
   const hosts_by_id = new Map(hosts.map((host) => [host.host_id, host]));
   const remembered = sessions.filter(({ status, target }) =>
-    status !== "missing" && status !== "exited" && (target.kind === "local" ||
-      (!target.unavailable && hosts_by_id.get(target.host_id ?? "")?.source !== "unavailable")));
+    status !== "missing" && status !== "exited" &&
+    (target.kind === "local" || connectable_host_keys.has(targetKey(target))));
 
   return (
     <section className="workspace-start empty-workspace" aria-labelledby={title_id}>

@@ -89,6 +89,20 @@ describe("connection method selection", () => {
     expect(host).toEqual(before);
   });
 
+  it("skips the preferred method when its gateway cannot be resolved", async () => {
+    const [home, office] = host.connection_methods;
+    const { user, onClose } = setup({ host: { ...host, connection_methods: [
+      home,
+      { ...office, target: { ...office.target, gateway_route: [{ gateway_id: "removed", mode: "automatic" }] } },
+    ] } });
+    expect(screen.getByRole("option", { name: /Office.*Unavailable/ })).toHaveProperty("disabled", true);
+    expect(document.activeElement).toBe(screen.getByRole("option", { name: /^Home/ }));
+    expect(probeSshHost).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(probeSshHost).toHaveBeenCalledExactlyOnceWith(target, expect.any(String), expect.any(Function));
+  });
+
   it("uses an explicitly selected method without showing another picker", async () => {
     const { onClose } = setup({ selected_method_id: "home" });
     expect(screen.getByRole("dialog", { name: "Connecting to host" })).toBeTruthy();

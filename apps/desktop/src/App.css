@@ -980,7 +980,8 @@ button:disabled {
   background: var(--selection);
 }
 
-.command-palette-option[aria-disabled="true"] {
+.command-palette-option[aria-disabled="true"],
+.command-palette-option:disabled {
   cursor: default;
   opacity: 0.48;
 }

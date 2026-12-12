@@ -77,7 +77,7 @@
   "host_color.shuffle": "Shuffle",
   "host_color.suggestion": "Color {color}",
   "host_color.swatch": "{name} · {color}",
-  "host_connect.choose_method": "Choose a connection method. The preferred method is selected by default.",
+  "host_connect.choose_method": "Choose a connection method.",
   "host_connect.close": "Close",
   "host_connect.connect_to": "Connect to {host}",
   "host_connect.missing": "This host is no longer available. Restore its saved definition before connecting.",

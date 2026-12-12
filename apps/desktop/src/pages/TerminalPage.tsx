@@ -167,6 +167,7 @@ interface MethodDraft {
 interface HostFlow {
   target: SshConnectionTarget;
   selected_method_id?: string;
+  resume_session_key?: string;
   update_required?: boolean;
   manual_reconnect_id?: number;
 }
@@ -603,10 +604,16 @@ function TerminalWorkbench() {
   const connectionTargets = useMemo(() => workspace.hosts.map((host) =>
     hostTarget(host, workspace.ssh_gateways, undefined, workspace.hosts)), [workspace.hosts, workspace.ssh_gateways]);
   // A missing preferred route must not hide the host's working alternatives.
-  const connectableHostKeys = new Set(workspace.hosts
-    .filter((host) => host.host_id !== "local" && host.source !== "unavailable" &&
-      host.connection_methods.some((method) => !method.target.unavailable))
-    .map((host) => targetKey(hostTarget(host, workspace.ssh_gateways, undefined, workspace.hosts))));
+  const connectableHostKeys = useMemo(() => new Set(connectionTargets.filter((target, index) => {
+    if (target.kind !== "ssh") return false;
+    if (!target.unavailable) return true;
+    const host = workspace.hosts[index];
+    return host.source !== "unavailable" && host.connection_methods.some(({ method_id }) => {
+      if (method_id === target.method_id) return false;
+      const route = hostTarget(host, workspace.ssh_gateways, method_id, workspace.hosts);
+      return route.kind === "ssh" && !route.unavailable;
+    });
+  }).map(targetKey)), [connectionTargets, workspace.hosts, workspace.ssh_gateways]);
   const connectableTargets = connectionTargets.filter((target): target is SshConnectionTarget =>
     target.kind === "ssh" && connectableHostKeys.has(targetKey(target)));
   const settingsHost = workspace.hosts.find((host) => host.host_id === hostSettingsId);
@@ -712,11 +719,16 @@ function TerminalWorkbench() {
     await workspace.replaceView((current) => updateHostSettings(current, promoteHost(host)));
   }
 
-  function connectHostMethod(target: ConnectionTarget, method_id?: string) {
+  const connectHostMethod = useCallback((target: ConnectionTarget, method_id?: string, resume_session_key?: string) => {
     if (target.kind !== "ssh") return;
     setHostSettingsId(null);
-    setHostFlow({ target, selected_method_id: method_id });
-  }
+    setHostFlow({ target, selected_method_id: method_id, resume_session_key });
+  }, [setHostFlow]);
+
+  const showSavedShellTab = useCallback((session: SessionSummary) => {
+    void attachment.detach();
+    renderer?.selectSession(session);
+  }, [attachment, renderer]);
 
   const activateTab = useCallback(
     async (requestedSession: SessionSummary, options: {
@@ -751,6 +763,17 @@ function TerminalWorkbench() {
       if (!workspace.openSessionTab(session, options.after_tab_key)) return;
       tabsRef.current = workspace.viewRef.current.tabs;
       activeTabKeyRef.current = identity;
+
+      // Select the requested tab before asking for a different route. Verification
+      // remaps this host's sessions to the chosen method without changing their IDs.
+      if (session.target.kind === "ssh" && session.target.unavailable) {
+        if (attachment.selectExisting(identity)) return;
+        showSavedShellTab(session);
+        if (session.status !== "exited" && session.status !== "missing" && connectableHostKeys.has(targetKey(session.target))) {
+          connectHostMethod(session.target, undefined, identity);
+        }
+        return;
+      }
 
       if (
         sameSession(attachment.state.session, session) &&
@@ -789,7 +812,8 @@ function TerminalWorkbench() {
         ...(options.exact_session_id && { exact_session_id: true }),
       });
     },
-    [captureDaemonOperation, attachment, daemonRestartBlocksInteractions, renderer, hostConnections.isPaused, workspace.openSessionTab, workspace.viewRef],
+    [captureDaemonOperation, attachment, daemonRestartBlocksInteractions, renderer, hostConnections.isPaused,
+      workspace.openSessionTab, workspace.viewRef, connectableHostKeys, connectHostMethod, showSavedShellTab],
   );
 
   const recoverHost = async (
@@ -1542,7 +1566,8 @@ function TerminalWorkbench() {
       requestDaemonRestart,
       connectHost: (target) => {
         setPaletteOpen(false);
-        connectHostMethod(target);
+        const resume_key = saved_tab && sameTarget(saved_tab.target, target) ? sessionKey(saved_tab) : undefined;
+        connectHostMethod(target, undefined, resume_key);
       },
       showConnectHost: () => {
         setPaletteOpen(false);
@@ -2086,11 +2111,6 @@ function TerminalWorkbench() {
     setUtilityPage(null);
   }
 
-  function showSavedShellTab(session: SessionSummary) {
-    void attachment.detach();
-    renderer?.selectSession(session);
-  }
-
   function focusSelectedWorkspaceTab() {
     requestAnimationFrame(() => document.querySelector<HTMLElement>(".terminal-tabs [aria-selected='true']")
       ?.focus({ preventScroll: true }));
@@ -2302,12 +2322,14 @@ function TerminalWorkbench() {
                 start_view={saved_tab ? (
                   <SavedSession
                     session={saved_tab}
+                    connectable_host_keys={connectableHostKeys}
                     directory={activeShellState && displayWorkingDirectory(activeShellState)}
                     dispatcher={dispatcher}
                   />
                 ) : show_start ? (
                   <EmptyWorkspace
                     sessions={sessions.filter((session) => !hostConnections.isPaused(session.target))}
+                    connectable_host_keys={connectableHostKeys}
                     hosts={workspace.hosts}
                     shell_states={displayedSessionShellStates}
                     dispatcher={dispatcher}
@@ -2605,7 +2627,7 @@ function TerminalWorkbench() {
                 }
                 return;
               }
-              void resumeHost(target).catch((failure) =>
+              void resumeHost(target, hostFlow.resume_session_key).catch((failure) =>
                 notifyFailure(message("shell.resume_failed"), message("command.category_hosts"), failure),
               );
               if (portForwardUpdateTarget && target.kind === "ssh") {

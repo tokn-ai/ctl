@@ -31,7 +31,10 @@ function setup(sessions: SessionSummary[] = [], enabled: (id: string, args: Comm
   dispatcher.update([COMMAND_IDS.newShell, COMMAND_IDS.addExistingSession, COMMAND_IDS.selectSession].map((id) => ({
     id, title: id, category: "", enabled: true, isEnabled: (args) => enabled(id, args), run: (args) => run(id, args),
   })), true, (failure) => { throw failure; });
-  return { props: { sessions, hosts: [host], shell_states: new Map([[sessionKey(remote), shell]]), dispatcher }, run };
+  return { props: {
+    sessions, hosts: [host], connectable_host_keys: new Set(["host:dev"]),
+    shell_states: new Map([[sessionKey(remote), shell]]), dispatcher,
+  }, run };
 }
 
 describe("EmptyWorkspace", () => {

@@ -18,7 +18,7 @@ export type QuickInputMode =
   | {
       kind: "pick";
       initial_choice_id?: string;
-      choices: readonly { id: string; label: string; detail?: string; group?: string }[];
+      choices: readonly { id: string; label: string; detail?: string; group?: string; disabled?: boolean }[];
     }
   | { kind: "confirm"; confirm_label: string; destructive?: boolean }
   | {
@@ -61,13 +61,13 @@ export function QuickInput({
 }: QuickInputProps) {
   const { t } = useLocale();
   const cancel_label = provided_cancel_label ?? t("dialog.cancel");
+  const enabledChoices = mode.kind === "pick" ? mode.choices.filter((choice) => !choice.disabled) : [];
   const [selectedId, setSelectedId] = useState(() => mode.kind === "pick"
-    ? mode.initial_choice_id ?? mode.choices[0]?.id
+    ? mode.initial_choice_id ?? enabledChoices[0]?.id
     : undefined);
-  const selectedIndex = mode.kind === "pick"
-    ? mode.choices.findIndex((choice) => choice.id === (selectedId ?? mode.choices[0]?.id))
-    : -1;
-  const selectedChoice = mode.kind === "pick" ? mode.choices[selectedIndex] : undefined;
+  // Never substitute a different choice if the current one disappears or is disabled.
+  const selectedIndex = enabledChoices.findIndex((choice) => choice.id === (selectedId ?? enabledChoices[0]?.id));
+  const selectedChoice = enabledChoices[selectedIndex];
   const inputValue = useRef<() => string>(() => "");
   const environment = useCommandEnvironment();
   const dispatcher = useCommandScope({
@@ -92,7 +92,7 @@ export function QuickInput({
         title: t("dialog.command_accept"),
         enabled:
           mode.kind !== "progress" &&
-          (mode.kind !== "pick" || mode.choices.length > 0),
+          (mode.kind !== "pick" || enabledChoices.length > 0),
         run: (args) => {
           const value =
             args?.value ??
@@ -101,6 +101,7 @@ export function QuickInput({
               : mode.kind === "pick"
                 ? selectedChoice?.id
                 : "confirm");
+          if (mode.kind === "pick" && !enabledChoices.some((choice) => choice.id === value)) return;
           if (value !== undefined) return onSubmit(value);
         },
       },
@@ -124,7 +125,7 @@ export function QuickInput({
       title={title}
       onDismiss={cancel}
       onKeyDown={(event) => {
-        if (mode.kind !== "pick" || !mode.choices.length) return;
+        if (mode.kind !== "pick" || !enabledChoices.length) return;
         if (
           !(event.target instanceof Element) ||
           !event.target.closest('[role="listbox"]')
@@ -134,10 +135,10 @@ export function QuickInput({
           event.preventDefault();
           const direction = event.key === "ArrowDown" ? 1 : -1;
           const next = selectedIndex < 0
-            ? direction > 0 ? 0 : mode.choices.length - 1
-            : (selectedIndex + direction + mode.choices.length) % mode.choices.length;
+            ? direction > 0 ? 0 : enabledChoices.length - 1
+            : (selectedIndex + direction + enabledChoices.length) % enabledChoices.length;
           event.currentTarget
-            .querySelectorAll<HTMLElement>('[role="option"]')
+            .querySelectorAll<HTMLElement>('[role="option"]:enabled')
             [next]?.focus();
         } else if (event.key === "Enter") {
           event.preventDefault();
@@ -190,6 +191,7 @@ export function QuickInput({
               type="button"
               key={choice.id}
               role="option"
+              disabled={choice.disabled}
               aria-selected={choice.id === selectedChoice?.id}
               className={`command-palette-option ${choice.id === selectedChoice?.id ? "selected" : ""}`}
               autoFocus={choice.id === selectedChoice?.id}

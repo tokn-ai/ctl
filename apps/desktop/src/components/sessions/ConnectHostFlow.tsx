@@ -73,15 +73,20 @@ export function ConnectHostFlow({
         description={t("host_connect.choose_method")}
         mode={{
           kind: "pick",
-          choices: methods.map((method) => ({
-            id: method.method_id,
-            label: method.name,
-            detail: [
-              method.method_id === host.preferred_method_id ? t("host_settings.preferred") : null,
-              methodEndpoint(method),
-              method.target.unavailable ? connectionUnavailableLabel(method, locale) : null,
-            ].filter(Boolean).join(" · "),
-          })),
+          choices: methods.map((method) => {
+            const route = hostTarget(host, gateways, method.method_id, props.hosts);
+            const disabled = route.kind === "ssh" && !!route.unavailable;
+            return {
+              id: method.method_id,
+              label: method.name,
+              disabled,
+              detail: [
+                method.method_id === host.preferred_method_id ? t("host_settings.preferred") : null,
+                methodEndpoint(method),
+                disabled ? connectionUnavailableLabel(method, locale) : null,
+              ].filter(Boolean).join(" · "),
+            };
+          }),
         }}
         onSubmit={setChosenMethodId}
         onCancel={props.onClose}

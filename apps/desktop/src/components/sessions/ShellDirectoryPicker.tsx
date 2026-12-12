@@ -39,7 +39,11 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
   const list_id = useId();
   const hint_id = useId();
   const options = useMemo(() => shellFolders(target, folders), [target, folders]);
-  const rows = matchingFolders(options, value, locale);
+  // A chosen folder is the destination. Arrow keys can reopen all alternatives
+  // without making the user erase that path first.
+  const query = from_folder ? "" : value;
+  const rows = matchingFolders(options, query, locale);
+  const show_folders = options.length > 0 && (!from_folder || selected !== null);
   const index = rows.findIndex(({ cwd }) => cwd === selected);
   const host = target.kind === "local" ? t("new_shell.local") : targetLabel(target, locale);
   const title = t("new_shell.on_host", { host });
@@ -88,7 +92,9 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
       </button>
     </QuickInputHeading>
     <p id={hint_id} className="quick-input-description">
-      {t("new_shell.directory_hint", { ssh: String(target.kind === "ssh") })}
+      {t("new_shell.directory_hint", {
+        chosen: String(from_folder && options.length > 0), ssh: String(target.kind === "ssh"),
+      })}
     </p>
     <form onSubmit={(event) => {
       event.preventDefault();
@@ -96,11 +102,12 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
     }}>
       <div className="shell-directory-field">
         <Icon name="folder" size={16} />
-        <input ref={input} type="text" aria-label={t("new_shell.working_directory")} aria-describedby={hint_id}
+        <input ref={input} type="text" title={value || undefined}
+          aria-label={t("new_shell.working_directory")} aria-describedby={hint_id}
           role={options.length ? "combobox" : undefined}
           aria-autocomplete={options.length ? "list" : undefined}
-          aria-controls={options.length ? list_id : undefined}
-          aria-expanded={options.length ? !!rows.length : undefined}
+          aria-controls={show_folders ? list_id : undefined}
+          aria-expanded={options.length ? show_folders && !!rows.length : undefined}
           aria-activedescendant={index < 0 ? undefined : `${list_id}-${index}`}
           value={value} placeholder={t("new_shell.home_directory")} autoFocus autoComplete="off" spellCheck={false}
           onChange={(event) => edit(event.currentTarget.value)}
@@ -119,7 +126,7 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
       <button className="button-primary" type="submit">{t(index < 0 ? "new_shell.create" : "new_shell.use_folder")}</button>
     </form>
     {error && <InlineFeedback>{error}</InlineFeedback>}
-    {options.length > 0 && <>
+    {show_folders && <>
       <div className="shell-folder-heading"><strong>{label}</strong>
         <span aria-live="polite">{t("workspace.session_count", { count: rows.length, total: options.length })}</span>
       </div>
@@ -131,8 +138,8 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
             title={`${cwd} · ${name}`} id={`${list_id}-${i}`}
             className={`command-palette-option${i === index ? " selected" : ""}`} onClick={() => fill(cwd)}>
             <Icon name="folder" size={15} />
-            <DirectoryLabel directory={path} query={value} />
-            <span className="shell-folder-session"><SearchLabel text={name} query={value} /></span>
+            <DirectoryLabel directory={path} query={query} />
+            <span className="shell-folder-session"><SearchLabel text={name} query={query} /></span>
             {count > 1 && <span className="shell-folder-count">+{count - 1}</span>}
           </button>
         ))}

@@ -105,6 +105,33 @@ describe("new-shell quick-input flow", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it("shows a chosen path once and reopens alternatives without erasing the draft", async () => {
+    const original = "/work/Release notes";
+    const { user, create } = setup({
+      initial_target_key: "local", initial_directory: original, folders: recentFolders(),
+    });
+    const field = screen.getByRole("combobox", { name: "Working directory" });
+    expect(field.getAttribute("aria-expanded")).toBe("false");
+    expect(field.getAttribute("title")).toBe(original);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await user.keyboard("{ArrowUp}");
+    expect(field.getAttribute("aria-expanded")).toBe("true");
+    expect(field.getAttribute("aria-controls")).toBe(screen.getByRole("listbox").id);
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(field).toHaveProperty("value", original);
+    expect(field.getAttribute("aria-activedescendant")).toBe(screen.getByRole("option", { name: /Logs/ }).id);
+    await user.keyboard("{Enter}");
+    expect(field).toHaveProperty("value", "/work/Archive");
+    expect(field.getAttribute("aria-expanded")).toBe("false");
+    expect(field.hasAttribute("aria-activedescendant")).toBe(false);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Clear working directory" }));
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(document.activeElement).toBe(field);
+    expect(field).toHaveProperty("value", "");
+  });
+
   it("keeps an edited initial folder with its host through Change host", async () => {
     const { user, create, close } = setup({
       initial_target_key: "host:remote-id", initial_directory: "/work/Build  files",
@@ -203,6 +230,8 @@ describe("new-shell quick-input flow", () => {
     await user.click(screen.getByRole("option", { name: /Builder/ }));
     expect(document.activeElement).toBe(field);
     expect(field).toHaveProperty("value", "/work/Build  files");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(field.getAttribute("aria-expanded")).toBe("false");
     expect(probeSshHost).not.toHaveBeenCalled();
     expect(verify).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();

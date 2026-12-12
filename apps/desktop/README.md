@@ -559,7 +559,9 @@ right-click its tab and choose **New shell in this folder…**. Review the host
 and edit the path before choosing **Create shell**. Escape returns to the
 original control without connecting. The active terminal uses its focused
 pane's folder. Other sessions use their last known folder. The action needs
-a full path and, for SSH, a verified host identity.
+a full path and, for SSH, a verified host identity. Press ↑ or ↓ to browse
+other folders on that host. Enter fills the highlighted path. Press Enter
+again to create the shell.
 
 The termination shortcut opens a confirmation with **Cancel** focused.
 Press the same shortcut again (`Cmd-E` on macOS, `Ctrl-Shift-E` on Windows/Linux)

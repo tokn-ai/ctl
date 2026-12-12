@@ -229,7 +229,7 @@
   "new_shell.clear_directory": "Clear working directory",
   "new_shell.create": "Create shell",
   "new_shell.creating": "Creating and opening a shell on {host}…",
-  "new_shell.directory_hint": "Leave the path blank to start in your home directory.{ssh, select, true { SSH may ask you to sign in.} other {}}",
+  "new_shell.directory_hint": "{chosen, select, true {Edit the path or use ↑ and ↓ to choose another folder.} other {Leave the path blank to start in your home directory.}}{ssh, select, true { SSH may ask you to sign in.} other {}}",
   "new_shell.folders": "Folders on {host}",
   "new_shell.home_directory": "home directory",
   "new_shell.in_folder": "New shell in this folder…",

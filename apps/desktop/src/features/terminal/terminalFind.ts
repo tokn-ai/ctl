@@ -1,4 +1,5 @@
 import type { IBuffer, IBufferLine, IBufferRange, IDisposable, IMarker, Terminal } from "@xterm/xterm";
+import { findMap, nearestMatch, sameFindMap, type FindMap } from "./findMap";
 
 export const FIND_REVEAL_EVENT = "ctmux-find-reveal";
 
@@ -14,6 +15,7 @@ export interface TerminalFindStatus {
   total: number;
   current: number;
   searching: boolean;
+  map?: FindMap;
 }
 
 const EMPTY_STATUS: TerminalFindStatus = { total: 0, current: 0, searching: false };
@@ -230,11 +232,23 @@ export class TerminalFind {
   }
 
   navigate(direction: 1 | -1): void {
+    this.move((index) => (this.current + direction + index.matches.length) % index.matches.length);
+  }
+
+  seek(position: number): void {
+    if (!Number.isFinite(position)) return;
+    this.move(({ matches, columns, buffer }, shift) =>
+      nearestMatch(matches, (position * buffer.length - shift) * columns));
+  }
+
+  private move(target: (index: SearchIndex, shift: number) => number): void {
     const index = this.index;
-    if (!index?.matches.length || this.shift(index) === null) return;
-    this.current = (this.current + direction + index.matches.length) % index.matches.length;
+    if (!index?.matches.length) return;
+    const shift = this.shift(index);
+    if (shift === null) return;
+    this.current = target(index, shift);
     this.reveal();
-    this.publish({ total: index.matches.length, current: this.current + 1, searching: !!this.scan });
+    this.publishResults(index, shift);
     this.schedulePaint();
   }
 
@@ -277,8 +291,16 @@ export class TerminalFind {
     this.scan = null;
   }
 
+  private publishResults({ matches, buffer, columns, rows }: SearchIndex, shift: number): void {
+    const map = matches.length > 1 && buffer.length > rows
+      ? findMap(matches, this.current, -shift * columns, buffer.length * columns)
+      : undefined;
+    this.publish({ total: matches.length, current: this.current + 1, searching: !!this.scan, map });
+  }
+
   private publish(status: TerminalFindStatus): void {
-    if (status.total === this.status.total && status.current === this.status.current && status.searching === this.status.searching) return;
+    if (status.total === this.status.total && status.current === this.status.current &&
+        status.searching === this.status.searching && sameFindMap(status.map, this.status.map)) return;
     this.status = status;
     this.listeners.forEach((listener) => listener(status));
   }
@@ -384,7 +406,7 @@ export class TerminalFind {
     else if (!had_current || matches.start(this.current) !== previous || matches.end(this.current) !== previous_end)
       this.clearSelection();
     this.reveal_on_publish = false;
-    this.publish({ total: matches.length, current: this.current + 1, searching: false });
+    this.publishResults(index, shift);
     this.schedulePaint();
     if (this.dirty) this.schedule(LIVE_UPDATE_DELAY);
   }

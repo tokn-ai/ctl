@@ -132,6 +132,7 @@ export class XtermRenderer {
     this.terminalFind.find(query);
   }
   navigateFind(direction: 1 | -1): void { this.terminalFind.navigate(direction); }
+  seekFind(position: number): void { this.terminalFind.seek(position); }
   clearFind(): void { this.terminalFind.find({ term: "" }); }
   getLatestOutputStatus = (): LatestOutputStatus => this.latest_output_status;
   subscribeLatestOutput = (listener: () => void): (() => void) => {

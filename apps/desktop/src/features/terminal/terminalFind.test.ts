@@ -253,10 +253,33 @@ describe("terminal scrollback search", () => {
     expect(renderer.getFindStatus().current).toBe(2);
     const tail = encoder.encode("\r\nr7\r\nneedle fresh");
     await renderer.write(tail, String(initial.length + tail.length));
-    await vi.waitFor(() => expect(renderer.getFindStatus()).toEqual({ total: 2, current: 1, searching: false }));
+    await vi.waitFor(() => expect(renderer.getFindStatus()).toMatchObject({ total: 2, current: 1, searching: false }));
+    expect(renderer.getFindStatus().map?.marks).toEqual([1 / 7, 6 / 7]);
     expect(activeTerminal().getSelection()).toBe("needle");
     renderer.clearFind();
     expect(activeTerminal().hasSelection()).toBe(false);
+  });
+
+  it("maps hits by position in scrollback and updates their positions when the count stays the same", async () => {
+    const text = encoder.encode(["hit", "hit", "hit", "r3", "r4", "r5", "hit", "r7", "r8", "hit"].join("\r\n"));
+    await renderer.write(text, String(text.length));
+    renderer.find({ term: "hit" });
+    await matches(5);
+    expect(renderer.getFindStatus().map?.marks).toEqual([0, 0.1, 0.2, 0.6, 0.9]);
+    renderer.seekFind(0.5);
+    expect(renderer.getFindStatus().current).toBe(4);
+    expect(renderer.getFindStatus().map?.active).toBe(0.6);
+    expect(activeTerminal().getSelectionPosition()?.start.y).toBe(6);
+    renderer.seekFind(0);
+    expect(activeTerminal().getSelectionPosition()?.start.y).toBe(0);
+    renderer.seekFind(1);
+    expect(activeTerminal().getSelectionPosition()?.start.y).toBe(9);
+    const more = encoder.encode("\r\nr10");
+    await renderer.write(more, String(text.length + more.length));
+    await vi.waitFor(() => expect(renderer.getFindStatus().map?.active).toBe(9 / 11));
+    renderer.find({ term: "r10" });
+    await matches(1);
+    expect(renderer.getFindStatus().map).toBeUndefined();
   });
 
   it("searches only the alternate screen while it is active", async () => {

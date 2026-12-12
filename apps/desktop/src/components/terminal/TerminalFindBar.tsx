@@ -3,6 +3,7 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import type { TerminalFindQuery, TerminalFindStatus } from "../../features/terminal/terminalFind";
 import { Icon } from "../ui/Icon";
+import { TerminalFindMap } from "./TerminalFindMap";
 import "./TerminalFindBar.css";
 
 interface TerminalFindBarProps {
@@ -11,11 +12,12 @@ interface TerminalFindBarProps {
   on_query_change(query: Required<TerminalFindQuery>): void;
   on_previous(): void;
   on_next(): void;
+  on_seek(position: number): void;
   on_close(): void;
 }
 
 export function TerminalFindBar({
-  query, result, on_query_change, on_previous, on_next, on_close,
+  query, result, on_query_change, on_previous, on_next, on_seek, on_close,
 }: TerminalFindBarProps) {
   const { t } = useLocale();
   const input = useRef<HTMLInputElement>(null);
@@ -105,6 +107,13 @@ export function TerminalFindBar({
           <Icon name="close" size={14} />
         </button>
       </div>
+      {can_navigate && result.map && (
+        <TerminalFindMap
+          map={result.map} current={current} total={total} status={status}
+          on_previous={on_previous} on_next={on_next} on_seek={on_seek}
+          input={input}
+        />
+      )}
     </div>
   );
 }

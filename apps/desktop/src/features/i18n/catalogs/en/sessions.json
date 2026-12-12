@@ -710,6 +710,7 @@
   "target.unavailable": "Unavailable",
   "terminal.find_close": "Close find",
   "terminal.find_label": "Find in terminal",
+  "terminal.find_map": "Find matches in scrollback",
   "terminal.find_match_case": "Match case",
   "terminal.find_match_word": "Match whole word",
   "terminal.find_next": "Next match",

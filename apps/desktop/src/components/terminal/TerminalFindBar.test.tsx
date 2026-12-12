@@ -14,6 +14,7 @@ function findProps() {
     on_query_change: vi.fn(),
     on_previous: vi.fn(),
     on_next: vi.fn(),
+    on_seek: vi.fn(),
     on_close: vi.fn(),
   };
 }
@@ -88,6 +89,30 @@ describe("TerminalFindBar", () => {
 
     mounted.rerender(<TerminalFindBar {...props} result={{ total: 4, current: 0, searching: false }} />);
     expect(status.textContent).toBe("4 matches");
+  });
+
+  it("navigates the match map by keyboard and refocuses the query after a pointer jump", async () => {
+    const props = findProps();
+    const result = { ...props.result, map: { marks: [0, 0.2, 0.7, 0.9], active: 0.2 } };
+    const user = userEvent.setup();
+    const mounted = render(<TerminalFindBar {...props} result={result} />);
+    const map = screen.getByRole("slider", {
+      name: "Find matches in scrollback", value: { min: 1, max: 4, now: 2, text: "2 of 4" },
+    });
+    map.focus();
+    await user.keyboard("{Home}{End}{ArrowLeft}{ArrowRight}");
+    expect(props.on_seek.mock.calls).toEqual([[0], [1]]);
+    expect(props.on_previous).toHaveBeenCalledOnce();
+    expect(props.on_next).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(map);
+    map.getBoundingClientRect = () => new DOMRect(40, 100, 200, 18);
+    fireEvent.click(map, { clientX: 90 });
+    expect(props.on_seek).toHaveBeenLastCalledWith(0.25);
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+    map.focus();
+    mounted.rerender(<TerminalFindBar {...props} />);
+    expect(screen.queryByRole("slider")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
   });
 
   it("navigates and closes with local keys while preserving search input focus", async () => {

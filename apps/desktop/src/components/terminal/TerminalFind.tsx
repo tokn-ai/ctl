@@ -21,6 +21,7 @@ export function TerminalFind({ renderer, on_dismiss }: {
     on_query_change={setQuery}
     on_previous={() => renderer.navigateFind(-1)}
     on_next={() => renderer.navigateFind(1)}
+    on_seek={(position) => renderer.seekFind(position)}
     on_close={() => {
       on_dismiss();
       renderer.focus();

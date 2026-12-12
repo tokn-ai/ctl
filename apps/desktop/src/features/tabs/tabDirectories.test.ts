@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { tabDirectoryLabels } from "./tabDirectories";
 
 function labels(...directories: (string | null)[]) {
-  return tabDirectoryLabels(directories.map((directory) => ({ host_key: "local", directory })));
+  return tabDirectoryLabels(directories.map((directory) => ({ host_key: "local", directory })))
+    .map((label) => label?.suffix ?? null);
 }
 
 describe("tab directory labels", () => {
@@ -29,6 +30,21 @@ describe("tab directory labels", () => {
     expect(tabDirectoryLabels([
       { host_key: "local", directory: "/one/src" },
       { host_key: "remote", directory: "/two/src" },
-    ])).toEqual(["src", "src"]);
+    ]).map((label) => label?.suffix)).toEqual(["src", "src"]);
+  });
+
+  it("prefers the less repetitive end of each distinguishing component", () => {
+    const directories = [
+      "~/shop/service-deployment-01/src", "~/shop/service-deployment-02/src",
+      "~/shop/frontend-integration-tests/lib", "D:\\shop\\backend-integration-tests\\lib",
+      "~/shop/other/lib", "~/shop/other/lib",
+    ];
+    const values = tabDirectoryLabels(directories.map((directory) => ({ host_key: "shop", directory })));
+    expect(values.slice(0, 4)).toEqual([
+      { suffix: "service-deployment-01/src", keep_start: false },
+      { suffix: "service-deployment-02/src", keep_start: false },
+      { suffix: "frontend-integration-tests/lib", keep_start: true },
+      { suffix: "backend-integration-tests\\lib", keep_start: true },
+    ]);
   });
 });

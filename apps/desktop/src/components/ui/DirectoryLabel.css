@@ -10,3 +10,20 @@
 .directory-label > bdi > span {
   display: inline-block;
 }
+
+.directory-label[data-keep-start],
+.directory-label[data-keep-start] > .directory-first {
+  direction: ltr;
+}
+
+.directory-label:has(> .directory-first) {
+  display: flex;
+  direction: ltr;
+}
+
+/* Reserve a small part of a narrow label for the shared leaf. A short
+   suffix like /src only takes its natural width. */
+.directory-first + .directory-label {
+  flex: 1 0 min(3em, 40%);
+  max-width: max-content;
+}

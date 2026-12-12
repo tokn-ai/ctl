@@ -1,5 +1,5 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, TaskRun, ViewLayout } from "../../lib/types";
 import { terminalTabStatus } from "../../features/tabs/terminalTabStatus";
 import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
@@ -9,6 +9,7 @@ import { sessionKey, targetKey, targetLabel } from "../../features/targets/targe
 import { hostColor, hostIdColor } from "../../features/workspace/hostColor";
 import { SessionIcon, sessionIconLabel } from "../sessions/SessionIcon";
 import { Icon } from "../ui/Icon";
+import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { TabViewport, revealTab } from "./TabViewport";
 import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
 import "../ui/controlPopover.css";
@@ -60,7 +61,7 @@ interface WorkspaceTabProps {
   unseen_output?: boolean;
   attachment_status?: ReturnType<typeof terminalTabStatus>["kind"];
   description?: string;
-  directory?: string | null;
+  directory?: ReactNode;
   title_context?: string;
   close_label: string;
   close_hint: string;
@@ -135,7 +136,7 @@ function WorkspaceTab({
             <span className="terminal-tab-status">{status_label}</span>
             {directory ? <>
               <span aria-hidden="true">·</span>
-              <span className="terminal-tab-path"><bdi dir="ltr">{directory}</bdi></span>
+              {directory}
             </> : null}
           </span>
         </span>
@@ -406,7 +407,7 @@ export function TerminalTabs({
     };
   }
 
-  const titles = tabs.map((tab) => {
+  const titles = useMemo(() => tabs.map((tab) => {
     const key = sessionKey(tab);
     const shell_state = shellStates.get(key);
     const title = formatTerminalTitle(tab, shell_state ?? null);
@@ -415,11 +416,12 @@ export function TerminalTabs({
     const command = commandBesideName(name, title.command === directory || title.command === shell_state?.cwd ? null : title.command);
     const title_context = [directory, command && title.command].filter(Boolean).join(" — ");
     return { tab, key, host_key: targetKey(tab.target), shell_state, name, directory, command, title_context };
-  });
-  const directories = tabDirectoryLabels(titles);
+  }), [tabs, shellStates]);
+  const directories = useMemo(() => tabDirectoryLabels(titles), [titles]);
   const ordered_keys = renderedTabOrder(tab_order, [...titles.map(({ key }) => key), ...extra_tabs.map((tab) => tab.tab_key)], pinned_tab_keys);
   const shortcuts = useTabShortcuts(ordered_keys);
-  const terminalNodes = titles.map(({ tab, key, host_key, shell_state, name, command, title_context }, index) => {
+  const terminalNodes = titles.map(({ tab, key, host_key, shell_state, name, command, title_context, directory }, index) => {
+    const label = directories[index];
     const host_id = tab.target.kind === "local" ? "local" : tab.target.host_id ?? host_key;
     const layout = session_layouts?.get(key);
     const status = terminalTabStatus(tab, attachment_states.get(key));
@@ -442,7 +444,10 @@ export function TerminalTabs({
           unseen_output={unseen_output_keys?.has(key)}
           attachment_status={status.kind}
           description={sessionIconLabel(shell_state?.shell_type, layout, locale)}
-          directory={directories[index] === name ? null : directories[index]}
+          directory={directory && label && label.suffix !== name
+            ? <DirectoryLabel class_name="terminal-tab-path" directory={directory}
+                distinct_suffix={label.suffix} keep_start={label.keep_start} />
+            : null}
           title_context={title_context}
           close_label={t("tabs.close", { name: tab.name })}
           close_hint={t("tabs.close_session_hint")}

@@ -1466,12 +1466,18 @@ function TerminalWorkbench() {
     state.session ? [[sessionKey(state.session), state] as const] : [],
   ));
   const activeTab = tabs.find((tab) => sessionKey(tab) === activeTabKey) ?? null;
+  const { session: observed_session, shell_state: observed_shell } = attachment.state;
   const {
     attached_key: attachedSessionKey,
     active_shell_state: activeShellState,
     displayed_sessions: displayedSessionShellStates,
     displayed_tabs: displayedTabShellStates,
-  } = sessionShellStatePresentation(activeTabKey, attachment.state, sessionShellStates, tabShellStates);
+  } = useMemo(() => sessionShellStatePresentation(
+    activeTabKey,
+    { session: observed_session, shell_state: observed_shell },
+    sessionShellStates,
+    tabShellStates,
+  ), [activeTabKey, observed_session, observed_shell, sessionShellStates, tabShellStates]);
   const activeTitle = formatTerminalTitle(activeTab, activeShellState);
   const show_start = workspace.ready && !taskWorkspace.active && attachment.state.phase === "idle" &&
     attachment.state.session === null && !attachment.selected_session_key && !attachment.state.error_code;

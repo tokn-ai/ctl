@@ -69,9 +69,7 @@ describe("TerminalTabs", () => {
     expect(markup).toContain('aria-selected="true"');
     expect(markup).toContain('aria-label="second on local"');
     expect(markup).toContain('class="terminal-tab-name"><bdi>second</bdi>');
-    expect(markup).toContain(
-      'class="terminal-tab-path"><bdi dir="ltr">workspace</bdi>',
-    );
+    expect(markup).toContain('<bdi dir="ltr">workspace</bdi>');
     expect(markup).toContain('class="terminal-tab-command">cargo test');
     expect(markup).toContain('title="Close tab; keep session running"');
     expect(markup).toContain('aria-label="New tab in current folder"');
@@ -117,9 +115,7 @@ describe("TerminalTabs", () => {
       />,
     );
 
-    expect(markup).toContain(
-      'class="terminal-tab-path"><bdi dir="ltr">client</bdi>',
-    );
+    expect(markup).toContain('<bdi dir="ltr">client</bdi>');
     expect(markup).toContain('aria-description="Zsh session · Saved · ~/projects/client — cargo test"');
   });
 
@@ -170,8 +166,10 @@ describe("TerminalTabs", () => {
     const first = screen.getByRole("tab", { name: "build on local" });
     const second = screen.getByRole("tab", { name: "test on local" });
     const third = screen.getByRole("tab", { name: "test on Runner" });
-    expect(within(first).getByText("frontend/src")).toBeTruthy();
-    expect(within(second).getByText("backend/src")).toBeTruthy();
+    expect(first.querySelector(".terminal-tab-path")?.textContent).toBe("frontend/src");
+    expect(second.querySelector(".terminal-tab-path")?.textContent).toBe("backend/src");
+    expect(first.querySelector(".directory-first")?.textContent).toBe("frontend");
+    expect(second.querySelector(".directory-first")?.textContent).toBe("backend");
     expect(within(third).getByText("src")).toBeTruthy();
     expect(third.title).toContain("~/backend/src");
 

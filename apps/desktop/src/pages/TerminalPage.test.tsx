@@ -1574,6 +1574,29 @@ describe("workspace-backed terminal page", () => {
     expectNoSshActivation();
   });
 
+  it.each(["hidden", "visible"] as const)("defers workbench updates if the window becomes %s during render", async (visibility) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    sshTabsWithTask();
+    const workspace = <TerminalPage />;
+    const { rerender } = render(<>{workspace}</>);
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    fireEvent.keyDown(window, { key: "Meta", metaKey: true });
+    const hints = () => document.querySelector(".terminal-tab-shortcut");
+    expect(hints()).toBeTruthy();
+
+    // Simulate a native visibility event while a sibling of the tabs renders.
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue(visibility);
+    function ChangeVisibility() {
+      document.dispatchEvent(new Event("visibilitychange"));
+      return null;
+    }
+    const errors = vi.spyOn(console, "error");
+    rerender(<>{workspace}<ChangeVisibility /></>);
+    await waitFor(() => expect(hints()).toBeNull());
+    expect(errors.mock.calls.flat().join(" ")).not.toContain("Cannot update a component");
+    expectNoSshActivation();
+  });
+
   it("shows the assigned position keys while the matching modifiers are held and clears them on blur", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     sshTabsWithTask();
@@ -1600,7 +1623,16 @@ describe("workspace-backed terminal page", () => {
     expect(hints()).toEqual([]);
     fireEvent.keyDown(window, { key: "Alt", altKey: true });
     expect(hints()).toEqual(["G"]);
-    fireEvent.blur(window);
+    await act(async () => { fireEvent.blur(window); });
+    expect(hints()).toEqual([]);
+    fireEvent.keyDown(window, { key: "Alt", altKey: true });
+    await act(async () => {
+      fireEvent(document, new Event("visibilitychange"));
+      // The old release must not erase a new modifier press.
+      fireEvent.keyDown(window, { key: "Meta", metaKey: true });
+    });
+    expect(hints()).toEqual(["1"]);
+    await act(async () => { fireEvent(document, new Event("visibilitychange")); });
     expect(hints()).toEqual([]);
     expectNoSshActivation();
   });

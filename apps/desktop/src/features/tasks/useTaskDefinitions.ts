@@ -8,6 +8,7 @@ import type {
 import { loadTaskDefinitions, removeTaskDefinition, saveTaskDefinition } from "../../lib/tauri";
 import { errorMessage } from "../../lib/errors";
 import { translate, type Locale } from "../i18n/messages";
+import { onVisibilityChange } from "../window/onVisibilityChange";
 
 export const GLOBAL_DEFINITION_SCOPE: TaskDefinitionScope = { kind: "global" };
 
@@ -94,12 +95,11 @@ export function useTaskDefinitions(scope: TaskDefinitionScope, ready: boolean) {
     if (!ready) return;
     void refresh();
     const onFocus = () => void refresh();
-    const onVisibility = () => { if (document.visibilityState === "visible") void refresh(); };
+    const unsubscribe = onVisibilityChange((visible) => { if (visible) void refresh(); });
     window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibility);
+      unsubscribe();
     };
   }, [key, ready, refresh]);
 

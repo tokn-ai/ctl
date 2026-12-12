@@ -5,6 +5,7 @@ import { connectVpn, deleteVpnConnection, loadVpnConnections, openVpnSignIn, sav
 import type { VpnConnection, VpnConnectionInput, VpnConnectionsSnapshot, VpnProvider, VpnStatus } from "../../lib/types";
 import { vpnNeedsSignIn, vpnRuntimeId } from "./status";
 import { useNotificationEnvironment } from "../notifications/NotificationContext";
+import { onVisibilityChange } from "../window/onVisibilityChange";
 
 export const VPN_STATUS_INTERVAL_MS = 5_000;
 
@@ -304,18 +305,15 @@ export function useVpn(enabled: boolean): VpnController {
     if (!enabled) return;
     void refresh();
     const onFocus = () => void refresh();
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") void refresh();
-    };
+    const unsubscribe = onVisibilityChange((visible) => { if (visible) void refresh(); });
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void refreshStatus();
     }, VPN_STATUS_INTERVAL_MS);
     window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibility);
+      unsubscribe();
     };
   }, [enabled, refresh, refreshStatus]);
 

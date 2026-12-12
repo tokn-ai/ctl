@@ -4,6 +4,7 @@ import type { NotificationStore } from "../../features/notifications/Notificatio
 import { useCommandEnvironment, useCommandScope, useEffectiveCommands } from "../../features/commands/CommandContext";
 import { QUICK_INPUT_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { onVisibilityChange } from "../../features/window/onVisibilityChange";
 import "./notifications.css";
 
 export function NotificationIcon({ kind }: { kind: string }) {
@@ -61,9 +62,7 @@ function NotificationCard({ entry, store, toast, execute, canExecute }: {
   };
   useEffect(() => {
     if (!toast) return;
-    const visibility = () => setVisible(document.visibilityState !== "hidden");
-    document.addEventListener("visibilitychange", visibility);
-    return () => document.removeEventListener("visibilitychange", visibility);
+    return onVisibilityChange(setVisible);
   }, [toast]);
   useEffect(() => { remaining.current = 8000; }, [entry.updated_at]);
   useEffect(() => {

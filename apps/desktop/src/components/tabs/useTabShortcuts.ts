@@ -24,22 +24,36 @@ export function useTabShortcuts(order: readonly string[]) {
 
   useEffect(() => {
     if (!available) return;
+    let current: Modifiers | null = null;
+    function publish(next: Modifiers | null) {
+      if (next === current) return;
+      current = next;
+      setHeld(next);
+    }
     function update(event: KeyboardEvent) {
       if (event.repeat || event.isComposing || !["Control", "Meta", "Shift", "Alt"].includes(event.key)) return;
       const { ctrlKey, metaKey, altKey, shiftKey } = event;
-      setHeld(ctrlKey || metaKey || altKey ? { ctrlKey, metaKey, altKey, shiftKey } : null);
+      publish(ctrlKey || metaKey || altKey ? { ctrlKey, metaKey, altKey, shiftKey } : null);
     }
-    const clear = () => setHeld(null);
+    function clearOnFocusLoss() {
+      // Firefox can deliver visibilitychange in the middle of a render.
+      // Only clear the keys held at that instant, after the stack unwinds.
+      const previous = current;
+      if (!previous) return;
+      queueMicrotask(() => {
+        if (current === previous) publish(null);
+      });
+    }
     window.addEventListener("keydown", update, true);
     window.addEventListener("keyup", update, true);
-    window.addEventListener("blur", clear);
-    document.addEventListener("visibilitychange", clear);
+    window.addEventListener("blur", clearOnFocusLoss);
+    document.addEventListener("visibilitychange", clearOnFocusLoss);
     return () => {
-      clear();
+      publish(null);
       window.removeEventListener("keydown", update, true);
       window.removeEventListener("keyup", update, true);
-      window.removeEventListener("blur", clear);
-      document.removeEventListener("visibilitychange", clear);
+      window.removeEventListener("blur", clearOnFocusLoss);
+      document.removeEventListener("visibilitychange", clearOnFocusLoss);
     };
   }, [available]);
 

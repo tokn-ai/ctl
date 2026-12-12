@@ -813,6 +813,25 @@ describe("workspace-backed terminal page", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it.each(["Remove from workspace…", "Terminate session…"])("invalidates %s only when the target host resets", async (action) => {
+    const saved = snapshot();
+    saved.document.sessions.push({ ...saved.document.sessions[0], host_id: "unused-id", name: "elsewhere" });
+    api.loadWorkspace.mockResolvedValue(saved);
+    render(<TerminalPage />);
+    await screen.findByRole("button", { name: "Connect host" });
+    const reset = (host_id: string) => act(() => nativeEvents.listeners.get(COMPONENT_RESET_EVENT)!({
+      payload: { scope: "remote", host_ids: [host_id], session_ids: ["known-id"], attachment_ids: [] },
+    }));
+    chooseSessionAction("remembered", action);
+    const dialog = screen.getByRole("dialog");
+    reset("unused-id");
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    reset("test-id");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Session actions for remembered" })).toBeTruthy();
+  });
+
   it("handles committed component resets while About is closed and preserves unrelated host tabs", async () => {
     const saved = snapshot();
     saved.document.sessions.push({ host_id: "unused-id", session_id: "known-id", name: "other environment", last_known_cwd: null, last_known_cwd_display: null });
@@ -2005,9 +2024,10 @@ describe("workspace-backed terminal page", () => {
     render(<TerminalPage />);
     await screen.findByRole("button", { name: "Connect host" });
     chooseSessionAction("other", "Terminate session…");
-    expect(screen.getByRole("dialog").textContent).toContain(
-      "Terminate other for all clients?",
-    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Terminate session", description: /other.*test.*stops all panes.*everyone/i,
+    });
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(api.killSession).not.toHaveBeenCalled();
     expect(attachment.connect).not.toHaveBeenCalled();
     nativeCommand(COMMAND_IDS.close);
@@ -2022,6 +2042,33 @@ describe("workspace-backed terminal page", () => {
     expect(
       screen.getByRole("button", { name: "Session actions for remembered" }),
     ).toBeTruthy();
+  });
+
+  it.each(["Remove from workspace", "Terminate session"])("identifies the host for %s even with identical names and IDs", async (title) => {
+    const saved = snapshot();
+    saved.document.sessions.push({ ...saved.document.sessions[0], host_id: "unused-id" });
+    api.loadWorkspace.mockResolvedValue(saved);
+    render(<TerminalPage />);
+    const group = await screen.findByRole("region", { name: "unused sessions" });
+    const trigger = within(group).getByRole("button", { name: "Session actions for remembered" });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: title + "…" }));
+    const dialog = screen.getByRole("dialog", { name: title, description: /remembered.*unused/ });
+    if (title === "Remove from workspace") {
+      expect(dialog.textContent).toContain("processes will continue");
+      expect(dialog.textContent).not.toContain("closes the tab");
+    }
+    fireEvent.click(within(dialog).getByRole("button", { name: title }));
+    await waitFor(() => expect(trigger.isConnected).toBe(false));
+    expect(screen.getByRole("button", { name: "Session actions for remembered" })).toBeTruthy();
+    if (title === "Terminate session") {
+      expect(api.killSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        target: expect.objectContaining({ host_id: "unused-id" }), session_id: "known-id",
+      }));
+    } else {
+      expect(api.killSession).not.toHaveBeenCalled();
+    }
+    expect(attachment.connect).not.toHaveBeenCalled();
   });
 
   it("leaves the terminal available when publishing its pre-terminate archive fails", async () => {
@@ -4261,7 +4308,7 @@ describe("workspace-backed terminal page", () => {
     render(<TerminalPage />);
     await screen.findByRole("button", { name: "Connect host" });
     chooseSessionAction("remembered", "Remove from workspace…");
-    expect(screen.getByRole("dialog").textContent).toContain("Its shell will keep running");
+    expect(screen.getByRole("dialog", { description: /remembered.*test.*closes the tab.*shell will keep running/ })).toBeTruthy();
     expect(attachment.detach).not.toHaveBeenCalled();
     fireEvent.click(
       screen.getByRole("button", { name: "Remove from workspace" }),

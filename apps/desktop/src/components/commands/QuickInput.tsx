@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import {
   useCommandEnvironment,
@@ -20,7 +20,7 @@ export type QuickInputMode =
       initial_choice_id?: string;
       choices: readonly { id: string; label: string; detail?: string; group?: string; disabled?: boolean }[];
     }
-  | { kind: "confirm"; confirm_label: string; destructive?: boolean }
+  | { kind: "confirm"; confirm_label: string; destructive?: boolean; disabled?: boolean }
   | {
       kind: "progress";
       message?: string;
@@ -30,7 +30,7 @@ export type QuickInputMode =
 
 interface QuickInputProps {
   title: string;
-  description?: string;
+  description?: ReactNode;
   warning?: string | null;
   error?: string | null;
   mode: QuickInputMode;
@@ -60,6 +60,7 @@ export function QuickInput({
   confirm_command_id,
 }: QuickInputProps) {
   const { t } = useLocale();
+  const description_id = useId();
   const cancel_label = provided_cancel_label ?? t("dialog.cancel");
   const enabledChoices = mode.kind === "pick" ? mode.choices.filter((choice) => !choice.disabled) : [];
   const [selectedId, setSelectedId] = useState(() => mode.kind === "pick"
@@ -91,6 +92,7 @@ export function QuickInput({
         title: t("dialog.command_accept"),
         enabled:
           mode.kind !== "progress" &&
+          (mode.kind !== "confirm" || !mode.disabled) &&
           (mode.kind !== "pick" || enabledChoices.length > 0),
         run: (args) => {
           const value =
@@ -118,6 +120,7 @@ export function QuickInput({
   return (
     <QuickInputFrame
       title={title}
+      described_by={description && mode.kind === "confirm" ? description_id : undefined}
       onDismiss={cancel}
       onKeyDown={(event) => {
         if (mode.kind !== "pick" || !enabledChoices.length) return;
@@ -144,7 +147,7 @@ export function QuickInput({
       <QuickInputHeading title={title} onCancel={cancel} cancel_disabled={cancel_disabled}
         onBack={onBack ? () => dispatcher.execute(QUICK_INPUT_IDS.back) : undefined} />
       {description ? (
-        <p className="quick-input-description">{description}</p>
+        <p id={description_id} className="quick-input-description">{description}</p>
       ) : null}
       {warning ? (
         <p className="quick-input-warning" role="status">{warning}</p>
@@ -200,6 +203,7 @@ export function QuickInput({
             className={
               mode.destructive ? "quick-input-danger" : "button-primary"
             }
+            disabled={mode.disabled}
             onClick={() => submit("confirm")}
           >
             {mode.confirm_label}

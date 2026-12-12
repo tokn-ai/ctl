@@ -3,6 +3,7 @@ import { tabThroughControls } from "../ui/controlFocus";
 
 interface QuickInputFrameProps {
   title: string;
+  described_by?: string;
   children: ReactNode;
   onDismiss(): void;
   onKeyDown?(event: KeyboardEvent<HTMLElement>): void;
@@ -12,6 +13,7 @@ interface QuickInputFrameProps {
 /** Shared positioning, cancellation, and focus containment for quick input. */
 export function QuickInputFrame({
   title,
+  described_by,
   children,
   onDismiss,
   onKeyDown,
@@ -37,6 +39,7 @@ export function QuickInputFrame({
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        aria-describedby={described_by}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
           if (event.key === "Tab") {

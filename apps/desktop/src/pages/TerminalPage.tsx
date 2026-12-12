@@ -31,6 +31,7 @@ import { PortForwardingSidebar } from "../components/portForwarding/PortForwardi
 import { AddExistingSessionFlow } from "../components/sessions/AddExistingSessionFlow";
 import { NewShellFlow } from "../components/sessions/NewShellFlow";
 import { RenameSessionDialog } from "../components/sessions/RenameSessionDialog";
+import { SessionActionDialog, type SessionAction } from "../components/sessions/SessionActionDialog";
 import { HostPicker, type HostSelection } from "../components/sessions/HostPicker";
 import { useWorkspace } from "../features/workspace/useWorkspace";
 import { useWorkspaceConnections } from "../features/workspace/useWorkspaceConnections";
@@ -161,6 +162,11 @@ import type {
   WorkspaceConnectionMethod,
   ComponentActionPreflight,
 } from "../lib/types";
+
+interface SessionConfirmation {
+  action: SessionAction;
+  session_key: string;
+}
 
 interface MethodDraft {
   host_id: string | null;
@@ -339,9 +345,6 @@ function TerminalWorkbench() {
   const quick_navigation_origin = useRef<HTMLElement | null>(null);
   const quick_navigation_open = paletteOpen || recent_tabs_open || pane_picker_origin !== null;
   const [importOpen, setImportOpen] = useState(false);
-  const [pendingForget, setPendingForget] = useState<SessionSummary | null>(
-    null,
-  );
   const [pending_rename, setPendingRename] = useState<SessionSummary | null>(null);
   const renaming_ref = useRef(false);
   const [hostFlow, publishHostFlow] = useState<HostFlow | null>(null);
@@ -388,9 +391,8 @@ function TerminalWorkbench() {
       return rememberRecentTab(retained, activeTabKey && open_keys.has(activeTabKey) ? activeTabKey : null);
     });
   }, [activeTabKey, workspace.tab_order]);
-  const [pendingCloseSessionKey, setPendingCloseSessionKey] = useState<
-    string | null
-  >(null);
+  const [confirmation, setConfirmation] = useState<SessionConfirmation | null>(null);
+  const confirmation_ref = useRef<SessionConfirmation | null>(null);
   const [closingSessionKeys, setClosingSessionKeys] = useState<
     ReadonlySet<string>
   >(new Set());
@@ -398,7 +400,6 @@ function TerminalWorkbench() {
     string | null
   >(null);
   const closingSessionKeysRef = useRef(new Set<string>());
-  const pendingCloseSessionKeyRef = useRef<string | null>(null);
   const refreshGuardRef = useRef(new SessionListRefreshGuard());
   const sessionsRef = useRef<SessionSummary[]>([]);
   const tabsRef = useRef<SessionSummary[]>([]);
@@ -1302,46 +1303,36 @@ function TerminalWorkbench() {
     [captureDaemonOperation, attachment, archiveSession, closeTab, daemonRestartBlocksInteractions],
   );
 
-  const requestClose = useCallback(
-    (session: SessionSummary) => {
-      const identity = sessionKey(session);
-      if (
-        daemonRestartBlocksInteractions() ||
-        pendingCloseSessionKeyRef.current !== null ||
-        closingSessionKeysRef.current.has(identity)
-      ) {
-        return;
-      }
-      if (!paletteOpen) rememberQuickNavigationOrigin();
-      setPaletteOpen(false);
-      pendingCloseSessionKeyRef.current = identity;
-      setPendingCloseSessionKey(identity);
-    },
-    [daemonRestartBlocksInteractions, paletteOpen],
-  );
+  function requestSessionAction(action: SessionAction, session: SessionSummary) {
+    const key = sessionKey(session);
+    if (daemonRestartBlocksInteractions() || confirmation_ref.current ||
+      closingSessionKeysRef.current.has(key) || disconnectingSessionKey === key) return;
+    if (!paletteOpen) rememberQuickNavigationOrigin();
+    setPaletteOpen(false);
+    const pending = { action, session_key: key };
+    confirmation_ref.current = pending;
+    setConfirmation(pending);
+  }
 
-  function cancelClose() {
-    pendingCloseSessionKeyRef.current = null;
-    setPendingCloseSessionKey(null);
+  function cancelSessionAction() {
+    confirmation_ref.current = null;
+    setConfirmation(null);
     restoreQuickNavigationOrigin();
   }
 
-  const confirmClose = useCallback(
-    (session: SessionSummary) => {
-      if (
-        daemonRestartBlocksInteractions() ||
-        pendingCloseSessionKeyRef.current !== sessionKey(session)
-      ) {
-        return;
-      }
-      // Consume the confirmation before starting async work or rerendering.
-      quick_navigation_origin.current = null;
-      pendingCloseSessionKeyRef.current = null;
-      setPendingCloseSessionKey(null);
-      return close(session);
-    },
-    [close, daemonRestartBlocksInteractions],
-  );
+  function confirmSessionAction(action: SessionAction, session: SessionSummary) {
+    // The native menu and dialog can both submit before React rerenders.
+    // Consume only this prompt, once, and never substitute the active tab.
+    if (daemonRestartBlocksInteractions() || !confirmation || confirmation_ref.current !== confirmation ||
+      confirmation.action !== action || confirmation.session_key !== sessionKey(session)) return;
+    quick_navigation_origin.current = null;
+    confirmation_ref.current = null;
+    setConfirmation(null);
+    if (action === "terminate") return close(session);
+    return forgetSession(session).catch((failure) =>
+      notifyFailure(message("shell.remove_session_failed"), message("command.category_sessions"), failure),
+    );
+  }
 
   const setDaemonRestartConfirmation = useCallback((pending: boolean) => {
     daemonRestartConfirmationRef.current = pending;
@@ -1369,9 +1360,10 @@ function TerminalWorkbench() {
       );
     setSessions(markLocalMissing);
     setTabs(markLocalMissing);
-    if (isLocalKey(pendingCloseSessionKeyRef.current)) {
-      pendingCloseSessionKeyRef.current = null;
-      setPendingCloseSessionKey(null);
+    if (isLocalKey(confirmation_ref.current?.session_key ?? null)) {
+      quick_navigation_origin.current = null;
+      confirmation_ref.current = null;
+      setConfirmation(null);
     }
     setClosingSessionKeys(new Set(closingSessionKeysRef.current));
     setDisconnectingSessionKey((current) => isLocalKey(current) ? null : current);
@@ -1395,6 +1387,9 @@ function TerminalWorkbench() {
       return;
     }
     refreshGuardRef.current.recordMutation();
+    if (confirmation_ref.current && affected_keys.has(confirmation_ref.current.session_key)) {
+      cancelSessionAction();
+    }
     attachment.forgetRestartedSessions(affected_keys);
     const markMissing = (current: SessionSummary[]) => current.map((session) => affected_keys.has(sessionKey(session)) ? { ...session, status: "missing" as const } : session);
     setSessions(markMissing);
@@ -1548,7 +1543,7 @@ function TerminalWorkbench() {
       listLoading: loading,
       creating,
       newShellOpen,
-      pendingCloseSessionKey,
+      pendingCloseSessionKey: confirmation?.action === "terminate" ? confirmation.session_key : null,
       closingSessionKeys,
       disconnectingSessionKey,
       terminalReady: renderer !== null,
@@ -1566,10 +1561,7 @@ function TerminalWorkbench() {
       showAddHost: openAddHost,
       showAddRoutedHost: openAddHost,
       showAddExistingSession: () => setImportOpen(true),
-      forgetSession: (session) => {
-        if (!paletteOpen) rememberQuickNavigationOrigin();
-        setPendingForget(session);
-      },
+      forgetSession: (session) => requestSessionAction("remove", session),
       showNewShell: (target) => {
         if (!daemonRestartBlocksInteractions()) {
           setNewShellTargetKey(target ? targetKey(target) : undefined);
@@ -1596,8 +1588,8 @@ function TerminalWorkbench() {
         if (key) browseWorkspaceTab(key, "content");
       },
       disconnectSession: disconnect,
-      requestCloseSession: requestClose,
-      confirmCloseSession: confirmClose,
+      requestCloseSession: (session) => requestSessionAction("terminate", session),
+      confirmCloseSession: (session) => confirmSessionAction("terminate", session),
       toggleInput: () => {
         if (!daemonRestartBlocksInteractions()) {
           void attachment.toggleInputLease();
@@ -1992,10 +1984,9 @@ function TerminalWorkbench() {
     newShellOpen ||
     importOpen ||
     pending_rename !== null ||
-    pendingForget !== null ||
+    confirmation !== null ||
     hostFlow !== null ||
     addHostOpen || connectPicker !== null || methodDraft !== null || hostSettingsId !== null ||
-    pendingCloseSessionKey !== null ||
     daemonRestartConfirmationPending;
   useEffect(() => {
     if (recent_tabs_open && (dialogOpen || workspace.closing)) {
@@ -2674,23 +2665,14 @@ function TerminalWorkbench() {
               restoreQuickNavigationOrigin();
             }}
           />
-        ) : pendingForget ? (
-          <QuickInput
-            title={t("shell.remove_from_workspace")}
-            description={t("shell.forget_and_close", { v1: pendingForget.name })}
-            mode={{ kind: "confirm", confirm_label: t("shell.remove_from_workspace") }}
-            onCancel={() => {
-              setPendingForget(null);
-              restoreQuickNavigationOrigin();
-            }}
-            onSubmit={() => {
-              const session = pendingForget;
-              quick_navigation_origin.current = null;
-              setPendingForget(null);
-              return forgetSession(session).catch((failure) =>
-                notifyFailure(message("shell.remove_session_failed"), message("command.category_sessions"), failure),
-              );
-            }}
+        ) : confirmation ? (
+          <SessionActionDialog
+            action={confirmation.action}
+            session={sessions.find((session) => sessionKey(session) === confirmation.session_key)}
+            tab_open={openTabSessionKeys.has(confirmation.session_key)}
+            shortcut={closeShortcutLabel}
+            on_cancel={cancelSessionAction}
+            on_confirm={(session) => confirmSessionAction(confirmation.action, session)}
           />
         ) : connectPicker ? (
           <HostPicker
@@ -2832,25 +2814,6 @@ function TerminalWorkbench() {
                 return;
               }
               requestAnimationFrame(() => renderer?.focus());
-            }}
-          />
-        ) : pendingCloseSessionKey ? (
-          <QuickInput
-            title={t("shell.terminate_session")}
-            description={t("shell.terminate_confirm", { v1: sessions.find((session) => sessionKey(session) === pendingCloseSessionKey)?.name ?? t("shell.this_session"), v2: closeShortcutLabel ? t("shell.confirm_shortcut", { v1: closeShortcutLabel }) : "" })}
-            confirm_command_id={COMMAND_IDS.close}
-            mode={{
-              kind: "confirm",
-              confirm_label: t("shell.terminate_session"),
-              destructive: true,
-            }}
-            onCancel={cancelClose}
-            onSubmit={() => {
-              const session = sessions.find(
-                (session) => sessionKey(session) === pendingCloseSessionKey,
-              );
-              if (session) return confirmClose(session);
-              else cancelClose();
             }}
           />
         ) : daemonRestartConfirmationPending ? (

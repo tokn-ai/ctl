@@ -25,6 +25,30 @@ export type { LatestOutputStatus } from "./latestOutput";
 const DEFAULT_SCROLLBACK_LINES = 10_000;
 const MAX_TERMINAL_DIMENSION = 65_535;
 
+// xterm 6 rounds the entire canvas to CSS pixels. Its CSS cell width is
+// then derived from that rounded canvas, so it depends on the old grid.
+// As in addon-fit, isolate the private renderer lookup here. Keep using
+// measured bounds if the renderer changes or a DPI update is in flight.
+function fitViewport(viewport: HTMLElement, terminal: Terminal | undefined, cell: { width: number; height: number }) {
+  type RendererMetrics = {
+    _core?: { _renderService?: { dimensions?: { device?: { cell?: { width: number; height: number } } } } };
+  };
+  const device = (terminal as RendererMetrics | undefined)?._core?._renderService?.dimensions?.device?.cell;
+  const ratio = window.devicePixelRatio;
+  function fit(available: number, measured: number, pixels?: number, count?: number) {
+    if (!pixels || !count || !ratio || Math.round(pixels * count / ratio) !== Math.round(measured * count)) {
+      return Math.floor(available / measured);
+    }
+    const whole = Math.floor(available * ratio / pixels);
+    // A fractional last cell fits if its painted edge rounds inside the viewport.
+    return Math.round(pixels * (whole + 1) / ratio) <= available ? whole + 1 : whole;
+  }
+  return {
+    columns: fit(viewport.clientWidth, cell.width, device?.width, terminal?.cols),
+    rows: fit(viewport.clientHeight, cell.height, device?.height, terminal?.rows),
+  };
+}
+
 interface CachedTerminal {
   identity: symbol;
   container: HTMLElement;
@@ -427,7 +451,8 @@ export class XtermRenderer {
     if (this.viewport) {
       const cell = this.cellDimensions();
       if (!cell) return null;
-      const dimensions = { columns: Math.floor(this.viewport.clientWidth / cell.width), rows: Math.floor(this.viewport.clientHeight / cell.height) };
+      const terminal = this.active ? this.adapters.get(this.active.container) : undefined;
+      const dimensions = fitViewport(this.viewport, terminal, cell);
       return validDimensions(dimensions) ? dimensions : null;
     }
     const dimensions = this.active?.presenter.proposeDimensions() ?? null;

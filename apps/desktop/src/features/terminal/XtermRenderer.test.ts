@@ -970,6 +970,42 @@ describe("resizing with history", () => {
 });
 
 describe("terminal font measurement", () => {
+  it.each([1, 1.25, 2])("fits the same viewport from full and split grids at pixel ratio %s", async (ratio) => {
+    vi.stubGlobal("devicePixelRatio", ratio);
+    vi.stubGlobal("OffscreenCanvas", class {
+      getContext() {
+        return { font: "", measureText: () => ({ width: 752 / 96, fontBoundingBoxAscent: 14, fontBoundingBoxDescent: 3 }) };
+      }
+    });
+    const viewport = document.createElement("div");
+    const width = vi.spyOn(viewport, "clientWidth", "get").mockReturnValue(752);
+    vi.spyOn(viewport, "clientHeight", "get").mockReturnValue(618);
+    await renderer.recreate(size);
+    renderer.setViewport(viewport);
+    const screen = container.querySelector<HTMLElement>(".xterm-screen")!;
+    vi.spyOn(screen, "getBoundingClientRect").mockImplementation(() =>
+      new DOMRect(0, 0, parseFloat(screen.style.width), parseFloat(screen.style.height)));
+    for (const [columns, pixels] of [[128, 1003], [95, 744], [96, 752], [39, 306]]) {
+      await renderer.resize({ ...size, columns, rows: 30 });
+      expect(screen.style.width).toBe(`${pixels}px`);
+      expect(renderer.proposeDimensions()).toEqual({ columns: 96, rows: 30 });
+    }
+    width.mockReturnValue(751);
+    expect(renderer.proposeDimensions()).toEqual({ columns: 95, rows: 30 });
+    width.mockReturnValue(0);
+    expect(renderer.proposeDimensions()).toBeNull();
+  });
+
+  it("uses measured bounds when the painted cells disagree with the renderer metrics", () => {
+    const viewport = document.createElement("div");
+    vi.spyOn(viewport, "clientWidth", "get").mockReturnValue(720);
+    vi.spyOn(viewport, "clientHeight", "get").mockReturnValue(480);
+    const screen = container.querySelector<HTMLElement>(".xterm-screen")!;
+    vi.spyOn(screen, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, size.columns * 9, size.rows * 20));
+    renderer.setViewport(viewport);
+    expect(renderer.proposeDimensions()).toEqual({ columns: 80, rows: 24 });
+  });
+
   it("changes the live font in place without disturbing input focus, scrollback or the replay cursor", async () => {
     const output = encoder.encode("older\r\ncurrent\r\nlast");
     await renderer.write(output, String(output.length), "0");

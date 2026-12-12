@@ -84,6 +84,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
     ssh_auth::commands::list_remote_listeners,
     port_forwarding::check_local_port,
     commands::create_session,
+    commands::rename_session,
     commands::kill_session,
     commands::restart_local_daemon,
     commands::open_attachment,

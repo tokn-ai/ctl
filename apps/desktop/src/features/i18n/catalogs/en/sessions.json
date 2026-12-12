@@ -675,6 +675,7 @@
   "tabs.close_task_hint": "Close view; keep task running",
   "tabs.new_tab": "New tab in current folder",
   "tabs.select_label": "{title} on {host}",
+  "tabs.session_actions": "Actions for {name}",
   "tabs.status_connecting": "Connecting",
   "tabs.status_disconnected": "Disconnected",
   "tabs.status_ended": "Ended",
@@ -706,5 +707,13 @@
   "terminal.latest_output": "Latest output",
   "terminal.new_output": "New output",
   "terminal.return_to_latest_output": "Return to latest output",
-  "terminal.return_to_new_output": "New output. Return to latest output"
+  "terminal.return_to_new_output": "New output. Return to latest output",
+  "session.rename_action": "Rename",
+  "session.rename_invalid_name": "Use 1–64 ASCII letters, digits, periods, underscores, or hyphens.",
+  "session.rename_managed": "This session is managed by a task.",
+  "session.rename_name": "Session name",
+  "session.rename_name_taken": "That name is already used on this host.",
+  "session.rename_unavailable": "This session is no longer available to rename.",
+  "session.rename_unsupported": "Update ctmuxd on this host to rename sessions.",
+  "session.renaming": "Renaming session…"
 }

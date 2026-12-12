@@ -97,6 +97,7 @@ const api = vi.hoisted(() => ({
   listSshIdentityFiles: vi.fn(),
   setNativeWindowTitle: vi.fn(),
   createSession: vi.fn(),
+  renameSession: vi.fn(),
   killSession: vi.fn(),
   sessionArchive: vi.fn(),
   sessionCache: vi.fn(),
@@ -1184,6 +1185,44 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
     expect(attachment.reconnect).toHaveBeenCalledTimes(recovery_count);
     expect(screen.queryByRole("dialog", { name: "Switch tab" })).toBeNull();
+  });
+
+  it("keeps the confirmed session name when an earlier refresh finishes after the rename", async () => {
+    const { source } = newTabWorkspace();
+    api.renameSession.mockResolvedValueOnce({ ...source, name: "release-check" });
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local" });
+    await waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
+      expect.objectContaining({ command_id: COMMAND_IDS.renameSession, enabled: true }),
+    ]), expect.anything()));
+    const connect_count = attachment.connect.mock.calls.length;
+    let finish_refresh!: () => void;
+    api.inspectKnownSessions.mockImplementationOnce(() => new Promise((resolve) => {
+      finish_refresh = () => resolve([{ session_id: source.session_id, session: source, shell_state: null, error: null }]);
+    }));
+    nativeCommand(COMMAND_IDS.refreshSessions);
+    await waitFor(() => expect(finish_refresh).toBeTypeOf("function"));
+
+    nativeCommand(COMMAND_IDS.renameSession);
+    const dialog = await screen.findByRole("dialog", { name: "Rename Session" });
+    const input = within(dialog).getByRole("textbox", { name: "Session name" });
+    expect(input).toHaveProperty("value", source.name);
+    fireEvent.change(input, { target: { value: "release-check" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Rename$/ }));
+    await screen.findByRole("tab", { name: "release-check on local" });
+    await act(async () => finish_refresh());
+
+    expect(screen.getByRole("tab", { name: "release-check on local" })).toHaveProperty("ariaSelected", "true");
+    expect(screen.queryByRole("tab", { name: "source on local" })).toBeNull();
+    expect(api.renameSession).toHaveBeenCalledExactlyOnceWith({
+      target: { kind: "local" }, session_id: source.session_id, name: "release-check",
+    });
+    expect(attachment.connect).toHaveBeenCalledTimes(connect_count);
+    expect(attachment.detach).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.updateWorkspace).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      sessions: expect.arrayContaining([expect.objectContaining({ session_id: source.session_id, name: "release-check" })]),
+      active_tab: { kind: "session", host_id: "local", session_id: source.session_id },
+    })));
   });
 
   it("saves a remapped shortcut through quick input, updates labels, and restores it on restart", async () => {
@@ -2756,7 +2795,7 @@ describe("workspace-backed terminal page", () => {
     expect(api.updateHosts).not.toHaveBeenCalled();
     expect(api.updateWorkspace).toHaveBeenCalledTimes(saved_before);
     expect(screen.getByRole("button", { name: "Host settings for test" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "~/work on test" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "remembered on test" })).toBeTruthy();
   });
 
   it("deletes an unshared credential scope once when removing its only host", async () => {
@@ -2839,8 +2878,8 @@ describe("workspace-backed terminal page", () => {
     expect(connected.getAttribute("aria-description")).toContain("does not freshly verify remote responsiveness or terminal health");
     expect(connected.getAttribute("data-connected")).toBe("true");
     expect(screen.getByRole("button", { name: "Disconnect host test" })).toBeTruthy();
-    const connectedTab = screen.getByRole("tab", { name: "~/work on test" });
-    const otherTab = screen.getByRole("tab", { name: "~/work on unused" });
+    const connectedTab = screen.getByRole("tab", { name: "remembered on test" });
+    const otherTab = screen.getByRole("tab", { name: "remembered on unused" });
     expect(within(connectedTab).getByText("test")).toBeTruthy();
     expect(within(otherTab).getByText("unused")).toBeTruthy();
     expect(within(connectedTab).getByText("Saved")).toBeTruthy();
@@ -2919,7 +2958,7 @@ describe("workspace-backed terminal page", () => {
     expect(disconnected.getAttribute("aria-description")).toContain("manual disconnect");
     expect(disconnected.getAttribute("data-connected")).toBe("false");
     expect(screen.getByRole("button", { name: "~/work — remembered" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "~/work on test" })).toHaveProperty("ariaSelected", "true");
+    expect(screen.getByRole("tab", { name: "remembered on test" })).toHaveProperty("ariaSelected", "true");
     expect(api.updateWorkspace).toHaveBeenCalledTimes(savedBefore);
     expect(api.updateHosts).not.toHaveBeenCalled();
     expect(api.killSession).not.toHaveBeenCalled();
@@ -2974,7 +3013,7 @@ describe("workspace-backed terminal page", () => {
     expect(api.disconnectSshHost).toHaveBeenCalledExactlyOnceWith([restored.sessions[1].target]);
     expect(attachment.detach).not.toHaveBeenCalled();
     expect(attachment.cancelPendingConnection).toHaveBeenCalledExactlyOnceWith(restored.sessions[1]);
-    expect(screen.getByRole("tab", { name: "~/work on test" })).toHaveProperty("ariaSelected", "true");
+    expect(screen.getByRole("tab", { name: "remembered on test" })).toHaveProperty("ariaSelected", "true");
     expect(screen.getByRole("tab", { name: "other shell on unused" })).toBeTruthy();
     expect(api.updateHosts).not.toHaveBeenCalled();
     expect(api.updateWorkspace).not.toHaveBeenCalled();
@@ -3519,7 +3558,7 @@ describe("workspace-backed terminal page", () => {
       target: { kind: "local" }, working_directory: "/source",
     }));
     expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual([
-      "/first on local", "/source on local", "created-shell on local", "Saved task on Local", "/last on local",
+      "first on local", "source on local", "created-shell on local", "Saved task on Local", "last on local",
     ]);
     expect(screen.getByRole("tab", { name: "created-shell on local" }).getAttribute("aria-selected")).toBe("true");
     expect(disk.document.active_tab).toEqual({ kind: "session", host_id: "local", session_id: created.session_id });
@@ -3529,7 +3568,7 @@ describe("workspace-backed terminal page", () => {
     render(<TerminalPage />);
     await screen.findByRole("tab", { name: "created-shell on local" });
     expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual([
-      "/first on local", "/source on local", "created-shell on local", "Saved task on Local", "/last on local",
+      "first on local", "source on local", "created-shell on local", "Saved task on Local", "last on local",
     ]);
   });
 
@@ -3544,7 +3583,7 @@ describe("workspace-backed terminal page", () => {
     ]), expect.objectContaining({ commands: "Commands" })));
     nativeCommand(COMMAND_IDS.newTab);
     await waitFor(() => expect(api.createSession).toHaveBeenCalledOnce());
-    if (action === "switch") fireEvent.click(screen.getByRole("tab", { name: "/first on local" }));
+    if (action === "switch") fireEvent.click(screen.getByRole("tab", { name: "first on local" }));
     else fireEvent.click(screen.getByRole("button", { name: "Close source tab" }));
     await act(async () => finish(created));
     const created_tab = { kind: "session", host_id: "local", session_id: created.session_id };

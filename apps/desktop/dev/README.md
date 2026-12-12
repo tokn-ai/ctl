@@ -11,6 +11,9 @@ on reload. Terminal typing echoes input; it does not execute commands.
 Use `?view=tasks`, `?view=ports`, or `?view=vpn` to open the corresponding sidebar directly.
 Use `?workbench=orientation` to show saved tabs with the same working directory
 on the Development and Staging servers, alongside the live local shell.
+On Development server, open the `api` tab's context menu and choose
+**Rename Session**. The name `worker` already belongs to another session on
+that host. Renames and their validation stay in the sample workspace.
 Use `?workbench=notifications` to open a split local session with a truncated
 history warning on its **Build log** pane. Open **Notifications** and choose
 **Show pane** on **Earlier output unavailable** to focus the affected pane.

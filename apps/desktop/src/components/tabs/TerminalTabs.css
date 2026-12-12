@@ -87,6 +87,7 @@
 }
 
 .terminal-tab-host,
+.terminal-tab-name,
 .terminal-tab-path,
 .terminal-tab-command {
   min-width: 0;
@@ -97,6 +98,10 @@
 .terminal-tab-host {
   color: var(--host-color);
   opacity: 0.86;
+}
+
+.terminal-tab-title > .terminal-tab-command {
+  flex-shrink: 2;
 }
 
 .terminal-tab-status {
@@ -160,4 +165,20 @@
 
 .terminal-tabs button:focus-visible {
   outline-offset: -2px;
+}
+
+.control-popover-content.terminal-tab-actions {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  width: min(200px, calc(100vw - 16px));
+  padding: 4px;
+}
+
+.terminal-tab-actions > button {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
 }

@@ -1,10 +1,16 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, ViewLayout } from "../../lib/types";
 import { initialAttachmentState } from "../../features/attachment/attachmentState";
+import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { sessionKey } from "../../features/targets/targets";
 import { hostIdColor } from "../../features/workspace/hostColor";
 import { TerminalTabs } from "./TerminalTabs";
+import { WorkspaceTabs } from "./WorkspaceTabs";
+
+afterEach(cleanup);
 
 function session(id: string): SessionSummary {
   return {
@@ -53,7 +59,8 @@ describe("TerminalTabs", () => {
 
     expect(markup).toContain('aria-label="Workspace tabs"');
     expect(markup).toContain('aria-selected="true"');
-    expect(markup).toContain('aria-label="/workspace — cargo test on local"');
+    expect(markup).toContain('aria-label="second on local"');
+    expect(markup).toContain('class="terminal-tab-name"><bdi>second</bdi>');
     expect(markup).toContain(
       'class="terminal-tab-path"><bdi dir="ltr">/workspace</bdi>',
     );
@@ -66,8 +73,8 @@ describe("TerminalTabs", () => {
     const first = session("first");
     const homeRelativeState: ShellStateSummary = {
       ...shellState(),
-      cwd: "/Users/clouds/Projects/Agents",
-      cwd_display: "~/Projects/Agents",
+      cwd: "/home/operator/projects/client",
+      cwd_display: "~/projects/client",
     };
     const markup = renderToStaticMarkup(
       <TerminalTabs
@@ -83,9 +90,9 @@ describe("TerminalTabs", () => {
     );
 
     expect(markup).toContain(
-      'class="terminal-tab-path"><bdi dir="ltr">~/Projects/Agents</bdi>',
+      'class="terminal-tab-path"><bdi dir="ltr">~/projects/client</bdi>',
     );
-    expect(markup).not.toContain("Projects/Agents/~");
+    expect(markup).not.toContain("projects/client/~");
   });
 
   it.each([
@@ -183,8 +190,64 @@ describe("TerminalTabs", () => {
 
     expect(markup).toContain('aria-label="Fish session"');
     expect(markup).toContain('aria-label="2-pane session layout"');
-    expect(markup).toContain('aria-description="Fish session · Saved"');
-    expect(markup).toContain('aria-description="2-pane session layout · Saved"');
+    expect(markup).toContain('aria-description="Fish session · Saved · /workspace — cargo test"');
+    expect(markup).toContain('aria-description="2-pane session layout · Saved · /workspace — cargo test"');
     expect(markup).not.toContain('aria-label="Zsh session"');
+  });
+});
+
+describe("WorkspaceTabs session actions", () => {
+  function renderTabs() {
+    const local = session("shell");
+    const remote: SessionSummary = {
+      ...local,
+      target: { kind: "ssh", host_id: "builder", host_name: "Builder", destination: "builder" },
+    };
+    const execute_command = vi.fn();
+    render(<WorkspaceTabs
+      tabs={[local, remote]}
+      attachment_states={new Map()}
+      shellStates={new Map()}
+      activeSessionKey={sessionKey(local)}
+      hosts={[]}
+      tasks={[]}
+      task_tabs={[]}
+      sidebar_visible
+      palette_shortcut_label=""
+      switch_tab_shortcut_label=""
+      can_switch_tab
+      canCreate
+      on_toggle_sidebar={vi.fn()}
+      on_open_task={vi.fn()}
+      on_close_task={vi.fn()}
+      execute_command={execute_command}
+    />);
+    return { remote, execute_command };
+  }
+
+  it("renames a same-named background tab by its exact session key", () => {
+    const { remote, execute_command } = renderTabs();
+    const tab = screen.getByRole("tab", { name: "shell on Builder", selected: false });
+    fireEvent.contextMenu(tab);
+    const actions = within(screen.getByRole("menu", { name: "Actions for shell" }));
+    const rename = actions.getByRole("menuitem", { name: "Rename Session" });
+    expect(document.activeElement).toBe(rename);
+    fireEvent.click(rename);
+    expect(execute_command).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.renameSession, { session_key: sessionKey(remote) });
+    expect(screen.getByRole("tab", { name: "shell on local" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("opens tab actions from the keyboard and returns focus on Escape", () => {
+    const { execute_command } = renderTabs();
+    const tab = screen.getByRole("tab", { name: "shell on Builder" });
+    tab.focus();
+    fireEvent.keyDown(tab, { key: "F10", shiftKey: true });
+    const action = screen.getByRole("menuitem", { name: "Rename Session" });
+    expect(document.activeElement).toBe(action);
+    fireEvent.keyDown(action, { key: "Escape" });
+    expect(document.activeElement).toBe(tab);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(execute_command).not.toHaveBeenCalled();
   });
 });

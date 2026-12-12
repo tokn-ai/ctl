@@ -12,6 +12,7 @@ export const COMMAND_IDS = {
   addRoutedHost: "host.add_with_gateways",
   addExistingSession: "session.add_existing",
   forgetSession: "session.forget",
+  renameSession: "session.rename",
   newShell: "session.new_shell",
   newTab: "tab.new_shell_here",
   refreshSessions: "session.refresh",

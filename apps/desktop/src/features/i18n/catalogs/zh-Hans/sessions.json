@@ -675,6 +675,7 @@
   "tabs.close_task_hint": "关闭视图，任务继续运行",
   "tabs.new_tab": "在当前文件夹中新建标签页",
   "tabs.select_label": "{host} 上的 {title}",
+  "tabs.session_actions": "{name} 的操作",
   "tabs.status_connecting": "正在连接",
   "tabs.status_disconnected": "已断开",
   "tabs.status_ended": "已结束",
@@ -706,5 +707,13 @@
   "terminal.latest_output": "最新输出",
   "terminal.new_output": "有新输出",
   "terminal.return_to_latest_output": "返回最新输出",
-  "terminal.return_to_new_output": "有新输出。返回最新输出"
+  "terminal.return_to_new_output": "有新输出。返回最新输出",
+  "session.rename_action": "重命名",
+  "session.rename_invalid_name": "请输入 1 至 64 个字符。可用 ASCII 字母、数字、句点、下划线或连字符。",
+  "session.rename_managed": "此会话由任务管理。",
+  "session.rename_name": "会话名称",
+  "session.rename_name_taken": "此主机上已有同名会话。",
+  "session.rename_unavailable": "此会话已无法重命名。",
+  "session.rename_unsupported": "请更新此主机上的 ctmuxd 以重命名会话。",
+  "session.renaming": "正在重命名会话…"
 }

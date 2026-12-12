@@ -12,6 +12,7 @@
   "host.add_with_gateways",
   "session.add_existing",
   "session.forget",
+  "session.rename",
   "session.new_shell",
   "tab.new_shell_here",
   "session.refresh",

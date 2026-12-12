@@ -28,6 +28,7 @@ import { PortForwardingDialog } from "../components/sessions/PortForwardingDialo
 import { PortForwardingSidebar } from "../components/portForwarding/PortForwardingSidebar";
 import { AddExistingSessionFlow } from "../components/sessions/AddExistingSessionFlow";
 import { NewShellFlow } from "../components/sessions/NewShellFlow";
+import { RenameSessionDialog } from "../components/sessions/RenameSessionDialog";
 import { hostSelectorChoices } from "../components/sessions/hostChoices";
 import { useWorkspace } from "../features/workspace/useWorkspace";
 import { useWorkspaceConnections } from "../features/workspace/useWorkspaceConnections";
@@ -90,6 +91,7 @@ import {
   SessionListRefreshGuard,
   prependSession,
   removeSession,
+  updateSessionName,
 } from "../features/sessions/sessionListState";
 import { mergeSessionObservation } from "../features/sessions/sessionObservation";
 import { sessionShellStatePresentation, useSessionAttachmentObservations } from "../features/sessions/useSessionAttachmentObservations";
@@ -119,6 +121,7 @@ import { displayWorkingDirectory } from "../lib/shellState";
 import {
   sessionCache,
   createSession,
+  renameSession,
   disconnectSshHost,
   killSession,
   inspectKnownSessions,
@@ -284,6 +287,8 @@ function TerminalWorkbench() {
   const [pendingForget, setPendingForget] = useState<SessionSummary | null>(
     null,
   );
+  const [pending_rename, setPendingRename] = useState<SessionSummary | null>(null);
+  const renaming_ref = useRef(false);
   const [hostFlow, publishHostFlow] = useState<HostFlow | null>(null);
   const hostFlowRef = useRef<HostFlow | null>(null);
   const setHostFlow = useCallback((flow: HostFlow | null) => {
@@ -364,7 +369,7 @@ function TerminalWorkbench() {
     return () => target.kind !== "local" || epoch === daemonEpochRef.current;
   }, []);
   workspace.closeBlockedRef.current = () =>
-    creatingRef.current || restartingDaemonRef.current || taskWorkspace.busy;
+    creatingRef.current || renaming_ref.current || restartingDaemonRef.current || taskWorkspace.busy;
 
   const updatePortForwards = useCallback(
     (
@@ -1562,6 +1567,23 @@ function TerminalWorkbench() {
   const addCommands = (...definitions: LocalizedCommand[]) => {
     commands.push(...definitions.map((definition) => localizeCommand(locale, definition)));
   };
+  addCommands({
+    id: COMMAND_IDS.renameSession,
+    category: message("command.category_sessions"),
+    title: message("command.rename_session"),
+    keywords: ["session", "tab", "name"],
+    enabled: renameCandidate() !== null,
+    keybinding: keybindings.bindings.get(COMMAND_IDS.renameSession),
+    focusTerminalAfterRun: false,
+    isEnabled: (args) => renameCandidate(args.session_key) !== null,
+    run: (args) => {
+      const session = renameCandidate(args?.session_key);
+      if (session) {
+        if (!paletteOpen) rememberQuickNavigationOrigin();
+        setPendingRename(session);
+      }
+    },
+  });
   const can_switch_tab = workspace.ready && !workspace.closing &&
     !daemonRestartBlocksInteractions() && tabs.length + workspace.task_tabs.length > 1;
   addCommands({
@@ -1752,6 +1774,7 @@ function TerminalWorkbench() {
     keybindingsOpen ||
     newShellOpen ||
     importOpen ||
+    pending_rename !== null ||
     pendingForget !== null ||
     hostFlow !== null ||
     addHostOpen || connectHostOpen || methodDraft !== null || hostSettingsId !== null ||
@@ -1836,6 +1859,49 @@ function TerminalWorkbench() {
     if (!utility_page) requestAnimationFrame(() => renderer?.focus());
   }
 
+  function renameCandidate(key = activeTabKeyRef.current) {
+    if (!key || !workspace.ready || workspace.isClosing() || daemonRestartBlocksInteractions()) return null;
+    const current = workspace.viewRef.current;
+    const session = current.tabs.find((item) => sessionKey(item) === key)
+      ?? current.sessions.find((item) => sessionKey(item) === key);
+    if (!session || session.status === "exited" || session.status === "missing" ||
+        hostConnections.isPaused(session.target)) return null;
+    return session;
+  }
+
+  async function submitSessionRename(original: SessionSummary, name: string) {
+    const key = sessionKey(original);
+    const session = renameCandidate(key);
+    if (!session || !sameSshEndpoint(original.target, session.target)) {
+      throw new LocalizedError("session.rename_unavailable");
+    }
+    const isCurrent = captureDaemonOperation(session.target);
+    renaming_ref.current = true;
+    try {
+      const confirmed = await renameSession({ target: session.target, session_id: session.session_id, name });
+      const current = renameCandidate(key);
+      if (!isCurrent() || !current || !sameSshEndpoint(session.target, current.target) ||
+          sessionKey(confirmed) !== key) {
+        throw new LocalizedError("session.rename_unavailable");
+      }
+      // Inspections started before the daemon confirmed the rename may still
+      // carry the old name. Update both workspace projections by the same ID.
+      refreshGuardRef.current.recordMutation();
+      setSessions((items) => {
+        const next = updateSessionName(items, key, confirmed.name);
+        sessionsRef.current = next;
+        return next;
+      });
+      setTabs((items) => {
+        const next = updateSessionName(items, key, confirmed.name);
+        tabsRef.current = next;
+        return next;
+      });
+    } finally {
+      renaming_ref.current = false;
+    }
+  }
+
   function rememberQuickNavigationOrigin() {
     const focused = document.activeElement;
     quick_navigation_origin.current = focused instanceof HTMLElement && focused !== document.body ? focused : null;
@@ -1843,6 +1909,10 @@ function TerminalWorkbench() {
 
   function dismissRecentTabs() {
     setRecentTabsOpen(false);
+    restoreQuickNavigationOrigin();
+  }
+
+  function restoreQuickNavigationOrigin() {
     const origin = quick_navigation_origin.current;
     quick_navigation_origin.current = null;
     requestAnimationFrame(() => {
@@ -2109,7 +2179,7 @@ function TerminalWorkbench() {
             inert={dialogOpen || quick_navigation_open || workspace.closing}
           >
             {workspace.saving ? <span className="status-item" role="status">{t("shell.workspace_saving")}</span> : null}
-            {workspace.close_blocked && (creating || restartingDaemon || taskWorkspace.busy) ? <span className="status-item" role="status">{t("shell.wait_before_close")}</span> : null}
+            {workspace.close_blocked && (creating || renaming_ref.current || restartingDaemon || taskWorkspace.busy) ? <span className="status-item" role="status">{t("shell.wait_before_close")}</span> : null}
             {restartingDaemon || taskWorkspace.daemonStatus === "restarting" ? <span className="status-item" role="status">{restartingDaemon ? t("shell.restarting_daemon") : t("tasks.daemon_restarting")}</span> : null}
             <div className="status-terminal-controls" hidden={!!utility_page || (!!taskWorkspace.active && !(taskWorkspace.activeTask?.definition.execution_mode === "interactive" && taskWorkspace.activeTask.active_run))}>
               <div ref={setPaneControlsHost} />
@@ -2202,6 +2272,16 @@ function TerminalWorkbench() {
             onConnectionChange={hostConnections.connectionChanged}
             onAdd={importSession}
             onClose={() => setImportOpen(false)}
+          />
+        ) : pending_rename ? (
+          <RenameSessionDialog
+            key={sessionKey(pending_rename)}
+            session={pending_rename}
+            on_rename={(name) => submitSessionRename(pending_rename, name)}
+            on_close={() => {
+              setPendingRename(null);
+              restoreQuickNavigationOrigin();
+            }}
           />
         ) : pendingForget ? (
           <QuickInput

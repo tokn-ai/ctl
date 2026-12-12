@@ -24,6 +24,7 @@ import type {
   KillSessionRequest,
   OpenAttachmentRequest,
   OpenAttachmentResponse,
+  RenameSessionRequest,
   RestartLocalDaemonResponse,
   SaveSshConfigHostResponse,
   SessionListResponse,
@@ -538,6 +539,11 @@ export async function createSession(
 
 export async function killSession(request: KillSessionRequest): Promise<void> {
   await invoke("kill_session", { request });
+}
+
+export async function renameSession(request: RenameSessionRequest): Promise<SessionSummary> {
+  const session = await invoke<SessionSummary>("rename_session", { request });
+  return { ...session, target: request.target };
 }
 
 export async function restartLocalDaemon(): Promise<RestartLocalDaemonResponse> {

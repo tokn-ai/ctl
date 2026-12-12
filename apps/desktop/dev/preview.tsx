@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { Channel, InvokeArgs } from "@tauri-apps/api/core";
+import { targetKey } from "../src/features/targets/targets";
 import type {
   AttachmentEvent,
   AttachmentIdRequest,
@@ -21,6 +22,7 @@ import type {
   LocalPortForward,
   OpenAttachmentRequest,
   PortForwardStatus,
+  RenameSessionRequest,
   SavedTaskDefinition,
   SessionSummary,
   TaskDefinition,
@@ -64,7 +66,7 @@ const params = new URLSearchParams(location.search);
 const view_param = params.get("view");
 const initial_view = view_param === "tasks" || view_param === "ports" || view_param === "vpn" ? view_param : "sessions";
 const workbench = params.get("workbench");
-const split_view = workbench === "notifications" || workbench === "find" ? previewSplitView : null;
+let split_view = workbench === "notifications" || workbench === "find" ? previewSplitView : null;
 const about_param = new URLSearchParams(location.search).get("about");
 const credentials_param = new URLSearchParams(location.search).get("credentials");
 let credentials = previewCredentials();
@@ -564,6 +566,30 @@ mockIPC((command, payload) => {
       const session: SessionSummary = { target, terminal_size, session_id: `sample-shell-${++revision}`, name: "zsh", status: "running", next_sequence: "0" };
       sessions.push(session);
       return session;
+    }
+    case "rename_session": {
+      const { target, session_id, name } = request<RenameSessionRequest>(payload);
+      const host_key = targetKey(target);
+      const host_sessions = sessions.filter((session) => targetKey(session.target) === host_key);
+      const session = host_sessions.find((candidate) => candidate.session_id === session_id);
+      if (!session) throw { code: "session_not_found", message: "No sample session matches that ID on this host." };
+      if (!name.length || name.length > 64) throw {
+        code: "invalid_session_name", message: "Session names must contain between 1 and 64 bytes.",
+      };
+      if (/[^A-Za-z0-9_.-]/.test(name)) throw {
+        code: "invalid_session_name", message: "Session names may contain only ASCII letters, digits, '-', '_', and '.'.",
+      };
+      if (host_sessions.some((candidate) => candidate.session_id !== session_id && candidate.name === name)) throw {
+        code: "session_already_exists", message: `A session named ${name} already exists on this host.`,
+      };
+      session.name = name;
+      for (const { session: attached } of attachments.values()) {
+        if (attached.session_id === session_id && targetKey(attached.target) === host_key) attached.name = name;
+      }
+      if (host_key === "local" && split_view?.session_id === session_id && split_view.session_name !== name) {
+        split_view = { ...split_view, session_name: name, revision: String(++revision) };
+      }
+      return structuredClone(session);
     }
     case "kill_session": {
       const { session_id } = request<{ session_id: string }>(payload);

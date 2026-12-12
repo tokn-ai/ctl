@@ -975,6 +975,12 @@ export interface KillSessionRequest {
   session_id: string;
 }
 
+export interface RenameSessionRequest {
+  target: ConnectionTarget;
+  session_id: string;
+  name: string;
+}
+
 export interface RestartLocalDaemonResponse {
   terminated_sessions: number;
 }

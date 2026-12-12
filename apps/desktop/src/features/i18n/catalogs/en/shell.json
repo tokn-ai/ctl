@@ -23,6 +23,7 @@
   "command.category_tasks": "Tasks",
   "command.category_terminal": "Terminal",
   "command.category_view": "View",
+  "command.rename_session": "Rename Session",
   "command.category_workspace": "Workspace",
   "command.close_shell_dialog": "Close the new-shell dialog before restarting ctmuxd.",
   "command.configure_shortcuts": "Configure Keyboard Shortcuts",

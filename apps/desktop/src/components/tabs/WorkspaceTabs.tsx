@@ -102,6 +102,7 @@ export function WorkspaceTabs({
     on_close_extra={on_close_task}
     onSelect={(session) => execute_command(COMMAND_IDS.selectSession, { session_key: sessionKey(session) })}
     onClose={(session) => execute_command(COMMAND_IDS.disconnect, { session_key: sessionKey(session) })}
+    on_rename={(session) => execute_command(COMMAND_IDS.renameSession, { session_key: sessionKey(session) })}
     onCreate={() => execute_command(COMMAND_IDS.newTab)}
   />;
 }

@@ -711,6 +711,7 @@
   "terminal.find_close": "关闭查找",
   "terminal.find_label": "在终端中查找",
   "terminal.find_match_case": "区分大小写",
+  "terminal.find_match_word": "全字匹配",
   "terminal.find_next": "下一个匹配项",
   "terminal.find_no_matches": "没有匹配项",
   "terminal.find_previous": "上一个匹配项",

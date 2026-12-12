@@ -6,10 +6,12 @@ export function TerminalFind({ renderer, on_dismiss }: {
   renderer: XtermRenderer;
   on_dismiss(): void;
 }) {
-  const [query, setQuery] = useState(() => ({ term: renderer.getFindSelection(), case_sensitive: false }));
+  const [query, setQuery] = useState(() => ({
+    term: renderer.getFindSelection(), case_sensitive: false, whole_word: false,
+  }));
   const result = useSyncExternalStore(renderer.subscribeFind, renderer.getFindStatus);
   useLayoutEffect(() => {
-    renderer.find(query.term, query.case_sensitive);
+    renderer.find(query);
   }, [renderer, query]);
   useLayoutEffect(() => () => renderer.clearFind(), [renderer]);
 

@@ -106,16 +106,31 @@
   background: var(--selection);
 }
 
-.terminal-find-bar .terminal-find-case {
+.terminal-find-bar .terminal-find-option {
   height: 24px;
   font-size: 12px;
   font-weight: 600;
 }
 
-.terminal-find-bar .terminal-find-case[aria-pressed="true"] {
+.terminal-find-bar .terminal-find-option[aria-pressed="true"] {
   color: var(--accent-strong);
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.terminal-find-word {
+  position: relative;
+  padding: 0 2px 2px;
+  line-height: 1;
+}
+
+.terminal-find-word::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  border: 1px solid currentColor;
+  border-top: 0;
 }
 
 .terminal-find-controls button:disabled {

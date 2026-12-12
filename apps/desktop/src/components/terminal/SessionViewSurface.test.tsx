@@ -217,14 +217,16 @@ describe("session compositor", () => {
     expect(second.closest(".view-pane")?.contains(field)).toBe(true);
     expect(field.value).toBe("selected");
     expect([field.selectionStart, field.selectionEnd]).toEqual([0, field.value.length]);
-    expect(secondary_renderer.find).toHaveBeenCalledWith("selected", false);
+    expect(secondary_renderer.find).toHaveBeenCalledWith({ term: "selected", case_sensitive: false, whole_word: false });
     expect(renderer.getFindSelection).not.toHaveBeenCalled();
     fireEvent.change(field, { target: { value: "Match" } });
-    expect(secondary_renderer.find).toHaveBeenLastCalledWith("Match", false);
+    expect(secondary_renderer.find).toHaveBeenLastCalledWith({ term: "Match", case_sensitive: false, whole_word: false });
     fireEvent.click(screen.getByRole("button", { name: "Match case", pressed: false }));
-    expect(secondary_renderer.find).toHaveBeenLastCalledWith("Match", true);
+    expect(secondary_renderer.find).toHaveBeenLastCalledWith({ term: "Match", case_sensitive: true, whole_word: false });
+    fireEvent.click(screen.getByRole("button", { name: "Match whole word", pressed: false }));
+    expect(secondary_renderer.find).toHaveBeenLastCalledWith({ term: "Match", case_sensitive: true, whole_word: true });
     fireEvent.change(field, { target: { value: "MatchA" } });
-    expect(secondary_renderer.find).toHaveBeenLastCalledWith("MatchA", true);
+    expect(secondary_renderer.find).toHaveBeenLastCalledWith({ term: "MatchA", case_sensitive: true, whole_word: true });
     expect(openFind().value).toBe("MatchA");
     expect(secondary_renderer.getFindSelection).toHaveBeenCalledOnce();
     expect(renderer.find).not.toHaveBeenCalled();
@@ -236,18 +238,19 @@ describe("session compositor", () => {
 
     const primary_field = openFind();
     expect(primary_field.value).toBe("");
+    expect(screen.getByRole("button", { name: "Match whole word", pressed: false })).toBeTruthy();
     fireEvent.change(primary_field, { target: { value: "Root" } });
-    expect(renderer.find).toHaveBeenLastCalledWith("Root", false);
+    expect(renderer.find).toHaveBeenLastCalledWith({ term: "Root", case_sensitive: false, whole_word: false });
     fireEvent.click(screen.getByRole("button", { name: "Match case", pressed: false }));
-    expect(renderer.find).toHaveBeenLastCalledWith("Root", true);
+    expect(renderer.find).toHaveBeenLastCalledWith({ term: "Root", case_sensitive: true, whole_word: false });
     fireEvent.keyDown(primary_field, { key: "Escape" });
     expect(renderer.clearFind).toHaveBeenCalledOnce();
 
     const reopened = openFind();
     expect(reopened.value).toBe("");
     fireEvent.change(reopened, { target: { value: "Root" } });
-    expect(renderer.find).toHaveBeenLastCalledWith("Root", false);
-    expect(secondary_renderer.find).toHaveBeenLastCalledWith("MatchA", true);
+    expect(renderer.find).toHaveBeenLastCalledWith({ term: "Root", case_sensitive: false, whole_word: false });
+    expect(secondary_renderer.find).toHaveBeenLastCalledWith({ term: "MatchA", case_sensitive: true, whole_word: true });
   });
 
   it("reveals the focused split's offscreen cursor and restores focus on return to latest output", async () => {

@@ -9,7 +9,7 @@ import { terminalHistoryBytes } from "./historyBytes";
 import { translate, type Locale } from "../i18n/messages";
 import { installTerminalLinks } from "./terminalLinks";
 import { AT_LATEST_OUTPUT, LatestOutput, type LatestOutputStatus } from "./latestOutput";
-import { TerminalFind } from "./terminalFind";
+import { TerminalFind, type TerminalFindQuery } from "./terminalFind";
 import {
   TerminalPresenter,
   type ProposedDimensions,
@@ -126,13 +126,13 @@ export class XtermRenderer {
     // Rectangular selections can include line breaks even across soft wraps.
     return /[\r\n]/.test(text) ? "" : text;
   }
-  find(query: string, case_sensitive = false): void {
+  find(query: TerminalFindQuery): void {
     if (this.disposed) return;
     this.terminalFind.setTerminal(this.active ? this.adapters.get(this.active.container) ?? null : null);
-    this.terminalFind.find(query, case_sensitive);
+    this.terminalFind.find(query);
   }
   navigateFind(direction: 1 | -1): void { this.terminalFind.navigate(direction); }
-  clearFind(): void { this.terminalFind.find(""); }
+  clearFind(): void { this.terminalFind.find({ term: "" }); }
   getLatestOutputStatus = (): LatestOutputStatus => this.latest_output_status;
   subscribeLatestOutput = (listener: () => void): (() => void) => {
     if (this.disposed) return () => undefined;

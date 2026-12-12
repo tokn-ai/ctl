@@ -2,6 +2,14 @@ import type { IBuffer, IBufferLine, IBufferRange, IDisposable, IMarker, Terminal
 
 export const FIND_REVEAL_EVENT = "ctmux-find-reveal";
 
+export interface TerminalFindQuery {
+  term: string;
+  case_sensitive?: boolean;
+  whole_word?: boolean;
+}
+
+const EMPTY_QUERY = { term: "", case_sensitive: false, whole_word: false };
+
 export interface TerminalFindStatus {
   total: number;
   current: number;
@@ -118,7 +126,14 @@ function textCells(
   return { text, start: (index) => starts[index], end: (index) => ends[index] };
 }
 
-function scanRow(scan: Scan, row: number, shift: number, query: string, case_sensitive: boolean): void {
+function wholeWord(text: string, first: number, end: number): boolean {
+  // Two UTF-16 units on each side include a full neighboring code point.
+  return !/[\p{L}\p{M}\p{N}_]$/u.test(text.slice(Math.max(0, first - 2), first)) &&
+    !/^[\p{L}\p{M}\p{N}_]/u.test(text.slice(end, end + 2));
+}
+
+function scanRow(scan: Scan, row: number, shift: number, query: Required<TerminalFindQuery>): void {
+  const { term, case_sensitive, whole_word } = query;
   const { buffer, columns } = scan.index;
   const line = buffer.getLine(row + shift);
   if (!line?.isWrapped) {
@@ -135,9 +150,15 @@ function scanRow(scan: Scan, row: number, shift: number, query: string, case_sen
   const text = (overlap?.text ?? "") + cells.text;
   const start = (index: number) => index < previous_length ? overlap!.start(index) : cells.start(index - previous_length);
   const end = (index: number) => index < previous_length ? overlap!.end(index) : cells.end(index - previous_length);
-  for (let index = text.indexOf(query); index >= 0; index = text.indexOf(query, index + 1)) {
+  // On a soft wrap the next row decides whether a word ends at the margin.
+  // Revisit that one possible match, skipping hits already checked in the overlap.
+  const from = Math.max(0, previous_length - term.length);
+  for (let index = text.indexOf(term, from); index >= 0; index = text.indexOf(term, index + 1)) {
+    const after = index + term.length;
+    if (whole_word && next?.isWrapped && after === text.length) break;
+    if (whole_word && !wholeWord(text, index, after)) continue;
     const first = start(index);
-    const last = end(index + query.length - 1);
+    const last = end(after - 1);
     // Different UTF-16 positions can identify the same combined xterm cell.
     const previous = scan.matches.length - 1;
     if (previous < 0 || scan.matches.start(previous) !== first || scan.matches.end(previous) !== last)
@@ -145,8 +166,9 @@ function scanRow(scan: Scan, row: number, shift: number, query: string, case_sen
   }
 
   scan.overlap = null;
-  if (query.length <= 1 || !next?.isWrapped) return;
-  const carry = Math.max(0, text.length - (query.length - 1));
+  const overlap_length = whole_word ? term.length + 2 : term.length - 1;
+  if (!overlap_length || !next?.isWrapped) return;
+  const carry = Math.max(0, text.length - overlap_length);
   const starts: number[] = [];
   const ends: number[] = [];
   for (let index = carry; index < text.length; index++) {
@@ -158,8 +180,7 @@ function scanRow(scan: Scan, row: number, shift: number, query: string, case_sen
 
 export class TerminalFind {
   private terminal: Terminal | null = null;
-  private query = "";
-  private case_sensitive = false;
+  private query = EMPTY_QUERY;
   private status = EMPTY_STATUS;
   private readonly listeners = new Set<(status: TerminalFindStatus) => void>();
   private index: SearchIndex | null = null;
@@ -184,22 +205,21 @@ export class TerminalFind {
     if (terminal === this.terminal) return;
     this.reset();
     this.terminal = terminal;
-    if (this.query && terminal) this.start();
+    if (this.query.term && terminal) this.start();
     else this.publish(EMPTY_STATUS);
   }
 
-  find(query: string, case_sensitive = false): void {
-    const next = normalizeForSearch(query, case_sensitive);
-    if (next === this.query && case_sensitive === this.case_sensitive) return;
+  find({ term, case_sensitive = false, whole_word = false }: TerminalFindQuery): void {
+    const next = normalizeForSearch(term, case_sensitive);
+    if (next === this.query.term && case_sensitive === this.query.case_sensitive && whole_word === this.query.whole_word) return;
     this.reset();
-    this.query = next;
-    this.case_sensitive = case_sensitive;
+    this.query = { term: next, case_sensitive, whole_word };
     if (next && this.terminal) this.start();
     else this.publish(EMPTY_STATUS);
   }
 
   changed(terminal: Terminal, resize = false): void {
-    if (terminal !== this.terminal || !this.query) return;
+    if (terminal !== this.terminal || !this.query.term) return;
     if (resize) {
       this.reset();
       this.start();
@@ -220,7 +240,7 @@ export class TerminalFind {
 
   dispose(): void {
     this.reset();
-    this.query = "";
+    this.query = EMPTY_QUERY;
     this.terminal = null;
     this.listeners.clear();
     this.status = EMPTY_STATUS;
@@ -287,7 +307,7 @@ export class TerminalFind {
   }
 
   private advance(): void {
-    if (!this.terminal || !this.query) return;
+    if (!this.terminal || !this.query.term) return;
     if (!this.scan) {
       let shift = this.index ? this.shift(this.index) : null;
       if (shift === null) this.discardIndex();
@@ -317,7 +337,7 @@ export class TerminalFind {
     const deadline = performance.now() + SLICE_MS;
     const end = Math.min(scan.end, scan.next + SLICE_ROWS);
     while (scan.next < end) {
-      scanRow(scan, scan.next++, shift, this.query, this.case_sensitive);
+      scanRow(scan, scan.next++, shift, this.query);
       if (performance.now() >= deadline) break;
     }
     if (scan.next < scan.end) {

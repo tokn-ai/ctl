@@ -1,18 +1,14 @@
 import { useLayoutEffect, useRef } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
+import type { TerminalFindQuery, TerminalFindStatus } from "../../features/terminal/terminalFind";
 import { Icon } from "../ui/Icon";
 import "./TerminalFindBar.css";
 
-interface FindQuery {
-  term: string;
-  case_sensitive: boolean;
-}
-
 interface TerminalFindBarProps {
-  query: FindQuery;
-  result: { total: number; current: number; searching: boolean };
-  on_query_change(query: FindQuery): void;
+  query: Required<TerminalFindQuery>;
+  result: TerminalFindStatus;
+  on_query_change(query: Required<TerminalFindQuery>): void;
   on_previous(): void;
   on_next(): void;
   on_close(): void;
@@ -27,10 +23,9 @@ export function TerminalFindBar({
     input.current?.focus({ preventScroll: true });
     input.current?.select();
   }, []);
-  const { term, case_sensitive } = query;
+  const { term } = query;
   const { total, current, searching } = result;
   const label = t("terminal.find_label");
-  const case_label = t("terminal.find_match_case");
   const previous_label = t("terminal.find_previous");
   const next_label = t("terminal.find_next");
   const close_label = t("terminal.find_close");
@@ -41,6 +36,20 @@ export function TerminalFindBar({
     else if (!total) status = t("terminal.find_no_matches");
     else if (current > 0) status = t("terminal.find_result_count", { current, total });
     else status = t("terminal.find_total_matches", { total });
+  }
+
+  function option(key: "case_sensitive" | "whole_word", label: string) {
+    return <button
+      className="terminal-find-option"
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-pressed={query[key]}
+      onClick={(event) => {
+        on_query_change({ ...query, [key]: !query[key] });
+        if (event.detail > 0) input.current?.focus({ preventScroll: true });
+      }}
+    >{key === "case_sensitive" ? "Aa" : <span className="terminal-find-word">ab</span>}</button>;
   }
 
   return (
@@ -81,17 +90,8 @@ export function TerminalFindBar({
           autoCorrect="off"
           spellCheck={false}
         />
-        <button
-          className="terminal-find-case"
-          type="button"
-          aria-label={case_label}
-          title={case_label}
-          aria-pressed={case_sensitive}
-          onClick={(event) => {
-            on_query_change({ ...query, case_sensitive: !case_sensitive });
-            if (event.detail > 0) input.current?.focus({ preventScroll: true });
-          }}
-        >Aa</button>
+        {option("case_sensitive", t("terminal.find_match_case"))}
+        {option("whole_word", t("terminal.find_match_word"))}
       </div>
       <div className="terminal-find-controls">
         <span className="terminal-find-result" role="status" aria-atomic="true" title={status || undefined}>{status}</span>

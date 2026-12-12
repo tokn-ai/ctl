@@ -9,7 +9,7 @@ afterEach(cleanup);
 
 function findProps() {
   return {
-    query: { term: "cache miss", case_sensitive: false },
+    query: { term: "cache miss", case_sensitive: false, whole_word: false },
     result: { total: 4, current: 2, searching: false },
     on_query_change: vi.fn(),
     on_previous: vi.fn(),
@@ -24,13 +24,13 @@ describe("TerminalFindBar", () => {
     const user = userEvent.setup();
     render(<TerminalFindBar {...props} />);
     await user.paste(" task-42 ");
-    expect(props.on_query_change).toHaveBeenCalledExactlyOnceWith({ term: " task-42 ", case_sensitive: false });
+    expect(props.on_query_change).toHaveBeenCalledExactlyOnceWith({ term: " task-42 ", case_sensitive: false, whole_word: false });
   });
 
   it("focuses a local search input and sends the exact typed term to its owner", async () => {
     const props = findProps();
     function ControlledFindBar() {
-      const [query, setQuery] = useState({ term: "", case_sensitive: false });
+      const [query, setQuery] = useState({ term: "", case_sensitive: false, whole_word: false });
       return <TerminalFindBar {...props} query={query} result={{ total: 0, current: 0, searching: true }} on_query_change={(value) => {
         props.on_query_change(value);
         setQuery(value);
@@ -45,7 +45,7 @@ describe("TerminalFindBar", () => {
 
     await userEvent.setup().type(input, " cache miss");
     expect(input.value).toBe(" cache miss");
-    expect(props.on_query_change).toHaveBeenLastCalledWith({ term: " cache miss", case_sensitive: false });
+    expect(props.on_query_change).toHaveBeenLastCalledWith({ term: " cache miss", case_sensitive: false, whole_word: false });
     expect(bar.getByRole("status").textContent).toBe("Searching…");
   });
 
@@ -115,13 +115,14 @@ describe("TerminalFindBar", () => {
     const props = findProps();
     render(<TerminalFindBar {...props} />);
     const user = userEvent.setup();
-    for (const name of ["Match case", "Previous match", "Next match", "Close find"]) {
+    for (const name of ["Match case", "Match whole word", "Previous match", "Next match", "Close find"]) {
       const button = screen.getByRole("button", { name });
       await user.tab();
       expect(document.activeElement).toBe(button);
       await user.keyboard("{Enter}");
     }
     expect(props.on_query_change).toHaveBeenCalledWith({ ...props.query, case_sensitive: true });
+    expect(props.on_query_change).toHaveBeenCalledWith({ ...props.query, whole_word: true });
     expect(props.on_previous).toHaveBeenCalledOnce();
     expect(props.on_next).toHaveBeenCalledOnce();
     expect(props.on_close).toHaveBeenCalledOnce();

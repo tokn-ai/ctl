@@ -6,7 +6,7 @@ import { sessionKey, targetLabel } from "../../features/targets/targets";
 import { displayWorkingDirectory } from "../../lib/shellState";
 import type { SessionSummary, ShellStateSummary, WorkspaceHost } from "../../lib/types";
 import { Icon } from "../ui/Icon";
-import "./EmptyWorkspace.css";
+import "./WorkspaceStart.css";
 
 interface EmptyWorkspaceProps {
   sessions: readonly SessionSummary[];
@@ -26,10 +26,10 @@ export function EmptyWorkspace({ sessions, hosts, shell_states, dispatcher }: Em
       (!target.unavailable && hosts_by_id.get(target.host_id ?? "")?.source !== "unavailable")));
 
   return (
-    <section className="empty-workspace" aria-labelledby={title_id}>
-      <div className="empty-workspace-content">
+    <section className="workspace-start empty-workspace" aria-labelledby={title_id}>
+      <div className="workspace-start-content">
         <h2 id={title_id}><Icon name="terminal" size={25} />{t("workspace.empty_title")}</h2>
-        <div className="empty-workspace-actions">
+        <div className="workspace-start-actions">
           <button type="button" className="button-primary"
             disabled={!dispatcher.canExecute(COMMAND_IDS.newShell)} onClick={() => dispatcher.execute(COMMAND_IDS.newShell)}>
             <Icon name="plus" />{t("command.new_shell")}

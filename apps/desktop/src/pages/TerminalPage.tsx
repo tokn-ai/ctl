@@ -61,6 +61,8 @@ import { WorkspaceTabs } from "../components/tabs/WorkspaceTabs";
 import { RecentTabSwitcher } from "../components/tabs/RecentTabSwitcher";
 import { TerminalWorkspaceCanvas } from "../components/terminal/TerminalWorkspaceCanvas";
 import { EmptyWorkspace } from "../components/terminal/EmptyWorkspace";
+import { SavedSession } from "../components/terminal/SavedSession";
+import { terminalTabStatus } from "../features/tabs/terminalTabStatus";
 import { TerminalControls } from "../components/terminal/TerminalControls";
 import { useResizeControl, useResizeWithWindow } from "../features/attachment/useResizeControl";
 import { useSessionAttachments } from "../features/attachment/useSessionAttachments";
@@ -882,7 +884,7 @@ function TerminalWorkbench() {
     closing: workspace.closing,
     tabs,
     active_tab_key: activeTabKey,
-    activateTab,
+    activateTab: (session) => activateTab(session, { exact_session_id: true }),
     refreshHost: refresh,
     canConnect: (target) => !hostConnections.isPaused(target),
   });
@@ -1437,6 +1439,11 @@ function TerminalWorkbench() {
     displayed_tabs: displayedTabShellStates,
   } = sessionShellStatePresentation(activeTabKey, attachment.state, sessionShellStates, tabShellStates);
   const activeTitle = formatTerminalTitle(activeTab, activeShellState);
+  const show_start = workspace.ready && !taskWorkspace.active && attachment.state.phase === "idle" &&
+    attachment.state.session === null && !attachment.selected_session_key && !attachment.state.error_code;
+  const saved_tab = show_start ? activeTab : null;
+  const show_terminal = !utility_page && !saved_tab && (!taskWorkspace.active ||
+    (taskWorkspace.activeTask?.definition.execution_mode === "interactive" && !!taskWorkspace.activeTask.active_run));
   useWindowTitle(
     utility_page ? (utility_page === "about" ? t("command.category_about") : t("command.category_credentials")) : taskWorkspace.active
       ? (taskWorkspace.activeTask?.definition.name ??
@@ -2299,7 +2306,13 @@ function TerminalWorkbench() {
                 }
               />
               <TerminalWorkspaceCanvas
-                empty_workspace={workspace.ready && !activeTab && !taskWorkspace.active ? (
+                start_view={saved_tab ? (
+                  <SavedSession
+                    session={saved_tab}
+                    directory={activeShellState && displayWorkingDirectory(activeShellState)}
+                    dispatcher={dispatcher}
+                  />
+                ) : show_start ? (
                   <EmptyWorkspace
                     sessions={sessions.filter((session) => !hostConnections.isPaused(session.target))}
                     hosts={workspace.hosts}
@@ -2312,7 +2325,6 @@ function TerminalWorkbench() {
                 input_blocked={daemonRestartBlocksInteractions()}
                 shortcuts_ready={keybindings.ready}
                 task_workspace={taskWorkspace}
-                active_tab={activeTab}
                 selected_session_key={attachment.selected_session_key}
                 focus_request={pane_focus_request}
                 attachment={attachment}
@@ -2356,16 +2368,16 @@ function TerminalWorkbench() {
           </main>
           <StatusBar
             state={resize_display_state}
-            show_terminal={!utility_page && (!taskWorkspace.active || (
-              taskWorkspace.activeTask?.definition.execution_mode === "interactive" && !!taskWorkspace.activeTask.active_run
-            ))}
-            context_label={utility_page === "about" ? t("command.category_about") : utility_page === "credentials" ? t("command.category_credentials") : t("command.category_tasks")}
+            show_terminal={show_terminal}
+            context_label={utility_page === "about" ? t("command.category_about")
+              : utility_page === "credentials" ? t("command.category_credentials")
+              : saved_tab ? t(terminalTabStatus(saved_tab).label_id) : t("command.category_tasks")}
             inert={dialogOpen || quick_navigation_open || workspace.closing}
           >
             {workspace.saving ? <span className="status-item" role="status">{t("shell.workspace_saving")}</span> : null}
             {workspace.close_blocked && (creating || renaming_ref.current || restartingDaemon || taskWorkspace.busy) ? <span className="status-item" role="status">{t("shell.wait_before_close")}</span> : null}
             {restartingDaemon || taskWorkspace.daemonStatus === "restarting" ? <span className="status-item" role="status">{restartingDaemon ? t("shell.restarting_daemon") : t("tasks.daemon_restarting")}</span> : null}
-            <div className="status-terminal-controls" hidden={!!utility_page || (!!taskWorkspace.active && !(taskWorkspace.activeTask?.definition.execution_mode === "interactive" && taskWorkspace.activeTask.active_run))}>
+            <div className="status-terminal-controls" hidden={!show_terminal}>
               <div ref={setPaneControlsHost} />
                 <TerminalControls
                   state={resize_display_state}

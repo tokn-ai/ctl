@@ -1,4 +1,4 @@
-.empty-workspace {
+.workspace-start {
   position: absolute;
   inset: 0;
   display: flex;
@@ -9,12 +9,44 @@
   background: var(--surface-0);
 }
 
-.empty-workspace-content {
+.workspace-start-content {
   width: min(100%, 400px);
   margin: auto;
 }
 
-.empty-workspace h2 {
+.saved-session .workspace-start-content {
+  width: min(100%, 440px);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.saved-session dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px 20px;
+  margin: 20px 0 0;
+  line-height: 1.5;
+  font-size: 13px;
+}
+
+.saved-session dt {
+  color: var(--muted);
+}
+
+.saved-session dd {
+  margin: 0;
+}
+
+.saved-session dd [dir="ltr"] {
+  font-family: var(--font-mono, monospace);
+}
+
+.saved-session h2 svg {
+  flex: none;
+}
+
+.workspace-start h2 {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -24,18 +56,18 @@
   letter-spacing: -0.025em;
 }
 
-.empty-workspace h2 svg {
+.workspace-start h2 svg {
   color: var(--accent-strong);
 }
 
-.empty-workspace-actions {
+.workspace-start-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin-block-start: 18px;
 }
 
-.empty-workspace-actions button,
+.workspace-start-actions button,
 .empty-workspace-sessions button {
   display: flex;
   align-items: center;
@@ -44,11 +76,11 @@
   cursor: pointer;
 }
 
-.empty-workspace button svg {
+.workspace-start button svg {
   flex: none;
 }
 
-.empty-workspace-actions button {
+.workspace-start-actions button {
   min-height: 34px;
   padding: 6px 12px;
   border: 1px solid var(--border);
@@ -56,21 +88,21 @@
   font-weight: 500;
 }
 
-.empty-workspace-actions button:hover:enabled {
+.workspace-start-actions button:hover:enabled {
   filter: brightness(1.14);
 }
 
-.empty-workspace button:focus-visible {
+.workspace-start button:focus-visible {
   outline: 2px solid var(--accent-strong);
   outline-offset: 2px;
 }
 
-.empty-workspace button:disabled {
+.workspace-start button:disabled {
   cursor: default;
   opacity: 0.5;
 }
 
-.empty-workspace h3 {
+.workspace-start h3 {
   margin: 28px 0 8px;
   color: var(--muted);
   font-size: 12px;

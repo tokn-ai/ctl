@@ -1,25 +1,21 @@
 import type { ComponentProps, ReactNode } from "react";
 import type { useSessionAttachments } from "../../features/attachment/useSessionAttachments";
-import { COMMAND_IDS } from "../../features/commands/terminalCommands";
 import type { CommandArguments } from "../../features/commands/types";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { sessionKey, targetKey } from "../../features/targets/targets";
 import type { TaskWorkspace } from "../../features/tasks/useTaskWorkspace";
 import type { SessionSummary } from "../../lib/types";
 import { TaskDetail } from "../tasks/TaskDetail";
-import { SessionBanner } from "./SessionBanner";
 import { SessionViewSurface } from "./SessionViewSurface";
 
 type SurfaceProps = ComponentProps<typeof SessionViewSurface>;
 
 interface TerminalWorkspaceCanvasProps {
-  empty_workspace: ReactNode;
+  start_view: ReactNode;
   hidden: boolean;
   interactions_blocked: boolean;
   input_blocked: boolean;
   shortcuts_ready: boolean;
   task_workspace: TaskWorkspace;
-  active_tab: SessionSummary | null;
   selected_session_key?: SurfaceProps["selected_session_key"];
   focus_request?: SurfaceProps["focus_request"];
   attachment: Pick<ReturnType<typeof useSessionAttachments>,
@@ -39,7 +35,7 @@ interface TerminalWorkspaceCanvasProps {
 }
 
 export function TerminalWorkspaceCanvas({
-  empty_workspace, hidden, interactions_blocked, input_blocked, shortcuts_ready, task_workspace, active_tab,
+  start_view, hidden, interactions_blocked, input_blocked, shortcuts_ready, task_workspace,
   selected_session_key, focus_request, attachment, renderer, controls_container, prefix_settings, on_view, on_pane_commands,
   on_command, on_promoted, on_dismiss, on_input, on_ready, on_live_output,
 }: TerminalWorkspaceCanvasProps) {
@@ -47,10 +43,8 @@ export function TerminalWorkspaceCanvas({
   const { active, activeTask: active_task } = task_workspace;
   const { state } = attachment;
   const { session, phase, error_code, message: attachment_message } = state;
-  const show_empty = !!empty_workspace && !active && !active_tab && session === null && phase === "idle";
-  const pane_hidden = show_empty || (!!active && !(active_task?.definition.execution_mode === "interactive" && active_task.active_run));
-  const interactions_enabled = !hidden && !interactions_blocked && !show_empty;
-  const saved_remote_tab = active_tab?.target.kind === "ssh";
+  const pane_hidden = !!start_view || (!!active && !(active_task?.definition.execution_mode === "interactive" && active_task.active_run));
+  const interactions_enabled = !hidden && !interactions_blocked && !pane_hidden;
   const ended_message = phase === "ended"
     ? attachment_message ?? t("shell.session_exited")
     : error_code === "session_not_found" ? t("shell.session_missing") : null;
@@ -58,7 +52,7 @@ export function TerminalWorkspaceCanvas({
   // Utility pages and noninteractive tasks hide the canvas without unmounting its
   // renderer, pane controls portal, or background attachments.
   return <section className="terminal-workspace" hidden={hidden}>
-    {show_empty && empty_workspace}
+    {start_view}
     {active?.kind === "task" ? (
       <TaskDetail
         key={`${active.host_id}:${active.task_id}`}
@@ -67,20 +61,6 @@ export function TerminalWorkspaceCanvas({
       />
     ) : null}
     <div className="terminal-pane" hidden={pane_hidden}>
-      {active_tab && session === null ? (
-        <SessionBanner
-          severity="info"
-          title={t("shell.session_disconnected")}
-          message={saved_remote_tab ? t("shell.resume_saved_tab") : t("shell.local_not_connected")}
-          action={{
-            label: saved_remote_tab ? t("shell.connect_host") : t("shell.connect_session"),
-            on_click: () => {
-              if (saved_remote_tab) on_command(COMMAND_IDS.connectHost, { target_key: targetKey(active_tab.target) });
-              else on_command(COMMAND_IDS.selectSession, { session_key: sessionKey(active_tab) });
-            },
-          }}
-        />
-      ) : null}
       <SessionViewSurface
         controls_container={controls_container}
         prefix_settings={prefix_settings}

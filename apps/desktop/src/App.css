@@ -597,8 +597,7 @@ button:disabled {
 }
 
 .terminal-statistics {
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: none;
   font-variant-numeric: tabular-nums;
 }
 

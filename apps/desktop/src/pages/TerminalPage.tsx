@@ -2531,7 +2531,7 @@ function TerminalWorkbench() {
             state={{ ...resize_display_state, shell_state: status_shell }}
             secondary={secondary}
             show_terminal={show_terminal}
-            session_name={focus_mode ? activeTab?.name : undefined}
+            focus_session_name={focus_mode ? activeTab?.name : undefined}
             context_label={utility_page === "about" ? t("command.category_about")
               : utility_page === "credentials" ? t("command.category_credentials")
               : saved_tab ? t(terminalTabStatus(saved_tab).label_id) : t("command.category_tasks")}

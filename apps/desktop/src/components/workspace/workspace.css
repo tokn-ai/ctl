@@ -224,7 +224,6 @@
   border-bottom: 1px solid var(--border);
 }
 
-.status-session,
 .status-terminal-controls,
 .terminal-controls,
 .status-terminal-controls > div {
@@ -234,11 +233,41 @@
   min-width: 0;
 }
 
+.status-terminal-controls {
+  flex: none;
+}
+
 .status-alerts {
   display: flex;
-  flex: 1;
+  flex: 1 0 auto;
   min-width: 0;
   overflow: hidden;
+}
+
+/* Share the remaining width between the host, session and folder.
+   Short labels keep their natural width even beside a long path. */
+.status-session {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, max-content);
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+}
+
+.status-session-location {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  padding-inline-end: 8px;
+  line-height: 1.4;
+}
+
+/* Clip long parent names one character at a time here so the ellipsis
+   stays beside the folder icon when an entire parent would not fit. */
+.directory-label.status-session-folder > bdi > span {
+  display: inline;
 }
 
 .status-session > .control-popover {
@@ -254,7 +283,8 @@
   flex: none;
 }
 
-.status-session bdi {
+.status-session button > bdi,
+.status-session-name {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;

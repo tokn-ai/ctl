@@ -81,6 +81,29 @@ it("reports denied and unavailable clipboard access inline", async () => {
   expect(write).toHaveBeenCalledOnce();
 });
 
+it("shows only the focused pane's live folder in Focus Mode and preserves warnings", () => {
+  const { state, rerender } = setup();
+  const status = within(screen.getByLabelText("Workspace status"));
+  expect(status.queryByTitle("~/Release notes")).toBeNull();
+  rerender(<StatusBar state={state} focus_session_name="Build" />);
+  expect(status.getByTitle("~/Release notes").textContent).toBe("~/Release notes");
+  const secondary = {
+    phase: "attached", history_gap: true, history_loading: false,
+    input_lease: { held: true, owned_by_client: false }, size: null,
+  } as const;
+  const focused = { ...state, shell_state: { ...shell, cwd: "/work/tests", cwd_display: null } };
+  rerender(<StatusBar state={focused} secondary={secondary} focus_session_name="Build" />);
+  expect(status.queryByTitle("~/Release notes")).toBeNull();
+  expect(status.getByTitle("/work/tests").textContent).toBe("/work/tests");
+  expect(status.getByText("history gap")).toBeTruthy();
+  rerender(<StatusBar state={focused} secondary={{ ...secondary, phase: "disconnected" }} focus_session_name="Build" />);
+  expect(status.queryByTitle("/work/tests")).toBeNull();
+  expect(status.getByText("disconnected")).toBeTruthy();
+  rerender(<StatusBar state={{ ...state, shell_state: null }} focus_session_name="Build" />);
+  expect(status.queryByTitle("~/Release notes")).toBeNull();
+  expect(status.getByText("Build")).toBeTruthy();
+});
+
 it("keeps Escape reachable when the focused command finishes", async () => {
   const { user, write, open, state, rerender, trigger } = setup();
   const details = await open();

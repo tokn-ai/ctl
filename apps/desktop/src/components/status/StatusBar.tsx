@@ -4,6 +4,8 @@ import type { AttachmentViewState } from "../../lib/types";
 import type { ReactNode, Ref } from "react";
 import { targetLabel } from "../../features/targets/targets";
 import { ControlPopover, type ControlPopoverHandle } from "../ui/ControlPopover";
+import { DirectoryLabel } from "../ui/DirectoryLabel";
+import { Icon } from "../ui/Icon";
 import { TerminalStatistics } from "./TerminalStatistics";
 import { SessionDetails } from "./SessionDetails";
 import { createStatusGroups } from "./statusItems";
@@ -16,12 +18,12 @@ interface StatusBarProps {
   children?: ReactNode;
   show_terminal?: boolean;
   context_label?: string;
-  session_name?: string;
+  focus_session_name?: string;
   inert?: boolean;
 }
 
 export function StatusBar({
-  state, secondary, details_ref, details_shortcut, children, show_terminal = true, context_label, session_name, inert,
+  state, secondary, details_ref, details_shortcut, children, show_terminal = true, context_label, focus_session_name, inert,
 }: StatusBarProps) {
   const { t, locale } = useLocale();
   const groups = show_terminal ? createStatusGroups(state, locale, secondary) : null;
@@ -41,7 +43,13 @@ export function StatusBar({
           </>}>
           <SessionDetails host={host} name={state.session?.name} groups={groups} />
         </ControlPopover> : <span className="status-item">{context_label ?? t("status.tasks")}</span>}
-        {session_name && <bdi className="status-session-name" title={session_name}>{session_name}</bdi>}
+        {focus_session_name && <bdi className="status-session-name" title={focus_session_name}>{focus_session_name}</bdi>}
+        {focus_session_name && groups?.current_directory && (
+          <span className="status-session-location">
+            <Icon name="folder" size={13} />
+            <DirectoryLabel class_name="status-session-folder" directory={groups.current_directory} />
+          </span>
+        )}
       </div>
       <div className="status-alerts" role="status">
         {groups?.alerts.map((item) => <span key={item.key} className={`status-item status-tone-${item.tone}`} title={item.title}>{item.label.toLocaleLowerCase(locale)}</span>)}

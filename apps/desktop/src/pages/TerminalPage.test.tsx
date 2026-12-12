@@ -718,7 +718,10 @@ describe("workspace-backed terminal page", () => {
     const before = order();
     fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
     fireEvent.keyDown(window, { code: "F2", altKey: true });
+    const footer = within(screen.getByLabelText("Workspace status"));
+    expect(footer.getByTitle("~/source").textContent).toBe("~/source");
     fireEvent.click(await screen.findByRole("button", { name: "Exit Focus Mode" }));
+    expect(footer.queryByTitle("~/source")).toBeNull();
     expect(screen.getByRole("button", { name: "Show sidebar" })).toBeTruthy();
     expect(order()).toEqual(before);
 

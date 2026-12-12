@@ -11,6 +11,7 @@ interface StatusItem {
 }
 
 export interface StatusGroups {
+  current_directory: string | null;
   activity: StatusItem | null;
   alerts: StatusItem[];
   fields: { name: string; value: string; copy_label: string; raw: string | null }[];
@@ -72,10 +73,10 @@ export function createStatusGroups(state: AttachmentViewState, locale: Locale = 
   }
 
   let activity = null;
+  const directory = shell ? displayWorkingDirectory(shell) || shell.cwd : null;
   if (shell) {
     activity = live ? promptStatus(shell.prompt_phase, t)
       : item("activity", t("status_detail.last_known"), t("status_detail.last_known_hint"), "warning");
-    const directory = displayWorkingDirectory(shell) || shell.cwd;
     if (directory) fields.push({
       name: t("new_shell.working_directory"), value: directory,
       copy_label: t("status.copy_folder"), raw: shell.cwd,
@@ -99,5 +100,5 @@ export function createStatusGroups(state: AttachmentViewState, locale: Locale = 
     const { columns, rows: lines } = size;
     rows.push(item("size", `${columns}×${lines}`, t("status_detail.pty_size", { columns, rows: lines })));
   }
-  return { activity, alerts, fields, rows };
+  return { current_directory: live ? directory : null, activity, alerts, fields, rows };
 }

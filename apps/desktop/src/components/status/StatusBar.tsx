@@ -1,9 +1,9 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { PaneStatus } from "../../features/terminal/useFocusedPane";
 import type { AttachmentViewState } from "../../lib/types";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { targetLabel } from "../../features/targets/targets";
-import { ControlPopover } from "../ui/ControlPopover";
+import { ControlPopover, type ControlPopoverHandle } from "../ui/ControlPopover";
 import { TerminalStatistics } from "./TerminalStatistics";
 import { SessionDetails } from "./SessionDetails";
 import { createStatusGroups } from "./statusItems";
@@ -11,6 +11,8 @@ import { createStatusGroups } from "./statusItems";
 interface StatusBarProps {
   state: AttachmentViewState;
   secondary?: PaneStatus;
+  details_ref?: Ref<ControlPopoverHandle>;
+  details_shortcut?: string;
   children?: ReactNode;
   show_terminal?: boolean;
   context_label?: string;
@@ -18,17 +20,25 @@ interface StatusBarProps {
   inert?: boolean;
 }
 
-export function StatusBar({ state, secondary, children, show_terminal = true, context_label, session_name, inert }: StatusBarProps) {
+export function StatusBar({
+  state, secondary, details_ref, details_shortcut, children, show_terminal = true, context_label, session_name, inert,
+}: StatusBarProps) {
   const { t, locale } = useLocale();
   const groups = show_terminal ? createStatusGroups(state, locale, secondary) : null;
   const host = state.session ? targetLabel(state.session.target, locale) : t("status.no_session");
+  const details_label = t("status.session_details");
+  const details_title = details_shortcut
+    ? t("tabs.switcher_shortcut", { title: details_label, shortcut: details_shortcut })
+    : details_label;
 
   return (
     <footer className="status-bar" aria-label={t("status.workspace_status")} inert={inert}>
       <div className="status-session">
-        {groups ? <ControlPopover label={t("status.session_details")} trigger_content={<>
-          <span className={`connection-dot ${secondary?.phase ?? state.phase}`} aria-hidden="true" /><bdi title={host}>{host}</bdi>
-        </>}>
+        {groups ? <ControlPopover ref={details_ref} label={details_label} title={`${details_title}\n${host}`}
+          trigger_content={<>
+            <span className={`connection-dot ${secondary?.phase ?? state.phase}`} aria-hidden="true" />
+            <bdi>{host}</bdi>
+          </>}>
           <SessionDetails host={host} name={state.session?.name} groups={groups} />
         </ControlPopover> : <span className="status-item">{context_label ?? t("status.tasks")}</span>}
         {session_name && <bdi className="status-session-name" title={session_name}>{session_name}</bdi>}

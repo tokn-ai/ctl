@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { createRef } from "react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ControlPopover } from "./ControlPopover";
+import { ControlPopover, type ControlPopoverHandle } from "./ControlPopover";
 
 afterEach(cleanup);
 
@@ -31,6 +32,34 @@ describe("control popover", () => {
     expect(document.activeElement).toBe(trigger);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(action).not.toHaveBeenCalled();
+  });
+
+  it("tabs through available actions in both directions and lets focus leave a command popover", async () => {
+    const user = userEvent.setup();
+    const ref = createRef<ControlPopoverHandle>();
+    const resume = vi.fn();
+    render(<>
+      <ControlPopover label="Details" ref={ref}>
+        <button disabled>Unavailable</button>
+        <button>First</button>
+        <button hidden>Hidden</button>
+        <button>Last</button>
+      </ControlPopover>
+      <button>Outside</button>
+    </>);
+    act(() => ref.current!.open(resume));
+    expect(document.activeElement).toBe(screen.getByRole("group", { name: "Details" }));
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByText("First"));
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByText("Last"));
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(screen.getByText("First"));
+    await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByText("Outside"));
+    expect(screen.queryByRole("group", { name: "Details" })).toBeNull();
+    expect(resume).not.toHaveBeenCalled();
   });
 
   it("dismisses on outside focus without consuming that interaction", async () => {

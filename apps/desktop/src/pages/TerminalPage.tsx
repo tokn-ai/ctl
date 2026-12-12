@@ -51,6 +51,7 @@ import { CommandPalette } from "../components/commands/CommandPalette";
 import { ArchiveBrowser } from "../components/sessions/ArchiveBrowser";
 import { SessionSidebar } from "../components/sessions/SessionSidebar";
 import { StatusBar } from "../components/status/StatusBar";
+import type { ControlPopoverHandle } from "../components/ui/ControlPopover";
 import { TerminalStatisticsProvider } from "../features/statistics/TerminalStatisticsContext";
 import { TerminalAppearanceProvider, useTerminalTextSize } from "../features/terminal/TerminalAppearanceContext";
 import { NotificationBell, Notifications } from "../components/notifications/Notifications";
@@ -329,6 +330,7 @@ function TerminalWorkbench() {
   const [new_shell_target_key, setNewShellTargetKey] = useState<string | undefined>();
   const [component_update_context, setComponentUpdateContext] = useState<ComponentUpdateContext | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const session_details = useRef<ControlPopoverHandle>(null);
   const [recent_tabs_open, setRecentTabsOpen] = useState(false);
   const [pane_picker_origin, setPanePickerOrigin] = useState<string | null>(null);
   const [recent_tab_keys, setRecentTabKeys] = useState<readonly string[]>([]);
@@ -1759,6 +1761,18 @@ function TerminalWorkbench() {
     },
   });
   addCommands({
+    id: COMMAND_IDS.sessionDetails,
+    title: message("status.session_details"),
+    category: message("command.category_view"),
+    keywords: ["status", "shell", "folder", "path", "directory", "copy", "command", "pane", "input"],
+    enabled: show_terminal && !!attachedSessionKey && attachedSessionKey === attachment.selected_session_key &&
+      (shell_visible || !!taskWorkspace.active),
+    disabledReason: t("status.no_active_session"),
+    keybinding: keybindings.bindings.get(COMMAND_IDS.sessionDetails),
+    focusTerminalAfterRun: false,
+    run: () => session_details.current?.open(resumeActivePane),
+  });
+  addCommands({
     id: COMMAND_IDS.switchTab,
     category: message("command.category_view"),
     title: message("tabs.switcher_title"),
@@ -2512,6 +2526,8 @@ function TerminalWorkbench() {
             </div>
           </main>
           <StatusBar
+            details_ref={session_details}
+            details_shortcut={shortcutLabel(COMMAND_IDS.sessionDetails)}
             state={{ ...resize_display_state, shell_state: status_shell }}
             secondary={secondary}
             show_terminal={show_terminal}

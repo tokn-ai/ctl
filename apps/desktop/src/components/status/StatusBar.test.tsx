@@ -81,6 +81,19 @@ it("reports denied and unavailable clipboard access inline", async () => {
   expect(write).toHaveBeenCalledOnce();
 });
 
+it("keeps Escape reachable when the focused command finishes", async () => {
+  const { user, write, open, state, rerender, trigger } = setup();
+  const details = await open();
+  await user.tab();
+  await user.tab();
+  expect(document.activeElement).toBe(details.getByRole("button", { name: "Copy command" }));
+  rerender(<StatusBar state={{ ...state, shell_state: { ...shell, prompt_phase: "at_prompt", running_command: null } }} />);
+  expect(document.activeElement).toBe(screen.getByRole("group", { name: "Session details" }));
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(trigger);
+  expect(write).not.toHaveBeenCalled();
+});
+
 it("ignores late copy feedback after the running command changes", async () => {
   const { user, write, open, state, rerender } = setup();
   let finish!: () => void;

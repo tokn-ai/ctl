@@ -4,6 +4,7 @@ export const COMMAND_IDS = {
   credentials: "app.credentials",
   showPalette: "view.show_command_palette",
   toggleFocusMode: "view.toggle_focus_mode",
+  sessionDetails: "view.session_details",
   showNotifications: "view.show_notifications",
   recoverSessionComponents: "session.recover_components",
   reconnectNotificationAttachment: "session.reconnect_notification_attachment",

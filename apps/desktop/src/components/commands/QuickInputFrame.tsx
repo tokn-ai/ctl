@@ -1,4 +1,5 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { tabThroughControls } from "../ui/controlFocus";
 
 interface QuickInputFrameProps {
   title: string;
@@ -39,24 +40,7 @@ export function QuickInputFrame({
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
           if (event.key === "Tab") {
-            const elements = [
-              ...event.currentTarget.querySelectorAll<HTMLElement>(
-                'input:not(:disabled):not([tabindex="-1"]), button:not(:disabled):not([tabindex="-1"]), select:not(:disabled):not([tabindex="-1"]), textarea:not(:disabled):not([tabindex="-1"])',
-              ),
-            ];
-            if (!elements.length) {
-              event.preventDefault();
-              event.currentTarget.focus();
-              return;
-            }
-            const index = elements.indexOf(
-              document.activeElement as HTMLElement,
-            );
-            const next =
-              (index + (event.shiftKey ? -1 : 1) + elements.length) %
-              elements.length;
-            event.preventDefault();
-            elements[next].focus();
+            tabThroughControls(event, "wrap");
           } else if (event.key === "Enter" && event.repeat) {
             event.preventDefault();
           } else {

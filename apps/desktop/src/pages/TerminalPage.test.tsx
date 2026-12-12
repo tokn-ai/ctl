@@ -653,6 +653,58 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
   });
 
+  it("opens Session details from Commands without copying and returns Escape to the pane", async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    newTabWorkspace();
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    const pane = screen.getByText("Terminal renderer").closest(".view-pane");
+    const connections = attachment.connect.mock.calls.length;
+    shortcut("KeyP");
+    fireEvent.change(screen.getByRole("combobox", { name: "Search commands" }), { target: { value: "Session details" } });
+    await user.keyboard("{Enter}{Enter}");
+    const details = screen.getByRole("group", { name: "Session details" });
+    expect(document.activeElement).toBe(details);
+    await user.tab();
+    expect(document.activeElement).toBe(within(details).getByRole("button", { name: "Copy folder path" }));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("group", { name: "Session details" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(pane));
+    expect(write).not.toHaveBeenCalled();
+    expect(attachment.handleInput).not.toHaveBeenCalled();
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+  });
+
+  it("opens Session details with a custom shortcut in Focus Mode", async () => {
+    newTabWorkspace();
+    api.loadKeybindings.mockResolvedValue({
+      path: "keybindings.json", revision: null, document: { schema_version: 1, overrides: [
+        { command_id: COMMAND_IDS.sessionDetails, keybinding: { primary: false, alt: true, code: "F2" } },
+      ] },
+    });
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    fireEvent.click(screen.getByRole("button", { name: "Enter Focus Mode" }));
+    const pane = screen.getByText("Terminal renderer").closest(".view-pane");
+    await waitFor(() => expect(document.activeElement).toBe(pane));
+    expect(screen.getByRole("button", { name: "Session details" }).title).toContain("F2");
+    fireEvent.keyDown(window, { code: "F2", altKey: true });
+    expect(document.activeElement).toBe(screen.getByRole("group", { name: "Session details" }));
+  });
+
+  it("keeps Session details disabled on an unattached saved tab", async () => {
+    render(<TerminalPage />);
+    await screen.findByRole("region", { name: "remembered" });
+    shortcut("KeyP");
+    fireEvent.change(screen.getByRole("combobox", { name: "Search commands" }), { target: { value: "Session details" } });
+    const option = screen.getByRole("option", { name: /Session details/ });
+    expect(option.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(option);
+    expect(screen.queryByRole("group", { name: "Session details" })).toBeNull();
+    expect(attachment.connect).not.toHaveBeenCalled();
+  });
+
   it("restores a collapsed sidebar after Focus Mode and leaves the mode when switching to a task", async () => {
     newTabWorkspace();
     api.loadKeybindings.mockResolvedValue({

@@ -4,6 +4,7 @@
   "app.credentials",
   "view.show_command_palette",
   "view.toggle_focus_mode",
+  "view.session_details",
   "view.show_notifications",
   "session.recover_components",
   "session.reconnect_notification_attachment",

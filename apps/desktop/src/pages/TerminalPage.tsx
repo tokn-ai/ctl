@@ -31,7 +31,7 @@ import { PortForwardingSidebar } from "../components/portForwarding/PortForwardi
 import { AddExistingSessionFlow } from "../components/sessions/AddExistingSessionFlow";
 import { NewShellFlow } from "../components/sessions/NewShellFlow";
 import { RenameSessionDialog } from "../components/sessions/RenameSessionDialog";
-import { hostSelectorChoices } from "../components/sessions/hostChoices";
+import { HostPicker } from "../components/sessions/HostPicker";
 import { useWorkspace } from "../features/workspace/useWorkspace";
 import { useWorkspaceConnections } from "../features/workspace/useWorkspaceConnections";
 import { useHostConnections } from "../features/workspace/useHostConnections";
@@ -2656,15 +2656,13 @@ function TerminalWorkbench() {
             }}
           />
         ) : connectHostOpen ? (
-          <QuickInput
+          <HostPicker
             title={t("shell.connect_host")}
             description={[t("shell.choose_host"), discoveryWarning || (workspace.discoveryLoading ? t("shell.discovering_tailscale") : "")].filter(Boolean).join("\n")}
-            mode={{
-              kind: "pick",
-              choices: hostSelectorChoices(connectableTargets, workspace.hosts, undefined, locale),
-            }}
+            targets={connectableTargets}
+            hosts={workspace.hosts}
             onCancel={() => setConnectHostOpen(false)}
-            onSubmit={(key) => {
+            onSelect={(key) => {
               const target = connectableTargets.find((candidate) => targetKey(candidate) === key);
               if (!target) return;
               setConnectHostOpen(false);

@@ -3,7 +3,7 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import { useEffect, useRef, useState } from "react";
 import { QuickInput } from "../commands/QuickInput";
 import { ConnectHostFlow } from "./ConnectHostFlow";
-import { hostSelectorChoices } from "./hostChoices";
+import { HostPicker } from "./HostPicker";
 import {
   LOCAL_TARGET,
   targetKey,
@@ -155,7 +155,7 @@ export function NewShellFlow({
 
   if (!target) {
     return (
-      <QuickInput
+      <HostPicker
         key="host"
         title={t("new_shell.pick_host")}
         description={`${t("new_shell.pick_host_hint")}${discoveryMessage ? `\n${discoveryMessage}` : ""}`}
@@ -164,11 +164,10 @@ export function NewShellFlow({
             ? t("new_shell.host_unavailable")
             : null
         }
-        mode={{
-          kind: "pick",
-          choices: hostSelectorChoices(choices, hosts, t("new_shell.local"), locale),
-        }}
-        onSubmit={(key) => {
+        targets={choices}
+        hosts={hosts}
+        local_label={t("new_shell.local")}
+        onSelect={(key) => {
           if (closedRef.current) return;
           setError(null);
           setSelectedTargetKey(key);

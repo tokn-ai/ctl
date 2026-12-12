@@ -1,9 +1,9 @@
-export function foldSearchText(text: string, locale?: string) {
+function foldSearchText(text: string, locale?: string) {
   return text.normalize("NFKC").toLocaleLowerCase(locale);
 }
 
 /** Index distinct terms by their folded spelling, retaining the first spelling for display. */
-export function searchWords(query: string, locale?: string) {
+function searchWords(query: string, locale?: string) {
   const words = new Map<string, string>();
   for (const word of query.trim().split(/\s+/)) {
     for (const term of foldSearchText(word, locale).split(/\s+/)) {
@@ -20,6 +20,38 @@ export function searchTerms(query: string, locale?: string) {
   return (...fields: (string | null | undefined)[]) => {
     const text = foldSearchText(fields.join(" "), locale);
     return terms.every((term) => text.includes(term));
+  };
+}
+
+/**
+ * Visible fields explain matches first. For hidden fields return only the
+ * words the user typed, never the surrounding command or SSH settings.
+ * A null result means at least one term did not match.
+ */
+export function searchWithContext<Field extends string>(query: string, fields: readonly Field[], locale?: string) {
+  const words = searchWords(query, locale);
+  if (!words.size) return null;
+  return (visible: (string | undefined)[], context?: Partial<Record<Field, string | null>>) => {
+    const text = foldSearchText(visible.join(" "), locale);
+    const missing = new Map(words);
+    for (const word of missing.keys()) {
+      if (text.includes(word)) missing.delete(word);
+    }
+    const matches: { field: Field; terms: string }[] = [];
+    for (const field of fields) {
+      if (!missing.size) break;
+      const value = context?.[field];
+      if (!value) continue;
+      const hidden = foldSearchText(value, locale);
+      const found: string[] = [];
+      for (const [word, original] of missing) {
+        if (!hidden.includes(word)) continue;
+        missing.delete(word);
+        found.push(original);
+      }
+      if (found.length) matches.push({ field, terms: found.join(" ") });
+    }
+    return missing.size ? null : matches;
   };
 }
 

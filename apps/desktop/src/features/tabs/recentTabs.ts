@@ -1,6 +1,7 @@
-import { foldSearchText, searchWords } from "../../lib/searchTerms";
-import type { AttachmentViewState, ManagedTask, SessionSummary, ShellStateSummary, SshConnectionTarget, TaskTab, WorkspaceHost } from "../../lib/types";
+import { searchWithContext } from "../../lib/searchTerms";
+import type { AttachmentViewState, ManagedTask, SessionSummary, ShellStateSummary, TaskTab, WorkspaceHost } from "../../lib/types";
 import { translate, type Locale } from "../i18n/messages";
+import { sshSearchText } from "../targets/hostSearch";
 import { sessionKey, targetKey, targetLabel } from "../targets/targets";
 import { managedTaskFor, taskState } from "../tasks/taskModel";
 import { hostColor, hostIdColor } from "../workspace/hostColor";
@@ -24,10 +25,6 @@ export interface RecentTabOption {
 
 interface TabResult extends RecentTabOption {
   matches?: { field: ContextField; terms: string }[];
-}
-
-function sshNames(target: SshConnectionTarget) {
-  return [target.destination, target.hostname, target.ssh_config_alias].join(" ");
 }
 
 interface RecentTabSources {
@@ -73,7 +70,7 @@ export function buildRecentTabs({
       search_context: {
         command: terminal_title.command,
         path: shell_state?.cwd,
-        host: target.kind === "ssh" ? sshNames(target) : undefined,
+        host: target.kind === "ssh" ? sshSearchText(target) : undefined,
       },
     });
   }
@@ -93,7 +90,7 @@ export function buildRecentTabs({
       host_color: hostIdColor(tab.host_id, host_colors?.[tab.host_id]),
       search_context: {
         program: task?.definition.program,
-        host: host?.connection_methods.map((method) => sshNames(method.target)).join(" "),
+        host: host?.connection_methods.map((method) => sshSearchText(method.target)).join(" "),
       },
     });
   }
@@ -110,36 +107,12 @@ export function filterRecentTabs(
   query: string,
   locale?: Locale,
 ): TabResult[] {
-  const words = searchWords(query, locale);
-  if (!words.size) return [...tabs];
+  const match = searchWithContext(query, context_fields, locale);
+  if (!match) return [...tabs];
   const results: TabResult[] = [];
   for (const tab of tabs) {
-    const visible = foldSearchText([tab.title, tab.host, tab.directory, tab.status].join(" "), locale);
-    const missing = new Map(words);
-    for (const term of missing.keys()) {
-      if (visible.includes(term)) missing.delete(term);
-    }
-    if (!missing.size) {
-      results.push(tab);
-      continue;
-    }
-
-    // Report only words the user typed, never the surrounding command or SSH details.
-    const matches: NonNullable<TabResult["matches"]> = [];
-    for (const field of context_fields) {
-      const value = tab.search_context?.[field];
-      if (!value) continue;
-      const text = foldSearchText(value, locale);
-      const found: string[] = [];
-      for (const [term, original] of missing) {
-        if (!text.includes(term)) continue;
-        missing.delete(term);
-        found.push(original);
-      }
-      if (found.length) matches.push({ field, terms: found.join(" ") });
-      if (!missing.size) break;
-    }
-    if (!missing.size) results.push({ ...tab, matches });
+    const matches = match([tab.title, tab.host, tab.directory, tab.status], tab.search_context);
+    if (matches) results.push(matches.length ? { ...tab, matches } : tab);
   }
   return results;
 }

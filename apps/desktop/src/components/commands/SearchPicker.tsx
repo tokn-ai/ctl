@@ -6,6 +6,7 @@ import { defaultKeybindings } from "../../features/commands/keymap";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { Icon } from "../ui/Icon";
 import { QuickInputFrame } from "./QuickInputFrame";
+import { QuickInputOptionGroups } from "./QuickInputField";
 import "./SearchPicker.css";
 
 interface SearchPickerProps<T> {
@@ -16,6 +17,8 @@ interface SearchPickerProps<T> {
   on_query(query: string): void;
   items: readonly T[];
   item_key(item: T): string;
+  item_group?(item: T): string;
+  intro?: ReactNode;
   default_key?: string | null;
   on_select(key: string): void | Promise<void>;
   on_dismiss(): void;
@@ -32,7 +35,7 @@ interface SearchPickerProps<T> {
 
 /** The caller owns filtering and item identity. Selection never leaves the search field on arrow keys. */
 export function SearchPicker<T>({
-  title, search_label, empty_label, query, on_query, items, item_key, default_key,
+  title, search_label, empty_label, query, on_query, items, item_key, item_group, intro, default_key,
   on_select, on_dismiss, render_option, class_name, footer, filter,
 }: SearchPickerProps<T>) {
   const { t } = useLocale();
@@ -42,7 +45,9 @@ export function SearchPicker<T>({
   const [highlight_key, setHighlightKey] = useState<string | null>(null);
   const keys = items.map(item_key);
   const highlight_index = highlight_key === null ? -1 : keys.indexOf(highlight_key);
-  const selected_index = highlight_index >= 0 ? highlight_index : Math.max(0, default_key ? keys.indexOf(default_key) : 0);
+  // A target can disappear during discovery. Only a new query or explicit
+  // navigation may choose a replacement, never a bare Enter on the next row.
+  const selected_index = highlight_key === null ? Math.max(0, default_key ? keys.indexOf(default_key) : 0) : highlight_index;
   const selected_key = keys[selected_index];
   const option_id = (index: number) => `${list_id}-option-${index}`;
   const close_label = t("common.close");
@@ -59,9 +64,9 @@ export function SearchPicker<T>({
       },
       {
         id: QUICK_INPUT_IDS.accept, category: t("command.category_dialog"),
-        title, enabled: selected_key !== undefined,
+        title, enabled: keys.length > 0,
         run: ({ value = selected_key } = {}) => {
-          if (keys.includes(value)) return on_select(value);
+          if (value !== undefined && keys.includes(value)) return on_select(value);
         },
       },
     ],
@@ -88,7 +93,8 @@ export function SearchPicker<T>({
           if (!keys.length) return;
           event.preventDefault();
           const step = event.key === "ArrowDown" ? 1 : -1;
-          setHighlightKey(keys[(selected_index + step + keys.length) % keys.length]);
+          const origin = selected_index < 0 && step < 0 ? 0 : selected_index;
+          setHighlightKey(keys[(origin + step + keys.length) % keys.length]);
         } else if (event.key === "Enter") {
           event.preventDefault();
           dispatcher.execute(QUICK_INPUT_IDS.accept);
@@ -101,6 +107,7 @@ export function SearchPicker<T>({
           {cancel_binding ? formatKeybinding(cancel_binding, platform) : close_label}
         </button>
       </header>
+      {intro}
       <div className="command-palette-input-row search-picker-search">
         <Icon name="search" />
         <input
@@ -139,9 +146,10 @@ export function SearchPicker<T>({
       </div>
       {!items.length && <p className="command-palette-empty" role="status">{empty_label}</p>}
       <div id={list_id} className="command-palette-results" role="listbox" aria-label={title} hidden={!items.length}>
-        {items.map((item, index) => {
+        <QuickInputOptionGroups items={items.map((item, index) => ({
+          item, id: keys[index], group: item_group?.(item),
+        }))} renderOption={({ item, id: key }, index) => {
           const highlighted = index === selected_index;
-          const key = keys[index];
           return render_option(item, {
             id: option_id(index),
             ref: highlighted ? selected_option : undefined,
@@ -153,7 +161,7 @@ export function SearchPicker<T>({
             onFocus: () => setHighlightKey(key),
             onClick: () => dispatcher.execute(QUICK_INPUT_IDS.accept, { value: key }),
           });
-        })}
+        }} />
       </div>
       {footer}
     </QuickInputFrame>

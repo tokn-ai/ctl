@@ -80,9 +80,8 @@ describe("new-shell quick-input flow", () => {
 
   it("defaults to Local and accepts a blank home directory with the keyboard", async () => {
     const { create, close, user } = setup();
-    expect(document.activeElement).toBe(
-      screen.getByRole("option", { name: "Local" }),
-    );
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Filter hosts" }));
+    expect(screen.getByRole("option", { name: "Local", selected: true })).toBeTruthy();
     expect(create).not.toHaveBeenCalled();
     await user.keyboard("{Enter}");
     expect(document.activeElement).toBe(

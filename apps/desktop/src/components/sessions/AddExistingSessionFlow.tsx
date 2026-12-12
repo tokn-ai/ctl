@@ -3,7 +3,7 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import { useEffect, useRef, useState } from "react";
 import { QuickInput } from "../commands/QuickInput";
 import { ConnectHostFlow } from "./ConnectHostFlow";
-import { hostSelectorChoices } from "./hostChoices";
+import { HostPicker } from "./HostPicker";
 import {
   targetKey,
   targetLabel,
@@ -36,7 +36,7 @@ interface AddExistingSessionFlowProps extends ImportActions {
 
 /** Enumeration is confined to this explicit, single-host import flow. */
 export function AddExistingSessionFlow(props: AddExistingSessionFlowProps) {
-  const { t, locale } = useLocale();
+  const { t } = useLocale();
   const [target, setTarget] = useState<ConnectionTarget | null>(null);
   const [connectedTarget, setConnectedTarget] = useState<ConnectionTarget | null>(null);
   const [retryMethodId, setRetryMethodId] = useState<string | undefined>();
@@ -88,14 +88,12 @@ export function AddExistingSessionFlow(props: AddExistingSessionFlowProps) {
     );
   }
   return (
-    <QuickInput
+    <HostPicker
       title={t("session_import.host")}
       description={`${t("session_import.host_hint")}${props.discoveryMessage ? `\n${props.discoveryMessage}` : ""}`}
-      mode={{
-        kind: "pick",
-        choices: hostSelectorChoices(props.targets, props.hosts, undefined, locale),
-      }}
-      onSubmit={(key) =>
+      targets={props.targets}
+      hosts={props.hosts}
+      onSelect={(key) =>
         setTarget(
           props.targets.find((candidate) => targetKey(candidate) === key) ??
             null,

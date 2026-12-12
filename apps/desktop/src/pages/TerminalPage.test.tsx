@@ -2041,9 +2041,8 @@ describe("workspace-backed terminal page", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.querySelector("main")?.hasAttribute("inert")).toBe(false);
     shortcut("KeyN");
-    expect(document.activeElement).toBe(
-      screen.getByRole("option", { name: "Local" }),
-    );
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Filter hosts" }));
+    expect(screen.getByRole("option", { name: "Local", selected: true })).toBeTruthy();
   });
 
   it("routes palette New Shell to a chosen remote without contacting other hosts", async () => {

@@ -4,10 +4,10 @@ import type {
   ManagedTask,
   SessionSummary,
   ShellStateSummary,
-  SshConnectionTarget,
   WorkspaceHost,
 } from "../../lib/types";
 import type { Locale } from "../i18n/messages";
+import { hostSearchText } from "../targets/hostSearch";
 import { LOCAL_TARGET, sessionKey, targetKey, targetLabel } from "../targets/targets";
 
 interface SidebarSources {
@@ -24,20 +24,6 @@ interface SidebarGroup {
   target: ConnectionTarget;
   host?: WorkspaceHost;
   sessions: SessionSummary[];
-}
-
-function sshFields(target: SshConnectionTarget) {
-  return [target.destination, target.hostname, target.ssh_config_alias];
-}
-
-function hostText(target: ConnectionTarget, host: WorkspaceHost | undefined, locale: Locale) {
-  return [
-    targetLabel(target, locale), host?.name,
-    ...(target.kind === "ssh" ? sshFields(target) : []),
-    ...(host?.connection_methods.flatMap((method) => [
-      method.name, method.ssh_config_alias, ...sshFields(method.target),
-    ]) ?? []),
-  ].join(" ");
 }
 
 export function buildSidebarSessions({
@@ -74,7 +60,7 @@ export function buildSidebarSessions({
     const host = host_id ? by_id.get(host_id) : undefined;
     let rows = by_target.get(targetKey(target)) ?? [];
     if (matches) {
-      const text = hostText(target, host, locale);
+      const text = hostSearchText(target, host, locale);
       if (!matches(text)) {
         rows = rows.filter((session) => {
           const shell = shell_states.get(sessionKey(session));

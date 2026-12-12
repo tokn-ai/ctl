@@ -10,7 +10,7 @@ import { managedTaskFor } from "../features/tasks/taskModel";
 import { TaskSidebar } from "../components/tasks/TaskSidebar";
 import { TaskEditor } from "../components/tasks/TaskEditor";
 import { workspaceTabKey } from "../features/workspace/workspaceModel";
-import { captureClosedWorkspaceTab, rememberClosedWorkspaceTab, workspaceTabOrder, type ClosedWorkspaceTab } from "../features/workspace/workspaceTabs";
+import { captureClosedWorkspaceTab, nextClosedTab, rememberClosedWorkspaceTab, workspaceTabOrder, type ClosedWorkspaceTab } from "../features/workspace/workspaceTabs";
 import "../components/tasks/tasks.css";
 import {
   useCallback,
@@ -126,6 +126,7 @@ import {
   supportsComponentUpdate,
   targetKey,
   targetKeyFromSessionKey,
+  targetLabel,
 } from "../features/targets/targets";
 import { useWindowTitle } from "../features/window/useWindowTitle";
 import { errorCode, errorDetails, localizedErrorText, type ErrorDetails } from "../lib/errors";
@@ -329,6 +330,7 @@ function TerminalWorkbench() {
   const [pane_picker_origin, setPanePickerOrigin] = useState<string | null>(null);
   const [recent_tab_keys, setRecentTabKeys] = useState<readonly string[]>([]);
   const [closed_tabs, setClosedTabs] = useState<ClosedWorkspaceTab[]>([]);
+  const [archives_open, setArchivesOpen] = useState(false);
   const quick_navigation_origin = useRef<HTMLElement | null>(null);
   const quick_navigation_open = paletteOpen || recent_tabs_open || pane_picker_origin !== null;
   const [importOpen, setImportOpen] = useState(false);
@@ -1770,16 +1772,32 @@ function TerminalWorkbench() {
       setRecentTabsOpen(true);
     },
   });
+  const reopen_label = describeClosedTab();
   addCommands({
     id: COMMAND_IDS.reopenClosedTab,
     title: message("command.reopen_closed_tab"),
+    detail: reopen_label && `${reopen_label.name} · ${reopen_label.host}`,
     category: message("command.category_view"),
     keywords: ["undo", "restore", "tab"],
-    enabled: reopenCandidate() !== null,
+    enabled: !!reopen_label,
     keybinding: keybindings.bindings.get(COMMAND_IDS.reopenClosedTab),
     focusTerminalAfterRun: false,
     isEnabled: () => reopenCandidate() !== null,
     run: reopenClosedTab,
+  });
+  addCommands({
+    id: COMMAND_IDS.showArchives,
+    title: message("archive.title"),
+    detail: t("archive.description"),
+    category: message("command.category_session"),
+    keywords: ["archive", "history", "scrollback", "output"],
+    enabled: workspace.ready,
+    keybinding: keybindings.bindings.get(COMMAND_IDS.showArchives),
+    focusTerminalAfterRun: false,
+    run: () => {
+      if (!paletteOpen) rememberQuickNavigationOrigin();
+      setArchivesOpen(true);
+    },
   });
   addCommands({
     id: COMMAND_IDS.updateComponents,
@@ -1947,7 +1965,6 @@ function TerminalWorkbench() {
   const paletteShortcutLabel = shortcutLabel(COMMAND_IDS.showPalette);
   const switch_tab_shortcut_label = shortcutLabel(COMMAND_IDS.switchTab);
   const closeShortcutLabel = shortcutLabel(COMMAND_IDS.close);
-  const [archives_open, setArchivesOpen] = useState(false);
   const dialogOpen = component_update_context !== null || archives_open ||
     about_dialog_open || credentials_dialog_open ||
     vpn.editor !== null ||
@@ -2084,21 +2101,23 @@ function TerminalWorkbench() {
   }
 
   function reopenCandidate() {
-    if (!canChangeWorkspaceTabs()) return null;
-    const current = workspace.viewRef.current;
-    const open_keys = new Set(workspaceTabOrder(current));
-    for (const entry of closed_tabs) {
-      if (open_keys.has(entry.tab_key)) continue;
-      if (entry.kind === "session") {
-        const session = current.sessions.find((item) => sessionKey(item) === entry.tab_key);
-        if (session && session.status !== "exited" && session.status !== "missing") {
-          return { kind: "session" as const, entry, session };
-        }
-      } else if (current.task_references.some((ref) => ref.host_id === entry.tab.host_id && ref.task_id === entry.tab.task_id)) {
-        return { kind: "task" as const, entry };
-      }
+    return canChangeWorkspaceTabs() ? nextClosedTab(workspace.viewRef.current, closed_tabs) : null;
+  }
+
+  function describeClosedTab() {
+    const candidate = reopenCandidate();
+    if (!candidate) return undefined;
+    if (candidate.kind === "session") {
+      const { name, target } = candidate.session;
+      const host = target.kind === "local" ? t("shell.local")
+        : workspace.hosts.find((item) => item.host_id === target.host_id)?.name ?? targetLabel(target, locale);
+      return { name, host };
     }
-    return null;
+    const { tab } = candidate.entry;
+    const name = managedTaskFor(taskWorkspace.tasks, tab)?.definition.name ?? t("shell.saved_task");
+    const host = tab.host_id === "local" ? t("shell.local")
+      : workspace.hosts.find((item) => item.host_id === tab.host_id)?.name ?? tab.host_id;
+    return { name, host };
   }
 
   async function reopenClosedTab() {
@@ -2280,7 +2299,7 @@ function TerminalWorkbench() {
               running_task_count={taskWorkspace.tasks.filter((task) => !!task.active_run).length}
               sessions={
                 <SessionSidebar
-                  on_archives={() => setArchivesOpen(true)}
+                  on_archives={() => dispatcher.execute(COMMAND_IDS.showArchives)}
                   targets={sidebarTargets}
                   hosts={workspace.hosts}
                   host_colors={workspace.host_colors}
@@ -2428,6 +2447,8 @@ function TerminalWorkbench() {
                   />
                 ) : show_start ? (
                   <EmptyWorkspace
+                    reopen={reopen_label}
+                    reopen_shortcut={shortcutLabel(COMMAND_IDS.reopenClosedTab)}
                     sessions={sessions.filter((session) => !hostConnections.isPaused(session.target))}
                     connectable_host_keys={connectableHostKeys}
                     hosts={workspace.hosts}
@@ -2531,7 +2552,10 @@ function TerminalWorkbench() {
           </StatusBar>
         </div>
         <Notifications store={notifications} blocked={dialogOpen || quick_navigation_open || workspace.closing} />
-        {archives_open && <ArchiveBrowser targets={sidebarTargets} on_close={() => setArchivesOpen(false)} />}
+        {archives_open && <ArchiveBrowser targets={sidebarTargets} on_close={() => {
+          setArchivesOpen(false);
+          restoreQuickNavigationOrigin();
+        }} />}
         {taskWorkspace.editorId ? (
           <TaskEditor
             key={taskWorkspace.editorKey}

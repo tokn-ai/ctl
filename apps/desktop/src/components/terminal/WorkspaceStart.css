@@ -127,6 +127,84 @@
   flex: none;
 }
 
+.workspace-start-heading,
+.workspace-archives,
+.workspace-reopen {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workspace-start-heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.workspace-archives,
+.workspace-reopen {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.workspace-archives:hover:enabled,
+.workspace-reopen:hover:enabled {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.workspace-reopen {
+  flex: none;
+  text-align: start;
+  margin-top: 8px;
+  color: var(--accent-strong);
+}
+
+.workspace-reopen-target {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 5px;
+  color: var(--muted);
+}
+
+.workspace-reopen-target > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-reopen-target > span {
+  flex: none;
+  max-width: 50%;
+}
+
+.workspace-reopen-target > span::before {
+  content: "· ";
+}
+
+.workspace-reopen-target strong {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.workspace-reopen kbd {
+  color: var(--muted);
+  font: inherit;
+  max-width: 28%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-reopen + .remembered-sessions h3 {
+  margin-top: 14px;
+}
+
 .empty-workspace {
   padding-block: 32px;
 }

@@ -24,6 +24,24 @@ export function workspaceTabOrder(view: WorkspaceView): string[] {
   return renderedTabOrder(view.tab_order, [...view.tabs.map(sessionKey), ...view.task_tabs.map(workspaceTabKey)], view.pinned_tab_keys);
 }
 
+/** Ignore tabs that have since reopened or lost their underlying session or task. */
+export function nextClosedTab(view: WorkspaceView, history: readonly ClosedWorkspaceTab[]) {
+  if (!history.length) return null;
+  const open = new Set(workspaceTabOrder(view));
+  for (const entry of history) {
+    if (open.has(entry.tab_key)) continue;
+    if (entry.kind === "session") {
+      const session = view.sessions.find((item) => sessionKey(item) === entry.tab_key);
+      if (session && session.status !== "exited" && session.status !== "missing") {
+        return { kind: "session" as const, entry, session };
+      }
+    } else if (view.task_references.some((ref) => ref.host_id === entry.tab.host_id && ref.task_id === entry.tab.task_id)) {
+      return { kind: "task" as const, entry };
+    }
+  }
+  return null;
+}
+
 export function setWorkspaceTabPinned(view: WorkspaceView, key: string, pinned: boolean): WorkspaceView {
   const order = workspaceTabOrder(view);
   if (!order.includes(key) || view.pinned_tab_keys.includes(key) === pinned) return view;

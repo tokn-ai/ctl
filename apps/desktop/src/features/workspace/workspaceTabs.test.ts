@@ -11,6 +11,7 @@ import {
 import {
   captureClosedWorkspaceTab,
   closeWorkspaceTabs,
+  nextClosedTab,
   openWorkspaceSessionTab,
   openWorkspaceTaskTab,
   rememberClosedWorkspaceTab,
@@ -112,6 +113,18 @@ describe("workspace session tab opening", () => {
 });
 
 describe("closed workspace tabs", () => {
+  it("skips already reopened tabs, missing sessions and tasks removed from the workspace", () => {
+    const before = workspace();
+    const history = before.tab_order.map((key) => captureClosedWorkspaceTab(before, key)!);
+    const view = closeWorkspaceTabs(before, before.tab_order.slice(1));
+    view.task_references = view.task_references.slice(1);
+    view.sessions = view.sessions.map((item) => item.session_id === "second" ? { ...item, status: "missing" } : item);
+    expect(nextClosedTab(view, history)?.entry).toBe(history[3]);
+    view.task_references = [];
+    expect(nextClosedTab(view, history)?.entry).toBe(history[4]);
+    expect(nextClosedTab(view, history.slice(0, 4))).toBeNull();
+  });
+
   it("selects a surviving neighbor in strip order across pinned shells and tasks", () => {
     const before = workspace();
     const [first, build, second, watch, third] = before.tab_order;

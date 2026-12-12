@@ -12,6 +12,7 @@
   "host.add",
   "host.add_with_gateways",
   "session.add_existing",
+  "session.show_archives",
   "session.forget",
   "session.rename",
   "session.new_shell",

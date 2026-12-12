@@ -18,9 +18,13 @@ interface EmptyWorkspaceProps {
   connectable_host_keys: ReadonlySet<string>;
   shell_states: ReadonlyMap<string, ShellStateSummary>;
   dispatcher: CommandDispatcher;
+  reopen?: { name: string; host: string };
+  reopen_shortcut?: string;
 }
 
-export function EmptyWorkspace({ sessions, hosts, connectable_host_keys, shell_states, dispatcher }: EmptyWorkspaceProps) {
+export function EmptyWorkspace({
+  sessions, hosts, connectable_host_keys, shell_states, dispatcher, reopen, reopen_shortcut,
+}: EmptyWorkspaceProps) {
   const { t } = useLocale();
   useSyncExternalStore(dispatcher.subscribe, dispatcher.snapshot);
   const title_id = useId();
@@ -31,7 +35,18 @@ export function EmptyWorkspace({ sessions, hosts, connectable_host_keys, shell_s
   return (
     <section className="workspace-start empty-workspace" aria-labelledby={title_id}>
       <div className="workspace-start-content">
-        <h2 id={title_id}><Icon name="terminal" size={25} />{t("workspace.empty_title")}</h2>
+        <div className="workspace-start-heading">
+          <h2 id={title_id}><Icon name="terminal" size={25} />{t("workspace.empty_title")}</h2>
+          <button type="button" className="workspace-archives" aria-label={t("archive.title")}
+            title={t("archive.description")} disabled={!dispatcher.canExecute(COMMAND_IDS.showArchives)}
+            onClick={(event) => {
+              // WebKit does not focus buttons on pointer activation.
+              event.currentTarget.focus({ preventScroll: true });
+              dispatcher.execute(COMMAND_IDS.showArchives);
+            }}>
+            <Icon name="archive" />{t("sidebar.archives")}
+          </button>
+        </div>
         <div className="workspace-start-actions">
           <button type="button" className="button-primary"
             disabled={!dispatcher.canExecute(COMMAND_IDS.newShell)} onClick={() => dispatcher.execute(COMMAND_IDS.newShell)}>
@@ -42,6 +57,17 @@ export function EmptyWorkspace({ sessions, hosts, connectable_host_keys, shell_s
             <Icon name="plug" />{t("command.add_existing")}
           </button>
         </div>
+        {reopen && (
+          <button type="button" className="workspace-reopen" disabled={!dispatcher.canExecute(COMMAND_IDS.reopenClosedTab)}
+            onClick={() => dispatcher.execute(COMMAND_IDS.reopenClosedTab)}>
+            <Icon name="undo" />
+            <span>{t("command.reopen_closed_tab")}</span>
+            <span className="workspace-reopen-target" title={`${reopen.name} · ${reopen.host}`}>
+              <strong>{reopen.name}</strong><span>{reopen.host}</span>
+            </span>
+            {reopen_shortcut && <kbd>{reopen_shortcut}</kbd>}
+          </button>
+        )}
         {remembered.length > 0 && (
           <RememberedSessions sessions={remembered} hosts={hosts} shell_states={shell_states} dispatcher={dispatcher} />
         )}
@@ -50,7 +76,7 @@ export function EmptyWorkspace({ sessions, hosts, connectable_host_keys, shell_s
   );
 }
 
-type RememberedProps = Omit<EmptyWorkspaceProps, "connectable_host_keys">;
+type RememberedProps = Pick<EmptyWorkspaceProps, "sessions" | "hosts" | "shell_states" | "dispatcher">;
 
 function RememberedSessions({ sessions, hosts, shell_states, dispatcher }: RememberedProps) {
   const { locale, t } = useLocale();

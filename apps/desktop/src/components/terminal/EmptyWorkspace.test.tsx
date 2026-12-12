@@ -29,7 +29,10 @@ const shell: ShellStateSummary = {
 function setup(sessions: SessionSummary[] = [], enabled: (id: string, args: CommandArguments) => boolean = () => true) {
   const dispatcher = new CommandDispatcher();
   const run = vi.fn();
-  dispatcher.update([COMMAND_IDS.newShell, COMMAND_IDS.addExistingSession, COMMAND_IDS.selectSession].map((id) => ({
+  dispatcher.update([
+    COMMAND_IDS.newShell, COMMAND_IDS.addExistingSession, COMMAND_IDS.selectSession,
+    COMMAND_IDS.showArchives, COMMAND_IDS.reopenClosedTab,
+  ].map((id) => ({
     id, title: id, category: "", enabled: true, isEnabled: (args) => enabled(id, args), run: (args) => run(id, args),
   })), true, (failure) => { throw failure; });
   return { props: {
@@ -57,6 +60,22 @@ function renderSearch() {
 }
 
 describe("EmptyWorkspace", () => {
+  it("keeps recovery actions in place when a modal temporarily blocks both commands", () => {
+    const { props, run } = setup();
+    render(<EmptyWorkspace {...props} reopen={{ name: "Build", host: "Local" }} reopen_shortcut="Alt+F2" />);
+    const reopen = screen.getByRole<HTMLButtonElement>("button", { name: /Reopen Closed Tab.*Build.*Local/ });
+    const archives = screen.getByRole<HTMLButtonElement>("button", { name: "Archived sessions" });
+    expect(reopen.querySelector("kbd")?.textContent).toBe("Alt+F2");
+    const token = Symbol();
+    act(() => props.dispatcher.setScope(token, { commands: [] }));
+    expect(reopen.disabled).toBe(true);
+    expect(archives.disabled).toBe(true);
+    act(() => props.dispatcher.removeScope(token));
+    fireEvent.click(archives);
+    fireEvent.click(reopen);
+    expect(run.mock.calls).toEqual([[COMMAND_IDS.showArchives, {}], [COMMAND_IDS.reopenClosedTab, {}]]);
+  });
+
   it("keeps four eligible sessions visible without search even when other sessions have ended", () => {
     const { props } = setup([...remembered.slice(0, 4), { ...localClient, status: "exited" }]);
     render(<EmptyWorkspace {...props} />);

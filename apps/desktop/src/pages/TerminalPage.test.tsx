@@ -4492,22 +4492,58 @@ describe("workspace-backed terminal page", () => {
     }
   });
 
-  it("reopens a saved remote tab without opening an SSH connection", async () => {
+  it("offers the last closed remote tab by name and host without opening an SSH connection", async () => {
     api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
     render(<TerminalPage />);
     const remote = await screen.findByRole("tab", { name: "remembered on test", selected: true });
     fireEvent.click(screen.getByRole("button", { name: "Close remembered tab" }));
     await waitFor(() => expect(remote.isConnected).toBe(false));
-    await waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
-      expect.objectContaining({ command_id: COMMAND_IDS.reopenClosedTab, enabled: true }),
-    ]), expect.objectContaining({ commands: "Commands" })));
+    await waitForReopen(true);
+    const start = await screen.findByRole("region", { name: "Open a terminal" });
+    const reopen = within(start).getByRole("button", { name: /reopen/i });
+    expect(reopen.matches(".workspace-reopen")).toBe(true);
+    expect(reopen.textContent).toContain("remembered");
+    expect(reopen.textContent).toContain("test");
 
-    nativeCommand(COMMAND_IDS.reopenClosedTab);
+    fireEvent.click(reopen);
     await screen.findByRole("tab", { name: "remembered on test", selected: true });
     expect(screen.getByRole("button", { name: "Connect host" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Open a terminal" })).toBeNull();
-    expect(attachment.connect).not.toHaveBeenCalled();
-    expect(api.probeSshHost).not.toHaveBeenCalled();
+    await waitForReopen(false);
+    expectNoSshActivation();
+  });
+
+  it("loads local archives on demand and restores focus to the empty workspace after Close", async ({ onTestFinished }) => {
+    if (typeof HTMLDialogElement.prototype.showModal !== "function") {
+      HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+      onTestFinished(() => { Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal"); });
+    }
+    const saved = snapshot();
+    saved.document.tabs = [];
+    saved.document.active_tab = null;
+    api.loadWorkspace.mockResolvedValue(saved);
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    api.sessionArchive.mockResolvedValue({ kind: "list", archives: [] });
+    const user = userEvent.setup();
+    render(<TerminalPage />);
+    const start = await screen.findByRole("region", { name: "Open a terminal" });
+    expect(start.querySelector(".workspace-reopen")).toBeNull();
+    const archives = within(start).getByRole("button", { name: "Archived sessions" });
+    expect(archives.matches(".workspace-archives")).toBe(true);
+    expect(api.sessionArchive).not.toHaveBeenCalled();
+    await user.click(archives);
+    const dialog = await screen.findByRole("dialog", { name: "Archived sessions" });
+    expect(api.sessionArchive).toHaveBeenCalledExactlyOnceWith({ kind: "list" });
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(document.activeElement).toBe(archives));
+    shortcut("KeyP");
+    fireEvent.change(screen.getByRole("combobox", { name: "Search commands" }), { target: { value: "scrollback" } });
+    fireEvent.click(screen.getByRole("option", { name: /Archived sessions/ }));
+    const from_palette = await screen.findByRole("dialog", { name: "Archived sessions" });
+    expect(api.sessionArchive).toHaveBeenCalledTimes(2);
+    await user.click(within(from_palette).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(document.activeElement).toBe(archives));
+    expectNoSshActivation();
   });
 
   it("lets the user reach a single tab with unseen output behind About", async () => {

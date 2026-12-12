@@ -1847,7 +1847,7 @@ describe("workspace-backed terminal page", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     shortcut("KeyY");
     expect(
-      screen.getByRole("dialog", { name: "New shell — host · 1/2" }),
+      screen.getByRole("dialog", { name: "New shell — Choose a host" }),
     ).toBeTruthy();
     first.unmount();
     const document = api.saveKeybindings.mock.calls[0][1];
@@ -1862,7 +1862,7 @@ describe("workspace-backed terminal page", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     shortcut("KeyY");
     expect(
-      screen.getByRole("dialog", { name: "New shell — host · 1/2" }),
+      screen.getByRole("dialog", { name: "New shell — Choose a host" }),
     ).toBeTruthy();
   });
 
@@ -1963,7 +1963,7 @@ describe("workspace-backed terminal page", () => {
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     shortcut("KeyN");
     expect(
-      screen.getByRole("dialog", { name: "New shell — host · 1/2" }),
+      screen.getByRole("dialog", { name: "New shell — Choose a host" }),
     ).toBeTruthy();
   });
 
@@ -1975,7 +1975,7 @@ describe("workspace-backed terminal page", () => {
     await screen.findByText(/Keyboard shortcuts: invalid keybindings.json/);
     shortcut("KeyN");
     expect(
-      screen.getByRole("dialog", { name: "New shell — host · 1/2" }),
+      screen.getByRole("dialog", { name: "New shell — Choose a host" }),
     ).toBeTruthy();
     expect(api.saveKeybindings).not.toHaveBeenCalled();
   });
@@ -2163,7 +2163,7 @@ describe("workspace-backed terminal page", () => {
     render(<TerminalPage />);
     const button = await screen.findByRole("button", { name: `New shell on ${host}` });
     fireEvent.click(button);
-    const dialog = screen.getByRole("dialog", { name: "New shell — working directory · 2/2" });
+    const dialog = screen.getByRole("dialog", { name: `New shell on ${host === "local" ? "Local" : host}` });
     expect(within(dialog).getByLabelText("Working directory")).toBe(document.activeElement);
     fireEvent.keyDown(dialog, { key: "Escape" });
     await waitFor(() => expect(document.activeElement).toBe(button));
@@ -2177,7 +2177,7 @@ describe("workspace-backed terminal page", () => {
     await screen.findByRole("button", { name: "Connect host" });
     shortcut("KeyN");
     const dialog = screen.getByRole("dialog", {
-      name: "New shell — host · 1/2",
+      name: "New shell — Choose a host",
     });
     expect(document.querySelector("main")?.hasAttribute("inert")).toBe(true);
     shortcut("KeyP");
@@ -4455,7 +4455,7 @@ describe("workspace-backed terminal page", () => {
   });
 
   it.each([
-    ["New Shell", "New shell — host · 1/2"],
+    ["New Shell", "New shell — Choose a host"],
     ["Add existing session", "Add existing session — host"],
   ])("opens %s from the tab bar without a working directory or sidebar", async (action, title) => {
     render(<TerminalPage />);

@@ -64,7 +64,7 @@ export function HostHeader({
   const key = targetKey(target);
   const label = targetLabel(target, locale);
   const host_name = target.kind === "local" ? t("sidebar.local") : label;
-  const new_shell = t("sidebar.new_on_host", { host: label });
+  const new_shell = t("new_shell.on_host", { host: label });
   const unavailable = target.kind === "ssh" && !!target.unavailable;
   const can_expand = session_count > 0;
   const active_hint = active_session ? t("sidebar.active_session", { name: active_session }) : undefined;

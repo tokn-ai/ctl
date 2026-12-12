@@ -93,9 +93,11 @@ describe("new-shell quick-input flow", () => {
 
   it("returns to the shortcut host without probing it until directory submission", async () => {
     const { create, user } = setup({ initial_target_key: "host:remote-id" });
-    expect(screen.getByLabelText("Working directory")).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "New shell on remote" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByLabelText("Working directory"));
     expect(screen.queryByRole("option", { name: "Local" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Previous step" }));
+    await user.click(screen.getByRole("button", { name: "Change host" }));
+    expect(screen.getByRole("dialog", { name: "New shell — Choose a host" })).toBeTruthy();
     expect(screen.getByRole("option", { name: "remote", selected: true })).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("combobox"));
     expect(probeSshHost).not.toHaveBeenCalled();
@@ -180,14 +182,16 @@ describe("new-shell quick-input flow", () => {
 
   it("keeps directory drafts separate when going back and switching hosts", async () => {
     const { user, create } = setup({ folders: recentFolders(), initial_target_key: "local" });
-    const back = () => user.click(screen.getByRole("button", { name: "Previous step" }));
+    const back = () => user.click(screen.getByRole("button", { name: "Change host" }));
     await user.click(screen.getByRole("option", { name: /Editor/ }));
     await back();
     await user.click(screen.getByRole("option", { name: "remote" }));
+    expect(screen.getByRole("dialog", { name: "New shell on remote" })).toBeTruthy();
     expect(screen.getByLabelText("Working directory")).toHaveProperty("value", "");
     await user.keyboard("/other folder");
     await back();
     await user.click(screen.getByRole("option", { name: "Local" }));
+    expect(screen.getByRole("dialog", { name: "New shell on Local" })).toBeTruthy();
     expect(screen.getByLabelText("Working directory")).toHaveProperty("value", "/work/Release notes");
     expect(probeSshHost).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
@@ -201,7 +205,7 @@ describe("new-shell quick-input flow", () => {
       screen.getByLabelText("Working directory"),
       "  /work/my project  ",
     );
-    await user.click(screen.getByRole("button", { name: "Previous step" }));
+    await user.click(screen.getByRole("button", { name: "Change host" }));
     expect(create).not.toHaveBeenCalled();
     const search = screen.getByRole<HTMLInputElement>("combobox", { name: "Filter hosts" });
     expect(document.activeElement).toBe(search);

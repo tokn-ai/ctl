@@ -6,6 +6,15 @@
   border-radius: 7px;
 }
 
+.shell-directory-picker .quick-input-heading strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  max-height: 12vh;
+  overflow-y: auto;
+}
+
+.shell-directory-picker .quick-input-heading button { flex: none; }
+
 .shell-directory-picker form,
 .shell-directory-field,
 .shell-folder-heading {

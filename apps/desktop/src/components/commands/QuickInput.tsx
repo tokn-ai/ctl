@@ -238,8 +238,8 @@ export function QuickInput({
   );
 }
 
-export function QuickInputHeading({ title, onBack, onCancel, cancel_disabled }:
-  Pick<QuickInputProps, "title" | "onBack" | "onCancel" | "cancel_disabled">) {
+export function QuickInputHeading({ title, onBack, onCancel, cancel_disabled, children }:
+  Pick<QuickInputProps, "title" | "onBack" | "onCancel" | "cancel_disabled"> & { children?: ReactNode }) {
   const { t } = useLocale();
   const environment = useCommandEnvironment();
   const platform = detectShortcutPlatform();
@@ -258,6 +258,7 @@ export function QuickInputHeading({ title, onBack, onCancel, cancel_disabled }:
         </button>
       ) : null}
       <strong>{title}</strong>
+      {children}
       <button
         type="button"
         onClick={onCancel}

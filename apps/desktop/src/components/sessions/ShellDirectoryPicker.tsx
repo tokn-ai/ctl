@@ -37,11 +37,12 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const list_id = useId();
+  const hint_id = useId();
   const options = useMemo(() => shellFolders(target, folders), [target, folders]);
   const rows = matchingFolders(options, value, locale);
   const index = rows.findIndex(({ cwd }) => cwd === selected);
   const host = target.kind === "local" ? t("new_shell.local") : targetLabel(target, locale);
-  const title = t("new_shell.directory");
+  const title = t("new_shell.on_host", { host });
   const label = target.kind === "local" ? t("new_shell.local_folders") : t("new_shell.folders", { host });
 
   useLayoutEffect(() => {
@@ -81,9 +82,13 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
   const cancel = () => dispatcher.execute(QUICK_INPUT_IDS.cancel);
   const clear = t("new_shell.clear_directory");
   return <QuickInputFrame className="shell-directory-picker" title={title} onDismiss={cancel}>
-    <QuickInputHeading title={title} onCancel={cancel} onBack={() => dispatcher.execute(QUICK_INPUT_IDS.back)} />
-    <p className="quick-input-description">
-      {t("new_shell.directory_hint", { host, ssh: String(target.kind === "ssh") })}
+    <QuickInputHeading title={title} onCancel={cancel}>
+      <button type="button" onClick={() => dispatcher.execute(QUICK_INPUT_IDS.back)}>
+        {t("new_shell.change_host")}
+      </button>
+    </QuickInputHeading>
+    <p id={hint_id} className="quick-input-description">
+      {t("new_shell.directory_hint", { ssh: String(target.kind === "ssh") })}
     </p>
     <form onSubmit={(event) => {
       event.preventDefault();
@@ -91,7 +96,7 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
     }}>
       <div className="shell-directory-field">
         <Icon name="folder" size={16} />
-        <input ref={input} type="text" aria-label={t("new_shell.working_directory")}
+        <input ref={input} type="text" aria-label={t("new_shell.working_directory")} aria-describedby={hint_id}
           role={options.length ? "combobox" : undefined}
           aria-autocomplete={options.length ? "list" : undefined}
           aria-controls={options.length ? list_id : undefined}

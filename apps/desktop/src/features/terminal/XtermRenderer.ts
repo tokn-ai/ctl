@@ -114,6 +114,18 @@ export class XtermRenderer {
   isFocused(): boolean { return this.active?.container.contains(document.activeElement) ?? false; }
   getFindStatus = this.terminalFind.getStatus;
   subscribeFind = this.terminalFind.subscribe;
+  getFindSelection(): string {
+    const terminal = this.active && this.adapters.get(this.active.container);
+    const range = terminal?.getSelectionPosition();
+    if (!terminal || !range) return "";
+    // Reject hard breaks before xterm copies a potentially large scrollback.
+    for (let row = range.start.y + 1; row <= range.end.y; row++) {
+      if (!terminal.buffer.active.getLine(row)?.isWrapped) return "";
+    }
+    const text = terminal.getSelection();
+    // Rectangular selections can include line breaks even across soft wraps.
+    return /[\r\n]/.test(text) ? "" : text;
+  }
   find(query: string, case_sensitive = false): void {
     if (this.disposed) return;
     this.terminalFind.setTerminal(this.active ? this.adapters.get(this.active.container) ?? null : null);

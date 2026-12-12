@@ -19,6 +19,14 @@ function findProps() {
 }
 
 describe("TerminalFindBar", () => {
+  it("lets a paste replace the initial selection and preserves surrounding spaces", async () => {
+    const props = findProps();
+    const user = userEvent.setup();
+    render(<TerminalFindBar {...props} />);
+    await user.paste(" task-42 ");
+    expect(props.on_query_change).toHaveBeenCalledExactlyOnceWith({ term: " task-42 ", case_sensitive: false });
+  });
+
   it("focuses a local search input and sends the exact typed term to its owner", async () => {
     const props = findProps();
     function ControlledFindBar() {

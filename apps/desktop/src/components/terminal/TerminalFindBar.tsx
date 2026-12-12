@@ -23,7 +23,10 @@ export function TerminalFindBar({
 }: TerminalFindBarProps) {
   const { t } = useLocale();
   const input = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => input.current?.focus({ preventScroll: true }), []);
+  useLayoutEffect(() => {
+    input.current?.focus({ preventScroll: true });
+    input.current?.select();
+  }, []);
   const { term, case_sensitive } = query;
   const { total, current, searching } = result;
   const label = t("terminal.find_label");

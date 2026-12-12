@@ -58,6 +58,36 @@ async function matches(total: number): Promise<void> {
 }
 
 describe("terminal scrollback search", () => {
+  it("starts at the selected occurrence, including a soft wrap, then navigates normally", async () => {
+    const text = encoder.encode("foo bar\r\n123456789foo bar\r\nfoo bar");
+    await renderer.write(text, String(text.length));
+    const terminal = activeTerminal();
+    terminal.select(9, 1, 7);
+    const term = renderer.getFindSelection();
+    expect(term).toBe("foo bar");
+    renderer.find(term);
+    await matches(3);
+    expect(renderer.getFindStatus().current).toBe(2);
+    expect(terminal.getSelectionPosition()?.start).toEqual({ x: 9, y: 1 });
+    renderer.navigateFind(1);
+    expect(renderer.getFindStatus().current).toBe(3);
+    renderer.clearFind();
+    expect(renderer.getFindSelection()).toBe("");
+  });
+
+  it("preserves selected spaces and avoids reading a multiline selection into Find", async () => {
+    const text = encoder.encode("  word  \r\nnext");
+    await renderer.write(text, String(text.length));
+    const terminal = activeTerminal();
+    terminal.select(1, 0, 6);
+    expect(renderer.getFindSelection()).toBe(" word ");
+    terminal.selectAll();
+    const read = vi.spyOn(terminal, "getSelection");
+    expect(renderer.getFindSelection()).toBe("");
+    expect(read).not.toHaveBeenCalled();
+    expect(terminal.hasSelection()).toBe(true);
+  });
+
   it("reveals combined and wide cells across a natural wrap and never joins hard lines", async () => {
     await renderer.resize({ ...size, columns: 6 });
     await renderer.write(encoder.encode("abcde\u0301界F\r\nABC\r\n界F"), "25");

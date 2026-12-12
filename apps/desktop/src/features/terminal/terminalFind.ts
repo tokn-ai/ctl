@@ -351,6 +351,15 @@ export class TerminalFind {
     this.index = index;
     this.scan = null;
     this.current = Math.min(matches.lowerBound(previous), matches.length - 1);
+    // Start on the occurrence the user selected, even if earlier hits are visible.
+    const selection = this.reveal_on_publish && this.terminal?.getSelectionPosition();
+    if (selection && matches.length) {
+      const first = (selection.start.y - shift) * columns + selection.start.x;
+      const last = (selection.end.y - shift) * columns + selection.end.x;
+      const hit = matches.lowerBound(first);
+      if (hit < matches.length && matches.start(hit) === first && matches.end(hit) === last)
+        this.current = hit;
+    }
     if (this.current >= 0 && this.reveal_on_publish) this.reveal();
     else if (!had_current || matches.start(this.current) !== previous || matches.end(this.current) !== previous_end)
       this.clearSelection();

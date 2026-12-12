@@ -21,6 +21,7 @@ const secondary_renderer = vi.hoisted(() => {
   const latest = { above_latest: false, new_output: false };
   return {
     latest,
+    getFindSelection: vi.fn(() => ""),
     find: vi.fn(),
     navigateFind: vi.fn(),
     clearFind: vi.fn(),
@@ -189,12 +190,13 @@ describe("session compositor", () => {
     await waitFor(() => expect(document.activeElement).toBe(visible_input));
   });
 
-  it("keeps Match case local to the current Find bar and resets it on pane changes and reopen", async () => {
+  it("starts Find from the focused pane selection and keeps edits and case local until closed", async () => {
     mocks.request.mockResolvedValue(split);
     const renderer = {
       ...secondary_renderer,
       setViewport: vi.fn(),
       observeCellDimensions: () => () => {},
+      getFindSelection: vi.fn(() => ""),
       find: vi.fn(),
       clearFind: vi.fn(),
       focus: vi.fn(),
@@ -210,14 +212,21 @@ describe("session compositor", () => {
       return screen.getByRole<HTMLInputElement>("searchbox", { name: "Find in terminal" });
     }
     act(() => second.focus());
+    secondary_renderer.getFindSelection.mockReturnValueOnce("selected");
     const field = openFind();
     expect(second.closest(".view-pane")?.contains(field)).toBe(true);
+    expect(field.value).toBe("selected");
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, field.value.length]);
+    expect(secondary_renderer.find).toHaveBeenCalledWith("selected", false);
+    expect(renderer.getFindSelection).not.toHaveBeenCalled();
     fireEvent.change(field, { target: { value: "Match" } });
     expect(secondary_renderer.find).toHaveBeenLastCalledWith("Match", false);
     fireEvent.click(screen.getByRole("button", { name: "Match case", pressed: false }));
     expect(secondary_renderer.find).toHaveBeenLastCalledWith("Match", true);
     fireEvent.change(field, { target: { value: "MatchA" } });
     expect(secondary_renderer.find).toHaveBeenLastCalledWith("MatchA", true);
+    expect(openFind().value).toBe("MatchA");
+    expect(secondary_renderer.getFindSelection).toHaveBeenCalledOnce();
     expect(renderer.find).not.toHaveBeenCalled();
 
     act(() => first.focus());

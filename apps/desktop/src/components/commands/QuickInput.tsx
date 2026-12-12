@@ -120,7 +120,7 @@ export function QuickInput({
   return (
     <QuickInputFrame
       title={title}
-      described_by={description && mode.kind === "confirm" ? description_id : undefined}
+      described_by={description ? description_id : undefined}
       onDismiss={cancel}
       onKeyDown={(event) => {
         if (mode.kind !== "pick" || !enabledChoices.length) return;

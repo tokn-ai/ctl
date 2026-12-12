@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 const paths = {
+  edit: <path d="m15 5 4 4M4 16 17 3a2.83 2.83 0 0 1 4 4L8 20l-5 1z" />,
   archive: <><rect x="3" y="3" width="18" height="5" rx="1" /><path d="M5 8v13h14V8M10 12h4" /></>,
   undo: <path d="m8 4-5 5 5 5M3 9h12a5 5 0 0 1 0 10h-4" />,
   activity: <path d="M3 12h4l3-8 4 16 3-8h4" />,

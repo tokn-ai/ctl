@@ -91,6 +91,8 @@ function renderHostConnection(
     onDisconnectHost: vi.fn(),
     onAddExisting: vi.fn(),
     onForget: vi.fn(),
+    can_rename: vi.fn(() => true),
+    on_rename: vi.fn(),
     ...overrides,
   };
   const { rerender } = render(<SessionSidebar {...props} />);
@@ -1453,6 +1455,8 @@ describe("SessionSidebar", () => {
         onConnectHost={vi.fn()}
         onAddExisting={vi.fn()}
         onForget={vi.fn()}
+        can_rename={() => true}
+        on_rename={vi.fn()}
       />,
     );
 
@@ -1589,9 +1593,10 @@ describe("SessionSidebar", () => {
       expect(more.getAttribute("aria-expanded")).toBe("true");
       const actions = within(menu("first"));
       const close = actions.getByRole("menuitem", { name: "Close tab" });
+      const rename = actions.getByRole("menuitem", { name: "Rename session…" });
       const remove = actions.getByRole("menuitem", { name: "Remove from workspace…" });
       const terminate = actions.getByRole("menuitem", { name: "Terminate session…" });
-      expect(actions.getAllByRole("menuitem")).toEqual([close, remove, terminate]);
+      expect(actions.getAllByRole("menuitem")).toEqual([close, rename, remove, terminate]);
       expect(actions.getByRole("separator").nextElementSibling).toBe(terminate);
       expect(document.activeElement).toBe(close);
       await user.keyboard("{End}");
@@ -1663,6 +1668,8 @@ describe("SessionSidebar", () => {
       row.focus();
       await user.keyboard(key);
       expect(document.activeElement).toBe(within(menu("second")).getByRole("menuitem", { name: "Open tab" }));
+      await user.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(within(menu("second")).getByRole("menuitem", { name: "Rename session…" }));
       await user.keyboard("{ArrowDown}");
       expect(document.activeElement).toBe(within(menu("second")).getByRole("menuitem", { name: "Remove from workspace…" }));
       await user.keyboard("{Escape}");
@@ -1754,6 +1761,8 @@ describe("SessionSidebar", () => {
         onPortForward={onPortForward}
         onAddExisting={vi.fn()}
         onForget={vi.fn()}
+        can_rename={() => true}
+        on_rename={vi.fn()}
       />,
     );
 
@@ -1847,6 +1856,8 @@ describe("SessionSidebar", () => {
         onConnectHost={vi.fn()}
         onAddExisting={vi.fn()}
         onForget={vi.fn()}
+        can_rename={() => true}
+        on_rename={vi.fn()}
         onSelectTask={vi.fn()}
         onStopTask={vi.fn()}
       />,

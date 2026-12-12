@@ -1776,6 +1776,53 @@ describe("workspace-backed terminal page", () => {
     );
   });
 
+  it("renames a saved session without opening a tab or changing the active session with the same ID on another host", async () => {
+    const { source, saved } = newTabWorkspace();
+    const target = { kind: "ssh" as const, destination: "test", host_id: "test-id", host_name: "test", method_id: "default" };
+    saved.document.sessions.push({ ...saved.document.sessions[1], host_id: target.host_id });
+    api.renameSession.mockResolvedValueOnce({ ...source, target, name: "build-log" });
+    render(<TerminalPage />);
+    const active = await screen.findByRole("tab", { name: "source on local", selected: true });
+    const tabs = screen.getAllByRole("tab");
+    const connect_count = attachment.connect.mock.calls.length;
+    const group = within(screen.getByRole("region", { name: "test sessions" }));
+    const trigger = group.getByRole("button", { name: "Session actions for source" });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename session…" }));
+    const dialog = screen.getByRole("dialog", { name: "Rename Session", description: /test/ });
+    const input = within(dialog).getByRole("textbox", { name: "Session name" });
+    expect(input).toHaveProperty("value", source.name);
+    expect(input).toHaveProperty("selectionStart", 0);
+    expect(input).toHaveProperty("selectionEnd", source.name.length);
+    fireEvent.change(input, { target: { value: "build-log" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(group.getByRole("button", { name: "Session actions for build-log" })).toBe(trigger);
+    expect(api.renameSession).toHaveBeenCalledExactlyOnceWith({ target, session_id: source.session_id, name: "build-log" });
+    expect(screen.getByRole("tab", { name: "source on local", selected: true })).toBe(active);
+    expect(screen.getAllByRole("tab")).toEqual(tabs);
+    expect(attachment.connect).toHaveBeenCalledTimes(connect_count);
+    expect(attachment.detach).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.updateWorkspace).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      sessions: expect.arrayContaining([
+        expect.objectContaining({ host_id: "local", session_id: source.session_id, name: source.name }),
+        expect.objectContaining({ host_id: target.host_id, session_id: source.session_id, name: "build-log" }),
+      ]),
+      active_tab: saved.document.active_tab,
+    })));
+  });
+
+  it("disables sidebar rename on a manually disconnected host", async () => {
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: true });
+    render(<TerminalPage />);
+    await screen.findByRole("status", { name: "Host connection for test: Disconnected manually" });
+    fireEvent.click(screen.getByRole("button", { name: "Session actions for remembered" }));
+    expect(screen.getByRole("menuitem", { name: "Rename session…" })).toHaveProperty("disabled", true);
+    expect(api.renameSession).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+  });
+
   it("keeps the confirmed session name when an earlier refresh finishes after the rename", async () => {
     const { source } = newTabWorkspace();
     api.renameSession.mockResolvedValueOnce({ ...source, name: "release-check" });
@@ -2140,13 +2187,14 @@ describe("workspace-backed terminal page", () => {
     expect(api.killSession).toHaveBeenCalledOnce();
   });
 
-  it.each(["Terminate session…", "Remove from workspace…"])("returns focus to the session menu trigger on cancelling %s", async (action) => {
+  it.each(["Rename session…", "Terminate session…", "Remove from workspace…"])("returns focus to the session menu trigger on cancelling %s", async (action) => {
     render(<TerminalPage />);
     await screen.findByRole("button", { name: "Connect host" });
     const trigger = screen.getByRole("button", { name: "Session actions for remembered" });
     chooseSessionAction("remembered", action);
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(api.renameSession).not.toHaveBeenCalled();
     expect(api.killSession).not.toHaveBeenCalled();
     expect(attachment.detach).not.toHaveBeenCalled();
     expect(attachment.connect).not.toHaveBeenCalled();

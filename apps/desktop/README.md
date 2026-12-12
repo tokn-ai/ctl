@@ -504,7 +504,7 @@ Main and version-tag builds refresh the app version's draft release only
 after every desktop target and remote bundle succeeds; releases are published
 manually. Manual branch builds upload artifacts without changing the draft.
 
-GUI-created shells receive an automatic `session-N` name. **Disconnect**
+GUI-created shells receive an automatic `session-N` name. **Close tab**
 removes an open tab while leaving its shell running. For the active tab it also
 detaches the live view; inactive tabs have no live attachment to detach.
 **Terminate session** is deliberately destructive: after confirmation it terminates the
@@ -706,7 +706,9 @@ settings on demand. Input control follows the focused pane and remains independe
 of resize ownership. Read-only panes retain a visible label. Popovers close on
 Escape or outside interaction. Routine metrics and repeated host labels are kept
 out of the terminal and tab strip. The native window title is the only title bar.
-Hover a session or focus it with the keyboard to see its **…** menu. **Close tab**
+Hover a session or focus it with the keyboard to see its **…** menu.
+**Rename session…** changes its name on the host for everyone. You can rename
+a saved session without opening a tab or switching panes. **Close tab**
 keeps the session listed and running. **Remove from workspace** drops the entry
 and leaves the shell running. **Terminate session** stops all its panes for everyone.
 

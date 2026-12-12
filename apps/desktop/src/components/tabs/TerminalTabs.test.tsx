@@ -333,7 +333,7 @@ describe("TerminalTabs", () => {
 });
 
 describe("WorkspaceTabs session actions", () => {
-  function renderTabs() {
+  function renderTabs(can_rename?: (key: string) => boolean) {
     const local = session("shell");
     const remote: SessionSummary = {
       ...local,
@@ -341,6 +341,7 @@ describe("WorkspaceTabs session actions", () => {
     };
     const execute_command = vi.fn();
     render(<WorkspaceTabs
+      can_rename={can_rename}
       tabs={[local, remote]}
       attachment_states={new Map()}
       shellStates={new Map()}
@@ -362,12 +363,20 @@ describe("WorkspaceTabs session actions", () => {
     return { remote, execute_command };
   }
 
+  it("uses the target tab's eligibility when disabling rename", () => {
+    const can_rename = vi.fn(() => false);
+    const { remote } = renderTabs(can_rename);
+    fireEvent.contextMenu(screen.getByRole("tab", { name: "shell on Builder" }));
+    expect(can_rename).toHaveBeenCalledWith(sessionKey(remote));
+    expect(screen.getByRole("menuitem", { name: "Rename session…" })).toHaveProperty("disabled", true);
+  });
+
   it("renames a same-named background tab by its exact session key", () => {
     const { remote, execute_command } = renderTabs();
     const tab = screen.getByRole("tab", { name: "shell on Builder", selected: false });
     fireEvent.contextMenu(tab);
     const actions = within(screen.getByRole("menu", { name: "Actions for shell" }));
-    const rename = actions.getByRole("menuitem", { name: "Rename Session" });
+    const rename = actions.getByRole("menuitem", { name: "Rename session…" });
     expect(document.activeElement).toBe(rename);
     fireEvent.click(rename);
     expect(execute_command).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.renameSession, { session_key: sessionKey(remote) });
@@ -380,7 +389,7 @@ describe("WorkspaceTabs session actions", () => {
     const tab = screen.getByRole("tab", { name: "shell on Builder" });
     tab.focus();
     fireEvent.keyDown(tab, { key: "F10", shiftKey: true });
-    const action = screen.getByRole("menuitem", { name: "Rename Session" });
+    const action = screen.getByRole("menuitem", { name: "Rename session…" });
     expect(document.activeElement).toBe(action);
     fireEvent.keyDown(action, { key: "Escape" });
     expect(document.activeElement).toBe(tab);

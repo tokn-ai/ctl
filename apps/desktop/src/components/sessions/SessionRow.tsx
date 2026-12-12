@@ -30,6 +30,8 @@ interface SessionRowProps {
   active_row?: RefObject<HTMLDivElement | null>;
   on_select(session: SessionSummary): void;
   on_forget(session: SessionSummary): void;
+  can_rename(key: string): boolean;
+  on_rename(session: SessionSummary): void;
   on_disconnect(session: SessionSummary): void;
   on_close(session: SessionSummary): void;
 }
@@ -68,6 +70,8 @@ export function SessionRow({
   active_row,
   on_select,
   on_forget,
+  can_rename,
+  on_rename,
   on_disconnect,
   on_close,
 }: SessionRowProps) {
@@ -178,6 +182,10 @@ export function SessionRow({
           } : {
             icon: "terminal", title: t("sidebar.open_tab"), detail: t("sidebar.open_tab_hint"),
             run: () => on_select(session),
+          },
+          {
+            icon: "edit", title: t("session.rename_menu"), detail: t("sidebar.rename_session_hint"),
+            disabled: !can_rename(session_key), run: () => on_rename(session),
           },
           {
             icon: "minus", title: t("sidebar.remove_session"), detail: t("sidebar.remove_session_hint"),

@@ -48,6 +48,7 @@ interface TerminalTabsProps {
   onSelect(session: SessionSummary): void;
   onClose(session: SessionSummary): void;
   on_rename?(session: SessionSummary): void;
+  can_rename?(key: string): boolean;
   on_toggle_pin?(tab_key: string): void;
   on_reorder?(tab_key: string, anchor_key: string, placement: TabPlacement["side"]): void;
   onCreate(): void;
@@ -369,6 +370,7 @@ export function TerminalTabs({
   onSelect,
   onClose,
   on_rename,
+  can_rename,
   on_toggle_pin,
   on_reorder,
   onCreate,
@@ -608,6 +610,7 @@ export function TerminalTabs({
           {on_rename && action_tab.session ? <button
             type="button"
             role="menuitem"
+            disabled={can_rename && !can_rename(action_tab.tab_key)}
             tabIndex={-1}
             onClick={() => {
               setActions(null);
@@ -615,7 +618,7 @@ export function TerminalTabs({
               if (action_tab.session) on_rename(action_tab.session);
             }}
           >
-            {t("command.rename_session")}
+            {t("session.rename_menu")}
           </button> : null}
           {on_toggle_pin ? <button
             type="button"

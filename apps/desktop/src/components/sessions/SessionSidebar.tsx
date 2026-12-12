@@ -68,6 +68,8 @@ interface SessionSidebarProps {
   onPortForward?(target: ConnectionTarget): void;
   onAddExisting(): void;
   onForget(session: SessionSummary): void;
+  can_rename(key: string): boolean;
+  on_rename(session: SessionSummary): void;
   onSelectTask?(task: ManagedTask): void;
   onStopTask?(task: ManagedTask): void;
 }
@@ -109,6 +111,8 @@ export function SessionSidebar({
   onPortForward,
   onAddExisting,
   onForget,
+  can_rename,
+  on_rename,
   onSelectTask,
   onStopTask,
 }: SessionSidebarProps) {
@@ -321,6 +325,8 @@ export function SessionSidebar({
                     now_ms={now_ms}
                     on_select={onSelect}
                     on_forget={onForget}
+                    can_rename={can_rename}
+                    on_rename={on_rename}
                     on_disconnect={onDisconnect}
                     on_close={onRequestClose}
                   />

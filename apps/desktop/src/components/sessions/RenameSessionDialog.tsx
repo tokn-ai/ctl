@@ -3,8 +3,8 @@ import type { SessionSummary } from "../../lib/types";
 import { errorCode, localizedErrorText } from "../../lib/errors";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
-import { targetLabel } from "../../features/targets/targets";
 import { QuickInput } from "../commands/QuickInput";
+import { SessionActionTarget } from "./SessionActionDialog";
 
 function renameError(error: unknown): DisplayText {
   switch (errorCode(error)) {
@@ -22,7 +22,7 @@ export function RenameSessionDialog({ session, on_rename, on_close }: {
   on_rename(name: string): Promise<void>;
   on_close(): void;
 }) {
-  const { t, locale, formatText } = useLocale();
+  const { t, formatText } = useLocale();
   const [draft, setDraft] = useState(session.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<DisplayText | null>(null);
@@ -57,10 +57,13 @@ export function RenameSessionDialog({ session, on_rename, on_close }: {
 
   return <QuickInput
     title={t("command.rename_session")}
-    description={targetLabel(session.target, locale)}
+    description={<SessionActionTarget session={session} />}
     mode={busy
       ? { kind: "progress", message: t("session.renaming") }
-      : { kind: "input", label: t("session.rename_name"), initial_value: draft, submit_label: t("session.rename_action") }}
+      : {
+        kind: "input", label: t("session.rename_name"), initial_value: draft,
+        select_initial: true, submit_label: t("session.rename_action"),
+      }}
     error={error && formatText(error)}
     cancel_disabled={busy}
     onSubmit={rename}

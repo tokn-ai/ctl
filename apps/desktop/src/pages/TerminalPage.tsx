@@ -1716,10 +1716,10 @@ function TerminalWorkbench() {
     category: message("command.category_sessions"),
     title: message("command.rename_session"),
     keywords: ["session", "tab", "name"],
-    enabled: renameCandidate() !== null,
+    enabled: canRenameSession(),
     keybinding: keybindings.bindings.get(COMMAND_IDS.renameSession),
     focusTerminalAfterRun: false,
-    isEnabled: (args) => renameCandidate(args.session_key) !== null,
+    isEnabled: (args) => canRenameSession(args.session_key),
     run: (args) => {
       const session = renameCandidate(args?.session_key);
       if (session) {
@@ -2166,12 +2166,18 @@ function TerminalWorkbench() {
     focusSelectedWorkspaceTab();
   }
 
+  function canRenameSession(key?: string) {
+    return renameCandidate(key) !== null;
+  }
+
   function renameCandidate(key = activeTabKeyRef.current) {
     if (!key || !workspace.ready || workspace.isClosing() || daemonRestartBlocksInteractions()) return null;
     const current = workspace.viewRef.current;
     const session = current.tabs.find((item) => sessionKey(item) === key)
       ?? current.sessions.find((item) => sessionKey(item) === key);
     if (!session || session.status === "exited" || session.status === "missing" ||
+        (session.target.kind === "ssh" && session.target.unavailable) ||
+        (session.target.kind === "local" && managed_session_ids.has(session.session_id)) ||
         hostConnections.isPaused(session.target)) return null;
     return session;
   }
@@ -2362,6 +2368,10 @@ function TerminalWorkbench() {
                       session_key: sessionKey(session),
                     })
                   }
+                  can_rename={canRenameSession}
+                  on_rename={(session) =>
+                    executeCommandById(COMMAND_IDS.renameSession, { session_key: sessionKey(session) })
+                  }
                   onForget={(session) =>
                     executeCommandById(COMMAND_IDS.forgetSession, {
                       session_key: sessionKey(session),
@@ -2415,6 +2425,7 @@ function TerminalWorkbench() {
             />
             <div className="workspace-main">
               {!focus_mode && <WorkspaceTabs
+                can_rename={canRenameSession}
                 {...tab_actions}
                 sidebar_visible={sidebar_visible}
                 on_toggle_sidebar={() => setSidebarVisible((visible) => !visible)}

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 
 export interface QuickInputSuggestions {
@@ -15,6 +15,7 @@ export interface QuickInputFieldMode {
   kind: "input";
   label: string;
   initial_value?: string;
+  select_initial?: boolean;
   placeholder?: string;
   secret?: boolean;
   submit_label?: string;
@@ -68,6 +69,9 @@ export function QuickInputField({
   const listId = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (mode.select_initial && !mode.secret) inputRef.current?.select();
+  }, [mode.select_initial, mode.secret]);
   const suggestions = mode.secret ? undefined : mode.suggestions;
   const query = mode.secret ? "" : value.trim().toLocaleLowerCase(locale);
   const items =

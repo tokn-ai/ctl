@@ -17,19 +17,24 @@ interface Props {
   on_cancel(): void;
 }
 
+export function SessionActionTarget({ session }: { session: SessionSummary }) {
+  const { locale } = useLocale();
+  return <span className="session-action-target">
+    <Icon name="terminal" />
+    <strong><bdi>{session.name}</bdi></strong>
+    <span aria-hidden="true">·</span>
+    <bdi>{targetLabel(session.target, locale)}</bdi>
+  </span>;
+}
+
 export function SessionActionDialog({ action, session, tab_open, shortcut, on_confirm, on_cancel }: Props) {
-  const { t, locale } = useLocale();
+  const { t } = useLocale();
   const terminate = action === "terminate";
   const title = t(terminate ? "shell.terminate_session" : "shell.remove_from_workspace");
   return <QuickInput
     title={title}
     description={session ? <>
-      <span className="session-action-target">
-        <Icon name="terminal" />
-        <strong><bdi>{session.name}</bdi></strong>
-        <span aria-hidden="true">·</span>
-        <bdi>{targetLabel(session.target, locale)}</bdi>
-      </span>
+      <SessionActionTarget session={session} />
       {terminate ? t("shell.terminate_confirm") : t(tab_open ? "shell.forget_and_close" : "shell.forget_saved")}
       {terminate && shortcut && <span className="session-confirm-shortcut">
         {t("shell.confirm_shortcut", { shortcut })}

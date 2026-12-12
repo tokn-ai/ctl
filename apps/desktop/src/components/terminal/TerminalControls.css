@@ -1,6 +1,7 @@
 .terminal-grid-heading,
 .terminal-grid-owner,
-.terminal-text-size {
+.terminal-text-size,
+.terminal-dim-panes {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -67,6 +68,19 @@
 .terminal-text-size-buttons button {
   min-height: 26px;
   color: var(--text);
+}
+
+.terminal-dim-panes {
+  min-height: 28px;
+  cursor: pointer;
+}
+
+.terminal-dim-panes input {
+  width: 15px;
+  height: 15px;
+  margin: 0 8px;
+  accent-color: var(--accent-strong);
+  cursor: inherit;
 }
 
 .terminal-controls button:disabled {

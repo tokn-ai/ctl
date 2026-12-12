@@ -1,5 +1,6 @@
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { usePaneDimming } from "../../features/terminal/TerminalAppearanceContext";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -79,6 +80,7 @@ interface Props extends SurfaceProps {
 
 export function SessionViewSurface({ controls_container, session, selected_session_key, focus_request, pane_picker, open_session_keys, shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input, on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true, pane_visible = true, on_command, on_pane_commands, on_live_output, on_view, ...surface }: Props) {
   const { t, locale, formatText } = useLocale();
+  const { dim_inactive } = usePaneDimming();
   const key = session ? sessionKey(session) : "";
   const selected_key = selected_session_key === undefined ? key : selected_session_key;
   const on_view_ref = useRef(on_view);
@@ -413,10 +415,10 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     }
   }
   const focused_ended = ended_ids.has(focused ?? "") || (focused === primary_id && primary_ended.current);
+  const split_visible = pane_visible && key === selected_key && !active_zoom && !takeover_id && panes.length > 1;
   // Keep numbers stable across resizes. A changed pane order invalidates the
   // choice, even when the server keeps the same view identifier.
-  const can_select = !!pane_picker && pane_visible && key === selected_key && !!current_view && !!focused &&
-    !active_zoom && !takeover_id && !primary_ended.current && !ended_ids.size && panes.length > 1;
+  const can_select = !!pane_picker && split_visible && !!focused && !primary_ended.current && !ended_ids.size;
   const ordered = can_select ? [...panes].sort((a, b) => a.top - b.top || a.left - b.left) : [];
   const picker_origin = can_select ? JSON.stringify([key, current_view?.view_id, ordered.map((pane) => pane.terminal_id)]) : null;
   const open_picker = useRef<() => void>(() => {});
@@ -640,7 +642,8 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     {error && connected ? <SessionBanner severity="error" title={t("pane.refresh_failed")} message={formatText(error)} action={{ label: t("pane.retry_layout"), disabled: busy, on_click: () => setRefreshAttempt((attempt) => attempt + 1) }} /> : null}
     {controls_container ? createPortal(pane_controls, controls_container) : controls_container === undefined ? pane_controls : null}
     <div className="view-viewport" ref={setViewport}>
-    <div className="view-panes" style={current_view ? { width: current_view.canvas_size.columns * cell.width, height: current_view.canvas_size.rows * cell.height } : session ? { width: session.terminal_size.columns * cell.width, height: session.terminal_size.rows * cell.height } : { width: "100%", height: "100%" }}>
+    <div className="view-panes" data-dim-inactive={dim_inactive && split_visible}
+      style={current_view ? { width: current_view.canvas_size.columns * cell.width, height: current_view.canvas_size.rows * cell.height } : session ? { width: session.terminal_size.columns * cell.width, height: session.terminal_size.rows * cell.height } : { width: "100%", height: "100%" }}>
       <ViewDividers session={session} view={current_view} cell={cell}
         enabled={connected && !active_zoom && !primary_ended.current && !ended_ids.size && input_enabled}
         current_view={() => view_ref.current}

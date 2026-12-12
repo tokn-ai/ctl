@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentViewState, SessionSummary, SessionView } from "../../lib/types";
 import { sessionKey } from "../../features/targets/targets";
 import { SessionViewSurface } from "./SessionViewSurface";
+import { TerminalAppearanceProvider } from "../../features/terminal/TerminalAppearanceContext";
 import type { AppCommand } from "../../features/commands/types";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { searchCommands } from "../../features/commands/commandSearch";
@@ -135,6 +136,30 @@ function PickerSurface(surface: ComponentProps<typeof SessionViewSurface>) {
   return <SessionViewSurface {...surface} input_enabled={!origin} shortcuts_enabled={!origin} focus_request={focus_request}
     pane_picker={{ origin, show, dismiss(focus) { show(null); setFocusRequest(focus); } }} />;
 }
+
+it("limits dimming to visible splits and keeps focus changes local", async () => {
+  const storage_key = "ctmux.desktop.dim_inactive_panes";
+  localStorage.setItem(storage_key, "true");
+  mocks.request.mockResolvedValue(initial);
+  const actions = props();
+  const { container } = render(<TerminalAppearanceProvider><SessionViewSurface {...actions} /></TerminalAppearanceProvider>);
+  localStorage.removeItem(storage_key);
+  const panes = container.querySelector<HTMLElement>(".view-panes")!;
+  const publish = (view: SessionView) => act(() => publishSessionView({ session, attachment_id: "primary-owner", view }));
+  await waitFor(() => expect(mocks.request).toHaveBeenCalledOnce());
+  expect(panes.dataset.dimInactive).toBe("false");
+  publish(split);
+  expect(panes.dataset.dimInactive).toBe("true");
+  const [first, second] = screen.getAllByLabelText("Terminal input");
+  act(() => second.focus());
+  expect(first.closest(".view-pane")?.getAttribute("data-active")).toBe("false");
+  expect(second.closest(".view-pane")?.getAttribute("data-active")).toBe("true");
+  expect(actions.on_select_terminal).not.toHaveBeenCalled();
+  publish({ ...split, revision: "2", zoomed_terminal_id: "a" });
+  expect(panes.dataset.dimInactive).toBe("false");
+  publish({ ...split, revision: "3" });
+  expect(panes.dataset.dimInactive).toBe("true");
+});
 
 describe("local pane selection", () => {
   function mountPicker(view = split) {

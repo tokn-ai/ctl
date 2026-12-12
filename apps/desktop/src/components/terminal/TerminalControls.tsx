@@ -1,5 +1,5 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { useTerminalTextSize } from "../../features/terminal/TerminalTextSizeContext";
+import { usePaneDimming, useTerminalTextSize } from "../../features/terminal/TerminalAppearanceContext";
 import { MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../../features/terminal/terminalTextSize";
 import { ControlPopover } from "../ui/ControlPopover";
 import { Icon } from "../ui/Icon";
@@ -24,6 +24,7 @@ export function TerminalControls({
   onRequestResizeControl,
 }: TerminalControlsProps) {
   const { t, formatText } = useLocale();
+  const { dim_inactive, setDimInactive } = usePaneDimming();
   const attached = state.phase === "attached";
   const owner = attached ? resize_control_status : "unavailable";
   const resizeOwned = owner === "owned";
@@ -68,6 +69,10 @@ export function TerminalControls({
         </div>
         {layout_message ? <InlineFeedback severity="warning">{formatText(layout_message)}</InlineFeedback> : null}
         <TerminalTextSizeControl />
+        <label className="terminal-dim-panes">
+          <span>{t("layout.dim_inactive_panes")}</span>
+          <input type="checkbox" checked={dim_inactive} onChange={(event) => setDimInactive(event.target.checked)} />
+        </label>
       </ControlPopover>
       {layout_message ? <span className="status-item status-tone-warning" role="status" title={formatText(layout_message)}>{t("layout.attention")}</span> : null}
     </div>

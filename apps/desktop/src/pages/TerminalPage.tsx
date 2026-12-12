@@ -52,7 +52,7 @@ import { ArchiveBrowser } from "../components/sessions/ArchiveBrowser";
 import { SessionSidebar } from "../components/sessions/SessionSidebar";
 import { StatusBar } from "../components/status/StatusBar";
 import { TerminalStatisticsProvider } from "../features/statistics/TerminalStatisticsContext";
-import { TerminalTextSizeProvider, useTerminalTextSize } from "../features/terminal/TerminalTextSizeContext";
+import { TerminalAppearanceProvider, useTerminalTextSize } from "../features/terminal/TerminalAppearanceContext";
 import { NotificationBell, Notifications } from "../components/notifications/Notifications";
 import { NotificationStore } from "../features/notifications/NotificationStore";
 import { NotificationProvider, useNotificationEnvironment } from "../features/notifications/NotificationContext";
@@ -209,9 +209,9 @@ export function TerminalPage() {
     <NotificationProvider store={notifications}>
       <ManualReconnectProvider>
         <TerminalStatisticsProvider>
-          <TerminalTextSizeProvider>
+          <TerminalAppearanceProvider>
             <TerminalWorkbench />
-          </TerminalTextSizeProvider>
+          </TerminalAppearanceProvider>
         </TerminalStatisticsProvider>
       </ManualReconnectProvider>
     </NotificationProvider>

@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { initialAttachmentState } from "../../features/attachment/attachmentState";
-import { TerminalTextSizeProvider } from "../../features/terminal/TerminalTextSizeContext";
+import { TerminalAppearanceProvider } from "../../features/terminal/TerminalAppearanceContext";
 import { TerminalControls } from "./TerminalControls";
 
 afterEach(cleanup);
@@ -15,17 +15,47 @@ function props() {
 }
 
 describe("terminal toolbar resize controls", () => {
-  describe("local text size", () => {
-    const storage_key = "ctmux.desktop.terminal_text_size";
+  describe("local appearance", () => {
+    const size_key = "ctmux.desktop.terminal_text_size";
+    const dim_key = "ctmux.desktop.dim_inactive_panes";
     const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+    const dim = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Dim inactive panes" });
     function open(actions = props()) {
-      const view = render(<TerminalTextSizeProvider><TerminalControls {...actions} /></TerminalTextSizeProvider>);
+      const view = render(<TerminalAppearanceProvider><TerminalControls {...actions} /></TerminalAppearanceProvider>);
       fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
       return view;
     }
     afterEach(() => {
       vi.unstubAllGlobals();
-      localStorage.removeItem(storage_key);
+      localStorage.removeItem(size_key);
+      localStorage.removeItem(dim_key);
+    });
+
+    it("remembers dimming independently of text size and shared resize controls", () => {
+      localStorage.setItem(size_key, "15");
+      const actions = props();
+      const view = open(actions);
+      expect(dim().checked).toBe(false);
+      fireEvent.click(dim());
+      expect(dim().checked).toBe(true);
+      expect(localStorage.getItem(dim_key)).toBe("true");
+      view.unmount();
+
+      open(actions);
+      expect(dim().checked).toBe(true);
+      fireEvent.click(dim());
+      expect(dim().checked).toBe(false);
+      expect(localStorage.getItem(dim_key)).toBeNull();
+      expect(localStorage.getItem(size_key)).toBe("15");
+      expect(screen.getByText("15 px")).toBeTruthy();
+      expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
+      expect(actions.onRequestResizeControl).not.toHaveBeenCalled();
+    });
+
+    it.each(["false", "1", "TRUE"])("leaves dimming off for %s", (stored) => {
+      localStorage.setItem(dim_key, stored);
+      open();
+      expect(dim().checked).toBe(false);
     });
 
     it("persists the local preference without taking resize control or closing Layout", () => {
@@ -41,17 +71,17 @@ describe("terminal toolbar resize controls", () => {
       expect(screen.getByText("14 px")).toBeTruthy();
       fireEvent.click(button("Reset Terminal Text Size"));
       expect(screen.getByText("13 px")).toBeTruthy();
-      expect(localStorage.getItem(storage_key)).toBeNull();
+      expect(localStorage.getItem(size_key)).toBeNull();
     });
 
     it.each(["7", "33", "14.5", "NaN"])("ignores an invalid size of %s", (stored) => {
-      localStorage.setItem(storage_key, stored);
+      localStorage.setItem(size_key, stored);
       open();
       expect(screen.getByText("13 px")).toBeTruthy();
     });
 
     it.each([[9, "Decrease", 8], [31, "Increase", 32]] as const)("stops at the size limit from %s px", (start, action, limit) => {
-      localStorage.setItem(storage_key, String(start));
+      localStorage.setItem(size_key, String(start));
       open();
       const control = button(`${action} Terminal Text Size`);
       fireEvent.click(control);
@@ -62,7 +92,9 @@ describe("terminal toolbar resize controls", () => {
     it("keeps working when storage is unavailable", () => {
       vi.stubGlobal("localStorage", undefined);
       open();
+      fireEvent.click(dim());
       fireEvent.click(button("Decrease Terminal Text Size"));
+      expect(dim().checked).toBe(true);
       expect(screen.getByText("12 px")).toBeTruthy();
     });
   });

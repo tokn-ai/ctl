@@ -24,6 +24,17 @@
 .view-controls { flex-shrink: 0; }
 .pane-message { position: absolute; top: 0; left: 0; right: 0; z-index: 2; padding: 4px; background: var(--surface-2, #222); }
 .view-pane[data-active="true"]::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 3; box-shadow: inset 0 0 0 1px var(--accent, #7897c5); }
+
+/* Keep selections and overlays at full contrast. Disconnected terminals
+   already have a separate treatment for their retained screen. */
+.view-panes[data-dim-inactive="true"] > .view-pane[data-active="false"]:not([hidden])
+.terminal-shell:not(.terminal-disconnected) .xterm-screen:has(> .xterm-selection:empty) > .xterm-rows {
+  opacity: var(--inactive-pane-opacity, 0.8);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .view-panes { --inactive-pane-opacity: 1; }
+}
+
 .view-pane .xterm-viewport { scrollbar-width: none; }
 .view-pane .xterm-viewport::-webkit-scrollbar { display: none; }
 /* xterm 6 uses an overlay instead of the legacy native viewport scrollbar. */

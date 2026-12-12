@@ -1,5 +1,5 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { useTerminalTextSize } from "../../features/terminal/TerminalTextSizeContext";
+import { useTerminalTextSize } from "../../features/terminal/TerminalAppearanceContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { useEffect, useId, useRef } from "react";
 import type { AttachmentViewState, ConnectionPhase, ConnectionTarget, TerminalSize } from "../../lib/types";

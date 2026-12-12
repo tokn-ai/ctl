@@ -10,6 +10,7 @@ import {
 } from "./workspaceModel";
 import {
   captureClosedWorkspaceTab,
+  closeWorkspaceTabs,
   openWorkspaceSessionTab,
   openWorkspaceTaskTab,
   rememberClosedWorkspaceTab,
@@ -111,6 +112,27 @@ describe("workspace session tab opening", () => {
 });
 
 describe("closed workspace tabs", () => {
+  it("selects a surviving neighbor in strip order across pinned shells and tasks", () => {
+    const before = workspace();
+    const [first, build, second, watch, third] = before.tab_order;
+    before.pinned_tab_keys = [second, third];
+    before.tab_order = [third, second, watch, first, build];
+    const next = closeWorkspaceTabs(before, [second, watch]);
+    expect(next.active_tab_key).toBe(first);
+    expect(next.pinned_tab_keys).toEqual([third]);
+    expect(next.tab_order).toEqual([third, first, build]);
+    expect(next.sessions).toBe(before.sessions);
+    expect(next.task_references).toBe(before.task_references);
+    expect(closeWorkspaceTabs(next, ["gone"])).toBe(next);
+    const task = closeWorkspaceTabs(next, [first]);
+    expect(task.active_tab_key).toBe(build);
+    expect(restoreWorkspace(workspaceDocument(task)).active_tab_key).toBe(build);
+    expect(closeWorkspaceTabs(task, [third]).active_tab_key).toBe(build);
+    const last = closeWorkspaceTabs(task, [build]);
+    expect(last.active_tab_key).toBe(third);
+    expect(closeWorkspaceTabs(last, [third]).active_tab_key).toBeNull();
+  });
+
   it("reopens a pinned task in its group and leaves new shells outside the group", () => {
     const before = workspace();
     const shell = sessionKey(before.tabs[1]);

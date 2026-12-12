@@ -247,7 +247,7 @@ beforeEach(() => {
   attachment.states = [];
   attachment.on_live_output = undefined;
   attachment.session_keys.clear();
-  attachment.selectExisting.mockReset().mockReturnValue(true);
+  attachment.selectExisting.mockReset().mockImplementation((key: string) => attachment.session_keys.has(key));
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   nativeWindow.onCloseRequested.mockResolvedValue(() => {});
   api.closeAttachmentWindow.mockResolvedValue(undefined);
@@ -1196,7 +1196,6 @@ describe("workspace-backed terminal page", () => {
 
   it("uses the tab switcher shortcut to show a saved tab without starting a new connection", async () => {
     newTabWorkspace();
-    attachment.selectExisting.mockReturnValue(false);
     render(<TerminalPage />);
     const switch_button = await screen.findByRole("button", { name: "Switch tab" });
     await waitFor(() => expect((switch_button as HTMLButtonElement).disabled).toBe(false));
@@ -3397,13 +3396,13 @@ describe("workspace-backed terminal page", () => {
     async (control) => {
       const saved = snapshot();
       saved.document.sessions.push({
-        host_id: "test-id",
+        host_id: "local",
         session_id: "next-id",
-        name: "next-remote",
+        name: "next-local",
         last_known_cwd: null,
         last_known_cwd_display: null,
       });
-      saved.document.tabs.push({ host_id: "test-id", session_id: "next-id" });
+      saved.document.tabs.push({ host_id: "local", session_id: "next-id" });
       api.loadWorkspace.mockResolvedValue(saved);
       const restored = restoreWorkspace(saved.document, hostSnapshot().document);
       Object.assign(attachment.state, {
@@ -3428,10 +3427,10 @@ describe("workspace-backed terminal page", () => {
 
       if (control === "shortcut") nativeCommand(COMMAND_IDS.disconnect);
       else fireEvent.click(screen.getByRole("button", {
-        name: control === "tab" ? "Close next-remote tab" : "Disconnect from next-remote",
+        name: control === "tab" ? "Close next-local tab" : "Disconnect from next-local",
       }));
       try {
-        await waitFor(() => expect(screen.queryByRole("button", { name: "Close next-remote tab" })).toBeNull());
+        await waitFor(() => expect(screen.queryByRole("button", { name: "Close next-local tab" })).toBeNull());
         expect(attachment.detach).toHaveBeenCalledOnce();
         expect(api.killSession).not.toHaveBeenCalled();
         await waitFor(() => {
@@ -3665,6 +3664,105 @@ describe("workspace-backed terminal page", () => {
     expect(selected.parentElement?.hasAttribute("data-pinned")).toBe(false);
     expect(screen.getByRole("tab", { selected: true })).toBe(selected);
     expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it("follows the visible pinned order from a shell to a task and then to the next local shell", async () => {
+    const { saved } = newTabWorkspace();
+    const [first, source, task, last] = saved.document.tabs;
+    saved.document.pinned_tabs = [source, task];
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual([
+      "source on local", "Saved task on Local", "first on local", "last on local",
+    ]);
+    attachment.connect.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close source tab" }));
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [task, first, last], pinned_tabs: [task], active_tab: task,
+    }));
+    expect(attachment.connect).not.toHaveBeenCalled();
+
+    nativeCommand(COMMAND_IDS.disconnect);
+    await screen.findByRole("tab", { name: "first on local", selected: true });
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [first, last], active_tab: first,
+    }));
+    expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ session_id: "first" }), expect.objectContaining({ exact_session_id: true }),
+    );
+    expect(api.killSession).not.toHaveBeenCalled();
+  });
+
+  it("selects the left neighbor at the end of the strip and reuses its live SSH attachment", async () => {
+    const { saved } = newTabWorkspace();
+    const [, source, task] = saved.document.tabs;
+    const remote = snapshot().document;
+    saved.document.sessions.push(remote.sessions[0]);
+    saved.document.tabs = [remote.tabs[0], task, source];
+    const remote_key = sessionKey(restoreWorkspace(remote, hostSnapshot().document).tabs[0]);
+    attachment.session_keys.add(remote_key);
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    attachment.connect.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close source tab" }));
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    fireEvent.click(screen.getByRole("button", { name: "Close Saved task tab" }));
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    expect(attachment.selectExisting).toHaveBeenCalledWith(remote_key);
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(attachment.reconnect).not.toHaveBeenCalled();
+  });
+
+  it("leaves a saved SSH neighbor disconnected when the active task closes, then shows the empty canvas", async () => {
+    const saved = snapshot();
+    const task = { kind: "task", host_id: "local", task_id: "job" } as const;
+    saved.document.task_references = [{ host_id: "local", task_id: "job", definition_id: null, applied_revision: null, is_default: false }];
+    saved.document.tabs.unshift(task);
+    saved.document.active_tab = task;
+    api.loadWorkspace.mockResolvedValue(saved);
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+
+    fireEvent.click(screen.getByRole("button", { name: "Close Saved task tab" }));
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    expect(screen.getByRole("button", { name: "Connect host" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(attachment.reconnect).not.toHaveBeenCalled();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.inspectKnownSessions).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close remembered tab" }));
+    await screen.findByRole("region", { name: "Open a terminal" });
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({ tabs: [], active_tab: null }));
+    expect(api.killSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps the newly selected attachment when an earlier shell close finishes in the background", async () => {
+    const { saved } = newTabWorkspace();
+    const [first, , task, last] = saved.document.tabs;
+    let finish!: () => void;
+    api.sessionCache.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    fireEvent.click(screen.getByRole("button", { name: "Close source tab" }));
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    fireEvent.click(screen.getByRole("tab", { name: "last on local" }));
+    await screen.findByRole("tab", { name: "last on local", selected: true });
+    const connections = attachment.connect.mock.calls.length;
+
+    await act(async () => finish());
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [first, task, last], active_tab: last,
+    }));
+    expect(screen.getByRole("tab", { name: "last on local", selected: true })).toBeTruthy();
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.selectExisting).not.toHaveBeenCalled();
     expect(attachment.detach).not.toHaveBeenCalled();
   });
 

@@ -121,7 +121,6 @@
   "tasks.delete_definition": "Delete definition",
   "tasks.delete_definition_dialog": "Delete definition…",
   "tasks.delete_draft": "Delete draft {name}",
-  "tasks.detach_failed": "Could not detach task terminal",
   "tasks.draft_changes": "Draft changes",
   "tasks.draft_conflict": "The shared definition changed outside this editor. Your draft and its original revision are kept.",
   "tasks.draft_help": "Shared with ctl. Your draft saves automatically; Save updates the definition.",

@@ -1,11 +1,6 @@
 import type { SessionSummary, TerminalSize } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
 
-export interface ClosedTabState {
-  tabs: SessionSummary[];
-  nextTab: SessionSummary | null;
-}
-
 export interface TabPlacement {
   anchor_key: string;
   side: "before" | "after";
@@ -82,23 +77,6 @@ export function openTerminalTab(
   const updated = [...tabs];
   updated[existingIndex] = session;
   return updated;
-}
-
-export function closeTerminalTab(
-  tabs: readonly SessionSummary[],
-  identity: string,
-): ClosedTabState {
-  const closedIndex = tabs.findIndex((tab) => sessionKey(tab) === identity);
-  if (closedIndex === -1) {
-    return { tabs: [...tabs], nextTab: null };
-  }
-
-  const remaining = tabs.filter((tab) => sessionKey(tab) !== identity);
-  const nextIndex = Math.min(closedIndex, remaining.length - 1);
-  return {
-    tabs: remaining,
-    nextTab: nextIndex >= 0 ? remaining[nextIndex] : null,
-  };
 }
 
 export function syncTabTerminalSize(

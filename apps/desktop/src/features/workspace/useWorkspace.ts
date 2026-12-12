@@ -16,7 +16,7 @@ import {
   readLegacyRemoteTargets,
 } from "../targets/targets";
 import { WorkspaceWriter } from "./WorkspaceWriter";
-import { openWorkspaceSessionTab, openWorkspaceTaskTab, setWorkspaceTabPinned, workspaceTabOrder, type ClosedTabPosition } from "./workspaceTabs";
+import { closeWorkspaceTabs, openWorkspaceSessionTab, openWorkspaceTaskTab, setWorkspaceTabPinned, workspaceTabOrder, type ClosedTabPosition } from "./workspaceTabs";
 import { sameSshEndpoint } from "./remoteRecovery";
 import {
   emptyWorkspaceView,
@@ -186,6 +186,8 @@ export function useWorkspace() {
     commitTabChange((view) => openWorkspaceTaskTab(view, tab, position)), [commitTabChange]);
   const setTabPinned = useCallback((key: string, pinned: boolean) =>
     commitTabChange((view) => setWorkspaceTabPinned(view, key, pinned)), [commitTabChange]);
+  const closeTabs = useCallback((keys: readonly string[]) =>
+    commitTabChange((view) => closeWorkspaceTabs(view, keys)), [commitTabChange]);
 
   const replaceView = useCallback((replace: (current: WorkspaceView) => WorkspaceView) => {
     if (!writerRef.current || closingRef.current) throw new LocalizedError("workspace.not_available");
@@ -371,6 +373,7 @@ export function useWorkspace() {
     openSessionTab,
     openTaskTab,
     setTabPinned,
+    closeTabs,
     replaceView,
     sshConfigHosts,
     sshConfigWarning,

@@ -31,6 +31,28 @@ export function setWorkspaceTabPinned(view: WorkspaceView, key: string, pinned: 
   return { ...view, pinned_tab_keys, tab_order: renderedTabOrder(order, order, pinned_tab_keys) };
 }
 
+/** Select the nearest surviving tab on the right, then the left, even for a host-wide close. */
+export function closeWorkspaceTabs(view: WorkspaceView, keys: readonly string[]): WorkspaceView {
+  const removed = new Set(keys);
+  const order = workspaceTabOrder(view);
+  const tab_order = order.filter((key) => !removed.has(key));
+  if (order.length === tab_order.length) return view;
+
+  let active_tab_key = view.active_tab_key;
+  if (active_tab_key !== null && removed.has(active_tab_key)) {
+    const index = order.indexOf(active_tab_key);
+    active_tab_key = order.slice(index + 1).find((key) => !removed.has(key)) ?? tab_order[tab_order.length - 1] ?? null;
+  }
+  return {
+    ...view,
+    tabs: view.tabs.filter((tab) => !removed.has(sessionKey(tab))),
+    task_tabs: view.task_tabs.filter((tab) => !removed.has(workspaceTabKey(tab))),
+    pinned_tab_keys: view.pinned_tab_keys.filter((key) => !removed.has(key)),
+    tab_order,
+    active_tab_key,
+  };
+}
+
 export function captureClosedWorkspaceTab(
   view: WorkspaceView,
   tab_key: string,
@@ -93,8 +115,7 @@ export function openWorkspaceSessionTab(
   const { tab_order, pinned_tab_keys, inserted } = insertWorkspaceTab(view, identity, position);
   let tabs = openTerminalTab(view.tabs, session, typeof position === "string" ? position : undefined);
   if (position && inserted) {
-    // Close selects a neighbor from the shell list. Match that list to the
-    // visible strip when reopening a shell after intervening tab moves.
+    // Keep the shell list aligned with the strip after intervening moves.
     const by_key = new Map(tabs.map((tab) => [sessionKey(tab), tab]));
     tabs = tab_order.flatMap((key) => {
       const tab = by_key.get(key);

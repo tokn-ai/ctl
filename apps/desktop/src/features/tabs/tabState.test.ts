@@ -5,7 +5,6 @@ import {
   emptyWorkspaceView, hostCatalogDocument, hostFromTarget, restoreWorkspace, workspaceDocument, workspaceTabKey,
 } from "../workspace/workspaceModel";
 import {
-  closeTerminalTab,
   openTerminalTab,
   reconcileTerminalTabs,
   renderedTabOrder,
@@ -81,17 +80,6 @@ describe("terminal tab state", () => {
       local,
       remote,
     ]);
-  });
-
-  it("selects the right neighbor, then the left neighbor, after close", () => {
-    const tabs = [session("first"), session("second"), session("third")];
-
-    expect(closeTerminalTab(tabs, sessionKey(tabs[1])).nextTab?.session_id).toBe(
-      "third",
-    );
-    expect(closeTerminalTab(tabs, sessionKey(tabs[2])).nextTab?.session_id).toBe(
-      "second",
-    );
   });
 
   it("keeps only listed tabs except the active transition", () => {

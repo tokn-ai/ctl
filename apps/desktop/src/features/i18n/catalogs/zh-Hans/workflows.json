@@ -121,7 +121,6 @@
   "tasks.delete_definition": "删除定义",
   "tasks.delete_definition_dialog": "删除定义…",
   "tasks.delete_draft": "删除草稿 {name}",
-  "tasks.detach_failed": "无法断开任务终端",
   "tasks.draft_changes": "草稿有改动",
   "tasks.draft_conflict": "共享定义已在此编辑器之外更改。草稿及其原始修订版本已保留。",
   "tasks.draft_help": "任务定义与 ctl 共享。草稿会自动保存，点击“保存”可更新定义。",

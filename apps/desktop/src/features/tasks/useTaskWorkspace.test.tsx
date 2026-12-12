@@ -40,7 +40,7 @@ function useTestWorkspace(initial: WorkspaceView, persist_failure?: Error) {
     },
     setActiveTabKey: (key: string | null) => update("active_tab_key", key),
   } as unknown as ReturnType<typeof useWorkspace>;
-  return { model: useTaskWorkspace(workspace, async () => {}, async () => {}), view, persisted };
+  return { model: useTaskWorkspace(workspace, async () => {}, async () => {}, async () => {}), view, persisted };
 }
 
 const alias: TaskDefinitionScope = { kind: "project", project_root: "/work/link" };
@@ -112,7 +112,7 @@ describe("task background refresh", () => {
     let resolvePoll!: (value: { type: string; tasks: never[] }) => void;
     api.taskRequest.mockResolvedValueOnce({ type: "task_list", tasks: [] }).mockImplementationOnce(() => new Promise((resolve) => { resolvePoll = resolve; }));
     function TestView() {
-      const model = useTaskWorkspace(workspace, async () => {}, async () => {});
+      const model = useTaskWorkspace(workspace, async () => {}, async () => {}, async () => {});
       return <TaskSidebar model={model} definitions={[]} references={[]} />;
     }
     await act(async () => { render(<TestView />); });

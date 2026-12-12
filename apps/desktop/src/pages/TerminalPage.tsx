@@ -101,7 +101,6 @@ import { useSessionLayouts } from "../features/sessions/useSessionLayouts";
 import { XtermRenderer } from "../features/terminal/XtermRenderer";
 import type { TerminalLocation } from "../features/terminal/terminalLocation";
 import {
-  closeTerminalTab,
   reconcileTerminalTabs,
   reorderTab,
   tabMovePlacement,
@@ -254,6 +253,7 @@ function TerminalWorkbench() {
       await attachment.connect(session, { resize_with_window: true });
     },
     attachment.detach,
+    (key) => finishTabClose([key]),
   );
   const taskWorkspaceRef = useRef(taskWorkspace);
   taskWorkspaceRef.current = taskWorkspace;
@@ -887,6 +887,39 @@ function TerminalWorkbench() {
     canConnect: (target) => !hostConnections.isPaused(target),
   });
 
+  const finishTabClose = useCallback(async (keys: readonly string[], daemon_epoch = daemonEpochRef.current) => {
+    // A close can finish after a drag or a different selection. Use the order
+    // and selection at commit time, once the outgoing session has closed.
+    const previous_key = workspace.viewRef.current.active_tab_key;
+    if (!workspace.closeTabs(keys)) return;
+    const current = workspace.viewRef.current;
+    tabsRef.current = current.tabs;
+    const key = current.active_tab_key;
+    activeTabKeyRef.current = key;
+    if (previous_key === key || daemonRestartBlocksInteractions()) return;
+
+    setPaneFocusRequest(null);
+    if (key === null) {
+      await attachment.detach();
+      return;
+    }
+    const shell = current.tabs.find((tab) => sessionKey(tab) === key);
+    if (!shell) {
+      // The task workspace owns the interactive terminal transition.
+      focusSelectedWorkspaceTab();
+      return;
+    }
+    if (attachment.selectExisting(key)) {
+      setPaneFocusRequest({ session_key: key, terminal_id: null });
+    } else if (shell.target.kind === "local" && daemon_epoch === daemonEpochRef.current &&
+        shell.status !== "missing" && shell.status !== "exited") {
+      await attachment.connect(shell, { exact_session_id: true });
+    } else {
+      showSavedShellTab(shell);
+      focusSelectedWorkspaceTab();
+    }
+  }, [workspace.closeTabs, workspace.viewRef, attachment, daemonRestartBlocksInteractions, renderer]);
+
   const closeTab = useCallback(
     async (session: SessionSummary, { archived = false, remember = false } = {}) => {
       const daemonEpoch = daemonEpochRef.current;
@@ -909,34 +942,12 @@ function TerminalWorkbench() {
           reason: t("shell.tab_closed"), layout, target: session.target,
         });
       }
-      const wasActive = activeTabKeyRef.current === identity;
       const recently_closed = remember ? captureClosedWorkspaceTab(workspace.viewRef.current, identity, was_attached) : null;
-      const closed = closeTerminalTab(tabsRef.current, identity);
-      tabsRef.current = closed.tabs;
-      setTabs(closed.tabs);
       if (recently_closed) setClosedTabs((history) => rememberClosedWorkspaceTab(history, recently_closed));
       setTabShellStates((current) => forgetShellState(current, identity));
-      if (!wasActive) {
-        return;
-      }
-
-      const nextTab = closed.nextTab;
-      activeTabKeyRef.current = nextTab ? sessionKey(nextTab) : null;
-      setActiveTabKey(nextTab ? sessionKey(nextTab) : null);
-      if (
-        (nextTab?.target.kind === "local" && daemonEpoch !== daemonEpochRef.current) ||
-        daemonRestartBlocksInteractions()
-      ) {
-        return;
-      }
-      // Closing a restored, disconnected tab must not open a new SSH channel.
-      if (nextTab && attachment.state.session !== null) {
-        await attachment.connect(nextTab);
-      } else {
-        await attachment.detach();
-      }
+      await finishTabClose([identity], daemonEpoch);
     },
-    [attachment, daemonRestartBlocksInteractions, workspace.viewRef],
+    [attachment, daemonRestartBlocksInteractions, workspace.viewRef, finishTabClose],
   );
 
   const archiveSession = useCallback((session: SessionSummary, reason: string, mode: SessionArchiveMode = "finish", try_daemon = true) =>
@@ -991,52 +1002,35 @@ function TerminalWorkbench() {
         await forgetSshCredentials(credentialTarget);
       }
       const removedTargetKey = targetKey(target);
-      const activeTab = tabsRef.current.find(
-        (tab) => sessionKey(tab) === activeTabKeyRef.current,
-      );
-      const removingActive = activeTab
-        ? sameTarget(activeTab.target, target)
-        : false;
       const nextTargets = targets.filter(
         (candidate) => !sameTarget(candidate, target),
       );
       const nextSessions = sessionsRef.current.filter(
         (session) => !sameTarget(session.target, target),
       );
-      const nextTabs = tabsRef.current.filter(
-        (tab) => !sameTarget(tab.target, target),
-      );
-      const nextActive = removingActive
-        ? (nextTabs[0] ?? null)
-        : (activeTab ?? null);
-      const nextActiveKey = nextActive ? sessionKey(nextActive) : null;
+      const removed_keys = workspace.viewRef.current.tabs
+        .filter((tab) => sameTarget(tab.target, target)).map(sessionKey);
 
       refreshGuardRef.current.recordMutation();
       sessionsRef.current = nextSessions;
-      tabsRef.current = nextTabs;
-      activeTabKeyRef.current = nextActiveKey;
       setTargets(nextTargets);
       setSessions(nextSessions);
-      setTabs(nextTabs);
-      setActiveTabKey(nextActiveKey);
       workspace.update("port_forwards", (current) =>
         current.filter((forward) => forward.host_id !== target.host_id),
       );
+      await finishTabClose(removed_keys);
       await persistWorkspace();
       setSessionShellStates((current) =>
         retainShellStates(current, new Set(nextSessions.map(sessionKey))),
       );
       setTabShellStates((current) =>
-        retainShellStates(current, new Set(nextTabs.map(sessionKey))),
+        retainShellStates(current, new Set(tabsRef.current.map(sessionKey))),
       );
       setTargetErrors((current) => {
         const next = new Map(current);
         next.delete(removedTargetKey);
         return next;
       });
-      if (removingActive && nextActive && attachment.state.session !== null) {
-        await attachment.connect(nextActive);
-      }
     },
     [
       attachment,
@@ -1044,8 +1038,7 @@ function TerminalWorkbench() {
       targets,
       setTargets,
       setSessions,
-      setTabs,
-      setActiveTabKey,
+      finishTabClose,
       setSessionShellStates,
       persistWorkspace,
       portForwarding.setEnabled,
@@ -1974,8 +1967,9 @@ function TerminalWorkbench() {
     if (!canChangeWorkspaceTabs()) return;
     const entry = captureClosedWorkspaceTab(workspace.viewRef.current, key);
     if (entry?.kind !== "task") return;
-    taskWorkspace.close(key);
     setClosedTabs((history) => rememberClosedWorkspaceTab(history, entry));
+    return finishTabClose([key]).catch((failure: unknown) =>
+      notifyFailure(message("shell.command_failed"), message("command.category_view"), failure));
   }
 
   function reopenCandidate() {

@@ -32,6 +32,7 @@ export function useTaskWorkspace(
   workspace: Workspace,
   connect: (session: SessionSummary) => Promise<void>,
   detach: () => Promise<void>,
+  onTaskRemoved: (key: string) => Promise<void>,
 ) {
   const { formatText } = useLocale();
   const [tasks, setTasks] = useState<ManagedTask[]>([]);
@@ -314,27 +315,14 @@ export function useTaskWorkspace(
         );
       if (response.type === "task_removed") {
         workspace.update("task_references", (references) =>
-          references.filter((item) => item.task_id !== task.task_id),
+          references.filter((item) => item.host_id !== "local" || item.task_id !== task.task_id),
         );
-        closeNow(`task:local:${task.task_id}`);
         setTasks((current) =>
           current.filter((item) => item.task_id !== task.task_id),
         );
+        await onTaskRemoved(`task:local:${task.task_id}`);
       }
     }, `task_action:${type}:${task.task_id}`, message("tasks.action_failed"), task.task_id);
-  const closeNow = (key: string) => {
-    const view = workspaceRef.current;
-    view.update("task_tabs", (tabs) =>
-      tabs.filter((tab) => workspaceTabKey(tab) !== key),
-    );
-    view.update("tab_order", (order) => order.filter((item) => item !== key));
-    if (view.active_tab_key === key) {
-      view.setActiveTabKey(null);
-      void detachRef
-        .current()
-        .catch((failure: unknown) => notifyFailure("task_terminal:detach", message("tasks.detach_failed"), failure));
-    }
-  };
   const attachmentVersion = useRef(0);
   const desiredSession =
     activeTask?.active_run?.interactive?.session_id ?? null;
@@ -435,8 +423,6 @@ export function useTaskWorkspace(
     openTask,
     newDefinition: () => editor.create(),
     action,
-    close: closeNow,
-    closeNow,
     edit: editor.edit,
     editCommand: editor.editCommand,
     save: (run = false) =>

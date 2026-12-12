@@ -1579,6 +1579,40 @@ describe("SessionSidebar", () => {
     const trigger = (name: string) => screen.getByRole("button", { name: `Session actions for ${name}` });
     const menu = (name: string) => screen.getByRole("menu", { name: `Session actions for ${name}` });
 
+    it("supports F2 from the session menu and ignores modified, composing or repeated presses on the row", async () => {
+      const user = userEvent.setup();
+      const props = renderHostConnection(undefined, { sessions: [session] });
+      const row = screen.getByRole("button", { name: "Shell — first" });
+      row.focus();
+      for (const extra of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { shiftKey: true },
+        { repeat: true }, { isComposing: true }]) {
+        expect(fireEvent.keyDown(row, { key: "F2", ...extra })).toBe(true);
+      }
+      expect(props.can_rename).not.toHaveBeenCalled();
+      await user.keyboard("{Shift>}{F10}{/Shift}");
+      const rename = within(menu("first")).getByRole("menuitem", { name: "Rename session…" });
+      expect(rename.getAttribute("aria-keyshortcuts")).toBe("F2");
+      expect(rename.querySelector("kbd")?.textContent).toBe("F2");
+      await user.keyboard("{F2}");
+      expect(props.on_rename).toHaveBeenCalledExactlyOnceWith(session);
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(row);
+    });
+
+    it("does not rename busy or ineligible sessions from a focused row", () => {
+      const props = renderHostConnection(undefined, {
+        sessions: [session], disconnectingSessionKey: sessionKey(session),
+      });
+      const row = screen.getByRole("button", { name: "Shell — first" });
+      row.focus();
+      expect(fireEvent.keyDown(row, { key: "F2" })).toBe(true);
+      expect(props.can_rename).not.toHaveBeenCalled();
+      props.update({ disconnectingSessionKey: null, can_rename: () => false });
+      expect(fireEvent.keyDown(row, { key: "F2" })).toBe(true);
+      expect(props.on_rename).not.toHaveBeenCalled();
+    });
+
     it("keeps one action button per row and separates termination from closing or removing", async () => {
       const user = userEvent.setup();
       const props = renderHostConnection(undefined, {

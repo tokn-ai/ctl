@@ -348,10 +348,33 @@ describe("WorkspaceTabs session actions", () => {
 
   it("uses the target tab's eligibility when disabling rename", () => {
     const can_rename = vi.fn(() => false);
-    const { remote } = renderTabs(can_rename);
-    fireEvent.contextMenu(screen.getByRole("tab", { name: "shell on Builder" }));
+    const { remote, execute_command } = renderTabs(can_rename);
+    const tab = screen.getByRole("tab", { name: "shell on Builder" });
+    tab.focus();
+    expect(fireEvent.keyDown(tab, { key: "F2" })).toBe(true);
+    expect(can_rename).toHaveBeenCalledWith(sessionKey(remote));
+    expect(execute_command).not.toHaveBeenCalled();
+    fireEvent.contextMenu(tab);
     expect(can_rename).toHaveBeenCalledWith(sessionKey(remote));
     expect(screen.getByRole("menuitem", { name: "Rename session…" })).toHaveProperty("disabled", true);
+    expect(screen.queryByText("F2")).toBeNull();
+  });
+
+  it("never redirects a task tab or a close button's F2 to the active shell", () => {
+    const shell = session("shell");
+    const rename = vi.fn();
+    render(<TerminalTabs tabs={[shell]} activeSessionKey={sessionKey(shell)}
+      extra_tabs={[{ tab_key: "task:local:build", title: "Build", host: "Local", status: "running" }]}
+      attachment_states={new Map()} shellStates={new Map()} on_browse={vi.fn()}
+      onSelect={vi.fn()} onClose={vi.fn()} on_rename={rename} />);
+    for (const control of [
+      screen.getByRole("tab", { name: "Build on Local" }),
+      screen.getByRole("button", { name: "Close shell tab" }),
+    ]) {
+      control.focus();
+      expect(fireEvent.keyDown(control, { key: "F2" })).toBe(true);
+    }
+    expect(rename).not.toHaveBeenCalled();
   });
 
   it("renames a same-named background tab by its exact session key", () => {

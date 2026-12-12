@@ -722,6 +722,8 @@ copy its full path and keep typing in the terminal. When only the display name
 is available, the folder is plain text. Routine metrics and repeated host labels are kept
 out of the terminal and tab strip. The native window title is the only title bar.
 Hover a session or focus it with the keyboard to see its **…** menu.
+Press **F2** on a focused session row or tab to rename that session.
+The terminal keeps its own F2 input, and custom shortcuts take precedence.
 **Rename session…** changes its name on the host for everyone. You can rename
 a saved session without opening a tab or switching panes. **Close tab**
 keeps the session listed and running. **Remove from workspace** drops the entry

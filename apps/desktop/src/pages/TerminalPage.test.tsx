@@ -1813,6 +1813,60 @@ describe("workspace-backed terminal page", () => {
     })));
   });
 
+  it.each(["sidebar", "background tab"])("F2 targets the focused %s without activating its same-ID remote session", async (origin) => {
+    const { saved, source } = newTabWorkspace();
+    const remote = { kind: "session", host_id: "test-id", session_id: source.session_id } as const;
+    saved.document.sessions.push({ ...saved.document.sessions[1], host_id: remote.host_id });
+    if (origin === "background tab") saved.document.tabs.push(remote);
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    render(<TerminalPage />);
+    const active = await screen.findByRole("tab", { name: "source on local", selected: true });
+    const tabs = screen.getAllByRole("tab");
+    const connections = attachment.connect.mock.calls.length;
+    const inspections = api.inspectKnownSessions.mock.calls.length;
+    const trigger = origin === "sidebar"
+      ? within(screen.getByRole("region", { name: "test sessions" })).getByRole("button", { name: /— source$/ })
+      : screen.getByRole("tab", { name: "source on test", selected: false });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "F2", code: "F2" });
+    const dialog = screen.getByRole("dialog", { name: "Rename Session", description: /test/ });
+    const input = within(dialog).getByRole("textbox", { name: "Session name" });
+    expect(document.activeElement).toBe(input);
+    expect(input).toMatchObject({ value: source.name, selectionStart: 0, selectionEnd: source.name.length });
+    fireEvent.keyDown(input, { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getAllByRole("tab")).toEqual(tabs);
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    expect(api.renameSession).not.toHaveBeenCalled();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.inspectKnownSessions).toHaveBeenCalledTimes(inspections);
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it("honors a configured F2 command while a session tab has focus", async () => {
+    newTabWorkspace();
+    api.loadKeybindings.mockResolvedValue({
+      path: "keybindings.json", revision: null, document: { schema_version: 1, overrides: [
+        { command_id: COMMAND_IDS.sessionDetails, keybinding: { primary: false, code: "F2" } },
+      ] },
+    });
+    render(<TerminalPage />);
+    const tab = await screen.findByRole("tab", { name: "source on local", selected: true });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Session details" }).title).toContain("F2"));
+    fireEvent.contextMenu(tab);
+    const rename = screen.getByRole("menuitem", { name: "Rename session…" });
+    expect(rename.hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(rename.querySelector("kbd")).toBeNull();
+    fireEvent.keyDown(rename, { key: "Escape" });
+    tab.focus();
+    fireEvent.keyDown(tab, { key: "F2", code: "F2" });
+    expect(screen.getByRole("group", { name: "Session details" })).toBe(document.activeElement);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.renameSession).not.toHaveBeenCalled();
+  });
+
   it("disables sidebar rename on a manually disconnected host", async () => {
     api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: true });
     render(<TerminalPage />);

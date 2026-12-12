@@ -1,5 +1,6 @@
 import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
+import { matchesMenuShortcut } from "./menuShortcut";
 import "./controlPopover.css";
 import "./ActionMenu.css";
 
@@ -9,6 +10,7 @@ export interface MenuAction {
   label?: string;
   detail?: string;
   tooltip?: string;
+  shortcut?: string;
   disabled?: boolean;
   checked?: boolean;
   controls?: string;
@@ -36,6 +38,12 @@ function enabledItems(menu: HTMLElement) {
 /** Keep menus on screen, including actions for the last visible row. */
 export function ActionMenu({ id, label, class_name, trigger, anchor, align = "start", initial_focus = "first", on_close, actions, children }: ActionMenuProps) {
   const menu = useRef<HTMLDivElement>(null);
+  function activate(action: MenuAction) {
+    on_close();
+    trigger.focus({ preventScroll: true });
+    action.run();
+  }
+
   useLayoutEffect(() => {
     if (!trigger.isConnected || trigger.matches(':disabled, [aria-disabled="true"]') ||
       trigger.closest("[hidden], [inert]")) on_close();
@@ -101,6 +109,12 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
           const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
             : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
           items[next].focus();
+        } else {
+          const action = actions?.find((item) => !item.disabled && matchesMenuShortcut(event, item.shortcut));
+          if (!action) return;
+          event.preventDefault();
+          event.stopPropagation();
+          activate(action);
         }
       }}
     >
@@ -109,15 +123,13 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
         <button type="button" role={action.checked === undefined ? "menuitem" : "menuitemcheckbox"} tabIndex={-1}
           aria-checked={action.checked} aria-controls={action.controls}
           aria-label={action.label ?? action.title} aria-description={action.detail}
+          aria-keyshortcuts={action.disabled ? undefined : action.shortcut}
           title={action.tooltip} disabled={action.disabled} data-danger={action.danger || undefined}
-          onClick={() => {
-            on_close();
-            trigger.focus({ preventScroll: true });
-            action.run();
-          }}
+          onClick={() => activate(action)}
         >
           <Icon name={action.icon} size={15} />
           <span>{action.title}{action.detail && <small>{action.detail}</small>}</span>
+          {action.shortcut && !action.disabled && <kbd>{action.shortcut}</kbd>}
           {action.checked && <Icon class_name="menu-check" name="check" size={15} />}
         </button>
       </Fragment>) : children}

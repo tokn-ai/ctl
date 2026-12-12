@@ -8,6 +8,7 @@ import { readPreference, savePreference } from "../../lib/displayPreferences";
 import { displayWorkingDirectory } from "../../lib/shellState";
 import { SessionListFrame } from "./SessionListFrame";
 import { SessionRow } from "./SessionRow";
+import { useMenuShortcut } from "../ui/menuShortcut";
 import { HostHeader } from "./HostHeader";
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { isObservationTime, useLastSeenClock } from "../../features/sessions/lastSeen";
@@ -117,6 +118,7 @@ export function SessionSidebar({
   onStopTask,
 }: SessionSidebarProps) {
   const { t, locale, formatText } = useLocale();
+  const rename_shortcut = useMenuShortcut("F2");
   const groupId = useId();
   const active_row = useRef<HTMLDivElement>(null);
   const [collapsedHosts, setCollapsedHosts] = useState<ReadonlySet<string>>(
@@ -327,6 +329,7 @@ export function SessionSidebar({
                     on_forget={onForget}
                     can_rename={can_rename}
                     on_rename={on_rename}
+                    rename_shortcut={rename_shortcut}
                     on_disconnect={onDisconnect}
                     on_close={onRequestClose}
                   />

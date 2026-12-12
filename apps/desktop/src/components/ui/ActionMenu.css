@@ -55,8 +55,16 @@
   color: inherit;
 }
 
-.action-list .menu-check {
+.action-list .menu-check,
+.action-list kbd {
   margin-inline-start: auto;
+}
+
+.action-list kbd {
+  flex: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
 }
 
 .action-list small {

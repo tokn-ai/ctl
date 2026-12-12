@@ -12,6 +12,7 @@ import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { SearchLabel } from "../ui/SearchLabel";
 import { SessionIcon, sessionIconLabel } from "./SessionIcon";
 import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
+import { matchesMenuShortcut } from "../ui/menuShortcut";
 
 interface SessionRowProps {
   session: SessionSummary;
@@ -32,6 +33,7 @@ interface SessionRowProps {
   on_forget(session: SessionSummary): void;
   can_rename(key: string): boolean;
   on_rename(session: SessionSummary): void;
+  rename_shortcut?: string;
   on_disconnect(session: SessionSummary): void;
   on_close(session: SessionSummary): void;
 }
@@ -72,6 +74,7 @@ export function SessionRow({
   on_forget,
   can_rename,
   on_rename,
+  rename_shortcut,
   on_disconnect,
   on_close,
 }: SessionRowProps) {
@@ -135,6 +138,13 @@ export function SessionRow({
         ref={row_button}
         data-search-key={session_key}
         type="button"
+        onKeyDown={(event) => {
+          menu.context_actions.onKeyDown(event);
+          if (busy || !matchesMenuShortcut(event, rename_shortcut) || !can_rename(session_key)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          on_rename(session);
+        }}
         onClick={() => {
           menu.dismiss();
           if (!busy) on_select(session);
@@ -185,7 +195,7 @@ export function SessionRow({
           },
           {
             icon: "edit", title: t("session.rename_menu"), detail: t("sidebar.rename_session_hint"),
-            disabled: !can_rename(session_key), run: () => on_rename(session),
+            shortcut: rename_shortcut, disabled: !can_rename(session_key), run: () => on_rename(session),
           },
           {
             icon: "minus", title: t("sidebar.remove_session"), detail: t("sidebar.remove_session_hint"),

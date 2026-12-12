@@ -9,6 +9,7 @@ import { adjacentTabKey, renderedTabOrder, reorderTab, tabMovePlacement, type Ta
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
 import { hostColor, hostIdColor } from "../../features/workspace/hostColor";
 import { SessionIcon, sessionIconLabel } from "../sessions/SessionIcon";
+import { matchesMenuShortcut, useMenuShortcut } from "../ui/menuShortcut";
 import { Icon } from "../ui/Icon";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { TabViewport, revealTab } from "./TabViewport";
@@ -442,6 +443,7 @@ export function TerminalTabs({
   ]), [hosts, extra_tabs]);
   const ordered_keys = renderedTabOrder(tab_order, [...titles.map(({ key }) => key), ...extra_tabs.map((tab) => tab.tab_key)], pinned_tab_keys);
   const shortcuts = useTabShortcuts(ordered_keys);
+  const rename_shortcut = useMenuShortcut("F2");
   const terminalNodes = titles.map(({ tab, key, host_key, shell_state, name, command, title_context, directory }, index) => {
     const label = directories[index];
     const host_id = tab.target.kind === "local" ? "local" : tab.target.host_id ?? host_key;
@@ -543,7 +545,8 @@ export function TerminalTabs({
   function tabActions({ tab_key, trigger }: TabActions, { session, close }: NonNullable<typeof action_tab>) {
     const items: MenuAction[] = [];
     if (session && on_rename) items.push({
-      icon: "edit", title: t("session.rename_menu"), disabled: can_rename && !can_rename(tab_key),
+      icon: "edit", title: t("session.rename_menu"), shortcut: rename_shortcut,
+      disabled: can_rename && !can_rename(tab_key),
       run: () => on_rename(session),
     });
     if (on_toggle_pin) items.push({
@@ -611,6 +614,14 @@ export function TerminalTabs({
     const trigger = tabButton(event.target);
     const key = trigger && buttonTabKey(trigger);
     if (!key || !trigger) return;
+    if (on_rename && matchesMenuShortcut(event, rename_shortcut)) {
+      const session = by_key.get(key)?.session;
+      if (!session || (can_rename && !can_rename(key))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      on_rename(session);
+      return;
+    }
     const direction = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : null;
     if (event.shiftKey) {
       if (!reorderable || !direction) return;

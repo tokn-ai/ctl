@@ -45,22 +45,36 @@ function state(overrides: Partial<AttachmentViewState> = {}): AttachmentViewStat
 
 function labels(items: ReturnType<typeof createStatusGroups>) {
   return {
-    context: items.context.map((entry) => entry.label),
-    indicators: items.indicators.map((entry) => entry.label),
+    activity: items.activity?.label,
+    rows: items.rows.map((entry) => entry.label),
+    fields: items.fields.map((entry) => entry.value),
+    alerts: items.alerts.map((entry) => entry.label),
   };
 }
 
 describe("createStatusGroups", () => {
+  it("reports focus-specific input, history and size with the shared resize mode", () => {
+    const groups = createStatusGroups(state({
+      resize_with_window: true, layout_lease: { held: true, owned_by_client: true },
+    }), "en", {
+      phase: "attached", history_gap: true, history_loading: false,
+      input_lease: { held: true, owned_by_client: false },
+      size: { columns: 38, rows: 18, pixel_width: null, pixel_height: null },
+    });
+    expect(labels(groups).rows).toEqual(["View only", "Follows window", "38×18"]);
+    expect(labels(groups).alerts).toEqual(["HISTORY GAP"]);
+  });
+
   it("describes a manually owned fixed canvas without implying ownership is missing", () => {
     const groups = createStatusGroups(state({ layout_lease: { held: true, owned_by_client: true } }));
-    const fixed = groups.indicators.find((entry) => entry.label === "FIXED");
+    const fixed = groups.rows.find((entry) => entry.label === "Fixed");
     expect(fixed?.title).toContain("owns resize control");
     expect(fixed?.title).toContain("stays fixed");
   });
   it("shows control and geometry state without raw sequence numbers", () => {
     expect(labels(createStatusGroups(state()))).toEqual({
-      context: [],
-      indicators: ["INPUT", "FIXED", "107×24"],
+      fields: [], alerts: [],
+      rows: ["This window", "Fixed", "107×24"],
     });
   });
 
@@ -81,8 +95,8 @@ describe("createStatusGroups", () => {
     });
 
     expect(labels(createStatusGroups(current))).toEqual({
-      context: ["zsh", "~/project"],
-      indicators: ["EDITING", "TUI", "VIEW", "OTHER SIZE", "107×24"],
+      activity: "Editing", fields: ["~/project"], alerts: [],
+      rows: ["zsh", "Alternate", "View only", "Another client", "107×24"],
     });
   });
 
@@ -93,8 +107,8 @@ describe("createStatusGroups", () => {
     });
     const pending = state({ resize_with_window: true });
 
-    expect(labels(createStatusGroups(active)).indicators).toContain("WINDOW");
-    expect(labels(createStatusGroups(pending)).indicators).toContain("STARTING SIZE");
+    expect(labels(createStatusGroups(active)).rows).toContain("Follows window");
+    expect(labels(createStatusGroups(pending)).rows).toContain("Waiting for control");
   });
 
   it("prioritizes recovery and connection warnings while detached", () => {
@@ -113,20 +127,20 @@ describe("createStatusGroups", () => {
     });
 
     expect(labels(createStatusGroups(current))).toEqual({
-      context: ["bash", "/work/ctmux"],
-      indicators: ["LAST KNOWN", "107×24", "RECONNECTING", "HISTORY GAP"],
+      activity: "Last known", fields: ["/work/ctmux"],
+      rows: ["bash", "107×24"], alerts: ["RECONNECTING", "HISTORY GAP"],
     });
   });
 
   it("keeps background history loading quiet while connection recovery remains visible", () => {
     const groups = createStatusGroups(state({ phase: "reconnecting", history_gap: true, history_loading: true }));
-    expect(groups.indicators.some((entry) => entry.key === "history")).toBe(false);
-    expect(groups.indicators.find((entry) => entry.key === "connection")?.label).toBe("RECONNECTING");
+    expect(groups.alerts.some((entry) => entry.key === "history")).toBe(false);
+    expect(groups.alerts.find((entry) => entry.key === "connection")?.label).toBe("RECONNECTING");
   });
 
   it("reports an actual unavailable-history warning after loading completes", () => {
     const groups = createStatusGroups(state({ history_gap: true, history_loading: false }));
-    expect(groups.indicators.find((entry) => entry.key === "history")).toMatchObject({
+    expect(groups.alerts.find((entry) => entry.key === "history")).toMatchObject({
       label: "HISTORY GAP", tone: "warning", title: "Some earlier output is unavailable in this view.",
     });
   });
@@ -139,9 +153,9 @@ describe("createStatusGroups", () => {
       input_lease: { held: true, owned_by_client: false },
     }));
 
-    expect(unclaimed.indicators.find((entry) => entry.key === "input")?.title)
+    expect(unclaimed.rows.find((entry) => entry.key === "input")?.title)
       .toContain("does not own");
-    expect(ownedElsewhere.indicators.find((entry) => entry.key === "input")?.title)
+    expect(ownedElsewhere.rows.find((entry) => entry.key === "input")?.title)
       .toContain("another attachment");
   });
 });

@@ -46,5 +46,6 @@ export function tabShellPresentation({
     display: displayWorkingDirectory(active_pane.shell_state) || active_pane.shell_state.cwd,
   } : null;
   const status_shell = active_pane ? active_pane.shell_state : attached_key ? shell_state : null;
-  return { attached_key, directory, active_shell_state, displayed_sessions, displayed_tabs, status_shell };
+  return { attached_key, directory, active_shell_state, displayed_sessions, displayed_tabs,
+    status_shell, secondary: active_pane?.secondary };
 }

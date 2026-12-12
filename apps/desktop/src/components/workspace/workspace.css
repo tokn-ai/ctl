@@ -281,11 +281,6 @@
   white-space: nowrap;
 }
 
-.status-session .control-popover-content {
-  left: 0;
-  right: auto;
-}
-
 .status-bar button {
   display: inline-flex;
   align-items: center;

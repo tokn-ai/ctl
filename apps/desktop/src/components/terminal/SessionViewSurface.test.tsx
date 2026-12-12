@@ -182,7 +182,10 @@ describe("focused pane reporting", () => {
   };
   const owner = { session_key: sessionKey(session), view_id: session.view_id };
   const first = { ...owner, terminal_id: "a", shell_state: primary };
-  const second = { ...owner, terminal_id: "b", shell_state: build };
+  const second = { ...owner, terminal_id: "b", shell_state: build, secondary: {
+    phase: "attached", size: session.terminal_size, input_lease: secondary.input_lease,
+    history_gap: false, history_loading: false,
+  } };
 
   async function mount() {
     mocks.request.mockResolvedValue(split);
@@ -225,6 +228,19 @@ describe("focused pane reporting", () => {
     expect(report).not.toHaveBeenCalled();
   });
 
+  it("refreshes input ownership and geometry without waiting for a new command", async () => {
+    const { report, actions, focusSecond, rerender } = await mount();
+    focusSecond();
+    const size = { ...session.terminal_size, columns: 32 };
+    const input_lease = { held: true, owned_by_client: true };
+    mocks.attachment_state = { ...secondary, input_lease, history_gap: true,
+      session: { ...secondary.session!, terminal_size: size } };
+    rerender(<SessionViewSurface {...actions} />);
+    expect(report).toHaveBeenLastCalledWith({ ...second, secondary: {
+      ...second.secondary, size, input_lease, history_gap: true,
+    } });
+  });
+
   it("reports the primary command without a working directory when focus returns", async () => {
     const { report, actions, focusSecond, rerender } = await mount();
     focusSecond();
@@ -247,7 +263,7 @@ describe("focused pane reporting", () => {
     expect(report).toHaveBeenLastCalledWith(second);
     mocks.attachment_state = { ...secondary, ...change };
     rerender(<SessionViewSurface {...actions} />);
-    expect(report).toHaveBeenLastCalledWith({ ...second, shell_state: null });
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ ...owner, terminal_id: "b", shell_state: null }));
   });
 
   it.each([

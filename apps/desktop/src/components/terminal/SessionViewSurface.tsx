@@ -765,10 +765,17 @@ function AdditionalTerminal({
   const ended_message = attachment.state.phase === "ended" ? attachment.state.message ?? t("pane.exited")
     : (confirmed_missing && attachment.state.phase !== "attached") || attachment.state.error_code === "session_not_found" ? t("pane.missing") : null;
   const owner = attachment.state.session;
-  const live = attachment.state.phase === "attached" && !ended_message && !confirmed_missing && owner &&
+  const matches = owner &&
     owner.session_id === session.session_id && owner.terminal_id === session.terminal_id &&
     owner.view_id === session.view_id && sameShellHost(owner.target, session.target);
-  useFocusedPane(on_focused_pane, session, live ? attachment.state.shell_state : null);
+  const phase = confirmed_missing || ended_message ? "ended" : matches ? attachment.state.phase : "connecting";
+  useFocusedPane(on_focused_pane, session, phase === "attached" ? attachment.state.shell_state : null, {
+    phase,
+    size: matches && owner.terminal_size_known !== false ? owner.terminal_size : null,
+    input_lease: attachment.state.input_lease,
+    history_gap: !!matches && attachment.state.history_gap,
+    history_loading: !!matches && attachment.state.history_loading,
+  });
   useEffect(() => { if (ended_message && visible) on_ended_ref.current(); }, [ended_message, visible]);
   const actions = useRef(attachment);
   actions.current = attachment;

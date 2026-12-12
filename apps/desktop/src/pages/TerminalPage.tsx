@@ -1488,7 +1488,7 @@ function TerminalWorkbench() {
   const canvas_size = session_layouts.canvasSize(observed_session);
   const {
     attached_key: attachedSessionKey,
-    directory, status_shell,
+    directory, status_shell, secondary,
     active_shell_state: activeShellState,
     displayed_sessions: displayedSessionShellStates,
     displayed_tabs: displayedTabShellStates,
@@ -2513,6 +2513,7 @@ function TerminalWorkbench() {
           </main>
           <StatusBar
             state={{ ...resize_display_state, shell_state: status_shell }}
+            secondary={secondary}
             show_terminal={show_terminal}
             session_name={focus_mode ? activeTab?.name : undefined}
             context_label={utility_page === "about" ? t("command.category_about")

@@ -1,210 +1,103 @@
 import { translate, type Locale, type MessageValues } from "../../features/i18n/messages";
-import type {
-  AttachmentViewState,
-  ConnectionPhase,
-  PromptPhase,
-} from "../../lib/types";
+import type { PaneStatus } from "../../features/terminal/useFocusedPane";
+import type { AttachmentViewState, ConnectionPhase, PromptPhase } from "../../lib/types";
 import { displayWorkingDirectory } from "../../lib/shellState";
 
-export type StatusItemPriority = "high" | "medium" | "low";
-export type StatusItemTone = "normal" | "warning" | "danger";
-
-export interface StatusItem {
+interface StatusItem {
   key: string;
   label: string;
   title: string;
-  priority: StatusItemPriority;
-  tone: StatusItemTone;
-  flexible?: boolean;
+  tone: "normal" | "warning" | "danger";
 }
 
 export interface StatusGroups {
-  context: StatusItem[];
-  indicators: StatusItem[];
-}
-
-function item(
-  key: string,
-  label: string,
-  title: string,
-  options: Partial<Pick<StatusItem, "priority" | "tone" | "flexible">> = {},
-): StatusItem {
-  return {
-    key,
-    label,
-    title,
-    priority: options.priority ?? "high",
-    tone: options.tone ?? "normal",
-    flexible: options.flexible,
-  };
+  activity: StatusItem | null;
+  alerts: StatusItem[];
+  fields: { name: string; value: string; copy_label: string; raw: string | null }[];
+  rows: StatusItem[];
 }
 
 type Translate = (id: string, values?: MessageValues) => string;
 
+function item(key: string, label: string, title: string, tone: StatusItem["tone"] = "normal"): StatusItem {
+  return { key, label, title, tone };
+}
+
 function connectionStatus(phase: ConnectionPhase, t: Translate): StatusItem | null {
-  switch (phase) {
-    case "connecting":
-      return item("connection", t("status_detail.connecting"), t("status_detail.connecting_hint"), {
-        tone: "warning",
-      });
-    case "reconnecting":
-      return item("connection", t("status_detail.reconnecting"), t("status_detail.reconnecting_hint"), {
-        tone: "warning",
-      });
-    case "retry_wait":
-      return item("connection", t("status_detail.waiting"), t("status_detail.waiting_hint"), { tone: "warning" });
-    case "disconnected":
-      return item("connection", t("status_detail.disconnected"), t("status_detail.disconnected_hint"), {
-        tone: "warning",
-      });
-    case "ended":
-      return item("connection", t("status_detail.ended"), t("status_detail.ended_hint"), {
-        tone: "warning",
-      });
-    case "error":
-      return item("connection", t("status_detail.error"), t("status_detail.error_hint"), {
-        tone: "danger",
-      });
-    case "idle":
-    case "attached":
-      return null;
-  }
+  if (phase === "idle" || phase === "attached") return null;
+  const key = phase === "retry_wait" ? "waiting" : phase;
+  return item("connection", t(`status_detail.${key}`), t(`status_detail.${key}_hint`), phase === "error" ? "danger" : "warning");
 }
 
-function promptStatus(promptPhase: PromptPhase, t: Translate): StatusItem | null {
-  switch (promptPhase) {
-    case "at_prompt":
-      return item("activity", t("status_detail.ready"), t("status_detail.ready_hint"), {
-        priority: "medium",
-      });
-    case "editing":
-      return item("activity", t("status_detail.editing"), t("status_detail.editing_hint"), {
-        priority: "medium",
-      });
-    case "running":
-      return item("activity", t("status_detail.running"), t("status_detail.running_hint"), {
-        priority: "medium",
-      });
-    case "unknown":
-      return null;
-  }
+function promptStatus(phase: PromptPhase, t: Translate): StatusItem | null {
+  if (phase === "unknown") return null;
+  const key = phase === "at_prompt" ? "ready" : phase;
+  return item("activity", t(`status_detail.${key}`), t(`status_detail.${key}_hint`));
 }
 
-function inputStatus(state: AttachmentViewState, t: Translate): StatusItem | null {
-  if (state.phase !== "attached") {
-    return null;
-  }
-  if (state.input_lease.owned_by_client) {
+function inputStatus({ input_lease }: Pick<AttachmentViewState, "input_lease">, t: Translate) {
+  if (input_lease.owned_by_client) {
     return item("input", t("status_detail.input"), t("status_detail.input_hint"));
   }
-
-  const title = state.input_lease.held
-    ? t("status_detail.view_other_hint")
-    : t("status_detail.view_not_owned_hint");
-  return item("input", t("status_detail.view"), title, { tone: "warning" });
+  const title = input_lease.held ? t("status_detail.view_other_hint") : t("status_detail.view_not_owned_hint");
+  return item("input", t("status_detail.view"), title, "warning");
 }
 
-function layoutStatus(state: AttachmentViewState, t: Translate): StatusItem | null {
-  if (state.phase !== "attached") {
-    return null;
+function layoutStatus({ resize_with_window, layout_lease }: AttachmentViewState, t: Translate) {
+  if (resize_with_window && layout_lease.owned_by_client) {
+    return item("layout", t("status_detail.layout_window"), t("status_detail.layout_window_hint"));
   }
-  if (state.resize_with_window && state.layout_lease.owned_by_client) {
-    return item(
-      "layout",
-      t("status_detail.layout_window"),
-      t("status_detail.layout_window_hint"),
-    );
+  if (layout_lease.held && !layout_lease.owned_by_client) {
+    return item("layout", t("status_detail.layout_other"), t("status_detail.layout_other_hint"));
   }
-  if (state.layout_lease.held && !state.layout_lease.owned_by_client) {
-    return item(
-      "layout",
-      t("status_detail.layout_other"),
-      t("status_detail.layout_other_hint"),
-      { priority: "medium" },
-    );
+  if (resize_with_window) {
+    return item("layout", t("status_detail.layout_waiting"), t("status_detail.layout_waiting_hint"), "warning");
   }
-  if (state.resize_with_window) {
-    return item(
-      "layout",
-      t("status_detail.layout_waiting"),
-      t("status_detail.layout_waiting_hint"),
-      { priority: "medium", tone: "warning" },
-    );
-  }
-  return item(
-    "layout",
-    t("status_detail.layout_fixed"),
-    state.layout_lease.owned_by_client
-      ? t("status_detail.layout_fixed_owned_hint")
-      : t("status_detail.layout_fixed_hint"),
-    { priority: "medium" },
-  );
+  const hint = layout_lease.owned_by_client ? t("status_detail.layout_fixed_owned_hint") : t("status_detail.layout_fixed_hint");
+  return item("layout", t("status_detail.layout_fixed"), hint);
 }
 
-export function createStatusGroups(state: AttachmentViewState, locale: Locale = "en"): StatusGroups {
+export function createStatusGroups(state: AttachmentViewState, locale: Locale = "en", secondary?: PaneStatus): StatusGroups {
   const t: Translate = (id, values) => translate(locale, id, values);
-  const context: StatusItem[] = [];
-  const indicators: StatusItem[] = [];
+  const { shell_state: shell, session } = state;
+  const pane = secondary ?? state;
+  const live = pane.phase === "attached";
   const alerts: StatusItem[] = [];
-  const shell = state.shell_state;
-  const size = state.session?.terminal_size;
-
-  if (shell && shell.shell_type !== "unknown") {
-    context.push(item("shell", shell.shell_type, t("status_detail.shell", { shell: shell.shell_type }), {
-      priority: "low",
-    }));
-  }
-  const cwdDisplay = shell ? displayWorkingDirectory(shell) : null;
-  if (cwdDisplay) {
-    context.push(item("cwd", cwdDisplay, cwdDisplay, { flexible: true }));
+  const rows: StatusItem[] = [];
+  const fields: StatusGroups["fields"] = [];
+  const connection = connectionStatus(pane.phase, t);
+  if (connection) alerts.push(connection);
+  if (pane.history_gap && !pane.history_loading) {
+    alerts.push(item("history", t("status_detail.history_gap"), t("status_detail.history_gap_hint"), "warning"));
   }
 
-  const connection = connectionStatus(state.phase, t);
-  if (connection) {
-    alerts.push(connection);
-  }
-  if (state.history_gap && !state.history_loading) {
-    alerts.push(item(
-      "history",
-      t("status_detail.history_gap"),
-      t("status_detail.history_gap_hint"),
-      { tone: "warning" },
-    ));
-  }
-
-  if (shell && state.phase === "attached") {
-    const activity = promptStatus(shell.prompt_phase, t);
-    if (activity) {
-      indicators.push(activity);
+  let activity = null;
+  if (shell) {
+    activity = live ? promptStatus(shell.prompt_phase, t)
+      : item("activity", t("status_detail.last_known"), t("status_detail.last_known_hint"), "warning");
+    const directory = displayWorkingDirectory(shell) || shell.cwd;
+    if (directory) fields.push({
+      name: t("new_shell.working_directory"), value: directory,
+      copy_label: t("status.copy_folder"), raw: shell.cwd,
+    });
+    // A shell may retain its last command while it is editing the next one.
+    if (live && shell.prompt_phase === "running" && shell.running_command?.trim()) {
+      fields.push({ name: t("status.command"), value: shell.running_command,
+        copy_label: t("status.copy_command"), raw: shell.running_command });
     }
-    if (shell.tui_hint === "alternate_screen") {
-      indicators.push(item(
-        "tui",
-        t("status_detail.tui"),
-        t("status_detail.tui_hint"),
-        { priority: "medium" },
-      ));
+    if (shell.shell_type !== "unknown") {
+      rows.push(item("shell", shell.shell_type, t("status_detail.shell", { shell: shell.shell_type })));
     }
-  } else if (shell) {
-    indicators.push(item("activity", t("status_detail.last_known"), t("status_detail.last_known_hint"), { tone: "warning", priority: "medium" }));
+    if (live && shell.tui_hint === "alternate_screen") {
+      rows.push(item("tui", t("status_detail.tui"), t("status_detail.tui_hint")));
+    }
   }
-
-  const input = inputStatus(state, t);
-  if (input) {
-    indicators.push(input);
-  }
-  const layout = layoutStatus(state, t);
-  if (layout) {
-    indicators.push(layout);
-  }
+  // Input and geometry belong to each pane. The resize lease is shared by the view.
+  if (live) rows.push(inputStatus(pane, t), layoutStatus(state, t));
+  const size = secondary ? secondary.size : session?.terminal_size_known === false ? null : session?.terminal_size;
   if (size) {
-    indicators.push(item(
-      "size",
-      `${size.columns}×${size.rows}`,
-      t("status_detail.pty_size", { columns: size.columns, rows: size.rows }),
-    ));
+    const { columns, rows: lines } = size;
+    rows.push(item("size", `${columns}×${lines}`, t("status_detail.pty_size", { columns, rows: lines })));
   }
-  indicators.push(...alerts);
-
-  return { context, indicators };
+  return { activity, alerts, fields, rows };
 }

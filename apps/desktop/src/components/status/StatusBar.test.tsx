@@ -1,0 +1,94 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, it, vi } from "vitest";
+import { initialAttachmentState } from "../../features/attachment/attachmentState";
+import type { AttachmentViewState, ShellStateSummary } from "../../lib/types";
+import { StatusBar } from "./StatusBar";
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+const shell: ShellStateSummary = {
+  shell_type: "zsh", cwd: "/work/Release notes", cwd_display: "~/Release notes",
+  prompt_phase: "running", running_command: "  cargo test  --lib  ",
+  tui_hint: "inline", revision: "1", observed_sequence: "1",
+};
+
+function setup(overrides: Partial<AttachmentViewState> = {}) {
+  const user = userEvent.setup();
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  const state: AttachmentViewState = {
+    ...initialAttachmentState(), phase: "attached", shell_state: shell,
+    session: {
+      target: { kind: "local" }, session_id: "build", terminal_id: "pane", name: "Build",
+      status: "running", next_sequence: "1",
+      terminal_size: { columns: 80, rows: 24, pixel_width: null, pixel_height: null },
+    },
+    ...overrides,
+  };
+  const { rerender } = render(<StatusBar state={state} />);
+  const trigger = screen.getByRole("button", { name: "Session details" });
+  const open = async () => {
+    await user.click(trigger);
+    return within(screen.getByRole("group", { name: "Session details" }));
+  };
+  return { user, write, state, rerender, trigger, open };
+}
+
+it("shows the display folder and copies the exact path and command only on request", async () => {
+  const { user, write, trigger, open } = setup();
+  const details = await open();
+  expect(details.getByText("~/Release notes")).toBeTruthy();
+  expect(details.getByText(/cargo test --lib/)).toBeTruthy();
+  expect(write).not.toHaveBeenCalled();
+  await user.click(details.getByRole("button", { name: "Copy folder path" }));
+  expect(write).toHaveBeenCalledExactlyOnceWith(shell.cwd);
+  expect(details.getByRole("status").textContent).toContain("Copied");
+  await user.click(details.getByRole("button", { name: "Copy command" }));
+  expect(write.mock.calls).toEqual([[shell.cwd], [shell.running_command]]);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("group", { name: "Session details" })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("hides commands while editing and never offers a display-only folder for copying", async () => {
+  const { open } = setup({ shell_state: { ...shell, prompt_phase: "editing", cwd: null } });
+  const details = await open();
+  expect(details.queryByText(/cargo test/)).toBeNull();
+  expect(details.queryByRole("button", { name: "Copy command" })).toBeNull();
+  expect(details.queryByRole("button", { name: "Copy folder path" })).toBeNull();
+});
+
+it("keeps recovery warnings visible and hides the last command after disconnection", async () => {
+  const { open } = setup({ phase: "disconnected", history_gap: true });
+  const warnings = screen.getByRole("status");
+  const details = await open();
+  expect(within(warnings).getByText("disconnected")).toBeTruthy();
+  expect(within(warnings).getByText("history gap")).toBeTruthy();
+  expect(details.queryByText(/cargo test/)).toBeNull();
+  expect(details.queryByRole("button", { name: "Copy command" })).toBeNull();
+});
+
+it("reports denied and unavailable clipboard access inline", async () => {
+  const { user, write, open } = setup();
+  write.mockRejectedValueOnce(new Error("Denied"));
+  const details = await open();
+  await user.click(details.getByRole("button", { name: "Copy command" }));
+  expect(details.getByRole("status").textContent).toContain("Could not copy");
+  vi.stubGlobal("navigator", { clipboard: undefined });
+  await user.click(details.getByRole("button", { name: "Copy folder path" }));
+  expect(details.getByRole("status").textContent).toMatch(/unavailable/i);
+  expect(write).toHaveBeenCalledOnce();
+});
+
+it("ignores late copy feedback after the running command changes", async () => {
+  const { user, write, open, state, rerender } = setup();
+  let finish!: () => void;
+  write.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+  const details = await open();
+  await user.click(details.getByRole("button", { name: "Copy command" }));
+  rerender(<StatusBar state={{ ...state, shell_state: { ...shell, running_command: "cargo check" } }} />);
+  await act(async () => finish());
+  expect(screen.getByText(/cargo check/)).toBeTruthy();
+  expect(screen.queryByText(/Copied/)).toBeNull();
+});

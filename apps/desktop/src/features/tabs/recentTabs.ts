@@ -1,5 +1,5 @@
-import { searchTerms } from "../../lib/searchTerms";
-import type { AttachmentViewState, ManagedTask, SessionSummary, ShellStateSummary, TaskTab, WorkspaceHost } from "../../lib/types";
+import { foldSearchText, searchWords } from "../../lib/searchTerms";
+import type { AttachmentViewState, ManagedTask, SessionSummary, ShellStateSummary, SshConnectionTarget, TaskTab, WorkspaceHost } from "../../lib/types";
 import { translate, type Locale } from "../i18n/messages";
 import { sessionKey, targetKey, targetLabel } from "../targets/targets";
 import { managedTaskFor, taskState } from "../tasks/taskModel";
@@ -7,6 +7,9 @@ import { hostColor, hostIdColor } from "../workspace/hostColor";
 import { workspaceTabKey } from "../workspace/workspaceModel";
 import { terminalTabStatus } from "./terminalTabStatus";
 import { formatTerminalTitle } from "./terminalTitle";
+
+const context_fields = ["command", "program", "path", "host"] as const;
+type ContextField = (typeof context_fields)[number];
 
 export interface RecentTabOption {
   tab_key: string;
@@ -16,7 +19,15 @@ export interface RecentTabOption {
   directory?: string;
   status?: string;
   host_color?: string;
-  keywords?: readonly string[];
+  search_context?: Partial<Record<ContextField, string | null>>;
+}
+
+interface TabResult extends RecentTabOption {
+  matches?: { field: ContextField; terms: string }[];
+}
+
+function sshNames(target: SshConnectionTarget) {
+  return [target.destination, target.hostname, target.ssh_config_alias].join(" ");
 }
 
 interface RecentTabSources {
@@ -59,8 +70,11 @@ export function buildRecentTabs({
       directory: terminal_title.path !== title ? terminal_title.path : undefined,
       status: translate(locale, terminalTabStatus(tab, attachment_states.get(tab_key)).label_id),
       host_color: hostColor(target, host_colors?.[host_id]),
-      keywords: [terminal_title.command ?? "", shell_state?.cwd ?? "",
-        ...(target.kind === "ssh" ? [target.destination, target.hostname ?? ""] : [])],
+      search_context: {
+        command: terminal_title.command,
+        path: shell_state?.cwd,
+        host: target.kind === "ssh" ? sshNames(target) : undefined,
+      },
     });
   }
 
@@ -77,7 +91,10 @@ export function buildRecentTabs({
       directory: task?.definition.working_directory ?? undefined,
       status: translate(locale, `tasks.state_${task ? taskState(task) : "unknown"}`),
       host_color: hostIdColor(tab.host_id, host_colors?.[tab.host_id]),
-      keywords: [task?.definition.program ?? "", ...(host?.connection_methods.map((method) => method.target.destination) ?? [])],
+      search_context: {
+        program: task?.definition.program,
+        host: host?.connection_methods.map((method) => sshNames(method.target)).join(" "),
+      },
     });
   }
 
@@ -92,8 +109,37 @@ export function filterRecentTabs(
   tabs: readonly RecentTabOption[],
   query: string,
   locale?: Locale,
-): RecentTabOption[] {
-  const matches = searchTerms(query, locale);
-  if (!matches) return [...tabs];
-  return tabs.filter((tab) => matches(tab.title, tab.host, tab.directory, tab.status, ...(tab.keywords ?? [])));
+): TabResult[] {
+  const words = searchWords(query, locale);
+  if (!words.size) return [...tabs];
+  const results: TabResult[] = [];
+  for (const tab of tabs) {
+    const visible = foldSearchText([tab.title, tab.host, tab.directory, tab.status].join(" "), locale);
+    const missing = new Map(words);
+    for (const term of missing.keys()) {
+      if (visible.includes(term)) missing.delete(term);
+    }
+    if (!missing.size) {
+      results.push(tab);
+      continue;
+    }
+
+    // Report only words the user typed, never the surrounding command or SSH details.
+    const matches: NonNullable<TabResult["matches"]> = [];
+    for (const field of context_fields) {
+      const value = tab.search_context?.[field];
+      if (!value) continue;
+      const text = foldSearchText(value, locale);
+      const found: string[] = [];
+      for (const [term, original] of missing) {
+        if (!text.includes(term)) continue;
+        missing.delete(term);
+        found.push(original);
+      }
+      if (found.length) matches.push({ field, terms: found.join(" ") });
+      if (!missing.size) break;
+    }
+    if (!missing.size) results.push({ ...tab, matches });
+  }
+  return results;
 }

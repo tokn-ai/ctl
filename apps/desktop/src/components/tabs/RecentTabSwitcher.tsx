@@ -47,12 +47,14 @@ export function RecentTabSwitcher({ tabs, active_key, unseen_output_keys, on_sel
       render_option={(tab, props) => {
         const current = tab.tab_key === active_key;
         const activity = unseen_output_keys?.has(tab.tab_key) ? t("tabs.unseen_output") : null;
+        const matches = tab.matches?.map(({ field, terms }) => ({ field, terms, label: t(`tabs.match_${field}`) }));
         const label = [tab.title, tab.host, tab.status, tab.directory, activity].filter(Boolean).join(" ");
         return (
           <button
             key={tab.tab_key}
             {...props}
             aria-label={label}
+            aria-description={matches?.map(({ label, terms }) => `${label} ${terms}`).join(" · ")}
             aria-current={current || undefined}
             data-tab-key={tab.tab_key}
             className={`${props.className} recent-tab-option`}
@@ -77,6 +79,13 @@ export function RecentTabSwitcher({ tabs, active_key, unseen_output_keys, on_sel
                   <DirectoryLabel directory={tab.directory} query={query} />
                 </> : null}
               </span>
+              {matches && <span className="recent-tab-matches">
+                {matches.map(({ field, label, terms }) => (
+                  <span key={field} className="recent-tab-match">
+                    {label} <bdi>{terms}</bdi>
+                  </span>
+                ))}
+              </span>}
             </span>
           </button>
         );

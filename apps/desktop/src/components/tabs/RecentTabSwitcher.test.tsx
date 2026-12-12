@@ -84,6 +84,43 @@ describe("RecentTabSwitcher", () => {
     expect(highlighted()).toBeUndefined();
   });
 
+  it("explains hidden matches once per field without revealing other command or connection details", async () => {
+    const tab: RecentTabOption = { ...tabs[1], search_context: {
+      command: "cargo build --watch --internal-flag", path: "depot/scratch", host: "edge-gateway",
+    } };
+    const user = userEvent.setup();
+    render(<RecentTabSwitcher tabs={[tab]} active_key={null} on_select={vi.fn()} on_dismiss={vi.fn()} />);
+    const search = screen.getByRole("combobox");
+    await user.type(search, "BuILD");
+    expect(screen.getByRole("option").querySelector(".recent-tab-match")).toBeNull();
+    await user.type(search, " CaRgO cargo WaTch DePot EDGE");
+    const option = screen.getByRole("option", { name: "Build Staging Saved /srv/deploy", selected: true });
+    const compact = (text: string | null) => text?.replace(/[\s:,·]+/g, "");
+    const matches = Array.from(option.querySelectorAll(".recent-tab-match"), (node) => compact(node.textContent));
+    expect(matches.slice().sort()).toEqual(["Command CaRgO WaTch", "Full path DePot", "SSH host EDGE"].map(compact));
+    expect(compact(option.getAttribute("aria-description"))).toBe(matches.join(""));
+    expect(option.outerHTML).not.toMatch(/internal-flag|scratch|gateway/);
+    await user.clear(search);
+    expect(screen.getByRole("option").querySelector(".recent-tab-match")).toBeNull();
+    expect(screen.getByRole("option").hasAttribute("aria-description")).toBe(false);
+  });
+
+  it("keeps task program matches keyboard-selectable without changing the accessible name", async () => {
+    const select = vi.fn();
+    const task = { ...tabs[2], search_context: { program: "cargo-runner" } };
+    const user = userEvent.setup();
+    render(<RecentTabSwitcher tabs={[tabs[0], task]} active_key={null} on_select={select} on_dismiss={vi.fn()} />);
+    const search = screen.getByRole("combobox");
+    await user.type(search, "CaRgO");
+    const option = screen.getByRole("option", { name: "Release Local Running", selected: true });
+    expect(option.querySelector(".recent-tab-match")?.textContent).toMatch(/Program.*CaRgO/);
+    expect(option.getAttribute("aria-description")).toMatch(/Program.*CaRgO/);
+    expect(option.outerHTML).not.toContain("runner");
+    expect(search.getAttribute("aria-activedescendant")).toBe(option.id);
+    await user.keyboard("{Enter}");
+    expect(select).toHaveBeenCalledExactlyOnceWith(task.tab_key);
+  });
+
   it("combines unseen output with typed filters and keeps keyboard focus in search", async () => {
     const { select, dialog, search } = renderSwitcher(new Set([tabs[2].tab_key]));
     const user = userEvent.setup();

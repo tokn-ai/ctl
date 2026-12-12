@@ -15,7 +15,7 @@ const local: SessionSummary = {
 };
 const development: SessionSummary = {
   ...local,
-  target: { kind: "ssh", host_id: "development", host_name: "Development Lab", destination: "testing.example" },
+  target: { kind: "ssh", host_id: "development", host_name: "Development Lab", destination: "testing.example", ssh_config_alias: "build-pool" },
 };
 const shell_state: ShellStateSummary = {
   shell_type: "zsh",
@@ -79,6 +79,15 @@ describe("recent tabs", () => {
       .toEqual([sessionKey(development)]);
     expect(filterRecentTabs(rows, "testing.example api").map((row) => row.tab_key))
       .toEqual([sessionKey(development)]);
+    expect(filterRecentTabs(rows, "ｌａｂ CARGO ｃａｒｇｏ /workspace build-pool services/api")).toMatchObject([{
+      tab_key: sessionKey(development),
+      matches: [
+        { field: "command", terms: "CARGO" },
+        { field: "path", terms: "/workspace" },
+        { field: "host", terms: "build-pool" },
+      ],
+    }]);
+    expect(filterRecentTabs(rows, "cargo build-pool unmatched")).toEqual([]);
   });
 
   it("keeps task tabs scoped to their host when their task IDs match", () => {
@@ -92,6 +101,7 @@ describe("recent tabs", () => {
     });
     expect(filterRecentTabs(rows, "local pnpm /workspace")).toMatchObject([{
       tab_key: workspaceTabKey(local_task), kind: "task", title: "Checks", directory: "/workspace", status: "running",
+      matches: [{ field: "program", terms: "pnpm" }],
     }]);
   });
 });

@@ -69,6 +69,27 @@
   max-width: 40%;
 }
 
+.recent-tab-matches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 14px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.recent-tab-match {
+  display: flex;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.recent-tab-match bdi {
+  color: var(--accent-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .recent-tab-title,
 .recent-tab-host,
 .recent-tab-status {

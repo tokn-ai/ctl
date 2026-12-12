@@ -23,9 +23,16 @@
 }
 
 .terminal-tab-list {
+  container: tab-list / inline-size;
   gap: 3px;
   overflow-x: auto;
-  scrollbar-width: thin;
+  /* The scroll buttons expose overflow. A native overlay scrollbar would
+     intercept clicks on the lower line of each tab just after scrolling. */
+  scrollbar-width: none;
+}
+
+.terminal-tab-list::-webkit-scrollbar {
+  display: none;
 }
 
 .terminal-tab-list[data-overflow] {
@@ -233,7 +240,11 @@
     gap: 5px;
     padding-inline-start: 6px;
   }
+}
 
+/* A single visible tab can still fit the folder and command. Measure the
+   list here so the scroll buttons only use space when they are present. */
+@container tab-list (width < 204px) {
   .terminal-tab-status {
     max-width: 68%;
     overflow: hidden;

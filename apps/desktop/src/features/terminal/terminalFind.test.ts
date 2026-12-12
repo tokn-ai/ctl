@@ -66,9 +66,31 @@ describe("terminal scrollback search", () => {
     await matches(1);
     expect(activeTerminal().getSelectionPosition()).toEqual({ start: { x: 4, y: 0 }, end: { x: 3, y: 1 } });
     await vi.waitFor(() => expect(owner.querySelectorAll(".terminal-find-current")).toHaveLength(2));
+    renderer.find("É界F", true);
+    await matches(0);
+    renderer.find("é界F", true);
+    await matches(1);
+    expect(activeTerminal().getSelectionPosition()).toEqual({ start: { x: 4, y: 0 }, end: { x: 3, y: 1 } });
     renderer.find("c界");
     await matches(0);
     expect(activeTerminal().hasSelection()).toBe(false);
+  });
+
+  it("rechecks an unchanged query when match case toggles and applies it to live output", async () => {
+    await renderer.write(encoder.encode("Log log"), "7");
+    renderer.find("log");
+    await matches(2);
+    expect(activeTerminal().getSelection()).toBe("Log");
+    renderer.find("log", true);
+    await matches(1);
+    expect(activeTerminal().getSelection()).toBe("log");
+    await renderer.write(encoder.encode("\r\nLOG log"), "16");
+    await matches(2);
+    renderer.navigateFind(1);
+    expect(activeTerminal().getSelectionPosition()).toEqual({ start: { x: 4, y: 1 }, end: { x: 7, y: 1 } });
+    renderer.find("log", false);
+    await matches(4);
+    expect(activeTerminal().getSelection()).toBe("Log");
   });
 
   it("preserves a printed space at the margin of a wrapped search match", async () => {
@@ -160,11 +182,11 @@ describe("terminal scrollback search", () => {
     expect(activeTerminal().getSelection()).toBe("needle");
   });
 
-  it("breaks a large scan into slices and cancels a superseded query", async () => {
+  it("breaks a large scan into slices and cancels it when the query or case mode changes", async () => {
     const length = 100_000;
     const getLine = vi.fn((row: number) => row < length ? {
       isWrapped: false,
-      translateToString: () => row === length - 1 ? "last marker" : "output",
+      translateToString: () => row === length - 1 ? "last marker" : "log MARKER",
     } : undefined);
     const find = new TerminalFind();
     const buffer = { getLine, length, baseY: length - 4, viewportY: length - 4, cursorY: 0, type: "normal" };
@@ -176,11 +198,14 @@ describe("terminal scrollback search", () => {
     } as unknown as Terminal;
     vi.useFakeTimers();
     find.setTerminal(terminal);
-    find.find("output");
+    find.find("log");
     await vi.advanceTimersToNextTimerAsync();
     expect(find.getStatus().searching).toBe(true);
     expect(getLine.mock.calls.length).toBeLessThan(1_000);
     find.find("marker");
+    await vi.advanceTimersToNextTimerAsync();
+    expect(find.getStatus().searching).toBe(true);
+    find.find("marker", true);
     await vi.runAllTimersAsync();
     expect(find.getStatus()).toEqual({ total: 1, current: 1, searching: false });
     expect(terminal.select).toHaveBeenCalledExactlyOnceWith(5, length - 1, 6);

@@ -699,6 +699,7 @@
   "target.unavailable": "Unavailable",
   "terminal.find_close": "Close find",
   "terminal.find_label": "Find in terminal",
+  "terminal.find_match_case": "Match case",
   "terminal.find_next": "Next match",
   "terminal.find_no_matches": "No matches",
   "terminal.find_previous": "Previous match",

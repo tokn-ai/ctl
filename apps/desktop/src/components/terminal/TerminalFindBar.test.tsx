@@ -9,9 +9,9 @@ afterEach(cleanup);
 
 function findProps() {
   return {
-    term: "cache miss",
+    query: { term: "cache miss", case_sensitive: false },
     result: { total: 4, current: 2, searching: false },
-    on_term_change: vi.fn(),
+    on_query_change: vi.fn(),
     on_previous: vi.fn(),
     on_next: vi.fn(),
     on_close: vi.fn(),
@@ -22,10 +22,10 @@ describe("TerminalFindBar", () => {
   it("focuses a local search input and sends the exact typed term to its owner", async () => {
     const props = findProps();
     function ControlledFindBar() {
-      const [term, setTerm] = useState("");
-      return <TerminalFindBar {...props} term={term} result={{ total: 0, current: 0, searching: true }} on_term_change={(value) => {
-        props.on_term_change(value);
-        setTerm(value);
+      const [query, setQuery] = useState({ term: "", case_sensitive: false });
+      return <TerminalFindBar {...props} query={query} result={{ total: 0, current: 0, searching: true }} on_query_change={(value) => {
+        props.on_query_change(value);
+        setQuery(value);
       }} />;
     }
     render(<ControlledFindBar />);
@@ -37,8 +37,25 @@ describe("TerminalFindBar", () => {
 
     await userEvent.setup().type(input, " cache miss");
     expect(input.value).toBe(" cache miss");
-    expect(props.on_term_change).toHaveBeenLastCalledWith(" cache miss");
+    expect(props.on_query_change).toHaveBeenLastCalledWith({ term: " cache miss", case_sensitive: false });
     expect(bar.getByRole("status").textContent).toBe("Searching…");
+  });
+
+  it("keeps the exact query and returns focus to the field after clicking Match case", async () => {
+    const props = findProps();
+    const mounted = render(<TerminalFindBar {...props} />);
+    const input = screen.getByRole("searchbox");
+    const toggle = screen.getByRole("button", { name: "Match case", pressed: false });
+    const user = userEvent.setup();
+    await user.click(toggle);
+    const query = { ...props.query, case_sensitive: true };
+    expect(props.on_query_change).toHaveBeenLastCalledWith(query);
+    expect(document.activeElement).toBe(input);
+
+    mounted.rerender(<TerminalFindBar {...props} query={query} result={{ total: 0, current: 0, searching: false }} />);
+    expect(screen.getByRole("button", { name: "Match case", pressed: true })).toBe(toggle);
+    await user.click(toggle);
+    expect(props.on_query_change).toHaveBeenLastCalledWith(props.query);
   });
 
   it("reports search progress, empty results and the match position in one live region", () => {
@@ -90,12 +107,13 @@ describe("TerminalFindBar", () => {
     const props = findProps();
     render(<TerminalFindBar {...props} />);
     const user = userEvent.setup();
-    for (const name of ["Previous match", "Next match", "Close find"]) {
+    for (const name of ["Match case", "Previous match", "Next match", "Close find"]) {
       const button = screen.getByRole("button", { name });
       await user.tab();
       expect(document.activeElement).toBe(button);
       await user.keyboard("{Enter}");
     }
+    expect(props.on_query_change).toHaveBeenCalledWith({ ...props.query, case_sensitive: true });
     expect(props.on_previous).toHaveBeenCalledOnce();
     expect(props.on_next).toHaveBeenCalledOnce();
     expect(props.on_close).toHaveBeenCalledOnce();

@@ -73,8 +73,9 @@ interface Scan {
   matches: Matches;
 }
 
-function fold(text: string): string {
-  return text.normalize("NFC").toLowerCase().replace(/ς/g, "σ");
+function normalizeForSearch(text: string, case_sensitive: boolean): string {
+  const normalized = text.normalize("NFC");
+  return case_sensitive ? normalized : normalized.toLowerCase().replace(/ς/g, "σ");
 }
 
 function rowColumns(line: IBufferLine, next: IBufferLine | undefined, columns: number): number {
@@ -84,10 +85,12 @@ function rowColumns(line: IBufferLine, next: IBufferLine | undefined, columns: n
   return last?.getWidth() === 1 && last.getChars() === "" ? columns - 1 : columns;
 }
 
-function textCells(buffer: IBuffer, line: IBufferLine, columns: number, trim: boolean, offset: number): TextCells {
+function textCells(
+  buffer: IBuffer, line: IBufferLine, columns: number, trim: boolean, offset: number, case_sensitive: boolean,
+): TextCells {
   const literal = line.translateToString(trim, 0, columns);
   if (/^[\x20-\x7e]*$/.test(literal)) return {
-    text: literal.toLowerCase(),
+    text: case_sensitive ? literal : literal.toLowerCase(),
     start: (index) => offset + index,
     end: (index) => offset + index + 1,
   };
@@ -103,9 +106,9 @@ function textCells(buffer: IBuffer, line: IBufferLine, columns: number, trim: bo
     if (width === 0) continue;
     const chars = cell?.getChars() || " ";
     consumed += chars.length;
-    const folded = fold(chars);
-    text += folded;
-    for (let index = 0; index < folded.length; index++) {
+    const normalized = normalizeForSearch(chars, case_sensitive);
+    text += normalized;
+    for (let index = 0; index < normalized.length; index++) {
       starts.push(offset + column);
       ends.push(offset + column + width);
     }
@@ -113,7 +116,7 @@ function textCells(buffer: IBuffer, line: IBufferLine, columns: number, trim: bo
   return { text, start: (index) => starts[index], end: (index) => ends[index] };
 }
 
-function scanRow(scan: Scan, row: number, shift: number, query: string): void {
+function scanRow(scan: Scan, row: number, shift: number, query: string, case_sensitive: boolean): void {
   const { buffer, columns } = scan.index;
   const line = buffer.getLine(row + shift);
   if (!line?.isWrapped) {
@@ -124,7 +127,7 @@ function scanRow(scan: Scan, row: number, shift: number, query: string): void {
   if (!line) return;
 
   const next = buffer.getLine(row + shift + 1);
-  const cells = textCells(buffer, line, rowColumns(line, next, columns), !next?.isWrapped, row * columns);
+  const cells = textCells(buffer, line, rowColumns(line, next, columns), !next?.isWrapped, row * columns, case_sensitive);
   const overlap = scan.overlap;
   const previous_length = overlap?.text.length ?? 0;
   const text = (overlap?.text ?? "") + cells.text;
@@ -154,6 +157,7 @@ function scanRow(scan: Scan, row: number, shift: number, query: string): void {
 export class TerminalFind {
   private terminal: Terminal | null = null;
   private query = "";
+  private case_sensitive = false;
   private status = EMPTY_STATUS;
   private readonly listeners = new Set<(status: TerminalFindStatus) => void>();
   private index: SearchIndex | null = null;
@@ -181,11 +185,12 @@ export class TerminalFind {
     else this.publish(EMPTY_STATUS);
   }
 
-  find(query: string): void {
-    const next = fold(query);
-    if (next === this.query) return;
+  find(query: string, case_sensitive = false): void {
+    const next = normalizeForSearch(query, case_sensitive);
+    if (next === this.query && case_sensitive === this.case_sensitive) return;
     this.reset();
     this.query = next;
+    this.case_sensitive = case_sensitive;
     if (next && this.terminal) this.start();
     else this.publish(EMPTY_STATUS);
   }
@@ -307,7 +312,7 @@ export class TerminalFind {
     const deadline = performance.now() + SLICE_MS;
     const end = Math.min(scan.end, scan.next + SLICE_ROWS);
     while (scan.next < end) {
-      scanRow(scan, scan.next++, shift, this.query);
+      scanRow(scan, scan.next++, shift, this.query, this.case_sensitive);
       if (performance.now() >= deadline) break;
     }
     if (scan.next < scan.end) {

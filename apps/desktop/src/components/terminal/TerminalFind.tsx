@@ -6,16 +6,16 @@ export function TerminalFind({ renderer, on_dismiss }: {
   renderer: XtermRenderer;
   on_dismiss(): void;
 }) {
-  const [term, setTerm] = useState("");
+  const [query, setQuery] = useState({ term: "", case_sensitive: false });
   const result = useSyncExternalStore(renderer.subscribeFind, renderer.getFindStatus);
   useEffect(() => () => renderer.clearFind(), [renderer]);
 
   return <TerminalFindBar
-    term={term}
+    query={query}
     result={result}
-    on_term_change={(next) => {
-      setTerm(next);
-      renderer.find(next);
+    on_query_change={(next) => {
+      setQuery(next);
+      renderer.find(next.term, next.case_sensitive);
     }}
     on_previous={() => renderer.navigateFind(-1)}
     on_next={() => renderer.navigateFind(1)}

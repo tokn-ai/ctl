@@ -114,10 +114,10 @@ export class XtermRenderer {
   isFocused(): boolean { return this.active?.container.contains(document.activeElement) ?? false; }
   getFindStatus = this.terminalFind.getStatus;
   subscribeFind = this.terminalFind.subscribe;
-  find(query: string): void {
+  find(query: string, case_sensitive = false): void {
     if (this.disposed) return;
     this.terminalFind.setTerminal(this.active ? this.adapters.get(this.active.container) ?? null : null);
-    this.terminalFind.find(query);
+    this.terminalFind.find(query, case_sensitive);
   }
   navigateFind(direction: 1 | -1): void { this.terminalFind.navigate(direction); }
   clearFind(): void { this.terminalFind.find(""); }

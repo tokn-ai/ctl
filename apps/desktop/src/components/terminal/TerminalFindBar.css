@@ -19,10 +19,10 @@
 .terminal-find-field {
   display: flex;
   min-width: 0;
-  flex: 1 1 118px;
+  flex: 1 1 148px;
   align-items: center;
   gap: 5px;
-  padding-inline: 6px;
+  padding-inline: 6px 2px;
   color: var(--muted);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -76,7 +76,7 @@
   padding: 0;
 }
 
-.terminal-find-controls button {
+.terminal-find-bar button {
   display: grid;
   width: 26px;
   height: 28px;
@@ -90,11 +90,22 @@
   cursor: pointer;
 }
 
-.terminal-find-controls button:hover:not(:disabled),
-.terminal-find-controls button:focus-visible {
+.terminal-find-bar button:where(:hover:enabled, :focus-visible) {
   color: var(--text);
   border-color: var(--accent);
   background: var(--selection);
+}
+
+.terminal-find-bar .terminal-find-case {
+  height: 24px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.terminal-find-bar .terminal-find-case[aria-pressed="true"] {
+  color: var(--accent-strong);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
 }
 
 .terminal-find-controls button:disabled {

@@ -189,7 +189,7 @@ describe("session compositor", () => {
     await waitFor(() => expect(document.activeElement).toBe(visible_input));
   });
 
-  it("opens Find in the focused split and clears its search when focus changes panes", async () => {
+  it("keeps Match case local to the current Find bar and resets it on pane changes and reopen", async () => {
     mocks.request.mockResolvedValue(split);
     const renderer = {
       ...secondary_renderer,
@@ -203,20 +203,42 @@ describe("session compositor", () => {
     render(<SessionViewSurface {...props()} renderer={renderer} on_pane_commands={commands} />);
     await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
     const [first, second] = screen.getAllByLabelText("Terminal input");
+    function openFind() {
+      const open = commands.mock.lastCall?.[0].find((command) => command.id === COMMAND_IDS.findTerminal);
+      expect(open?.enabled).toBe(true);
+      act(() => { open?.run(); });
+      return screen.getByRole<HTMLInputElement>("searchbox", { name: "Find in terminal" });
+    }
     act(() => second.focus());
-    const open = commands.mock.lastCall?.[0].find((command) => command.id === COMMAND_IDS.findTerminal);
-    expect(open?.enabled).toBe(true);
-    act(() => { open?.run(); });
-    const field = screen.getByRole("searchbox", { name: "Find in terminal" });
+    const field = openFind();
     expect(second.closest(".view-pane")?.contains(field)).toBe(true);
-    fireEvent.change(field, { target: { value: "match" } });
-    expect(secondary_renderer.find).toHaveBeenCalledWith("match");
+    fireEvent.change(field, { target: { value: "Match" } });
+    expect(secondary_renderer.find).toHaveBeenLastCalledWith("Match", false);
+    fireEvent.click(screen.getByRole("button", { name: "Match case", pressed: false }));
+    expect(secondary_renderer.find).toHaveBeenLastCalledWith("Match", true);
+    fireEvent.change(field, { target: { value: "MatchA" } });
+    expect(secondary_renderer.find).toHaveBeenLastCalledWith("MatchA", true);
     expect(renderer.find).not.toHaveBeenCalled();
 
     act(() => first.focus());
     expect(screen.queryByRole("searchbox", { name: "Find in terminal" })).toBeNull();
     expect(secondary_renderer.clearFind).toHaveBeenCalledOnce();
     expect(secondary_renderer.focus).not.toHaveBeenCalled();
+
+    const primary_field = openFind();
+    expect(primary_field.value).toBe("");
+    fireEvent.change(primary_field, { target: { value: "Root" } });
+    expect(renderer.find).toHaveBeenLastCalledWith("Root", false);
+    fireEvent.click(screen.getByRole("button", { name: "Match case", pressed: false }));
+    expect(renderer.find).toHaveBeenLastCalledWith("Root", true);
+    fireEvent.keyDown(primary_field, { key: "Escape" });
+    expect(renderer.clearFind).toHaveBeenCalledOnce();
+
+    const reopened = openFind();
+    expect(reopened.value).toBe("");
+    fireEvent.change(reopened, { target: { value: "Root" } });
+    expect(renderer.find).toHaveBeenLastCalledWith("Root", false);
+    expect(secondary_renderer.find).toHaveBeenLastCalledWith("MatchA", true);
   });
 
   it("offers latest output in the focused split and returns focus to that renderer", async () => {

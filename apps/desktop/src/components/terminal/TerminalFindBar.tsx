@@ -1,23 +1,32 @@
+import { useRef } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { Icon } from "../ui/Icon";
 import "./TerminalFindBar.css";
 
-interface TerminalFindBarProps {
+interface FindQuery {
   term: string;
+  case_sensitive: boolean;
+}
+
+interface TerminalFindBarProps {
+  query: FindQuery;
   result: { total: number; current: number; searching: boolean };
-  on_term_change(term: string): void;
+  on_query_change(query: FindQuery): void;
   on_previous(): void;
   on_next(): void;
   on_close(): void;
 }
 
 export function TerminalFindBar({
-  term, result, on_term_change, on_previous, on_next, on_close,
+  query, result, on_query_change, on_previous, on_next, on_close,
 }: TerminalFindBarProps) {
   const { t } = useLocale();
+  const input = useRef<HTMLInputElement>(null);
+  const { term, case_sensitive } = query;
   const { total, current, searching } = result;
   const label = t("terminal.find_label");
+  const case_label = t("terminal.find_match_case");
   const previous_label = t("terminal.find_previous");
   const next_label = t("terminal.find_next");
   const close_label = t("terminal.find_close");
@@ -56,18 +65,30 @@ export function TerminalFindBar({
       <div className="terminal-find-field">
         <Icon name="search" size={14} />
         <input
+          ref={input}
           data-local-shortcuts={COMMAND_IDS.latestOutput}
           type="search"
           aria-label={label}
           placeholder={label}
           value={term}
-          onChange={(event) => on_term_change(event.currentTarget.value)}
+          onChange={(event) => on_query_change({ ...query, term: event.currentTarget.value })}
           autoFocus
           autoComplete="off"
           autoCapitalize="off"
           autoCorrect="off"
           spellCheck={false}
         />
+        <button
+          className="terminal-find-case"
+          type="button"
+          aria-label={case_label}
+          title={case_label}
+          aria-pressed={case_sensitive}
+          onClick={(event) => {
+            on_query_change({ ...query, case_sensitive: !case_sensitive });
+            if (event.detail > 0) input.current?.focus();
+          }}
+        >Aa</button>
       </div>
       <div className="terminal-find-controls">
         <span className="terminal-find-result" role="status" aria-atomic="true" title={status || undefined}>{status}</span>

@@ -3,6 +3,8 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import { ControlPopover } from "../ui/ControlPopover";
 import { useId, useState } from "react";
 import { Icon } from "../ui/Icon";
+import { buildSidebarSessions } from "../../features/sessions/sidebarSessions";
+import { SessionListFrame } from "./SessionListFrame";
 import { SessionIcon, sessionIconLabel } from "./SessionIcon";
 import { HostColorPicker } from "./HostColorPicker";
 import { HostDetailsCard } from "./HostDetailsCard";
@@ -150,31 +152,20 @@ export function SessionSidebar({
   const [collapsedHosts, setCollapsedHosts] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const taskSessions = interactiveTasks.filter(
-    (task) =>
-      task.definition.execution_mode === "interactive" &&
-      !!task.active_run?.interactive?.session_id &&
-      !task.active_run.interactive.released,
-  );
-  const taskSessionIds = new Set(
-    taskSessions.map((task) => task.active_run!.interactive!.session_id),
-  );
-  const ordinarySessions = sessions.filter(
-    (session) =>
-      session.target.kind !== "local" || !taskSessionIds.has(session.session_id),
-  );
-  const now_ms = useLastSeenClock(ordinarySessions.some((session) =>
+  const [filteredCollapsed, setFilteredCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [query, setQuery] = useState("");
+  const filtering = !!query.trim();
+  const { task_sessions: taskSessions, groups: sessionGroups } = buildSidebarSessions({
+    targets, hosts, sessions, interactive_tasks: interactiveTasks, shell_states: shellStates, query, locale,
+  });
+  const now_ms = useLastSeenClock(sessionGroups.some((group) => group.sessions.some((session) =>
     isObservationTime(session.last_seen_at_ms) && attachmentStates?.get(sessionKey(session))?.phase !== "attached",
-  ));
-  const sessionGroups = targets.map((target) => ({
-    target,
-    sessions: ordinarySessions.filter(
-      (session) => targetKey(session.target) === targetKey(target),
-    ),
-  }));
+  )));
+  const collapsed = filtering ? filteredCollapsed : collapsedHosts;
 
   function toggleHost(key: string) {
-    setCollapsedHosts((current) => {
+    const setCollapsed = filtering ? setFilteredCollapsed : setCollapsedHosts;
+    setCollapsed((current) => {
       const next = new Set(current);
       if (next.has(key)) {
         next.delete(key);
@@ -186,40 +177,42 @@ export function SessionSidebar({
   }
 
   return (
-    <aside className="session-sidebar" aria-label={t("sidebar.sessions_panel")}>
-      <div className="sidebar-connections">
-        <header className="sidebar-header">
-          <strong>{t("sidebar.hosts")}</strong>
-          <div className="sidebar-header-actions">
-            <ControlPopover label={t("sidebar.manage_sessions")} trigger_content={<Icon name="plus" />} placement="below" close_on_select>
-              <button type="button" onClick={() => onNewShell()} disabled={creating}><Icon name="terminal" />{t("sidebar.new_shell")}</button>
-              <button type="button" onClick={onAddExisting} aria-label={t("sidebar.add_existing")}><Icon name="plug" />{t("sidebar.attach")}</button>
-              <button type="button" onClick={onAddHost}><Icon name="server" />{t("sidebar.add_host")}</button>
-              {onChooseHost && <button type="button" onClick={onChooseHost} aria-label={t("sidebar.choose_host")}><Icon name="plug" />{t("sidebar.connect_host")}</button>}
-              {on_archives && <button type="button" onClick={on_archives} aria-label={t("sidebar.archives_label")}><Icon name="archive" />{t("sidebar.archives")}</button>}
-            </ControlPopover>
-            <button
-              className="icon-button"
-              type="button"
-              onClick={onRefresh}
-              disabled={loading}
-              aria-label={t("sidebar.refresh")}
-              title={t("sidebar.refresh")}
-            >
-              <Icon name="refresh" />
-            </button>
-          </div>
-        </header>
-
-      </div>
-
-      <div className="session-list">
+    <SessionListFrame
+      query={query}
+      on_query={(value) => {
+        setQuery(value);
+        if (filteredCollapsed.size) setFilteredCollapsed(new Set());
+      }}
+      actions={<>
+        <ControlPopover label={t("sidebar.manage_sessions")} trigger_content={<Icon name="plus" />} placement="below" close_on_select>
+          <button type="button" onClick={() => onNewShell()} disabled={creating}><Icon name="terminal" />{t("sidebar.new_shell")}</button>
+          <button type="button" onClick={onAddExisting} aria-label={t("sidebar.add_existing")}><Icon name="plug" />{t("sidebar.attach")}</button>
+          <button type="button" onClick={onAddHost}><Icon name="server" />{t("sidebar.add_host")}</button>
+          {onChooseHost && <button type="button" onClick={onChooseHost} aria-label={t("sidebar.choose_host")}><Icon name="plug" />{t("sidebar.connect_host")}</button>}
+          {on_archives && <button type="button" onClick={on_archives} aria-label={t("sidebar.archives_label")}><Icon name="archive" />{t("sidebar.archives")}</button>}
+        </ControlPopover>
+        <button
+          className="icon-button"
+          type="button"
+          onClick={onRefresh}
+          disabled={loading}
+          aria-label={t("sidebar.refresh")}
+          title={t("sidebar.refresh")}
+        >
+          <Icon name="refresh" />
+        </button>
+      </>}
+    >
         {list_error ? <InlineFeedback action={{ label: t("sidebar.retry_sessions"), on_click: on_retry ?? onRefresh, disabled: loading }}>
           {t("sidebar.refresh_failed", { detail: list_error, cached: String(sessions.length > 0) })}
         </InlineFeedback> : null}
         {loading && sessions.length === 0 ? (
           <p className="sidebar-state">{t("sidebar.loading")}</p>
         ) : null}
+
+        {filtering && !sessionGroups.length && !taskSessions.length && !loading && (
+          <p role="status" className="session-filter-empty">{t("sidebar.no_matches")}</p>
+        )}
 
         {taskSessions.length > 0 ? (
           <section className="session-group" aria-labelledby="session-group-tasks">
@@ -265,13 +258,12 @@ export function SessionSidebar({
             })}
           </section>
         ) : null}
-        {sessionGroups.map(({ target, sessions: groupSessions }) => {
+        {sessionGroups.map(({ target, host, sessions: groupSessions }) => {
           const key = targetKey(target);
           const host_id = target.kind === "local" ? "local" : target.host_id ?? key;
           const can_expand = groupSessions.length > 0;
-          const expanded = can_expand && !collapsedHosts.has(key);
+          const expanded = can_expand && !collapsed.has(key);
           const childrenId = `${groupId}-${encodeURIComponent(key)}`;
-          const host = hosts.find((item) => item.host_id === (target.kind === "local" ? "local" : target.host_id));
           const connection = target.kind === "ssh"
             ? hostConnections?.get(target.host_id ?? "")
             : undefined;
@@ -550,8 +542,6 @@ export function SessionSidebar({
             </section>
           );
         })}
-      </div>
-
-    </aside>
+    </SessionListFrame>
   );
 }

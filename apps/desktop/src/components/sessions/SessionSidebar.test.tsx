@@ -111,6 +111,82 @@ it("keeps a session refresh error beside remembered data with a local retry", as
 });
 
 describe("SessionSidebar", () => {
+  async function openFilter() {
+    const user = userEvent.setup();
+    const trigger = screen.getByRole("button", { name: "Search hosts and sessions" });
+    await user.click(trigger);
+    const filter = screen.getByRole<HTMLInputElement>("searchbox", { name: "Filter hosts and sessions" });
+    expect(document.activeElement).toBe(filter);
+    return { user, trigger, filter };
+  }
+
+  it("temporarily reveals matches inside a collapsed host until the filter is cleared or closed", async () => {
+    renderHostConnection(undefined, { sessions: [session, { ...secondSession, target: remoteHost }] });
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Build machine" }));
+    const expectOriginalGroups = () => {
+      expect(screen.getByRole("button", { name: "Expand Build machine", expanded: false })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Shell — second" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Shell — first" })).toBeTruthy();
+    };
+    expectOriginalGroups();
+
+    const { user, trigger, filter } = await openFilter();
+    await user.type(filter, "second");
+    expect(screen.getByRole("button", { name: "Shell — second" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Shell — first" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Clear filter" }));
+    expect(screen.getByRole("searchbox")).toHaveProperty("value", "");
+    expectOriginalGroups();
+
+    await user.type(filter, "second");
+    expect(screen.getByRole("button", { name: "Shell — second" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expectOriginalGroups();
+  });
+
+  it("moves between the filter and the first enabled result without starting an SSH session", async () => {
+    const closing = { ...session, target: remoteHost, name: "deploy old" };
+    const available = { ...secondSession, target: remoteHost, name: "deploy logs" };
+    const props = renderHostConnection(undefined, {
+      sessions: [listedOnlySession, closing, available],
+      closingSessionKeys: new Set([sessionKey(closing)]),
+    });
+    const { user, filter } = await openFilter();
+    await user.type(filter, "deploy{Enter}");
+    expect(document.activeElement).toBe(filter);
+    expect(screen.getByRole("button", { name: "Shell — deploy old" })).toHaveProperty("disabled", true);
+    const result = screen.getByRole("button", { name: "Shell — deploy logs" });
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(result);
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(filter);
+    expect(filter.value).toBe("deploy");
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+    expect(props.onNewShell).not.toHaveBeenCalled();
+  });
+
+  it("keeps an empty result visible when Escape is part of IME composition", async () => {
+    const props = renderHostConnection();
+    const { user, trigger, filter } = await openFilter();
+    await user.type(filter, "absent-session");
+    expect(screen.getByText("No matching hosts or sessions")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Shell — first" })).toBeNull();
+    fireEvent.keyDown(filter, { key: "Escape", code: "Escape", isComposing: true });
+    expect(document.activeElement).toBe(filter);
+    expect(filter.value).toBe("absent-session");
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(document.activeElement).toBe(filter);
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.getByRole("button", { name: "Shell — first" })).toBeTruthy();
+  });
+
   it("keeps empty hosts static and their actions accessible", async () => {
     const user = userEvent.setup();
     const props = renderHostConnection(undefined, { sessions: [] });

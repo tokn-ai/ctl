@@ -1,3 +1,4 @@
+import { searchTerms } from "../../lib/searchTerms";
 import type { AttachmentViewState, ManagedTask, SessionSummary, ShellStateSummary, TaskTab, WorkspaceHost } from "../../lib/types";
 import { translate, type Locale } from "../i18n/messages";
 import { sessionKey, targetKey, targetLabel } from "../targets/targets";
@@ -93,12 +94,7 @@ export function filterRecentTabs(
   query: string,
   locale?: Locale,
 ): RecentTabOption[] {
-  const normalized_query = query.normalize("NFKC").trim().toLocaleLowerCase(locale);
-  if (!normalized_query) return [...tabs];
-  const terms = normalized_query.split(/\s+/);
-  return tabs.filter((tab) => {
-    const searchable = [tab.title, tab.host, tab.directory, tab.status, ...(tab.keywords ?? [])]
-      .join(" ").normalize("NFKC").toLocaleLowerCase(locale);
-    return terms.every((term) => searchable.includes(term));
-  });
+  const matches = searchTerms(query, locale);
+  if (!matches) return [...tabs];
+  return tabs.filter((tab) => matches(tab.title, tab.host, tab.directory, tab.status, ...(tab.keywords ?? [])));
 }

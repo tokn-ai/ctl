@@ -52,44 +52,99 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+function renderFlow({ known = [], hosts }: { known?: SessionSummary[]; hosts?: WorkspaceHost[] } = {}) {
+  const onAdd = vi.fn().mockResolvedValue(undefined);
+  const onRetrySave = vi.fn().mockResolvedValue(undefined);
+  const onClose = vi.fn();
+  const flow = (sessions: SessionSummary[]) => <AddExistingSessionFlow
+    targets={targets} hosts={hosts} known={sessions} onVerifyHost={verify}
+    onAdd={onAdd} onRetrySave={onRetrySave} onClose={onClose} />;
+  const { rerender } = render(flow(known));
+  return { onAdd, onRetrySave, onClose, updateKnown: (sessions: SessionSummary[]) => rerender(flow(sessions)) };
+}
+
 describe("explicit discovery", () => {
-  it("contacts only the selected host and does not import until a session is selected", async () => {
-    list.mockResolvedValue({
-      sessions: [session("known"), session("other-app")],
-      shell_states: {},
-    });
-    const onAdd = vi.fn().mockResolvedValue(undefined);
-    const onClose = vi.fn();
-    const view = render(
-      <AddExistingSessionFlow
-        targets={targets}
-        onVerifyHost={verify}
-        known={[session("known")]}
-        onAdd={onAdd}
-        onClose={onClose}
-      />,
-    );
+  it("keeps selections across filters and saves one batch in discovery order", async () => {
+    const build = { ...session("shell-42"), name: "Build" };
+    const logs = { ...session("shell-73"), name: "Logs" };
+    const state = {
+      cwd: "/workspace/client", cwd_display: "~/Projects/client", shell_type: "zsh",
+      running_command: null, prompt_phase: "at_prompt", tui_hint: "unknown", revision: "2", observed_sequence: "3",
+    } as const;
+    list.mockResolvedValue({ sessions: [session("known"), build, session("unused"), logs], shell_states: { [build.session_id]: state } });
+    const user = userEvent.setup();
+    const { onAdd, onClose } = renderFlow({ known: [session("known")] });
+    let finish!: () => void;
+    onAdd.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
     expect(list).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("option", { name: "remote" }));
-    await screen.findByRole("option", { name: /other-app/ });
+    await user.click(screen.getByRole("option", { name: "remote" }));
+    const search = await screen.findByRole<HTMLInputElement>("searchbox");
     expect(list).toHaveBeenCalledExactlyOnceWith(targets[1]);
-    expect(screen.queryByRole("option", { name: "known" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /\bknown\b/ })).toBeNull();
+    await user.type(search, "LoGs{ArrowDown}");
+    const log_box = screen.getByRole<HTMLInputElement>("checkbox", { name: /Logs/ });
+    expect(document.activeElement).toBe(log_box);
+    await user.keyboard(" ");
+    expect(log_box.checked).toBe(true);
+    await user.click(search);
+    await user.keyboard("{Escape}");
+    expect(search.value).toBe("");
+    expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.type(search, "~/proJECTS{ArrowDown}");
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+    expect(document.activeElement).toBe(screen.getByRole("checkbox", { name: /Build/ }));
+    await user.keyboard("{Enter}");
+    await user.clear(search);
+    await user.type(search, build.session_id);
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+    expect(screen.getByRole("checkbox", { name: /Build/, checked: true })).toBeTruthy();
     expect(onAdd).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("option", { name: /other-app/ }));
-    await waitFor(() =>
-      expect(onAdd).toHaveBeenCalledExactlyOnceWith(session("other-app"), null),
-    );
-    view.rerender(
-      <AddExistingSessionFlow
-        targets={targets}
-        onVerifyHost={verify}
-        known={[session("known"), session("other-app")]}
-        onAdd={onAdd}
-        onClose={onClose}
-      />,
-    );
+    const submit = screen.getByRole("button", { name: "Add 2 sessions" });
+    await user.click(submit);
+    fireEvent.click(submit);
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    fireEvent.mouseDown(screen.getByRole("dialog").parentElement!);
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith([
+      { session: build, shell_state: state }, { session: logs, shell_state: null },
+    ]);
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => finish());
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(list).toHaveBeenCalledOnce();
+  });
+
+  it("retains an optimistically added selection on write failure and retries only the save", async () => {
+    const selected = session("release");
+    list.mockResolvedValue({ sessions: [selected], shell_states: {} });
+    const { onAdd, onRetrySave, onClose, updateKnown } = renderFlow();
+    let fail!: (error: Error) => void;
+    onAdd.mockReturnValueOnce(new Promise<void>((_, reject) => { fail = reject; }));
+    fireEvent.click(screen.getByRole("option", { name: "remote" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /release/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 session" }));
+    updateKnown([selected]);
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => fail(new Error("Storage unavailable")));
+    expect(screen.getByRole("dialog").textContent).toContain(selected.name);
+    expect(screen.getByText(/Storage unavailable/)).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Retry save" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onRetrySave).toHaveBeenCalledExactlyOnceWith();
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith([{ session: selected, shell_state: null }]);
+    expect(list).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the discovery step when all discovered sessions are already known", async () => {
+    const known = [session("known")];
+    list.mockResolvedValue({ sessions: known, shell_states: {} });
+    const { onAdd, onClose } = renderFlow({ known });
+    fireEvent.click(screen.getByRole("option", { name: "remote" }));
     await screen.findByText(/No additional running sessions/);
     fireEvent.click(screen.getByRole("option", { name: "Done" }));
+    expect(onAdd).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledOnce();
   });
 
@@ -101,23 +156,14 @@ describe("explicit discovery", () => {
           resolve = complete;
         }),
     );
-    const onAdd = vi.fn();
-    render(
-      <AddExistingSessionFlow
-        targets={targets}
-        onVerifyHost={verify}
-        known={[]}
-        onAdd={onAdd}
-        onClose={vi.fn()}
-      />,
-    );
+    const { onAdd } = renderFlow();
     fireEvent.click(screen.getByRole("option", { name: "remote" }));
     await waitFor(() => expect(list).toHaveBeenCalledOnce());
     fireEvent.click(screen.getByRole("button", { name: "Previous step" }));
     await act(async () =>
       resolve({ sessions: [session("late")], shell_states: {} }),
     );
-    expect(screen.queryByRole("option", { name: /late/ })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /late/ })).toBeNull();
     expect(onAdd).not.toHaveBeenCalled();
     expect(list).toHaveBeenCalledTimes(1);
   });
@@ -126,15 +172,7 @@ describe("explicit discovery", () => {
     list
       .mockRejectedValueOnce({ message: "Permission denied" })
       .mockResolvedValue({ sessions: [], shell_states: {} });
-    render(
-      <AddExistingSessionFlow
-        targets={targets}
-        onVerifyHost={verify}
-        known={[]}
-        onAdd={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    );
+    renderFlow();
     fireEvent.click(screen.getByRole("option", { name: "remote" }));
     await screen.findByText("Permission denied");
     expect(screen.getByText(/Retry to reconnect/)).toBeTruthy();
@@ -145,7 +183,7 @@ describe("explicit discovery", () => {
 
   it("discovers local sessions without starting SSH authentication", async () => {
     list.mockResolvedValue({ sessions: [], shell_states: {} });
-    render(<AddExistingSessionFlow targets={targets} known={[]} onVerifyHost={verify} onAdd={vi.fn()} onClose={vi.fn()} />);
+    renderFlow();
     fireEvent.click(screen.getByRole("option", { name: "local" }));
     await screen.findByText(/No additional running sessions/);
     expect(list).toHaveBeenCalledExactlyOnceWith(targets[0]);
@@ -154,7 +192,7 @@ describe("explicit discovery", () => {
 
   it("does not enumerate an endpoint that fails identity verification", async () => {
     verify.mockRejectedValue(new Error("The remote environment changed."));
-    render(<AddExistingSessionFlow targets={targets} known={[]} onVerifyHost={verify} onAdd={vi.fn()} onClose={vi.fn()} />);
+    renderFlow();
     fireEvent.click(screen.getByRole("option", { name: "remote" }));
     await screen.findByText("The remote environment changed.");
     expect(list).not.toHaveBeenCalled();
@@ -170,8 +208,7 @@ describe("explicit discovery", () => {
     };
     list.mockRejectedValueOnce(new Error("Connection interrupted")).mockResolvedValue({ sessions: [], shell_states: {} });
     const user = userEvent.setup();
-    render(<AddExistingSessionFlow targets={targets} hosts={[host]} known={[]}
-      onVerifyHost={verify} onAdd={vi.fn()} onClose={vi.fn()} />);
+    renderFlow({ hosts: [host] });
     await user.click(screen.getByRole("option", { name: "remote" }));
     expect(document.activeElement).toBe(screen.getByRole("option", { name: /Office.*Preferred/ }));
     expect(probeSshHost).not.toHaveBeenCalled();
@@ -197,9 +234,7 @@ describe("explicit discovery", () => {
       ],
     };
     const user = userEvent.setup();
-    const onClose = vi.fn();
-    render(<AddExistingSessionFlow targets={targets} hosts={[host]} known={[]}
-      onVerifyHost={verify} onAdd={vi.fn()} onClose={onClose} />);
+    const { onClose } = renderFlow({ hosts: [host] });
     await user.click(screen.getByRole("option", { name: "remote" }));
     await user.keyboard("{Escape}");
     expect(screen.getByRole("dialog", { name: "Add existing session — host" })).toBeTruthy();

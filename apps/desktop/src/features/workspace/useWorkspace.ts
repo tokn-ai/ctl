@@ -16,6 +16,7 @@ import {
   readLegacyRemoteTargets,
 } from "../targets/targets";
 import { WorkspaceWriter } from "./WorkspaceWriter";
+import { addWorkspaceSessions, type SessionImport } from "./sessionImport";
 import { closeWorkspaceTabs, openWorkspaceSessionTab, openWorkspaceTaskTab, setWorkspaceTabPinned, workspaceTabOrder, type ClosedTabPosition } from "./workspaceTabs";
 import { sameSshEndpoint } from "./remoteRecovery";
 import {
@@ -171,15 +172,25 @@ export function useWorkspace() {
       await writer.write(workspaceDocument(viewRef.current, workspaceIdRef.current), retry);
     }, mode), [queueOperation, persistCatalog]);
 
-  const commitTabChange = useCallback((change: (view: WorkspaceView) => WorkspaceView): boolean => {
+  // Publish related fields in one render and queue a single snapshot.
+  const commitChange = useCallback((change: (view: WorkspaceView) => WorkspaceView) => {
     if (!mounted.current || !writerRef.current || closingRef.current) return false;
     const next = change(viewRef.current);
-    if (next === viewRef.current) return true;
+    if (next === viewRef.current) return Promise.resolve();
     viewRef.current = next;
     setView(next);
-    void persist().catch(() => undefined);
-    return true;
+    return persist();
   }, [persist]);
+
+  const importSessions = useCallback((entries: readonly SessionImport[]) =>
+    commitChange((view) => addWorkspaceSessions(view, entries)), [commitChange]);
+
+  const commitTabChange = useCallback((change: (view: WorkspaceView) => WorkspaceView): boolean => {
+    const write = commitChange(change);
+    if (!write) return false;
+    void write.catch(() => undefined);
+    return true;
+  }, [commitChange]);
   const openSessionTab = useCallback((session: SessionSummary, position?: string | ClosedTabPosition) =>
     commitTabChange((view) => openWorkspaceSessionTab(view, session, position)), [commitTabChange]);
   const openTaskTab = useCallback((tab: TaskTab, position?: ClosedTabPosition) =>
@@ -370,6 +381,7 @@ export function useWorkspace() {
   return {
     ...view,
     viewRef,
+    importSessions,
     openSessionTab,
     openTaskTab,
     setTabPinned,

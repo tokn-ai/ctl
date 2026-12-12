@@ -1,14 +1,14 @@
-import { message, type DisplayText } from "../../features/i18n/messages";
+import type { DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { useEffect, useRef, useState } from "react";
 import { QuickInput } from "../commands/QuickInput";
 import { ConnectHostFlow } from "./ConnectHostFlow";
 import { hostSelectorChoices } from "./hostChoices";
 import {
-  sessionKey,
   targetKey,
   targetLabel,
 } from "../../features/targets/targets";
+import { SessionImportPicker, type ImportActions } from "./SessionImportPicker";
 import { listSessions } from "../../lib/tauri";
 import { localizedErrorText } from "../../lib/errors";
 import type {
@@ -17,12 +17,11 @@ import type {
   HostConnectionChange,
   SessionListResponse,
   SessionSummary,
-  ShellStateSummary,
   WorkspaceHost,
   WorkspaceSshGateway,
 } from "../../lib/types";
 
-interface AddExistingSessionFlowProps {
+interface AddExistingSessionFlowProps extends ImportActions {
   targets: readonly ConnectionTarget[];
   hosts?: readonly WorkspaceHost[];
   gateways?: readonly WorkspaceSshGateway[];
@@ -33,11 +32,6 @@ interface AddExistingSessionFlowProps {
     target: ConnectionTarget,
     remote_info: RemoteIdentity,
   ): Promise<ConnectionTarget | null>;
-  onAdd(
-    session: SessionSummary,
-    shell_state: ShellStateSummary | null,
-  ): Promise<void>;
-  onClose(): void;
 }
 
 /** Enumeration is confined to this explicit, single-host import flow. */
@@ -116,6 +110,7 @@ function SessionChoices({
   target,
   known,
   onAdd,
+  onRetrySave,
   onClose,
   onBack,
   onReconnect,
@@ -125,110 +120,38 @@ function SessionChoices({
   onReconnect(): void;
 }) {
   const { t, locale, formatText } = useLocale();
-  const [catalog, setCatalog] = useState<SessionListResponse | null>(null);
+  const [result, setResult] = useState<SessionListResponse | null>(null);
   const [error, setError] = useState<DisplayText | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [added, setAdded] = useState(0);
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     void listSessions(target).then(
-      (result) => {
-        if (!cancelled) {
-          setCatalog(result);
-          setLoading(false);
-        }
-      },
-      (failure: unknown) => {
-        if (!cancelled) {
-          setError(localizedErrorText(failure));
-          setLoading(false);
-        }
-      },
+      (response) => { if (!cancelled) setResult(response); },
+      (failure: unknown) => { if (!cancelled) setError(localizedErrorText(failure)); },
     );
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [target, attempt]);
 
-  const knownKeys = new Set(known.map(sessionKey));
-  const available =
-    catalog?.sessions.filter(
-      (session) => !knownKeys.has(sessionKey(session)),
-    ) ?? [];
-  async function submit(id: string) {
-    if (saving) return;
-    if (id === "done") {
-      onClose();
-      return;
-    }
-    if (id === "retry") {
-      if (target.kind === "ssh") onReconnect();
-      else setAttempt((current) => current + 1);
-      return;
-    }
-    const session = available.find((candidate) => sessionKey(candidate) === id);
-    if (!session) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await onAdd(session, catalog?.shell_states[session.session_id] ?? null);
-      setAdded((current) => current + 1);
-    } catch (failure) {
-      setError(
-        message("session_import.save_failed", { detail: localizedErrorText(failure) }),
-      );
-    } finally {
-      setSaving(false);
-    }
-  }
+  const title = t("session_import.title", { host: targetLabel(target, locale) });
+  if (result) return <SessionImportPicker title={title} discovery={result} known={known}
+    onAdd={onAdd} onRetrySave={onRetrySave} onClose={onClose} onBack={onBack} />;
 
-  return (
-    <QuickInput
-      key={`${attempt}:${loading}:${saving}:${added}`}
-      title={t("session_import.title", { host: targetLabel(target, locale) })}
-      description={
-        loading
-          ? undefined
-          : catalog
-            ? t(available.length ? "session_import.available" : "session_import.no_more", { count: added })
-            : t("session_import.failed")
-      }
-      error={error ? formatText(error) : null}
-      mode={
-        loading || saving
-          ? {
-              kind: "progress",
-              message: saving
-                ? t("session_import.saving")
-                : t("session_import.discovering"),
-            }
-          : {
-              kind: "pick",
-              choices: [
-                ...available.map((session) => ({
-                  id: sessionKey(session),
-                  label: session.name,
-                  detail:
-                    catalog?.shell_states[session.session_id]?.cwd_display ??
-                    catalog?.shell_states[session.session_id]?.cwd ??
-                    session.session_id,
-                })),
-                ...(!catalog
-                  ? [{ id: "retry", label: t("session_import.retry") }]
-                  : []),
-                { id: "done", label: t("session_import.done") },
-              ],
-            }
-      }
-      onSubmit={submit}
-      onBack={saving ? undefined : onBack}
-      onCancel={() => {
-        if (!saving) onClose();
-      }}
-    />
-  );
+  return <QuickInput
+    key={error ? "failed" : "loading"}
+    title={title}
+    description={error ? t("session_import.failed") : undefined}
+    error={error ? formatText(error) : null}
+    mode={error ? { kind: "pick", choices: [
+      { id: "retry", label: t("session_import.retry") },
+      { id: "done", label: t("session_import.done") },
+    ] } : { kind: "progress", message: t("session_import.discovering") }}
+    onSubmit={(id) => {
+      if (id === "done") return onClose();
+      if (target.kind === "ssh") return onReconnect();
+      setError(null);
+      setAttempt((current) => current + 1);
+    }}
+    onBack={onBack}
+    onCancel={onClose}
+  />;
 }

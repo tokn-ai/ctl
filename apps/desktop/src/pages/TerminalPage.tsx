@@ -92,7 +92,6 @@ import { KeybindingsFlow } from "../components/commands/KeybindingsFlow";
 import {
   forgetShellState,
   mergeShellStateInspections,
-  rememberShellState,
   retainShellStates,
 } from "../features/shell/shellStateCache";
 import {
@@ -1194,25 +1193,18 @@ function TerminalWorkbench() {
     [captureDaemonOperation, closeTab, daemonRestartBlocksInteractions],
   );
 
-  const importSession = useCallback(
-    async (session: SessionSummary, shell_state: ShellStateSummary | null) => {
+  const rememberPromotedSession = useCallback(
+    async (session: SessionSummary) => {
       if (!workspace.ready || daemonRestartBlocksInteractions()) return;
       refreshGuardRef.current.recordMutation();
-      setSessions((current) => prependSession(current, session));
-      if (shell_state) {
-        setSessionShellStates((current) =>
-          rememberShellState(current, sessionKey(session), shell_state),
-        );
-      }
+      setSessions((current) => {
+        const next = prependSession(current, session);
+        sessionsRef.current = next;
+        return next;
+      });
       await persistWorkspace();
     },
-    [
-      workspace.ready,
-      daemonRestartBlocksInteractions,
-      setSessions,
-      setSessionShellStates,
-      persistWorkspace,
-    ],
+    [workspace.ready, daemonRestartBlocksInteractions, setSessions, persistWorkspace],
   );
 
   const forgetSession = useCallback(
@@ -2479,7 +2471,7 @@ function TerminalWorkbench() {
                 on_view={session_layouts.observeView}
                 on_live_output={onTerminalOutput}
                 on_pane_commands={setPaneCommands}
-                on_promoted={(session) => importSession(session, null)}
+                on_promoted={rememberPromotedSession}
                 on_dismiss={dismissSession}
                 on_input={handleTerminalInput}
                 on_ready={setRenderer}
@@ -2629,7 +2621,14 @@ function TerminalWorkbench() {
             known={sessions}
             onVerifyHost={recoverHost}
             onConnectionChange={hostConnections.connectionChanged}
-            onAdd={importSession}
+            onAdd={(entries) => {
+              if (!canChangeWorkspaceTabs()) return false;
+              refreshGuardRef.current.recordMutation();
+              const save = workspace.importSessions(entries);
+              sessionsRef.current = workspace.viewRef.current.sessions;
+              return save;
+            }}
+            onRetrySave={() => persistWorkspace(true)}
             onClose={() => setImportOpen(false)}
           />
         ) : pending_rename ? (

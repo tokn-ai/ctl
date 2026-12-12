@@ -1,0 +1,91 @@
+.session-import-picker {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: calc(92vh - 14px);
+  border-radius: 8px;
+}
+
+.session-import-picker .quick-input-heading strong,
+.session-import-copy strong,
+.session-import-row code {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.session-import-tools, .session-import-picker footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-import-tools {
+  padding: 0 12px 12px;
+}
+
+.session-import-tools .session-filter {
+  min-width: 0;
+  flex: 1;
+}
+
+.session-import-results {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px;
+  border-block: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.session-import-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 10px;
+  min-height: 44px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.session-import-copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.session-import-copy strong {
+  font-weight: 530;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.session-import-row input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent-strong);
+}
+
+.session-import-row code {
+  max-width: 14ch;
+  direction: rtl;
+  text-align: left;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.session-import-row:hover { background: var(--surface-2); }
+.session-import-row:has(:checked) { background: var(--selection); }
+.session-import-row:has(:disabled) { cursor: default; }
+.session-import-row:has(:focus-visible) { outline: 1px solid var(--accent-strong); outline-offset: -1px; }
+
+.session-import-picker footer { justify-content: space-between; }
+.session-import-picker .session-import-submit { padding: 7px 14px; font-weight: 550; flex: none; }
+.session-import-picker button:disabled { opacity: .55; cursor: default; }
+.session-import-picker .inline-feedback { padding: 10px 12px 0; overflow-y: auto; overflow-wrap: anywhere; }

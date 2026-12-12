@@ -75,7 +75,7 @@ export function handleSessionFilterKeys(event: KeyboardEvent<HTMLElement>, {
     return;
   }
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-  const rows = [...list.querySelectorAll<HTMLButtonElement>(row_selector)]
+  const rows = [...list.querySelectorAll<HTMLElement>(row_selector)]
     .filter((row) => row.matches(":enabled") && !row.closest("[hidden]"));
   const index = rows.findIndex((row) => row === target);
   const next = index + (event.key === "ArrowDown" ? 1 : -1);

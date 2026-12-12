@@ -16,6 +16,7 @@ import type { ComponentProps } from "react";
 import type {
   AttachmentViewState,
   ConnectionTarget,
+  SessionListResponse,
   SessionSummary,
   WorkspaceDocument,
   WorkspaceSnapshot,
@@ -342,6 +343,22 @@ function newSession(
       rows: 24,
       pixel_width: null,
       pixel_height: null,
+    },
+  };
+}
+
+function discoveredSessions(target: ConnectionTarget): SessionListResponse {
+  const session = newSession(target);
+  const shell = {
+    shell_type: "zsh", prompt_phase: "at_prompt", running_command: null, tui_hint: "inline",
+    revision: "1", observed_sequence: "1",
+  } as const;
+  return {
+    // The second ID is already remembered on another host.
+    sessions: [session, { ...session, session_id: "known-id", name: "test-runner" }],
+    shell_states: {
+      "created-id": { ...shell, cwd: "/work/app", cwd_display: "~/app" },
+      "known-id": { ...shell, cwd: "/work/tests", cwd_display: "~/tests" },
     },
   };
 }
@@ -2367,11 +2384,11 @@ describe("workspace-backed terminal page", () => {
     expect(api.updateWorkspace).not.toHaveBeenCalled();
   });
 
-  it("verifies a projected host before discovery and uses its identity when importing", async () => {
+  it("verifies a projected host before discovery and saves both selected sessions and folders in one write", async () => {
     const host_id = projectedHostId("only-in-ssh-config");
     let finish!: (identity: typeof remoteInfo) => void;
     api.probeSshHost.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-    api.listSessions.mockImplementation(async (target: ConnectionTarget) => ({ sessions: [newSession(target)], shell_states: {} }));
+    api.listSessions.mockImplementation(async (target: ConnectionTarget) => discoveredSessions(target));
     render(<TerminalPage />);
     await screen.findByRole("button", { name: "Host settings for test" });
     fireEvent.click(sidebarAction("Add existing session"));
@@ -2380,16 +2397,60 @@ describe("workspace-backed terminal page", () => {
     expect(api.listSessions).not.toHaveBeenCalled();
     expect(api.updateWorkspace).not.toHaveBeenCalled();
     await act(async () => finish(remoteInfo));
-    fireEvent.click(await screen.findByRole("option", { name: /created-shell/ }));
-    await waitFor(() => expect(api.updateWorkspace.mock.calls.some(([, saved]) =>
-      saved.host_identities?.some((identity: { host_id: string }) => identity.host_id === host_id))).toBe(true));
+    const first = await screen.findByRole("checkbox", { name: /created-shell/ });
+    // Host verification can persist its own changes before the import.
+    api.updateWorkspace.mockClear();
+    fireEvent.click(first);
+    fireEvent.click(screen.getByRole("checkbox", { name: /test-runner/ }));
+    expect(api.updateWorkspace).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 sessions" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.updateWorkspace).toHaveBeenCalledOnce();
     expect(api.probeSshHost).toHaveBeenCalledOnce();
     expect(api.listSessions).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ host_id, remote_info: remoteInfo }));
     expect(api.probeSshHost.mock.invocationCallOrder[0]).toBeLessThan(api.listSessions.mock.invocationCallOrder[0]);
     expect(api.updateHosts).not.toHaveBeenCalled();
-    const saved = api.updateWorkspace.mock.calls.slice(-1)[0]![1] as WorkspaceDocument;
+    const saved = api.updateWorkspace.mock.calls[0][1] as WorkspaceDocument;
     expect(saved.host_identities).toContainEqual({ host_id, remote_info: remoteInfo });
-    expect(saved.sessions).toContainEqual(expect.objectContaining({ host_id, session_id: "created-id" }));
+    expect(saved.sessions).toMatchObject([
+      { host_id, session_id: "created-id", name: "created-shell", last_known_cwd: "/work/app", last_known_cwd_display: "~/app" },
+      { host_id, session_id: "known-id", name: "test-runner", last_known_cwd: "/work/tests", last_known_cwd_display: "~/tests" },
+      { host_id: "test-id", session_id: "known-id", name: "remembered", last_known_cwd: "/work" },
+    ]);
+    expect(saved.tabs).toMatchObject([{ host_id: "test-id", session_id: "known-id" }]);
+    expect(saved.active_tab).toMatchObject({ host_id: "test-id", session_id: "known-id" });
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed batch save after the workspace already contains the imported sessions", async () => {
+    api.listSessions.mockResolvedValue(discoveredSessions({ kind: "local" }));
+    render(<TerminalPage />);
+    fireEvent.click(await findSidebarAction("Add existing session"));
+    fireEvent.click(screen.getByRole("option", { name: "local" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /created-shell/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /test-runner/ }));
+    api.updateWorkspace.mockRejectedValueOnce(new Error("disk full"));
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 sessions" }));
+
+    const retry = await screen.findByRole("button", { name: "Retry save" });
+    expect(within(screen.getByRole("dialog")).getByText(/disk full/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: / — created-shell$/, hidden: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: / — test-runner$/, hidden: true })).toBeTruthy();
+    expect(api.updateWorkspace).toHaveBeenCalledOnce();
+    const attempted = api.updateWorkspace.mock.calls[0][1] as WorkspaceDocument;
+    expect(attempted.sessions).toMatchObject([
+      { host_id: "local", session_id: "created-id", last_known_cwd: "/work/app" },
+      { host_id: "local", session_id: "known-id", last_known_cwd: "/work/tests" },
+      { host_id: "test-id", session_id: "known-id", name: "remembered" },
+    ]);
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.updateWorkspace).toHaveBeenCalledTimes(2);
+    expect(api.updateWorkspace.mock.calls[1]).toEqual(api.updateWorkspace.mock.calls[0]);
+    expect(api.listSessions).toHaveBeenCalledExactlyOnceWith({ kind: "local" });
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
     expect(attachment.connect).not.toHaveBeenCalled();
   });
 
@@ -2630,7 +2691,8 @@ describe("workspace-backed terminal page", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(api.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target }));
     } else {
-      fireEvent.click(await screen.findByRole("option", { name: /created-shell/ }));
+      fireEvent.click(await screen.findByRole("checkbox", { name: /created-shell/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Add 1 session" }));
       await waitFor(() => expect(api.updateWorkspace.mock.calls.some(([, saved]) =>
         saved.sessions.some((session: { session_id: string }) => session.session_id === "created-id"))).toBe(true));
       expect(api.listSessions).toHaveBeenCalledExactlyOnceWith(target);
@@ -2834,7 +2896,8 @@ describe("workspace-backed terminal page", () => {
       await waitFor(() => expect(api.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target })));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     } else {
-      fireEvent.click(await screen.findByRole("option", { name: /created-shell/ }));
+      fireEvent.click(await screen.findByRole("checkbox", { name: /created-shell/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Add 1 session" }));
       await waitFor(() => expect(api.updateWorkspace.mock.calls.some(([, saved]) =>
         saved.sessions.some((session: { session_id: string }) => session.session_id === "created-id"))).toBe(true));
       expect(api.listSessions).toHaveBeenCalledExactlyOnceWith(target);
@@ -2896,7 +2959,7 @@ describe("workspace-backed terminal page", () => {
       await waitFor(() => expect(api.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target })));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     } else {
-      await screen.findByRole("option", { name: /created-shell/ });
+      await screen.findByRole("checkbox", { name: /created-shell/ });
       expect(api.listSessions).toHaveBeenCalledExactlyOnceWith(target);
     }
     expect(api.probeSshHost).toHaveBeenCalledExactlyOnceWith(target, expect.any(String), expect.any(Function));

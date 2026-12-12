@@ -2301,6 +2301,7 @@ function TerminalWorkbench() {
                   shellStates={displayedSessionShellStates}
                   session_layouts={session_layouts.layouts}
                   selectedSessionKey={activeTabKey}
+                  unseen_output_keys={unseen_output_keys}
                   openTabSessionKeys={openTabSessionKeys}
                   loading={loading || !workspace.ready}
                   list_error={listError === null ? null : formatText(listError)}

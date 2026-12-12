@@ -11,6 +11,7 @@ import { HostDetailsCard } from "./HostDetailsCard";
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { hostPresentation } from "../../features/workspace/hostPresentation";
 import { hostColor } from "../../features/workspace/hostColor";
+import { workspaceTabKey } from "../../features/workspace/workspaceModel";
 import { isObservationTime, useLastSeenClock } from "../../features/sessions/lastSeen";
 import type { ErrorDetails } from "../../lib/errors";
 import type {
@@ -45,6 +46,7 @@ interface SessionSidebarProps {
   shellStates: ReadonlyMap<string, ShellStateSummary>;
   session_layouts?: ReadonlyMap<string, ViewLayout>;
   selectedSessionKey: string | null;
+  unseen_output_keys?: ReadonlySet<string>;
   openTabSessionKeys: ReadonlySet<string>;
   loading: boolean;
   list_error?: string | null;
@@ -102,6 +104,7 @@ export function SessionSidebar({
   shellStates,
   session_layouts,
   selectedSessionKey,
+  unseen_output_keys,
   openTabSessionKeys,
   loading,
   list_error,
@@ -203,11 +206,14 @@ export function SessionSidebar({
           </h3>
           {taskSessions.map((task) => {
             const run = task.active_run!;
-            const selected =
-              selectedSessionKey === `task:local:${task.task_id}`;
+            const tab_key = workspaceTabKey({ kind: "task", host_id: "local", task_id: task.task_id });
+            const selected = selectedSessionKey === tab_key;
+            const unseen = unseen_output_keys?.has(tab_key);
+            const output_hint = unseen ? t("tabs.unseen_output") : undefined;
             return (
               <div
                 className={`session-row task-session-row ${selected ? "active" : ""}`}
+                data-unseen-output={unseen || undefined}
                 key={task.task_id}
                 ref={selected ? active_row : undefined}
               >
@@ -217,7 +223,8 @@ export function SessionSidebar({
                   onClick={() => onSelectTask?.(task)}
                   aria-current={selected ? "true" : undefined}
                   aria-label={t("sidebar.interactive_task", { name: task.definition.name })}
-                  title={task.definition.name}
+                  aria-description={output_hint}
+                  title={[task.definition.name, output_hint].filter(Boolean).join("\n")}
                 >
                   <Icon name="tasks" class_name="session-icon" />
                   <span className="session-copy">
@@ -249,6 +256,10 @@ export function SessionSidebar({
         const active_child = expanded || !selectedSessionKey ? undefined
           : groupSessions.find((session) => sessionKey(session) === selectedSessionKey);
         const active_hint = active_child ? t("sidebar.active_session", { name: active_child.name }) : undefined;
+        const unseen_count = !expanded && unseen_output_keys?.size
+          ? groupSessions.filter((session) => unseen_output_keys.has(sessionKey(session))).length
+          : 0;
+        const output_hint = unseen_count ? t("tabs.unseen_count", { count: unseen_count }) : undefined;
         const childrenId = `${groupId}-${encodeURIComponent(key)}`;
         const connection = target.kind === "ssh"
           ? hostConnections?.get(target.host_id ?? "")
@@ -259,7 +270,7 @@ export function SessionSidebar({
           ? presentation.connection_label
           : presentation.label;
         const host_error = targetErrors.get(key);
-        const description = [active_hint, presentation.description].filter(Boolean).join("\n");
+        const description = [active_hint, output_hint, presentation.description].filter(Boolean).join("\n");
         const details_description = [
           description,
           ...presentation.details.map((detail) => t("sidebar.detail", { label: detail.label, value: detail.value })),
@@ -285,6 +296,9 @@ export function SessionSidebar({
             >{target.kind === "local" ? t("sidebar.local") : targetLabel(target, locale)}</span>
             {host?.source === "ssh_config" ? <span className="host-config-source" title={t("sidebar.ssh_config_source")}>SSH</span> : null}
             {host?.source === "tailscale" ? <span className="host-config-source" title={t("sidebar.tailscale_source")}>Tailscale</span> : null}
+            {unseen_count > 0 && <span className="host-group-unseen" aria-hidden="true">
+              {t("sidebar.unseen_count", { count: unseen_count })}
+            </span>}
             {can_expand && <span className="host-group-count">{groupSessions.length}</span>}
           </span>
           {target.kind === "ssh" ? <span
@@ -414,6 +428,7 @@ export function SessionSidebar({
                     shell_state={shellStates.get(identity)}
                     layout={session_layouts?.get(identity)}
                     selected={identity === selectedSessionKey}
+                    unseen_output={unseen_output_keys?.has(identity)}
                     closing={closingSessionKeys.has(identity)}
                     disconnecting={identity === disconnectingSessionKey}
                     can_disconnect={openTabSessionKeys.has(identity)}

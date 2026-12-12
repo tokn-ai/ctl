@@ -481,6 +481,7 @@
   "sidebar.revision": "Revision: {revision}",
   "sidebar.session_label": "{title} — {name}",
   "sidebar.active_session": "Active session · {name}",
+  "sidebar.unseen_count": "{count, number} new",
   "sidebar.sessions_panel": "ctmux sessions",
   "sidebar.settings_for": "Host settings for {host}",
   "sidebar.shell": "Shell",

@@ -84,9 +84,7 @@
   position: absolute;
   z-index: 1;
   inset-block-start: 8px;
-  inset-inline-end: calc(var(--tab-close-width) - 2px);
-  inline-size: 6px;
-  block-size: 6px;
+  inset-inline-end: calc(var(--tab-close-width) - 4px);
   pointer-events: none;
   border: 3px solid var(--accent-strong);
   border-radius: 50%;

@@ -250,6 +250,39 @@ describe("SessionSidebar", () => {
     return { user, trigger, filter };
   }
 
+  it("scopes unseen output to the matching host and task and counts only filtered shells", async () => {
+    const remote = { ...session, target: remoteHost, name: "Compile" };
+    const other = { ...secondSession, target: remoteHost, name: "Release" };
+    const props = renderHostConnection(undefined, {
+      sessions: [session, remote, other],
+      interactiveTasks: [interactiveTask()],
+      openTabSessionKeys: new Set([sessionKey(session), sessionKey(remote), sessionKey(other)]),
+      unseen_output_keys: new Set([sessionKey(remote), "task:local:task-1"]),
+    });
+    const local = screen.getByRole("button", { name: "Shell — first" });
+    expect(local.closest(".session-row")?.hasAttribute("data-unseen-output")).toBe(false);
+    expect(local.getAttribute("aria-description")).not.toContain("Unseen output");
+    for (const name of ["Shell — Compile", "Dev server — interactive task"]) {
+      const select = screen.getByRole("button", { name });
+      expect(select.closest(".session-row")?.getAttribute("data-unseen-output")).toBe("true");
+      expect(select.getAttribute("aria-description")).toContain("Unseen output");
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse local" }));
+    expect(screen.getByRole("button", { name: "Expand local" }).querySelector(".host-group-unseen")).toBeNull();
+    const { user, filter } = await openFilter();
+    await user.type(filter, "Release");
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Build machine" }));
+    const toggle = screen.getByRole("button", { name: "Expand Build machine" });
+    expect(toggle.querySelector(".host-group-count")?.textContent).toBe("1");
+    expect(toggle.querySelector(".host-group-unseen")).toBeNull();
+    expect(toggle.getAttribute("aria-description")).not.toContain("unseen output");
+    await user.clear(filter);
+    expect(screen.getByRole("button", { name: "Shell — Compile" }).getAttribute("aria-description")).toContain("Unseen output");
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+  });
+
   it("highlights a matching parent folder without changing the session path or accessible name", async () => {
     const directory = "~/Projects/client/src";
     const props = renderHostConnection(undefined, {
@@ -501,14 +534,21 @@ describe("SessionSidebar", () => {
     expect(status.getAttribute("aria-description")).toContain("Waiting for the SSH connection");
   });
 
-  it("names the active session in the tooltip describing a focused collapsed host", () => {
+  it("describes the active session and unseen output separately from the collapsed host total", () => {
     const active = { ...secondSession, target: remoteHost, name: "Release logs" };
+    const background = { ...session, target: remoteHost };
     renderHostConnection({ state: "connected", method_names: ["Office"], message: null }, {
-      sessions: [{ ...session, target: remoteHost }, active],
+      sessions: [background, active],
       selectedSessionKey: sessionKey(active),
+      openTabSessionKeys: new Set([sessionKey(background), sessionKey(active)]),
+      unseen_output_keys: new Set([sessionKey(background)]),
     });
+    expect(document.querySelector(".host-group-unseen")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Collapse Build machine" }));
     const trigger = screen.getByRole("button", { name: "Expand Build machine" });
+    expect(trigger.querySelector(".host-group-count")?.textContent).toBe("2");
+    expect(trigger.querySelector(".host-group-unseen")?.textContent).toBe("1 new");
+    expect(trigger.getAttribute("aria-description")).toContain("1 tab with unseen output");
     const { place } = listGeometry();
     place(trigger, 0, 38);
     place(trigger.closest(".host-group-header")!, 0, 38);
@@ -517,6 +557,7 @@ describe("SessionSidebar", () => {
     expect(trigger.getAttribute("aria-describedby")).toBe(card.id);
     expect(card.textContent).toContain("Office");
     expect(card.textContent).toContain(active.name);
+    expect(card.textContent).toContain("1 tab with unseen output");
   });
 
   it.each([false, true])("opens host details on keyboard focus with sessions present=%s", (has_sessions) => {

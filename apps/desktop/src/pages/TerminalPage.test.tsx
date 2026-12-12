@@ -4522,11 +4522,16 @@ describe("workspace-backed terminal page", () => {
     nativeCommand(COMMAND_IDS.about);
     await screen.findByRole("heading", { name: "About ctmux" });
     act(() => attachment.on_live_output!(key));
+    const row = screen.getByRole("button", { name: / — remembered$/ });
+    expect(row.getAttribute("aria-description")).toContain("Unseen output");
+    expect(row.closest(".session-row")?.getAttribute("data-unseen-output")).toBe("true");
     expect(button.getAttribute("aria-description")).toBe("1 tab with unseen output");
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
     fireEvent.click(await screen.findByRole("option", { name: /remembered .*Unseen output/ }));
     expect(screen.queryByRole("heading", { name: "About ctmux" })).toBeNull();
+    expect(row.getAttribute("aria-description")).not.toContain("Unseen output");
+    expect(row.closest(".session-row")?.hasAttribute("data-unseen-output")).toBe(false);
     expect(button.disabled).toBe(true);
     expect(button.hasAttribute("aria-description")).toBe(false);
     expect(attachment.selectExisting).toHaveBeenCalledWith(key);
@@ -4539,8 +4544,10 @@ describe("workspace-backed terminal page", () => {
     const build = await screen.findByRole("tab", { name: "Build on Local" });
     const first = screen.getByRole("tab", { name: "first on local" });
     const selected = screen.getByRole("tab", { name: "source on local", selected: true });
+    const first_row = screen.getByRole("button", { name: / — first$/ });
+    const build_row = screen.getByRole("button", { name: "Build — interactive task" });
     const key = (session_id: string) => sessionKey({ target: { kind: "local" }, session_id });
-    const marked = (tab: HTMLElement) => tab.closest("[data-unseen-output]") !== null;
+    const marked = (item: HTMLElement) => item.closest("[data-unseen-output]") !== null;
     const emit = (session_key: string) => act(() => attachment.on_live_output!(session_key));
     const button = screen.getByRole("button", { name: "Switch tab" });
 
@@ -4553,12 +4560,16 @@ describe("workspace-backed terminal page", () => {
     expect(marked(selected)).toBe(false);
     expect(marked(first)).toBe(true);
     expect(marked(build)).toBe(true);
+    expect(marked(first_row)).toBe(true);
+    expect(marked(build_row)).toBe(true);
     expect(api.updateWorkspace).toHaveBeenCalledTimes(previous_writes);
 
     fireEvent.click(build);
     expect(build.getAttribute("aria-selected")).toBe("true");
     expect(marked(build)).toBe(false);
     expect(marked(first)).toBe(true);
+    expect(marked(build_row)).toBe(false);
+    expect(marked(first_row)).toBe(true);
     emit(sessionKey(task_session));
     expect(marked(build)).toBe(false);
     expect(button.getAttribute("aria-description")).toBe("1 tab with unseen output");
@@ -4568,6 +4579,7 @@ describe("workspace-backed terminal page", () => {
     expect(build.getAttribute("aria-selected")).toBe("true");
     emit(key("first"));
     expect(button.hasAttribute("aria-description")).toBe(false);
+    expect(marked(first_row)).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: / — first$/ }));
     expect(marked(await screen.findByRole("tab", { name: "first on local", selected: true }))).toBe(false);
   });

@@ -17,6 +17,7 @@ interface SessionRowProps {
   shell_state?: ShellStateSummary | null;
   layout?: ViewLayout;
   selected: boolean;
+  unseen_output?: boolean;
   closing: boolean;
   disconnecting: boolean;
   can_disconnect: boolean;
@@ -52,6 +53,7 @@ export function SessionRow({
   shell_state = null,
   layout,
   selected,
+  unseen_output,
   closing,
   disconnecting,
   can_disconnect,
@@ -81,6 +83,7 @@ export function SessionRow({
   const dimensions = attachment?.phase === "attached" || hasKnownTerminalSize(session)
     ? ` · ${session.terminal_size.columns}×${session.terminal_size.rows}`
     : "";
+  const output_hint = unseen_output ? t("tabs.unseen_output") : undefined;
   const details_title = [
     saved ? `${status}${dimensions}` : t("sidebar.observed_status", {
       name: session.name, status, dimensions, observed: observed_status,
@@ -88,14 +91,16 @@ export function SessionRow({
     saved_hint,
     attachment?.message ? formatText(attachment.message) : null,
     observation_title,
+    output_hint,
   ].filter(Boolean).join("\n");
   const description = [
-    sessionIconLabel(shell_state?.shell_type, layout, locale), status, saved_hint, observation_title,
+    sessionIconLabel(shell_state?.shell_type, layout, locale), status, output_hint, saved_hint, observation_title,
   ].filter(Boolean).join(" · ");
 
   return (
     <div
       className={`session-row ${selected ? "active" : ""}`}
+      data-unseen-output={unseen_output || undefined}
       ref={selected ? active_row : undefined}
     >
       <button
@@ -106,7 +111,7 @@ export function SessionRow({
         aria-current={selected ? "true" : undefined}
         aria-label={t("sidebar.session_label", { title: full_title, name: session.name })}
         aria-description={description}
-        title={full_title}
+        title={[full_title, output_hint].filter(Boolean).join("\n")}
       >
         <span aria-label={status} title={details_title}>
           <SessionIcon shell_type={shell_state?.shell_type} layout={layout} class_name="session-icon" />

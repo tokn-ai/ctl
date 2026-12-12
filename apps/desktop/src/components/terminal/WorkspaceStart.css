@@ -120,8 +120,47 @@
   font-weight: 600;
 }
 
+.empty-workspace .workspace-start-content {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  flex: none;
+}
+
+.empty-workspace {
+  padding-block: 32px;
+}
+
+@media (max-height: 560px) {
+  .empty-workspace {
+    padding-block: 12px;
+  }
+}
+
+/* Keep the filter in place as the list shrinks to one or zero matches. */
+.empty-workspace .workspace-start-content:has(.session-filter) {
+  width: min(100%, 480px);
+  margin-block: 0 auto;
+}
+
+.remembered-sessions {
+  display: flex;
+  flex-direction: column;
+  min-height: 110px;
+}
+
+.remembered-sessions h3 {
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+
+.remembered-sessions .session-filter {
+  margin-bottom: 8px;
+}
+
 .empty-workspace-sessions {
-  max-height: min(38vh, 288px);
+  min-height: 54px;
   margin: 0;
   padding: 0;
   overflow-y: auto;

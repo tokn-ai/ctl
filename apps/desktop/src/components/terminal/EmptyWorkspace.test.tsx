@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { CommandDispatcher } from "../../features/commands/CommandDispatcher";
@@ -37,7 +38,95 @@ function setup(sessions: SessionSummary[] = [], enabled: (id: string, args: Comm
   }, run };
 }
 
+const client = { ...remote, session_id: "client", name: "Client build" };
+const logs = { ...remote, session_id: "logs", name: "Logs" };
+const localClient = { ...client, target: local.target };
+const remembered = [local, remote, client, logs, localClient];
+
+function renderSearch() {
+  const { props, run } = setup(remembered, (_, args) => args.session_key !== sessionKey(remote));
+  for (const session of [client, logs, localClient]) {
+    props.shell_states.set(sessionKey(session), { ...shell, cwd_display: "~/Projects/client" });
+  }
+  render(<EmptyWorkspace {...props} />);
+  return {
+    run, user: userEvent.setup(),
+    search: screen.getByRole<HTMLInputElement>("searchbox"),
+    list: () => within(screen.getByRole("list", { name: "Remembered sessions" })),
+  };
+}
+
 describe("EmptyWorkspace", () => {
+  it("keeps four eligible sessions visible without search even when other sessions have ended", () => {
+    const { props } = setup([...remembered.slice(0, 4), { ...localClient, status: "exited" }]);
+    render(<EmptyWorkspace {...props} />);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(within(screen.getByRole("list")).getAllByRole("button")).toHaveLength(4);
+  });
+
+  it("combines session, host and displayed folder terms and opens only the clicked match", async () => {
+    const { run, user, search, list } = renderSearch();
+    await user.type(search, "BUILD development PROjects{Enter}");
+    expect(list().getAllByRole("button")).toHaveLength(1);
+    const row = list().getByRole("button", { name: "Client build Development ~/Projects/client" });
+    const folder = within(row).getByTitle("~/Projects/client");
+    expect(folder.textContent).toBe("~/Projects/client");
+    expect(folder.querySelector("mark")?.textContent).toBe("Projects");
+    expect(run).not.toHaveBeenCalled();
+    await user.click(row);
+    expect(run).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.selectSession, { session_key: sessionKey(client) });
+  });
+
+  it("navigates enabled matches without opening them and clears the filter from a row", async () => {
+    const { run, user, search, list } = renderSearch();
+    await user.type(search, "development");
+    const [disabled, first, second] = list().getAllByRole<HTMLButtonElement>("button");
+    expect(disabled.disabled).toBe(true);
+    fireEvent.keyDown(search, { key: "ArrowDown", shiftKey: true });
+    fireEvent.keyDown(search, { key: "Escape", isComposing: true });
+    expect(search.value).toBe("development");
+    expect(document.activeElement).toBe(search);
+
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(first);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(second);
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(first);
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(search);
+    await user.keyboard("{ArrowDown}{Escape}");
+    expect(search.value).toBe("");
+    expect(document.activeElement).toBe(search);
+    expect(list().getAllByRole("button")).toHaveLength(remembered.length);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("announces no matches and restores the remembered list with Clear filter", async () => {
+    const { run, user, search, list } = renderSearch();
+    await user.type(search, "unlisted{ArrowDown}{Enter}");
+    expect(screen.getByRole("status").textContent).toMatch(/no matching/i);
+    expect(document.activeElement).toBe(search);
+    await user.click(screen.getByRole("button", { name: "Clear filter" }));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(search.value).toBe("");
+    expect(document.activeElement).toBe(search);
+    expect(list().getAllByRole("button")).toHaveLength(remembered.length);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("starts each search at the top and accepts Enter only on a focused session", async () => {
+    const { run, user, search } = renderSearch();
+    const list = screen.getByRole("list", { name: "Remembered sessions" });
+    list.scrollTop = 90;
+    await user.type(search, "Development{Enter}");
+    expect(list.scrollTop).toBe(0);
+    expect(screen.getByText("3 of 5")).toBeTruthy();
+    expect(run).not.toHaveBeenCalled();
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(run).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.selectSession, { session_key: sessionKey(client) });
+  });
+
   it("offers shell creation and discovery without starting either on display", () => {
     const { props, run } = setup();
     render(<EmptyWorkspace {...props} />);

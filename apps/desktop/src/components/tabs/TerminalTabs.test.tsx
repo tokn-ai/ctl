@@ -249,6 +249,31 @@ describe("TerminalTabs", () => {
     expect(markup).toContain('class="task-state-dot running"');
   });
 
+  it("retains complete host labels when similar names belong to a task and a shell", () => {
+    const remote: SessionSummary = {
+      ...session("build"),
+      target: { kind: "ssh", host_id: "pool-a", host_name: "Build pool 01", destination: "pool-a" },
+    };
+    const extra = { tab_key: "task:pool-b:build", title: "build", host: "Build pool 02", status: "running" } as const;
+    const tabs = (with_task: boolean) => <TerminalTabs
+      tabs={[remote]} extra_tabs={with_task ? [extra] : []} activeSessionKey={sessionKey(remote)}
+      attachment_states={new Map()} shellStates={new Map()} canCreate
+      onSelect={vi.fn()} onClose={vi.fn()} onCreate={vi.fn()} on_browse={vi.fn()}
+    />;
+    const { rerender } = render(tabs(true));
+    for (const number of ["1", "2"]) {
+      const host = `Build pool 0${number}`;
+      const tab = screen.getByRole("tab", { name: `build on ${host}` });
+      expect(tab.title).toContain(host);
+      expect(tab.querySelector(".terminal-tab-host")?.textContent).toBe(host);
+      expect(tab.querySelector(".tab-host-label > bdi")?.textContent).toBe(number);
+    }
+    rerender(tabs(false));
+    const remaining = screen.getByRole("tab", { name: "build on Build pool 01", selected: true });
+    expect(remaining.querySelector(".tab-host-label")).toBeNull();
+    expect(within(remaining).getByText("Build pool 01")).toBeTruthy();
+  });
+
   it("uses shell icons for single sessions and layout icons for split sessions", () => {
     const single = session("single");
     const split = session("split");

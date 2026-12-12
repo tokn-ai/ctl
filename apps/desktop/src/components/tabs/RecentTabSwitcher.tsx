@@ -1,9 +1,11 @@
-import { useState, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { filterRecentTabs, type RecentTabOption } from "../../features/tabs/recentTabs";
+import { hostLabelOffsets } from "../../features/tabs/sharedPrefixes";
 import { SearchPicker } from "../commands/SearchPicker";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { Icon } from "../ui/Icon";
+import { TabHostLabel } from "./TabHostLabel";
 import "./RecentTabSwitcher.css";
 
 interface RecentTabSwitcherProps {
@@ -18,6 +20,7 @@ export function RecentTabSwitcher({ tabs, active_key, unseen_output_keys, on_sel
   const { t, locale } = useLocale();
   const [query, setQuery] = useState("");
   const [unseen_only, setUnseenOnly] = useState(false);
+  const host_offsets = useMemo(() => hostLabelOffsets(tabs.map((tab) => tab.host)), [tabs]);
   const unseen = tabs.filter((tab) => unseen_output_keys?.has(tab.tab_key));
   const filtered = filterRecentTabs(unseen_only ? unseen : tabs, query, locale);
   const previous = query.trim() ? null : filtered.find((tab) => tab.tab_key !== active_key);
@@ -61,7 +64,9 @@ export function RecentTabSwitcher({ tabs, active_key, unseen_output_keys, on_sel
                 {current ? <span className="recent-tab-current">{t("tabs.switcher_active")}</span> : null}
               </span>
               <span className="recent-tab-detail">
-                <span className="recent-tab-host" style={{ "--recent-tab-host-color": tab.host_color } as CSSProperties} title={tab.host}>{tab.host}</span>
+                <span className="recent-tab-host" style={{ "--recent-tab-host-color": tab.host_color } as CSSProperties} title={tab.host}>
+                  <TabHostLabel host={tab.host} offset={host_offsets.get(tab.host)} />
+                </span>
                 {tab.status ? <><span aria-hidden="true">·</span><span className="recent-tab-status">{tab.status}</span></> : null}
                 {tab.directory ? <>
                   <span aria-hidden="true">·</span>

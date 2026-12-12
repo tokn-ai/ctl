@@ -1,4 +1,5 @@
 import { isWindowsDirectory } from "../../lib/directory";
+import { sharedPrefixes } from "./sharedPrefixes";
 
 interface FolderBranch {
   /** Null when more than one distinct directory shares this suffix. */
@@ -18,25 +19,17 @@ interface TabDirectoryLabel {
   keep_start: boolean;
 }
 
-// The longest common prefix of a name and any sibling occurs between
-// neighbors in sorted order. Reverse the names to compare their ends too.
 function compareEdges(siblings: Map<string, FolderBranch>) {
   if (siblings.size < 2) return;
-  const entries = Array.from(siblings, ([name, branch]) => ({ name, branch }));
-  for (const edge of ["shared_start", "shared_end"] as const) {
-    if (edge === "shared_end") {
-      for (const entry of entries) entry.name = Array.from(entry.name).reverse().join("");
-    }
-    entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-    for (let i = 1; i < entries.length; i++) {
-      const left = entries[i - 1];
-      const right = entries[i];
-      let shared = 0;
-      while (shared < left.name.length && left.name[shared] === right.name[shared]) shared++;
-      left.branch[edge] = Math.max(left.branch[edge], shared);
-      right.branch[edge] = Math.max(right.branch[edge], shared);
-    }
-  }
+  const names = [...siblings.keys()];
+  const reversed = names.map((name) => Array.from(name).reverse().join(""));
+  const starts = sharedPrefixes(names);
+  const ends = sharedPrefixes(reversed);
+  names.forEach((name, index) => {
+    const branch = siblings.get(name)!;
+    branch.shared_start = starts.get(name)!;
+    branch.shared_end = ends.get(reversed[index])!;
+  });
 }
 
 /** Keep the shortest distinguishing directory suffix on each host. */

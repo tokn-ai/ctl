@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, TaskRun, ViewLayout } from "../../lib/types";
 import { terminalTabStatus } from "../../features/tabs/terminalTabStatus";
 import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
+import { hostLabelOffsets } from "../../features/tabs/sharedPrefixes";
 import { commandBesideName, formatTerminalTitle } from "../../features/tabs/terminalTitle";
 import { adjacentTabKey, renderedTabOrder, reorderTab, tabMovePlacement, type TabPlacement } from "../../features/tabs/tabState";
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
@@ -11,6 +12,7 @@ import { SessionIcon, sessionIconLabel } from "../sessions/SessionIcon";
 import { Icon } from "../ui/Icon";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { TabViewport, revealTab } from "./TabViewport";
+import { TabHostLabel } from "./TabHostLabel";
 import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
 import "../ui/controlPopover.css";
 import "./TerminalTabs.css";
@@ -54,7 +56,8 @@ interface WorkspaceTabProps {
   active: boolean;
   title: string;
   host: string;
-  host_label?: string;
+  host_label: string;
+  host_offset?: number;
   host_color: string;
   status_label: string;
   pinned: boolean;
@@ -77,7 +80,7 @@ interface WorkspaceTabProps {
 }
 
 function WorkspaceTab({
-  tab_key, shortcut, active, title, host, host_label, host_color, status_label, pinned, unseen_output, attachment_status, description, directory, title_context,
+  tab_key, shortcut, active, title, host, host_label, host_offset, host_color, status_label, pinned, unseen_output, attachment_status, description, directory, title_context,
   close_label, close_hint, icon, children,
   on_select, on_close, on_actions, actions_open, reorderable, dragging, drop_placement,
 }: WorkspaceTabProps) {
@@ -131,7 +134,7 @@ function WorkspaceTab({
             {children}
           </span>
           <span className="terminal-tab-detail">
-            <span className="terminal-tab-host">{host_label ?? host}</span>
+            <span className="terminal-tab-host"><TabHostLabel host={host_label} offset={host_offset} /></span>
             <span aria-hidden="true">·</span>
             <span className="terminal-tab-status">{status_label}</span>
             {directory ? <>
@@ -418,6 +421,12 @@ export function TerminalTabs({
     return { tab, key, host_key: targetKey(tab.target), shell_state, name, directory, command, title_context };
   }), [tabs, shellStates]);
   const directories = useMemo(() => tabDirectoryLabels(titles), [titles]);
+  const hosts = useMemo(() => tabs.map(({ target }) => (
+    target.kind === "local" ? t("shell.local") : targetLabel(target, locale)
+  )), [tabs, locale, t]);
+  const host_offsets = useMemo(() => hostLabelOffsets([
+    ...hosts, ...extra_tabs.map((tab) => tab.host),
+  ]), [hosts, extra_tabs]);
   const ordered_keys = renderedTabOrder(tab_order, [...titles.map(({ key }) => key), ...extra_tabs.map((tab) => tab.tab_key)], pinned_tab_keys);
   const shortcuts = useTabShortcuts(ordered_keys);
   const terminalNodes = titles.map(({ tab, key, host_key, shell_state, name, command, title_context, directory }, index) => {
@@ -437,7 +446,8 @@ export function TerminalTabs({
           active={key === activeSessionKey}
           title={name}
           host={targetLabel(tab.target, locale)}
-          host_label={tab.target.kind === "local" ? t("shell.local") : undefined}
+          host_label={hosts[index]}
+          host_offset={host_offsets.get(hosts[index])}
           host_color={hostColor(tab.target, host_colors[host_id])}
           status_label={t(status.label_id)}
           pinned={pinned_keys.has(key)}
@@ -489,6 +499,8 @@ export function TerminalTabs({
           active={tab.tab_key === activeSessionKey}
           title={tab.title}
           host={tab.host}
+          host_label={tab.host}
+          host_offset={host_offsets.get(tab.host)}
           host_color={hostIdColor(host_id, host_colors[host_id])}
           status_label={t(`tasks.state_${tab.status}`)}
           pinned={pinned_keys.has(tab.tab_key)}

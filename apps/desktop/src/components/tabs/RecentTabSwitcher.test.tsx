@@ -29,6 +29,20 @@ function renderSwitcher(unseen_output_keys?: ReadonlySet<string>) {
 }
 
 describe("RecentTabSwitcher", () => {
+  it("keeps the distinguishing host text stable while filtering a group of similar hosts", async () => {
+    const options = ["Build west region", "Build east region"].map((host) => ({
+      ...tabs[1], tab_key: host, host,
+    }));
+    const user = userEvent.setup();
+    render(<RecentTabSwitcher tabs={options} active_key={null} on_select={vi.fn()} on_dismiss={vi.fn()} />);
+    const host = screen.getByTitle("Build west region");
+    expect(host.textContent).toBe("Build west region");
+    expect(host.querySelector(".tab-host-label > bdi")?.textContent).toBe(" west region");
+    await user.type(screen.getByRole("combobox"), "west");
+    const selected = screen.getByRole("option", { name: "Build Build west region Saved /srv/deploy" });
+    expect(selected.querySelector(".tab-host-label > bdi")?.textContent).toBe(" west region");
+  });
+
   it("highlights a matching parent folder without changing the tab path or accessible name", async () => {
     const directory = "/srv/Projects/client/src";
     const switcher = <RecentTabSwitcher tabs={[{ ...tabs[1], directory }]} active_key={null}

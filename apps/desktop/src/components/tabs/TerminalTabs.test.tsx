@@ -388,12 +388,12 @@ describe("tab reordering", () => {
     const select = vi.fn();
     const reorder = vi.fn();
 
-    function Fixture() {
+    function Fixture({ active_key = sessionKey(first) }: { active_key?: string }) {
       const [current, setOrder] = useState(order);
       return <TerminalTabs tabs={[first, last]} tab_order={current} pinned_tab_keys={pinned_tab_keys}
         extra_tabs={[{ tab_key: task_key, title: "Build", host: "Local", status: "running" }]}
         attachment_states={new Map()} shellStates={new Map()}
-        activeSessionKey={sessionKey(first)} canCreate
+        activeSessionKey={active_key} canCreate
         onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()}
         on_reorder={(key, anchor_key, side: TabPlacement["side"]) => {
           reorder(key, anchor_key, side);
@@ -401,16 +401,19 @@ describe("tab reordering", () => {
         }} />;
     }
 
-    render(<Fixture />);
+    const mounted = render(<Fixture />);
     const list = screen.getByRole("tablist");
-    Object.defineProperties(list, { scrollWidth: { value: 300 }, clientWidth: { value: viewport_width } });
-    vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, viewport_width, 40));
+    Object.defineProperties(list, { scrollWidth: { value: 300, configurable: true }, clientWidth: { get: () => viewport_width } });
+    vi.spyOn(list, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, viewport_width, 40));
     for (const child of list.children) {
       vi.spyOn(child, "getBoundingClientRect").mockImplementation(() =>
         new DOMRect([...list.children].indexOf(child) * 100 - list.scrollLeft, 0, 100, 40));
     }
     return {
       list, select, reorder,
+      show: (active_key: string) => mounted.rerender(<Fixture active_key={active_key} />),
+      resize: (width: number) => { viewport_width = width; },
+      unmount: mounted.unmount,
       first_tab: screen.getByRole("tab", { name: "first on local" }),
       task_tab: screen.getByRole("tab", { name: "Build on Local" }),
       last_tab: screen.getByRole("tab", { name: "last on local" }),
@@ -419,6 +422,76 @@ describe("tab reordering", () => {
   }
 
   const pointer = (clientX: number, clientY = 20) => ({ pointerId: 1, pointerType: "mouse", button: 0, clientX, clientY });
+
+  it("reveals the whole selected shell or task and preserves manual scrolling on rerender", () => {
+    const { first_tab, list, show, select } = renderReorderable(180);
+    first_tab.focus();
+    show(task_key);
+    // The select button already fits. Only the close area is clipped.
+    expect(list.scrollLeft).toBe(20);
+    show(sessionKey(last));
+    expect(list.scrollLeft).toBe(120);
+    expect(document.activeElement).toBe(first_tab);
+    expect(select).not.toHaveBeenCalled();
+
+    list.scrollLeft = 0;
+    fireEvent.scroll(list);
+    show(sessionKey(last));
+    expect(list.scrollLeft).toBe(0);
+    list.scrollLeft = 120;
+    show(task_key);
+    expect(list.scrollLeft).toBe(100);
+    show(sessionKey(first));
+    expect(list.scrollLeft).toBe(0);
+  });
+
+  it("reveals the selected tab after the strip shrinks or becomes visible again", () => {
+    let resized!: () => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resized = callback; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    const { list, show, resize, unmount } = renderReorderable(300);
+    show(sessionKey(last));
+    resize(175);
+    resized();
+    expect(list.scrollLeft).toBe(125);
+    const selected = list.children[2];
+    // Firefox clamps the offset when the connection label temporarily shrinks.
+    let title_width = 89;
+    Object.defineProperty(list, "scrollWidth", { get: () => 200 + title_width });
+    vi.spyOn(selected, "getBoundingClientRect").mockImplementation(() =>
+      new DOMRect(200 - list.scrollLeft, 0, title_width, 40));
+    list.scrollLeft = 114;
+    resized();
+    title_width = 145;
+    resized();
+    expect(list.scrollLeft).toBe(170);
+    list.scrollLeft = 0;
+    resized();
+    expect(list.scrollLeft).toBe(0);
+    resize(0);
+    resized();
+    expect(list.scrollLeft).toBe(0);
+    resize(175);
+    resized();
+    expect(list.scrollLeft).toBe(170);
+    disconnect.mockClear();
+    unmount();
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a keyboard-moved background task in view without changing selection", () => {
+    const { task_tab, first_tab, list, select } = renderReorderable(180);
+    task_tab.focus();
+    fireEvent.keyDown(task_tab, { key: "ArrowRight", shiftKey: true });
+    expect(list.scrollLeft).toBe(120);
+    expect(document.activeElement).toBe(task_tab);
+    expect(first_tab.getAttribute("aria-selected")).toBe("true");
+    expect(select).not.toHaveBeenCalled();
+  });
 
   it("limits menu, keyboard and pointer moves to the focused tab's pin group", () => {
     const { first_tab, task_tab, last_tab, select, reorder, keys, list } =

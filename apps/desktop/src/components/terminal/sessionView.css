@@ -23,7 +23,16 @@
 .view-pane .terminal-scroll-region { padding: 0; overflow: hidden; }
 .view-controls { flex-shrink: 0; }
 .pane-message { position: absolute; top: 0; left: 0; right: 0; z-index: 2; padding: 4px; background: var(--surface-2, #222); }
-.view-pane[data-active="true"]::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 3; box-shadow: inset 0 0 0 1px var(--accent, #7897c5); }
+
+/* Paint outside the cells, then clip at the canvas edge. Only the side
+   of each divider next to the focused pane gets a marker. */
+.view-panes[data-split] { overflow: clip; }
+.view-panes[data-split] > .view-pane[data-active="true"] {
+  outline: 2px solid var(--muted);
+}
+@media (forced-colors: active) {
+  .view-panes[data-split] > .view-pane[data-active="true"] { outline-color: Highlight; }
+}
 
 /* Keep selections and overlays at full contrast. Disconnected terminals
    already have a separate treatment for their retained screen. */

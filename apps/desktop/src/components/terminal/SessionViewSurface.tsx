@@ -671,7 +671,7 @@ export function SessionViewSurface({
     {error && connected ? <SessionBanner severity="error" title={t("pane.refresh_failed")} message={formatText(error)} action={{ label: t("pane.retry_layout"), disabled: busy, on_click: () => setRefreshAttempt((attempt) => attempt + 1) }} /> : null}
     {controls_container ? createPortal(pane_controls, controls_container) : controls_container === undefined ? pane_controls : null}
     <div className="view-viewport" ref={setViewport}>
-    <div className="view-panes" data-dim-inactive={dim_inactive && split_visible}
+    <div className="view-panes" data-split={split_visible || undefined} data-dim-inactive={dim_inactive && split_visible}
       style={current_view ? { width: current_view.canvas_size.columns * cell.width, height: current_view.canvas_size.rows * cell.height } : session ? { width: session.terminal_size.columns * cell.width, height: session.terminal_size.rows * cell.height } : { width: "100%", height: "100%" }}>
       <ViewDividers session={session} view={current_view} cell={cell}
         enabled={connected && !active_zoom && !primary_ended.current && !ended_ids.size && input_enabled}

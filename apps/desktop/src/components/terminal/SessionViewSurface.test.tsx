@@ -143,7 +143,21 @@ function trackPreviousPane() {
   return { on_pane_commands, previous };
 }
 
-it("limits dimming to visible splits and keeps focus changes local", async () => {
+it("marks the focused side of a split independently of dimming", async () => {
+  mocks.request.mockResolvedValue(split);
+  const { container } = render(<SessionViewSurface {...props()} />);
+  const panes = container.querySelector<HTMLElement>(".view-panes")!;
+  await waitFor(() => expect(panes.hasAttribute("data-split")).toBe(true));
+  expect(panes.dataset.dimInactive).toBe("false");
+  const [first, second] = screen.getAllByLabelText("Terminal input");
+  for (const input of [second, first]) {
+    act(() => input.focus());
+    expect(panes.querySelectorAll('.view-pane[data-active="true"]')).toHaveLength(1);
+    expect(panes.querySelector('.view-pane[data-active="true"]')).toBe(input.closest(".view-pane"));
+  }
+});
+
+it("limits dimming and the divider marker to visible splits and keeps focus changes local", async () => {
   const storage_key = "ctmux.desktop.dim_inactive_panes";
   localStorage.setItem(storage_key, "true");
   mocks.request.mockResolvedValue(initial);
@@ -154,6 +168,7 @@ it("limits dimming to visible splits and keeps focus changes local", async () =>
   const publish = (view: SessionView) => act(() => publishSessionView({ session, attachment_id: "primary-owner", view }));
   await waitFor(() => expect(mocks.request).toHaveBeenCalledOnce());
   expect(panes.dataset.dimInactive).toBe("false");
+  expect(panes.hasAttribute("data-split")).toBe(false);
   publish(split);
   expect(panes.dataset.dimInactive).toBe("true");
   const [first, second] = screen.getAllByLabelText("Terminal input");
@@ -163,8 +178,10 @@ it("limits dimming to visible splits and keeps focus changes local", async () =>
   expect(actions.on_select_terminal).not.toHaveBeenCalled();
   publish({ ...split, revision: "2", zoomed_terminal_id: "a" });
   expect(panes.dataset.dimInactive).toBe("false");
+  expect(panes.hasAttribute("data-split")).toBe(false);
   publish({ ...split, revision: "3" });
   expect(panes.dataset.dimInactive).toBe("true");
+  expect(panes.hasAttribute("data-split")).toBe(true);
 });
 
 describe("focused pane reporting", () => {

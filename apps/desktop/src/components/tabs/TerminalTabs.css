@@ -76,15 +76,18 @@
   flex: 0 0 auto;
   align-items: stretch;
   color: var(--muted);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: 5px;
   background: var(--surface-1);
 }
 
 .terminal-tab.active {
   color: var(--text);
-  border-color: var(--accent);
   background: var(--selection);
+}
+
+@media (forced-colors: active) {
+  .terminal-tab.active { border-color: Highlight; }
 }
 
 .terminal-tab[data-unseen-output]::before {

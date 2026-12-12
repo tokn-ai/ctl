@@ -43,6 +43,10 @@ function shellState(): ShellStateSummary {
   };
 }
 
+function homeFolder(path: string): ShellStateSummary {
+  return { ...shellState(), cwd: `/work/${path}`, cwd_display: `~/${path}` };
+}
+
 describe("TerminalTabs", () => {
   it("marks the active tab and explains that tab close preserves the session", () => {
     const first = session("first");
@@ -66,25 +70,20 @@ describe("TerminalTabs", () => {
     expect(markup).toContain('aria-label="second on local"');
     expect(markup).toContain('class="terminal-tab-name"><bdi>second</bdi>');
     expect(markup).toContain(
-      'class="terminal-tab-path"><bdi dir="ltr">/workspace</bdi>',
+      'class="terminal-tab-path"><bdi dir="ltr">workspace</bdi>',
     );
     expect(markup).toContain('class="terminal-tab-command">cargo test');
     expect(markup).toContain('title="Close tab; keep session running"');
     expect(markup).toContain('aria-label="New tab in current folder"');
   });
 
-  it("keeps a home-relative path in logical filesystem order", () => {
+  it("shows just the folder name and keeps the full home-relative path in the tab description", () => {
     const first = session("first");
-    const homeRelativeState: ShellStateSummary = {
-      ...shellState(),
-      cwd: "/home/operator/projects/client",
-      cwd_display: "~/projects/client",
-    };
     const markup = renderToStaticMarkup(
       <TerminalTabs
         tabs={[first]}
         attachment_states={new Map()}
-        shellStates={new Map([[sessionKey(first), homeRelativeState]])}
+        shellStates={new Map([[sessionKey(first), homeFolder("projects/client")]])}
         activeSessionKey={sessionKey(first)}
         canCreate
         on_browse={vi.fn()}
@@ -95,9 +94,70 @@ describe("TerminalTabs", () => {
     );
 
     expect(markup).toContain(
-      'class="terminal-tab-path"><bdi dir="ltr">~/projects/client</bdi>',
+      'class="terminal-tab-path"><bdi dir="ltr">client</bdi>',
     );
-    expect(markup).not.toContain("projects/client/~");
+    expect(markup).toContain('aria-description="Zsh session · Saved · ~/projects/client — cargo test"');
+  });
+
+  it("omits a folder that repeats the session name but keeps the full path in the tooltip and description", () => {
+    const client = session("client");
+    const key = sessionKey(client);
+    render(<TerminalTabs
+      tabs={[client]}
+      attachment_states={new Map()}
+      shellStates={new Map([[key, homeFolder("projects/client")]])}
+      activeSessionKey={key}
+      canCreate
+      on_browse={vi.fn()}
+      onSelect={vi.fn()}
+      onClose={vi.fn()}
+      onCreate={vi.fn()}
+    />);
+    const tab = screen.getByRole("tab", { name: "client on local" });
+    expect(within(tab).getByText("client")).toBeTruthy();
+    expect(tab.querySelector(".terminal-tab-path")).toBeNull();
+    expect(tab.title).toContain("~/projects/client — cargo test");
+    expect(tab.getAttribute("aria-description")).toContain("~/projects/client — cargo test");
+  });
+
+  it("distinguishes matching folders within each host without changing the selected session", () => {
+    const build = session("build");
+    const test = session("test");
+    const remote: SessionSummary = {
+      ...test, target: { kind: "ssh", host_id: "runner", host_name: "Runner", destination: "runner.example" },
+    };
+    const select = vi.fn();
+    const browse = vi.fn();
+    render(<TerminalTabs
+      tabs={[build, test, remote]}
+      attachment_states={new Map()}
+      shellStates={new Map([
+        [sessionKey(build), homeFolder("frontend/src")],
+        [sessionKey(test), homeFolder("backend/src")],
+        [sessionKey(remote), homeFolder("backend/src")],
+      ])}
+      activeSessionKey={sessionKey(build)}
+      canCreate
+      on_browse={browse}
+      onSelect={select}
+      onClose={vi.fn()}
+      onCreate={vi.fn()}
+    />);
+    const first = screen.getByRole("tab", { name: "build on local" });
+    const second = screen.getByRole("tab", { name: "test on local" });
+    const third = screen.getByRole("tab", { name: "test on Runner" });
+    expect(within(first).getByText("frontend/src")).toBeTruthy();
+    expect(within(second).getByText("backend/src")).toBeTruthy();
+    expect(within(third).getByText("src")).toBeTruthy();
+    expect(third.title).toContain("~/backend/src");
+
+    fireEvent.click(second);
+    expect(select.mock.lastCall?.[0]).toBe(test);
+    second.focus();
+    fireEvent.keyDown(second, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(third);
+    expect(browse).toHaveBeenCalledExactlyOnceWith(sessionKey(remote));
+    expect(select).toHaveBeenCalledOnce();
   });
 
   it.each([

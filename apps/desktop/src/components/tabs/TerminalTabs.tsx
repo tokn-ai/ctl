@@ -2,6 +2,7 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, TaskRun, ViewLayout } from "../../lib/types";
 import { terminalTabStatus } from "../../features/tabs/terminalTabStatus";
+import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
 import { formatTerminalTitle } from "../../features/tabs/terminalTitle";
 import { adjacentTabKey, renderedTabOrder, reorderTab, tabMovePlacement, type TabPlacement } from "../../features/tabs/tabState";
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
@@ -411,16 +412,20 @@ export function TerminalTabs({
     };
   }
 
-  const terminalNodes = tabs.map((tab) => {
+  const titles = tabs.map((tab) => {
     const key = sessionKey(tab);
-    const host_id = tab.target.kind === "local" ? "local" : tab.target.host_id ?? targetKey(tab.target);
     const shell_state = shellStates.get(key);
-    const layout = session_layouts?.get(key);
     const title = formatTerminalTitle(tab, shell_state ?? null);
     const name = tab.name || title.path;
     const directory = title.path === name ? null : title.path;
     const command = title.command === name || title.command === directory ? null : title.command;
     const title_context = [directory, command].filter(Boolean).join(" — ");
+    return { tab, key, host_key: targetKey(tab.target), shell_state, name, directory, command, title_context };
+  });
+  const directories = tabDirectoryLabels(titles);
+  const terminalNodes = titles.map(({ tab, key, host_key, shell_state, name, command, title_context }, index) => {
+    const host_id = tab.target.kind === "local" ? "local" : tab.target.host_id ?? host_key;
+    const layout = session_layouts?.get(key);
     const status = terminalTabStatus(tab, attachment_states.get(key));
     return {
       tab_key: key,
@@ -440,7 +445,7 @@ export function TerminalTabs({
           unseen_output={unseen_output_keys?.has(key)}
           attachment_status={status.kind}
           description={sessionIconLabel(shell_state?.shell_type, layout, locale)}
-          directory={directory}
+          directory={directories[index] === name ? null : directories[index]}
           title_context={title_context}
           close_label={t("tabs.close", { name: tab.name })}
           close_hint={t("tabs.close_session_hint")}

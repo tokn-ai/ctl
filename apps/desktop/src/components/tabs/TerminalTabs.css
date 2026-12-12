@@ -176,7 +176,8 @@
 }
 
 .terminal-tab-path {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
+  max-width: 48%;
   /* Keep the path tail visible while its nested bidi isolate preserves order. */
   direction: rtl;
   text-align: left;

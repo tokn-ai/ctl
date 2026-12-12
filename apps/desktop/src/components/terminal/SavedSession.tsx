@@ -5,6 +5,9 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
 import type { ConnectionTarget, SessionSummary, WorkspaceHost } from "../../lib/types";
 import { Icon } from "../ui/Icon";
+import { FieldCopyButton } from "../status/FieldCopyButton";
+import type { StatusField } from "../status/statusItems";
+import { useStatusCopy } from "../status/useStatusCopy";
 import "./WorkspaceStart.css";
 
 interface SavedSessionProps {
@@ -12,8 +15,20 @@ interface SavedSessionProps {
   host?: WorkspaceHost;
   is_connected(target: ConnectionTarget): boolean;
   connectable_host_keys: ReadonlySet<string>;
-  directory: string | null;
+  directory: StatusField | null;
   dispatcher: CommandDispatcher;
+}
+
+function SavedFolder({ directory }: { directory: StatusField }) {
+  const { t } = useLocale();
+  const { copy, resultFor } = useStatusCopy();
+  const result = resultFor(directory);
+  const copied = result === "status.copied";
+  return <dd className="saved-session-folder">
+    <bdi dir="ltr" title={directory.raw ?? undefined}>{directory.value}</bdi>
+    <FieldCopyButton field={directory} copied={copied} on_copy={copy} />
+    <span aria-live="polite" data-copied={copied || undefined}>{result && t(result)}</span>
+  </dd>;
 }
 
 export function SavedSession({ session, host, is_connected, connectable_host_keys, directory, dispatcher }: SavedSessionProps) {
@@ -62,7 +77,7 @@ export function SavedSession({ session, host, is_connected, connectable_host_key
           </>}
           {!ended && directory && <>
             <dt>{t("shell.last_known_folder")}</dt>
-            <dd><bdi dir="ltr">{directory}</bdi></dd>
+            <SavedFolder key={session_args.session_key} directory={directory} />
           </>}
         </dl>
         {ended && <p role="status">{session.status === "missing" ? t("shell.session_missing") : t("shell.session_exited")}</p>}

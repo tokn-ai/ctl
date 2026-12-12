@@ -550,7 +550,8 @@ terminal shortcuts are:
 - previous tab: `Cmd/Ctrl-Shift-[`
 
 With no tabs open, **+** opens the **New shell** host chooser.
-On a saved session with a known folder, **+** lets you review that folder
+On a saved session, use the copy button beside **Last known folder** to
+copy the full path without connecting. **+** lets you review that folder
 and its host before creating a shell. Escape returns to **+** without
 connecting. The keyboard shortcut for **New Tab in Current Folder** still
 requires a live pane.

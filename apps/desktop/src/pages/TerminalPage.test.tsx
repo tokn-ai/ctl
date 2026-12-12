@@ -3723,7 +3723,9 @@ describe("workspace-backed terminal page", () => {
     expect(api.updateHosts.mock.lastCall?.[1].hosts[0].preferred_method_id).toBe("default");
   });
 
-  it.each(["host missing", "all methods unavailable"])("offers only Close tab for a saved SSH session with %s", async (reason) => {
+  it.each(["host missing", "all methods unavailable"])("allows copying the saved path and closing the tab without SSH when %s", async (reason) => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     const hosts = hostsWithMissingAlias();
     if (reason === "host missing") hosts.document.hosts.shift();
     else hosts.document.hosts[0].connection_methods[1].ssh_config_alias = "removed-backup";
@@ -3731,7 +3733,10 @@ describe("workspace-backed terminal page", () => {
     render(<TerminalPage />);
     const saved = within(await screen.findByRole("region", { name: "remembered" }));
     expect(saved.getByText("This host is no longer available.")).toBeTruthy();
-    expect(saved.getAllByRole("button")).toHaveLength(1);
+    const copy = saved.getByRole("button", { name: "Copy folder path" });
+    expect(saved.getAllByRole("button")).toEqual([copy, saved.getByRole("button", { name: "Close tab" })]);
+    await user.click(copy);
+    expect(write).toHaveBeenCalledExactlyOnceWith("/work");
     fireEvent.click(saved.getByRole("button", { name: "Close tab" }));
     const empty = await screen.findByRole("region", { name: "Open a terminal" });
     expect(within(empty).queryByRole("list", { name: "Remembered sessions" })).toBeNull();
@@ -3955,6 +3960,85 @@ describe("workspace-backed terminal page", () => {
     expect(api.listSessions).not.toHaveBeenCalled();
   });
 
+  it("copies the saved folder by keyboard without connecting or replacing the selectable label", async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const snapshotWithPath = snapshot();
+    const session = snapshotWithPath.document.sessions[0];
+    session.last_known_cwd = "/work/Release notes";
+    session.last_known_cwd_display = "~/Release notes";
+    api.loadWorkspace.mockResolvedValue(snapshotWithPath);
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    render(<TerminalPage />);
+    const saved = within(await screen.findByRole("region", { name: "remembered" }));
+    const active = screen.getByRole("tab", { name: "remembered on test", selected: true });
+    const label = saved.getByText("~/Release notes");
+    expect(label.closest("button")).toBeNull();
+    const copy = saved.getByRole("button", { name: "Copy folder path" });
+    copy.focus();
+    await user.keyboard("{Enter}");
+    expect(write).toHaveBeenCalledExactlyOnceWith("/work/Release notes");
+    expect(await saved.findByText("Copied")).toBeTruthy();
+    expect(document.activeElement).toBe(copy);
+    expect(saved.getByText("~/Release notes")).toBe(label);
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.inspectKnownSessions).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it("keeps a saved path selectable after a denied copy and allows retry", async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("Denied"))
+      .mockResolvedValue(undefined);
+    render(<TerminalPage />);
+    const details = within(await screen.findByRole("region", { name: "remembered" }));
+    const copy = details.getByRole("button", { name: "Copy folder path" });
+    await user.click(copy);
+    expect(await details.findByText("Could not copy")).toBeTruthy();
+    expect(details.getByText("~/work").closest("button")).toBeNull();
+    await user.click(copy);
+    expect(await details.findByText("Copied")).toBeTruthy();
+    expect(details.queryByText("Could not copy")).toBeNull();
+    expect(write.mock.calls).toEqual([["/work"], ["/work"]]);
+    expectNoSshActivation();
+  });
+
+  it("keeps pending copy feedback with its saved tab even if the next folder is identical", async () => {
+    const user = userEvent.setup();
+    let finish!: () => void;
+    const write = vi.spyOn(navigator.clipboard, "writeText")
+      .mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    const saved = snapshot();
+    saved.document.sessions.push({
+      ...saved.document.sessions[0], host_id: "unused-id", session_id: "second", name: "another shell",
+    });
+    saved.document.tabs.push({ kind: "session", host_id: "unused-id", session_id: "second" });
+    api.loadWorkspace.mockResolvedValue(saved);
+    render(<TerminalPage />);
+    const previous = within(await screen.findByRole("region", { name: "remembered" }));
+    await user.click(previous.getByRole("button", { name: "Copy folder path" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close remembered tab" }));
+    const next = within(await screen.findByRole("region", { name: "another shell" }));
+    await act(async () => finish());
+    expect(next.queryByText("Copied")).toBeNull();
+    expect(next.getByText("~/work")).toBeTruthy();
+    expect(write).toHaveBeenCalledExactlyOnceWith("/work");
+    expectNoSshActivation();
+  });
+
+  it("does not offer to copy a saved folder with only an abbreviated label", async () => {
+    const saved = snapshot();
+    saved.document.sessions[0].last_known_cwd = null;
+    api.loadWorkspace.mockResolvedValue(saved);
+    render(<TerminalPage />);
+    const details = within(await screen.findByRole("region", { name: "remembered" }));
+    expect(details.queryByRole("button", { name: "Copy folder path" })).toBeNull();
+  });
+
   it("omits the folder when switching to a saved tab without a recorded path", async () => {
     const saved = snapshot();
     saved.document.sessions.push({
@@ -3972,6 +4056,7 @@ describe("workspace-backed terminal page", () => {
     expect(next.getByText("unused")).toBeTruthy();
     expect(next.queryByText("Last known folder")).toBeNull();
     expect(next.queryByText("~/work")).toBeNull();
+    expect(next.queryByRole("button", { name: "Copy folder path" })).toBeNull();
     expect(api.probeSshHost).not.toHaveBeenCalled();
     expect(attachment.connect).not.toHaveBeenCalled();
   });

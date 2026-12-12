@@ -1,4 +1,5 @@
 import { useStatusCopy } from "./useStatusCopy";
+import { FieldCopyButton } from "./FieldCopyButton";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { Icon } from "../ui/Icon";
 import type { StatusGroups } from "./statusItems";
@@ -42,13 +43,7 @@ export function SessionDetails({ host, name, groups }: Props) {
               </dt>
               <dd>
                 <code dir="ltr">{field.value}</code>
-                {field.raw && <button type="button" title={field.copy_label} aria-label={field.copy_label}
-                  onClick={(event) => {
-                    event.currentTarget.focus({ preventScroll: true });
-                    void copy(field);
-                  }}>
-                  <Icon name={current === "status.copied" ? "check" : "copy"} size={15} />
-                </button>}
+                <FieldCopyButton field={field} copied={current === "status.copied"} on_copy={copy} />
               </dd>
             </div>
           );

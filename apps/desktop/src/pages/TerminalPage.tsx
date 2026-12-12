@@ -140,6 +140,7 @@ import {
 import { useWindowTitle } from "../features/window/useWindowTitle";
 import { errorCode, errorDetails, localizedErrorText, type ErrorDetails } from "../lib/errors";
 import { displayWorkingDirectory } from "../lib/shellState";
+import { directoryField } from "../components/status/statusItems";
 import {
   sessionCache,
   createSession,
@@ -2512,7 +2513,7 @@ function TerminalWorkbench() {
                     host={saved_host}
                     is_connected={hostConnections.isConnected}
                     connectable_host_keys={connectableHostKeys}
-                    directory={activeShellState && displayWorkingDirectory(activeShellState)}
+                    directory={directoryField(activeShellState, locale)}
                     dispatcher={dispatcher}
                   />
                 ) : show_start ? (

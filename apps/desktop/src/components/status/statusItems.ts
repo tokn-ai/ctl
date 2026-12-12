@@ -1,6 +1,6 @@
 import { translate, type Locale, type MessageValues } from "../../features/i18n/messages";
 import type { PaneStatus } from "../../features/terminal/useFocusedPane";
-import type { AttachmentViewState, ConnectionPhase, PromptPhase } from "../../lib/types";
+import type { AttachmentViewState, ConnectionPhase, PromptPhase, ShellStateSummary } from "../../lib/types";
 import { displayWorkingDirectory } from "../../lib/shellState";
 
 interface StatusItem {
@@ -66,6 +66,14 @@ function layoutStatus({ resize_with_window, layout_lease }: AttachmentViewState,
   return item("layout", t("status_detail.layout_fixed"), hint);
 }
 
+export function directoryField(shell: ShellStateSummary | null, locale: Locale): StatusField | null {
+  const path = shell && (displayWorkingDirectory(shell) || shell.cwd);
+  return shell && path ? {
+    name: translate(locale, "new_shell.working_directory"), value: path,
+    copy_label: translate(locale, "status.copy_folder"), raw: shell.cwd,
+  } : null;
+}
+
 export function createStatusGroups(state: AttachmentViewState, locale: Locale = "en", secondary?: PaneStatus): StatusGroups {
   const t: Translate = (id, values) => translate(locale, id, values);
   const { shell_state: shell, session } = state;
@@ -81,10 +89,7 @@ export function createStatusGroups(state: AttachmentViewState, locale: Locale = 
   }
 
   let activity = null;
-  const path = shell && (displayWorkingDirectory(shell) || shell.cwd);
-  const directory = shell && path ? {
-    name: t("new_shell.working_directory"), value: path, copy_label: t("status.copy_folder"), raw: shell.cwd,
-  } : null;
+  const directory = directoryField(shell, locale);
   if (shell) {
     activity = live ? promptStatus(shell.prompt_phase, t)
       : item("activity", t("status_detail.last_known"), t("status_detail.last_known_hint"), "warning");

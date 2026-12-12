@@ -7,27 +7,34 @@ import { SearchLabel } from "../ui/SearchLabel";
 import { hostSelectorChoices } from "./hostChoices";
 import "./hostPicker.css";
 
+/** Kept by the current dialog only, without retaining a stale connection target. */
+export interface HostSelection {
+  target_key: string;
+  query: string;
+}
+
 interface Props {
   title: string;
   description: string;
-  error?: string | null;
+  previous?: HostSelection;
   targets: readonly ConnectionTarget[];
   hosts?: readonly WorkspaceHost[];
   local_label?: string;
-  onSelect(key: string): void;
+  onSelect(choice: HostSelection): void;
   onCancel(): void;
 }
 
-export function HostPicker({ title, description, error, targets, hosts, local_label, onSelect, onCancel }: Props) {
+export function HostPicker({ title, description, previous, targets, hosts, local_label, onSelect, onCancel }: Props) {
   const { locale, t } = useLocale();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(previous?.query ?? "");
   const choices = hostSelectorChoices(targets, hosts, local_label, locale, query);
+  const missing = previous && previous.query === query && !choices.some(({ id }) => id === previous.target_key);
   return <SearchPicker
     class_name="host-picker"
     title={title}
     intro={<>
       <p className="quick-input-description">{description}</p>
-      {error && <p className="quick-input-error" role="alert">{error}</p>}
+      {missing && <p className="quick-input-error" role="alert">{t("host_picker.unavailable")}</p>}
     </>}
     search_label={t("host_picker.filter")}
     empty_label={t(query.trim() ? "host_picker.no_matches" : "host_picker.empty")}
@@ -36,7 +43,8 @@ export function HostPicker({ title, description, error, targets, hosts, local_la
     items={choices}
     item_key={(choice) => choice.id}
     item_group={(choice) => choice.group}
-    on_select={onSelect}
+    initial_highlight_key={previous?.target_key}
+    on_select={(target_key) => onSelect({ target_key, query })}
     on_dismiss={onCancel}
     render_option={({ id, label, detail, matched_terms }, props) => {
       const match = matched_terms && t("host_picker.matched", { terms: matched_terms });

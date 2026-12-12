@@ -3,7 +3,7 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import { useEffect, useRef, useState } from "react";
 import { QuickInput } from "../commands/QuickInput";
 import { ConnectHostFlow } from "./ConnectHostFlow";
-import { HostPicker } from "./HostPicker";
+import { HostPicker, type HostSelection } from "./HostPicker";
 import {
   LOCAL_TARGET,
   targetKey,
@@ -31,6 +31,10 @@ interface NewShellFlowProps {
   onClose(): void;
 }
 
+type ShellStep =
+  | { kind: "host"; previous?: HostSelection }
+  | { kind: "directory"; choice: HostSelection };
+
 /** Collect inputs without contacting any host until the final submission. */
 export function NewShellFlow({
   targets,
@@ -44,9 +48,9 @@ export function NewShellFlow({
   onClose,
 }: NewShellFlowProps) {
   const { t, locale, formatText } = useLocale();
-  const [selectedTargetKey, setSelectedTargetKey] = useState<string | null>(
-    initial_target_key ?? null,
-  );
+  const [step, setStep] = useState<ShellStep>(() => initial_target_key
+    ? { kind: "directory", choice: { target_key: initial_target_key, query: "" } }
+    : { kind: "host" });
   const [workingDirectory, setWorkingDirectory] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<DisplayText | null>(null);
@@ -67,9 +71,9 @@ export function NewShellFlow({
     targets.find((target) => target.kind === "local") ?? LOCAL_TARGET,
     ...targets.filter((target) => target.kind === "ssh"),
   ];
-  const target = choices.find(
-    (candidate) => targetKey(candidate) === selectedTargetKey,
-  );
+  const target = step.kind === "directory"
+    ? choices.find((candidate) => targetKey(candidate) === step.choice.target_key)
+    : undefined;
 
   function close() {
     if (busyRef.current || closedRef.current) return;
@@ -153,30 +157,31 @@ export function NewShellFlow({
     );
   }
 
-  if (!target) {
+  if (step.kind === "host") {
     return (
       <HostPicker
         key="host"
         title={t("new_shell.pick_host")}
         description={`${t("new_shell.pick_host_hint")}${discoveryMessage ? `\n${discoveryMessage}` : ""}`}
-        error={
-          selectedTargetKey
-            ? t("new_shell.host_unavailable")
-            : null
-        }
+        previous={step.previous}
         targets={choices}
         hosts={hosts}
         local_label={t("new_shell.local")}
-        onSelect={(key) => {
+        onSelect={(choice) => {
           if (closedRef.current) return;
           setError(null);
-          setSelectedTargetKey(key);
+          setStep({ kind: "directory", choice });
         }}
         onCancel={close}
       />
     );
   }
 
+  if (!target) {
+    // Rediscovery must not advance the dialog while the user is choosing again.
+    setStep({ kind: "host", previous: step.choice });
+    return null;
+  }
   return (
     <QuickInput
       key={`directory:${targetKey(target)}`}
@@ -194,7 +199,7 @@ export function NewShellFlow({
       onSubmit={submit}
       onBack={() => {
         if (busyRef.current) return;
-        setSelectedTargetKey(null);
+        setStep({ kind: "host", previous: step.choice });
         setError(null);
       }}
       onCancel={close}

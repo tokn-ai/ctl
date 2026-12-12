@@ -31,7 +31,7 @@ import { PortForwardingSidebar } from "../components/portForwarding/PortForwardi
 import { AddExistingSessionFlow } from "../components/sessions/AddExistingSessionFlow";
 import { NewShellFlow } from "../components/sessions/NewShellFlow";
 import { RenameSessionDialog } from "../components/sessions/RenameSessionDialog";
-import { HostPicker } from "../components/sessions/HostPicker";
+import { HostPicker, type HostSelection } from "../components/sessions/HostPicker";
 import { useWorkspace } from "../features/workspace/useWorkspace";
 import { useWorkspaceConnections } from "../features/workspace/useWorkspaceConnections";
 import { useHostConnections } from "../features/workspace/useHostConnections";
@@ -170,6 +170,7 @@ interface MethodDraft {
 
 interface HostFlow {
   target: SshConnectionTarget;
+  picker_choice?: HostSelection;
   selected_method_id?: string;
   resume_session_key?: string;
   update_required?: boolean;
@@ -355,7 +356,7 @@ function TerminalWorkbench() {
     void workspace.refreshHostDiscovery();
     setAddHostOpen(true);
   };
-  const [connectHostOpen, setConnectHostOpen] = useState(false);
+  const [connectPicker, setConnectPicker] = useState<{ previous?: HostSelection } | null>(null);
   const [methodNameOpen, setMethodNameOpen] = useState(false);
   const [methodDraft, setMethodDraft] = useState<MethodDraft | null>(null);
   const [hostSettingsId, setHostSettingsId] = useState<string | null>(null);
@@ -1614,7 +1615,7 @@ function TerminalWorkbench() {
       },
       showConnectHost: () => {
         setPaletteOpen(false);
-        setConnectHostOpen(true);
+        setConnectPicker({});
       },
       configureHost: (target) => {
         if (target.kind === "ssh") setHostSettingsId(target.host_id!);
@@ -1968,7 +1969,7 @@ function TerminalWorkbench() {
     pending_rename !== null ||
     pendingForget !== null ||
     hostFlow !== null ||
-    addHostOpen || connectHostOpen || methodDraft !== null || hostSettingsId !== null ||
+    addHostOpen || connectPicker !== null || methodDraft !== null || hostSettingsId !== null ||
     pendingCloseSessionKey !== null ||
     daemonRestartConfirmationPending;
   useEffect(() => {
@@ -2655,18 +2656,19 @@ function TerminalWorkbench() {
               );
             }}
           />
-        ) : connectHostOpen ? (
+        ) : connectPicker ? (
           <HostPicker
             title={t("shell.connect_host")}
             description={[t("shell.choose_host"), discoveryWarning || (workspace.discoveryLoading ? t("shell.discovering_tailscale") : "")].filter(Boolean).join("\n")}
             targets={connectableTargets}
             hosts={workspace.hosts}
-            onCancel={() => setConnectHostOpen(false)}
-            onSelect={(key) => {
-              const target = connectableTargets.find((candidate) => targetKey(candidate) === key);
+            previous={connectPicker.previous}
+            onCancel={() => setConnectPicker(null)}
+            onSelect={(choice) => {
+              const target = connectableTargets.find((candidate) => targetKey(candidate) === choice.target_key);
               if (!target) return;
-              setConnectHostOpen(false);
-              connectHostMethod(target);
+              setConnectPicker(null);
+              setHostFlow({ target, picker_choice: choice });
             }}
           />
         ) : addHostOpen ? (
@@ -2779,7 +2781,7 @@ function TerminalWorkbench() {
                 setPortForwardTarget(target);
               }
             }}
-            onClose={() => {
+            onClose={(outcome) => {
               if (hostFlow.manual_reconnect_id !== undefined) {
                 const pending = manualReconnectFlow.current;
                 if (pending?.id === hostFlow.manual_reconnect_id) pending.finish(false);
@@ -2788,6 +2790,10 @@ function TerminalWorkbench() {
               if (hostFlowRef.current !== hostFlow) return;
               setHostFlow(null);
               setPortForwardUpdateTarget(null);
+              if (hostFlow.picker_choice && outcome !== "connected") {
+                setConnectPicker({ previous: hostFlow.picker_choice });
+                return;
+              }
               requestAnimationFrame(() => renderer?.focus());
             }}
           />

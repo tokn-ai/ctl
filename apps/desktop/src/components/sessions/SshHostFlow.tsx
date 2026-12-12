@@ -102,7 +102,7 @@ export interface SshHostFlowProps {
     remote_info: RemoteIdentity,
   ): Promise<void>;
   onConnected?(target: ConnectionTarget): void;
-  onClose(): void;
+  onClose(outcome?: "connected"): void;
 }
 
 type Step =
@@ -332,7 +332,7 @@ export function SshHostFlow({
       } else if (recovered || target) {
         uncommittedTargetRef.current = null;
         onConnected?.(recovered ?? candidate);
-        onClose();
+        onClose("connected");
       } else if (configuredRef.current && candidate.kind === "ssh") {
         if (!(await onActivateHost?.(candidate.destination, remote_info)))
           throw new LocalizedError("ssh_flow.already_active");

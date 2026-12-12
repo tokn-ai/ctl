@@ -1,9 +1,9 @@
 import type { DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { QuickInput } from "../commands/QuickInput";
 import { ConnectHostFlow } from "./ConnectHostFlow";
-import { HostPicker } from "./HostPicker";
+import { HostPicker, type HostSelection } from "./HostPicker";
 import {
   targetKey,
   targetLabel,
@@ -40,9 +40,8 @@ export function AddExistingSessionFlow(props: AddExistingSessionFlowProps) {
   const [target, setTarget] = useState<ConnectionTarget | null>(null);
   const [connectedTarget, setConnectedTarget] = useState<ConnectionTarget | null>(null);
   const [retryMethodId, setRetryMethodId] = useState<string | undefined>();
-  const connectedRef = useRef(false);
+  const [previous, setPrevious] = useState<HostSelection>();
   function chooseHost() {
-    connectedRef.current = false;
     setConnectedTarget(null);
     setTarget(null);
     setRetryMethodId(undefined);
@@ -59,14 +58,8 @@ export function AddExistingSessionFlow(props: AddExistingSessionFlowProps) {
         selected_method_id={retryMethodId}
         onConnectionChange={props.onConnectionChange}
         onVerified={props.onVerifyHost}
-        onConnected={(verified) => {
-          connectedRef.current = true;
-          setConnectedTarget(verified);
-        }}
-        onClose={() => {
-          // Successful connections close the SSH flow before discovery starts.
-          if (!connectedRef.current) chooseHost();
-        }}
+        onConnected={setConnectedTarget}
+        onClose={(outcome) => { if (outcome !== "connected") chooseHost(); }}
       />
     );
   }
@@ -78,7 +71,6 @@ export function AddExistingSessionFlow(props: AddExistingSessionFlowProps) {
         target={connectedTarget ?? target}
         onBack={chooseHost}
         onReconnect={() => {
-          connectedRef.current = false;
           const retryTarget = connectedTarget ?? target;
           setTarget(retryTarget);
           setRetryMethodId(retryTarget.kind === "ssh" ? retryTarget.method_id : undefined);
@@ -93,12 +85,11 @@ export function AddExistingSessionFlow(props: AddExistingSessionFlowProps) {
       description={`${t("session_import.host_hint")}${props.discoveryMessage ? `\n${props.discoveryMessage}` : ""}`}
       targets={props.targets}
       hosts={props.hosts}
-      onSelect={(key) =>
-        setTarget(
-          props.targets.find((candidate) => targetKey(candidate) === key) ??
-            null,
-        )
-      }
+      previous={previous}
+      onSelect={(choice) => {
+        setPrevious(choice);
+        setTarget(props.targets.find((candidate) => targetKey(candidate) === choice.target_key) ?? null);
+      }}
       onCancel={props.onClose}
     />
   );

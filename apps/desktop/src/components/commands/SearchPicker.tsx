@@ -20,6 +20,8 @@ interface SearchPickerProps<T> {
   item_group?(item: T): string;
   intro?: ReactNode;
   default_key?: string | null;
+  /** Restore an explicit selection. If it disappeared, wait for a new choice. */
+  initial_highlight_key?: string;
   on_select(key: string): void | Promise<void>;
   on_dismiss(): void;
   render_option(item: T, props: ComponentPropsWithRef<"button"> & { id: string; className: string }): ReactNode;
@@ -36,13 +38,13 @@ interface SearchPickerProps<T> {
 /** The caller owns filtering and item identity. Selection never leaves the search field on arrow keys. */
 export function SearchPicker<T>({
   title, search_label, empty_label, query, on_query, items, item_key, item_group, intro, default_key,
-  on_select, on_dismiss, render_option, class_name, footer, filter,
+  initial_highlight_key, on_select, on_dismiss, render_option, class_name, footer, filter,
 }: SearchPickerProps<T>) {
   const { t } = useLocale();
   const list_id = useId();
   const search = useRef<HTMLInputElement>(null);
   const selected_option = useRef<HTMLButtonElement>(null);
-  const [highlight_key, setHighlightKey] = useState<string | null>(null);
+  const [highlight_key, setHighlightKey] = useState<string | null>(initial_highlight_key ?? null);
   const keys = items.map(item_key);
   const highlight_index = highlight_key === null ? -1 : keys.indexOf(highlight_key);
   // A target can disappear during discovery. Only a new query or explicit

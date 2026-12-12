@@ -229,7 +229,7 @@ describe("explicit discovery", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it("ignores late discovery results after leaving a host", async () => {
+  it("restores the filter and clicked host on Back and ignores late discovery results", async () => {
     let resolve!: (response: SessionListResponse) => void;
     list.mockImplementation(
       () =>
@@ -237,13 +237,20 @@ describe("explicit discovery", () => {
           resolve = complete;
         }),
     );
+    const user = userEvent.setup();
     const { onAdd } = renderFlow();
-    fireEvent.click(screen.getByRole("option", { name: "remote" }));
+    await user.keyboard("O");
+    await user.click(screen.getByRole("option", { name: "remote", selected: false }));
     await waitFor(() => expect(list).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole("button", { name: "Previous step" }));
+    await user.click(screen.getByRole("button", { name: "Previous step" }));
     await act(async () =>
       resolve({ sessions: [session("late")], shell_states: {} }),
     );
+    const search = screen.getByRole<HTMLInputElement>("combobox", { name: "Filter hosts" });
+    expect(document.activeElement).toBe(search);
+    expect(search.value).toBe("O");
+    const selected = screen.getByRole("option", { name: "remote", selected: true });
+    expect(search.getAttribute("aria-activedescendant")).toBe(selected.id);
     expect(screen.queryByRole("checkbox", { name: /late/ })).toBeNull();
     expect(onAdd).not.toHaveBeenCalled();
     expect(list).toHaveBeenCalledTimes(1);
@@ -316,9 +323,14 @@ describe("explicit discovery", () => {
     };
     const user = userEvent.setup();
     const { onClose } = renderFlow({ hosts: [host] });
-    await user.click(screen.getByRole("option", { name: "remote" }));
+    await user.keyboard("o{ArrowDown}{Enter}");
+    expect(screen.getByRole("option", { name: /Office.*Preferred/ })).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(screen.getByRole("dialog", { name: "Add existing session — host" })).toBeTruthy();
+    const search = screen.getByRole<HTMLInputElement>("combobox", { name: "Filter hosts" });
+    expect(document.activeElement).toBe(search);
+    expect(search.value).toBe("o");
+    expect(screen.getByRole("option", { name: "remote", selected: true })).toBeTruthy();
     expect(list).not.toHaveBeenCalled();
     expect(probeSshHost).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();

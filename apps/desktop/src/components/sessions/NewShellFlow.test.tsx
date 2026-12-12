@@ -70,10 +70,13 @@ describe("new-shell quick-input flow", () => {
   });
 
 
-  it("preselects a remote host without probing it until directory submission", () => {
-    const { create } = setup({ initial_target_key: "host:remote-id" });
+  it("returns to the shortcut host without probing it until directory submission", async () => {
+    const { create, user } = setup({ initial_target_key: "host:remote-id" });
     expect(screen.getByLabelText("Working directory")).toBeTruthy();
     expect(screen.queryByRole("option", { name: "Local" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Previous step" }));
+    expect(screen.getByRole("option", { name: "remote", selected: true })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("combobox"));
     expect(probeSshHost).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
   });
@@ -93,22 +96,38 @@ describe("new-shell quick-input flow", () => {
     expect(create).toHaveBeenCalledExactlyOnceWith(local, null);
   });
 
-  it("creates on only the selected host and preserves a directory draft through Back", async () => {
-    const { create, close, user } = setup();
-    await user.keyboard("{ArrowDown}{Enter}");
+  it("preserves the host search, keyboard selection and directory draft through Back", async () => {
+    const other: ConnectionTarget = { kind: "ssh", host_id: "cache", destination: "remote-cache" };
+    const { create, close, user } = setup({ targets: [local, other, remote] });
+    await user.keyboard("ReMoTe{ArrowDown}{Enter}");
     await user.type(
       screen.getByLabelText("Working directory"),
       "  /work/my project  ",
     );
     await user.click(screen.getByRole("button", { name: "Previous step" }));
     expect(create).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("option", { name: "remote" }));
+    const search = screen.getByRole<HTMLInputElement>("combobox", { name: "Filter hosts" });
+    expect(document.activeElement).toBe(search);
+    expect(search.value).toBe("ReMoTe");
+    const selected = screen.getByRole("option", { name: "remote", selected: true });
+    expect(search.getAttribute("aria-activedescendant")).toBe(selected.id);
+    await user.keyboard("{Enter}");
     expect(
       (screen.getByLabelText("Working directory") as HTMLInputElement).value,
     ).toBe("  /work/my project  ");
     await user.click(screen.getByRole("button", { name: "Create shell" }));
     await waitFor(() => expect(close).toHaveBeenCalledOnce());
     expect(create).toHaveBeenCalledExactlyOnceWith(remote, "/work/my project");
+  });
+
+  it("starts a fresh flow with an empty filter and Local selected", async () => {
+    const { user, view, close } = setup();
+    await user.keyboard("remote{Enter}{Escape}");
+    expect(close).toHaveBeenCalledOnce();
+    view.unmount();
+    setup();
+    expect(screen.getByRole<HTMLInputElement>("combobox", { name: "Filter hosts" }).value).toBe("");
+    expect(screen.getByRole("option", { name: "Local", selected: true })).toBeTruthy();
   });
 
   it.each(["host", "directory"])(
@@ -195,6 +214,7 @@ describe("new-shell quick-input flow", () => {
 
   it("requires another explicit host choice if the selected host disappears", async () => {
     const { create, props, view, user } = setup();
+    await user.keyboard("o");
     await user.click(screen.getByRole("option", { name: "remote" }));
     view.rerender(
       <StrictMode>
@@ -204,6 +224,15 @@ describe("new-shell quick-input flow", () => {
     expect(screen.getByRole("alert").textContent).toContain(
       "no longer available",
     );
+    const search = screen.getByRole<HTMLInputElement>("combobox", { name: "Filter hosts" });
+    expect(document.activeElement).toBe(search);
+    expect(search.value).toBe("o");
+    expect(search.hasAttribute("aria-activedescendant")).toBe(false);
+    await user.keyboard("{Enter}");
+    expect(screen.queryByLabelText("Working directory")).toBeNull();
+    view.rerender(<StrictMode><NewShellFlow {...props} /></StrictMode>);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("combobox")).toBe(search);
     expect(screen.queryByLabelText("Working directory")).toBeNull();
     expect(create).not.toHaveBeenCalled();
     await user.click(screen.getByRole("option", { name: "Local" }));

@@ -2260,14 +2260,43 @@ describe("workspace-backed terminal page", () => {
     await screen.findByRole("option", { name: "Done" });
   });
 
-  async function chooseProjectedConnection() {
+  async function openConnectionPicker(query: string) {
     await screen.findByRole("button", { name: "Host settings for test" });
     shortcut("KeyP");
     fireEvent.change(screen.getByRole("combobox", { name: "Search commands" }), { target: { value: "Connect Host" } });
     fireEvent.click(screen.getByRole("option", { name: /Connect Host/ }));
-    const picker = await screen.findByRole("dialog", { name: "Connect host" });
-    fireEvent.click(within(picker).getByRole("option", { name: "only-in-ssh-config" }));
+    const picker = within(await screen.findByRole("dialog", { name: "Connect host" }));
+    fireEvent.change(picker.getByRole("combobox", { name: "Filter hosts" }), { target: { value: query } });
+    return picker;
   }
+
+  async function chooseProjectedConnection() {
+    const picker = await openConnectionPicker("CoNfiG");
+    fireEvent.click(picker.getByRole("option", { name: "only-in-ssh-config" }));
+  }
+
+  async function expectRestoredHostPicker(query: string, name: string) {
+    const picker = within(await screen.findByRole("dialog", { name: "Connect host" }));
+    const search = picker.getByRole<HTMLInputElement>("combobox", { name: "Filter hosts" });
+    expect(document.activeElement).toBe(search);
+    expect(search.value).toBe(query);
+    expect(search.getAttribute("aria-activedescendant")).toBe(picker.getByRole("option", { name, selected: true }).id);
+  }
+
+  it("returns to the selected host and filter when cancelling method selection from Commands", async () => {
+    const hosts = hostSnapshot();
+    hosts.document.hosts[1].connection_methods.push({
+      method_id: "backup", name: "Backup", target: { kind: "ssh", destination: "backup.example" },
+    });
+    api.loadHosts.mockResolvedValue(hosts);
+    render(<TerminalPage />);
+    const picker = await openConnectionPicker("SaVeD");
+    fireEvent.click(picker.getByRole("option", { name: "unused", selected: false }));
+    await screen.findByRole("option", { name: /Backup/ });
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await expectRestoredHostPicker("SaVeD", "unused");
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["Add host", false],
@@ -2299,6 +2328,7 @@ describe("workspace-backed terminal page", () => {
     expect(screen.getByRole("dialog", { name: "Connecting to host" })).toBeTruthy();
     await act(async () => finish(remoteInfo));
     expect(await screen.findByRole("status", { name: "Host connection for only-in-ssh-config: SSH connected" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(api.probeSshHost).toHaveBeenCalledOnce();
     expect(api.updateHosts).not.toHaveBeenCalled();
     for (const [, saved] of api.updateWorkspace.mock.calls) {
@@ -2316,15 +2346,16 @@ describe("workspace-backed terminal page", () => {
     expect(api.updateHosts).not.toHaveBeenCalled();
   });
 
-  it("keeps a cancelled projection hidden even if verification finishes later", async () => {
+  it("restores the host picker after cancelling SSH even if verification finishes later", async () => {
     let finish!: (identity: typeof remoteInfo) => void;
     api.probeSshHost.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     render(<TerminalPage />);
     await chooseProjectedConnection();
     await waitFor(() => expect(api.probeSshHost).toHaveBeenCalledOnce());
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await screen.findByRole("dialog", { name: "Connect host" });
     await act(async () => finish(remoteInfo));
+    await expectRestoredHostPicker("CoNfiG", "only-in-ssh-config");
     expect(screen.queryByRole("region", { name: "only-in-ssh-config sessions" })).toBeNull();
     expect(api.cancelSshProbe).toHaveBeenCalled();
     expect(api.updateHosts).not.toHaveBeenCalled();

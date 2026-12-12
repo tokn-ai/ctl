@@ -43,7 +43,7 @@ it("filters across group and host labels and keeps keyboard focus in the search 
   expect(search.getAttribute("aria-activedescendant")).toBe(selected.id);
   expect(document.activeElement).toBe(search);
   await user.keyboard("{Enter}");
-  expect(onSelect).toHaveBeenCalledExactlyOnceWith(targetKey(west));
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith({ target_key: targetKey(west), query: "" });
 });
 
 it("shows only the typed SSH alias and hostname terms and cancels on Escape", async () => {
@@ -72,5 +72,5 @@ it.each(["arrow", "click", "edit"])("requires a new choice by %s if the highligh
     expect(screen.getByRole("option", { name: "Build East", selected: true })).toBeTruthy();
     await user.keyboard("{Enter}");
   }
-  expect(onSelect).toHaveBeenCalledExactlyOnceWith(targetKey(east));
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith({ target_key: targetKey(east), query: action === "edit" ? "Build East" : "Build" });
 });

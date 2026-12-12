@@ -55,7 +55,7 @@ export function ConnectHostFlow({
         title={t("host_connect.unavailable")}
         error={unavailable}
         mode={{ kind: "pick", choices: [{ id: "close", label: t("host_connect.close") }] }}
-        onSubmit={props.onClose}
+        onSubmit={() => props.onClose()}
         onCancel={props.onClose}
       />
     );

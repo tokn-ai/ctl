@@ -6,6 +6,7 @@ import type {
 import { localizeCommand, type AppCommand, type CommandArguments, type LocalizedCommand, type ShortcutPlatform } from "./types";
 import { formatter, message, translate, type Locale, type MessageValues } from "../i18n/messages";
 import { sessionKey, targetKey, targetLabel } from "../targets/targets";
+import { sessionHasEnded } from "../sessions/sessionObservation";
 
 import { COMMAND_IDS, NUMBERED_TAB_COMMAND_IDS } from "./commandIds";
 import { defaultKeybindings } from "./keymap";
@@ -88,10 +89,6 @@ export function buildTerminalCommands(
         (session) => sessionKey(session) === context.pendingCloseSessionKey,
       ) ?? null)
     : activeSession;
-  const closeSessionBusy =
-    closeSession !== null &&
-    (context.closingSessionKeys.has(sessionKey(closeSession)) ||
-      context.disconnectingSessionKey === sessionKey(closeSession));
   const activeAttachmentMatchesTab =
     activeSession !== null &&
     sessionKey(activeSession) === context.attachmentSessionKey;
@@ -132,6 +129,10 @@ export function buildTerminalCommands(
     !daemonRestartInteractionBlocked &&
     !context.closingSessionKeys.has(sessionKey(session)) &&
     context.disconnectingSessionKey !== sessionKey(session);
+  const canTerminate = (session: SessionSummary | null): session is SessionSummary =>
+    session !== null && !sessionHasEnded(session) && sessionAvailable(session);
+  const terminationTarget = (args?: CommandArguments) =>
+    closeConfirmationPending ? closeSession : sessionFor(args);
   const shellOrRestartBlocked =
     context.creating || context.newShellOpen || daemonRestartInteractionBlocked;
   function shellFromSession(args: CommandArguments) {
@@ -163,7 +164,7 @@ export function buildTerminalCommands(
       id: COMMAND_IDS.forgetSession,
       category: message("command.category_workspace"),
       title: message("command.forget_active"),
-      detail: t("command.forget_detail"),
+      detail: t(activeSession && sessionHasEnded(activeSession) ? "sidebar.remove_ended_hint" : "command.forget_detail"),
       keywords: ["forget", "remove"],
       enabled:
         activeSession !== null &&
@@ -361,31 +362,21 @@ export function buildTerminalCommands(
         : message("command.terminate_active"),
       detail: closeSession?.name,
       keywords: ["exit", "kill", "terminate", "close"],
-      enabled:
-        !daemonRestartInteractionBlocked &&
-        closeSession !== null &&
-        !closeSessionBusy,
+      enabled: canTerminate(closeSession),
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : closeSession
-          ? t("command.session_changing")
+          ? t(sessionHasEnded(closeSession) ? "command.session_ended" : "command.session_changing")
           : closeConfirmationPending
             ? t("command.confirmation_session_gone")
             : t("command.no_active_session"),
       focusTerminalAfterRun: false,
-      isEnabled: (args) =>
-        sessionAvailable(
-          closeConfirmationPending ? closeSession : sessionFor(args),
-        ),
+      isEnabled: (args) => canTerminate(terminationTarget(args)),
       run: (args) => {
-        const requestedSession = closeConfirmationPending
-          ? closeSession
-          : sessionFor(args);
-        if (requestedSession) {
-          if (closeConfirmationPending)
-            return actions.confirmCloseSession(requestedSession);
-          else actions.requestCloseSession(requestedSession);
-        }
+        const session = terminationTarget(args);
+        if (!canTerminate(session)) return;
+        if (closeConfirmationPending) return actions.confirmCloseSession(session);
+        actions.requestCloseSession(session);
       },
     },
     {

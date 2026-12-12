@@ -336,6 +336,39 @@ describe("terminal commands", () => {
     expect(actions.selectSession).not.toHaveBeenCalled();
   });
 
+  it.each(["missing", "exited"] as const)("blocks termination of a %s session without blocking local cleanup", (status) => {
+    const { context, sessions, actions } = setup();
+    sessions[0].status = status;
+    const commands = buildTerminalCommands(context, actions);
+    const dispatcher = new CommandDispatcher();
+    dispatcher.update(commands, true, vi.fn());
+    const ended = { session_key: sessionKey(sessions[0]) };
+    const live = { session_key: sessionKey(sessions[1]) };
+    expect(findCommand(commands, COMMAND_IDS.close).enabled).toBe(false);
+    expect(dispatcher.canExecute(COMMAND_IDS.close)).toBe(false);
+    expect(dispatcher.canExecute(COMMAND_IDS.close, ended)).toBe(false);
+    expect(dispatcher.canExecute(COMMAND_IDS.close, live)).toBe(true);
+    expect(dispatcher.canExecute(COMMAND_IDS.disconnect, ended)).toBe(true);
+    expect(dispatcher.canExecute(COMMAND_IDS.forgetSession, ended)).toBe(true);
+    const pending = buildTerminalCommands({
+      ...context, activeSessionKey: live.session_key, pendingCloseSessionKey: ended.session_key,
+    }, actions);
+    dispatcher.update(pending, true, vi.fn());
+    expect(dispatcher.canExecute(COMMAND_IDS.close, live)).toBe(false);
+    findCommand(pending, COMMAND_IDS.close).run(live);
+    expect(actions.requestCloseSession).not.toHaveBeenCalled();
+    expect(actions.confirmCloseSession).not.toHaveBeenCalled();
+  });
+
+  it.each(["unknown", "unreachable"] as const)("keeps termination available when status is %s", (status) => {
+    const { context, sessions, actions } = setup();
+    sessions[0].status = status;
+    const close = findCommand(buildTerminalCommands(context, actions), COMMAND_IDS.close);
+    expect(close.enabled).toBe(true);
+    close.run();
+    expect(actions.requestCloseSession).toHaveBeenCalledWith(sessions[0]);
+  });
+
   it("uses the existing confirmation flow for close", () => {
     const { sessions, actions, commands } = setup("second");
 

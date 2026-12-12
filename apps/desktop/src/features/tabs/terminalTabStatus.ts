@@ -15,7 +15,7 @@ export function terminalTabStatus(
     case "connecting": kind = "connecting"; break;
     case "reconnecting":
     case "retry_wait": kind = "reconnecting"; break;
-    case "disconnected": kind = "disconnected"; break;
+    case "disconnected": kind = attachment.error_code === "session_not_found" ? "missing" : "disconnected"; break;
     case "ended": kind = "ended"; break;
     case "error":
       kind = attachment.error_code === "session_not_found" ? "missing"

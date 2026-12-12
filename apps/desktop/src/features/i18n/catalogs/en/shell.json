@@ -193,6 +193,8 @@
   "shell.discovering_tailscale": "Discovering Tailscale devices…",
   "shell.finish_dialog": "Finish the current dialog before reconnecting this session.",
   "shell.forget_and_close": "This closes the tab and removes the session from this workspace. Its shell will keep running on the host.",
+  "shell.forget_ended": "This removes the saved entry from this workspace.",
+  "shell.forget_ended_and_close": "This closes the tab and removes the saved entry from this workspace.",
   "shell.forget_saved": "This removes the session from this workspace. Any running processes will continue on the host.",
   "shell.hide_sidebar": "Hide sidebar",
   "shell.host_disconnected": "This host was disconnected. Connect again to resume.",

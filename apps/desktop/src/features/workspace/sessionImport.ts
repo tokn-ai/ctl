@@ -1,5 +1,6 @@
 import type { SessionListResponse, SessionSummary, ShellStateSummary } from "../../lib/types";
 import { hasNewerRevision } from "../shell/shellStateCache";
+import { sessionHasEnded } from "../sessions/sessionObservation";
 import { sessionKey } from "../targets/targets";
 import type { WorkspaceView } from "./workspaceModel";
 
@@ -12,7 +13,7 @@ export function availableImports(discovery: SessionListResponse, known: readonly
   const seen = new Set(known.map(sessionKey));
   const available: SessionImport[] = [];
   for (const session of discovery.sessions) {
-    if (session.status === "missing" || session.status === "exited") continue;
+    if (sessionHasEnded(session)) continue;
     const key = sessionKey(session);
     if (seen.has(key)) continue;
     seen.add(key);

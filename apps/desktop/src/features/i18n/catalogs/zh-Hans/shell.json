@@ -193,6 +193,8 @@
   "shell.discovering_tailscale": "正在发现 Tailscale 设备…",
   "shell.finish_dialog": "请先完成当前对话框，再重新连接此会话。",
   "shell.forget_and_close": "将关闭标签页并从此工作区移除会话。Shell 会在主机上继续运行。",
+  "shell.forget_ended": "将从此工作区移除已保存的会话记录。",
+  "shell.forget_ended_and_close": "将关闭标签页并从此工作区移除已保存的会话记录。",
   "shell.forget_saved": "将从此工作区移除会话。正在运行的进程会在主机上继续运行。",
   "shell.hide_sidebar": "隐藏侧边栏",
   "shell.host_disconnected": "此主机已断开连接。请重新连接后继续。",

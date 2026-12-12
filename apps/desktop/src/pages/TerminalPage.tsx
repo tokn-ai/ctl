@@ -109,7 +109,7 @@ import {
   removeSession,
   updateSessionName,
 } from "../features/sessions/sessionListState";
-import { mergeSessionObservation } from "../features/sessions/sessionObservation";
+import { mergeSessionObservation, sessionHasEnded } from "../features/sessions/sessionObservation";
 import { useSessionAttachmentObservations } from "../features/sessions/useSessionAttachmentObservations";
 import { tabShellPresentation } from "../features/tabs/tabShellPresentation";
 import { useSessionLayouts } from "../features/sessions/useSessionLayouts";
@@ -800,13 +800,13 @@ function TerminalWorkbench() {
 
       // Select the requested tab before asking for a different route. Verification
       // remaps this host's sessions to the chosen method without changing their IDs.
-      if (session.target.kind === "ssh" && session.target.unavailable) {
+      if (sessionHasEnded(session) || (session.target.kind === "ssh" && session.target.unavailable)) {
         if (attachment.selectExisting(identity)) {
           setPaneFocusRequest({ session_key: identity, active_pane: true });
           return;
         }
         showSavedShellTab(session);
-        if (session.status !== "exited" && session.status !== "missing" && connectableHostKeys.has(targetKey(session.target))) {
+        if (!sessionHasEnded(session) && connectableHostKeys.has(targetKey(session.target))) {
           rememberQuickNavigationOrigin();
           connectHostMethod(session.target, undefined, identity);
         }
@@ -992,7 +992,7 @@ function TerminalWorkbench() {
     if (attachment.selectExisting(key)) {
       setPaneFocusRequest({ session_key: key, active_pane: true });
     } else if (shell.target.kind === "local" && daemon_epoch === daemonEpochRef.current &&
-        shell.status !== "missing" && shell.status !== "exited") {
+        !sessionHasEnded(shell)) {
       await attachment.connect(shell, { exact_session_id: true });
     } else {
       showSavedShellTab(shell);
@@ -1321,6 +1321,7 @@ function TerminalWorkbench() {
 
   function requestSessionAction(action: SessionAction, session: SessionSummary) {
     const key = sessionKey(session);
+    if (action === "terminate" && sessionHasEnded(session)) return;
     if (daemonRestartBlocksInteractions() || confirmation_ref.current ||
       closingSessionKeysRef.current.has(key) || disconnectingSessionKey === key) return;
     if (!paletteOpen) rememberQuickNavigationOrigin();
@@ -1341,11 +1342,13 @@ function TerminalWorkbench() {
     // Consume only this prompt, once, and never substitute the active tab.
     if (daemonRestartBlocksInteractions() || !confirmation || confirmation_ref.current !== confirmation ||
       confirmation.action !== action || confirmation.session_key !== sessionKey(session)) return;
+    const current = sessionsRef.current.find((item) => sessionKey(item) === confirmation.session_key);
+    if (!current || (action === "terminate" && sessionHasEnded(current))) return;
     quick_navigation_origin.current = null;
     confirmation_ref.current = null;
     setConfirmation(null);
-    if (action === "terminate") return close(session);
-    return forgetSession(session).catch((failure) =>
+    if (action === "terminate") return close(current);
+    return forgetSession(current).catch((failure) =>
       notifyFailure(message("shell.remove_session_failed"), message("command.category_sessions"), failure),
     );
   }
@@ -2220,7 +2223,7 @@ function TerminalWorkbench() {
     const current = workspace.viewRef.current;
     const session = current.tabs.find((item) => sessionKey(item) === key)
       ?? current.sessions.find((item) => sessionKey(item) === key);
-    if (!session || session.status === "exited" || session.status === "missing" ||
+    if (!session || sessionHasEnded(session) ||
         (session.target.kind === "ssh" && session.target.unavailable) ||
         (session.target.kind === "local" && managed_session_ids.has(session.session_id)) ||
         hostConnections.isPaused(session.target)) return null;

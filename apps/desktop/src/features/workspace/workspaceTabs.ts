@@ -1,4 +1,5 @@
 import type { SessionSummary, TaskTab } from "../../lib/types";
+import { sessionHasEnded } from "../sessions/sessionObservation";
 import { sessionKey } from "../targets/targets";
 import { openTerminalTab, renderedTabOrder } from "../tabs/tabState";
 import { workspaceTabKey, type WorkspaceView } from "./workspaceModel";
@@ -51,7 +52,7 @@ export function reopenableTabs(
     if (open.has(entry.tab_key)) continue;
     if (entry.kind === "session") {
       const session = sessions.get(entry.tab_key);
-      if (session && session.status !== "exited" && session.status !== "missing") {
+      if (session && !sessionHasEnded(session)) {
         choices.push({ kind: "session", entry, session });
       }
     } else if (tasks.has(entry.tab_key)) {

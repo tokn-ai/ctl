@@ -178,6 +178,7 @@ describe("TerminalTabs", () => {
     ["reconnecting", null, "running", "reconnecting", "Reconnecting"],
     ["retry_wait", null, "running", "reconnecting", "Reconnecting"],
     ["disconnected", null, "running", "disconnected", "Disconnected"],
+    ["disconnected", "session_not_found", "running", "missing", "Session missing"],
     ["ended", null, "running", "ended", "Ended"],
     ["error", null, "running", "error", "Connection failed"],
     ["error", "automatic_reconnect_timeout", "running", "disconnected", "Disconnected"],

@@ -3,7 +3,7 @@ import { attachmentPhaseLabel } from "../../features/attachment/attachmentState"
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { translate, type Locale } from "../../features/i18n/messages";
 import { isObservationTime, lastSeenAge } from "../../features/sessions/lastSeen";
-import { hasKnownTerminalSize } from "../../features/sessions/sessionObservation";
+import { hasKnownTerminalSize, sessionHasEnded } from "../../features/sessions/sessionObservation";
 import { commandBesideName, formatTerminalTitle } from "../../features/tabs/terminalTitle";
 import type { TabDirectoryLabel } from "../../features/tabs/tabDirectories";
 import { displayWorkingDirectory } from "../../lib/shellState";
@@ -86,6 +86,7 @@ export function SessionRow({
   const menu_label = t("sidebar.session_actions", { name: session.name });
   const busy = closing || disconnecting;
   const menu = useSidebarMenu(busy);
+  const ended = sessionHasEnded(session);
   const { full_title, activity, directory } = sidebarTitle(session, shell_state, locale);
   const saved = session.status === "unknown" && (!attachment || attachment.phase === "idle");
   const attached = attachment?.phase === "attached";
@@ -94,11 +95,12 @@ export function SessionRow({
   const saved_hint = saved ? t("sidebar.saved_hint") : null;
   const observed_status = t(`sidebar.observed_${session.status}`);
   const reconnect_failed = attachment?.phase === "error" && attachment.error_code === "automatic_reconnect_timeout";
-  const status = saved ? t("tabs.status_saved")
+  const status = ended ? observed_status
+    : saved ? t("tabs.status_saved")
     : reconnect_failed ? t("sidebar.reconnect_failed")
     : attachment ? attachmentPhaseLabel(attachment.phase, locale)
     : session.status === "running" ? t("sidebar.last_running") : observed_status;
-  const status_kind = attachment?.phase ?? (session.status === "running" ? "unknown" : session.status);
+  const status_kind = ended ? session.status : attachment?.phase ?? (session.status === "running" ? "unknown" : session.status);
   const age = attached ? null : lastSeenAge(session.last_seen_at_ms, now_ms, locale);
   const label = compact ? summary.folder : null;
   const folder = directory && label?.suffix !== session.name && (
@@ -127,6 +129,43 @@ export function SessionRow({
   const description = [
     sessionIconLabel(shell_state?.shell_type, layout, locale), status, output_hint, saved_hint, observation_title,
   ].filter(Boolean).join(" · ");
+
+  function sessionActions(): MenuAction[] {
+    const actions: MenuAction[] = [];
+    if (tab_open) {
+      actions.push({
+        icon: "close", title: t("shell.close_tab"), detail: t("tabs.close_session_detail"),
+        run: () => {
+          // The menu button becomes disabled during close. The session stays.
+          row_button.current?.focus({ preventScroll: true });
+          on_disconnect(session);
+        },
+      });
+    } else if (!ended) {
+      actions.push({
+        icon: "terminal", title: t("sidebar.open_tab"), detail: t("sidebar.open_tab_hint"),
+        run: () => on_select(session),
+      });
+    }
+    if (!ended) {
+      actions.push({
+        icon: "edit", title: t("session.rename_menu"), detail: t("sidebar.rename_session_hint"),
+        shortcut: rename_shortcut, disabled: !can_rename(session_key), run: () => on_rename(session),
+      }, ...(folder_actions?.(session) ?? []));
+    }
+    actions.push({
+      icon: "minus", title: t("sidebar.remove_session"),
+      detail: t(ended ? "sidebar.remove_ended_hint" : "sidebar.remove_session_hint"),
+      run: () => on_forget(session),
+    });
+    if (!ended) {
+      actions.push({
+        icon: "stop", title: t("sidebar.terminate_session"), detail: t("sidebar.terminate_session_hint"),
+        danger: true, run: () => on_close(session),
+      });
+    }
+    return actions;
+  }
 
   return (
     <div
@@ -184,32 +223,7 @@ export function SessionRow({
         </span>
       </button>
       <div className="session-actions">
-        <SidebarMenu menu={menu} label={menu_label} actions={() => [
-          tab_open ? {
-            icon: "close", title: t("shell.close_tab"), detail: t("tabs.close_session_detail"),
-            run: () => {
-              // The menu button becomes disabled during close. The session stays.
-              row_button.current?.focus({ preventScroll: true });
-              on_disconnect(session);
-            },
-          } : {
-            icon: "terminal", title: t("sidebar.open_tab"), detail: t("sidebar.open_tab_hint"),
-            run: () => on_select(session),
-          },
-          {
-            icon: "edit", title: t("session.rename_menu"), detail: t("sidebar.rename_session_hint"),
-            shortcut: rename_shortcut, disabled: !can_rename(session_key), run: () => on_rename(session),
-          },
-          ...folder_actions?.(session) ?? [],
-          {
-            icon: "minus", title: t("sidebar.remove_session"), detail: t("sidebar.remove_session_hint"),
-            run: () => on_forget(session),
-          },
-          {
-            icon: "stop", title: t("sidebar.terminate_session"), detail: t("sidebar.terminate_session_hint"),
-            danger: true, run: () => on_close(session),
-          },
-        ]} />
+        <SidebarMenu menu={menu} label={menu_label} actions={sessionActions} />
       </div>
     </div>
   );

@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "
 import type { CommandDispatcher } from "../../features/commands/CommandDispatcher";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { sessionHasEnded } from "../../features/sessions/sessionObservation";
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
 import type { WorkspaceTabSummary } from "../../features/workspace/workspaceTabs";
 import { searchTerms } from "../../lib/searchTerms";
@@ -30,9 +31,9 @@ export function EmptyWorkspace({
   const { t } = useLocale();
   useSyncExternalStore(dispatcher.subscribe, dispatcher.snapshot);
   const title_id = useId();
-  const remembered = sessions.filter(({ status, target }) =>
-    status !== "missing" && status !== "exited" &&
-    (target.kind === "local" || connectable_host_keys.has(targetKey(target))));
+  const remembered = sessions.filter((session) =>
+    !sessionHasEnded(session) &&
+    (session.target.kind === "local" || connectable_host_keys.has(targetKey(session.target))));
 
   function openDialog(trigger: HTMLButtonElement, command: string) {
     // WebKit does not focus clicked buttons. Give Escape an explicit origin.

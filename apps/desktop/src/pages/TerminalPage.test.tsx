@@ -2128,6 +2128,52 @@ describe("workspace-backed terminal page", () => {
     expect(api.sessionCache).toHaveBeenCalledWith(expect.objectContaining({ kind: "archive", mode: "use_saved", session_id: "known-id" }));
   });
 
+  it.each([
+    { phase: "ended", error_code: null, message: "Session exited" },
+    { phase: "error", error_code: "session_not_found", message: "Session no longer exists" },
+    { phase: "disconnected", error_code: "session_not_found", message: "Session missing after disconnect" },
+  ])("blocks a pending termination and keeps local cleanup available after $message", async (observation) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
+    const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
+    const { rerender } = render(<TerminalPage />);
+    await screen.findByRole("button", { name: "Connect host" });
+    shortcut("KeyE");
+    const dialog = screen.getByRole("dialog", { name: "Terminate session" });
+    const confirm = within(dialog).getByRole("button", { name: "Terminate session" });
+    expect(confirm.hasAttribute("disabled")).toBe(false);
+
+    Object.assign(attachment.state, { session, ...observation });
+    rerender(<TerminalPage />);
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(true));
+    expect(dialog.textContent).not.toContain("Press Ctrl+Shift+E to confirm");
+    fireEvent.click(confirm);
+    shortcut("KeyE");
+    nativeCommand(COMMAND_IDS.close);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    shortcut("KeyE");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.sessionCache).not.toHaveBeenCalledWith(expect.objectContaining({ mode: "before_terminate" }));
+
+    const name = "Session actions for remembered";
+    const trigger = screen.getByRole("button", { name });
+    fireEvent.click(trigger);
+    const menu = within(screen.getByRole("menu", { name }));
+    expect(menu.queryByRole("menuitem", { name: "Terminate session…" })).toBeNull();
+    expect(menu.queryByRole("menuitem", { name: "Rename session…" })).toBeNull();
+    expect(menu.getByRole("menuitem", { name: "Close tab" }).hasAttribute("disabled")).toBe(false);
+    const remove = menu.getByRole("menuitem", { name: "Remove from workspace…" });
+    expect(remove.textContent).not.toContain("Keeps running");
+    fireEvent.click(remove);
+    const removal = screen.getByRole("dialog", { name: "Remove from workspace" });
+    expect(removal.textContent).toContain("closes the tab and removes the saved entry");
+    expect(removal.textContent).not.toContain("keep running");
+    fireEvent.click(within(removal).getByRole("button", { name: "Remove from workspace" }));
+    await waitFor(() => expect(trigger.isConnected).toBe(false));
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+  });
+
   it("confirms only the non-active session named by the sidebar close dialog", async () => {
     const saved = snapshot();
     saved.document.sessions.push({
@@ -4508,9 +4554,14 @@ describe("workspace-backed terminal page", () => {
     expect(missing.queryByText("~/work")).toBeNull();
     expect(missing.queryByRole("button", { name: "Connect host" })).toBeNull();
     expect(screen.getByLabelText("Workspace status").textContent).toContain("Session missing");
+    fireEvent.click(remembered);
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(attachment.reconnect).not.toHaveBeenCalled();
     fireEvent.click(missing.getByRole("button", { name: "Close tab" }));
     await screen.findByRole("region", { name: "Open a terminal" });
     expect(screen.getByRole("button", { name: "~/work — remembered" })).toBeTruthy();
+    chooseSessionAction("remembered", "Remove from workspace…");
+    expect(screen.getByRole("dialog").textContent).toContain("This removes the saved entry from this workspace.");
     expect(api.killSession).not.toHaveBeenCalled();
     expect(api.listSessions).not.toHaveBeenCalled();
     expect(attachment.connect).not.toHaveBeenCalled();

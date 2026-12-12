@@ -2,6 +2,7 @@ import { useId, useSyncExternalStore } from "react";
 import type { CommandDispatcher } from "../../features/commands/CommandDispatcher";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { sessionHasEnded } from "../../features/sessions/sessionObservation";
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
 import type { ConnectionTarget, SessionSummary, WorkspaceHost } from "../../lib/types";
 import { Icon } from "../ui/Icon";
@@ -37,7 +38,7 @@ export function SavedSession({ session, host, is_connected, connectable_host_key
   const title_id = useId();
   const { target } = session;
   const remote = target.kind === "ssh";
-  const ended = session.status === "missing" || session.status === "exited";
+  const ended = sessionHasEnded(session);
   const unavailable = remote && !connectable_host_keys.has(targetKey(target));
   const close = ended || unavailable;
   const connected = remote && !close && is_connected(target);

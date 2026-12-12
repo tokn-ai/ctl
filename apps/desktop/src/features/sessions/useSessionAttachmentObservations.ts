@@ -24,6 +24,7 @@ function reportedStatus({ phase, error_code }: AttachmentViewState): SessionSumm
   switch (phase) {
     case "attached": return "running";
     case "ended": return "exited";
+    case "disconnected": return error_code === "session_not_found" ? "missing" : null;
     case "error": return error_code === "session_not_found" ? "missing" : "unreachable";
     default: return null;
   }

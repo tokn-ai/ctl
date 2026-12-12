@@ -483,6 +483,7 @@
   "sidebar.session_actions": "会话操作 · {name}",
   "sidebar.open_tab": "打开标签页",
   "sidebar.open_tab_hint": "连接到此会话",
+  "sidebar.remove_ended_hint": "清除此会话的保存记录",
   "sidebar.remove_session": "从工作区移除…",
   "sidebar.remove_session_hint": "从此列表移除，会话继续运行",
   "sidebar.rename_session_hint": "所有人都会看到新名称",

@@ -3,6 +3,7 @@ import { searchTerms } from "../../lib/searchTerms";
 import type { ConnectionTarget, SessionSummary, ShellStateSummary } from "../../lib/types";
 import { sameTarget, sessionKey, targetKey } from "../targets/targets";
 import type { Locale } from "../i18n/messages";
+import { sessionHasEnded } from "./sessionObservation";
 
 export interface ShellFolderSources {
   sessions: readonly SessionSummary[];
@@ -31,7 +32,7 @@ export function sameShellHost(left: ConnectionTarget, right: ConnectionTarget) {
 /** Only a raw working directory that survives the single-line editor can be reused. */
 export function sessionFolder(session: SessionSummary, shell: ShellStateSummary | null | undefined,
   managed_ids?: ReadonlySet<string>) {
-  if (session.status === "missing" || session.status === "exited" ||
+  if (sessionHasEnded(session) ||
     (session.target.kind === "local" && managed_ids?.has(session.session_id))) return null;
   if (!shell?.cwd?.trim() || /[\r\n\0]/.test(shell.cwd)) return null;
   return { cwd: shell.cwd, display: displayWorkingDirectory(shell) || shell.cwd };

@@ -160,114 +160,9 @@ svg {
   scrollbar-color: #484848 transparent;
 }
 
-.sidebar-header-actions,
-.host-group-actions {
+.sidebar-header-actions {
   display: flex;
   align-items: center;
-}
-
-.host-group-header {
-  position: relative;
-  display: grid;
-  grid-template-columns: 12px 22px minmax(0, 1fr) auto;
-  column-gap: 4px;
-  align-items: center;
-  min-height: 30px;
-  padding: 0 6px;
-  background: transparent;
-}
-
-.host-group-toggle,
-.host-group-label {
-  display: grid;
-  grid-template-columns: 12px 22px minmax(0, 1fr);
-  grid-column: 1 / 4;
-  grid-row: 1;
-  min-width: 0;
-  min-height: 30px;
-  align-items: center;
-  gap: 4px;
-  padding: 0;
-  color: var(--text);
-  text-align: left;
-  border: 0;
-  background: transparent;
-}
-
-.host-group-toggle { cursor: pointer; }
-
-.host-color-control {
-  grid-column: 2;
-  grid-row: 1;
-  z-index: 1;
-}
-
-.host-group-title {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-  padding-block: 4px;
-}
-
-.host-group-identity {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.host-group-name {
-  overflow: hidden;
-  font-size: 12px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.host-group-count {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-
-.host-group-name[data-tone="muted"] { color: var(--muted); }
-.host-group-name[data-tone="warning"] { color: var(--warning); }
-.host-group-name[data-tone="error"] { color: var(--danger); }
-
-.host-group-state {
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.host-group-state[data-tone="normal"][data-connected="true"] { color: var(--success); }
-.host-group-state[data-tone="warning"] { color: var(--warning); }
-.host-group-state[data-tone="error"] { color: var(--danger); }
-
-.host-group-actions {
-  grid-column: 4;
-  grid-row: 1;
-  width: 0;
-  min-width: 0;
-  overflow: hidden;
-  opacity: 0;
-  pointer-events: none;
-  background: var(--surface-1);
-}
-
-.host-group-actions > button { flex-shrink: 0; }
-
-.host-group-header:hover .host-group-actions,
-.host-group-header:focus-within .host-group-actions {
-  width: auto;
-  overflow: visible;
-  opacity: 1;
-  pointer-events: auto;
 }
 
 .session-icon {
@@ -292,15 +187,6 @@ svg {
 }
 
 .session-status[data-status="error"] { color: var(--danger); }
-
-@media (hover: none) {
-  .host-group-actions {
-    opacity: 1;
-    pointer-events: auto;
-    width: auto;
-    overflow: visible;
-  }
-}
 
 .session-sidebar {
   display: grid;
@@ -1034,10 +920,4 @@ button:disabled {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-}
-.host-config-source {
-  flex-shrink: 0;
-  color: var(--muted);
-  font-size: 11px;
-  letter-spacing: 0.04em;
 }

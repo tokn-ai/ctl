@@ -3,7 +3,7 @@
 }
 
 /* Leave enough room for a complete row as well as its host or task heading. */
-@container sessions (min-height: 88px) {
+@container sessions (min-height: 96px) {
   .session-list .host-group-header,
   .session-list .session-group > h3 {
     position: sticky;
@@ -63,6 +63,106 @@
   color: var(--muted);
 }
 
+/* Keep the host identity on its own line. Only the status shares space
+   with the remote actions, whose number varies with host capabilities. */
+.host-group-header {
+  position: relative;
+  display: grid;
+  grid-template-columns: 12px 22px minmax(0, 1fr) max-content;
+  grid-template-rows: 30px;
+  column-gap: 2px;
+  align-items: center;
+  padding: 0 4px;
+}
+
+.host-group-header:has(.host-group-state) {
+  grid-template-rows: 26px 24px;
+}
+
+.host-group-toggle,
+.host-group-label {
+  display: grid;
+  grid-area: 1 / 1 / -1 / -1;
+  grid-template-columns: subgrid;
+  grid-template-rows: subgrid;
+  min-width: 0;
+  align-items: center;
+  align-self: stretch;
+  padding: 0;
+  color: var(--text);
+  text-align: left;
+  border: 0;
+  background: transparent;
+  outline-offset: -2px;
+}
+
+.host-group-toggle { cursor: pointer; }
+
+.host-color-control {
+  grid-area: 1 / 2;
+  z-index: 1;
+}
+
+.host-group-identity {
+  grid-area: 1 / 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.host-group-identity:has(+ .host-group-state) {
+  grid-column-end: -1;
+}
+
+.host-group-name {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-group-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.host-group-name[data-tone="muted"] { color: var(--muted); }
+.host-group-name[data-tone="warning"] { color: var(--warning); }
+.host-group-name[data-tone="error"] { color: var(--danger); }
+
+.host-group-state {
+  grid-area: 2 / 1 / 3 / 4;
+  padding-inline-start: 2px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-group-state[data-tone="normal"][data-connected="true"] { color: var(--success); }
+.host-group-state[data-tone="warning"] { color: var(--warning); }
+.host-group-state[data-tone="error"] { color: var(--danger); }
+
+.host-config-source {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.host-group-actions {
+  display: flex;
+  grid-column: 4;
+  grid-row: -2;
+  background: inherit;
+}
+
 .host-group-header:has(.host-group-toggle[aria-current="true"]) {
   border-radius: 6px;
   background: var(--selection);
@@ -117,7 +217,8 @@
 }
 
 @media (hover: hover) {
-  .session-row:not(:hover, :focus-within) .session-actions {
+  .host-group-header:not(:hover, :focus-within) > .host-group-actions,
+  .session-list .session-row:not(:hover, :focus-within) > .session-actions {
     width: 0;
     padding: 0;
     overflow: hidden;

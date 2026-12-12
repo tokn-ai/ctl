@@ -274,28 +274,25 @@ export function SessionSidebar({
         const heading = <>
           {can_expand ? <Icon name={expanded ? "chevron_down" : "chevron_right"} size={12} />
             : <span className="host-chevron-spacer" aria-hidden="true" />}
-          <span aria-hidden="true" />
-          <span className="host-group-title">
-            <span className="host-group-identity">
-              <span
-                className="host-group-name"
-                role={target.kind === "ssh" ? "status" : undefined}
-                aria-label={target.kind === "ssh" ? t("sidebar.host_status", { host: targetLabel(target, locale), status: presentation.label }) : undefined}
-                aria-description={details_description}
-                data-tone={presentation.tone}
-                data-connected={presentation.connected}
-              >{target.kind === "local" ? t("sidebar.local") : targetLabel(target, locale)}</span>
-              {host?.source === "ssh_config" ? <span className="host-config-source" title={t("sidebar.ssh_config_source")}>SSH</span> : null}
-              {host?.source === "tailscale" ? <span className="host-config-source" title={t("sidebar.tailscale_source")}>Tailscale</span> : null}
-              {can_expand && <span className="host-group-count">{groupSessions.length}</span>}
-            </span>
-            {target.kind === "ssh" ? <span
-              className="host-group-state"
+          <span className="host-group-identity">
+            <span
+              className="host-group-name"
+              role={target.kind === "ssh" ? "status" : undefined}
+              aria-label={target.kind === "ssh" ? t("sidebar.host_status", { host: targetLabel(target, locale), status: presentation.label }) : undefined}
+              aria-description={details_description}
               data-tone={presentation.tone}
               data-connected={presentation.connected}
-              aria-hidden="true"
-            >{host_status}</span> : null}
+            >{target.kind === "local" ? t("sidebar.local") : targetLabel(target, locale)}</span>
+            {host?.source === "ssh_config" ? <span className="host-config-source" title={t("sidebar.ssh_config_source")}>SSH</span> : null}
+            {host?.source === "tailscale" ? <span className="host-config-source" title={t("sidebar.tailscale_source")}>Tailscale</span> : null}
+            {can_expand && <span className="host-group-count">{groupSessions.length}</span>}
           </span>
+          {target.kind === "ssh" ? <span
+            className="host-group-state"
+            data-tone={presentation.tone}
+            data-connected={presentation.connected}
+            aria-hidden="true"
+          >{host_status}</span> : null}
         </>;
         return (
           <section

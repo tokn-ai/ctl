@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render as renderView, screen, waitFor } from "@testing-library/react";
+import { useState, type ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentViewState, SessionSummary, SessionView } from "../../lib/types";
@@ -9,6 +10,7 @@ import type { AppCommand } from "../../features/commands/types";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { searchCommands } from "../../features/commands/commandSearch";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
+import type { PaneFocusRequest } from "../../features/terminal/terminalLocation";
 import { initialAttachmentState } from "../../features/attachment/attachmentState";
 import { NotificationProvider, useNotificationEnvironment } from "../../features/notifications/NotificationContext";
 import { NotificationStore } from "../../features/notifications/NotificationStore";
@@ -112,6 +114,113 @@ function paneAction(name: string): HTMLButtonElement {
   }
   return screen.getByRole<HTMLButtonElement>("button", { name });
 }
+
+function observeLayout() {
+  stop_control();
+  const acquire = vi.fn(async () => {});
+  stop_control = registerAttachmentControl({
+    attachmentId: () => "observer", session: () => session,
+    layoutOwned: () => false, layoutLease: () => ({ held: true, owned_by_client: false }),
+    requestResizeControl: acquire, setViewZoom: mocks.zoom, resizePane: mocks.resize, resizeDivider: mocks.divider,
+    resizeWithWindow: () => false, toggleResizeWithWindow: async () => {},
+    enqueueViewportResize: () => {}, proposeViewportSize: () => null,
+    reconnect: async () => null, reset: () => {},
+  });
+  return acquire;
+}
+
+function PickerSurface(surface: ComponentProps<typeof SessionViewSurface>) {
+  const [origin, show] = useState<string | null>(null);
+  const [focus_request, setFocusRequest] = useState<PaneFocusRequest>();
+  return <SessionViewSurface {...surface} input_enabled={!origin} shortcuts_enabled={!origin} focus_request={focus_request}
+    pane_picker={{ origin, show, dismiss(focus) { show(null); setFocusRequest(focus); } }} />;
+}
+
+describe("local pane selection", () => {
+  function mountPicker(view = split) {
+    mocks.request.mockResolvedValue(view);
+    const actions = { ...props(), on_view: vi.fn() };
+    const commands = vi.fn<(commands: AppCommand[]) => void>();
+    render(<PickerSurface {...actions} on_pane_commands={commands}
+      prefix_settings={{ document: { schema_version: 1, overrides: [] }, bindings: new Map(), platform: "other" }} />);
+    const select = () => commands.mock.lastCall?.[0].find((command) => command.id === "pane.select");
+    return { actions, select };
+  }
+
+  it("lets an observer select a split with Ctrl+B q and a number without sending input or changing the layout", async () => {
+    const acquire = observeLayout();
+    mocks.attachment_state = { ...initialAttachmentState(), phase: "attached" };
+    const { actions, select } = mountPicker();
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledOnce());
+    const [first, second] = screen.getAllByLabelText("Terminal input");
+    act(() => first.focus());
+    expect(select()).toMatchObject({ title: "Select pane", enabled: true, focusTerminalAfterRun: false });
+    mocks.request.mockClear();
+    fireEvent.keyDown(first, { key: "b", code: "KeyB", ctrlKey: true });
+    fireEvent.keyDown(first, { key: "q", code: "KeyQ" });
+    const dialog = await screen.findByRole("dialog", { name: "Select pane" });
+    const options = dialog.querySelectorAll<HTMLButtonElement>(".pane-picker-option");
+    expect(options).toHaveLength(2);
+    for (const input of mocks.mounted_inputs) input(new Uint8Array([50]));
+    fireEvent.keyDown(options[0], { key: "2", code: "Digit2" });
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(screen.queryByRole("dialog", { name: "Select pane" })).toBeNull();
+    expect(second.closest(".view-pane")?.getAttribute("data-active")).toBe("true");
+    expect(actions.onInput).not.toHaveBeenCalled();
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+    expect(mocks.resize).not.toHaveBeenCalled();
+    expect(mocks.divider).not.toHaveBeenCalled();
+    expect(acquire).not.toHaveBeenCalled();
+    expect(mocks.connect).toHaveBeenCalledOnce();
+    expect(mocks.detach).not.toHaveBeenCalled();
+    expect(mocks.unmount).not.toHaveBeenCalled();
+  });
+
+  it("returns to the original split on Escape after opening from Pane actions", async () => {
+    mountPicker();
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    act(() => second.focus());
+    const button = paneAction("Select pane");
+    act(() => button.focus());
+    fireEvent.click(button);
+    const dialog = await screen.findByRole("dialog", { name: "Select pane" });
+    const first = dialog.querySelector<HTMLButtonElement>(".pane-picker-option")!;
+    act(() => first.focus());
+    fireEvent.keyDown(first, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(dialog.isConnected).toBe(false);
+    expect(mocks.input).not.toHaveBeenCalled();
+  });
+
+  it.each(["zoom", "removal"])("closes the picker on remote %s and re-enables terminal shortcuts", async (change) => {
+    const { select } = mountPicker();
+    await waitFor(() => expect(select()?.enabled).toBe(true));
+    act(() => { void select()!.run(); });
+    const dialog = await screen.findByRole("dialog", { name: "Select pane" });
+    const view = change === "zoom" ? { ...split, revision: "2", zoomed_terminal_id: "a" } : { ...initial, revision: "2" };
+    act(() => publishSessionView({ session, attachment_id: "primary-owner", view }));
+    await waitFor(() => expect(dialog.isConnected).toBe(false));
+    expect(select()?.enabled).toBe(false);
+    const first = screen.getAllByLabelText("Terminal input")[0];
+    act(() => first.focus());
+    fireEvent.keyDown(first, { key: "b", code: "KeyB", ctrlKey: true });
+    expect(screen.getByText("Ctrl+B", { selector: "strong" })).toBeTruthy();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+    expect(mocks.detach).not.toHaveBeenCalled();
+  });
+
+  it("does not offer pane selection for a single terminal", async () => {
+    const { actions, select } = mountPicker(initial);
+    await waitFor(() => expect(actions.on_view).toHaveBeenCalledWith(session, initial));
+    expect(select()?.enabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Pane actions" }));
+    expect(screen.queryByRole<HTMLButtonElement>("button", { name: "Select pane" })?.disabled).not.toBe(false);
+  });
+});
 
 describe("session compositor", () => {
   it("keeps layout refresh failures local and clears them after an explicit successful retry", async () => {
@@ -1149,16 +1258,7 @@ describe("session compositor", () => {
   });
 
   it("reflects remote zoom without taking resize control from the owner", async () => {
-    stop_control();
-    const acquire = vi.fn(async () => {});
-    stop_control = registerAttachmentControl({
-      attachmentId: () => "observer", session: () => session,
-      layoutOwned: () => false, layoutLease: () => ({ held: true, owned_by_client: false }),
-      requestResizeControl: acquire, setViewZoom: mocks.zoom, resizePane: mocks.resize, resizeDivider: mocks.divider,
-      resizeWithWindow: () => false, toggleResizeWithWindow: async () => {},
-      enqueueViewportResize: () => {}, proposeViewportSize: () => null,
-      reconnect: async () => null, reset: () => {},
-    });
+    const acquire = observeLayout();
     mocks.request.mockResolvedValue(split);
     const commands = vi.fn<(commands: AppCommand[]) => void>();
     const zoom = () => commands.mock.lastCall![0].find((command) => command.id === "pane.zoom");

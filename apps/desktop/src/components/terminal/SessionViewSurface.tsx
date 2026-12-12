@@ -20,6 +20,7 @@ import { sessionView } from "../../lib/tauri";
 import type { AttachmentViewState, ResizeDirection, SessionSummary, SessionView, ShellStateSummary, ViewAction } from "../../lib/types";
 import { terminalPaneTitle } from "../../lib/shellState";
 import { PaneActions } from "./PaneActions";
+import { PanePicker, type PanePickerControl } from "./PanePicker";
 import { Icon } from "../ui/Icon";
 import { TerminalSurface } from "./TerminalSurface";
 import { TerminalFind } from "./TerminalFind";
@@ -54,6 +55,7 @@ interface Props extends SurfaceProps {
   session: SessionSummary | null;
   selected_session_key?: string | null;
   focus_request?: PaneFocusRequest | null;
+  pane_picker?: PanePickerControl;
   open_session_keys?: ReadonlySet<string>;
   shell_state?: ShellStateSummary | null;
   renderer?: XtermRenderer | null;
@@ -73,7 +75,7 @@ interface Props extends SurfaceProps {
   on_view?(session: SessionSummary, view: SessionView): void;
 }
 
-export function SessionViewSurface({ controls_container, session, selected_session_key, focus_request, open_session_keys, shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input, on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true, pane_visible = true, on_command, on_pane_commands, on_live_output, on_view, ...surface }: Props) {
+export function SessionViewSurface({ controls_container, session, selected_session_key, focus_request, pane_picker, open_session_keys, shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input, on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true, pane_visible = true, on_command, on_pane_commands, on_live_output, on_view, ...surface }: Props) {
   const { t, locale, formatText } = useLocale();
   const key = session ? sessionKey(session) : "";
   const selected_key = selected_session_key === undefined ? key : selected_session_key;
@@ -430,6 +432,27 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     }
   }
   const focused_ended = ended_ids.has(focused ?? "") || (focused === primary_id && primary_ended.current);
+  // Keep numbers stable across resizes. A changed pane order invalidates the
+  // choice, even when the server keeps the same view identifier.
+  const can_select = !!pane_picker && pane_visible && key === selected_key && !!current_view && !!focused &&
+    !active_zoom && !takeover_id && !primary_ended.current && !ended_ids.size && panes.length > 1;
+  const ordered = can_select ? [...panes].sort((a, b) => a.top - b.top || a.left - b.left) : [];
+  const picker_origin = can_select ? JSON.stringify([key, current_view?.view_id, ordered.map((pane) => pane.terminal_id)]) : null;
+  const open_picker = useRef<() => void>(() => {});
+  open_picker.current = () => {
+    if (picker_origin && !pane_picker?.origin) pane_picker?.show(picker_origin);
+  };
+  useLayoutEffect(() => {
+    if (pane_picker?.origin && pane_picker.origin !== picker_origin) pane_picker.dismiss();
+  }, [pane_picker, picker_origin]);
+  const picker = pane_picker && picker_origin && pane_picker.origin === picker_origin && current_view && focused &&
+    <PanePicker panes={ordered} focused={focused} viewport={viewport} cell={cell}
+      names={new Map(current_view.terminals.map((terminal) => [terminal.terminal_id, terminal.name]))}
+      on_cancel={() => pane_picker.dismiss({ session_key: key, active_pane: true })}
+      on_select={(terminal_id) => {
+        if (view_ref.current !== current_view) { pane_picker.dismiss(); return; }
+        pane_picker.dismiss(terminal_id === focused ? { session_key: key, active_pane: true } : { session_key: key, terminal_id });
+      }} />;
   const can_split = connected && Boolean(current_view && focused) && !busy && ended_ids.size === 0 && !primary_ended.current;
   const owns_layout = useResizeControl(session, null) === "owned";
   const zoom_available = pane_visible && can_split && (panes.length > 1 || !!active_zoom);
@@ -525,6 +548,11 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
       }),
       localizeCommand(locale, { id: "terminal.toggle_input", category, title: message("pane.toggle_input"), enabled: can_split, focusTerminalAfterRun: false, run: () => toggle_focused.current() }),
       localizeCommand(locale, {
+        id: "pane.select", category, title: message("pane.select"),
+        keywords: ["switch", "focus", "number", "split"], enabled: can_select,
+        focusTerminalAfterRun: false, run: () => open_picker.current(),
+      }),
+      localizeCommand(locale, {
         id: "pane.zoom", category, title: message(zoom_title),
         keywords: ["zoom", "maximize", "restore"], enabled: can_zoom, disabledReason: zoom_hint,
         focusTerminalAfterRun: false, run: () => toggle_zoom.current(),
@@ -537,7 +565,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
       localizeCommand(locale, { id: "pane.split_right", category, title: message("pane.split_right"), keywords: ["split right", "horizontal"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("horizontal") }),
       localizeCommand(locale, { id: "pane.split_below", category, title: message("pane.split_below"), keywords: ["split below", "vertical"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("vertical") }),
     ]);
-  }, [on_pane_commands, can_find, can_jump, can_split, can_resize, can_zoom, zoom_hint, zoom_title, locale]);
+  }, [on_pane_commands, can_find, can_jump, can_split, can_select, can_resize, can_zoom, zoom_hint, zoom_title, locale]);
   useEffect(() => () => on_pane_commands?.([]), [on_pane_commands]);
   const prefix_map = resolvePrefix(prefix_settings?.document ?? { schema_version: 1, overrides: [], prefix: { key: null, bindings: [] } }, prefix_settings?.bindings ?? new Map(), prefix_settings?.platform ?? "other");
   const prefix = useTerminalPrefix({
@@ -551,6 +579,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     },
     on_action: (action) => {
       if (!focused || !current_view) return;
+      if (action === "pane.select") return open_picker.current();
       // Pane focus is local. Mutating the shared layout still needs a live
       // connection; offline navigation must not issue remote commands.
       if (!connected && action.startsWith("pane.") && (!action.startsWith("pane.focus_") || active_zoom)) return;
@@ -592,7 +621,10 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
   } : { inset: 0 };
 
   function controls(terminal_id: string, state?: ShellStateSummary | null, input_control?: ReactNode) {
+    const shortcut = prefix_map.stroke && prefix_map.bindings.get("pane.select");
     return <PaneActions key={terminal_id}
+      on_select={can_select ? () => open_picker.current() : undefined}
+      select_shortcut={shortcut ? `${prefix_map.label} ${shortcut}` : undefined}
       label={terminalPaneTitle(state, locale)} input_control={input_control}
       multiple={panes.length > 1} zoomed={!!active_zoom} zoom_hint={zoom_hint}
       can_zoom={can_zoom} can_find={can_find} can_change={can_split}
@@ -622,6 +654,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
   }} onBlurCapture={(event) => {
     if (!(event.relatedTarget instanceof Element) || !event.currentTarget.contains(event.relatedTarget) || !event.relatedTarget.closest(".terminal-container")) prefix.cancel();
   }}>
+    {picker}
     {prefix.mode && <div className="terminal-prefix-hints" role="status" aria-live="polite">
       <strong>{prefix_map.label}{prefix.mode === "move" ? t("pane.move_mode") : ""}</strong>
       {PREFIX_ACTIONS.filter((action) => prefixActionMode(action.id) === prefix.mode && prefix_map.bindings.has(action.id)).map((action) => <span key={action.id}><kbd>{prefix_map.bindings.get(action.id)}</kbd> {prefixActionTitle(action, locale)}</span>)}

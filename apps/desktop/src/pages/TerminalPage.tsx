@@ -326,10 +326,11 @@ function TerminalWorkbench() {
   const [component_update_context, setComponentUpdateContext] = useState<ComponentUpdateContext | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [recent_tabs_open, setRecentTabsOpen] = useState(false);
+  const [pane_picker_origin, setPanePickerOrigin] = useState<string | null>(null);
   const [recent_tab_keys, setRecentTabKeys] = useState<readonly string[]>([]);
   const [closed_tabs, setClosedTabs] = useState<ClosedWorkspaceTab[]>([]);
   const quick_navigation_origin = useRef<HTMLElement | null>(null);
-  const quick_navigation_open = paletteOpen || recent_tabs_open;
+  const quick_navigation_open = paletteOpen || recent_tabs_open || pane_picker_origin !== null;
   const [importOpen, setImportOpen] = useState(false);
   const [pendingForget, setPendingForget] = useState<SessionSummary | null>(
     null,
@@ -1958,6 +1959,7 @@ function TerminalWorkbench() {
       quick_navigation_origin.current = null;
       setRecentTabsOpen(false);
     }
+    if (dialogOpen || workspace.closing) setPanePickerOrigin(null);
   }, [dialogOpen, recent_tabs_open, workspace.closing]);
 
   useManualReconnectHandler((target, signal) => {
@@ -2006,7 +2008,7 @@ function TerminalWorkbench() {
             : result;
         },
       })),
-      workspace.ready && !workspace.closing && keybindings.ready && !dialogOpen && !recent_tabs_open && !preview_focused,
+      workspace.ready && !workspace.closing && keybindings.ready && !dialogOpen && !recent_tabs_open && !pane_picker_origin && !preview_focused,
       (error) => notifyFailure(message("shell.command_failed"), message("command.category_commands"), error),
     );
   });
@@ -2431,6 +2433,14 @@ function TerminalWorkbench() {
                 task_workspace={taskWorkspace}
                 selected_session_key={attachment.selected_session_key}
                 focus_request={pane_focus_request}
+                pane_picker={{
+                  origin: pane_picker_origin,
+                  show: setPanePickerOrigin,
+                  dismiss: (focus) => {
+                    setPanePickerOrigin(null);
+                    if (focus) setPaneFocusRequest(focus);
+                  },
+                }}
                 attachment={attachment}
                 renderer={renderer}
                 controls_container={pane_controls_host}

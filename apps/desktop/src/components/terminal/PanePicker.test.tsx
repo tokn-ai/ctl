@@ -1,0 +1,54 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PanePicker } from "./PanePicker";
+
+afterEach(cleanup);
+
+function picker(count: number) {
+  const panes = Array.from({ length: count }, (_, index) => ({
+    terminal_id: `term-${index + 1}`, left: index * 11, top: 0, width: 10, height: 20, visible: true,
+  }));
+  const select = vi.fn();
+  const cancel = vi.fn();
+  render(<PanePicker panes={panes} names={new Map()} focused="term-2" viewport={null}
+    cell={{ width: 8, height: 16 }} on_select={select} on_cancel={cancel} />);
+  const press = (key: string, extra?: KeyboardEventInit) => fireEvent.keyDown(document.activeElement!, { key, ...extra });
+  return { select, cancel, press };
+}
+
+describe("numbered pane list", () => {
+  it("keeps the current pane marked as the keyboard highlight moves", () => {
+    const { press, select } = picker(3);
+    const buttons = screen.getAllByRole("button", { name: /Pane \d/ });
+    expect(document.activeElement).toBe(buttons[1]);
+    press("ArrowUp");
+    expect(document.activeElement).toBe(buttons[0]);
+    expect(buttons[1].getAttribute("aria-current")).toBe("true");
+    press("Enter");
+    expect(select).toHaveBeenCalledExactlyOnceWith("term-1");
+  });
+
+  it("waits for a second digit when needed and allows correcting the selection", () => {
+    const { press, select } = picker(12);
+    press("1");
+    expect(select).not.toHaveBeenCalled();
+    expect(screen.getByText("Press Enter for pane 1 or keep typing")).toBeTruthy();
+    press("Backspace");
+    expect(document.activeElement?.getAttribute("aria-current")).toBe("true");
+    press("1");
+    press("2");
+    expect(select).toHaveBeenCalledExactlyOnceWith("term-12");
+  });
+
+  it("ignores modified, composing, held and invalid digits and accepts a shorter number with Enter", () => {
+    const { press, select } = picker(10);
+    press("4", { ctrlKey: true });
+    press("2", { isComposing: true });
+    press("2", { repeat: true });
+    press("0");
+    press("1");
+    press("Enter");
+    expect(select).toHaveBeenCalledExactlyOnceWith("term-1");
+  });
+});

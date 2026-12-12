@@ -12,6 +12,8 @@ interface PaneActionsProps {
   zoom_hint?: string;
   can_zoom: boolean;
   can_find: boolean;
+  on_select?: () => void;
+  select_shortcut?: string;
   can_change: boolean;
   on_find(): void;
   on_zoom(): void;
@@ -22,7 +24,7 @@ interface PaneActionsProps {
 
 export function PaneActions({
   label, input_control, multiple, zoomed, zoom_hint, can_zoom, can_find, can_change,
-  on_find, on_zoom, on_split, on_promote, on_terminate,
+  on_find, on_select, select_shortcut, on_zoom, on_split, on_promote, on_terminate,
 }: PaneActionsProps) {
   const { t } = useLocale();
   return (
@@ -40,6 +42,12 @@ export function PaneActions({
         <button type="button" disabled={!can_find} onClick={on_find}>
           <Icon name="search" size={15} />{t("terminal.find_label")}
         </button>
+        {on_select && (
+          <button type="button" onClick={on_select} aria-label={t("pane.select")} aria-description={select_shortcut}>
+            <Icon name="panes" size={15} />{t("pane.select")}
+            {select_shortcut && <kbd>{select_shortcut}</kbd>}
+          </button>
+        )}
         {multiple && !zoomed && (
           <button type="button" disabled={!can_zoom} title={zoom_hint ?? t("pane.zoom_hint")} onClick={on_zoom}>
             <Icon name="expand" size={15} />{t("pane.zoom")}

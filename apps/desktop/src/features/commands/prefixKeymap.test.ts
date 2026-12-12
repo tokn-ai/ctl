@@ -34,6 +34,13 @@ describe("terminal prefix settings", () => {
     const result = resolvePrefix({ ...document, prefix: { key: null, bindings: [{ command_id: "pane.zoom", key: "Q" }, { command_id: "pane.move", key: null }] } }, new Map(), "macos");
     expect(result.stroke).toBeNull();
     expect(result.bindings.get("pane.zoom")).toBe("Q");
+    expect(result.bindings.has("pane.select")).toBe(false);
     expect(result.bindings.has("pane.move")).toBe(false);
+  });
+
+  it("binds pane selection in prefix mode independently of move mode", () => {
+    expect(resolvePrefix(document, new Map(), "other").bindings.get("pane.select")).toBe("Q");
+    const custom = { key: "Ctrl+B", bindings: [{ command_id: "pane.move_left", key: "q" }] };
+    expect(resolvePrefix({ ...document, prefix: custom }, new Map(), "other").bindings.get("pane.select")).toBe("Q");
   });
 });

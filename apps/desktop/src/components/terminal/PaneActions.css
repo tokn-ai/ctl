@@ -29,6 +29,14 @@
   margin-top: 5px;
 }
 
+.view-pane-toolbar .control-popover-content kbd {
+  margin-inline-start: auto;
+  font: inherit;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .view-pane-toolbar .control-popover-content > button:disabled {
   color: var(--muted);
   background: transparent;

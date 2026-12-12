@@ -15,6 +15,7 @@ export const COMMAND_IDS = {
   renameSession: "session.rename",
   newShell: "session.new_shell",
   newTab: "tab.new_shell_here",
+  reopenClosedTab: "tab.reopen_closed",
   refreshSessions: "session.refresh",
   switchTab: "tab.switch",
   nextTab: "tab.next",

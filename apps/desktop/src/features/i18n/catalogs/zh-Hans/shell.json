@@ -56,6 +56,7 @@
   "command.palette_close": "关闭命令面板",
   "command.palette_run": "运行所选命令",
   "command.previous_tab": "切换到上一个标签页",
+  "command.reopen_closed_tab": "重新打开已关闭的标签页",
   "command.reconnect_active": "重新连接当前会话",
   "command.reconnect_session": "重新连接 {v1}",
   "command.refresh_busy": "会话列表正在刷新。",

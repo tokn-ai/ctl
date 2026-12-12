@@ -17,6 +17,7 @@ import { LocalizedError, message, type DisplayText, type LocalizedMessage } from
 import { useLocale } from "../i18n/LocaleContext";
 import type { useWorkspace } from "../workspace/useWorkspace";
 import { workspaceTabKey } from "../workspace/workspaceModel";
+import type { ClosedTabPosition } from "../workspace/workspaceTabs";
 import { sessionKey } from "../targets/targets";
 import { sameDefinition, TaskDefinitionValidationError } from "./taskModel";
 import { useNotificationEnvironment } from "../notifications/NotificationContext";
@@ -183,19 +184,7 @@ export function useTaskWorkspace(
       return false;
     }
   };
-  const open = (tab: TaskTab) => {
-    const view = workspaceRef.current;
-    const key = workspaceTabKey(tab);
-    view.update("task_tabs", (tabs) =>
-      tabs.some((existing) => workspaceTabKey(existing) === key)
-        ? tabs
-        : [...tabs, tab],
-    );
-    view.update("tab_order", (order) =>
-      order.includes(key) ? order : [...order, key],
-    );
-    view.setActiveTabKey(key);
-  };
+  const open = (tab: TaskTab, position?: ClosedTabPosition) => workspaceRef.current.openTaskTab(tab, position);
   const remember = (task: ManagedTask) => {
     const view = workspaceRef.current;
     view.update("task_references", (references) =>

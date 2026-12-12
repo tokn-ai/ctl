@@ -125,4 +125,22 @@ describe("configurable command keymap", () => {
     expect(bindings.get(COMMAND_IDS.focus)).toEqual(parseKeybinding("Primary+F"));
     expect(bindings.has(COMMAND_IDS.findTerminal)).toBe(false);
   });
+
+  it("defaults Reopen Closed Tab to Cmd+Shift+T while keeping both New Tab shortcuts", () => {
+    const macos = resolveKeymap(EMPTY_KEYBINDINGS, "macos");
+    expect(macos.get(COMMAND_IDS.reopenClosedTab)).toMatchObject({ code: "KeyT", primary: true, shift: true });
+    expect(macos.get(COMMAND_IDS.newTab)).toMatchObject({ code: "KeyT", primary: true, shift: false });
+    const other = resolveKeymap(EMPTY_KEYBINDINGS, "other");
+    expect(other.has(COMMAND_IDS.reopenClosedTab)).toBe(false);
+    expect(other.get(COMMAND_IDS.newTab)).toMatchObject({ code: "KeyT", primary: true, shift: true });
+    expect(resolveKeymap(document(COMMAND_IDS.reopenClosedTab, "Alt+F2"), "other").get(COMMAND_IDS.reopenClosedTab))
+      .toEqual(parseKeybinding("Alt+F2"));
+  });
+
+  it("keeps an existing Cmd+Shift+T assignment ahead of the new default", () => {
+    const settings = document(COMMAND_IDS.focus, "Primary+Shift+T");
+    const bindings = resolveKeymap(settings, "macos");
+    expect(bindings.get(COMMAND_IDS.focus)).toEqual(parseKeybinding("Primary+Shift+T"));
+    expect(bindings.has(COMMAND_IDS.reopenClosedTab)).toBe(false);
+  });
 });

@@ -8,7 +8,13 @@ import {
   workspaceTabKey,
   type WorkspaceView,
 } from "./workspaceModel";
-import { openWorkspaceSessionTab } from "./workspaceTabs";
+import {
+  captureClosedWorkspaceTab,
+  openWorkspaceSessionTab,
+  openWorkspaceTaskTab,
+  rememberClosedWorkspaceTab,
+  type ClosedWorkspaceTab,
+} from "./workspaceTabs";
 
 function session(session_id: string): SessionSummary {
   return {
@@ -100,5 +106,114 @@ describe("workspace session tab opening", () => {
       ...before.tab_order.filter((key) => key !== anchor), sessionKey(created),
     ]);
     expect(next.tabs).toEqual([...before.tabs, created]);
+  });
+});
+
+describe("closed workspace tabs", () => {
+  it("records a shell by key with visible neighbors and its attachment preference", () => {
+    const before = workspace();
+    const tab_key = sessionKey(before.tabs[0]);
+    before.tab_order = ["stale", ...before.tab_order];
+    const entry = captureClosedWorkspaceTab(before, tab_key, true);
+
+    expect(entry).toEqual({
+      kind: "session",
+      tab_key,
+      position: { left_key: null, right_key: workspaceTabKey(before.task_tabs[0]), index: 0 },
+      was_attached: true,
+    });
+    expect(captureClosedWorkspaceTab(before, tab_key)).toMatchObject({ was_attached: false });
+    expect(captureClosedWorkspaceTab(before, "stale")).toBeNull();
+  });
+
+  it("restores the first shell before the next task and aligns the shell list with the strip", () => {
+    const before = workspace();
+    const [first, second, third] = before.tabs;
+    const [build, watch] = before.task_tabs;
+    before.tab_order = [
+      sessionKey(first), workspaceTabKey(build), sessionKey(third),
+      workspaceTabKey(watch), sessionKey(second),
+    ];
+    const entry = captureClosedWorkspaceTab(before, sessionKey(first))!;
+    const current = { ...first, name: "current name" };
+    const closed = {
+      ...before,
+      sessions: [current, ...before.sessions.slice(1)],
+      tabs: [second, third],
+      tab_order: before.tab_order.slice(1),
+    };
+    const restored = openWorkspaceSessionTab(closed, current, entry.position);
+
+    expect(restored.tabs).toEqual([current, third, second]);
+    expect(restored.tab_order).toEqual(before.tab_order);
+    expect(restored.active_tab_key).toBe(sessionKey(first));
+    const saved = workspaceDocument(restored);
+    expect(saved.tabs.map(workspaceTabKey)).toEqual(before.tab_order);
+    expect(restoreWorkspace(saved).tab_order).toEqual(before.tab_order);
+  });
+
+  it("uses the surviving left neighbor or falls back to the prior index", () => {
+    const before = workspace();
+    const [first, second, third] = before.tabs;
+    const [build] = before.task_tabs;
+    const entry = captureClosedWorkspaceTab(before, sessionKey(second))!;
+    const closed = {
+      ...before,
+      tabs: [first, third],
+      task_tabs: [build],
+      tab_order: [sessionKey(first), workspaceTabKey(build), sessionKey(third)],
+    };
+    expect(openWorkspaceSessionTab(closed, second, entry.position).tab_order)
+      .toEqual([sessionKey(first), workspaceTabKey(build), sessionKey(second), sessionKey(third)]);
+
+    const without_neighbors = { ...closed, tabs: [first], task_tabs: [], tab_order: [sessionKey(first)] };
+    expect(openWorkspaceSessionTab(without_neighbors, second, entry.position).tab_order)
+      .toEqual([sessionKey(first), sessionKey(second)]);
+  });
+
+  it("reopens a task in the mixed order without changing shell tabs or opening a second copy", () => {
+    const before = workspace();
+    const [build, watch] = before.task_tabs;
+    const key = workspaceTabKey(build);
+    const entry = captureClosedWorkspaceTab(before, key)!;
+    const closed = {
+      ...before,
+      task_tabs: [watch],
+      tab_order: before.tab_order.filter((tab_key) => tab_key !== key),
+    };
+    const reopened = openWorkspaceTaskTab(closed, build, entry.position);
+
+    expect(entry).toEqual({
+      kind: "task",
+      tab_key: key,
+      tab: build,
+      position: { left_key: sessionKey(before.tabs[0]), right_key: sessionKey(before.tabs[1]), index: 1 },
+    });
+    expect(reopened.tabs).toBe(before.tabs);
+    expect(reopened.tab_order).toEqual(before.tab_order);
+    expect(reopened.active_tab_key).toBe(key);
+    expect(workspaceDocument(reopened).active_tab).toEqual(build);
+    expect(openWorkspaceTaskTab(reopened, build, { left_key: null, right_key: null, index: 0 })).toBe(reopened);
+  });
+
+  it("keeps a bounded newest-first stack and replaces an older close of the same tab", () => {
+    let history: ClosedWorkspaceTab[] = [];
+    for (let index = 0; index < 24; index++) {
+      history = rememberClosedWorkspaceTab(history, {
+        kind: "session",
+        tab_key: sessionKey(session(String(index))),
+        was_attached: false,
+        position: { left_key: null, right_key: null, index },
+      });
+    }
+    expect(history).toHaveLength(20);
+    expect(history.map((entry) => entry.position.index)).toEqual(Array.from({ length: 20 }, (_, index) => 23 - index));
+    const last = history[19];
+    const entry: ClosedWorkspaceTab = { ...last, kind: "session", was_attached: true };
+    const next = rememberClosedWorkspaceTab(history, entry);
+    expect(next[0]).toBe(entry);
+    expect(next.filter((tab) => tab.tab_key === last.tab_key)).toHaveLength(1);
+    expect(next).toHaveLength(20);
+    expect(history[19]).toBe(last);
   });
 });

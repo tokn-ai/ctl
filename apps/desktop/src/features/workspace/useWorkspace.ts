@@ -8,7 +8,7 @@ import {
 } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { closeAttachmentWindow, loadHosts, loadWorkspace, listSshConfigHosts, listTailscaleDevices, updateHosts, updateWorkspace } from "../../lib/tauri";
-import type { HostCatalogDocument, SessionSummary, SshConfigHost, TailscaleDeviceCatalog, WorkspaceDocument } from "../../lib/types";
+import type { HostCatalogDocument, SessionSummary, SshConfigHost, TailscaleDeviceCatalog, TaskTab, WorkspaceDocument } from "../../lib/types";
 import { errorMessage, localizedErrorText } from "../../lib/errors";
 import {
   browserStorage,
@@ -17,7 +17,7 @@ import {
 } from "../targets/targets";
 import { sessionKey } from "../targets/targets";
 import { WorkspaceWriter } from "./WorkspaceWriter";
-import { openWorkspaceSessionTab } from "./workspaceTabs";
+import { openWorkspaceSessionTab, openWorkspaceTaskTab, type ClosedTabPosition } from "./workspaceTabs";
 import { sameSshEndpoint } from "./remoteRecovery";
 import {
   emptyWorkspaceView,
@@ -173,14 +173,18 @@ export function useWorkspace() {
       await writer.write(workspaceDocument(viewRef.current, workspaceIdRef.current), retry);
     }, mode), [queueOperation, persistCatalog]);
 
-  const openSessionTab = useCallback((session: SessionSummary, after_tab_key?: string): boolean => {
+  const commitOpenTab = useCallback((open: (view: WorkspaceView) => WorkspaceView): boolean => {
     if (!mounted.current || !writerRef.current || closingRef.current) return false;
-    const next = openWorkspaceSessionTab(viewRef.current, session, after_tab_key);
+    const next = open(viewRef.current);
     viewRef.current = next;
     setView(next);
     void persist().catch(() => undefined);
     return true;
   }, [persist]);
+  const openSessionTab = useCallback((session: SessionSummary, position?: string | ClosedTabPosition) =>
+    commitOpenTab((view) => openWorkspaceSessionTab(view, session, position)), [commitOpenTab]);
+  const openTaskTab = useCallback((tab: TaskTab, position?: ClosedTabPosition) =>
+    commitOpenTab((view) => openWorkspaceTaskTab(view, tab, position)), [commitOpenTab]);
 
   const replaceView = useCallback((replace: (current: WorkspaceView) => WorkspaceView) => {
     if (!writerRef.current || closingRef.current) throw new LocalizedError("workspace.not_available");
@@ -368,6 +372,7 @@ export function useWorkspace() {
     ...view,
     viewRef,
     openSessionTab,
+    openTaskTab,
     replaceView,
     sshConfigHosts,
     sshConfigWarning,

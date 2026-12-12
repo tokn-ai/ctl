@@ -1678,6 +1678,59 @@ describe("interaction recovery", () => {
 });
 
 describe("connection evidence and transitions", () => {
+  it.each([false, true])("rejects a different workspace session before adopting it (recovery: %s)", async (recover) => {
+    const original_open = api.openAttachment.getMockImplementation()!;
+    const close = vi.fn();
+    const adopt = vi.spyOn(renderer, "adoptSession");
+    if (recover) {
+      vi.useFakeTimers();
+      api.openAttachment.mockRejectedValueOnce({ code: "transport_error", message: "Connection unavailable" });
+    }
+    api.openAttachment.mockImplementationOnce(async (request, on_event, ...rest) => {
+      const response = await original_open(request, on_event, ...rest);
+      const { attachment_id } = response.attached;
+      on_event(checkpoint(attachment_id, "another workspace session"));
+      return { attached: { ...response.attached, session: second }, close };
+    });
+
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first, { exact_session_id: true }); });
+    if (recover) {
+      expect(result.current.state.phase).toBe("retry_wait");
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    }
+
+    expect(result.current.state).toMatchObject({
+      phase: "error", error_code: "session_not_found", attachment_id: null, session: { session_id: first.session_id },
+    });
+    expect(formatText("en", result.current.state.message!)).toBe("Session no longer exists");
+    expect(api.openAttachment).toHaveBeenCalledTimes(recover ? 2 : 1);
+    expect(adopt).not.toHaveBeenCalled();
+    expect(api.acknowledgeAttachmentEvent).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    expect(api.detachAttachment).toHaveBeenCalledExactlyOnceWith({ attachment_id: "attachment-0" });
+    adopt.mockRestore();
+  });
+
+  it("accepts a resolved leaf of the same workspace session and resumes normal migration after attachment", async () => {
+    const original_open = api.openAttachment.getMockImplementation()!;
+    api.openAttachment.mockImplementationOnce(async (...args) => {
+      const response = await original_open(...args);
+      return { ...response, attached: { ...response.attached, session: { ...first, terminal_id: second.terminal_id } } };
+    });
+
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first, { exact_session_id: true }); });
+    expect(result.current.state).toMatchObject({
+      phase: "attached", session: { session_id: first.session_id, terminal_id: second.terminal_id },
+    });
+    expect(api.openAttachment.mock.lastCall?.[0].session).toBe(first.session_id);
+
+    await act(async () => { await result.current.reconnect(); });
+    expect(api.openAttachment.mock.lastCall?.[0].session).toBe(second.terminal_id);
+    expect(result.current.state).toMatchObject({ phase: "attached", session: { session_id: second.session_id } });
+  });
+
   it("resumes the original attachment after transport loss, even without a replay cursor", async () => {
     const { result } = renderHook(() => useAttachment(renderer));
     await act(async () => { await result.current.connect(first); });

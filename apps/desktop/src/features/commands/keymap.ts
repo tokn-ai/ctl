@@ -18,7 +18,7 @@ export function defaultKeybindings(
   platform: ShortcutPlatform,
 ): ReadonlyMap<string, Keybinding> {
   const nativeShift = platform === "other";
-  return new Map([
+  const bindings = new Map<string, Keybinding>([
     [COMMAND_IDS.showPalette, { code: "KeyP", primary: true, shift: true }],
     [COMMAND_IDS.newShell, { code: "KeyN", primary: true, shift: true }],
     [COMMAND_IDS.newTab, { code: "KeyT", primary: true, shift: nativeShift }],
@@ -37,6 +37,10 @@ export function defaultKeybindings(
     ],
     [QUICK_INPUT_IDS.cancel, { code: "Escape", primary: false }],
   ]);
+  if (platform === "macos") {
+    bindings.set(COMMAND_IDS.reopenClosedTab, { code: "KeyT", primary: true, shift: true });
+  }
+  return bindings;
 }
 
 const SPECIAL_KEYS: Readonly<Record<string, string>> = {
@@ -154,7 +158,12 @@ export function resolveKeymap(
     else bindings.delete(override.command_id);
   }
   // These defaults are suggestions when a user has already assigned their keys.
-  for (const id of [COMMAND_IDS.switchTab, COMMAND_IDS.findTerminal, COMMAND_IDS.latestOutput]) {
+  for (const id of [
+    COMMAND_IDS.switchTab,
+    COMMAND_IDS.findTerminal,
+    COMMAND_IDS.latestOutput,
+    COMMAND_IDS.reopenClosedTab,
+  ]) {
     const binding = bindings.get(id);
     if (binding && !seen.has(id) && document.overrides.some(({ keybinding }) =>
       keybinding && formatKeybinding(keybinding, "other") === formatKeybinding(binding, "other"))) {

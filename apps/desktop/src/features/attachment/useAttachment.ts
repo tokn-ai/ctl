@@ -75,11 +75,14 @@ export interface ConnectOptions {
   resize_control?: boolean;
   /** Explicit pane selection. Root opens otherwise resolve the current first leaf. */
   terminal_id?: string;
+  /** Require the selected workspace session until its first attachment succeeds. */
+  exact_session_id?: boolean;
 }
 
 interface ConnectionRequest {
   generation: number;
   session: SessionSummary;
+  required_session_id: string | null;
   resume_from: string | null;
   resume_attachment_id?: string;
   resize_with_window: boolean;
@@ -150,6 +153,7 @@ export function useAttachment(
     publishState(updated);
   }, []);
   const rendererRef = useRef<AttachmentRenderer | null>(renderer);
+  const requiredSessionIdRef = useRef<string | null>(null);
   const activeAttachmentRef = useRef<string | null>(null);
   const resumableAttachmentRef = useRef<string | null>(null);
   const attachmentCanvasRef = useRef<TerminalSize | null>(null);
@@ -943,6 +947,9 @@ export function useAttachment(
           unclaimed_attachment_id = result.attached.attachment_id;
           if (generation !== generationRef.current) return;
           resumableAttachmentRef.current = null;
+          if (request.required_session_id !== null && result.attached.session.session_id !== request.required_session_id) {
+            throw Object.assign(new LocalizedError("shell.session_missing"), { code: "session_not_found" });
+          }
           renderer.adoptSession(result.attached.session);
           if (requestedResume === null || renderer.resumeSequence() === requestedResume) break;
 
@@ -975,6 +982,7 @@ export function useAttachment(
         // Buffered output through that head is raw replay, including on resume.
         initialOutputEndRef.current = result.attached.session.next_sequence;
         activeAttachmentRef.current = result.attached.attachment_id;
+        requiredSessionIdRef.current = null;
         unclaimed_attachment_id = null;
         closeChannelRef.current = result.close;
         inputLeaseOwnedRef.current = result.attached.input_lease.owned_by_client;
@@ -1094,6 +1102,7 @@ export function useAttachment(
       const request = {
         generation,
         session,
+        required_session_id: requiredSessionIdRef.current,
         resume_from: resumeFrom,
         resume_attachment_id: intent === "reconnect" ? resumableAttachmentRef.current ?? undefined : undefined,
         resize_with_window: resizeWithWindow,
@@ -1116,6 +1125,7 @@ export function useAttachment(
       abortManualReconnect();
       connection_attempt.current += 1;
       resetRecovery();
+      requiredSessionIdRef.current = options.exact_session_id ? session.session_id : null;
       const abandoned_attachment_id = resumableAttachmentRef.current;
       resumableAttachmentRef.current = null;
       attachmentCanvasRef.current = null;
@@ -1346,6 +1356,7 @@ export function useAttachment(
       return;
     }
 
+    requiredSessionIdRef.current = null;
     resetRecovery();
     cancelPendingHistory();
     generationRef.current += 1;
@@ -1366,6 +1377,7 @@ export function useAttachment(
   const detach = useCallback(async () => {
     abortManualReconnect();
     resetRecovery();
+    requiredSessionIdRef.current = null;
     const generation = generationRef.current + 1;
     generationRef.current = generation;
     cancelPendingHistory();
@@ -1405,6 +1417,7 @@ export function useAttachment(
   const resetAfterDaemonRestart = useCallback(() => {
     abortManualReconnect();
     resetRecovery();
+    requiredSessionIdRef.current = null;
     cancelPendingHistory();
     generationRef.current += 1;
     openingAbortRef.current?.abort();

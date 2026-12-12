@@ -104,6 +104,7 @@ export function TerminalWorkspaceCanvas({
         on_dismiss={() => { if (session) void on_dismiss(session); }}
         phase={phase}
         hasSession={session !== null}
+        show_welcome={!active_tab && !active}
         has_cached_content={attachment.has_cached_content}
         on_reconnect={attachment.reconnect}
         on_reconnect_interaction={attachment.reconnectOnInteraction}

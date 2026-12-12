@@ -9,6 +9,7 @@ import { useTaskWorkspace } from "../features/tasks/useTaskWorkspace";
 import { TaskSidebar } from "../components/tasks/TaskSidebar";
 import { TaskEditor } from "../components/tasks/TaskEditor";
 import { workspaceTabKey } from "../features/workspace/workspaceModel";
+import { captureClosedWorkspaceTab, rememberClosedWorkspaceTab, type ClosedWorkspaceTab } from "../features/workspace/workspaceTabs";
 import "../components/tasks/tasks.css";
 import {
   useCallback,
@@ -301,6 +302,7 @@ function TerminalWorkbench() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [recent_tabs_open, setRecentTabsOpen] = useState(false);
   const [recent_tab_keys, setRecentTabKeys] = useState<readonly string[]>([]);
+  const [closed_tabs, setClosedTabs] = useState<ClosedWorkspaceTab[]>([]);
   const quick_navigation_origin = useRef<HTMLElement | null>(null);
   const quick_navigation_open = paletteOpen || recent_tabs_open;
   const [importOpen, setImportOpen] = useState(false);
@@ -881,7 +883,7 @@ function TerminalWorkbench() {
   });
 
   const closeTab = useCallback(
-    async (session: SessionSummary, archived = false) => {
+    async (session: SessionSummary, { archived = false, remember = false } = {}) => {
       const daemonEpoch = daemonEpochRef.current;
       if (daemonRestartBlocksInteractions()) {
         return;
@@ -892,6 +894,8 @@ function TerminalWorkbench() {
         return;
       }
 
+      const was_attached = remember && [attachment.state, ...attachment.states].some((state) =>
+        state.phase === "attached" && state.session && sessionKey(state.session) === identity);
       const layout = archived_layouts.current.get(identity);
       await attachment.closeSession(session);
       if (!archived) {
@@ -901,9 +905,11 @@ function TerminalWorkbench() {
         });
       }
       const wasActive = activeTabKeyRef.current === identity;
+      const recently_closed = remember ? captureClosedWorkspaceTab(workspace.viewRef.current, identity, was_attached) : null;
       const closed = closeTerminalTab(tabsRef.current, identity);
       tabsRef.current = closed.tabs;
       setTabs(closed.tabs);
+      if (recently_closed) setClosedTabs((history) => rememberClosedWorkspaceTab(history, recently_closed));
       setTabShellStates((current) => forgetShellState(current, identity));
       if (!wasActive) {
         return;
@@ -925,7 +931,7 @@ function TerminalWorkbench() {
         await attachment.detach();
       }
     },
-    [attachment, daemonRestartBlocksInteractions],
+    [attachment, daemonRestartBlocksInteractions, workspace.viewRef],
   );
 
   const archiveSession = useCallback((session: SessionSummary, reason: string, mode: SessionArchiveMode = "finish", try_daemon = true) =>
@@ -944,7 +950,7 @@ function TerminalWorkbench() {
       refreshGuardRef.current.recordMutation();
       setSessions((current) => removeSession(current, sessionKey(session)));
       setSessionShellStates((current) => forgetShellState(current, sessionKey(session)));
-      await closeTab(session, true);
+      await closeTab(session, { archived: true });
       await persistWorkspace();
     } catch (failure) { notifyFailure(message("shell.close_session_failed"), message("command.category_sessions"), failure); }
     finally { dismissingSessions.current.delete(key); }
@@ -1118,7 +1124,7 @@ function TerminalWorkbench() {
       }
       setDisconnectingSessionKey(identity);
       try {
-        await closeTab(session);
+        await closeTab(session, { remember: true });
       } finally {
         if (isCurrent()) {
           setDisconnectingSessionKey((current) =>
@@ -1157,7 +1163,7 @@ function TerminalWorkbench() {
       attachment.cancelPendingConnection(session);
       refreshGuardRef.current.recordMutation();
       await archiveSession(session, t("shell.removed_from_client"));
-      await closeTab(session, true);
+      await closeTab(session, { archived: true });
       setSessions((current) => removeSession(current, sessionKey(session)));
       setSessionShellStates((current) =>
         forgetShellState(current, sessionKey(session)),
@@ -1223,7 +1229,7 @@ function TerminalWorkbench() {
         });
         setTabShellStates((current) => forgetShellState(current, identity));
         setSessionShellStates((current) => forgetShellState(current, identity));
-        await closeTab(session, true);
+        await closeTab(session, { archived: true });
         // The session is hidden after either an accepted kill or a not-found
         // response, which means another actor already achieved the same result.
       } catch (failure) {
@@ -1548,7 +1554,7 @@ function TerminalWorkbench() {
         enabled: true,
         isEnabled: (args) => args.session_key === undefined || (base.isEnabled?.(args) ?? base.enabled),
         focusTerminalAfterRun: false,
-        run: (args) => args?.session_key === undefined ? taskWorkspace.close(active_task_key) : base.run(args),
+        run: (args) => args?.session_key === undefined ? closeTaskTab(active_task_key) : base.run(args),
       };
     }
     if (
@@ -1640,6 +1646,17 @@ function TerminalWorkbench() {
       if (!paletteOpen) rememberQuickNavigationOrigin();
       setRecentTabsOpen(true);
     },
+  });
+  addCommands({
+    id: COMMAND_IDS.reopenClosedTab,
+    title: message("command.reopen_closed_tab"),
+    category: message("command.category_view"),
+    keywords: ["undo", "restore", "tab"],
+    enabled: reopenCandidate() !== null,
+    keybinding: keybindings.bindings.get(COMMAND_IDS.reopenClosedTab),
+    focusTerminalAfterRun: false,
+    isEnabled: () => reopenCandidate() !== null,
+    run: reopenClosedTab,
   });
   addCommands({
     id: COMMAND_IDS.updateComponents,
@@ -1901,7 +1918,7 @@ function TerminalWorkbench() {
     if (!utility_page) requestAnimationFrame(() => renderer?.focus());
   }
 
-  function canReorderTabs() {
+  function canChangeWorkspaceTabs() {
     return workspace.ready && !workspace.isClosing() && !daemonRestartBlocksInteractions();
   }
 
@@ -1914,18 +1931,73 @@ function TerminalWorkbench() {
   }
 
   function workspaceTabMove(key: string | null, direction: -1 | 1) {
-    if (!key || !canReorderTabs()) return null;
+    if (!key || !canChangeWorkspaceTabs()) return null;
     return tabMovePlacement(openTabOrder(workspace.viewRef.current.tab_order), key, direction);
   }
 
   function moveWorkspaceTab(key: string, placement: TabPlacement) {
-    if (!canReorderTabs()) return;
+    if (!canChangeWorkspaceTabs()) return;
     workspace.update("tab_order", (order) => {
       const open_order = openTabOrder(order);
       const next = reorderTab(open_order, key, placement);
       // A drop on its original slot needs no workspace write.
       return next === open_order ? order : next;
     });
+  }
+
+  function closeTaskTab(key: string) {
+    if (!canChangeWorkspaceTabs()) return;
+    const entry = captureClosedWorkspaceTab(workspace.viewRef.current, key);
+    if (entry?.kind !== "task") return;
+    taskWorkspace.close(key);
+    setClosedTabs((history) => rememberClosedWorkspaceTab(history, entry));
+  }
+
+  function reopenCandidate() {
+    if (!canChangeWorkspaceTabs()) return null;
+    const current = workspace.viewRef.current;
+    const open_keys = new Set(openTabOrder(current.tab_order));
+    for (const entry of closed_tabs) {
+      if (open_keys.has(entry.tab_key)) continue;
+      if (entry.kind === "session") {
+        const session = current.sessions.find((item) => sessionKey(item) === entry.tab_key);
+        if (session && session.status !== "exited" && session.status !== "missing") {
+          return { kind: "session" as const, entry, session };
+        }
+      } else if (current.task_references.some((ref) => ref.host_id === entry.tab.host_id && ref.task_id === entry.tab.task_id)) {
+        return { kind: "task" as const, entry };
+      }
+    }
+    return null;
+  }
+
+  async function reopenClosedTab() {
+    const candidate = reopenCandidate();
+    if (!candidate) return;
+    const { entry } = candidate;
+    const opened = candidate.kind === "session"
+      ? workspace.openSessionTab(candidate.session, entry.position)
+      : taskWorkspace.open(candidate.entry.tab, entry.position);
+    if (!opened) return;
+    setClosedTabs((history) => history.filter((item) => item !== entry));
+    quick_navigation_origin.current = null;
+    setPaletteOpen(false);
+    setUtilityPage(null);
+
+    if (candidate.kind === "session") {
+      const { session } = candidate;
+      tabsRef.current = workspace.viewRef.current.tabs;
+      activeTabKeyRef.current = entry.tab_key;
+      const target = session.target;
+      const can_attach = candidate.entry.was_attached && !hostConnections.isPaused(target) &&
+        (target.kind === "local" || hostConnections.statuses.get(target.host_id ?? "")?.state === "connected");
+      if (can_attach) {
+        await attachment.connect(session, { exact_session_id: true });
+        return;
+      }
+      showSavedShellTab(session);
+    }
+    focusSelectedWorkspaceTab();
   }
 
   function renameCandidate(key = activeTabKeyRef.current) {
@@ -1999,6 +2071,16 @@ function TerminalWorkbench() {
     setUtilityPage(null);
   }
 
+  function showSavedShellTab(session: SessionSummary) {
+    void attachment.detach();
+    renderer?.selectSession(session);
+  }
+
+  function focusSelectedWorkspaceTab() {
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(".terminal-tabs [aria-selected='true']")
+      ?.focus({ preventScroll: true }));
+  }
+
   function selectRecentTab(key: string) {
     if (workspace.isClosing() || daemonRestartBlocksInteractions()) {
       dismissRecentTabs();
@@ -2018,13 +2100,9 @@ function TerminalWorkbench() {
       setPaneFocusRequest({ session_key: key, terminal_id: null });
       return;
     }
-    if (shell) {
-      void attachment.detach();
-      renderer?.selectSession(shell);
-    }
+    if (shell) showSavedShellTab(shell);
     setPaneFocusRequest(null);
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(".terminal-tabs [aria-selected='true']")
-      ?.focus({ preventScroll: true }));
+    focusSelectedWorkspaceTab();
   }
 
   return (
@@ -2178,14 +2256,14 @@ function TerminalWorkbench() {
                 tasks={taskWorkspace.tasks}
                 tab_order={workspace.tab_order}
                 unseen_output_keys={unseen_output_keys}
-                on_reorder={canReorderTabs()
+                on_reorder={canChangeWorkspaceTabs()
                   ? (key, anchor_key, side) => moveWorkspaceTab(key, { anchor_key, side })
                   : undefined}
                 on_open_task={(tab) => {
                   setUtilityPage(null);
                   taskWorkspace.open(tab);
                 }}
-                on_close_task={taskWorkspace.close}
+                on_close_task={closeTaskTab}
                 shellStates={displayedTabShellStates}
                 session_layouts={session_layouts.layouts}
                 activeSessionKey={activeTabKey}

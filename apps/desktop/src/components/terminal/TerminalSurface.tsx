@@ -30,6 +30,7 @@ interface TerminalSurfaceProps {
   retry_paused?: boolean;
   interaction_enabled?: boolean;
   hasSession: boolean;
+  show_welcome?: boolean;
   has_cached_content: boolean;
   onInput(data: Uint8Array): void;
   onReady(renderer: XtermRenderer | null): void;
@@ -48,6 +49,7 @@ export function TerminalSurface({
   retry_paused = false,
   interaction_enabled = true,
   hasSession,
+  show_welcome = true,
   has_cached_content,
   onInput,
   onReady,
@@ -180,7 +182,7 @@ export function TerminalSurface({
         state={{ session: connection_state?.session ?? null, error_code: connection_state?.error_code ?? null, phase, message: reconnect_error ?? null }}
         on_reconnect={on_reconnect ? () => requestReconnect(on_reconnect) : undefined}
         reconnect_available={reconnect_available} interaction_enabled={interaction_enabled} retry_paused={retry_paused} />}
-      {!hasSession && phase === "idle" ? (
+      {show_welcome && !hasSession && phase === "idle" ? (
         <div className="terminal-placeholder">
           <span className="terminal-mark"><Icon name="terminal" size={64} /></span>
           <h2>{t("session.welcome")}</h2>

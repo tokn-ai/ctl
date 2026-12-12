@@ -15,6 +15,7 @@
   "session.rename",
   "session.new_shell",
   "tab.new_shell_here",
+  "tab.reopen_closed",
   "session.refresh",
   "tab.switch",
   "tab.next",

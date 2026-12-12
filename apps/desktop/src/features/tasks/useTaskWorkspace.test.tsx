@@ -8,8 +8,9 @@ import { TaskSidebar } from "../../components/tasks/TaskSidebar";
 import { TaskEditor } from "../../components/tasks/TaskEditor";
 import userEvent from "@testing-library/user-event";
 import { emptyWorkspaceView, type WorkspaceView } from "../workspace/workspaceModel";
+import { openWorkspaceTaskTab } from "../workspace/workspaceTabs";
 import type { useWorkspace } from "../workspace/useWorkspace";
-import type { ManagedTask, TaskDefinition, TaskDefinitionCatalog, TaskDefinitionScope, TaskRequest } from "../../lib/types";
+import type { ManagedTask, TaskDefinition, TaskDefinitionCatalog, TaskDefinitionScope, TaskRequest, TaskTab } from "../../lib/types";
 import { NotificationProvider } from "../notifications/NotificationContext";
 import { NotificationStore } from "../notifications/NotificationStore";
 const api = vi.hoisted(() => ({ taskRequest: vi.fn(), loadTaskDefinitions: vi.fn(), saveTaskDefinition: vi.fn(), removeTaskDefinition: vi.fn(), restartTaskDaemon: vi.fn() }));
@@ -28,6 +29,11 @@ function useTestWorkspace(initial: WorkspaceView, persist_failure?: Error) {
   }
   const workspace = {
     ...view, viewRef, ready: true, update,
+    openTaskTab: (tab: TaskTab) => {
+      viewRef.current = openWorkspaceTaskTab(viewRef.current, tab);
+      setView(viewRef.current);
+      return true;
+    },
     persist: async () => {
       persisted.current.push(viewRef.current);
       if (persist_failure) throw persist_failure;

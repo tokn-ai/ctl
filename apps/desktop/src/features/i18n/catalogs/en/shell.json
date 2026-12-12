@@ -56,6 +56,7 @@
   "command.palette_close": "Close Command Palette",
   "command.palette_run": "Run Selected Command",
   "command.previous_tab": "Switch to Previous Tab",
+  "command.reopen_closed_tab": "Reopen Closed Tab",
   "command.reconnect_active": "Reconnect to Active Session",
   "command.reconnect_session": "Reconnect to {v1}",
   "command.refresh_busy": "The session list is already refreshing.",

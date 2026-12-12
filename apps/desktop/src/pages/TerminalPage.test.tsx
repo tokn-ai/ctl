@@ -3605,6 +3605,58 @@ describe("workspace-backed terminal page", () => {
     ]);
   });
 
+  it("reopens closed task and shell tabs in reverse order with their original identities", async () => {
+    const { source, saved } = newTabWorkspace();
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    const waitForReopen = (enabled: boolean) => waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(
+      expect.arrayContaining([expect.objectContaining({ command_id: COMMAND_IDS.reopenClosedTab, enabled })]),
+      expect.objectContaining({ commands: "Commands" }),
+    ));
+    await waitForReopen(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close source tab" }));
+    await waitForReopen(true);
+    expect(screen.queryByRole("tab", { name: "source on local" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close Saved task tab" }));
+    expect(screen.queryByRole("tab", { name: "Saved task on Local" })).toBeNull();
+
+    attachment.connect.mockClear();
+    nativeCommand(COMMAND_IDS.reopenClosedTab);
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    expect(screen.queryByRole("tab", { name: "source on local" })).toBeNull();
+    expect(attachment.connect).not.toHaveBeenCalled();
+
+    nativeCommand(COMMAND_IDS.reopenClosedTab);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual([
+      "first on local", "source on local", "Saved task on Local", "last on local",
+    ]);
+    expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ session_id: source.session_id }), { exact_session_id: true });
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall![1].tabs).toEqual(saved.document.tabs));
+    await waitForReopen(false);
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(api.taskRequest.mock.calls.every(([request]) => request.type === "list_tasks")).toBe(true);
+  });
+
+  it("reopens a saved remote tab without opening an SSH connection", async () => {
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    render(<TerminalPage />);
+    const remote = await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    fireEvent.click(screen.getByRole("button", { name: "Close remembered tab" }));
+    await waitFor(() => expect(remote.isConnected).toBe(false));
+    await waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
+      expect.objectContaining({ command_id: COMMAND_IDS.reopenClosedTab, enabled: true }),
+    ]), expect.objectContaining({ commands: "Commands" })));
+
+    nativeCommand(COMMAND_IDS.reopenClosedTab);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    expect(screen.getByRole("button", { name: "Connect host" })).toBeTruthy();
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+  });
+
   it("marks background shell and interactive task output until each tab is viewed or closed", async () => {
     const { source } = newTabWorkspace();
     const task: ManagedTask = {

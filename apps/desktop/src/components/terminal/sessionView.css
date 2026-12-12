@@ -55,7 +55,6 @@
 .view-divider-handle[data-vertical="true"] { cursor: col-resize; }
 .view-divider-handle::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--border-subtle, #333); }
 .view-divider-handle[data-vertical="true"]::after { top: 0; bottom: 0; left: 50%; width: 1px; height: auto; }
-.view-divider-handle[aria-disabled="false"]:is(:hover, :focus, [data-active="true"])::after { background: var(--accent-strong); }
 .view-divider-handle[aria-disabled="true"] { cursor: default; }
 .view-divider-hint {
   position: absolute;
@@ -79,4 +78,4 @@
 .view-divider-hint span { display: block; margin-top: 2px; color: var(--muted); }
 .view-divider-handle:hover + .view-divider-hint { visibility: visible; transition: visibility 0s 450ms; }
 .view-divider-handle:focus + .view-divider-hint { visibility: visible; transition: none; }
-.view-divider-preview { position: absolute; z-index: 4; pointer-events: none; background: var(--accent, #7897c5); }
+.view-divider-preview { position: absolute; z-index: 4; pointer-events: none; background: var(--muted); }

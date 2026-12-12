@@ -151,6 +151,50 @@ button {
   background: var(--surface-0);
 }
 
+/* The whole divider stays draggable. Reserve full-length lines for drag previews. */
+.resize-handle {
+  --grip-length: 32px;
+  --grip-color: var(--muted);
+}
+
+.resize-handle:focus {
+  --grip-length: 48px;
+  --grip-color: var(--text);
+}
+
+.resize-handle:not([aria-disabled="true"]):is(:hover, :focus, [data-active="true"])::before {
+  content: "";
+}
+
+.resize-handle::before {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(var(--grip-length), 90%);
+  height: 5px;
+  box-sizing: border-box;
+  border: 1px solid var(--surface-0);
+  border-radius: 3px;
+  background: var(--grip-color);
+  pointer-events: none;
+}
+
+.resize-handle[aria-orientation="vertical"]::before {
+  width: 5px;
+  height: min(var(--grip-length), 90%);
+}
+
+@media (forced-colors: active) {
+  .resize-handle::before, .workspace-sidebar .sidebar-resize-guide, .view-divider-layer .view-divider-preview {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-color: Canvas;
+  }
+  .sidebar-resize-guide span { forced-color-adjust: auto; }
+}
+
 svg {
   flex-shrink: 0;
 }

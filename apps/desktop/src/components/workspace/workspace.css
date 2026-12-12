@@ -34,22 +34,13 @@
   outline: none;
 }
 
-.sidebar-divider:is(:hover, :focus-visible)::after,
 .sidebar-resize-guide {
   position: absolute;
+  z-index: 11;
   inset-block: 0;
   width: 2px;
-  background: var(--accent-strong);
+  background: var(--muted);
   pointer-events: none;
-}
-
-.sidebar-divider:is(:hover, :focus-visible)::after {
-  content: "";
-  right: 0;
-}
-
-.sidebar-resize-guide {
-  z-index: 11;
 }
 
 .sidebar-resize-guide span {
@@ -59,7 +50,7 @@
   transform: translateY(-50%);
   padding: 4px 8px;
   background: var(--surface-2);
-  border: 1px solid var(--accent);
+  border: 1px solid var(--notification-border);
   border-radius: 4px;
   color: var(--text);
   font-size: 12px;

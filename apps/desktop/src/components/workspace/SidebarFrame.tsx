@@ -95,7 +95,7 @@ function SidebarDivider({ width, limit, commit }: { width: number; limit: number
   const position = drag ? preview : width;
   return <>
     <div
-      className="sidebar-divider"
+      className="sidebar-divider resize-handle"
       role="separator"
       tabIndex={0}
       data-local-shortcuts=""

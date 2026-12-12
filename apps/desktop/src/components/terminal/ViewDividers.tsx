@@ -34,7 +34,7 @@ export function ViewDividers(props: Props) {
     const center_x = (divider.left + (divider.vertical ? 0 : divider.length / 2)) * cell.width;
     const center_y = (divider.top + (divider.vertical ? divider.length / 2 : 0)) * cell.height;
     return <div className="view-divider-layer" key={divider.path}>
-      <div {...handlers(divider)} className="view-divider-handle" data-divider-path={divider.path}
+      <div {...handlers(divider)} className="view-divider-handle resize-handle" data-divider-path={divider.path}
         data-vertical={divider.vertical} data-active={active} role="separator"
         aria-label={t("session.resize_divider", { index: index + 1 })} aria-orientation={divider.vertical ? "vertical" : "horizontal"}
         aria-valuenow={position} aria-valuemin={0} aria-valuemax={extent - 1}

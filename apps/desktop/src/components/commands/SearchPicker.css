@@ -74,7 +74,7 @@
   border-color: var(--accent);
 }
 
-.search-picker .command-palette-option:hover:not(.selected) {
+.search-picker .command-palette-option:enabled:hover:not(.selected) {
   background: var(--surface-1);
 }
 

@@ -298,7 +298,8 @@ describe("explicit discovery", () => {
     const user = userEvent.setup();
     renderFlow({ hosts: [host] });
     await user.click(screen.getByRole("option", { name: "remote" }));
-    expect(document.activeElement).toBe(screen.getByRole("option", { name: /Office.*Preferred/ }));
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Filter connection methods" }));
+    expect(screen.getByRole("option", { name: /Office.*Preferred/, selected: true })).toBeTruthy();
     expect(probeSshHost).not.toHaveBeenCalled();
     expect(list).not.toHaveBeenCalled();
     await user.click(screen.getByRole("option", { name: /Home/ }));

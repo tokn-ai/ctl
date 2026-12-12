@@ -3239,9 +3239,11 @@ describe("workspace-backed terminal page", () => {
     fireEvent.click(screen.getByRole("option", { name: "Build server" }));
     const preferredOption = screen.getByRole("option", { name: /VPN/ });
     expect(preferredOption.getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(preferredOption);
+    const methodSearch = screen.getByRole("combobox", { name: "Filter connection methods" });
+    expect(document.activeElement).toBe(methodSearch);
+    expect(methodSearch.getAttribute("aria-activedescendant")).toBe(preferredOption.id);
     expect(api.probeSshHost).not.toHaveBeenCalled();
-    if (preferred) fireEvent.keyDown(preferredOption, { key: "Enter", code: "Enter" });
+    if (preferred) fireEvent.keyDown(methodSearch, { key: "Enter", code: "Enter" });
     else fireEvent.click(screen.getByRole("option", { name: /^SSH/ }));
     const expected = {
       kind: "ssh", host_id: "test-id", host_name: "Build server", method_id: preferred ? "vpn" : "default",

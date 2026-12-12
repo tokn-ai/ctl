@@ -295,7 +295,8 @@ describe("new-shell quick-input flow", () => {
     await user.type(screen.getByLabelText("Working directory"), "/work/project{Enter}");
     expect(probeSshHost).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(screen.getByRole("option", { name: /Office.*Preferred/ }));
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Filter connection methods" }));
+    expect(screen.getByRole("option", { name: /Office.*Preferred/, selected: true })).toBeTruthy();
     await user.click(screen.getByRole("option", { name: /Home/ }));
     await waitFor(() => expect(close).toHaveBeenCalledOnce());
     expect(create).toHaveBeenCalledExactlyOnceWith({

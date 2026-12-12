@@ -692,6 +692,7 @@
   "tabs.status_saved": "已保存",
   "tabs.title": "{title} · {host}",
   "tabs.unseen_output": "未查看的输出",
+  "tabs.unseen_count": "{count, plural, other {# 个标签页有未查看的输出}}",
   "tabs.scroll_left": "向左滚动标签栏",
   "tabs.scroll_right": "向右滚动标签栏",
   "tabs.active_left": "当前标签页在左侧",

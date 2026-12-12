@@ -4345,6 +4345,29 @@ describe("workspace-backed terminal page", () => {
     expect(api.probeSshHost).not.toHaveBeenCalled();
   });
 
+  it("lets the user reach a single tab with unseen output behind About", async () => {
+    const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
+    const key = sessionKey(session);
+    Object.assign(attachment.state, { phase: "attached", session });
+    attachment.session_keys.add(key);
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: "Switch tab" });
+    expect(button.disabled).toBe(true);
+    nativeCommand(COMMAND_IDS.about);
+    await screen.findByRole("heading", { name: "About ctmux" });
+    act(() => attachment.on_live_output!(key));
+    expect(button.getAttribute("aria-description")).toBe("1 tab with unseen output");
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole("option", { name: /remembered .*Unseen output/ }));
+    expect(screen.queryByRole("heading", { name: "About ctmux" })).toBeNull();
+    expect(button.disabled).toBe(true);
+    expect(button.hasAttribute("aria-description")).toBe(false);
+    expect(attachment.selectExisting).toHaveBeenCalledWith(key);
+    expectNoSshActivation();
+  });
+
   it("marks background shell and interactive task output until each tab is viewed or closed", async () => {
     const { source, task_session } = interactiveTaskWorkspace();
     render(<TerminalPage />);
@@ -4354,11 +4377,14 @@ describe("workspace-backed terminal page", () => {
     const key = (session_id: string) => sessionKey({ target: { kind: "local" }, session_id });
     const marked = (tab: HTMLElement) => tab.closest("[data-unseen-output]") !== null;
     const emit = (session_key: string) => act(() => attachment.on_live_output!(session_key));
+    const button = screen.getByRole("button", { name: "Switch tab" });
 
     const previous_writes = api.updateWorkspace.mock.calls.length;
     emit(sessionKey(source));
     emit(key("first"));
+    emit(key("first"));
     emit(sessionKey(task_session));
+    expect(button.getAttribute("aria-description")).toBe("2 tabs with unseen output");
     expect(marked(selected)).toBe(false);
     expect(marked(first)).toBe(true);
     expect(marked(build)).toBe(true);
@@ -4370,11 +4396,13 @@ describe("workspace-backed terminal page", () => {
     expect(marked(first)).toBe(true);
     emit(sessionKey(task_session));
     expect(marked(build)).toBe(false);
+    expect(button.getAttribute("aria-description")).toBe("1 tab with unseen output");
 
     fireEvent.click(screen.getByRole("button", { name: "Close first tab" }));
     await waitFor(() => expect(first.isConnected).toBe(false));
     expect(build.getAttribute("aria-selected")).toBe("true");
     emit(key("first"));
+    expect(button.hasAttribute("aria-description")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: / — first$/ }));
     expect(marked(await screen.findByRole("tab", { name: "first on local", selected: true }))).toBe(false);
   });

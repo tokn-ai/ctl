@@ -40,9 +40,14 @@ export function WorkspaceTabs({
   execute_command,
   ...terminal_tabs
 }: WorkspaceTabsProps) {
-  const { t } = useLocale();
+  const { t, intl } = useLocale();
   const sidebar_label = sidebar_visible ? t("shell.hide_sidebar") : t("shell.show_sidebar");
   const switch_tab_label = t("tabs.switcher_title");
+  const switch_hint = switch_tab_shortcut_label
+    ? t("tabs.switcher_shortcut", { title: switch_tab_label, shortcut: switch_tab_shortcut_label })
+    : switch_tab_label;
+  const unseen = terminal_tabs.unseen_output_keys?.size ?? 0;
+  const activity = unseen ? t("tabs.unseen_count", { count: unseen }) : undefined;
   const extra_tabs = useMemo(() => task_tabs.map((tab) => {
     const task = managedTaskFor(tasks, tab);
     return {
@@ -75,16 +80,18 @@ export function WorkspaceTabs({
     trailing_actions={<>
       <button
         type="button"
-        className="terminal-tab-new"
+        className="terminal-tab-new terminal-tab-switch"
         aria-label={switch_tab_label}
-        title={switch_tab_shortcut_label
-          ? t("tabs.switcher_shortcut", { title: switch_tab_label, shortcut: switch_tab_shortcut_label })
-          : switch_tab_label}
+        aria-description={activity}
+        title={activity ? `${switch_hint}\n${activity}` : switch_hint}
         aria-haspopup="dialog"
         disabled={!can_switch_tab}
         onClick={() => execute_command(COMMAND_IDS.switchTab)}
       >
         <Icon name="search" />
+        {unseen > 0 && (
+          <span className="terminal-tab-count" aria-hidden="true">{unseen > 9 ? "9+" : intl.formatNumber(unseen)}</span>
+        )}
       </button>
       <button
         type="button"

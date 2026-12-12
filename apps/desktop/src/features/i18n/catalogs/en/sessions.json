@@ -692,6 +692,7 @@
   "tabs.status_saved": "Saved",
   "tabs.title": "{title} · {host}",
   "tabs.unseen_output": "Unseen output",
+  "tabs.unseen_count": "{count, plural, one {# tab with unseen output} other {# tabs with unseen output}}",
   "tabs.scroll_left": "Scroll tabs left",
   "tabs.scroll_right": "Scroll tabs right",
   "tabs.active_left": "Active tab is to the left",

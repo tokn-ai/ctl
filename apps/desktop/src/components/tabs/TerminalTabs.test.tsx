@@ -449,7 +449,7 @@ it("marks unseen output on the exact shell and task tabs without announcing it l
       task_tabs={[task]}
       sidebar_visible
       palette_shortcut_label=""
-      switch_tab_shortcut_label=""
+      switch_tab_shortcut_label="Ctrl+Shift+O"
       can_switch_tab
       canCreate
       on_browse={vi.fn()}
@@ -462,6 +462,10 @@ it("marks unseen output on the exact shell and task tabs without announcing it l
   }
 
   const mounted = render(strip(new Set([sessionKey(remote), workspaceTabKey(task)])));
+  const button = screen.getByRole("button", { name: "Switch tab" });
+  expect(button.textContent).toBe("2");
+  expect(button.getAttribute("aria-description")).toBe("2 tabs with unseen output");
+  expect(button.title).toBe("Switch tab (Ctrl+Shift+O)\n2 tabs with unseen output");
   const local_tab = screen.getByRole("tab", { name: "shell on local", selected: true });
   const remote_tab = screen.getByRole("tab", { name: "shell on Builder", selected: false });
   const task_tab = screen.getByRole("tab", { name: "Saved task on Local", selected: false });
@@ -474,7 +478,19 @@ it("marks unseen output on the exact shell and task tabs without announcing it l
   expect(task_tab.querySelector(".task-state-dot")).not.toBeNull();
   expect(screen.getByRole("status").textContent).toBe("");
 
+  mounted.rerender(strip(new Set([workspaceTabKey(task)])));
+  expect(button.textContent).toBe("1");
+  expect(button.getAttribute("aria-description")).toBe("1 tab with unseen output");
+
+  mounted.rerender(strip(new Set(Array.from({ length: 27 }, (_, i) => String(i)))));
+  expect(button.textContent).toBe("9+");
+  expect(button.getAttribute("aria-description")).toBe("27 tabs with unseen output");
+  expect(button.title).toContain("27 tabs with unseen output");
+
   mounted.rerender(strip(new Set()));
+  expect(button.textContent).toBe("");
+  expect(button.hasAttribute("aria-description")).toBe(false);
+  expect(button.title).toBe("Switch tab (Ctrl+Shift+O)");
   expect(screen.getByRole("tab", { name: "shell on Builder" })).toBe(remote_tab);
   expect(remote_tab.parentElement?.hasAttribute("data-unseen-output")).toBe(false);
   expect(remote_tab.getAttribute("aria-description")).not.toContain("Unseen output");

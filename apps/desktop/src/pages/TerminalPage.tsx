@@ -1683,8 +1683,9 @@ function TerminalWorkbench() {
       }
     },
   });
+  // A utility page can hide even a single tab with fresh output.
   const can_switch_tab = workspace.ready && !workspace.closing &&
-    !daemonRestartBlocksInteractions() && tabs.length + workspace.task_tabs.length > 1;
+    !daemonRestartBlocksInteractions() && open_tab_keys.size > (utility_page ? 0 : 1);
   addCommands({
     id: COMMAND_IDS.switchTab,
     category: message("command.category_view"),

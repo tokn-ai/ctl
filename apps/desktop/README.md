@@ -717,7 +717,9 @@ One workspace footer shows the selected host and actionable connection/history
 warnings. Its controls open session details, diagnostics, pane actions, and layout
 settings on demand. Input control follows the focused pane and remains independent
 of resize ownership. Read-only panes retain a visible label. Popovers close on
-Escape or outside interaction. Routine metrics and repeated host labels are kept
+Escape or outside interaction. Click the focused pane’s folder in the footer to
+copy its full path and keep typing in the terminal. When only the display name
+is available, the folder is plain text. Routine metrics and repeated host labels are kept
 out of the terminal and tab strip. The native window title is the only title bar.
 Hover a session or focus it with the keyboard to see its **…** menu.
 **Rename session…** changes its name on the host for everyone. You can rename

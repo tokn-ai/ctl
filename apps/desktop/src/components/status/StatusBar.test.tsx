@@ -35,6 +35,67 @@ function setup(overrides: Partial<AttachmentViewState> = {}) {
   return { user, write, state, rerender, trigger, open };
 }
 
+it("copies the full folder path from the status bar without moving focus or opening details", async () => {
+  const { user, write, trigger } = setup();
+  trigger.focus();
+  const folder = screen.getByRole("button", { name: /Copy folder path/ });
+  expect(folder.textContent).toContain("~/Release notes");
+  await user.click(folder);
+  expect(write).toHaveBeenCalledExactlyOnceWith(shell.cwd);
+  expect(document.activeElement).toBe(trigger);
+  expect(screen.queryByRole("group", { name: "Session details" })).toBeNull();
+  expect(screen.getByText(/Copied/)).toBeTruthy();
+});
+
+it("uses the focused split's path for keyboard copy and ignores a late result from the previous folder", async () => {
+  const { user, write, state, rerender } = setup();
+  let finish!: () => void;
+  write.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+  await user.click(screen.getByRole("button", { name: /Copy folder path/ }));
+  const secondary = {
+    phase: "attached", history_gap: false, history_loading: false,
+    input_lease: { held: true, owned_by_client: false }, size: null,
+  } as const;
+  const focused = { ...state, shell_state: { ...shell, cwd: "/work/tests", cwd_display: "~/tests" } };
+  rerender(<StatusBar state={focused} secondary={secondary} focus_session_name="Build" />);
+  await act(async () => finish());
+  expect(screen.queryByText(/Copied/)).toBeNull();
+  const folder = screen.getByRole("button", { name: /Copy folder path/ });
+  expect(folder.textContent).toContain("~/tests");
+  folder.focus();
+  await user.keyboard("{Enter}");
+  expect(write.mock.calls).toEqual([[shell.cwd], ["/work/tests"]]);
+  expect(document.activeElement).toBe(folder);
+  expect(screen.getByText(/Copied/)).toBeTruthy();
+  rerender(<StatusBar state={focused} secondary={{ ...secondary, phase: "disconnected" }} />);
+  expect(screen.queryByRole("button", { name: /Copy folder path/ })).toBeNull();
+  expect(screen.queryByText(/Copied/)).toBeNull();
+});
+
+it("keeps copy confirmation in the pane that requested it even when the next pane shares its path", async () => {
+  const { user, write, state, rerender } = setup();
+  let finish!: () => void;
+  write.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+  rerender(<StatusBar state={state} focused_terminal_id="left" />);
+  await user.click(screen.getByRole("button", { name: "Copy folder path" }));
+  rerender(<StatusBar state={state} focused_terminal_id="right" />);
+  await act(async () => finish());
+  expect(screen.queryByText("Copied")).toBeNull();
+  expect(write).toHaveBeenCalledExactlyOnceWith(shell.cwd);
+});
+
+it("reports clipboard failures directly in the status bar", async () => {
+  const { user, write } = setup();
+  const folder = screen.getByRole("button", { name: /Copy folder path/ });
+  write.mockRejectedValueOnce(new Error("Denied"));
+  await user.click(folder);
+  expect(screen.getByText(/Could not copy/)).toBeTruthy();
+  vi.stubGlobal("navigator", { clipboard: undefined });
+  await user.click(folder);
+  expect(screen.getByText(/unavailable/i)).toBeTruthy();
+  expect(write).toHaveBeenCalledOnce();
+});
+
 it("shows the display folder and copies the exact path and command only on request", async () => {
   const { user, write, trigger, open } = setup();
   const details = await open();
@@ -53,6 +114,8 @@ it("shows the display folder and copies the exact path and command only on reque
 
 it("hides commands while editing and never offers a display-only folder for copying", async () => {
   const { open } = setup({ shell_state: { ...shell, prompt_phase: "editing", cwd: null } });
+  expect(screen.getByTitle("~/Release notes")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Copy folder path/ })).toBeNull();
   const details = await open();
   expect(details.queryByText(/cargo test/)).toBeNull();
   expect(details.queryByRole("button", { name: "Copy command" })).toBeNull();

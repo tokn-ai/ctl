@@ -154,12 +154,57 @@
 }
 
 .status-session-location {
+  position: relative;
   display: flex;
   min-width: 0;
   align-items: center;
   gap: 5px;
   padding-inline-end: 10px;
   line-height: 1.4;
+}
+
+.status-session-location > svg {
+  flex: none;
+}
+
+.status-session-location > * {
+  pointer-events: none;
+}
+
+.status-session .status-session-location:focus-visible {
+  outline-color: var(--muted);
+}
+
+.status-session-location:not(:hover, :focus-visible) .status-folder-copy,
+.status-session-location:is(:hover, :focus-visible) .status-folder-icon {
+  display: none;
+}
+
+.status-folder-copied {
+  color: var(--success);
+}
+
+/* Announce success alongside the checkmark. Give failures room above the bar. */
+.status-folder-feedback {
+  position: absolute;
+  inset-inline-start: 0;
+  bottom: calc(100% + 6px);
+}
+
+.status-folder-feedback[data-copied] {
+  clip-path: inset(50%);
+}
+
+.status-folder-feedback:not([data-copied]):not(:empty) {
+  width: max-content;
+  max-width: min(220px, 60vw);
+  padding: 6px 9px;
+  line-height: 1.4;
+  text-align: start;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--warning);
+  background: var(--surface-2);
 }
 
 /* Clip long parent names one character at a time here so the ellipsis
@@ -258,7 +303,7 @@
 }
 
 @container status-context (max-width: 125px) {
-  .status-session-location,
+  .status-session .status-session-location,
   .status-session-name { display: none; }
 }
 

@@ -2546,6 +2546,7 @@ function TerminalWorkbench() {
             details_shortcut={shortcutLabel(COMMAND_IDS.sessionDetails)}
             state={{ ...resize_display_state, shell_state: status_shell }}
             secondary={secondary}
+            focused_terminal_id={focused_pane?.terminal_id}
             show_terminal={show_terminal}
             focus_session_name={focus_mode ? activeTab?.name : undefined}
             context_label={utility_page === "about" ? t("command.category_about")

@@ -10,12 +10,19 @@ interface StatusItem {
   tone: "normal" | "warning" | "danger";
 }
 
+export interface StatusField {
+  name: string;
+  value: string;
+  copy_label: string;
+  raw: string | null;
+}
+
 export interface StatusGroups {
-  current_directory: string | null;
+  current_directory: StatusField | null;
   current_size: StatusItem | null;
   activity: StatusItem | null;
   alerts: StatusItem[];
-  fields: { name: string; value: string; copy_label: string; raw: string | null }[];
+  fields: StatusField[];
   rows: StatusItem[];
 }
 
@@ -74,14 +81,14 @@ export function createStatusGroups(state: AttachmentViewState, locale: Locale = 
   }
 
   let activity = null;
-  const directory = shell ? displayWorkingDirectory(shell) || shell.cwd : null;
+  const path = shell && (displayWorkingDirectory(shell) || shell.cwd);
+  const directory = shell && path ? {
+    name: t("new_shell.working_directory"), value: path, copy_label: t("status.copy_folder"), raw: shell.cwd,
+  } : null;
   if (shell) {
     activity = live ? promptStatus(shell.prompt_phase, t)
       : item("activity", t("status_detail.last_known"), t("status_detail.last_known_hint"), "warning");
-    if (directory) fields.push({
-      name: t("new_shell.working_directory"), value: directory,
-      copy_label: t("status.copy_folder"), raw: shell.cwd,
-    });
+    if (directory) fields.push(directory);
     // A shell may retain its last command while it is editing the next one.
     if (live && shell.prompt_phase === "running" && shell.running_command?.trim()) {
       fields.push({ name: t("status.command"), value: shell.running_command,

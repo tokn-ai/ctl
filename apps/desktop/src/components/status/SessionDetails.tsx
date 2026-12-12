@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useStatusCopy } from "./useStatusCopy";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { Icon } from "../ui/Icon";
 import type { StatusGroups } from "./statusItems";
@@ -10,35 +10,10 @@ interface Props {
   groups: StatusGroups;
 }
 
-type Field = StatusGroups["fields"][number];
-type CopyResult = "status.copied" | "status.copy_failed" | "session.clipboard_unavailable";
-
 export function SessionDetails({ host, name, groups }: Props) {
   const { t } = useLocale();
   const { activity, fields, rows, alerts } = groups;
-  const [feedback, setFeedback] = useState<{ field: Field; result: CopyResult } | null>(null);
-  const request = useRef(0);
-  useEffect(() => {
-    if (!feedback) return;
-    const timer = window.setTimeout(() => setFeedback(null), 2500);
-    return () => window.clearTimeout(timer);
-  }, [feedback]);
-
-  async function copy(field: Field) {
-    if (!field.raw) return;
-    const generation = ++request.current;
-    setFeedback(null);
-    let result: CopyResult = "session.clipboard_unavailable";
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(field.raw);
-        result = "status.copied";
-      }
-    } catch {
-      result = "status.copy_failed";
-    }
-    if (request.current === generation) setFeedback({ field, result });
-  }
+  const { copy, resultFor } = useStatusCopy();
 
   if (!activity && !alerts.length && !fields.length && !rows.length) {
     return <span>{t("status.no_active_session")}</span>;
@@ -56,7 +31,7 @@ export function SessionDetails({ host, name, groups }: Props) {
       {alerts.map((alert) => <p key={alert.key} className={`status-tone-${alert.tone}`}>{alert.title}</p>)}
       {fields.length > 0 && <dl className="status-detail-fields">
         {fields.map((field) => {
-          const current = feedback?.field.name === field.name && feedback.field.raw === field.raw ? feedback.result : null;
+          const current = resultFor(field);
           return (
             <div key={field.name}>
               <dt>

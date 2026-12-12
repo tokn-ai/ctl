@@ -8,12 +8,44 @@ import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { Icon } from "../ui/Icon";
 import { TerminalStatistics } from "./TerminalStatistics";
 import { SessionDetails } from "./SessionDetails";
-import { createStatusGroups } from "./statusItems";
+import { createStatusGroups, type StatusField } from "./statusItems";
+import { useStatusCopy } from "./useStatusCopy";
 import "./StatusBar.css";
+
+function StatusFolder({ folder }: { folder: StatusField }) {
+  const { t } = useLocale();
+  const { copy, resultFor } = useStatusCopy();
+  const label = <DirectoryLabel class_name="status-session-folder" directory={folder.value} />;
+  if (!folder.raw) {
+    return <span className="status-session-location"><Icon name="folder" size={15} />{label}</span>;
+  }
+  const result = resultFor(folder);
+  const copied = result === "status.copied";
+  return (
+    <button type="button" className="status-session-location"
+      aria-label={folder.copy_label} aria-description={folder.raw}
+      title={`${folder.copy_label}\n${folder.raw}`}
+      onMouseDown={(event) => {
+        // A pointer copy should leave typing in the focused terminal.
+        if (event.button === 0) event.preventDefault();
+      }}
+      onClick={() => void copy(folder)}>
+      {copied ? <Icon name="check" class_name="status-folder-copied" size={15} /> : <>
+        <Icon name="folder" class_name="status-folder-icon" size={15} />
+        <Icon name="copy" class_name="status-folder-copy" size={15} />
+      </>}
+      {label}
+      <span className="status-folder-feedback" aria-live="polite" data-copied={copied || undefined}>
+        {result && t(result)}
+      </span>
+    </button>
+  );
+}
 
 interface StatusBarProps {
   state: AttachmentViewState;
   secondary?: PaneStatus;
+  focused_terminal_id?: string;
   details_ref?: Ref<ControlPopoverHandle>;
   details_shortcut?: string;
   children?: ReactNode;
@@ -24,7 +56,8 @@ interface StatusBarProps {
 }
 
 export function StatusBar({
-  state, secondary, details_ref, details_shortcut, children, show_terminal = true, context_label, focus_session_name, inert,
+  state, secondary, focused_terminal_id, details_ref, details_shortcut, children,
+  show_terminal = true, context_label, focus_session_name, inert,
 }: StatusBarProps) {
   const { t, locale } = useLocale();
   const groups = show_terminal ? createStatusGroups(state, locale, secondary) : null;
@@ -48,10 +81,7 @@ export function StatusBar({
           </ControlPopover> : <span className="status-item">{context_label ?? t("status.tasks")}</span>}
           {focus_session_name && <bdi className="status-session-name" title={focus_session_name}>{focus_session_name}</bdi>}
           {groups?.current_directory && (
-            <span className="status-session-location">
-              <Icon name="folder" size={15} />
-              <DirectoryLabel class_name="status-session-folder" directory={groups.current_directory} />
-            </span>
+            <StatusFolder key={JSON.stringify([state.attachment_id, focused_terminal_id])} folder={groups.current_directory} />
           )}
         </div>
         {groups?.current_size && (

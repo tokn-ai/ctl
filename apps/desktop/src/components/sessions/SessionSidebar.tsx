@@ -4,7 +4,7 @@ import { ControlPopover } from "../ui/ControlPopover";
 import { useId, useMemo, useRef, useState } from "react";
 import { Icon } from "../ui/Icon";
 import { SearchLabel } from "../ui/SearchLabel";
-import { buildSidebarSessions } from "../../features/sessions/sidebarSessions";
+import { buildSidebarSessions, sidebarTaskKey } from "../../features/sessions/sidebarSessions";
 import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
 import { readPreference, savePreference } from "../../lib/displayPreferences";
 import { displayWorkingDirectory } from "../../lib/shellState";
@@ -15,7 +15,6 @@ import { HostDetailsCard } from "./HostDetailsCard";
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { hostPresentation } from "../../features/workspace/hostPresentation";
 import { hostColor } from "../../features/workspace/hostColor";
-import { workspaceTabKey } from "../../features/workspace/workspaceModel";
 import { isObservationTime, useLastSeenClock } from "../../features/sessions/lastSeen";
 import type { ErrorDetails } from "../../lib/errors";
 import type {
@@ -157,13 +156,26 @@ export function SessionSidebar({
     const labels = tabDirectoryLabels(rows);
     return new Map(rows.map((row, index) => [row.key, { folder: labels[index] }]));
   }, [compact, filtering, sessions, shellStates]);
-  const { task_sessions: taskSessions, groups: sessionGroups } = buildSidebarSessions({
+  const { task_sessions: taskSessions, groups: sessionGroups, selection } = buildSidebarSessions({
     targets, hosts, sessions, interactive_tasks: interactiveTasks, shell_states: shellStates, query, locale,
+    selected_key: selectedSessionKey,
   });
   const now_ms = useLastSeenClock(sessionGroups.some((group) => group.sessions.some((session) =>
     isObservationTime(session.last_seen_at_ms) && attachmentStates?.get(sessionKey(session))?.phase !== "attached",
   )));
   const collapsed = filtering ? filteredCollapsed : collapsedHosts;
+
+  function expandSelection() {
+    if (!selection?.host_key) return;
+    const key = selection.host_key;
+    const setCollapsed = filtering && !selection.filtered_out ? setFilteredCollapsed : setCollapsedHosts;
+    setCollapsed((current) => {
+      if (!current.has(key)) return current;
+      const next = new Set(current);
+      next.delete(key);
+      return next;
+    });
+  }
 
   function toggleHost(key: string) {
     const setCollapsed = filtering ? setFilteredCollapsed : setCollapsedHosts;
@@ -181,6 +193,9 @@ export function SessionSidebar({
   return (
     <SessionListFrame
       selected_key={selectedSessionKey}
+      reveal={selection && selectedSessionKey && !closingSessionKeys.has(selectedSessionKey) ? {
+        clear_filter: selection.filtered_out, expand: expandSelection,
+      } : undefined}
       compact={compact}
       on_compact={(value) => {
         setCompact(value);
@@ -230,7 +245,7 @@ export function SessionSidebar({
           </h3>
           {taskSessions.map((task) => {
             const run = task.active_run!;
-            const tab_key = workspaceTabKey({ kind: "task", host_id: "local", task_id: task.task_id });
+            const tab_key = sidebarTaskKey(task);
             const selected = selectedSessionKey === tab_key;
             const unseen = unseen_output_keys?.has(tab_key);
             const output_hint = unseen ? t("tabs.unseen_output") : undefined;

@@ -12,11 +12,12 @@ interface Props {
   compact: boolean;
   on_compact(value: boolean): void;
   selected_key: string | null;
+  reveal?: { clear_filter: boolean; expand(): void };
   active_row: RefObject<HTMLDivElement | null>;
   on_query(value: string): void;
 }
 
-export function SessionListFrame({ actions, children, query, selected_key, active_row, on_query, compact, on_compact }: Props) {
+export function SessionListFrame({ actions, children, query, selected_key, active_row, on_query, compact, on_compact, reveal }: Props) {
   const { t } = useLocale();
   const list_id = useId();
   const { list, rememberVisibleRow, rememberScroll, revealControl } = useSessionListScroll({
@@ -25,6 +26,7 @@ export function SessionListFrame({ actions, children, query, selected_key, activ
   const trigger = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const search_origin = useRef<{ key: string; selected: string | null } | null>(null);
+  const [focus_request, requestFocus] = useState<{ kind: "origin"; key: string } | { kind: "active" } | null>(null);
   const [open, setOpen] = useState(false);
   const filtering = !!query.trim();
 
@@ -42,30 +44,33 @@ export function SessionListFrame({ actions, children, query, selected_key, activ
     setOpen(true);
   }
 
-  // Filtering can remove the original button. Look up its stable key only
-  // after the unfiltered rows and the saved scroll offset have returned.
+  // Search and disclosure can replace the target. Focus once, after React
+  // has restored the rows and the list's previous scroll position.
   useLayoutEffect(() => {
-    const origin = search_origin.current;
-    if (open || !origin) return;
-    search_origin.current = null;
-    const viewport = list.current!;
-    const target = origin.selected === selected_key && Array.from(viewport.querySelectorAll<HTMLElement>("[data-search-key]"))
-      .find((node) => node.dataset.searchKey === origin.key);
+    if (!focus_request) return;
+    const target = focus_request.kind === "active"
+      ? active_row.current?.querySelector<HTMLElement>(".session-select")
+      : Array.from(list.current!.querySelectorAll<HTMLElement>("[data-search-key]"))
+        .find((node) => node.dataset.searchKey === focus_request.key);
     if (!target || target.matches(":disabled") || target.closest("[hidden]")) {
       trigger.current?.focus();
       return;
     }
     revealControl(target);
     target.focus({ preventScroll: true });
-  }, [open, selected_key, list, revealControl]);
+  }, [focus_request, active_row, list, revealControl]);
 
   function close() {
+    const origin = search_origin.current;
+    search_origin.current = null;
     setOpen(false);
     change("");
-    if (!search_origin.current) trigger.current?.focus();
+    if (origin?.selected === selected_key) requestFocus({ kind: "origin", key: origin.key });
+    else trigger.current?.focus();
   }
 
   const label = t("sidebar.search");
+  const reveal_label = t(reveal?.clear_filter ? "sidebar.reveal_filtered" : "sidebar.reveal");
   return (
     <aside className="session-sidebar" aria-label={t("sidebar.sessions_panel")} onKeyDown={(event) => handleSessionFilterKeys(event, {
       field: search.current, list: list.current, row_selector: ".session-select", prevent_scroll: true,
@@ -75,6 +80,25 @@ export function SessionListFrame({ actions, children, query, selected_key, activ
         <header className="sidebar-header">
           <strong>{t("sidebar.hosts")}</strong>
           <div className="sidebar-header-actions">
+            <button
+              type="button"
+              className="icon-button session-reveal-active"
+              aria-label={reveal_label}
+              title={reveal_label}
+              aria-controls={list_id}
+              disabled={!reveal}
+              onClick={() => {
+                search_origin.current = null;
+                if (reveal?.clear_filter) {
+                  setOpen(false);
+                  change("");
+                }
+                reveal?.expand();
+                requestFocus({ kind: "active" });
+              }}
+            >
+              <Icon name="locate" />
+            </button>
             <button
               ref={trigger}
               className="icon-button session-filter-trigger"

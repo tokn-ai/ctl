@@ -488,6 +488,8 @@
   "sidebar.host_status": "Host connection for {host}: {status}",
   "sidebar.hosts": "Hosts",
   "sidebar.search": "Search hosts and sessions",
+  "sidebar.reveal": "Show active session",
+  "sidebar.reveal_filtered": "Clear filter and show active session",
   "sidebar.filter": "Filter hosts and sessions",
   "sidebar.clear_filter": "Clear filter",
   "sidebar.compact": "Compact session rows",

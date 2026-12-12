@@ -324,6 +324,84 @@ describe("SessionSidebar", () => {
     expect(props.onSelect).not.toHaveBeenCalled();
   });
 
+  describe("show active session", () => {
+    const locate = () => screen.getByRole("button", { name: "Show active session" });
+
+    it("returns from manual scrolling below the sticky heading only on request", () => {
+      const props = renderHostConnection(undefined, {
+        sessions: [session, secondSession], selectedSessionKey: sessionKey(session),
+      });
+      const { list, place, pinHostHeader } = listGeometry();
+      const row = screen.getByRole("button", { name: "Shell — first" });
+      place(row.closest(".session-row")!, 70);
+      pinHostHeader(row.closest(".session-group")!, 30);
+      for (const top of [150, 280]) {
+        list.scrollTop = top;
+        props.update({ shellStates: new Map([[sessionKey(session), shellState]]) });
+        expect(list.scrollTop).toBe(top);
+        fireEvent.click(locate());
+        expect(list.scrollTop).toBe(40);
+        expect(document.activeElement).toBe(row);
+      }
+      expect(props.onSelect).not.toHaveBeenCalled();
+    });
+
+    it("clears a hiding filter and expands only the active host even with duplicate session IDs", async () => {
+      const remote = { ...session, target: remoteHost, name: "Release logs" };
+      const props = renderHostConnection(undefined, {
+        sessions: [session, remote], selectedSessionKey: sessionKey(remote),
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Collapse Build machine" }));
+      fireEvent.click(screen.getByRole("button", { name: "Collapse local" }));
+      const { user, filter } = await openFilter();
+      await user.type(filter, "local");
+      const reveal = screen.getByRole("button", { name: "Clear filter and show active session" });
+      reveal.focus();
+      await user.keyboard("{Enter}");
+      expect(screen.queryByRole("searchbox")).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shell — Release logs" }));
+      expect(screen.getByRole("button", { name: "Expand local", expanded: false })).toBeTruthy();
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onConnectHost).not.toHaveBeenCalled();
+    });
+
+    it("preserves a matching search and its independent disclosure state", async () => {
+      const remote = { ...session, target: remoteHost };
+      renderHostConnection(undefined, { sessions: [remote], selectedSessionKey: sessionKey(remote) });
+      const collapse = () => screen.getByRole("button", { name: "Collapse Build machine" });
+      fireEvent.click(collapse());
+      const { user, filter } = await openFilter();
+      await user.type(filter, "first");
+      await user.click(collapse());
+      await user.click(locate());
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shell — first" }));
+      expect(screen.getByRole("searchbox")).toHaveProperty("value", "first");
+      await user.keyboard("{Escape}");
+      expect(screen.getByRole("button", { name: "Expand Build machine", expanded: false })).toBeTruthy();
+    });
+
+    it("locates an interactive task without opening its underlying shell", async () => {
+      const props = renderHostConnection(undefined, {
+        interactiveTasks: [interactiveTask()], selectedSessionKey: "task:local:task-1", onSelectTask: vi.fn(),
+      });
+      const { user, filter } = await openFilter();
+      await user.type(filter, "first");
+      await user.click(screen.getByRole("button", { name: "Clear filter and show active session" }));
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dev server — interactive task" }));
+      expect(props.onSelectTask).not.toHaveBeenCalled();
+      expect(props.onSelect).not.toHaveBeenCalled();
+    });
+
+    it("disables the action with no selection, a missing session or a closing session", () => {
+      const props = renderHostConnection(undefined, { sessions: [session] });
+      expect(locate()).toHaveProperty("disabled", true);
+      props.update({ selectedSessionKey: sessionKey(secondSession) });
+      expect(locate()).toHaveProperty("disabled", true);
+      props.update({ selectedSessionKey: sessionKey(session), closingSessionKeys: new Set([sessionKey(session)]) });
+      expect(locate()).toHaveProperty("disabled", true);
+    });
+  });
+
   it("reveals a pending selection once the hidden sidebar has a height", () => {
     const resized = mockListResizeObserver();
     const props = renderHostConnection(undefined, { sessions: [session] });

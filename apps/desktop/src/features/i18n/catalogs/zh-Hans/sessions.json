@@ -488,6 +488,8 @@
   "sidebar.host_status": "{host}的连接：{status}",
   "sidebar.hosts": "主机",
   "sidebar.search": "搜索主机和会话",
+  "sidebar.reveal": "定位当前会话",
+  "sidebar.reveal_filtered": "清除筛选并定位当前会话",
   "sidebar.filter": "筛选主机和会话",
   "sidebar.clear_filter": "清除筛选",
   "sidebar.compact": "紧凑会话列表",

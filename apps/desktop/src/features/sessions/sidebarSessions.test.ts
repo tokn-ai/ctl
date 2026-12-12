@@ -42,6 +42,7 @@ const data = {
   hosts: [host],
   sessions: [local, saved, editor],
   interactive_tasks: [],
+  selected_key: null,
   shell_states: new Map([[sessionKey(editor), shell]]),
   locale: "en" as const,
 };

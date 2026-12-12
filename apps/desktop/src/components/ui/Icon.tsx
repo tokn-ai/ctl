@@ -33,6 +33,7 @@ const paths = {
   copy: <><path d="M8 5V3h13v13h-3" /><rect x="3" y="8" width="13" height="13" rx="1" /></>,
   settings: <><path d="m9 3-1 3-3 1-2 4 2 2v4l4 2 3-1 3 1 4-2v-4l2-2-2-4-3-1-1-3z" /><circle cx="12" cy="11" r="3" /></>,
   search: <><circle cx="10" cy="10" r="6" /><path d="m15 15 6 6" /></>,
+  locate: <><circle cx="12" cy="12" r="7" /><path d="M12 2v4m0 12v4M2 12h4m12 0h4" /><circle cx="12" cy="12" r="2" fill="currentColor" /></>,
   panel_left: <><rect x="3" y="3" width="18" height="18" rx="1" /><path d="M9 3v18" /></>,
   panes: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M12 4v16m0-8h9" /></>,
   return_left: <path d="M9 4 3 10l6 6m-6-6h12a6 6 0 0 1 6 6v3" />,

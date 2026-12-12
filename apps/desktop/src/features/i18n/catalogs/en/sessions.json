@@ -226,6 +226,7 @@
   "pane.attach_to_take_resize": "Attach to a running session before taking resize control.",
   "pane.category": "Pane",
   "pane.select": "Select pane",
+  "pane.previous": "Previous pane",
   "pane.select_hint": "Press a number or click a pane",
   "pane.select_number": "Press Enter for pane {number} or keep typing",
   "pane.current": "Current",

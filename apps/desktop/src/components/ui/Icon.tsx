@@ -33,6 +33,7 @@ const paths = {
   more: <path d="M5 12h.01M12 12h.01M19 12h.01" />,
   panel_left: <><rect x="3" y="3" width="18" height="18" rx="1" /><path d="M9 3v18" /></>,
   panes: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M12 4v16m0-8h9" /></>,
+  return_left: <path d="M9 4 3 10l6 6m-6-6h12a6 6 0 0 1 6 6v3" />,
   split_right: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M12 4v16m2-8h5m-2.5-2.5v5" /></>,
   split_below: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 12h18m-11.5 4h5M12 14v4" /></>,
   expand: <path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" />,

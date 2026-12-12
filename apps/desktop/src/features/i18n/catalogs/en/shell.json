@@ -311,6 +311,7 @@
   "prefix_action.pane.resize_down_large": "Resize pane down by 5 cells",
   "prefix_action.pane.zoom": "Zoom pane",
   "prefix_action.pane.select": "Select pane",
+  "prefix_action.pane.previous": "Previous pane",
   "prefix_action.pane.move": "Move pane mode",
   "prefix_action.pane.move_left": "Move pane left",
   "prefix_action.pane.move_right": "Move pane right",

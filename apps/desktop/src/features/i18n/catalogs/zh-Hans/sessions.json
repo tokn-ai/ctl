@@ -226,6 +226,7 @@
   "pane.attach_to_take_resize": "请先连接运行中的会话，再获取尺寸调整控制权。",
   "pane.category": "窗格",
   "pane.select": "选择窗格",
+  "pane.previous": "上次使用的窗格",
   "pane.select_hint": "按数字键或点击窗格",
   "pane.select_number": "按回车键选择窗格 {number}，或继续输入",
   "pane.current": "当前",

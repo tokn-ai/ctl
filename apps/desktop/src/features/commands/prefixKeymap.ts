@@ -20,6 +20,7 @@ export const PREFIX_ACTIONS = [
   { id: "pane.resize_down_large", title_id: "prefix_action.pane.resize_down_large", key: "Alt+Down" },
   { id: "pane.zoom", title_id: "prefix_action.pane.zoom", key: "Z" },
   { id: "pane.select", title_id: "prefix_action.pane.select", key: "Q" },
+  { id: "pane.previous", title_id: "prefix_action.pane.previous", key: "L" },
   { id: "pane.move", title_id: "prefix_action.pane.move", key: "M" },
   { id: "pane.move_left", title_id: "prefix_action.pane.move_left", key: "Left" },
   { id: "pane.move_right", title_id: "prefix_action.pane.move_right", key: "Right" },
@@ -90,10 +91,14 @@ export function resolvePrefix(document: KeybindingsDocument, direct: ReadonlyMap
     if (entry.key === null) bindings.delete(entry.command_id);
     else { prefixActionKey(entry.key); bindings.set(entry.command_id, entry.key); }
   }
-  // An explicit shortcut takes priority over the new picker default.
-  if (!seen.has("pane.select") && settings.bindings.some(({ command_id, key }) =>
-    prefixActionMode(command_id) === "prefix" && key && prefixActionKey(key) === "q")) {
-    bindings.delete("pane.select");
+  // Local pane navigation yields its defaults to explicit shortcuts.
+  for (const id of ["pane.select", "pane.previous"]) {
+    if (seen.has(id)) continue;
+    const shortcut = prefixActionKey(bindings.get(id)!);
+    if (settings.bindings.some(({ command_id, key }) =>
+      prefixActionMode(command_id) === "prefix" && key && prefixActionKey(key) === shortcut)) {
+      bindings.delete(id);
+    }
   }
   const occupied = new Set<string>();
   for (const [id, key] of bindings) {

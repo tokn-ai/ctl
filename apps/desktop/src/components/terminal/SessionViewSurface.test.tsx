@@ -137,6 +137,12 @@ function PickerSurface(surface: ComponentProps<typeof SessionViewSurface>) {
     pane_picker={{ origin, show, dismiss(focus) { show(null); setFocusRequest(focus); } }} />;
 }
 
+function trackPreviousPane() {
+  const on_pane_commands = vi.fn<(commands: AppCommand[]) => void>();
+  const previous = () => on_pane_commands.mock.lastCall![0].find((command) => command.id === "pane.previous")!;
+  return { on_pane_commands, previous };
+}
+
 it("limits dimming to visible splits and keeps focus changes local", async () => {
   const storage_key = "ctmux.desktop.dim_inactive_panes";
   localStorage.setItem(storage_key, "true");
@@ -162,6 +168,51 @@ it("limits dimming to visible splits and keeps focus changes local", async () =>
 });
 
 describe("local pane selection", () => {
+  it("lets an observer toggle the two most recent panes from the menu, prefix and palette even offline", async () => {
+    const acquire = observeLayout();
+    const three: SessionView = {
+      ...split,
+      layout: { kind: "split", axis: "horizontal", children: ["a", "b", "c"].map((terminal_id) => ({ kind: "terminal" as const, terminal_id })) },
+      panes: [split.panes[0], { ...split.panes[1], columns: 19 }, { ...split.panes[1], terminal_id: "c", left: 61, columns: 19 }],
+      terminals: [...split.terminals, terminal("c")],
+    };
+    mocks.request.mockResolvedValue(three);
+    const { on_pane_commands, previous } = trackPreviousPane();
+    const actions = { ...props(), on_pane_commands };
+    const surface = (phase: "attached" | "disconnected", pane_visible = true) =>
+      <SessionViewSurface {...actions} phase={phase} pane_visible={pane_visible}
+        prefix_settings={{ document: { schema_version: 1, overrides: [] }, bindings: new Map(), platform: "other" }} />;
+    const mounted = render(surface("attached"));
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(3));
+    const [first, middle, last] = screen.getAllByLabelText("Terminal input");
+    expect(previous()).toMatchObject({ title: "Previous pane", enabled: false });
+    act(() => middle.focus());
+    act(() => first.focus());
+    act(() => last.focus());
+    expect(previous().enabled).toBe(true);
+    mocks.request.mockClear();
+    fireEvent.click(paneAction("Previous pane"));
+    await waitFor(() => expect(document.activeElement).toBe(first));
+
+    mounted.rerender(surface("disconnected", false));
+    expect(previous().enabled).toBe(false);
+    mounted.rerender(surface("disconnected"));
+    expect(previous().enabled).toBe(true);
+    fireEvent.keyDown(first, { key: "b", code: "KeyB", ctrlKey: true });
+    fireEvent.keyDown(first, { key: "l", code: "KeyL" });
+    await waitFor(() => expect(document.activeElement).toBe(last));
+    act(() => { last.blur(); void previous().run(); });
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    expect(actions.onInput).not.toHaveBeenCalled();
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(acquire).not.toHaveBeenCalled();
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+    expect(mocks.detach).not.toHaveBeenCalled();
+  });
+
   function mountPicker(view = split) {
     mocks.request.mockResolvedValue(view);
     const actions = { ...props(), on_view: vi.fn() };
@@ -253,8 +304,9 @@ describe("pane focus across open sessions", () => {
   const open_keys = new Set([sessionKey(session), sessionKey(other)]);
   const resume = (): PaneFocusRequest => ({ session_key: sessionKey(session), active_pane: true });
 
-  async function switchAway() {
-    const actions = { ...props(), on_view: vi.fn() };
+  async function switchAway(active_pane: "a" | "b" = "b") {
+    const { on_pane_commands, previous } = trackPreviousPane();
+    const actions = { ...props(), on_view: vi.fn(), on_pane_commands };
     mocks.request.mockImplementation(async (_target, action) => action.session_id === other.session_id ? other_view : split);
     const surface = (active: SessionSummary, focus_request?: PaneFocusRequest, open_session_keys = open_keys) => <>
       <button role="tab">Sessions</button>
@@ -262,9 +314,11 @@ describe("pane focus across open sessions", () => {
     </>;
     const mounted = render(surface(session));
     await waitFor(() => expect(mocks.connect).toHaveBeenCalledOnce());
-    const second = screen.getAllByLabelText("Terminal input")[1];
+    const [first, second] = screen.getAllByLabelText("Terminal input");
     const tab = screen.getByRole("tab");
+    act(() => first.focus());
     act(() => second.focus());
+    if (active_pane === "a") act(() => first.focus());
     act(() => tab.focus());
     mounted.rerender(surface(other));
     await waitFor(() => expect(actions.on_view).toHaveBeenCalledWith(other, other_view));
@@ -276,8 +330,30 @@ describe("pane focus across open sessions", () => {
       mounted.rerender(surface({ ...session, view_id: view.view_id }, focus_request));
     }
     const close = () => mounted.rerender(surface(other, undefined, new Set([sessionKey(other)])));
-    return { actions, tab, second, restore, close };
+    return { actions, tab, second, restore, close, previous };
   }
+
+  it("remembers the previous pane only in its own tab", async () => {
+    const { second, previous, restore } = await switchAway();
+    expect(previous().enabled).toBe(false);
+    restore(resume());
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(previous().enabled).toBe(true);
+    act(() => { void previous().run(); });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByLabelText("Terminal input")[0]));
+  });
+
+  it("forgets a previous pane removed and recreated in a background tab", async () => {
+    const { previous, restore } = await switchAway("a");
+    const recreated = { ...split, revision: "3" };
+    act(() => {
+      publishSessionView({ session, attachment_id: "primary-owner", view: { ...initial, revision: "2" } });
+      publishSessionView({ session, attachment_id: "primary-owner", view: recreated });
+    });
+    restore(resume(), recreated);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByLabelText("Terminal input")[0]));
+    expect(previous().enabled).toBe(false);
+  });
 
   it("resumes the original secondary pane across layout revisions without reattaching", async () => {
     const { actions, second, restore } = await switchAway();
@@ -307,7 +383,7 @@ describe("pane focus across open sessions", () => {
   });
 
   it.each(["close", "view replacement"])("forgets a remembered terminal on %s even if its ID reappears", async (change) => {
-    const { close, second, restore } = await switchAway();
+    const { close, second, restore, previous } = await switchAway();
     const view = change === "close" ? split : { ...split, view_id: "replacement" };
     if (change === "close") {
       close();
@@ -320,15 +396,17 @@ describe("pane focus across open sessions", () => {
     const first = screen.getAllByRole("textbox", { name: "Terminal input" })[0];
     await waitFor(() => expect(document.activeElement).toBe(first));
     expect(first.closest(".view-pane")?.getAttribute("data-active")).toBe("true");
+    expect(previous().enabled).toBe(false);
   });
 
   it("respects a shared zoom applied while the session was hidden", async () => {
-    const { second, restore } = await switchAway();
+    const { second, restore, previous } = await switchAway();
     const view = { ...split, revision: "2", zoomed_terminal_id: "a" };
     act(() => publishSessionView({ session, attachment_id: "primary-owner", view }));
     restore(resume(), view);
     await waitFor(() => expect(document.activeElement).toBe(screen.getAllByLabelText("Terminal input")[0]));
     expect(second.closest<HTMLElement>(".view-pane")?.style.visibility).toBe("hidden");
+    expect(previous().enabled).toBe(false);
     expect(mocks.zoom).not.toHaveBeenCalled();
   });
 });

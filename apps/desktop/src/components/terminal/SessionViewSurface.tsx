@@ -45,12 +45,15 @@ function paneKey(session_key: string, terminal_id: string) {
   return JSON.stringify([session_key, terminal_id]);
 }
 
-function focusPaneInput(pane: HTMLElement | undefined) {
+function focusPaneInput(pane: HTMLElement | undefined, { resume = true, reveal = false } = {}) {
   if (!pane?.isConnected || pane.closest("[hidden], [inert]") || pane.style.visibility === "hidden") return;
-  const find = pane.querySelector<HTMLInputElement>(".terminal-find-bar input");
+  if (reveal) pane.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  const find = resume ? pane.querySelector<HTMLInputElement>(".terminal-find-bar input") : null;
   const input = Array.from(pane.querySelectorAll<HTMLTextAreaElement>("textarea:not(:disabled)"))
     .find((element) => !element.closest("[hidden], [inert]"));
-  (find ?? input)?.focus({ preventScroll: true });
+  const target = find ?? input ?? pane.querySelector<HTMLElement>(".session-banner button:not(:disabled)") ?? pane;
+  target.focus({ preventScroll: true });
+  if (document.activeElement !== target) pane.focus({ preventScroll: true });
 }
 
 interface Props extends SurfaceProps {
@@ -123,7 +126,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
   const [view_observation, setViewObservation] = useState<{ session_key: string; view: SessionView | null } | null>(null);
   const observed_view = view_observation?.session_key === key ? view_observation : null;
   const view = observed_view?.view ?? null;
-  const { current_view, focused_id, setFocusedId, updateBackground, rendered_views } =
+  const { current_view, focused_id, previous_id, setFocusedId, updateBackground, rendered_views } =
     useSessionViewCache(key, session, view, open_session_keys);
   const view_ref = useRef(current_view);
   view_ref.current = current_view;
@@ -375,15 +378,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
         return;
       }
       setFocusedId(terminal_id ?? null);
-      pane.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-      const input = Array.from(pane.querySelectorAll<HTMLTextAreaElement>("textarea:not(:disabled)"))
-        .find((element) => !element.closest("[hidden], [inert]"));
-      const find = resume ? pane.querySelector<HTMLInputElement>(".terminal-find-bar input") : null;
-      const target = find ?? input
-        ?? pane.querySelector<HTMLElement>(".session-banner button:not(:disabled)")
-        ?? pane;
-      target.focus({ preventScroll: true });
-      if (document.activeElement !== target) pane.focus({ preventScroll: true });
+      focusPaneInput(pane, { resume, reveal: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [active_zoom, connected, current_view, focus_request, focused, input_enabled, key, observed_view, primary_id, selected_key, takeover_id]);
@@ -418,7 +413,9 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
   const split_visible = pane_visible && key === selected_key && !active_zoom && !takeover_id && panes.length > 1;
   // Keep numbers stable across resizes. A changed pane order invalidates the
   // choice, even when the server keeps the same view identifier.
-  const can_select = !!pane_picker && split_visible && !!focused && !primary_ended.current && !ended_ids.size;
+  const can_navigate = split_visible && !!focused && !primary_ended.current && !ended_ids.size;
+  const can_select = !!pane_picker && can_navigate;
+  const can_previous = can_navigate && !!previous_id;
   const ordered = can_select ? [...panes].sort((a, b) => a.top - b.top || a.left - b.left) : [];
   const picker_origin = can_select ? JSON.stringify([key, current_view?.view_id, ordered.map((pane) => pane.terminal_id)]) : null;
   const open_picker = useRef<() => void>(() => {});
@@ -447,22 +444,28 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     if (focus_frame.current !== null) cancelAnimationFrame(focus_frame.current);
     focus_frame.current = null;
   }, [key]);
-  function returnToFocusedPane() {
-    if (!focused) return;
-    const pane = pane_elements.current.get(focused);
+  function schedulePaneFocus(terminal_id = focused) {
+    if (!terminal_id) return;
+    const pane = pane_elements.current.get(terminal_id);
     const source = document.activeElement;
     if (focus_frame.current !== null) cancelAnimationFrame(focus_frame.current);
     // Return when the menu closes, independently of server latency. Respect
     // anyone who has already moved to a different control.
     focus_frame.current = requestAnimationFrame(() => {
       focus_frame.current = null;
-      if (document.activeElement === source || document.activeElement === document.body) focusPaneInput(pane);
+      if (document.activeElement !== source && document.activeElement !== document.body) return;
+      if (view_ref.current?.view_id !== current_view?.view_id || pane !== pane_elements.current.get(terminal_id)) return;
+      focusPaneInput(pane, { reveal: terminal_id !== focused });
     });
   }
+  const focus_previous = useRef<() => void>(() => {});
+  focus_previous.current = () => {
+    if (can_previous && !pane_picker?.origin) schedulePaneFocus(previous_id);
+  };
   const toggle_zoom = useRef<() => Promise<void>>(async () => {});
   toggle_zoom.current = async () => {
     if (!zoom_available || !focused) return;
-    returnToFocusedPane();
+    schedulePaneFocus();
     await changeZoom(active_zoom ? null : focused);
   };
   const can_resize = connected && panes.length > 1 && Boolean(focused) && (!busy || resize_worker.current !== null) && ended_ids.size === 0 && !primary_ended.current;
@@ -506,14 +509,14 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
   const split_focused = useRef<(axis: "horizontal" | "vertical") => Promise<void>>(async () => {});
   split_focused.current = async (axis) => {
     if (!can_split || !focused || !session) return;
-    returnToFocusedPane();
+    schedulePaneFocus();
     await mutate({ kind: "split", terminal_id: focused, axis, terminal_size: session.terminal_size, working_directory: null });
   };
   const toggle_focused = useRef<() => void>(() => {});
   toggle_focused.current = () => {
     if (focused === primary_id) on_toggle_input?.();
     else if (focused) void pane_toggle_inputs.current.get(focused)?.();
-    returnToFocusedPane();
+    schedulePaneFocus();
   };
   useEffect(() => {
     if (!on_pane_commands) return;
@@ -536,6 +539,11 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
         focusTerminalAfterRun: false, run: () => open_picker.current(),
       }),
       localizeCommand(locale, {
+        id: "pane.previous", category, title: message("pane.previous"),
+        keywords: ["last", "switch", "focus", "split", "back"], enabled: can_previous,
+        focusTerminalAfterRun: false, run: () => focus_previous.current(),
+      }),
+      localizeCommand(locale, {
         id: "pane.zoom", category, title: message(zoom_title),
         keywords: ["zoom", "maximize", "restore"], enabled: can_zoom, disabledReason: zoom_hint,
         focusTerminalAfterRun: false, run: () => toggle_zoom.current(),
@@ -548,7 +556,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
       localizeCommand(locale, { id: "pane.split_right", category, title: message("pane.split_right"), keywords: ["split right", "horizontal"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("horizontal") }),
       localizeCommand(locale, { id: "pane.split_below", category, title: message("pane.split_below"), keywords: ["split below", "vertical"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("vertical") }),
     ]);
-  }, [on_pane_commands, can_find, can_jump, can_split, can_select, can_resize, can_zoom, zoom_hint, zoom_title, locale]);
+  }, [on_pane_commands, can_find, can_jump, can_split, can_select, can_previous, can_resize, can_zoom, zoom_hint, zoom_title, locale]);
   useEffect(() => () => on_pane_commands?.([]), [on_pane_commands]);
   const prefix_map = resolvePrefix(prefix_settings?.document ?? { schema_version: 1, overrides: [], prefix: { key: null, bindings: [] } }, prefix_settings?.bindings ?? new Map(), prefix_settings?.platform ?? "other");
   const prefix = useTerminalPrefix({
@@ -563,6 +571,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     on_action: (action) => {
       if (!focused || !current_view) return;
       if (action === "pane.select") return open_picker.current();
+      if (action === "pane.previous") return focus_previous.current();
       // Pane focus is local. Mutating the shared layout still needs a live
       // connection; offline navigation must not issue remote commands.
       if (!connected && action.startsWith("pane.") && (!action.startsWith("pane.focus_") || active_zoom)) return;
@@ -603,11 +612,16 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     visibility: rect.visible && (!active_zoom || rect.terminal_id === active_zoom) ? "visible" as const : "hidden" as const,
   } : { inset: 0 };
 
+  function prefixShortcut(action: string) {
+    const shortcut = prefix_map.stroke && prefix_map.bindings.get(action);
+    return shortcut ? `${prefix_map.label} ${shortcut}` : undefined;
+  }
   function controls(terminal_id: string, state?: ShellStateSummary | null, input_control?: ReactNode) {
-    const shortcut = prefix_map.stroke && prefix_map.bindings.get("pane.select");
     return <PaneActions key={terminal_id}
       on_select={can_select ? () => open_picker.current() : undefined}
-      select_shortcut={shortcut ? `${prefix_map.label} ${shortcut}` : undefined}
+      select_shortcut={prefixShortcut("pane.select")}
+      on_previous={can_previous ? () => focus_previous.current() : undefined}
+      previous_shortcut={prefixShortcut("pane.previous")}
       label={terminalPaneTitle(state, locale)} input_control={input_control}
       multiple={panes.length > 1} zoomed={!!active_zoom} zoom_hint={zoom_hint}
       can_zoom={can_zoom} can_find={can_find} can_change={can_split}

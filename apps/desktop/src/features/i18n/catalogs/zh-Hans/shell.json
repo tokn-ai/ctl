@@ -311,6 +311,7 @@
   "prefix_action.pane.resize_down_large": "向下调整窗格五格",
   "prefix_action.pane.zoom": "最大化或还原窗格",
   "prefix_action.pane.select": "选择窗格",
+  "prefix_action.pane.previous": "上次使用的窗格",
   "prefix_action.pane.move": "移动窗格模式",
   "prefix_action.pane.move_left": "向左移动窗格",
   "prefix_action.pane.move_right": "向右移动窗格",

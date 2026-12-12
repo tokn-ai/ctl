@@ -8,6 +8,7 @@ import { captureHistoryRow } from "./historyStyle";
 import { terminalHistoryBytes } from "./historyBytes";
 import { translate, type Locale } from "../i18n/messages";
 import { installTerminalLinks } from "./terminalLinks";
+import { TerminalFind } from "./terminalFind";
 import {
   TerminalPresenter,
   type ProposedDimensions,
@@ -15,6 +16,8 @@ import {
   type TerminalAdapterOptions,
   type HistoryPresentation,
 } from "./TerminalPresenter";
+
+export type { TerminalFindStatus } from "./terminalFind";
 
 const DEFAULT_SCROLLBACK_LINES = 10_000;
 const MAX_TERMINAL_DIMENSION = 65_535;
@@ -67,6 +70,8 @@ export class XtermRenderer {
   private cellFrame: number | null = null;
   private readonly cellListeners = new Set<(cell: { width: number; height: number }) => void>();
   private readonly stopDimensionObservers = new Set<() => void>();
+  private readonly terminalFind = new TerminalFind();
+  private readonly adapters = new WeakMap<HTMLElement, Terminal>();
   private disposed = false;
 
   observeCellDimensions(listener: (cell: { width: number; height: number }) => void): () => void {
@@ -102,6 +107,15 @@ export class XtermRenderer {
   historyBytes(): number | null { return this.active?.presenter.historyBytes() ?? null; }
   hasContent(): boolean { return this.active?.presenter.hasContent() ?? false; }
   isFocused(): boolean { return this.active?.container.contains(document.activeElement) ?? false; }
+  getFindStatus = this.terminalFind.getStatus;
+  subscribeFind = this.terminalFind.subscribe;
+  find(query: string): void {
+    if (this.disposed) return;
+    this.terminalFind.setTerminal(this.active ? this.adapters.get(this.active.container) ?? null : null);
+    this.terminalFind.find(query);
+  }
+  navigateFind(direction: 1 | -1): void { this.terminalFind.navigate(direction); }
+  clearFind(): void { this.terminalFind.find(""); }
   private readonly sessions = new Map<string, CachedTerminal>();
   private active: CachedTerminal | null;
   private selected_key: string | null = null;
@@ -238,11 +252,13 @@ export class XtermRenderer {
   private showTerminal(key: string, terminal: CachedTerminal): void {
     this.selected_key = key;
     if (terminal === this.active) return;
+    this.clearFind();
     if (this.active) {
       this.active.container.hidden = true;
       if (![...this.sessions.values()].includes(this.active)) this.disposeTerminal(this.active);
     }
     this.active = terminal;
+    this.terminalFind.setTerminal(this.adapters.get(terminal.container) ?? null);
     terminal.container.hidden = false;
     // Cached checkpoints can paint while hidden. Refresh after showing so
     // widths unavailable under display:none are measured with the real font.
@@ -268,7 +284,11 @@ export class XtermRenderer {
     for (const [key, terminal] of this.sessions) {
       if (!session_keys.has(key)) {
         this.sessions.delete(key);
-        if (terminal === this.active) this.active = null;
+        if (terminal === this.active) {
+          this.active = null;
+          this.clearFind();
+          this.terminalFind.setTerminal(null);
+        }
         this.disposeTerminal(terminal);
       }
     }
@@ -394,6 +414,7 @@ export class XtermRenderer {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.terminalFind.dispose();
     XtermRenderer.renderers.delete(this);
     for (const stop of this.stopDimensionObservers) stop();
     this.viewport = null;
@@ -486,6 +507,8 @@ export class XtermRenderer {
         const screen = mount.querySelector(".xterm-screen");
         if (screen) this.cellObserver?.observe(screen);
       }
+      this.adapters.set(container, terminal);
+      if (this.active?.container === container) this.terminalFind.setTerminal(terminal);
       if (scrollback_offset > 0) terminal.scrollToLine(Math.max(0, terminal.buffer.active.baseY - scrollback_offset));
       this.scheduleCellMeasurement();
       if (restore_focus) terminal.focus();
@@ -563,13 +586,20 @@ export class XtermRenderer {
       },
       write: (data, callback) => terminal.write(data, () => {
         history_dirty = true;
+        this.terminalFind.changed(terminal);
         callback();
       }),
       resize: (columns, rows) => {
+        const resized = terminal.cols !== columns || terminal.rows !== rows;
         terminal.resize(columns, rows);
         history_dirty = true;
+        if (resized) this.terminalFind.changed(terminal, true);
       },
       dispose: () => {
+        if (this.adapters.get(container) === terminal) {
+          this.adapters.delete(container);
+          if (this.active?.container === container) this.terminalFind.setTerminal(null);
+        }
         mount.querySelectorAll(".xterm-screen").forEach((screen) => this.cellObserver?.unobserve(screen));
         links.dispose();
         // xterm removes document-level PTY mouse listeners when its protocol

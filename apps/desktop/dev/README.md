@@ -14,6 +14,10 @@ on the Development and Staging servers, alongside the live local shell.
 Use `?workbench=notifications` to open a split local session with a truncated
 history warning on its **Build log** pane. Open **Notifications** and choose
 **Show pane** on **Earlier output unavailable** to focus the affected pane.
+Use `?workbench=find` and search for `cache miss` in either pane. The shell has
+one match and **Build log** has four, including three in retained scrollback.
+To append another result while Find is open, dispatch
+`window.dispatchEvent(new Event("ctmux-preview:append-find-output"))`.
 The VPN preview uses sample connections and simulated status; it never starts a container
 or saves credentials to disk. Add `&vpn=connected` for a saved connection or
 `&vpn=external` for a CLI connection, including when previewing another sidebar

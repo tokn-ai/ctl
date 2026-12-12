@@ -8,6 +8,7 @@ import type {
   AttachmentLeaseRequest,
   AttachmentResizeRequest,
   BundleChannel,
+  CheckpointEvent,
   ConnectionTarget,
   ComponentBundleSelection,
   ComponentBundlePhase,
@@ -26,6 +27,7 @@ import type {
   TaskDefinitionScope,
   TaskLogEvent,
   TaskRequest,
+  TerminalSize,
   ViewAction,
   WorkspaceDocument,
   WorkspaceSnapshot,
@@ -39,11 +41,12 @@ import type {
 } from "../src/lib/types";
 import {
   previewDefinitions,
+  previewFindContent,
   previewHostCatalog,
-  previewNotificationView,
   previewOutput,
   previewSessions,
   previewShell,
+  previewSplitView,
   previewTasks,
   previewTargets,
   previewWorkspace,
@@ -61,7 +64,7 @@ const params = new URLSearchParams(location.search);
 const view_param = params.get("view");
 const initial_view = view_param === "tasks" || view_param === "ports" || view_param === "vpn" ? view_param : "sessions";
 const workbench = params.get("workbench");
-const notification_view = workbench === "notifications" ? previewNotificationView : null;
+const split_view = workbench === "notifications" || workbench === "find" ? previewSplitView : null;
 const about_param = new URLSearchParams(location.search).get("about");
 const credentials_param = new URLSearchParams(location.search).get("credentials");
 let credentials = previewCredentials();
@@ -214,6 +217,50 @@ function emitOutput(attachment_id: string, text: string): void {
     sequence_start: String(start),
     sequence_end: String(attachment.sequence),
     data_base64: encodeOutput(bytes),
+  });
+}
+
+function emitSplitCheckpoint(
+  on_event: Channel<AttachmentEvent>, attachment_id: string, session: SessionSummary,
+  terminal_size: TerminalSize, secondary: boolean,
+): void {
+  const find_content = workbench === "find" ? previewFindContent(secondary) : null;
+  const output = find_content?.screen ?? (secondary ? "Build log\r\n\r\nBuild finished successfully.\r\n" : previewOutput(session));
+  const lines = find_content?.rows.map((row) => row.text) ?? [];
+  const retained_bytes = String(new TextEncoder().encode(lines.join("\n")).length);
+  const snapshot_id = `sample-history-${attachment_id}`;
+  const scrollback_limit = "10000";
+  const checkpoint_event: CheckpointEvent = {
+    event_type: "checkpoint", attachment_id, event_id: `sample-checkpoint-${attachment_id}`,
+    checkpoint: {
+      format: "vt", format_version: 1, terminal_size, sequence: "0",
+      payload_base64: encodeOutput(new TextEncoder().encode(output)), input_prefix_base64: "",
+    },
+    history: {
+      format: "lines", format_version: 1, sequence: "0", generation: "0", revision: "0",
+      retained_bytes, lines: [], truncated: !find_content && secondary,
+    },
+    history_gap: false,
+  };
+  if (find_content) checkpoint_event.history_manifest = {
+    snapshot_id, sequence: "0", generation: "0", revision: "0",
+    total_rows: String(lines.length), total_bytes: retained_bytes, total_lines: String(lines.length),
+    first_line: "0", truncated: false, content_hash: "sample-history", scrollback_limit,
+  };
+  on_event.onmessage(checkpoint_event);
+  if (find_content) on_event.onmessage({
+    event_type: "history_synced", attachment_id, snapshot_id, scrollback_limit,
+    checkpoint: checkpoint_event.checkpoint, history: { ...checkpoint_event.history, lines },
+    rows: find_content.rows, history_gap: false,
+  });
+}
+
+if (workbench === "find") {
+  window.addEventListener("ctmux-preview:append-find-output", () => {
+    const build_log_id = previewSplitView.terminals[1].terminal_id;
+    for (const [attachment_id, { session }] of attachments) {
+      if (session.terminal_id === build_log_id) emitOutput(attachment_id, "\x1b[33mcache miss\x1b[0m: live rebuild\r\n");
+    }
   });
 }
 
@@ -467,8 +514,8 @@ mockIPC((command, payload) => {
         : { kind: "archived" };
     case "session_view": {
       const { target, action } = request<{ target: ConnectionTarget; action: ViewAction }>(payload);
-      return target.kind === "local" && action.kind === "get" && action.session_id === notification_view?.session_id
-        ? notification_view : null;
+      return target.kind === "local" && action.kind === "get" && action.session_id === split_view?.session_id
+        ? split_view : null;
     }
     case "list_ssh_config_hosts":
       return { hosts: structuredClone(ssh_config_hosts), warnings: [] };
@@ -520,7 +567,7 @@ mockIPC((command, payload) => {
     }
     case "open_attachment": {
       const data = request<OpenAttachmentRequest>(payload);
-      const view = data.target.kind === "local" ? notification_view : null;
+      const view = data.target.kind === "local" ? split_view : null;
       const pane = view?.session_id === data.session ? view.terminals[0]
         : view?.terminals.find(({ terminal_id }) => terminal_id === data.session);
       const session = view && pane
@@ -533,23 +580,8 @@ mockIPC((command, payload) => {
       attachments.set(attachment_id, { channel: on_event, sequence: Number(data.resume_from ?? 0), session,
         uploaded_bytes: 0, downloaded_bytes: 0 });
       if (data.resume_from === null) {
-        if (view && pane) {
-          const truncated = pane !== view.terminals[0];
-          const output = truncated ? "Build log\r\n\r\nBuild finished successfully.\r\n" : previewOutput(session);
-          const bytes = new TextEncoder().encode(output);
-          on_event.onmessage({
-            event_type: "checkpoint", attachment_id, event_id: `sample-checkpoint-${attachment_id}`,
-            checkpoint: {
-              format: "vt", format_version: 1, terminal_size, sequence: "0",
-              payload_base64: encodeOutput(bytes), input_prefix_base64: "",
-            },
-            history: {
-              format: "lines", format_version: 1, sequence: "0", generation: "0", revision: "0",
-              retained_bytes: "0", lines: [], truncated,
-            },
-            history_gap: false,
-          });
-        } else emitOutput(attachment_id, previewOutput(session));
+        if (view && pane) emitSplitCheckpoint(on_event, attachment_id, session, terminal_size, pane !== view.terminals[0]);
+        else emitOutput(attachment_id, previewOutput(session));
       }
       return {
         attachment_id,

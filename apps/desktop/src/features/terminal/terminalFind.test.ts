@@ -1,0 +1,190 @@
+// @vitest-environment jsdom
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Terminal } from "@xterm/xterm";
+import type { SessionSummary, TerminalSize } from "../../lib/types";
+import { TerminalFind } from "./terminalFind";
+import { XtermRenderer } from "./XtermRenderer";
+
+const original_get_context = vi.hoisted(() => {
+  const original = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
+  return original;
+});
+afterAll(() => { HTMLCanvasElement.prototype.getContext = original_get_context; });
+
+const encoder = new TextEncoder();
+const size: TerminalSize = { columns: 12, rows: 4, pixel_width: null, pixel_height: null };
+const empty = new Uint8Array();
+let terminals: Terminal[];
+let owner: HTMLElement;
+let renderer: XtermRenderer;
+
+beforeEach(() => {
+  terminals = [];
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("OffscreenCanvas", class {
+    getContext() {
+      return { font: "", measureText: (text: string) => ({ width: text.length * 8, fontBoundingBoxAscent: 11, fontBoundingBoxDescent: 2 }) };
+    }
+  });
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addListener() {}, removeListener() {} }));
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(performance.now()), 0));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+  const open = Terminal.prototype.open;
+  vi.spyOn(Terminal.prototype, "open").mockImplementation(function (this: Terminal, container) {
+    terminals.push(this);
+    return open.call(this, container);
+  });
+  owner = document.createElement("div");
+  document.body.append(owner);
+  renderer = new XtermRenderer(owner, vi.fn(), size);
+});
+
+afterEach(async () => {
+  renderer.dispose();
+  await Promise.resolve();
+  owner.remove();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function activeTerminal(): Terminal {
+  return terminals.find((terminal) => terminal.element?.closest(".terminal-session:not([hidden])") && owner.contains(terminal.element))!;
+}
+
+async function matches(total: number): Promise<void> {
+  await vi.waitFor(() => expect(renderer.getFindStatus()).toMatchObject({ total, searching: false }));
+}
+
+describe("terminal scrollback search", () => {
+  it("reveals combined and wide cells across a natural wrap and never joins hard lines", async () => {
+    await renderer.resize({ ...size, columns: 6 });
+    await renderer.write(encoder.encode("abcde\u0301界F\r\nABC\r\n界F"), "25");
+    renderer.find("É界f");
+    expect(renderer.getFindStatus().searching).toBe(true);
+    await matches(1);
+    expect(activeTerminal().getSelectionPosition()).toEqual({ start: { x: 4, y: 0 }, end: { x: 3, y: 1 } });
+    await vi.waitFor(() => expect(owner.querySelectorAll(".terminal-find-current")).toHaveLength(2));
+    renderer.find("c界");
+    await matches(0);
+    expect(activeTerminal().hasSelection()).toBe(false);
+  });
+
+  it("preserves a printed space at the margin of a wrapped search match", async () => {
+    await renderer.resize({ ...size, columns: 6 });
+    const text = encoder.encode("hello world");
+    await renderer.write(text, String(text.length));
+    renderer.find("hello world");
+    await matches(1);
+    expect(activeTerminal().getSelection()).toBe("hello world");
+    renderer.find("helloworld");
+    await matches(0);
+  });
+
+  it("navigates literal matches, wraps the count, and clears the find decorations", async () => {
+    await renderer.write(encoder.encode("a+b\r\nA+B\r\naxb"), "13");
+    const updates = vi.fn();
+    const stop = renderer.subscribeFind(updates);
+    renderer.find("a+b");
+    await matches(2);
+    expect(renderer.getFindStatus().current).toBe(1);
+    renderer.navigateFind(-1);
+    expect(renderer.getFindStatus().current).toBe(2);
+    expect(activeTerminal().getSelection()).toBe("A+B");
+    renderer.navigateFind(1);
+    expect(renderer.getFindStatus().current).toBe(1);
+    stop();
+    updates.mockClear();
+    renderer.clearFind();
+    expect(renderer.getFindStatus()).toEqual({ total: 0, current: 0, searching: false });
+    expect(owner.querySelector(".terminal-find-overlay")).toBeNull();
+    expect(updates).not.toHaveBeenCalled();
+  });
+
+  it("refreshes matches for new output and for rewritten screen text", async () => {
+    await renderer.write(encoder.encode("needle\r\n"), "8");
+    renderer.find("needle");
+    await matches(1);
+    await renderer.write(encoder.encode("needle"), "14");
+    await matches(2);
+    await renderer.write(encoder.encode("\r\x1b[2Kupdated"), "25");
+    await matches(1);
+    expect(renderer.getFindStatus().current).toBe(1);
+  });
+
+  it("drops trimmed matches and keeps the active result anchored", async () => {
+    activeTerminal().options.scrollback = 3;
+    const initial = encoder.encode("needle old\r\nr1\r\nr2\r\nneedle keep\r\nr4\r\nr5\r\nr6");
+    await renderer.write(initial, String(initial.length));
+    renderer.find("needle");
+    await matches(2);
+    expect(renderer.getFindStatus().current).toBe(2);
+    const tail = encoder.encode("\r\nr7\r\nneedle fresh");
+    await renderer.write(tail, String(initial.length + tail.length));
+    await vi.waitFor(() => expect(renderer.getFindStatus()).toEqual({ total: 2, current: 1, searching: false }));
+    expect(activeTerminal().getSelection()).toBe("needle");
+    renderer.clearFind();
+    expect(activeTerminal().hasSelection()).toBe(false);
+  });
+
+  it("searches only the alternate screen while it is active", async () => {
+    const primary = encoder.encode("needle\r\nneedle");
+    await renderer.write(primary, String(primary.length));
+    renderer.find("needle");
+    await matches(2);
+    const alternate = encoder.encode("\x1b[?1049hneedle");
+    await renderer.write(alternate, String(primary.length + alternate.length));
+    await matches(1);
+    const exit = encoder.encode("\x1b[?1049l");
+    await renderer.write(exit, String(primary.length + alternate.length + exit.length));
+    await matches(2);
+  });
+
+  it("tracks a restored history adapter and only scans the visible session", async () => {
+    const background: SessionSummary = { target: { kind: "local" }, session_id: "background", name: "build",
+      status: "running", terminal_size: size, next_sequence: "0" };
+    const pane = renderer.sessionRenderer(background);
+    await pane.write(encoder.encode("needle"), "6");
+    await renderer.write(encoder.encode("visible"), "7");
+    renderer.find("needle");
+    await matches(0);
+    const history = ["needle old", ...Array.from({ length: 240 }, (_, row) => `line ${row}`)];
+    await renderer.restoreCheckpoint(size, history, encoder.encode("needle live"), empty, "8");
+    expect(await renderer.pendingHistory()).toBe(true);
+    await matches(2);
+    renderer.selectSession(background);
+    expect(renderer.getFindStatus()).toEqual({ total: 0, current: 0, searching: false });
+    renderer.find("needle");
+    await matches(1);
+    expect(activeTerminal().getSelection()).toBe("needle");
+  });
+
+  it("breaks a large scan into slices and cancels a superseded query", async () => {
+    const length = 100_000;
+    const getLine = vi.fn((row: number) => row < length ? {
+      isWrapped: false,
+      translateToString: () => row === length - 1 ? "last marker" : "output",
+    } : undefined);
+    const find = new TerminalFind();
+    const buffer = { getLine, length, baseY: length - 4, viewportY: length - 4, cursorY: 0, type: "normal" };
+    const terminal = {
+      buffer: { active: buffer }, cols: 12, rows: 4,
+      registerMarker: () => ({ line: buffer.baseY - 1, isDisposed: false, dispose: vi.fn() }),
+      onScroll: () => ({ dispose: vi.fn() }),
+      select: vi.fn(), getSelectionPosition: vi.fn(), scrollToLine: vi.fn(),
+    } as unknown as Terminal;
+    vi.useFakeTimers();
+    find.setTerminal(terminal);
+    find.find("output");
+    await vi.advanceTimersToNextTimerAsync();
+    expect(find.getStatus().searching).toBe(true);
+    expect(getLine.mock.calls.length).toBeLessThan(1_000);
+    find.find("marker");
+    await vi.runAllTimersAsync();
+    expect(find.getStatus()).toEqual({ total: 1, current: 1, searching: false });
+    expect(terminal.select).toHaveBeenCalledExactlyOnceWith(5, length - 1, 6);
+    find.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

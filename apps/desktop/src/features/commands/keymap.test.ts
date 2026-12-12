@@ -117,4 +117,12 @@ describe("configurable command keymap", () => {
     settings.overrides.push(...document(COMMAND_IDS.switchTab, "Primary+Shift+O").overrides);
     expect(() => resolveKeymap(settings, "macos")).toThrow(/already assigned/);
   });
+
+  it("uses the platform Find shortcut and preserves an existing assignment", () => {
+    expect(defaultKeybindings("macos").get(COMMAND_IDS.findTerminal)).toMatchObject({ code: "KeyF", primary: true, shift: false });
+    expect(defaultKeybindings("other").get(COMMAND_IDS.findTerminal)).toMatchObject({ code: "KeyF", primary: true, shift: true });
+    const bindings = resolveKeymap(document(COMMAND_IDS.focus, "Primary+F"), "macos");
+    expect(bindings.get(COMMAND_IDS.focus)).toEqual(parseKeybinding("Primary+F"));
+    expect(bindings.has(COMMAND_IDS.findTerminal)).toBe(false);
+  });
 });

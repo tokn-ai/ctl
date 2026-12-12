@@ -6,6 +6,7 @@ import type { AttachmentViewState, SessionSummary, SessionView } from "../../lib
 import { sessionKey } from "../../features/targets/targets";
 import { SessionViewSurface } from "./SessionViewSurface";
 import type { AppCommand } from "../../features/commands/types";
+import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { searchCommands } from "../../features/commands/commandSearch";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { initialAttachmentState } from "../../features/attachment/attachmentState";
@@ -15,6 +16,17 @@ import type { AttachmentNotifications } from "../../features/notifications/Attac
 import { publishPaneResizeResult, publishSessionView, registerAttachmentControl } from "../../features/attachment/componentActions";
 
 const mocks = vi.hoisted(() => ({ request: vi.fn(), zoom: vi.fn(), resize: vi.fn(), divider: vi.fn(), mount: vi.fn(), unmount: vi.fn(), connect: vi.fn(), reconnect: vi.fn(), detach: vi.fn(), input: vi.fn(), attachment_state: null as AttachmentViewState | null, mounted_inputs: [] as ((data: Uint8Array) => void)[] }));
+const secondary_find = vi.hoisted(() => {
+  const status = { total: 0, current: 0, searching: false };
+  return {
+    find: vi.fn(),
+    navigateFind: vi.fn(),
+    clearFind: vi.fn(),
+    focus: vi.fn(),
+    getFindStatus: () => status,
+    subscribeFind: () => () => {},
+  };
+});
 vi.mock("../../lib/tauri", () => ({ sessionView: mocks.request }));
 vi.mock("../../features/attachment/useAttachment", () => ({ useAttachment: () => ({
   state: mocks.attachment_state ?? { phase: "attached", applied_sequence: "0", input_lease: { owned_by_client: true } },
@@ -23,7 +35,7 @@ vi.mock("../../features/attachment/useAttachment", () => ({ useAttachment: () =>
 }) }));
 vi.mock("./TerminalSurface", async () => {
   const { useEffect } = await import("react");
-  const renderer = {};
+  const renderer = secondary_find;
   return { TerminalSurface: ({ onReady, onInput, ended_message, on_dismiss, phase, on_reconnect }: { onReady(renderer: unknown): void; onInput(data: Uint8Array): void; ended_message?: string | null; on_dismiss?(): void; phase: string; on_reconnect?(): Promise<void> | void }) => {
     useEffect(() => {
       mocks.mount();
@@ -164,6 +176,36 @@ describe("session compositor", () => {
     mounted.rerender(<SessionViewSurface {...actions} focus_request={{ session_key: sessionKey(session), terminal_id: null }} />);
 
     await waitFor(() => expect(document.activeElement).toBe(visible_input));
+  });
+
+  it("opens Find in the focused split and clears its search when focus changes panes", async () => {
+    mocks.request.mockResolvedValue(split);
+    const renderer = {
+      ...secondary_find,
+      setViewport: vi.fn(),
+      observeCellDimensions: () => () => {},
+      find: vi.fn(),
+      clearFind: vi.fn(),
+      focus: vi.fn(),
+    } as unknown as XtermRenderer;
+    const commands = vi.fn<(commands: AppCommand[]) => void>();
+    render(<SessionViewSurface {...props()} renderer={renderer} on_pane_commands={commands} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [first, second] = screen.getAllByLabelText("Terminal input");
+    act(() => second.focus());
+    const open = commands.mock.lastCall?.[0].find((command) => command.id === COMMAND_IDS.findTerminal);
+    expect(open?.enabled).toBe(true);
+    act(() => { open?.run(); });
+    const field = screen.getByRole("searchbox", { name: "Find in terminal" });
+    expect(second.closest(".view-pane")?.contains(field)).toBe(true);
+    fireEvent.change(field, { target: { value: "match" } });
+    expect(secondary_find.find).toHaveBeenCalledWith("match");
+    expect(renderer.find).not.toHaveBeenCalled();
+
+    act(() => first.focus());
+    expect(screen.queryByRole("searchbox", { name: "Find in terminal" })).toBeNull();
+    expect(secondary_find.clearFind).toHaveBeenCalledOnce();
+    expect(secondary_find.focus).not.toHaveBeenCalled();
   });
 
   it("focuses the exact pane in a different host's existing view without changing shared zoom", async () => {

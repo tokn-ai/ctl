@@ -275,6 +275,7 @@ mod tests {
         "view.show_command_palette" => shortcut(id, "KeyP", true),
         "tab.new_shell_here" => shortcut(id, "KeyT", false),
         "tab.switch" => shortcut(id, "KeyO", true),
+        "terminal.find" => shortcut(id, "KeyF", false),
         _ => binding(id),
       })
       .collect();

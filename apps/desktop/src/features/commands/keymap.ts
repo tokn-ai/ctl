@@ -28,6 +28,7 @@ export function defaultKeybindings(
     ],
     [COMMAND_IDS.close, { code: "KeyE", primary: true, shift: nativeShift }],
     [COMMAND_IDS.switchTab, { code: "KeyO", primary: true, shift: true }],
+    [COMMAND_IDS.findTerminal, { code: "KeyF", primary: true, shift: nativeShift }],
     [COMMAND_IDS.nextTab, { code: "BracketRight", primary: true, shift: true }],
     [
       COMMAND_IDS.previousTab,
@@ -151,10 +152,13 @@ export function resolveKeymap(
     if (key) bindings.set(override.command_id, key);
     else bindings.delete(override.command_id);
   }
-  const tab_switch = bindings.get(COMMAND_IDS.switchTab);
-  if (tab_switch && !seen.has(COMMAND_IDS.switchTab) && document.overrides.some(({ keybinding }) =>
-    keybinding && formatKeybinding(keybinding, "other") === formatKeybinding(tab_switch, "other"))) {
-    bindings.delete(COMMAND_IDS.switchTab);
+  // These defaults are suggestions when a user has already assigned their keys.
+  for (const id of [COMMAND_IDS.switchTab, COMMAND_IDS.findTerminal]) {
+    const binding = bindings.get(id);
+    if (binding && !seen.has(id) && document.overrides.some(({ keybinding }) =>
+      keybinding && formatKeybinding(keybinding, "other") === formatKeybinding(binding, "other"))) {
+      bindings.delete(id);
+    }
   }
   const occupied = new Map<string, string>();
   for (const [id, binding] of bindings) {

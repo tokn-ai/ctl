@@ -1,0 +1,103 @@
+// @vitest-environment jsdom
+import { useState } from "react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TerminalFindBar } from "./TerminalFindBar";
+
+afterEach(cleanup);
+
+function findProps() {
+  return {
+    term: "cache miss",
+    result: { total: 4, current: 2, searching: false },
+    on_term_change: vi.fn(),
+    on_previous: vi.fn(),
+    on_next: vi.fn(),
+    on_close: vi.fn(),
+  };
+}
+
+describe("TerminalFindBar", () => {
+  it("focuses a local search input and sends the exact typed term to its owner", async () => {
+    const props = findProps();
+    function ControlledFindBar() {
+      const [term, setTerm] = useState("");
+      return <TerminalFindBar {...props} term={term} result={{ total: 0, current: 0, searching: true }} on_term_change={(value) => {
+        props.on_term_change(value);
+        setTerm(value);
+      }} />;
+    }
+    render(<ControlledFindBar />);
+    const bar = within(screen.getByRole("search", { name: "Find in terminal" }));
+    const input = bar.getByRole<HTMLInputElement>("searchbox", { name: "Find in terminal" });
+    expect(document.activeElement).toBe(input);
+    expect(input.hasAttribute("data-local-shortcuts")).toBe(true);
+    expect(bar.getByRole("status").textContent).toBe("");
+
+    await userEvent.setup().type(input, " cache miss");
+    expect(input.value).toBe(" cache miss");
+    expect(props.on_term_change).toHaveBeenLastCalledWith(" cache miss");
+    expect(bar.getByRole("status").textContent).toBe("Searching…");
+  });
+
+  it("reports search progress, empty results and the match position in one live region", () => {
+    const props = findProps();
+    const mounted = render(<TerminalFindBar {...props} result={{ total: 0, current: 0, searching: true }} />);
+    const status = screen.getByRole("status");
+    const previous = screen.getByRole<HTMLButtonElement>("button", { name: "Previous match" });
+    const next = screen.getByRole<HTMLButtonElement>("button", { name: "Next match" });
+    expect(status.textContent).toBe("Searching…");
+    expect(previous.disabled).toBe(true);
+    expect(next.disabled).toBe(true);
+
+    mounted.rerender(<TerminalFindBar {...props} result={{ total: 0, current: 0, searching: false }} />);
+    expect(status.textContent).toBe("No matches");
+    expect(previous.disabled).toBe(true);
+    expect(next.disabled).toBe(true);
+
+    mounted.rerender(<TerminalFindBar {...props} />);
+    expect(status.textContent).toBe("2 of 4");
+    expect(previous.disabled).toBe(false);
+    expect(next.disabled).toBe(false);
+
+    mounted.rerender(<TerminalFindBar {...props} result={{ total: 4, current: 0, searching: false }} />);
+    expect(status.textContent).toBe("4 matches");
+  });
+
+  it("navigates and closes with local keys while preserving search input focus", async () => {
+    const props = findProps();
+    const parent_keydown = vi.fn();
+    render(<div onKeyDown={parent_keydown}><TerminalFindBar {...props} /></div>);
+    const input = screen.getByRole("searchbox");
+    const user = userEvent.setup();
+    await user.keyboard("{Enter}{Shift>}{Enter}{/Shift}");
+    expect(props.on_next).toHaveBeenCalledOnce();
+    expect(props.on_previous).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(input);
+    expect(parent_keydown.mock.calls.map(([event]) => event.key)).toEqual(["Shift"]);
+
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+    expect(props.on_next).toHaveBeenCalledOnce();
+    expect(props.on_close).not.toHaveBeenCalled();
+
+    await user.keyboard("{Escape}");
+    expect(props.on_close).toHaveBeenCalledOnce();
+  });
+
+  it("allows independent native keyboard activation of each control", async () => {
+    const props = findProps();
+    render(<TerminalFindBar {...props} />);
+    const user = userEvent.setup();
+    for (const name of ["Previous match", "Next match", "Close find"]) {
+      const button = screen.getByRole("button", { name });
+      await user.tab();
+      expect(document.activeElement).toBe(button);
+      await user.keyboard("{Enter}");
+    }
+    expect(props.on_previous).toHaveBeenCalledOnce();
+    expect(props.on_next).toHaveBeenCalledOnce();
+    expect(props.on_close).toHaveBeenCalledOnce();
+  });
+});

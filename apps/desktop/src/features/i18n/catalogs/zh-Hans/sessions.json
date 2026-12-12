@@ -694,5 +694,13 @@
   "target.legacy_migration_failed": "无法迁移以前的主机设置。本地存储中的副本已保留。",
   "target.local": "本机",
   "target.tailscale_unavailable": "Tailscale 不可用",
-  "target.unavailable": "不可用"
+  "target.unavailable": "不可用",
+  "terminal.find_close": "关闭查找",
+  "terminal.find_label": "在终端中查找",
+  "terminal.find_next": "下一个匹配项",
+  "terminal.find_no_matches": "没有匹配项",
+  "terminal.find_previous": "上一个匹配项",
+  "terminal.find_result_count": "第 {current, number} 项，共 {total, number} 项",
+  "terminal.find_searching": "正在查找…",
+  "terminal.find_total_matches": "{total, plural, other {# 个匹配项}}"
 }

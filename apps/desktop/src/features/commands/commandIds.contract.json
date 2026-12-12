@@ -24,6 +24,7 @@
   "terminal.toggle_resize_with_window",
   "terminal.toggle_resize_control",
   "terminal.reconnect",
+  "terminal.find",
   "terminal.focus",
   "daemon.restart",
   "ctl-taskd.restart",

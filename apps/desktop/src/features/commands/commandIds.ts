@@ -24,6 +24,7 @@ export const COMMAND_IDS = {
   toggleResize: "terminal.toggle_resize_with_window",
   toggleResizeControl: "terminal.toggle_resize_control",
   reconnect: "terminal.reconnect",
+  findTerminal: "terminal.find",
   focus: "terminal.focus",
   restartDaemon: "daemon.restart",
   restartTaskDaemon: "ctl-taskd.restart",

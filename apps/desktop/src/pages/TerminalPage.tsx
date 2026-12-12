@@ -1553,7 +1553,8 @@ function TerminalWorkbench() {
       };
     return base;
   });
-  for (const command of pane_commands) {
+  for (const pane_command of pane_commands) {
+    const command = { ...pane_command, keybinding: keybindings.bindings.get(pane_command.id) };
     const index = commands.findIndex((candidate) => candidate.id === command.id);
     if (index >= 0) commands[index] = command;
     else commands.push(command);

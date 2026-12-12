@@ -694,5 +694,13 @@
   "target.legacy_migration_failed": "The previous host settings could not be migrated. Their local-storage copy has been preserved.",
   "target.local": "local",
   "target.tailscale_unavailable": "Tailscale unavailable",
-  "target.unavailable": "Unavailable"
+  "target.unavailable": "Unavailable",
+  "terminal.find_close": "Close find",
+  "terminal.find_label": "Find in terminal",
+  "terminal.find_next": "Next match",
+  "terminal.find_no_matches": "No matches",
+  "terminal.find_previous": "Previous match",
+  "terminal.find_result_count": "{current, number} of {total, number}",
+  "terminal.find_searching": "Searching…",
+  "terminal.find_total_matches": "{total, plural, one {# match} other {# matches}}"
 }

@@ -1,0 +1,107 @@
+.terminal-find-bar {
+  position: absolute;
+  z-index: 9;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+  display: flex;
+  width: min(360px, calc(100% - 16px));
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  color: var(--text);
+  border: 1px solid var(--notification-border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  box-shadow: 0 4px 16px #0006;
+}
+
+.terminal-find-field {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 118px;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 6px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-0);
+}
+
+.terminal-find-field:focus-within {
+  border-color: var(--accent);
+}
+
+.terminal-find-field svg {
+  flex: none;
+}
+
+.terminal-find-field input {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0;
+  color: var(--text);
+  font-size: 12px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  appearance: none;
+}
+
+.terminal-find-field input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.terminal-find-controls {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+
+.terminal-find-result {
+  padding-inline: 4px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-find-result:empty {
+  padding: 0;
+}
+
+.terminal-find-controls button {
+  display: grid;
+  width: 26px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.terminal-find-controls button:hover:not(:disabled),
+.terminal-find-controls button:focus-visible {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--selection);
+}
+
+.terminal-find-controls button:disabled {
+  opacity: 0.44;
+  cursor: default;
+}
+
+.terminal-find-up {
+  transform: rotate(180deg);
+}

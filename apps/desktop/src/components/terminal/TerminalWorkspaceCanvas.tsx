@@ -82,6 +82,7 @@ export function TerminalWorkspaceCanvas({
         prefix_settings={prefix_settings}
         shortcuts_enabled={interactions_enabled && shortcuts_ready}
         input_enabled={interactions_enabled && !input_blocked}
+        find_enabled={!hidden && !pane_hidden}
         on_command={on_command}
         on_pane_commands={on_pane_commands}
         on_view={on_view}

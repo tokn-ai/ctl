@@ -6,6 +6,7 @@ import type {
   SessionSummary,
   SessionView,
   ShellStateSummary,
+  TerminalHistoryRow,
   WorkspaceDocument,
   WorkspaceSidebarView,
 } from "../src/lib/types";
@@ -46,32 +47,56 @@ export const previewSessions: SessionSummary[] = [
   terminal_size: { columns: 112, rows: 30, pixel_width: null, pixel_height: null },
 }));
 
-const notification_session = previewSessions[0];
-const notification_canvas_size = { ...notification_session.terminal_size, columns: 80, rows: 24 };
-const notification_panes = [
-  { terminal_id: "preview-shell", name: notification_session.name, left: 0, columns: 40 },
+const split_session = previewSessions[0];
+const split_canvas_size = { ...split_session.terminal_size, columns: 80, rows: 24 };
+const split_panes = [
+  { terminal_id: "preview-shell", name: split_session.name, left: 0, columns: 40 },
   { terminal_id: "preview-build-log", name: "Build log", left: 41, columns: 39 },
 ];
 
-export const previewNotificationView: SessionView = {
-  session_id: notification_session.session_id,
-  session_name: notification_session.name,
-  view_id: "preview-notification-view",
+export const previewSplitView: SessionView = {
+  session_id: split_session.session_id,
+  session_name: split_session.name,
+  view_id: "preview-split-view",
   revision: "1",
-  canvas_size: notification_canvas_size,
+  canvas_size: split_canvas_size,
   zoomed_terminal_id: null,
-  panes: notification_panes.map(({ terminal_id, left, columns }) => ({
-    terminal_id, left, columns, top: 0, rows: notification_canvas_size.rows,
+  panes: split_panes.map(({ terminal_id, left, columns }) => ({
+    terminal_id, left, columns, top: 0, rows: split_canvas_size.rows,
   })),
   layout: {
     kind: "split",
     axis: "horizontal",
-    children: notification_panes.map(({ terminal_id }) => ({ kind: "terminal", terminal_id })),
+    children: split_panes.map(({ terminal_id }) => ({ kind: "terminal", terminal_id })),
   },
-  terminals: notification_panes.map(({ terminal_id, name, columns }) => ({
-    terminal_id, name, next_sequence: "0", terminal_size: { ...notification_canvas_size, columns },
+  terminals: split_panes.map(({ terminal_id, name, columns }) => ({
+    terminal_id, name, next_sequence: "0", terminal_size: { ...split_canvas_size, columns },
   })),
 };
+
+const retained_find_matches = new Map([
+  [3, "cache miss: dependency fingerprint"],
+  [22, "cache miss: manifest digest"],
+  [42, "cache miss: bundled icon"],
+]);
+
+export function previewFindContent(secondary: boolean): { screen: string; rows: TerminalHistoryRow[] } {
+  const rows = Array.from({ length: 60 }, (_, index): TerminalHistoryRow => {
+    const match = secondary ? retained_find_matches.get(index) : undefined;
+    return match ? {
+      text: match,
+      wrapped: false,
+      styles: [{ start: 0, length: "cache miss".length, style: { bold: true, foreground: { kind: "indexed", index: 11 } } }],
+    } : {
+      text: `${secondary ? "Build step" : "Workspace check"} ${index + 1}: ok`,
+      wrapped: false,
+    };
+  });
+  const screen = secondary
+    ? "\x1b[36mBuild log · restored history\x1b[0m\r\n\x1b[33mcache miss\x1b[0m: asset index fallback\r\n"
+    : "\x1b[36mWorkspace shell\x1b[0m\r\n\x1b[33mcache miss\x1b[0m: shell fallback\r\n";
+  return { screen, rows };
+}
 
 export function previewShell(session: SessionSummary): ShellStateSummary {
   const local = session.target.kind === "local";

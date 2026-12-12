@@ -184,6 +184,20 @@ describe("terminal scrollback search", () => {
     expect(updates).not.toHaveBeenCalled();
   });
 
+  it("keeps overlapping matches navigable without tinting the active match twice", async () => {
+    await renderer.resize({ ...size, columns: 10 });
+    await renderer.write(encoder.encode("banana"), "6");
+    renderer.find("ana");
+    await matches(2);
+    const segments = () => Array.from(owner.querySelectorAll<HTMLElement>(".terminal-find-highlight"),
+      ({ style }) => [style.left, style.width]);
+    await vi.waitFor(() => expect(segments()).toEqual([["10%", "30%"], ["40%", "20%"]]));
+    expect(activeTerminal().getSelection()).toBe("ana");
+    renderer.navigateFind(1);
+    await vi.waitFor(() => expect(segments()).toEqual([["30%", "30%"], ["10%", "20%"]]));
+    expect(activeTerminal().getSelectionPosition()?.start.x).toBe(3);
+  });
+
   it("refreshes matches for new output and for rewritten screen text", async () => {
     await renderer.write(encoder.encode("needle\r\n"), "8");
     renderer.find("needle");

@@ -589,6 +589,7 @@ export class XtermRenderer {
         cursor: "#aeafad",
         cursorAccent: "#17191b",
         selectionBackground: "#264f78",
+        selectionForeground: "#ffffff",
         black: "#20242b",
         red: "#ff6b6b",
         green: "#8ee39d",

@@ -427,9 +427,8 @@ export class TerminalFind {
     overlay.setAttribute("aria-hidden", "true");
     Object.assign(overlay.style, { position: "absolute", inset: "0", pointerEvents: "none", zIndex: "6", overflow: "hidden" });
 
-    const paintHit = (hit: number) => {
-      const start = matches.start(hit);
-      const end = matches.end(hit);
+    const paint = (start: number, end: number, current: boolean) => {
+      if (start >= end) return;
       const start_row = Math.floor(start / columns);
       const end_row = Math.floor((end - 1) / columns);
       for (let row = Math.max(start_row, first); row <= Math.min(end_row, limit - 1); row++) {
@@ -438,23 +437,29 @@ export class TerminalFind {
         const right = row === end_row ? (end - 1) % columns + 1
           : line ? rowColumns(line, index.buffer.getLine(row + shift + 1), columns) : columns;
         if (right <= left) continue;
-        const current = hit === this.current;
         const rect = document.createElement("div");
         rect.className = current ? "terminal-find-highlight terminal-find-current" : "terminal-find-highlight";
         Object.assign(rect.style, {
           position: "absolute", left: `${left / columns * 100}%`, width: `${(right - left) / columns * 100}%`,
           top: `${(row - first) / terminal.rows * 100}%`, height: `${100 / terminal.rows}%`,
-          background: current ? "rgba(244, 180, 62, 0.38)" : "rgba(244, 180, 62, 0.20)",
-          boxShadow: current ? "inset 0 -2px #efbd63" : "",
         });
         overlay.append(rect);
         if (overlay.childElementCount >= MAX_VISIBLE_HIGHLIGHTS) break;
       }
     };
-    if (this.current >= 0) paintHit(this.current);
+    if (this.current >= 0) paint(matches.start(this.current), matches.end(this.current), true);
+    // Matches can overlap (e.g. "ana" in "banana"). Tint each cell once
+    // and keep the current selection clear of every other highlight.
+    let covered = first * columns;
     for (let hit = matches.lowerBound(first * columns + 1, true); hit < matches.length &&
-      matches.start(hit) < limit * columns && overlay.childElementCount < MAX_VISIBLE_HIGHLIGHTS; hit++)
-      if (hit !== this.current) paintHit(hit);
+      matches.start(hit) < limit * columns && overlay.childElementCount < MAX_VISIBLE_HIGHLIGHTS; hit++) {
+      const end = matches.end(hit);
+      if (hit !== this.current) {
+        const until = hit < this.current ? Math.min(end, matches.start(this.current)) : end;
+        paint(Math.max(covered, matches.start(hit)), until, false);
+      }
+      covered = end;
+    }
     if (overlay.childElementCount) {
       screen.append(overlay);
       this.overlay = overlay;

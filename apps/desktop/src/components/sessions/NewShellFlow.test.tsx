@@ -90,6 +90,66 @@ describe("new-shell quick-input flow", () => {
     expect(create).toHaveBeenCalledWith(local, "/work");
   });
 
+  it("opens a saved remote folder for review and cancels without contacting the host", async () => {
+    const { create, verify, close, user } = setup({
+      initial_target_key: "host:remote-id", initial_directory: "/work/Build  files", folders: recentFolders(),
+    });
+    expect(screen.getByRole("dialog", { name: "New shell on remote" })).toBeTruthy();
+    const field = screen.getByLabelText("Working directory");
+    expect(document.activeElement).toBe(field);
+    expect(field).toHaveProperty("value", "/work/Build  files");
+    await user.keyboard("{End}/draft{Escape}");
+    expect(close).toHaveBeenCalledExactlyOnceWith("cancelled");
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("keeps an edited initial folder with its host through Change host", async () => {
+    const { user, create, close } = setup({
+      initial_target_key: "host:remote-id", initial_directory: "/work/Build  files",
+    });
+    const changeHost = () => user.click(screen.getByRole("button", { name: "Change host" }));
+    await user.keyboard("{End}/draft");
+    await changeHost();
+    await user.click(screen.getByRole("option", { name: "Local" }));
+    expect(screen.getByLabelText("Working directory")).toHaveProperty("value", "");
+    await changeHost();
+    await user.click(screen.getByRole("option", { name: "remote" }));
+    expect(screen.getByLabelText("Working directory")).toHaveProperty("value", "/work/Build  files/draft");
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(close).toHaveBeenCalledExactlyOnceWith("created"));
+    expect(create).toHaveBeenCalledExactlyOnceWith(remote, "/work/Build  files/draft");
+  });
+
+  it("never reuses the initial directory for a different environment with the same host ID", () => {
+    const original = { ...remote, remote_info: remoteInfo };
+    const { create, view, props } = setup({
+      initial_target_key: "host:remote-id", initial_directory: "/work/project", targets: [original],
+    });
+    expect(screen.getByLabelText("Working directory")).toHaveProperty("value", "/work/project");
+    const replacement = { ...original, remote_info: { ...remoteInfo, remote_id: "replacement" } };
+    view.rerender(<StrictMode><NewShellFlow {...props} targets={[replacement]} /></StrictMode>);
+    expect(screen.getByLabelText("Working directory")).toHaveProperty("value", "");
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("preserves the exact initial folder on submit and offers a correction after failure", async () => {
+    const directory = "/work/Release notes ";
+    const { create, user, close } = setup({ initial_target_key: "local", initial_directory: directory });
+    create.mockRejectedValueOnce({ message: "Directory does not exist" });
+    await user.keyboard("{Enter}");
+    expect((await screen.findByRole("alert")).textContent).toBe("Directory does not exist");
+    expect(create).toHaveBeenCalledExactlyOnceWith(local, directory);
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Working directory")).toHaveProperty("value", directory);
+    await user.keyboard("{End}{Backspace}{Enter}");
+    await waitFor(() => expect(close).toHaveBeenCalledExactlyOnceWith("created"));
+    expect(create).toHaveBeenLastCalledWith(local, "/work/Release notes");
+  });
 
   it("returns to the shortcut host without probing it until directory submission", async () => {
     const { create, user } = setup({ initial_target_key: "host:remote-id" });

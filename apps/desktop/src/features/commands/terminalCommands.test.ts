@@ -247,6 +247,20 @@ describe("terminal commands", () => {
     expect(actions.showNewShell).toHaveBeenLastCalledWith({ kind: "local" });
   });
 
+  it("never falls back to a generic shell or the active folder for an invalid session request", () => {
+    const { actions, context, sessions } = setup();
+    const session_key = sessionKey(sessions[1]);
+    const command = findCommand(buildTerminalCommands({
+      ...context, sessionDirectory: (item) => item === sessions[1] ? "/second" : undefined,
+    }, actions), COMMAND_IDS.newShell);
+    command.run({ session_key: "gone" });
+    command.run({ session_key: sessionKey(sessions[2]) });
+    command.run({ session_key, target_key: "local" });
+    expect(actions.showNewShell).not.toHaveBeenCalled();
+    command.run({ session_key });
+    expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith(sessions[1].target, "/second");
+  });
+
   it("only browses tabs with unseen output when navigation is available", () => {
     const { actions, context } = setup();
     const id = COMMAND_IDS.nextUnseenTab;

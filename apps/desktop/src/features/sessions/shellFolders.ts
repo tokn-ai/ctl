@@ -28,6 +28,15 @@ export function sameShellHost(left: ConnectionTarget, right: ConnectionTarget) {
   return !left.remote_info || !right.remote_info || left.remote_info.remote_id === right.remote_info.remote_id;
 }
 
+/** Only a raw working directory that survives the single-line editor can be reused. */
+export function sessionFolder(session: SessionSummary, shell: ShellStateSummary | null | undefined,
+  managed_ids?: ReadonlySet<string>) {
+  if (session.status === "missing" || session.status === "exited" ||
+    (session.target.kind === "local" && managed_ids?.has(session.session_id))) return null;
+  if (!shell?.cwd?.trim() || /[\r\n\0]/.test(shell.cwd)) return null;
+  return { cwd: shell.cwd, display: displayWorkingDirectory(shell) || shell.cwd };
+}
+
 /** Use the workspace snapshot only. Host selection must not trigger a directory listing. */
 export function shellFolders(target: ConnectionTarget, source?: ShellFolderSources): ShellFolder[] {
   if (!source) return [];
@@ -35,14 +44,12 @@ export function shellFolders(target: ConnectionTarget, source?: ShellFolderSourc
   const rank = new Map(recent_keys.map((key, i) => [key, i]));
   if (active_key) rank.set(active_key, -1);
   const candidates = sessions.flatMap((session) => {
-    if (!sameShellHost(target, session.target) || session.status === "missing" || session.status === "exited" ||
-      (target.kind === "local" && managed_ids?.has(session.session_id))) return [];
+    if (!sameShellHost(target, session.target)) return [];
     const key = sessionKey(session);
-    const shell = shell_states.get(key);
-    // A single-line input cannot faithfully represent these paths.
-    if (!shell?.cwd?.trim() || /[\r\n\0]/.test(shell.cwd)) return [];
+    const folder = sessionFolder(session, shell_states.get(key), managed_ids);
+    if (!folder) return [];
     return [{
-      name: session.name, cwd: shell.cwd, display: displayWorkingDirectory(shell) || shell.cwd,
+      name: session.name, ...folder,
       rank: rank.get(key) ?? recent_keys.length, seen: session.last_seen_at_ms ?? 0,
     }];
   });

@@ -554,6 +554,13 @@ With a live terminal, **+** uses the focused pane’s current folder. It waits
 for that folder during tab switches. The new tab opens immediately after
 its source, including when task tabs follow it. The workspace saves this order.
 
+To reuse a folder without switching tabs, open a session's **…** menu or
+right-click its tab and choose **New shell in this folder…**. Review the host
+and edit the path before choosing **Create shell**. Escape returns to the
+original control without connecting. The active terminal uses its focused
+pane's folder. Other sessions use their last known folder. The action needs
+a full path and, for SSH, a verified host identity.
+
 The termination shortcut opens a confirmation with **Cancel** focused.
 Press the same shortcut again (`Cmd-E` on macOS, `Ctrl-Shift-E` on Windows/Linux)
 or choose **Terminate session** to terminate the session named in the prompt.

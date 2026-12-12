@@ -2298,6 +2298,90 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).not.toHaveBeenCalled();
   });
 
+  it.each(["sidebar", "background tab"])("reviews the saved folder from the %s without activating a same-ID remote session", async (origin) => {
+    const { saved, source } = newTabWorkspace();
+    const hosts = hostSnapshot();
+    const remote = { kind: "session", host_id: "test-id", session_id: source.session_id } as const;
+    hosts.document.hosts[0].remote_info = remoteInfo;
+    api.loadHosts.mockResolvedValue(hosts);
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    saved.document.sessions.push({
+      ...saved.document.sessions[1], host_id: remote.host_id,
+      last_known_cwd: "/work/Build files", last_known_cwd_display: "~/Build files",
+    });
+    if (origin === "background tab") saved.document.tabs.push(remote);
+    render(<TerminalPage />);
+    const active = await screen.findByRole("tab", { name: "source on local", selected: true });
+    const tabs = screen.getAllByRole("tab");
+    const connections = attachment.connect.mock.calls.length;
+    const inspections = api.inspectKnownSessions.mock.calls.length;
+    const trigger = origin === "sidebar"
+      ? within(screen.getByRole("region", { name: "test sessions" })).getByRole("button", { name: "Session actions for source" })
+      : screen.getByRole("tab", { name: "source on test", selected: false });
+    if (origin === "sidebar") fireEvent.click(trigger);
+    else fireEvent.contextMenu(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "New shell in this folder…" }));
+    const dialog = screen.getByRole("dialog", { name: "New shell on test" });
+    const directory = within(dialog).getByLabelText("Working directory");
+    expect(directory).toBe(document.activeElement);
+    expect(directory).toHaveProperty("value", "/work/Build files");
+    fireEvent.keyDown(directory, { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getAllByRole("tab")).toEqual(tabs);
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.inspectKnownSessions).toHaveBeenCalledTimes(inspections);
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.selectExisting).not.toHaveBeenCalled();
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it("starts a shell only after reviewing and editing the live folder from the session row", async () => {
+    const { saved } = newTabWorkspace();
+    saved.document.sessions[1].last_known_cwd = "/stale";
+    api.createSession.mockResolvedValue(newSession());
+    render(<TerminalPage />);
+    const add = await screen.findByRole<HTMLButtonElement>("button", { name: "New tab in current folder" });
+    await waitFor(() => expect(add.disabled).toBe(false));
+    chooseSessionAction("source", "New shell in this folder…");
+    const dialog = within(screen.getByRole("dialog", { name: "New shell on Local" }));
+    const directory = dialog.getByLabelText("Working directory");
+    expect(directory).toHaveProperty("value", "/source");
+    fireEvent.change(directory, { target: { value: "/source/docs" } });
+    expect(api.createSession).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "Create shell" }));
+    await screen.findByRole("tab", { name: "created-shell on local", selected: true });
+    expect(api.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      target: { kind: "local" }, working_directory: "/source/docs",
+    }));
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+  });
+
+  it("omits the saved folder shortcut when a remote session has no verified host identity", async () => {
+    const { saved } = newTabWorkspace();
+    const remote = { kind: "session", host_id: "test-id", session_id: "other" } as const;
+    saved.document.sessions.push({ ...saved.document.sessions[0], ...remote, name: "other" });
+    saved.document.tabs.push(remote);
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    render(<TerminalPage />);
+    fireEvent.contextMenu(await screen.findByRole("tab", { name: "other on test", selected: false }));
+    expect(screen.queryByRole("menuitem", { name: "New shell in this folder…" })).toBeNull();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+  });
+
+  it("does not substitute the active folder for a background tab with only a display label", async () => {
+    const { saved } = newTabWorkspace();
+    saved.document.sessions[0].last_known_cwd = null;
+    render(<TerminalPage />);
+    fireEvent.contextMenu(await screen.findByRole("tab", { name: "first on local", selected: false }));
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.queryByRole("menuitem", { name: "New shell in this folder…" })).toBeNull();
+    expect(menu.getByRole("menuitem", { name: "Close tab" })).toBeTruthy();
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
   it("opens new-shell quick input from its shortcut and blocks other commands until cancelled", async () => {
     render(<TerminalPage />);
     await screen.findByRole("button", { name: "Connect host" });

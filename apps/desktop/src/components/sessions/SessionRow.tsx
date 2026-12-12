@@ -13,6 +13,7 @@ import { SearchLabel } from "../ui/SearchLabel";
 import { SessionIcon, sessionIconLabel } from "./SessionIcon";
 import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
 import { matchesMenuShortcut } from "../ui/menuShortcut";
+import type { MenuAction } from "../ui/ActionMenu";
 
 interface SessionRowProps {
   session: SessionSummary;
@@ -33,6 +34,7 @@ interface SessionRowProps {
   on_forget(session: SessionSummary): void;
   can_rename(key: string): boolean;
   on_rename(session: SessionSummary): void;
+  folder_actions?(session: SessionSummary): MenuAction[];
   rename_shortcut?: string;
   on_disconnect(session: SessionSummary): void;
   on_close(session: SessionSummary): void;
@@ -74,6 +76,7 @@ export function SessionRow({
   on_forget,
   can_rename,
   on_rename,
+  folder_actions,
   rename_shortcut,
   on_disconnect,
   on_close,
@@ -197,6 +200,7 @@ export function SessionRow({
             icon: "edit", title: t("session.rename_menu"), detail: t("sidebar.rename_session_hint"),
             shortcut: rename_shortcut, disabled: !can_rename(session_key), run: () => on_rename(session),
           },
+          ...folder_actions?.(session) ?? [],
           {
             icon: "minus", title: t("sidebar.remove_session"), detail: t("sidebar.remove_session_hint"),
             run: () => on_forget(session),

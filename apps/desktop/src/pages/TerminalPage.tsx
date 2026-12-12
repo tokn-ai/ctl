@@ -54,6 +54,8 @@ import { isHostRouteStep } from "../features/workspace/sshRoute";
 import { CommandPalette } from "../components/commands/CommandPalette";
 import { ArchiveBrowser } from "../components/sessions/ArchiveBrowser";
 import { SessionSidebar } from "../components/sessions/SessionSidebar";
+import type { MenuAction } from "../components/ui/ActionMenu";
+import { directoryDraftKey, sessionFolder } from "../features/sessions/shellFolders";
 import { StatusBar } from "../components/status/StatusBar";
 import type { ControlPopoverHandle } from "../components/ui/ControlPopover";
 import { TerminalStatisticsProvider } from "../features/statistics/TerminalStatisticsContext";
@@ -335,8 +337,8 @@ function TerminalWorkbench() {
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState<DisplayText | null>(null);
   const [creating, setCreating] = useState(false);
-  const [newShellOpen, setNewShellOpen] = useState(false);
-  const [new_shell_target_key, setNewShellTargetKey] = useState<string | undefined>();
+  const [new_shell, setNewShell] = useState<{ target?: ConnectionTarget; directory?: string } | null>(null);
+  const newShellOpen = new_shell !== null;
   const [component_update_context, setComponentUpdateContext] = useState<ComponentUpdateContext | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const session_details = useRef<ControlPopoverHandle>(null);
@@ -1360,7 +1362,7 @@ function TerminalWorkbench() {
       creatingRef.current = false;
       creatingTargetRef.current = null;
       setCreating(false);
-      setNewShellOpen(false);
+      setNewShell(null);
     }
     renderer?.forgetLocalSessions();
     attachment.resetAfterDaemonRestart();
@@ -1524,6 +1526,31 @@ function TerminalWorkbench() {
     ? directory : null;
   const currentWorkingDirectory = new_tab_source?.cwd ?? null;
   const currentWorkingDirectoryDisplay = new_tab_source?.display ?? null;
+
+  function folderForSession(session: SessionSummary) {
+    const key = sessionKey(session);
+    const { target } = session;
+    if (target.kind === "ssh" && (!target.remote_info?.remote_id || !connectableHostKeys.has(targetKey(target)) ||
+      !connectionTargets.some((host) => directoryDraftKey(host) === directoryDraftKey(target)))) return null;
+    // An active split can be in a different folder than its primary shell.
+    // Wait for its focused pane instead of falling back to a saved path.
+    const shell = shell_visible && key === activeTabKey
+      ? (new_tab_source?.session_key === key ? status_shell : null)
+      : displayedSessionShellStates.get(key);
+    return sessionFolder(session, shell, managed_session_ids);
+  }
+
+  function folderActions(session: SessionSummary): MenuAction[] {
+    const folder = folderForSession(session);
+    if (!folder) return [];
+    const session_key = sessionKey(session);
+    return [{
+      title: t("new_shell.in_folder"), icon: "folder", directory: folder.display, tooltip: folder.cwd,
+      disabled: creating || closingSessionKeys.has(session_key) || disconnectingSessionKey === session_key,
+      run: () => executeCommandById(COMMAND_IDS.newShell, { session_key }),
+    }];
+  }
+
   const focus_mode = focus_requested && shell_visible;
   const show_sidebar = sidebar_visible && !focus_mode;
   // Browsing another attached shell keeps the layout. A task, saved tab or
@@ -1555,6 +1582,7 @@ function TerminalWorkbench() {
       listLoading: loading,
       creating,
       newShellOpen,
+      sessionDirectory: (session) => folderForSession(session)?.cwd,
       pendingCloseSessionKey: confirmation?.action === "terminate" ? confirmation.session_key : null,
       closingSessionKeys,
       disconnectingSessionKey,
@@ -1577,11 +1605,10 @@ function TerminalWorkbench() {
         setImportOpen(true);
       },
       forgetSession: (session) => requestSessionAction("remove", session),
-      showNewShell: (target) => {
+      showNewShell: (target, directory) => {
         if (!daemonRestartBlocksInteractions()) {
           if (!paletteOpen) rememberQuickNavigationOrigin();
-          setNewShellTargetKey(target ? targetKey(target) : undefined);
-          setNewShellOpen(true);
+          setNewShell({ target, directory });
         }
       },
       openShellTab: () => {
@@ -2374,6 +2401,7 @@ function TerminalWorkbench() {
                     })
                   }
                   can_rename={canRenameSession}
+                  folder_actions={folderActions}
                   on_rename={(session) =>
                     executeCommandById(COMMAND_IDS.renameSession, { session_key: sessionKey(session) })
                   }
@@ -2431,6 +2459,7 @@ function TerminalWorkbench() {
             <div className="workspace-main">
               {!focus_mode && <WorkspaceTabs
                 can_rename={canRenameSession}
+                folder_actions={folderActions}
                 {...tab_actions}
                 sidebar_visible={sidebar_visible}
                 on_toggle_sidebar={() => setSidebarVisible((visible) => !visible)}
@@ -2640,9 +2669,10 @@ function TerminalWorkbench() {
               requestAnimationFrame(() => renderer?.focus());
             }}
           />
-        ) : newShellOpen ? (
+        ) : new_shell ? (
           <NewShellFlow
-            initial_target_key={new_shell_target_key}
+            initial_target_key={new_shell.target && targetKey(new_shell.target)}
+            initial_directory={new_shell.directory}
             folders={{ sessions, shell_states: displayedSessionShellStates, active_key: activeTabKey,
               recent_keys: recent_tab_keys, managed_ids: managed_session_ids }}
             targets={connectionTargets}
@@ -2653,7 +2683,7 @@ function TerminalWorkbench() {
             onConnectionChange={hostConnections.connectionChanged}
             onCreate={create}
             onClose={(outcome) => {
-              setNewShellOpen(false);
+              setNewShell(null);
               if (outcome === "cancelled") {
                 restoreQuickNavigationOrigin();
                 return;

@@ -47,6 +47,7 @@ interface TerminalTabsProps extends Omit<TabLaunchMenuProps, "empty"> {
   onSelect(session: SessionSummary): void;
   onClose(session: SessionSummary): void;
   on_rename?(session: SessionSummary): void;
+  folder_actions?(session: SessionSummary): MenuAction[];
   can_rename?(key: string): boolean;
   on_toggle_pin?(tab_key: string): void;
   on_reorder?(tab_key: string, anchor_key: string, placement: TabPlacement["side"]): void;
@@ -398,6 +399,7 @@ export function TerminalTabs({
   onSelect,
   onClose,
   on_rename,
+  folder_actions,
   can_rename,
   on_toggle_pin,
   on_reorder,
@@ -549,6 +551,7 @@ export function TerminalTabs({
       disabled: can_rename && !can_rename(tab_key),
       run: () => on_rename(session),
     });
+    if (session && folder_actions) items.push(...folder_actions(session));
     if (on_toggle_pin) items.push({
       icon: "pin", title: t(pinned_keys.has(tab_key) ? "tabs.unpin" : "tabs.pin"),
       run: () => {

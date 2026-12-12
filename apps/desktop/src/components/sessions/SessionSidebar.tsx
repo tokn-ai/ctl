@@ -9,6 +9,7 @@ import { displayWorkingDirectory } from "../../lib/shellState";
 import { SessionListFrame } from "./SessionListFrame";
 import { SessionRow } from "./SessionRow";
 import { useMenuShortcut } from "../ui/menuShortcut";
+import type { MenuAction } from "../ui/ActionMenu";
 import { HostHeader } from "./HostHeader";
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { isObservationTime, useLastSeenClock } from "../../features/sessions/lastSeen";
@@ -71,6 +72,7 @@ interface SessionSidebarProps {
   onForget(session: SessionSummary): void;
   can_rename(key: string): boolean;
   on_rename(session: SessionSummary): void;
+  folder_actions?(session: SessionSummary): MenuAction[];
   onSelectTask?(task: ManagedTask): void;
   onStopTask?(task: ManagedTask): void;
 }
@@ -114,6 +116,7 @@ export function SessionSidebar({
   onForget,
   can_rename,
   on_rename,
+  folder_actions,
   onSelectTask,
   onStopTask,
 }: SessionSidebarProps) {
@@ -329,6 +332,7 @@ export function SessionSidebar({
                     on_forget={onForget}
                     can_rename={can_rename}
                     on_rename={on_rename}
+                    folder_actions={folder_actions}
                     rename_shortcut={rename_shortcut}
                     on_disconnect={onDisconnect}
                     on_close={onRequestClose}

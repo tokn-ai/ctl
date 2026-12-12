@@ -18,6 +18,7 @@ interface NewShellFlowProps {
   targets: readonly ConnectionTarget[];
   folders?: ShellFolderSources;
   initial_target_key?: string;
+  initial_directory?: string;
   hosts?: readonly WorkspaceHost[];
   gateways?: readonly WorkspaceSshGateway[];
   discoveryMessage?: string | null;
@@ -43,6 +44,7 @@ export function NewShellFlow({
   targets,
   folders,
   initial_target_key,
+  initial_directory,
   hosts,
   gateways,
   discoveryMessage,
@@ -55,7 +57,22 @@ export function NewShellFlow({
   const [step, setStep] = useState<ShellStep>(() => initial_target_key
     ? { kind: "directory", choice: { target_key: initial_target_key, query: "" } }
     : { kind: "host" });
-  const drafts = useRef(new Map<string, DirectoryDraft>());
+  // Local is always first, regardless of the active tab or stored host order.
+  const choices = [
+    targets.find((target) => target.kind === "local") ?? LOCAL_TARGET,
+    ...targets.filter((target) => target.kind === "ssh"),
+  ];
+  const target = step.kind === "directory"
+    ? choices.find((candidate) => targetKey(candidate) === step.choice.target_key)
+    : undefined;
+
+  const [drafts, setDrafts] = useState(() => {
+    const initial = new Map<string, DirectoryDraft>();
+    if (target && initial_directory) {
+      initial.set(directoryDraftKey(target), { value: initial_directory, from_folder: true });
+    }
+    return initial;
+  });
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<DisplayText | null>(null);
   const [connecting, setConnecting] = useState<ConnectionTarget | null>(null);
@@ -69,15 +86,6 @@ export function NewShellFlow({
       pendingDirectoryRef.current = null;
     };
   }, []);
-
-  // Local is always first, regardless of the active tab or stored host order.
-  const choices = [
-    targets.find((target) => target.kind === "local") ?? LOCAL_TARGET,
-    ...targets.filter((target) => target.kind === "ssh"),
-  ];
-  const target = step.kind === "directory"
-    ? choices.find((candidate) => targetKey(candidate) === step.choice.target_key)
-    : undefined;
 
   function close() {
     if (busyRef.current || closedRef.current) return;
@@ -187,9 +195,9 @@ export function NewShellFlow({
   }
   const draft_key = directoryDraftKey(target);
   return <ShellDirectoryPicker key={draft_key} target={target} folders={folders}
-    draft={drafts.current.get(draft_key)} error={error ? formatText(error) : null}
+    draft={drafts.get(draft_key)} error={error ? formatText(error) : null}
     onChange={(draft) => {
-      drafts.current.set(draft_key, draft);
+      setDrafts((previous) => new Map(previous).set(draft_key, draft));
       setError(null);
     }}
     onSubmit={submit}

@@ -34,6 +34,7 @@ interface TerminalCommandContext {
   terminalReady: boolean;
   currentWorkingDirectory: string | null;
   currentWorkingDirectoryDisplay: string | null;
+  sessionDirectory?(session: SessionSummary): string | undefined;
   daemonRestartConfirmationPending: boolean;
   restartingDaemon: boolean;
   shortcutPlatform: ShortcutPlatform;
@@ -46,7 +47,7 @@ interface TerminalCommandActions {
   showAddRoutedHost(): void;
   showAddExistingSession(): void;
   forgetSession(session: SessionSummary): void;
-  showNewShell(target?: ConnectionTarget): void;
+  showNewShell(target?: ConnectionTarget, directory?: string): void;
   openShellTab(): void;
   refreshSessions(): void;
   selectSession(session: SessionSummary): void | Promise<void>;
@@ -218,6 +219,13 @@ export function buildTerminalCommands(
             : t("command.new_shell_open"),
       focusTerminalAfterRun: false,
       run: (args) => {
+        if (args?.session_key !== undefined) {
+          const session = sessionFor(args);
+          if (!session || !sessionAvailable(session) || args.target_key !== undefined) return;
+          const directory = context.sessionDirectory?.(session);
+          if (directory) actions.showNewShell(session.target, directory);
+          return;
+        }
         if (args?.target_key) {
           const target = targetFor(args);
           if (!target || (target.kind === "ssh" && target.unavailable)) return;

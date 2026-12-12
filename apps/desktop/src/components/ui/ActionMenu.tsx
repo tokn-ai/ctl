@@ -1,5 +1,6 @@
 import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
+import { DirectoryLabel } from "./DirectoryLabel";
 import { matchesMenuShortcut } from "./menuShortcut";
 import "./controlPopover.css";
 import "./ActionMenu.css";
@@ -9,6 +10,7 @@ export interface MenuAction {
   title: string;
   label?: string;
   detail?: string;
+  directory?: string;
   tooltip?: string;
   shortcut?: string;
   disabled?: boolean;
@@ -122,13 +124,17 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
         {(action.separator || action.danger) && <div role="separator" />}
         <button type="button" role={action.checked === undefined ? "menuitem" : "menuitemcheckbox"} tabIndex={-1}
           aria-checked={action.checked} aria-controls={action.controls}
-          aria-label={action.label ?? action.title} aria-description={action.detail}
+          aria-label={action.label ?? action.title} aria-description={action.detail ?? action.directory}
           aria-keyshortcuts={action.disabled ? undefined : action.shortcut}
           title={action.tooltip} disabled={action.disabled} data-danger={action.danger || undefined}
           onClick={() => activate(action)}
         >
           <Icon name={action.icon} size={15} />
-          <span>{action.title}{action.detail && <small>{action.detail}</small>}</span>
+          <span>
+            {action.title}
+            {action.detail && <small>{action.detail}</small>}
+            {action.directory && <small><DirectoryLabel directory={action.directory} /></small>}
+          </span>
           {action.shortcut && !action.disabled && <kbd>{action.shortcut}</kbd>}
           {action.checked && <Icon class_name="menu-check" name="check" size={15} />}
         </button>

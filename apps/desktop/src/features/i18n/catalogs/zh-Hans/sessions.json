@@ -232,6 +232,7 @@
   "new_shell.directory_hint": "路径留空时使用主目录。{ssh, select, true {SSH 可能会提示你登录。} other {}}",
   "new_shell.folders": "{host}上的文件夹",
   "new_shell.home_directory": "主目录",
+  "new_shell.in_folder": "在此文件夹新建 Shell…",
   "new_shell.in_progress": "新建 Shell — 正在创建",
   "new_shell.in_progress_hint": "已开始创建，无法取消。请等待结果后再重试。",
   "new_shell.local": "本机",

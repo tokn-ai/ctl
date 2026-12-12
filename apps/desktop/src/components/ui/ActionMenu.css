@@ -74,6 +74,14 @@
   font-size: 12px;
 }
 
+.action-list > button > span {
+  min-width: 0;
+}
+
+.action-list small > .directory-label {
+  display: block;
+}
+
 .action-list [role="separator"] {
   flex: 0 0 1px;
   margin: 3px 6px;

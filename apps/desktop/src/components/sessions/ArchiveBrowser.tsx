@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { targetKey, targetLabel } from "../../features/targets/targets";
@@ -6,15 +6,12 @@ import { localizedErrorText } from "../../lib/errors";
 import { sessionArchive } from "../../lib/tauri";
 import type { ConnectionTarget, SessionArchive } from "../../lib/types";
 import { InlineFeedback } from "../feedback/InlineFeedback";
-import { Icon } from "../ui/Icon";
+import { searchTerms } from "../../lib/searchTerms";
+import { ArchiveList } from "./ArchiveList";
 import { ArchivePane } from "./ArchivePane";
 import "./archiveBrowser.css";
 
 type Deletion = { pending: boolean; error?: DisplayText };
-
-function archiveKey({ host_key, session_id }: SessionArchive) {
-  return JSON.stringify([host_key, session_id]);
-}
 
 export function ArchiveBrowser({ targets, on_close }: {
   targets: readonly ConnectionTarget[];
@@ -26,7 +23,21 @@ export function ArchiveBrowser({ targets, on_close }: {
   const [selection, setSelection] = useState<{ archive: SessionArchive; index: number } | null>(null);
   const [deletion, setDeletion] = useState<Deletion | null>(null);
   const pending = deletion?.pending;
+  const [query, setQuery] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  const dated = useMemo(() => (archives ?? []).map((archive) => ({
+    archive,
+    date: new Date(archive.archived_at_ms).toLocaleString(locale),
+  })), [archives, locale]);
+  const index = useMemo(() => {
+    const labels = new Map(targets.map((target) => [targetKey(target), targetLabel(target, locale)]));
+    return dated.map(({ archive, date }) => ({ archive, date, host: labels.get(archive.host_key) ?? archive.host_key }));
+  }, [dated, targets, locale]);
+  const matches = searchTerms(query, locale);
+  const rows = matches ? index.filter(({ archive, host, date }) => matches(archive.name, host, date)) : index;
   const selected = selection?.archive;
+  const selected_index = selected ? rows.findIndex(({ archive }) => archive === selected) : -1;
+  const current = rows[selected_index] ?? (pending && index.find(({ archive }) => archive === selected));
   const identity_id = useId();
   const warning_id = useId();
   const confirmation_details = `${identity_id} ${warning_id}`;
@@ -54,10 +65,18 @@ export function ArchiveBrowser({ targets, on_close }: {
     if (restore.current === "trigger") trigger.current?.focus();
     if (typeof restore.current === "number") {
       const cards = list.current?.querySelectorAll<HTMLButtonElement>(".archive-card-select");
-      (cards?.[restore.current] ?? cards?.[restore.current - 1] ?? close.current)?.focus();
+      (cards?.[restore.current] ?? cards?.[restore.current - 1] ?? field.current ?? close.current)?.focus();
     }
     restore.current = null;
   }, [deletion]);
+
+  // A filtered-out session must not retain a preview or an armed delete action.
+  useLayoutEffect(() => {
+    if (selected && selected_index === -1 && !pending) {
+      setSelection(null);
+      setDeletion(null);
+    }
+  }, [selected, selected_index, pending]);
 
   function select(archive: SessionArchive, index = 0) {
     setDeletion(null);
@@ -80,7 +99,7 @@ export function ArchiveBrowser({ targets, on_close }: {
         setDeletion({ pending: false, error: message("archive.unexpected") });
         return;
       }
-      restore.current = archives.indexOf(selected);
+      restore.current = selected_index;
       setArchives(archives.filter((item) => item !== selected));
       setSelection(null);
       setDeletion(null);
@@ -89,22 +108,25 @@ export function ArchiveBrowser({ targets, on_close }: {
     }
   }
 
-  function hostLabel(archive: SessionArchive) {
-    const target = targets.find((candidate) => targetKey(candidate) === archive.host_key);
-    return target ? targetLabel(target, locale) : archive.host_key;
+  function dismissLayer() {
+    if (deletion) dismissConfirmation();
+    else if (query) {
+      setQuery("");
+      field.current?.focus();
+    }
   }
 
   return <dialog ref={dialog} className="archive-browser" aria-label={t("archive.title")}
     closedby={pending ? "none" : "closerequest"} onClose={on_close}
     onKeyDown={(event) => {
-      if (event.key !== "Escape" || !deletion || event.nativeEvent.isComposing) return;
+      if (event.key !== "Escape" || (!deletion && !query) || event.nativeEvent.isComposing) return;
       event.preventDefault();
-      dismissConfirmation();
+      dismissLayer();
     }}
     onCancel={(event) => {
-      if (!deletion) return;
+      if (!deletion && !query) return;
       event.preventDefault();
-      dismissConfirmation();
+      dismissLayer();
     }}>
     <header>
       <div><h2>{t("archive.title")}</h2><p>{t("archive.description")}</p></div>
@@ -114,39 +136,17 @@ export function ArchiveBrowser({ targets, on_close }: {
     {!archives && !error && <p role="status">{t("archive.loading")}</p>}
     {archives?.length === 0 && <p role="status">{t("archive.empty")}</p>}
     {!!archives?.length && <div className="archive-browser-content">
-      <nav ref={list} aria-label={t("archive.retained")}>{archives.map((archive) => {
-        const active = selected === archive;
-        const host = hostLabel(archive);
-        const date = new Date(archive.archived_at_ms).toLocaleString(locale);
-        return <section className={`session-row archive-card ${active ? "active" : ""}`} key={archiveKey(archive)}>
-          <button className="session-select archive-card-select" type="button" aria-pressed={active}
-            disabled={pending} onClick={() => select(archive)}>
-            <Icon name="terminal" class_name="session-icon" />
-            <span className="session-copy">
-              <strong title={archive.name}>{archive.name}</strong>
-              <small title={host}>{host}</small>
-              <small title={t("archive.archived_at", { date })}>{date}</small>
-              {archive.terminals.length === 1 && <small title={archive.terminals[0].reason}>{archive.terminals[0].reason}</small>}
-            </span>
-          </button>
-          {archive.terminals.length > 1 && <div className="archive-card-panes" aria-label={t("archive.panes", { name: archive.name })}>
-            {archive.terminals.map((terminal, index) => <button key={terminal.terminal_id} type="button"
-              aria-pressed={active && selection?.index === index} disabled={pending}
-              onClick={() => select(archive, index)} title={terminal.reason}>
-              {t("archive.pane_n", { index: index + 1 })}<span>{terminal.reason}</span>
-            </button>)}
-          </div>}
-        </section>;
-      })}</nav>
+      <ArchiveList rows={rows} total={archives.length} field={field} list={list} query={query}
+        disabled={!!pending} selection={selection} on_query={setQuery} on_select={select} />
       <div className="archive-preview">
-        {selection && selected ? <>
+        {selection && selected && current ? <>
           <div ref={summary} tabIndex={pending ? -1 : undefined}
             className={deletion ? "archive-confirm" : "archive-summary"} role={deletion ? "group" : undefined}
             aria-label={deletion ? t("archive.delete") : undefined}>
             <div id={identity_id} className="archive-identity">
               <strong>{selected.name}</strong>
               <span>
-                {hostLabel(selected)} · <time>{new Date(selected.archived_at_ms).toLocaleString(locale)}</time>
+                {current.host} · <time>{current.date}</time>
                 {" · "}<span className="archive-count">{t("archive.pane_count", { count: selected.terminals.length })}</span>
               </span>
             </div>
@@ -164,9 +164,9 @@ export function ArchiveBrowser({ targets, on_close }: {
             </> : <button ref={trigger} type="button" className="archive-action archive-delete-trigger"
               onClick={() => setDeletion({ pending: false })}>{t("archive.delete")}</button>}
           </div>
-          <ArchivePane key={JSON.stringify([archiveKey(selected), selection.index])}
+          <ArchivePane key={JSON.stringify([selected.host_key, selected.session_id, selection.index])}
             archive={selected} pane={selected.terminals[selection.index]} deleting={!!pending} />
-        </> : <pre className="archive-terminal archive-placeholder" aria-label={t("archive.terminal_output")}>{t("archive.select")}</pre>}
+        </> : <pre className="archive-terminal archive-placeholder" aria-label={t("archive.terminal_output")}>{rows.length ? t("archive.select") : t("archive.adjust_filter")}</pre>}
       </div>
     </div>}
   </dialog>;

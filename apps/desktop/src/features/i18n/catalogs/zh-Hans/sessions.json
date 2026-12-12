@@ -1,4 +1,5 @@
 {
+  "archive.adjust_filter": "请尝试其他会话、主机或日期。",
   "archive.archived_at": "归档于 {date}",
   "archive.cancel": "取消",
   "archive.close": "关闭",
@@ -9,10 +10,12 @@
   "archive.description": "归档保存在此设备上，归档输出为只读。",
   "archive.empty": "此设备上没有保留的归档。",
   "archive.empty_output": "已加载的输出没有可读文本。",
+  "archive.filter": "会话、主机或日期",
   "archive.loading": "正在加载归档…",
   "archive.loading_more": "正在加载…",
   "archive.loading_output": "正在加载保留的输出…",
   "archive.more": "加载更多输出",
+  "archive.no_matches": "没有匹配的归档。",
   "archive.no_output": "没有可读的保留输出。",
   "archive.pane_count": "{count, plural, other {# 个窗格}}",
   "archive.pane_n": "窗格 {index, number}",

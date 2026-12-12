@@ -21,6 +21,10 @@
   min-height: 0;
   gap: 12px;
 }
+.archive-index { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap: 8px; }
+.archive-filter { display: flex; align-items: center; gap: 8px; padding: 2px; }
+.archive-filter .session-filter { min-width: 0; flex: 1; }
+.archive-filter > span { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .archive-browser nav { display: flex; flex-direction: column; gap: 8px; overflow: auto; padding: 2px; }
 .archive-card { flex: none; border: 1px solid var(--border); border-left: 2px solid transparent; border-radius: 6px; background: var(--surface-0); overflow: hidden; }
 .archive-card .archive-card-select { padding: 12px; align-items: start; }

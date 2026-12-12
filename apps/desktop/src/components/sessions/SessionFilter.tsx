@@ -8,16 +8,18 @@ interface Props {
   list_id: string;
   label: string;
   query: string;
+  disabled?: boolean;
   auto_focus?: boolean;
   on_query(value: string): void;
 }
 
-export function SessionFilter({ input_ref, list_id, label, query, auto_focus, on_query }: Props) {
+export function SessionFilter({ input_ref, list_id, label, query, auto_focus, disabled, on_query }: Props) {
   const { t } = useLocale();
   return (
     <div className="session-filter">
       <input
         autoFocus={auto_focus}
+        disabled={disabled}
         type="search"
         ref={input_ref}
         data-local-shortcuts=""
@@ -33,6 +35,7 @@ export function SessionFilter({ input_ref, list_id, label, query, auto_focus, on
         <button
           type="button"
           className="session-filter-clear icon-button"
+          disabled={disabled}
           aria-label={t("sidebar.clear_filter")}
           title={t("sidebar.clear_filter")}
           onClick={() => {
@@ -52,7 +55,7 @@ interface Navigation {
   list: HTMLElement | null;
   row_selector: string;
   prevent_scroll?: boolean;
-  dismiss(): void;
+  dismiss?(): void;
 }
 
 /** Only move focus. The session buttons own activation, including Enter and Space. */
@@ -65,7 +68,7 @@ export function handleSessionFilterKeys(event: KeyboardEvent<HTMLElement>, {
   if (!(target instanceof HTMLElement)) return;
   if (target !== field && !target.matches(".session-filter-clear") &&
     !(list.contains(target) && target.matches(row_selector))) return;
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && dismiss) {
     event.preventDefault();
     event.stopPropagation();
     dismiss();

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { localizedErrorText } from "../../lib/errors";
@@ -8,7 +8,7 @@ import { InlineFeedback } from "../feedback/InlineFeedback";
 import { ArchiveOutput } from "./ArchiveOutput";
 
 // Each pane owns its pages. Changing the selection unmounts the old reader.
-export function ArchivePane({ archive, pane, deleting }: {
+export const ArchivePane = memo(function ArchivePane({ archive, pane, deleting }: {
   archive: SessionArchive;
   pane?: ArchivedTerminalInfo;
   deleting: boolean;
@@ -67,4 +67,4 @@ export function ArchivePane({ archive, pane, deleting }: {
       {reading ? t("archive.loading_more") : error ? t("archive.retry") : t("archive.more")}
     </button>}
   </>;
-}
+});

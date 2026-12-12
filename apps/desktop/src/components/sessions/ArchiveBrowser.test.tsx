@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ArchiveBrowser } from "./ArchiveBrowser";
 import type { ArchiveResponse, SessionArchive } from "../../lib/types";
@@ -20,6 +21,64 @@ it("reads local retained output even without any configured or reachable hosts",
 });
 
 const neighbor = { ...retainedArchive(["other output"]), name: "other shell" };
+
+async function filterArchives() {
+  const release = { ...retainedArchive([]), name: "Release logs", host_key: "host:ci", archived_at_ms: Date.UTC(2025, 4, 8) };
+  const others = Array.from({ length: 4 }, (_, index) => ({ ...retainedArchive(["hidden text"]), session_id: String(index) }));
+  mocks.request.mockResolvedValueOnce({ kind: "list", archives: [release, ...others] })
+    .mockResolvedValueOnce({ kind: "output", lines: ["preview"], next_offset: null, history_gap: false });
+  const on_close = vi.fn();
+  render(<ArchiveBrowser targets={[{ kind: "ssh", host_id: "ci", host_name: "Build machine", destination: "ci" }]} on_close={on_close} />);
+  const filter = await screen.findByRole<HTMLInputElement>("searchbox");
+  const user = userEvent.setup();
+  await user.type(filter, "2025 BUILD release{ArrowDown}");
+  const cards = document.querySelectorAll(".archive-card-select");
+  expect(cards).toHaveLength(1);
+  expect(document.activeElement).toBe(cards[0]);
+  expect(Array.from(cards[0].querySelectorAll("mark"), (mark) => mark.textContent)).toEqual(["Release", "Build", "2025"]);
+  expect(mocks.request).toHaveBeenCalledExactlyOnceWith({ kind: "list" });
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText("preview")).toBeTruthy();
+  return { filter, on_close, user };
+}
+
+it("filters archive metadata, preserving a matching preview and clearing a hidden deletion target", async () => {
+  const { filter, on_close, user } = await filterArchives();
+  fireEvent.change(filter, { target: { value: "Build" } });
+  expect(screen.getByText("preview")).toBeTruthy();
+  const confirm = () => fireEvent.click(screen.getByRole("button", { name: "Delete archive" }));
+  confirm();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("button", { name: "Delete permanently" })).toBeNull();
+  expect(filter.value).toBe("Build");
+  confirm();
+  fireEvent.change(filter, { target: { value: "hidden text" } });
+  expect(screen.getByText("No matching archives.")).toBeTruthy();
+  expect(screen.queryByText("preview")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
+  await user.click(filter);
+  expect(fireEvent.keyDown(filter, { key: "Escape" })).toBe(false);
+  expect(filter.value).toBe("");
+  expect(document.querySelectorAll(".archive-card-select")).toHaveLength(5);
+  expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
+  expect(on_close).not.toHaveBeenCalled();
+  expect(mocks.request).toHaveBeenCalledTimes(2);
+});
+
+it("locks the filter during deletion and returns focus there after deleting the only match", async () => {
+  const { filter } = await filterArchives();
+  let finish!: (response: ArchiveResponse) => void;
+  mocks.request.mockReturnValueOnce(new Promise<ArchiveResponse>((resolve) => { finish = resolve; }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete archive" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
+  expect(filter.disabled).toBe(true);
+  await act(async () => finish({ kind: "deleted" }));
+  await waitFor(() => expect(document.activeElement).toBe(filter));
+  expect(filter.disabled).toBe(false);
+  expect(screen.getByText("No matching archives.")).toBeTruthy();
+  fireEvent.change(filter, { target: { value: "" } });
+  expect(document.querySelectorAll(".archive-card-select")).toHaveLength(4);
+});
 
 async function confirmDeletion(...others: SessionArchive[]) {
   const archive = { ...retainedArchive(["retained output"]), host_key: "removed-host", archived_at_ms: Date.UTC(2025, 3, 2, 12, 34) };

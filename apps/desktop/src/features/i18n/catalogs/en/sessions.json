@@ -1,4 +1,5 @@
 {
+  "archive.adjust_filter": "Try a different session, host or date.",
   "archive.archived_at": "Archived {date}",
   "archive.cancel": "Cancel",
   "archive.close": "Close",
@@ -9,10 +10,12 @@
   "archive.description": "Stored on this device. Archived output is read-only.",
   "archive.empty": "No retained archives on this device.",
   "archive.empty_output": "No readable text in the loaded output.",
+  "archive.filter": "Session, host or date",
   "archive.loading": "Loading archive…",
   "archive.loading_more": "Loading…",
   "archive.loading_output": "Loading retained output…",
   "archive.more": "Load more output",
+  "archive.no_matches": "No matching archives.",
   "archive.no_output": "No readable retained output is available.",
   "archive.pane_count": "{count, plural, one {# pane} other {# panes}}",
   "archive.pane_n": "Pane {index, number}",

@@ -16,6 +16,8 @@ afterEach(async () => {
 async function fixture(dependencies: string[] = []) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "ctl-frontend-test-")));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
+  // Vite must watch this fixture's lockfile even when TMPDIR is inside a pnpm workspace.
+  await writeFile(join(root, "package.json"), JSON.stringify({ type: "module", workspaces: [] }));
   await writeFile(join(root, "index.html"), "<h1>Frontend fixture</h1>");
   const dependency_plugin = fileURLToPath(new URL("./installed-dependencies.ts", import.meta.url));
   await writeFile(join(root, "vite.config.mjs"), `import { refreshInstalledDependencies } from ${JSON.stringify(dependency_plugin)};
@@ -64,7 +66,6 @@ it("rebuilds installed dependencies at the same URL and keeps watching after res
   const lock_directory = join(root, "node_modules/.pnpm");
   await mkdir(dependency, { recursive: true });
   await mkdir(lock_directory, { recursive: true });
-  await writeFile(join(root, "package.json"), JSON.stringify({ type: "module" }));
   await writeFile(join(root, "index.html"), '<script type="module" src="/entry.js"></script>');
   await writeFile(join(root, "entry.js"), 'import { version } from "fixture-dependency"; console.log(version);');
   await writeFile(join(dependency, "package.json"), JSON.stringify({

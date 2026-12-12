@@ -39,8 +39,9 @@ let frames: Map<number, FrameRequestCallback>;
 let next_frame: number;
 let viewport_holds: number;
 
-function Fixture({ view = initial, cell = { width: 8, height: 16 }, enabled = true, current_session = session }: {
+function Fixture({ view = initial, cell = { width: 8, height: 16 }, enabled = true, current_session = session, current_view }: {
   view?: SessionView; cell?: { width: number; height: number }; enabled?: boolean; current_session?: SessionSummary;
+  current_view?(): SessionView | null;
 }) {
   const [current, setCurrent] = useState(view);
   const [busy, setBusy] = useState(false);
@@ -53,7 +54,7 @@ function Fixture({ view = initial, cell = { width: 8, height: 16 }, enabled = tr
   return <div>
     <output data-testid="busy">{String(busy)}</output>
     <output data-testid="geometry">{current.panes[0].columns}</output>
-    <ViewDividers session={current_session} view={current} cell={cell} enabled={enabled} can_begin={() => !busy_ref.current}
+    <ViewDividers session={current_session} view={current} current_view={current_view} cell={cell} enabled={enabled} can_begin={() => !busy_ref.current}
       on_busy={(next) => { busy_ref.current = next; setBusy(next); }} on_error={errors}
       on_confirm={(next) => { confirm(next); setCurrent(next); }} />
   </div>;
@@ -104,6 +105,93 @@ afterEach(() => {
   expect(viewport_holds).toBe(0);
   for (const method of ["setPointerCapture", "hasPointerCapture", "releasePointerCapture"]) Reflect.deleteProperty(HTMLElement.prototype, method);
   vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.clearAllMocks();
+});
+
+describe("equalizing adjacent panes", () => {
+  it("sends one resize on double-click and waits for confirmed geometry", async () => {
+    render(<Fixture view={resized(45)} />);
+    const handle = screen.getByRole("separator");
+    expect(handle.getAttribute("aria-valuetext")).toBe("45 and 34 columns");
+    expect(handle.getAttribute("aria-keyshortcuts")).toBe("Enter");
+    expect(handle.getAttribute("aria-description")).toContain("Double-click");
+    for (const detail of [1, 2]) {
+      down(handle, 364);
+      fireEvent.pointerUp(handle, { pointerId: 1, clientX: 364, clientY: 100 });
+      fireEvent.click(handle, { detail });
+    }
+    expect(resize).not.toHaveBeenCalled();
+    fireEvent.doubleClick(handle, { button: 0 });
+    expect(resize).toHaveBeenCalledExactlyOnceWith({
+      view_id: "view", expected_revision: "2", split_path: [], boundary: 0, position: 40,
+    }, expect.any(String));
+    expect(screen.getByTestId("geometry").textContent).toBe("45");
+    expect(screen.getByTestId("busy").textContent).toBe("true");
+    fireEvent.keyDown(handle, { key: "Enter" });
+    fireEvent.doubleClick(handle);
+    await acknowledge(resized(40, "3"));
+    expect(handle.getAttribute("aria-valuetext")).toBe("40 and 39 columns");
+    expect(handle.hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(resize).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("geometry").textContent).toBe("40");
+    expect(screen.getByTestId("busy").textContent).toBe("false");
+  });
+
+  it("uses plain Enter to equalize only the panes below the first separator", async () => {
+    const vertical = (middle: number, revision: string): SessionView => ({ ...initial, revision,
+      layout: { kind: "split", axis: "vertical", children: [leaf("a"), leaf("b"), leaf("c")] },
+      panes: [
+        { terminal_id: "a", left: 0, top: 0, columns: 80, rows: 5 },
+        { terminal_id: "b", left: 0, top: 6, columns: 80, rows: middle },
+        { terminal_id: "c", left: 0, top: 7 + middle, columns: 80, rows: 17 - middle },
+      ],
+      terminals: [...initial.terminals, { ...initial.terminals[0], terminal_id: "c", name: "c" }],
+    });
+    render(<Fixture view={vertical(4, "1")} />);
+    const handle = screen.getAllByRole("separator")[1];
+    expect(handle.getAttribute("aria-valuetext")).toBe("4 and 13 rows");
+    for (const modifier of ["shiftKey", "altKey", "ctrlKey", "metaKey"]) {
+      fireEvent.keyDown(handle, { key: "Enter", [modifier]: true });
+    }
+    expect(resize).not.toHaveBeenCalled();
+    fireEvent.keyDown(handle, { key: "Enter" });
+    expect(resize).toHaveBeenCalledExactlyOnceWith({
+      view_id: "view", expected_revision: "1", split_path: [], boundary: 1, position: 15,
+    }, expect.any(String));
+    await acknowledge(vertical(9, "2"));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(vertical(9, "2"));
+  });
+
+  it.each([39, 40])("keeps an already balanced divider at column %i", (position) => {
+    render(<Fixture view={resized(position)} />);
+    const handle = screen.getByRole("separator");
+    fireEvent.doubleClick(handle);
+    fireEvent.keyDown(handle, { key: "Enter" });
+    expect(resize).not.toHaveBeenCalled();
+    expect(screen.getByTestId("busy").textContent).toBe("false");
+    expect(viewport_holds).toBe(0);
+  });
+
+  it("does not queue equalization behind an outstanding keyboard resize", async () => {
+    render(<Fixture view={resized(45)} />);
+    const handle = screen.getByRole("separator");
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    fireEvent.keyDown(handle, { key: "Enter" });
+    fireEvent.doubleClick(handle);
+    await acknowledge(resized(46, "3"));
+    expect(resize).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("busy").textContent).toBe("false");
+  });
+
+  it.each(["unowned", "disabled", "stale"])("ignores gestures when the divider is %s", (reason) => {
+    owned = reason !== "unowned";
+    const view = resized(45);
+    render(<Fixture view={view} enabled={reason !== "disabled"} current_view={() => reason === "stale" ? resized(50, "3") : view} />);
+    const handle = screen.getByRole("separator");
+    fireEvent.doubleClick(handle);
+    fireEvent.keyDown(handle, { key: "Enter" });
+    expect(resize).not.toHaveBeenCalled();
+    expect(screen.getByTestId("busy").textContent).toBe("false");
+  });
 });
 
 describe("GUI divider dragging", () => {

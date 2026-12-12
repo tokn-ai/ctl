@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { KeyboardEvent, PointerEvent } from "react";
+import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import type { SessionSummary, SessionView } from "../../lib/types";
 import { message, type DisplayText } from "../i18n/messages";
 import { localizedErrorText } from "../../lib/errors";
 import { resizeSessionDivider, sessionLayoutOwned, subscribeLayoutOwners, suspendSessionViewportResize } from "../attachment/componentActions";
 import { sessionKey } from "../targets/targets";
-import { layoutTopology, type ViewDivider } from "./viewLayout";
+import { balancedDividerPosition, dividerPosition, layoutTopology, type ViewDivider } from "./viewLayout";
 
 interface Options {
   session: SessionSummary | null;
@@ -155,7 +155,7 @@ export function useDividerDrag(options: Options) {
     const rendered = latest.current.view;
     if (rendered?.view_id !== view.view_id || rendered.revision !== view.revision) return null;
     if (!sessionLayoutOwned(session)) { latest.current.on_error(message("pane.resize_control_required")); return null; }
-    const position = Math.floor(divider.vertical ? divider.left : divider.top);
+    const position = dividerPosition(divider);
     const worker: Drag = {
       divider, baseline: view, session, signature: signature(latest.current), element,
       pointer_id: null, coordinate: 0, initial_position: position, latest_position: position, pending: null, running: false, frame: null,
@@ -202,8 +202,23 @@ export function useDividerDrag(options: Options) {
     schedule(worker, worker.initial_position + Math.round((coordinate - worker.coordinate) / size), true);
   }
 
+  function balance(divider: ViewDivider, element: HTMLElement) {
+    const position = balancedDividerPosition(divider);
+    if (position === null || !sessionLayoutOwned(latest.current.session)) return;
+    const worker = begin(divider, element);
+    if (!worker) return;
+    schedule(worker, position);
+    if (!worker.running && worker.pending === null) finish(worker);
+  }
+
   function handlers(divider: ViewDivider) {
     return {
+      onDoubleClick: (event: MouseEvent<HTMLElement>) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        balance(divider, event.currentTarget);
+      },
       onPointerDown: (event: PointerEvent<HTMLElement>) => {
         if (event.button !== 0 || event.isPrimary === false) return;
         const worker = begin(divider, event.currentTarget);
@@ -239,6 +254,12 @@ export function useDividerDrag(options: Options) {
       },
       onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
         if (event.shiftKey || event.metaKey || event.ctrlKey && event.altKey) return;
+        if (event.key === "Enter" && !event.ctrlKey && !event.altKey) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) balance(divider, event.currentTarget);
+          return;
+        }
         const direction = divider.vertical ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
         const delta = event.key === direction[0] ? -1 : event.key === direction[1] ? 1 : 0;
         if (!delta) return;

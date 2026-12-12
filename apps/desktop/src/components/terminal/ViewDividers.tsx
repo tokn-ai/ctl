@@ -2,7 +2,7 @@ import type { DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { SessionSummary, SessionView } from "../../lib/types";
 import { useDividerDrag } from "../../features/terminal/useDividerDrag";
-import { viewDividers } from "../../features/terminal/viewLayout";
+import { balancedDividerPosition, dividerPosition, viewDividers } from "../../features/terminal/viewLayout";
 
 interface Props {
   session: SessionSummary | null;
@@ -25,18 +25,31 @@ export function ViewDividers(props: Props) {
   const panes = view.panes.map((pane) => ({ ...pane, width: pane.columns, height: pane.rows, visible: true }));
   return viewDividers(view.layout, panes).map((divider, index) => {
     const extent = divider.vertical ? view.canvas_size.columns : view.canvas_size.rows;
-    const position = Math.floor(divider.vertical ? divider.left : divider.top);
+    const position = dividerPosition(divider);
     const active = preview?.path === divider.path;
-    return <div key={divider.path}>
+    const interactive = enabled && owned;
+    const sizes = t(divider.vertical ? "session.divider_columns" : "session.divider_rows",
+      { before: divider.before, after: divider.after });
+    const hint = interactive && balancedDividerPosition(divider) !== null ? t("session.balance_divider") : undefined;
+    const center_x = (divider.left + (divider.vertical ? 0 : divider.length / 2)) * cell.width;
+    const center_y = (divider.top + (divider.vertical ? divider.length / 2 : 0)) * cell.height;
+    return <div className="view-divider-layer" key={divider.path}>
       <div {...handlers(divider)} className="view-divider-handle" data-divider-path={divider.path}
         data-vertical={divider.vertical} data-active={active} role="separator"
         aria-label={t("session.resize_divider", { index: index + 1 })} aria-orientation={divider.vertical ? "vertical" : "horizontal"}
         aria-valuenow={position} aria-valuemin={0} aria-valuemax={extent - 1}
-        aria-disabled={!enabled || !owned} tabIndex={enabled && owned ? 0 : -1}
+        aria-valuetext={sizes} aria-description={hint} aria-keyshortcuts={hint ? "Enter" : undefined}
+        aria-disabled={!interactive} tabIndex={interactive ? 0 : -1}
         style={{ left: divider.left * cell.width - (divider.vertical ? 4 : 0),
           top: divider.top * cell.height - (divider.vertical ? 0 : 4),
           width: divider.vertical ? 8 : divider.length * cell.width,
           height: divider.vertical ? divider.length * cell.height : 8 }} />
+      {interactive && !preview && <div className="view-divider-hint" aria-hidden="true"
+        style={{ left: `clamp(min(126px, 50%), ${center_x}px, 100% - 126px)`,
+          top: `clamp(min(38px, 50%), ${center_y - 42}px, 100% - 38px)` }}>
+        <strong>{sizes}</strong>
+        {hint && <span>{hint}</span>}
+      </div>}
       {active && <div className="view-divider-preview" aria-hidden="true"
         style={{ left: divider.vertical ? (preview.position + 0.5) * cell.width : divider.left * cell.width,
           top: divider.vertical ? divider.top * cell.height : (preview.position + 0.5) * cell.height,

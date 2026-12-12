@@ -29,10 +29,34 @@
 /* xterm 6 uses an overlay instead of the legacy native viewport scrollbar. */
 .view-pane .xterm-scrollable-element > .scrollbar { display: none; }
 
-.view-divider-handle { position: absolute; z-index: 4; touch-action: none; user-select: none; cursor: row-resize; outline: none; }
+/* A hint near an edge must not extend the scrollable terminal canvas. */
+.view-divider-layer { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
+.view-divider-handle { position: absolute; z-index: 4; pointer-events: auto; touch-action: none; user-select: none; cursor: row-resize; outline: none; }
 .view-divider-handle[data-vertical="true"] { cursor: col-resize; }
 .view-divider-handle::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--border-subtle, #333); }
 .view-divider-handle[data-vertical="true"]::after { top: 0; bottom: 0; left: 50%; width: 1px; height: auto; }
-.view-divider-handle:hover::after, .view-divider-handle:focus-visible::after, .view-divider-handle[data-active="true"]::after { background: var(--accent, #7897c5); }
+.view-divider-handle[aria-disabled="false"]:is(:hover, :focus, [data-active="true"])::after { background: var(--accent-strong); }
 .view-divider-handle[aria-disabled="true"] { cursor: default; }
+.view-divider-hint {
+  position: absolute;
+  z-index: 5;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  user-select: none;
+  width: max-content;
+  max-width: min(244px, 100%);
+  padding: 6px 10px;
+  border: 1px solid var(--notification-border);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--surface-2);
+  box-shadow: 0 3px 12px #0004;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  visibility: hidden;
+}
+.view-divider-hint span { display: block; margin-top: 2px; color: var(--muted); }
+.view-divider-handle:hover + .view-divider-hint { visibility: visible; transition: visibility 0s 450ms; }
+.view-divider-handle:focus + .view-divider-hint { visibility: visible; transition: none; }
 .view-divider-preview { position: absolute; z-index: 4; pointer-events: none; background: var(--accent, #7897c5); }

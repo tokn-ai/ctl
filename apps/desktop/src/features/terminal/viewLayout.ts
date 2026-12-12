@@ -17,6 +17,20 @@ export interface ViewDivider {
   left: number;
   top: number;
   length: number;
+  before: number;
+  after: number;
+}
+
+export function dividerPosition(divider: ViewDivider) {
+  return Math.floor(divider.vertical ? divider.left : divider.top);
+}
+
+/** Move half the difference between the two subtrees, leaving other siblings alone. */
+export function balancedDividerPosition(divider: ViewDivider): number | null {
+  const difference = divider.after - divider.before;
+  // An odd grid can have its spare cell on either side.
+  if (Math.abs(difference) <= 1) return null;
+  return dividerPosition(divider) + Math.ceil(difference / 2);
 }
 
 // Derive separators from server rectangles, including nested splits. The path
@@ -42,6 +56,8 @@ export function viewDividers(layout: ViewLayout, panes: readonly PaneRect[]) {
           left: vertical ? (previous.left + previous.width + next.left) / 2 : left,
           top: vertical ? top : (previous.top + previous.height + next.top) / 2,
           length: vertical ? height : width,
+          before: vertical ? previous.width : previous.height,
+          after: vertical ? next.width : next.height,
         });
       });
     }

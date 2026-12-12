@@ -3,6 +3,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { Channel, InvokeArgs } from "@tauri-apps/api/core";
 import { targetKey } from "../src/features/targets/targets";
 import type {
+  AttachmentDividerResizeRequest,
   AttachmentEvent,
   AttachmentIdRequest,
   AttachmentInputRequest,
@@ -26,6 +27,7 @@ import type {
   RenameSessionRequest,
   SavedTaskDefinition,
   SessionSummary,
+  SessionView,
   TaskDefinition,
   TaskDefinitionScope,
   TaskLogEvent,
@@ -283,6 +285,35 @@ function requireSession(session_id: string): SessionSummary {
   const session = sessions.find((item) => item.session_id === session_id);
   if (!session) throw new Error("This sample session no longer exists. Reload to reset the preview.");
   return session;
+}
+
+function publishSplitView(view: SessionView, resize?: AttachmentDividerResizeRequest) {
+  const { panes, canvas_size, zoomed_terminal_id } = view;
+  const terminals = view.terminals.map((terminal) => {
+    const pane = panes.find((item) => item.terminal_id === terminal.terminal_id)!;
+    const terminal_size = terminal.terminal_id === zoomed_terminal_id
+      ? canvas_size : { ...canvas_size, columns: pane.columns, rows: pane.rows };
+    return { ...terminal, terminal_size };
+  });
+  split_view = { ...view, terminals, revision: String(++revision) };
+  if (resize) {
+    const { attachment_id, request_id } = resize;
+    attachments.get(attachment_id)?.channel.onmessage({
+      event_type: "pane_resize_result", attachment_id, request_id, view: split_view, error: null,
+    });
+  }
+  for (const [id, attachment] of attachments) {
+    if (attachment.session.view_id !== split_view.view_id) continue;
+    attachment.channel.onmessage({ event_type: "view_changed", attachment_id: id, view: split_view });
+    const next = terminals.find((item) => item.terminal_id === attachment.session.terminal_id)?.terminal_size;
+    const old = attachment.session.terminal_size;
+    if (!next || (old.columns === next.columns && old.rows === next.rows)) continue;
+    attachment.session = { ...attachment.session, terminal_size: next };
+    attachment.channel.onmessage({
+      event_type: "pty_geometry_changed", attachment_id: id, event_id: `geometry-${++revision}`,
+      terminal_size: next, observed_sequence: String(attachment.sequence),
+    });
+  }
 }
 
 mockWindows("main");
@@ -648,6 +679,26 @@ mockIPC((command, payload) => {
       attachment?.channel.onmessage({ event_type: "pty_geometry_changed", attachment_id: data.attachment_id, event_id: `geometry-${++revision}`, terminal_size: data.terminal_size, observed_sequence: String(attachment.sequence) });
       return;
     }
+    case "resize_attachment_divider": {
+      const data = request<AttachmentDividerResizeRequest>(payload);
+      const owner = attachments.get(data.attachment_id);
+      if (!split_view || !owner?.owns_layout || owner.session.view_id !== split_view.view_id) {
+        throw new Error("Take resize control to resize the sample split.");
+      }
+      if (data.view_id !== split_view.view_id || data.expected_revision !== split_view.revision ||
+        data.split_path.length || data.boundary !== 0 || split_view.layout.kind !== "split" || split_view.zoomed_terminal_id) {
+        throw new Error("The sample divider is unavailable.");
+      }
+      const available = split_view.canvas_size.columns - 1;
+      const left = Math.max(1, Math.min(data.position, available - 1));
+      const right = available - left;
+      const panes = [
+        { ...split_view.panes[0], columns: left },
+        { ...split_view.panes[1], left: left + 1, columns: right },
+      ];
+      publishSplitView({ ...split_view, panes, layout: { ...split_view.layout, weights: [left, right] } }, data);
+      return;
+    }
     case "set_attachment_view_zoom": {
       const { attachment_id, terminal_id } = request<AttachmentViewZoomRequest>(payload);
       const owner = attachments.get(attachment_id);
@@ -657,26 +708,7 @@ mockIPC((command, payload) => {
       if (terminal_id !== null && !split_view.panes.some((pane) => pane.terminal_id === terminal_id)) {
         throw new Error("The sample pane no longer exists.");
       }
-      const { panes, canvas_size } = split_view;
-      const terminals = split_view.terminals.map((terminal) => {
-        const pane = panes.find((item) => item.terminal_id === terminal.terminal_id)!;
-        const terminal_size = terminal.terminal_id === terminal_id
-          ? canvas_size : { ...canvas_size, columns: pane.columns, rows: pane.rows };
-        return { ...terminal, terminal_size };
-      });
-      split_view = { ...split_view, terminals, zoomed_terminal_id: terminal_id, revision: String(++revision) };
-      for (const [id, attachment] of attachments) {
-        if (attachment.session.view_id !== split_view.view_id) continue;
-        attachment.channel.onmessage({ event_type: "view_changed", attachment_id: id, view: split_view });
-        const next = terminals.find((item) => item.terminal_id === attachment.session.terminal_id)?.terminal_size;
-        const old = attachment.session.terminal_size;
-        if (!next || (old.columns === next.columns && old.rows === next.rows)) continue;
-        attachment.session = { ...attachment.session, terminal_size: next };
-        attachment.channel.onmessage({
-          event_type: "pty_geometry_changed", attachment_id: id, event_id: `geometry-${++revision}`,
-          terminal_size: next, observed_sequence: String(attachment.sequence),
-        });
-      }
+      publishSplitView({ ...split_view, zoomed_terminal_id: terminal_id });
       return;
     }
     case "acquire_attachment_lease":

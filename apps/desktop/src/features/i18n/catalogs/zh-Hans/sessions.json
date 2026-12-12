@@ -674,6 +674,7 @@
   "tabs.close_session_hint": "关闭标签页，会话继续运行",
   "tabs.close_task_hint": "关闭视图，任务继续运行",
   "tabs.new_tab": "在当前文件夹中新建标签页",
+  "tabs.pinned": "已固定的标签页",
   "tabs.select_label": "{host} 上的 {title}",
   "tabs.session_actions": "{name} 的操作",
   "tabs.moved_position": "{name} 已移动到第 {position, number} 个标签页，共 {total, number} 个",

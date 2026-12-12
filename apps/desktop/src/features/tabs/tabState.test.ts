@@ -179,7 +179,7 @@ describe("workspace tab ordering", () => {
       active_tab_key: active_key,
     };
     const document = workspaceDocument(view);
-    expect(document.schema_version).toBe(8);
+    expect(document.schema_version).toBe(9);
     expect(document.tabs.map(workspaceTabKey)).toEqual([active_key, sessionKey(remote), sessionKey(local)]);
     expect(document.active_tab).toEqual(task);
     const restored = restoreWorkspace(document, hostCatalogDocument(view));

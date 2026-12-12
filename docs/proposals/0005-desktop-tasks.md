@@ -131,10 +131,9 @@ previous run. Errors from background subscriptions do not tear down unrelated ta
 
 ## Original schema 2 data model
 
-The following records the implemented schema 1-to-2 transition. It is not the
-current workspace format: schema 3 moved definitions to shared catalogs, and
-the current workspace is schema 8 with a separate host catalog. See
-[workspace persistence](../ctmux-workspace.md) for subsequent migrations.
+The following records the implemented schema 1-to-2 transition. Schema 3 moved
+definitions to shared task files. See [workspace persistence](../ctmux-workspace.md)
+for the current format and subsequent migrations.
 
 Shared TypeScript types belong in `src/lib/types.ts`, with snake_case serialized
 fields and matching Rust DTOs. Taskd remains authoritative for live status,

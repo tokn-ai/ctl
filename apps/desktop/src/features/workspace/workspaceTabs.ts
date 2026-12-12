@@ -9,6 +9,7 @@ export interface ClosedTabPosition {
   left_key: string | null;
   right_key: string | null;
   index: number;
+  pinned?: boolean;
 }
 
 export type ClosedWorkspaceTab = {
@@ -19,8 +20,15 @@ export type ClosedWorkspaceTab = {
   | { kind: "task"; tab: TaskTab }
 );
 
-function workspaceTabOrder(view: WorkspaceView): string[] {
-  return renderedTabOrder(view.tab_order, [...view.tabs.map(sessionKey), ...view.task_tabs.map(workspaceTabKey)]);
+export function workspaceTabOrder(view: WorkspaceView): string[] {
+  return renderedTabOrder(view.tab_order, [...view.tabs.map(sessionKey), ...view.task_tabs.map(workspaceTabKey)], view.pinned_tab_keys);
+}
+
+export function setWorkspaceTabPinned(view: WorkspaceView, key: string, pinned: boolean): WorkspaceView {
+  const order = workspaceTabOrder(view);
+  if (!order.includes(key) || view.pinned_tab_keys.includes(key) === pinned) return view;
+  const pinned_tab_keys = pinned ? [...view.pinned_tab_keys, key] : view.pinned_tab_keys.filter((item) => item !== key);
+  return { ...view, pinned_tab_keys, tab_order: renderedTabOrder(order, order, pinned_tab_keys) };
 }
 
 export function captureClosedWorkspaceTab(
@@ -31,7 +39,10 @@ export function captureClosedWorkspaceTab(
   const order = workspaceTabOrder(view);
   const index = order.indexOf(tab_key);
   if (index < 0) return null;
-  const position = { left_key: order[index - 1] ?? null, right_key: order[index + 1] ?? null, index };
+  const position = {
+    left_key: order[index - 1] ?? null, right_key: order[index + 1] ?? null, index,
+    ...(view.pinned_tab_keys.includes(tab_key) && { pinned: true }),
+  };
   const task = view.task_tabs.find((tab) => workspaceTabKey(tab) === tab_key);
   if (task) {
     const { host_id, task_id } = task;
@@ -55,8 +66,9 @@ function restoredTabIndex(order: readonly string[], position: ClosedTabPosition)
   return Math.min(position.index, order.length);
 }
 
-function insertWorkspaceTabKey(order: string[], tab_key: string, position?: string | ClosedTabPosition): string[] {
-  if (order.includes(tab_key)) return order;
+function insertWorkspaceTab(view: WorkspaceView, tab_key: string, position?: string | ClosedTabPosition) {
+  const order = workspaceTabOrder(view);
+  if (order.includes(tab_key)) return { tab_order: order, pinned_tab_keys: view.pinned_tab_keys, inserted: false };
   let index = order.length;
   if (typeof position === "string") {
     const after = order.indexOf(position);
@@ -64,7 +76,11 @@ function insertWorkspaceTabKey(order: string[], tab_key: string, position?: stri
   } else if (position) {
     index = restoredTabIndex(order, position);
   }
-  return [...order.slice(0, index), tab_key, ...order.slice(index)];
+  const pinned_tab_keys = typeof position === "object" && position.pinned
+    ? [...view.pinned_tab_keys, tab_key]
+    : view.pinned_tab_keys;
+  const next = [...order.slice(0, index), tab_key, ...order.slice(index)];
+  return { tab_order: renderedTabOrder(next, next, pinned_tab_keys), pinned_tab_keys, inserted: true };
 }
 
 /** Open and select a session without separating its terminal and workspace order. */
@@ -74,10 +90,9 @@ export function openWorkspaceSessionTab(
   position?: string | ClosedTabPosition,
 ): WorkspaceView {
   const identity = sessionKey(session);
-  const order = workspaceTabOrder(view);
-  const tab_order = insertWorkspaceTabKey(order, identity, position);
+  const { tab_order, pinned_tab_keys, inserted } = insertWorkspaceTab(view, identity, position);
   let tabs = openTerminalTab(view.tabs, session, typeof position === "string" ? position : undefined);
-  if (position && typeof position !== "string" && tab_order !== order) {
+  if (position && inserted) {
     // Close selects a neighbor from the shell list. Match that list to the
     // visible strip when reopening a shell after intervening tab moves.
     const by_key = new Map(tabs.map((tab) => [sessionKey(tab), tab]));
@@ -86,14 +101,13 @@ export function openWorkspaceSessionTab(
       return tab ? [tab] : [];
     });
   }
-  return { ...view, tabs, tab_order, active_tab_key: identity };
+  return { ...view, tabs, tab_order, pinned_tab_keys, active_tab_key: identity };
 }
 
 export function openWorkspaceTaskTab(view: WorkspaceView, tab: TaskTab, position?: ClosedTabPosition): WorkspaceView {
   const identity = workspaceTabKey(tab);
-  const order = workspaceTabOrder(view);
-  const tab_order = insertWorkspaceTabKey(order, identity, position);
+  const { tab_order, pinned_tab_keys, inserted } = insertWorkspaceTab(view, identity, position);
   if (tab_order === view.tab_order && view.active_tab_key === identity) return view;
-  const task_tabs = tab_order === order ? view.task_tabs : [...view.task_tabs, tab];
-  return { ...view, task_tabs, tab_order, active_tab_key: identity };
+  const task_tabs = inserted ? [...view.task_tabs, tab] : view.task_tabs;
+  return { ...view, task_tabs, tab_order, pinned_tab_keys, active_tab_key: identity };
 }

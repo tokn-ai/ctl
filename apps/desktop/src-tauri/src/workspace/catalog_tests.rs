@@ -513,7 +513,7 @@ fn catalog_migration_retries_after_catalog_commit_and_keeps_original_backup() {
   let loaded_catalog = fixture.repository().load_hosts().unwrap();
   let loaded = fixture.repository().load().unwrap();
   assert_eq!(loaded_catalog.document, catalog());
-  assert_eq!(loaded.document.schema_version, 8);
+  assert_eq!(loaded.document.schema_version, WORKSPACE_SCHEMA_VERSION);
   assert_eq!(loaded.document.hosts, Vec::<WorkspaceHost>::new());
   assert_eq!(loaded.document.sessions, old.sessions);
   assert_eq!(loaded.document.tabs, old.tabs);
@@ -529,6 +529,29 @@ fn catalog_migration_retries_after_catalog_commit_and_keeps_original_backup() {
     bytes
   );
   assert_eq!(fixture.repository().load().unwrap(), loaded);
+}
+
+#[test]
+fn schema_8_migration_preserves_workspace_identity_and_order_without_touching_other_stores() {
+  let fixture = Fixture::new();
+  let mut old = legacy();
+  old.schema_version = 8;
+  old.hosts.clear();
+  old.host_identities.push(WorkspaceHostIdentity {
+    host_id: host().host_id,
+    remote_info: identity(),
+  });
+  let original = fixture.write_legacy(old.clone());
+  let loaded = fixture.repository().load().unwrap();
+  old.schema_version = WORKSPACE_SCHEMA_VERSION;
+  assert_eq!(loaded.document, old);
+  assert_eq!(
+    fs::read(fixture.0.join("workspace-v8.backup.json")).unwrap(),
+    original
+  );
+  assert_eq!(fixture.repository().load().unwrap(), loaded);
+  assert!(!fixture.0.join("hosts.json").exists());
+  assert!(!fixture.0.join("tasks.json").exists());
 }
 
 #[test]
@@ -729,7 +752,7 @@ fn catalog_symlinks_are_never_followed_or_replaced() {
 fn missing_host_references_and_identities_survive_without_persisting_definitions() {
   let fixture = Fixture::new();
   let mut document = legacy();
-  document.schema_version = 8;
+  document.schema_version = WORKSPACE_SCHEMA_VERSION;
   document.hosts.clear();
   document.host_identities.push(WorkspaceHostIdentity {
     host_id: host().host_id,

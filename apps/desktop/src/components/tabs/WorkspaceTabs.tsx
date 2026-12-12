@@ -10,7 +10,8 @@ import { Icon } from "../ui/Icon";
 import { TerminalTabs } from "./TerminalTabs";
 
 interface WorkspaceTabsProps extends Pick<ComponentProps<typeof TerminalTabs>,
-  "tabs" | "tab_order" | "host_colors" | "shellStates" | "session_layouts" | "activeSessionKey" | "canCreate" | "attachment_states" | "on_reorder" | "unseen_output_keys"
+  "tabs" | "tab_order" | "host_colors" | "shellStates" | "session_layouts" | "activeSessionKey" | "canCreate" | "attachment_states"
+  | "on_reorder" | "unseen_output_keys" | "pinned_tab_keys" | "on_toggle_pin"
 > {
   hosts: readonly WorkspaceHost[];
   task_tabs: readonly TaskTab[];

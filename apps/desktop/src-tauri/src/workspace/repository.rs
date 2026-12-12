@@ -3,8 +3,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use super::{
-  HostCatalogSnapshot, UpdateHostsRequest, UpdateWorkspaceRequest, WorkspaceConnectionMethod,
-  WorkspaceHost, WorkspaceHostIdentity, WorkspaceSnapshot,
+  HostCatalogSnapshot, UpdateHostsRequest, UpdateWorkspaceRequest, WORKSPACE_SCHEMA_VERSION,
+  WorkspaceConnectionMethod, WorkspaceDocument, WorkspaceHost, WorkspaceHostIdentity,
+  WorkspaceSnapshot,
 };
 use crate::dto::ConnectionTargetDto;
 use crate::error::{CommandErrorDto, CommandResult};
@@ -36,7 +37,7 @@ impl Repository {
   }
 
   pub fn update(&self, request: UpdateWorkspaceRequest) -> CommandResult<WorkspaceSnapshot> {
-    if request.document.schema_version != 8 {
+    if request.document.schema_version != WORKSPACE_SCHEMA_VERSION {
       return Err(CommandErrorDto::new(
         "workspace_version_unsupported",
         "Reload the workspace before saving with this app version.",
@@ -99,13 +100,12 @@ impl Repository {
   }
 
   fn migrate_document(&self, mut snapshot: WorkspaceSnapshot) -> CommandResult<WorkspaceSnapshot> {
-    if snapshot.document.schema_version == 8 {
+    let version = snapshot.document.schema_version;
+    if version == WORKSPACE_SCHEMA_VERSION {
       return Ok(snapshot);
     }
-    if snapshot.document.schema_version == 2 {
-      // Preserve the original workspace before writing to either store. Import
-      // is idempotent, so retrying after a crash between commits is safe.
-      self.ensure_backup("workspace-v2.backup.json")?;
+    self.ensure_backup(&format!("workspace-v{version}.backup.json"))?;
+    if version == 2 {
       let imported = ctl_task_store::Repository::new(self.definition_path.clone())
         .import_legacy(&snapshot.document.task_definitions)
         .map_err(crate::task_definitions::store_error)?;
@@ -126,37 +126,39 @@ impl Repository {
         }
       }
       snapshot.document.task_definitions.clear();
-    } else {
-      self.ensure_backup(&format!(
-        "workspace-v{}.backup.json",
-        snapshot.document.schema_version
-      ))?;
     }
+    if version < 8 {
+      self.migrate_workspace_hosts(&mut snapshot.document)?;
+    }
+    snapshot.document.schema_version = WORKSPACE_SCHEMA_VERSION;
+    snapshot.revision = Some(content_revision(&snapshot.document)?);
+    snapshot.document.validate()?;
+    self.persist_snapshot(&snapshot)?;
+    Ok(snapshot)
+  }
+
+  fn migrate_workspace_hosts(&self, document: &mut WorkspaceDocument) -> CommandResult<()> {
     // Import definitions first. Retrying the exact batch after a crash is safe;
     // no host command can edit the imported catalog until migration completes.
-    self.import_hosts(&snapshot.document.hosts, &snapshot.document.ssh_gateways)?;
-    let referenced: std::collections::HashSet<&str> = snapshot
-      .document
+    self.import_hosts(&document.hosts, &document.ssh_gateways)?;
+    let referenced: std::collections::HashSet<&str> = document
       .sessions
       .iter()
       .map(|item| item.host_id.as_str())
       .chain(
-        snapshot
-          .document
+        document
           .task_references
           .iter()
           .map(|item| item.host_id.as_str()),
       )
       .chain(
-        snapshot
-          .document
+        document
           .port_forwards
           .iter()
           .map(|item| item.host_id.as_str()),
       )
       .collect();
-    snapshot.document.host_identities = snapshot
-      .document
+    document.host_identities = document
       .hosts
       .iter()
       .filter(|host| referenced.contains(host.host_id.as_str()))
@@ -170,13 +172,9 @@ impl Repository {
           })
       })
       .collect();
-    snapshot.document.hosts.clear();
-    snapshot.document.ssh_gateways.clear();
-    snapshot.document.schema_version = 8;
-    snapshot.revision = Some(content_revision(&snapshot.document)?);
-    snapshot.document.validate()?;
-    self.persist_snapshot(&snapshot)?;
-    Ok(snapshot)
+    document.hosts.clear();
+    document.ssh_gateways.clear();
+    Ok(())
   }
 
   fn ensure_backup(&self, name: &str) -> CommandResult<()> {
@@ -302,7 +300,7 @@ fn decode_snapshot(bytes: &[u8]) -> CommandResult<(WorkspaceSnapshot, bool)> {
       "The workspace file has no revision. It has not been changed.",
     ));
   }
-  if snapshot.document.schema_version == 8 {
+  if snapshot.document.schema_version == WORKSPACE_SCHEMA_VERSION {
     // The stored revision is informative; content is authoritative when an
     // external editor changes JSON without updating that field.
     snapshot.revision = Some(content_revision(&snapshot.document)?);

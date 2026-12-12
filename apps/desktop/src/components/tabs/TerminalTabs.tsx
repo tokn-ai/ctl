@@ -32,11 +32,13 @@ interface TerminalTabsProps {
   session_layouts?: ReadonlyMap<string, ViewLayout>;
   host_colors?: Readonly<Record<string, string>>;
   unseen_output_keys?: ReadonlySet<string>;
+  pinned_tab_keys?: readonly string[];
   activeSessionKey: string | null;
   canCreate: boolean;
   onSelect(session: SessionSummary): void;
   onClose(session: SessionSummary): void;
   on_rename?(session: SessionSummary): void;
+  on_toggle_pin?(tab_key: string): void;
   on_reorder?(tab_key: string, anchor_key: string, placement: TabPlacement["side"]): void;
   onCreate(): void;
 }
@@ -49,6 +51,7 @@ interface WorkspaceTabProps {
   host_label?: string;
   host_color: string;
   status_label: string;
+  pinned: boolean;
   unseen_output?: boolean;
   attachment_status?: ReturnType<typeof terminalTabStatus>["kind"];
   description?: string;
@@ -68,12 +71,13 @@ interface WorkspaceTabProps {
 }
 
 function WorkspaceTab({
-  tab_key, active, title, host, host_label, host_color, status_label, unseen_output, attachment_status, description, directory, title_context,
+  tab_key, active, title, host, host_label, host_color, status_label, pinned, unseen_output, attachment_status, description, directory, title_context,
   close_label, close_hint, icon, children,
   on_select, on_close, on_actions, actions_open, reorderable, dragging, drop_placement,
 }: WorkspaceTabProps) {
   const { t } = useLocale();
   const hint = t("tabs.title", { title, host });
+  const pin_status = pinned ? t("tabs.pinned") : null;
   const output_status = unseen_output ? t("tabs.unseen_output") : null;
   return (
     <div
@@ -82,6 +86,7 @@ function WorkspaceTab({
       data-dragging={dragging || undefined}
       data-drop-placement={drop_placement}
       data-unseen-output={unseen_output || undefined}
+      data-pinned={pinned || undefined}
       style={{ "--host-color": host_color } as CSSProperties}
     >
       <button
@@ -90,12 +95,12 @@ function WorkspaceTab({
         role="tab"
         aria-selected={active}
         aria-label={t("tabs.select_label", { title, host })}
-        aria-description={[description, status_label, output_status, title_context].filter(Boolean).join(" · ")}
+        aria-description={[description, status_label, pin_status, output_status, title_context].filter(Boolean).join(" · ")}
         aria-haspopup={on_actions ? "menu" : undefined}
         aria-expanded={on_actions ? actions_open : undefined}
         aria-keyshortcuts={reorderable ? "Shift+F10 Shift+ArrowLeft Shift+ArrowRight" : on_actions ? "Shift+F10" : undefined}
         data-attachment-status={attachment_status}
-        title={[hint, title_context, output_status].filter(Boolean).join("\n")}
+        title={[hint, title_context, pin_status, output_status].filter(Boolean).join("\n")}
         onClick={on_select}
         onContextMenu={on_actions ? (event) => {
           event.preventDefault();
@@ -110,7 +115,10 @@ function WorkspaceTab({
       >
         {icon}
         <span className="terminal-tab-copy">
-          <span className="terminal-tab-title">{children}</span>
+          <span className="terminal-tab-title">
+            {pinned ? <Icon name="pin" size={13} class_name="terminal-tab-pin" /> : null}
+            {children}
+          </span>
           <span className="terminal-tab-detail">
             <span className="terminal-tab-host">{host_label ?? host}</span>
             <span aria-hidden="true">·</span>
@@ -185,7 +193,7 @@ function insideList(bounds: DOMRect, x: number, y: number): boolean {
   return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
 }
 
-function dropPlacement(drag: TabDrag): TabPlacement | null {
+function dropPlacement(drag: TabDrag, pinned_tab_keys: readonly string[]): TabPlacement | null {
   const { list, key, x, y } = drag;
   const bounds = list.getBoundingClientRect();
   if (!insideList(bounds, x, y)) return null;
@@ -204,7 +212,7 @@ function dropPlacement(drag: TabDrag): TabPlacement | null {
     }
   }
   if (!placement && last_visible) placement = { anchor_key: last_visible, side: "after" };
-  return placement && reorderTab(order, key, placement) !== order ? placement : null;
+  return placement && reorderTab(order, key, placement, pinned_tab_keys) !== order ? placement : null;
 }
 
 function edgeScroll(drag: TabDrag): number {
@@ -218,7 +226,7 @@ function edgeScroll(drag: TabDrag): number {
   return Math.sign(x - (bounds.left + bounds.right) / 2) * Math.ceil(16 * penetration / edge);
 }
 
-function useTabDrag(on_drop: ((key: string, placement: TabPlacement) => void) | undefined) {
+function useTabDrag(on_drop: ((key: string, placement: TabPlacement) => void) | undefined, pinned_tab_keys: readonly string[]) {
   const drag = useRef<TabDrag | null>(null);
   const suppress_pointer_click = useRef(false);
   const [preview, setPreview] = useState<{ key: string; placement: TabPlacement | null } | null>(null);
@@ -256,7 +264,7 @@ function useTabDrag(on_drop: ((key: string, placement: TabPlacement) => void) | 
   }, [cancel, releaseDrag]);
 
   function updatePreview(current: TabDrag) {
-    const placement = dropPlacement(current);
+    const placement = dropPlacement(current, pinned_tab_keys);
     setPreview((previous) => previous?.key === current.key &&
       previous.placement?.anchor_key === placement?.anchor_key && previous.placement?.side === placement?.side
       ? previous : { key: current.key, placement });
@@ -316,7 +324,7 @@ function useTabDrag(on_drop: ((key: string, placement: TabPlacement) => void) | 
         const current = drag.current;
         if (!current || current.pointer !== event.pointerId) return;
         updatePosition(current, event);
-        const placement = current.started ? dropPlacement(current) : null;
+        const placement = current.started ? dropPlacement(current, pinned_tab_keys) : null;
         const trigger_bounds = current.trigger.getBoundingClientRect();
         if (!current.started && trigger_bounds.width > 0 && !insideList(trigger_bounds, current.x, current.y)) {
           suppress_pointer_click.current = true;
@@ -355,11 +363,13 @@ export function TerminalTabs({
   session_layouts,
   host_colors = {},
   unseen_output_keys,
+  pinned_tab_keys = [],
   activeSessionKey,
   canCreate,
   onSelect,
   onClose,
   on_rename,
+  on_toggle_pin,
   on_reorder,
   onCreate,
 }: TerminalTabsProps) {
@@ -367,9 +377,11 @@ export function TerminalTabs({
   const [actions, setActions] = useState<TabActions | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const menu = useRef<HTMLDivElement>(null);
+  const pin_trigger = useRef<HTMLButtonElement | null>(null);
   const pending_move = useRef<{ key: string; position: number; focus?: HTMLButtonElement } | null>(null);
   const reorderable = Boolean(on_reorder && tabs.length + extra_tabs.length > 1);
-  const drag = useTabDrag(reorderable ? applyMove : undefined);
+  const drag = useTabDrag(reorderable ? applyMove : undefined, pinned_tab_keys);
+  const pinned_keys = new Set(pinned_tab_keys);
 
   useEffect(() => {
     if (!actions) return;
@@ -426,6 +438,7 @@ export function TerminalTabs({
           host_label={tab.target.kind === "local" ? t("shell.local") : undefined}
           host_color={hostColor(tab.target, host_colors[host_id])}
           status_label={t(status.label_id)}
+          pinned={pinned_keys.has(key)}
           unseen_output={unseen_output_keys?.has(key)}
           attachment_status={status.kind}
           description={sessionIconLabel(shell_state?.shell_type, layout, locale)}
@@ -442,7 +455,7 @@ export function TerminalTabs({
           )}
           on_select={() => onSelect(tab)}
           on_close={() => onClose(tab)}
-          on_actions={on_rename || reorderable ? (trigger) => openActions(key, trigger) : undefined}
+          on_actions={on_rename || on_toggle_pin || reorderable ? (trigger) => openActions(key, trigger) : undefined}
           actions_open={actions?.tab_key === key}
           {...dragProps(key)}
         >
@@ -472,13 +485,14 @@ export function TerminalTabs({
           host={tab.host}
           host_color={hostIdColor(host_id, host_colors[host_id])}
           status_label={t(`tasks.state_${tab.status}`)}
+          pinned={pinned_keys.has(tab.tab_key)}
           unseen_output={unseen_output_keys?.has(tab.tab_key)}
           close_label={t("tabs.close", { name: tab.title })}
           close_hint={t("tabs.close_task_hint")}
           icon={<span className={`task-state-dot ${tab.status}`} aria-hidden="true" />}
           on_select={() => on_select_extra?.(tab.tab_key)}
           on_close={() => on_close_extra?.(tab.tab_key)}
-          on_actions={reorderable ? (trigger) => openActions(tab.tab_key, trigger) : undefined}
+          on_actions={on_toggle_pin || reorderable ? (trigger) => openActions(tab.tab_key, trigger) : undefined}
           actions_open={actions?.tab_key === tab.tab_key}
           {...dragProps(tab.tab_key)}
         >
@@ -488,12 +502,20 @@ export function TerminalTabs({
     };
   });
   const by_key = new Map([...terminalNodes, ...extraNodes].map((tab) => [tab.tab_key, tab]));
-  const ordered_keys = renderedTabOrder(tab_order, [...by_key.keys()]);
+  const ordered_keys = renderedTabOrder(tab_order, [...by_key.keys()], pinned_tab_keys);
   const action_tab = actions && by_key.get(actions.tab_key);
-  const move_left = action_tab && tabMovePlacement(ordered_keys, action_tab.tab_key, -1);
-  const move_right = action_tab && tabMovePlacement(ordered_keys, action_tab.tab_key, 1);
+  const move_left = action_tab && tabMovePlacement(ordered_keys, action_tab.tab_key, -1, pinned_tab_keys);
+  const move_right = action_tab && tabMovePlacement(ordered_keys, action_tab.tab_key, 1, pinned_tab_keys);
 
   useLayoutEffect(() => {
+    const trigger = pin_trigger.current;
+    if (trigger) {
+      pin_trigger.current = null;
+      if (trigger.isConnected) {
+        trigger.focus({ preventScroll: true });
+        trigger.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      }
+    }
     const pending = pending_move.current;
     if (!pending || ordered_keys[pending.position] !== pending.key) return;
     pending_move.current = null;
@@ -511,7 +533,7 @@ export function TerminalTabs({
 
   function applyMove(key: string, placement: TabPlacement, focus?: HTMLButtonElement) {
     if (!on_reorder) return;
-    const next = reorderTab(ordered_keys, key, placement);
+    const next = reorderTab(ordered_keys, key, placement, pinned_tab_keys);
     if (next === ordered_keys) return;
     pending_move.current = { key, position: next.indexOf(key), focus };
     on_reorder(key, placement.anchor_key, placement.side);
@@ -524,7 +546,7 @@ export function TerminalTabs({
       const key = trigger && buttonTabKey(trigger);
       if (!key || !trigger) return;
       event.preventDefault();
-      const placement = tabMovePlacement(ordered_keys, key, event.key === "ArrowLeft" ? -1 : 1);
+      const placement = tabMovePlacement(ordered_keys, key, event.key === "ArrowLeft" ? -1 : 1, pinned_tab_keys);
       if (placement) applyMove(key, placement, trigger);
       return;
     }
@@ -557,7 +579,7 @@ export function TerminalTabs({
       </button>
       {trailing_actions}
       {reorderable ? <span className="terminal-tab-announcement" role="status" aria-atomic="true">{announcement}</span> : null}
-      {actions && action_tab && (reorderable || action_tab.session && on_rename) ? (
+      {actions && action_tab && (on_toggle_pin || reorderable || action_tab.session && on_rename) ? (
         <div
           ref={menu}
           className="control-popover-content terminal-tab-actions"
@@ -591,6 +613,18 @@ export function TerminalTabs({
             }}
           >
             {t("command.rename_session")}
+          </button> : null}
+          {on_toggle_pin ? <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            onClick={() => {
+              pin_trigger.current = actions.trigger;
+              setActions(null);
+              on_toggle_pin(action_tab.tab_key);
+            }}
+          >
+            {t(pinned_keys.has(action_tab.tab_key) ? "command.unpin_tab" : "command.pin_tab")}
           </button> : null}
           {reorderable ? ([
             [move_left, "command.move_tab_left"], [move_right, "command.move_tab_right"],

@@ -197,7 +197,7 @@ function snapshot(): WorkspaceSnapshot {
   return {
     revision: "one",
     document: {
-      schema_version: 8,
+      schema_version: 9,
       workspace_id: "default",
       sessions: [
         {
@@ -369,7 +369,7 @@ function newTabWorkspace() {
   const saved: WorkspaceSnapshot = {
     revision: "ordered-tabs",
     document: {
-      schema_version: 8,
+      schema_version: 9,
       workspace_id: "default",
       sessions: ["first", "source", "last"].map((id) => ({
         host_id: "local", session_id: id, name: id, last_known_cwd: `/${id}`, last_known_cwd_display: `/${id}`,
@@ -3603,6 +3603,68 @@ describe("workspace-backed terminal page", () => {
     expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual([
       "first on local", "Saved task on Local", "source on local", "last on local",
     ]);
+  });
+
+  it("pins the selected shell from the palette and keeps move commands within its group", async () => {
+    const { saved } = newTabWorkspace();
+    const [first, source, task, last] = saved.document.tabs;
+    render(<TerminalPage />);
+    const selected = await screen.findByRole("tab", { name: "source on local", selected: true });
+    const waitForCommands = (pinned: boolean, move_right: boolean) =>
+      waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
+        expect.objectContaining({ command_id: COMMAND_IDS.pinTab, enabled: !pinned }),
+        expect.objectContaining({ command_id: COMMAND_IDS.unpinTab, enabled: pinned }),
+        expect.objectContaining({ command_id: COMMAND_IDS.moveTabRight, enabled: move_right }),
+      ]), expect.objectContaining({ commands: "Commands" })));
+    await waitForCommands(false, true);
+    const connection_count = attachment.connect.mock.calls.length;
+
+    shortcut("KeyP");
+    fireEvent.change(screen.getByRole("combobox", { name: "Search commands" }), { target: { value: "Pin Tab" } });
+    fireEvent.click(screen.getByRole("option", { name: /Pin Tab/ }));
+    await waitForCommands(true, false);
+    nativeCommand(COMMAND_IDS.moveTabRight);
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [source, first, task, last], pinned_tabs: [source], active_tab: source,
+    }));
+    expect(selected.parentElement?.getAttribute("data-pinned")).toBe("true");
+    expect(screen.getAllByRole("tab")[0]).toBe(selected);
+
+    nativeCommand(COMMAND_IDS.unpinTab);
+    await waitForCommands(false, true);
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1].pinned_tabs).toBeUndefined());
+    expect(api.updateWorkspace.mock.lastCall?.[1].active_tab).toEqual(source);
+    expect(selected.parentElement?.hasAttribute("data-pinned")).toBe(false);
+    expect(screen.getByRole("tab", { selected: true })).toBe(selected);
+    expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it("restores a closed task to its original pinned slot on undo", async () => {
+    const { saved } = newTabWorkspace();
+    const [first, source, task, last] = saved.document.tabs;
+    api.loadWorkspace.mockResolvedValue({ ...saved, document: {
+      ...saved.document, tabs: [task, first, source, last], pinned_tabs: [task, first],
+    } });
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    fireEvent.click(screen.getByRole("button", { name: "Close Saved task tab" }));
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [first, source, last], pinned_tabs: [first], active_tab: source,
+    }));
+    await waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
+      expect.objectContaining({ command_id: COMMAND_IDS.reopenClosedTab, enabled: true }),
+    ]), expect.objectContaining({ commands: "Commands" })));
+    expect(attachment.detach).not.toHaveBeenCalled();
+    const connection_count = attachment.connect.mock.calls.length;
+    nativeCommand(COMMAND_IDS.reopenClosedTab);
+    const restored = await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    expect(screen.getAllByRole("tab")[0]).toBe(restored);
+    expect(restored.parentElement?.getAttribute("data-pinned")).toBe("true");
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [task, first, source, last], pinned_tabs: [task, first], active_tab: task,
+    }));
+    expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
   });
 
   it("reopens closed task and shell tabs in reverse order with their original identities", async () => {

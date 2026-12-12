@@ -15,9 +15,8 @@ import {
   clearLegacyRemoteTargets,
   readLegacyRemoteTargets,
 } from "../targets/targets";
-import { sessionKey } from "../targets/targets";
 import { WorkspaceWriter } from "./WorkspaceWriter";
-import { openWorkspaceSessionTab, openWorkspaceTaskTab, type ClosedTabPosition } from "./workspaceTabs";
+import { openWorkspaceSessionTab, openWorkspaceTaskTab, setWorkspaceTabPinned, workspaceTabOrder, type ClosedTabPosition } from "./workspaceTabs";
 import { sameSshEndpoint } from "./remoteRecovery";
 import {
   emptyWorkspaceView,
@@ -27,7 +26,6 @@ import {
   hostCatalogDocument,
   refreshHostCatalog,
   workspaceDocument,
-  workspaceTabKey,
   type WorkspaceView,
 } from "./workspaceModel";
 
@@ -173,18 +171,21 @@ export function useWorkspace() {
       await writer.write(workspaceDocument(viewRef.current, workspaceIdRef.current), retry);
     }, mode), [queueOperation, persistCatalog]);
 
-  const commitOpenTab = useCallback((open: (view: WorkspaceView) => WorkspaceView): boolean => {
+  const commitTabChange = useCallback((change: (view: WorkspaceView) => WorkspaceView): boolean => {
     if (!mounted.current || !writerRef.current || closingRef.current) return false;
-    const next = open(viewRef.current);
+    const next = change(viewRef.current);
+    if (next === viewRef.current) return true;
     viewRef.current = next;
     setView(next);
     void persist().catch(() => undefined);
     return true;
   }, [persist]);
   const openSessionTab = useCallback((session: SessionSummary, position?: string | ClosedTabPosition) =>
-    commitOpenTab((view) => openWorkspaceSessionTab(view, session, position)), [commitOpenTab]);
+    commitTabChange((view) => openWorkspaceSessionTab(view, session, position)), [commitTabChange]);
   const openTaskTab = useCallback((tab: TaskTab, position?: ClosedTabPosition) =>
-    commitOpenTab((view) => openWorkspaceTaskTab(view, tab, position)), [commitOpenTab]);
+    commitTabChange((view) => openWorkspaceTaskTab(view, tab, position)), [commitTabChange]);
+  const setTabPinned = useCallback((key: string, pinned: boolean) =>
+    commitTabChange((view) => setWorkspaceTabPinned(view, key, pinned)), [commitTabChange]);
 
   const replaceView = useCallback((replace: (current: WorkspaceView) => WorkspaceView) => {
     if (!writerRef.current || closingRef.current) throw new LocalizedError("workspace.not_available");
@@ -268,14 +269,10 @@ export function useWorkspace() {
         });
       }
       if (key === "tabs" || key === "task_tabs") {
-        const keys = [
-          ...next.tabs.map(sessionKey),
-          ...next.task_tabs.map(workspaceTabKey),
-        ];
-        next.tab_order = [
-          ...previous.tab_order.filter((item) => keys.includes(item)),
-          ...keys.filter((item) => !previous.tab_order.includes(item)),
-        ];
+        next.tab_order = workspaceTabOrder(next);
+        if (next.tab_order !== previous.tab_order && previous.pinned_tab_keys.length > 0) {
+          next.pinned_tab_keys = previous.pinned_tab_keys.filter((item) => next.tab_order.includes(item));
+        }
       }
       viewRef.current = next;
       setView(next);
@@ -373,6 +370,7 @@ export function useWorkspace() {
     viewRef,
     openSessionTab,
     openTaskTab,
+    setTabPinned,
     replaceView,
     sshConfigHosts,
     sshConfigWarning,

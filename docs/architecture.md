@@ -127,9 +127,9 @@ Closing the window drops its attachment and leases while the daemon-owned
 session continues.
 
 The app persists session/workspace state separately from saved host definitions.
-Schema 8 of `~/.tokn/ctl/workspace.json` contains session references, cached cwd
+Schema 9 of `~/.tokn/ctl/workspace.json` contains session references, cached cwd
 labels, last observed terminal dimensions and times, task references, forwards,
-tab order, selection, and observed remote
+tab order, pinned tabs, selection, and observed remote
 identities for referenced hosts. Schemas 1 and 2 of `~/.tokn/ctl/hosts.json` contain
 remote hosts with stable IDs, named connection methods and preferred method IDs,
 and reusable gateways. Schema 2 adds optional host color preferences keyed by

@@ -9,7 +9,7 @@ function host(host_id: string, target: SshConnectionTarget, method_id = "ssh"): 
   return { host_id, name: host_id, preferred_method_id: method_id,
     connection_methods: [{ method_id, name: method_id, target }] };
 }
-const document: WorkspaceDocument = { schema_version: 8, workspace_id: "default", sessions: [], tabs: [], active_tab: null };
+const document: WorkspaceDocument = { schema_version: 9, workspace_id: "default", sessions: [], tabs: [], active_tab: null };
 const edge = { gateway_id: "edge", name: "Edge", destination: "edge.example" };
 const pin = { remote_id: "selected-hop-account", agent_version: "1" };
 

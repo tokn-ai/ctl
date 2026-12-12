@@ -28,6 +28,8 @@ use crate::error::{CommandErrorDto, CommandResult};
 pub use ctl_client::hosts::WorkspaceSshGateway;
 use ctl_client::hosts::validated_gateway_ids;
 
+const WORKSPACE_SCHEMA_VERSION: u32 = 9;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspacePortForward {
@@ -181,6 +183,8 @@ pub struct WorkspaceDocument {
   pub host_identities: Vec<WorkspaceHostIdentity>,
   pub sessions: Vec<WorkspaceSession>,
   pub tabs: Vec<WorkspaceTab>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub pinned_tabs: Vec<WorkspaceTab>,
   pub active_tab: Option<WorkspaceTab>,
   #[serde(default)]
   pub task_definitions: Vec<SavedTaskDefinition>,
@@ -224,7 +228,7 @@ fn invalid_workspace_field(field: &str) -> CommandErrorDto {
 impl Default for WorkspaceDocument {
   fn default() -> Self {
     Self {
-      schema_version: 8,
+      schema_version: WORKSPACE_SCHEMA_VERSION,
       workspace_id: "default".into(),
       hosts: Vec::new(),
       host_identities: Vec::new(),
@@ -237,6 +241,7 @@ impl Default for WorkspaceDocument {
       port_forwards: Vec::new(),
       ssh_gateways: Vec::new(),
       tabs: Vec::new(),
+      pinned_tabs: Vec::new(),
       active_tab: None,
     }
   }
@@ -254,7 +259,7 @@ impl WorkspaceDocument {
   }
 
   fn validate(&self) -> CommandResult<()> {
-    if !matches!(self.schema_version, 2..=8) {
+    if !(2..=WORKSPACE_SCHEMA_VERSION).contains(&self.schema_version) {
       return Err(CommandErrorDto::new(
         "workspace_version_unsupported",
         "This workspace was written by another app version. Its file has not been changed.",
@@ -336,11 +341,31 @@ impl WorkspaceDocument {
     }
     self.validate_task_drafts()?;
     self.validate_task_tabs(&hosts, &sessions)?;
+    self.validate_open_tabs()
+  }
+
+  fn validate_open_tabs(&self) -> CommandResult<()> {
     let mut tabs = HashSet::new();
     for (index, tab) in self.tabs.iter().enumerate() {
       if !tabs.insert(tab) {
         return Err(invalid_workspace_field(&format!(
           "tabs[{index}]: duplicate"
+        )));
+      }
+    }
+    if self.schema_version < 9 && !self.pinned_tabs.is_empty() {
+      return Err(invalid_workspace_field("pinned_tabs: requires schema 9"));
+    }
+    let mut pins = HashSet::new();
+    for (index, tab) in self.pinned_tabs.iter().enumerate() {
+      if !tabs.contains(tab) || matches!(tab, WorkspaceTab::TaskDefinition { .. }) {
+        return Err(invalid_workspace_field(&format!(
+          "pinned_tabs[{index}]: expected an open session or task"
+        )));
+      }
+      if !pins.insert(tab) {
+        return Err(invalid_workspace_field(&format!(
+          "pinned_tabs[{index}]: duplicate"
         )));
       }
     }

@@ -12,9 +12,17 @@ export interface TabPlacement {
 }
 
 /** Match the strip's order for open shell and task keys, including unindexed tabs. */
-export function renderedTabOrder(order: string[], open_keys: readonly string[]): string[] {
+export function renderedTabOrder(
+  order: string[],
+  open_keys: readonly string[],
+  pinned_keys: readonly string[] = [],
+): string[] {
   const unplaced = new Set(open_keys);
-  const visible = [...order.filter((key) => unplaced.delete(key)), ...unplaced];
+  let visible = [...order.filter((key) => unplaced.delete(key)), ...unplaced];
+  if (pinned_keys.length > 0) {
+    const pinned = new Set(pinned_keys);
+    visible = [...visible.filter((key) => pinned.has(key)), ...visible.filter((key) => !pinned.has(key))];
+  }
   return visible.length === order.length && visible.every((key, index) => key === order[index])
     ? order
     : visible;
@@ -24,17 +32,25 @@ export function tabMovePlacement(
   order: readonly string[],
   tab_key: string,
   direction: -1 | 1,
+  pinned_keys: readonly string[] = [],
 ): TabPlacement | null {
   const index = order.indexOf(tab_key);
   const anchor_key = order[index + direction];
   if (index < 0 || anchor_key === undefined) return null;
+  if (pinned_keys.includes(tab_key) !== pinned_keys.includes(anchor_key)) return null;
   return { anchor_key, side: direction === -1 ? "before" : "after" };
 }
 
-export function reorderTab(order: string[], tab_key: string, placement: TabPlacement): string[] {
+export function reorderTab(
+  order: string[],
+  tab_key: string,
+  placement: TabPlacement,
+  pinned_keys: readonly string[] = [],
+): string[] {
   const source = order.indexOf(tab_key);
   const anchor = order.indexOf(placement.anchor_key);
   if (source < 0 || anchor < 0 || source === anchor) return order;
+  if (pinned_keys.includes(tab_key) !== pinned_keys.includes(placement.anchor_key)) return order;
 
   // Removing the source shifts anchors that originally appeared after it.
   const destination = anchor + (placement.side === "after" ? 1 : 0) - (source < anchor ? 1 : 0);

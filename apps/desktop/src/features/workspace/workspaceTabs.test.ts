@@ -13,6 +13,7 @@ import {
   openWorkspaceSessionTab,
   openWorkspaceTaskTab,
   rememberClosedWorkspaceTab,
+  setWorkspaceTabPinned,
   type ClosedWorkspaceTab,
 } from "./workspaceTabs";
 
@@ -110,6 +111,34 @@ describe("workspace session tab opening", () => {
 });
 
 describe("closed workspace tabs", () => {
+  it("reopens a pinned task in its group and leaves new shells outside the group", () => {
+    const before = workspace();
+    const shell = sessionKey(before.tabs[1]);
+    const task = before.task_tabs[0];
+    const key = workspaceTabKey(task);
+    const pinned = setWorkspaceTabPinned(setWorkspaceTabPinned(before, key, true), shell, true);
+    expect(pinned.tab_order.slice(0, 2)).toEqual([key, shell]);
+    expect(pinned.active_tab_key).toBe(before.active_tab_key);
+    expect(pinned.tabs).toBe(before.tabs);
+    expect(setWorkspaceTabPinned(pinned, key, true)).toBe(pinned);
+    expect(setWorkspaceTabPinned(pinned, "closed", true)).toBe(pinned);
+
+    const position = captureClosedWorkspaceTab(pinned, key)!.position;
+    const closed = {
+      ...pinned, pinned_tab_keys: [shell], tab_order: pinned.tab_order.slice(1), task_tabs: pinned.task_tabs.slice(1),
+    };
+    const restored = openWorkspaceTaskTab(closed, task, position);
+    expect(restored.tab_order).toEqual(pinned.tab_order);
+    expect(workspaceDocument(restored).pinned_tabs).toEqual(workspaceDocument(pinned).pinned_tabs);
+
+    const created = before.sessions[3];
+    const next = openWorkspaceSessionTab(restored, created, key);
+    expect(next.tab_order.slice(0, 3)).toEqual([key, shell, sessionKey(created)]);
+    const unpinned = setWorkspaceTabPinned(next, key, false);
+    expect(unpinned.tab_order.slice(0, 3)).toEqual([shell, key, sessionKey(created)]);
+    expect(unpinned.active_tab_key).toBe(sessionKey(created));
+  });
+
   it("records a shell by key with visible neighbors and its attachment preference", () => {
     const before = workspace();
     const tab_key = sessionKey(before.tabs[0]);

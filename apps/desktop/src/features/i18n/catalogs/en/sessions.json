@@ -674,6 +674,7 @@
   "tabs.close_session_hint": "Close tab; keep session running",
   "tabs.close_task_hint": "Close view; keep task running",
   "tabs.new_tab": "New tab in current folder",
+  "tabs.pinned": "Pinned tab",
   "tabs.select_label": "{title} on {host}",
   "tabs.session_actions": "Actions for {name}",
   "tabs.moved_position": "{name} moved to tab {position, number} of {total, number}",

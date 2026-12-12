@@ -22,6 +22,8 @@
   "tab.previous",
   "tab.move_left",
   "tab.move_right",
+  "tab.pin",
+  "tab.unpin",
   "session.disconnect",
   "session.close",
   "terminal.toggle_input",

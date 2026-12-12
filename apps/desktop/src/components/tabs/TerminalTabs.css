@@ -131,6 +131,12 @@
   font-weight: 600;
 }
 
+.terminal-tab-pin {
+  flex: none;
+  color: var(--accent-strong);
+  stroke-width: 2;
+}
+
 .terminal-tab-detail {
   color: var(--muted);
   font-size: 11px;

@@ -408,6 +408,18 @@ fn corrupt_catalog_and_pending_migrations_are_preserved() {
 }
 
 #[test]
+fn host_edits_leave_workspaces_with_separate_host_storage_untouched() {
+  for version in [8, 9] {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("workspace.json");
+    let bytes = serde_json::to_vec(&json!({"document": {"schema_version": version}})).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    fixture.create();
+    assert_eq!(fs::read(path).unwrap(), bytes);
+  }
+}
+
+#[test]
 fn names_with_at_are_literal_and_stable_ids_disambiguate_existing_names() {
   let fixture = Fixture::new();
   let added = fixture.run(&[

@@ -111,7 +111,7 @@ describe("host identity and connection methods", () => {
     const view = restoreWorkspace(legacy);
     const saved = workspaceDocument(view);
 
-    expect(saved.schema_version).toBe(8);
+    expect(saved.schema_version).toBe(9);
     expect(hostCatalogDocument(view).hosts[0]).toEqual({
       host_id: "build-machine",
       name: "old-alias",

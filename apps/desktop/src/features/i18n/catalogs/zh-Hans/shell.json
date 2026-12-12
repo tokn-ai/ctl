@@ -26,6 +26,8 @@
   "command.rename_session": "重命名会话",
   "command.move_tab_left": "向左移动标签页",
   "command.move_tab_right": "向右移动标签页",
+  "command.pin_tab": "固定标签页",
+  "command.unpin_tab": "取消固定标签页",
   "command.category_workspace": "工作区",
   "command.close_shell_dialog": "重启 ctmuxd 前请关闭新建 Shell 对话框。",
   "command.configure_shortcuts": "配置键盘快捷键",

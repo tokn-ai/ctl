@@ -6,9 +6,10 @@ import {
   restoreWorkspace,
   withHostId,
   workspaceDocument,
+  workspaceTabKey,
 } from "./workspaceModel";
 import { sessionKey, targetKey } from "../targets/targets";
-import type { LegacyWorkspaceDocument, WorkspaceDocument, WorkspaceSnapshot } from "../../lib/types";
+import type { LegacyWorkspaceDocument, TaskTab, WorkspaceDocument, WorkspaceSnapshot } from "../../lib/types";
 
 export function savedWorkspace(): WorkspaceSnapshot & { document: LegacyWorkspaceDocument } {
   return {
@@ -96,7 +97,7 @@ describe("workspace model", () => {
     expect(view.active_tab_key).toBe(sessionKey(view.sessions[0]));
     expect(workspaceDocument(view)).toEqual({
       ...snapshot.document,
-      schema_version: 8,
+      schema_version: 9,
       hosts: undefined,
       host_identities: [],
       port_forwards: [],
@@ -107,6 +108,32 @@ describe("workspace model", () => {
       tabs: snapshot.document.tabs.map((tab) => ({ ...tab, kind: "session" })),
       active_tab: { ...snapshot.document.active_tab, kind: "session" },
     });
+  });
+
+  it("restores pin membership in strip order and drops pins for closed tabs when saving", () => {
+    const document = workspaceDocument(restoreWorkspace(savedWorkspace().document));
+    const [local, remote] = document.tabs;
+    const task: TaskTab = { kind: "task", host_id: "local", task_id: "test-task" };
+    document.task_references = [{
+      host_id: task.host_id, task_id: task.task_id, definition_id: null, applied_revision: null, is_default: false,
+    }];
+    document.tabs = [local, task, remote];
+    document.pinned_tabs = [remote, task];
+    document.active_tab = local;
+
+    const view = restoreWorkspace(document);
+    expect(view.tab_order).toEqual([task, remote, local].map(workspaceTabKey));
+    expect(view.pinned_tab_keys).toEqual([task, remote].map(workspaceTabKey));
+    expect(view.active_tab_key).toBe(workspaceTabKey(local));
+    const saved = workspaceDocument(view);
+    expect(saved.pinned_tabs).toEqual([task, remote]);
+    expect(saved.tabs).toEqual([task, remote, local]);
+    expect(restoreWorkspace(saved).tab_order).toEqual(view.tab_order);
+
+    const closed = workspaceDocument({ ...view, task_tabs: [] });
+    expect(closed.tabs).toEqual([remote, local]);
+    expect(closed.pinned_tabs).toEqual([remote]);
+    expect(workspaceDocument({ ...view, pinned_tab_keys: [] }).pinned_tabs).toBeUndefined();
   });
 
   it("retains incomplete drafts and sidebar selection while migrating definition tabs", () => {

@@ -35,7 +35,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 const initial: WorkspaceSnapshot = {
   revision: "one",
   document: {
-    schema_version: 8,
+    schema_version: 9,
     workspace_id: "default",
     sessions: [
       {
@@ -403,7 +403,7 @@ describe("workspace lifecycle", () => {
       ][1];
     expect(saved.sessions).toHaveLength(1);
     expect(saved.tabs).toEqual([]);
-    expect(saved.schema_version).toBe(8);
+    expect(saved.schema_version).toBe(9);
     expect(saved.hosts).toBeUndefined();
     expect(saved.ssh_gateways).toBeUndefined();
     expect(api.updateHosts).not.toHaveBeenCalled();
@@ -700,8 +700,8 @@ describe("optional Tailscale discovery", () => {
     let finish!: (catalog: TailscaleDeviceCatalog) => void;
     api.listTailscaleDevices.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const { result } = renderHook(() => useWorkspace());
-    await waitFor(() => expect(result.current.ready).toBe(true));
-    expect(result.current.discoveryLoading).toBe(true);
+    await waitFor(() => expect(result.current.discoveryLoading).toBe(true));
+    expect(result.current.ready).toBe(true);
     expect(result.current.hosts.some((host) => host.host_id === "server")).toBe(true);
     await act(async () => finish(tailscaleCatalog));
     expect(result.current.hosts.find((host) => host.host_id === tailscaleHostId("n-builder")))

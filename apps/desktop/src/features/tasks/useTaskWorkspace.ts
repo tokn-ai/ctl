@@ -17,7 +17,7 @@ import { LocalizedError, message, type DisplayText, type LocalizedMessage } from
 import { useLocale } from "../i18n/LocaleContext";
 import type { useWorkspace } from "../workspace/useWorkspace";
 import { workspaceTabKey } from "../workspace/workspaceModel";
-import type { ClosedTabPosition } from "../workspace/workspaceTabs";
+import { captureClosedWorkspaceTab, type ClosedTabPosition } from "../workspace/workspaceTabs";
 import { sessionKey } from "../targets/targets";
 import { sameDefinition, TaskDefinitionValidationError } from "./taskModel";
 import { useNotificationEnvironment } from "../notifications/NotificationContext";
@@ -216,17 +216,12 @@ export function useTaskWorkspace(
     const oldTab = view.tabs.find(
       (tab) => tab.target.kind === "local" && tab.session_id === sessionId,
     );
-    if (oldTab) {
-      view.setTabs((tabs) =>
-        tabs.filter((tab) => sessionKey(tab) !== sessionKey(oldTab)),
-      );
-      view.update("tab_order", (order) =>
-        order.map((key) =>
-          key === sessionKey(oldTab) ? `task:local:${task.task_id}` : key,
-        ),
-      );
-    }
-    open({ kind: "task", host_id: "local", task_id: task.task_id });
+    const task_tab = { kind: "task", host_id: "local", task_id: task.task_id } as const;
+    if (!oldTab) return open(task_tab);
+    const shell_key = sessionKey(oldTab);
+    const position = captureClosedWorkspaceTab(view.viewRef.current, shell_key)?.position;
+    view.setTabs((tabs) => tabs.filter((tab) => sessionKey(tab) !== shell_key));
+    open(task_tab, position);
   };
   const startSaved = async (
     definition: SavedTaskDefinition,

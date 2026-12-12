@@ -9,7 +9,7 @@ import { useTaskWorkspace } from "../features/tasks/useTaskWorkspace";
 import { TaskSidebar } from "../components/tasks/TaskSidebar";
 import { TaskEditor } from "../components/tasks/TaskEditor";
 import { workspaceTabKey } from "../features/workspace/workspaceModel";
-import { captureClosedWorkspaceTab, rememberClosedWorkspaceTab, type ClosedWorkspaceTab } from "../features/workspace/workspaceTabs";
+import { captureClosedWorkspaceTab, rememberClosedWorkspaceTab, workspaceTabOrder, type ClosedWorkspaceTab } from "../features/workspace/workspaceTabs";
 import "../components/tasks/tasks.css";
 import {
   useCallback,
@@ -102,7 +102,6 @@ import type { TerminalLocation } from "../features/terminal/terminalLocation";
 import {
   closeTerminalTab,
   reconcileTerminalTabs,
-  renderedTabOrder,
   reorderTab,
   tabMovePlacement,
   type TabPlacement,
@@ -1615,6 +1614,26 @@ function TerminalWorkbench() {
       },
     });
   }
+  for (const [id, title, pinned] of [
+    [COMMAND_IDS.pinTab, "command.pin_tab", true],
+    [COMMAND_IDS.unpinTab, "command.unpin_tab", false],
+  ] as const) {
+    addCommands({
+      id,
+      title: message(title),
+      category: message("command.category_view"),
+      keywords: ["tab", "pin"],
+      enabled: tabPinState(activeTabKey) === !pinned,
+      keybinding: keybindings.bindings.get(id),
+      focusTerminalAfterRun: false,
+      isEnabled: (args) => tabPinState(args.session_key ?? activeTabKeyRef.current) === !pinned,
+      run: (args) => {
+        const key = args?.session_key ?? activeTabKeyRef.current;
+        if (key && tabPinState(key) === !pinned) workspace.setTabPinned(key, pinned);
+        if (paletteOpen) restoreQuickNavigationOrigin();
+      },
+    });
+  }
   addCommands({
     id: COMMAND_IDS.renameSession,
     category: message("command.category_sessions"),
@@ -1922,24 +1941,24 @@ function TerminalWorkbench() {
     return workspace.ready && !workspace.isClosing() && !daemonRestartBlocksInteractions();
   }
 
-  function openTabOrder(order: string[]) {
+  function tabPinState(key: string | null) {
     const current = workspace.viewRef.current;
-    return renderedTabOrder(order, [
-      ...current.tabs.map(sessionKey),
-      ...current.task_tabs.map(workspaceTabKey),
-    ]);
+    if (!key || !canChangeWorkspaceTabs() || !workspaceTabOrder(current).includes(key)) return null;
+    return current.pinned_tab_keys.includes(key);
   }
 
   function workspaceTabMove(key: string | null, direction: -1 | 1) {
     if (!key || !canChangeWorkspaceTabs()) return null;
-    return tabMovePlacement(openTabOrder(workspace.viewRef.current.tab_order), key, direction);
+    const current = workspace.viewRef.current;
+    return tabMovePlacement(workspaceTabOrder(current), key, direction, current.pinned_tab_keys);
   }
 
   function moveWorkspaceTab(key: string, placement: TabPlacement) {
     if (!canChangeWorkspaceTabs()) return;
     workspace.update("tab_order", (order) => {
-      const open_order = openTabOrder(order);
-      const next = reorderTab(open_order, key, placement);
+      const current = workspace.viewRef.current;
+      const open_order = workspaceTabOrder(current);
+      const next = reorderTab(open_order, key, placement, current.pinned_tab_keys);
       // A drop on its original slot needs no workspace write.
       return next === open_order ? order : next;
     });
@@ -1956,7 +1975,7 @@ function TerminalWorkbench() {
   function reopenCandidate() {
     if (!canChangeWorkspaceTabs()) return null;
     const current = workspace.viewRef.current;
-    const open_keys = new Set(openTabOrder(current.tab_order));
+    const open_keys = new Set(workspaceTabOrder(current));
     for (const entry of closed_tabs) {
       if (open_keys.has(entry.tab_key)) continue;
       if (entry.kind === "session") {
@@ -2255,6 +2274,11 @@ function TerminalWorkbench() {
                 task_tabs={workspace.task_tabs}
                 tasks={taskWorkspace.tasks}
                 tab_order={workspace.tab_order}
+                pinned_tab_keys={workspace.pinned_tab_keys}
+                on_toggle_pin={canChangeWorkspaceTabs() ? (key) => {
+                  const pinned = tabPinState(key);
+                  if (pinned !== null) workspace.setTabPinned(key, !pinned);
+                } : undefined}
                 unseen_output_keys={unseen_output_keys}
                 on_reorder={canChangeWorkspaceTabs()
                   ? (key, anchor_key, side) => moveWorkspaceTab(key, { anchor_key, side })

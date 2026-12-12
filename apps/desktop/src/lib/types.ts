@@ -530,13 +530,14 @@ export interface WorkspaceSession extends SessionReference {
 }
 
 export interface WorkspaceDocument {
-  schema_version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  schema_version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
   workspace_id: string;
   /** Legacy definitions, migrated to hosts.json in schema 8. */
   hosts?: (WorkspaceHost | LegacyWorkspaceHost)[];
   host_identities?: WorkspaceHostIdentity[];
   sessions: WorkspaceSession[];
   tabs: WorkspaceTab[];
+  pinned_tabs?: WorkspaceTab[];
   active_tab: WorkspaceTab | null;
   task_definitions?: SavedTaskDefinition[];
   task_drafts?: TaskDefinitionDraft[];

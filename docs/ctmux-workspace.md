@@ -11,7 +11,7 @@ The native backend keeps two files under `~/.tokn/ctl` on every platform:
 
 - `hosts.json` (schemas 1 and 2) owns saved remote hosts, reusable gateways, and
   optional host color preferences.
-- `workspace.json` (schema 8) owns session membership and presentation state.
+- `workspace.json` (schema 9) owns session membership and presentation state.
 
 Their shared lock file and schema backups live alongside them. The app reads
 only this location; old `rmux`, `ctmux`, and Tauri app-data locations are not
@@ -37,15 +37,16 @@ The host catalog contains:
 Color overrides use catalog schema 2; catalogs without overrides retain schema 1.
 Updated clients read both formats, and resetting every override permits schema-1
 output again. Older clients reject schema-2 catalogs and preserve the file rather
-than discarding unfamiliar preferences. This storage extension does not change
-workspace schema 8, named IPC protocol versions, or product release versions.
+than discarding unfamiliar preferences. Host color preferences are independent
+of the workspace schema.
 
 The workspace contains:
 
 - `workspace_id`, `schema_version`;
 - `sessions`: `(host_id, session_id)`, name, last-known cwd/display cwd, and optional
   `last_known_terminal_size` and `last_seen_at_ms` observations;
-- ordered `tabs` and optional `active_tab`, referencing sessions or managed tasks;
+- ordered `tabs`, optional `active_tab`, and optional `pinned_tabs`, referencing
+  sessions or managed tasks;
 - task references, sidebar selection, and task drafts with source scopes and
   original saved-definition revisions;
 - loopback-only port-forward definitions and whether each should be restored;
@@ -54,6 +55,11 @@ The workspace contains:
   remain valid without direct workspace references or an available catalog;
   host IDs must be nonempty, unique, and remote. These observations are not host
   definitions.
+
+Schema 9 stores each pinned tab as a typed reference to an open tab. The tab
+strip displays pinned tabs first and preserves the order from `tabs` within
+each group. Migration saves the original schema 8 file as
+`workspace-v8.backup.json`. Existing tabs start unpinned.
 
 Schema 8 imports existing saved hosts and gateways into the catalog before
 removing them from the workspace. Import is idempotent across a crash between

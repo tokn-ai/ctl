@@ -255,6 +255,68 @@ describe("WorkspaceTabs session actions", () => {
   });
 });
 
+describe("tab pinning", () => {
+  const shell = session("shell");
+  const task_key = "task:local:build";
+  const task = { tab_key: task_key, title: "Build", host: "Local", status: "running" } as const;
+
+  it.each([
+    { label: "shell on local", key: sessionKey(shell), tabs: [shell], extra_tabs: [] },
+    { label: "Build on Local", key: task_key, tabs: [], extra_tabs: [task] },
+  ])("offers pin and unpin for a single $label tab", ({ label, key, tabs, extra_tabs }) => {
+    const toggle = vi.fn();
+    const select = vi.fn();
+    function strip(pinned: boolean) {
+      return <TerminalTabs tabs={tabs} extra_tabs={extra_tabs} activeSessionKey={key}
+        attachment_states={new Map()} shellStates={new Map()} canCreate
+        pinned_tab_keys={pinned ? [key] : []} on_toggle_pin={toggle}
+        onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()} />;
+    }
+    const mounted = render(strip(false));
+    const tab = screen.getByRole("tab", { name: label });
+    fireEvent.keyDown(tab, { key: "F10", shiftKey: true });
+    const pin = screen.getByRole("menuitem", { name: "Pin Tab" });
+    expect(document.activeElement).toBe(pin);
+    fireEvent.click(pin);
+    expect(toggle).toHaveBeenCalledExactlyOnceWith(key);
+    expect(document.activeElement).toBe(tab);
+
+    mounted.rerender(strip(true));
+    expect(tab.parentElement?.getAttribute("data-pinned")).toBe("true");
+    expect(tab.getAttribute("aria-description")).toContain("Pinned tab");
+    fireEvent.contextMenu(tab);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unpin Tab" }));
+    expect(toggle.mock.calls).toEqual([[key], [key]]);
+    expect(select).not.toHaveBeenCalled();
+    mounted.rerender(strip(false));
+    expect(tab.getAttribute("aria-description")).not.toContain("Pinned tab");
+  });
+
+  it("pins a background task by key while preserving its unseen marker and the selected shell", () => {
+    const select = vi.fn();
+    function Fixture() {
+      const [pins, setPins] = useState<string[]>([]);
+      return <TerminalTabs tabs={[shell]} extra_tabs={[task]} activeSessionKey={sessionKey(shell)}
+        attachment_states={new Map()} shellStates={new Map()} canCreate
+        unseen_output_keys={new Set([task_key])} pinned_tab_keys={pins}
+        on_toggle_pin={(key) => setPins([key])}
+        onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()} />;
+    }
+    render(<Fixture />);
+    const background = screen.getByRole("tab", { name: "Build on Local", selected: false });
+    fireEvent.contextMenu(background);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Pin Tab" }));
+    expect(screen.getAllByRole("tab")[0]).toBe(background);
+    expect(background.parentElement?.getAttribute("data-pinned")).toBe("true");
+    expect(background.getAttribute("aria-description")).toContain("Pinned tab · Unseen output");
+    expect(background.querySelector(".task-state-dot.running")).not.toBeNull();
+    expect(background.querySelector(".terminal-tab-pin")).not.toBeNull();
+    expect(document.activeElement).toBe(background);
+    expect(screen.getByRole("tab", { selected: true }).textContent).toContain("shell");
+    expect(select).not.toHaveBeenCalled();
+  });
+});
+
 it("marks unseen output on the exact shell and task tabs without announcing it live", () => {
   const local = session("shell");
   const remote: SessionSummary = {
@@ -322,20 +384,20 @@ describe("tab reordering", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  function renderReorderable(viewport_width = 300) {
+  function renderReorderable(viewport_width = 300, pinned_tab_keys: string[] = []) {
     const select = vi.fn();
     const reorder = vi.fn();
 
     function Fixture() {
       const [current, setOrder] = useState(order);
-      return <TerminalTabs tabs={[first, last]} tab_order={current}
+      return <TerminalTabs tabs={[first, last]} tab_order={current} pinned_tab_keys={pinned_tab_keys}
         extra_tabs={[{ tab_key: task_key, title: "Build", host: "Local", status: "running" }]}
         attachment_states={new Map()} shellStates={new Map()}
         activeSessionKey={sessionKey(first)} canCreate
         onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()}
         on_reorder={(key, anchor_key, side: TabPlacement["side"]) => {
           reorder(key, anchor_key, side);
-          setOrder((previous) => reorderTab(previous, key, { anchor_key, side }));
+          setOrder((previous) => reorderTab(previous, key, { anchor_key, side }, pinned_tab_keys));
         }} />;
     }
 
@@ -357,6 +419,33 @@ describe("tab reordering", () => {
   }
 
   const pointer = (clientX: number, clientY = 20) => ({ pointerId: 1, pointerType: "mouse", button: 0, clientX, clientY });
+
+  it("limits menu, keyboard and pointer moves to the focused tab's pin group", () => {
+    const { first_tab, task_tab, last_tab, select, reorder, keys, list } =
+      renderReorderable(300, [task_key, sessionKey(first)]);
+    fireEvent.contextMenu(task_tab);
+    const menu = within(screen.getByRole("menu", { name: "Actions for Build" }));
+    expect(menu.getByRole<HTMLButtonElement>("menuitem", { name: "Move Tab Right" }).disabled).toBe(true);
+    fireEvent.keyDown(menu.getByRole("menuitem", { name: "Move Tab Left" }), { key: "Escape" });
+    fireEvent.keyDown(task_tab, { key: "ArrowRight", shiftKey: true });
+
+    fireEvent.pointerDown(last_tab, pointer(250));
+    fireEvent.pointerMove(last_tab, pointer(25));
+    expect(list.querySelector("[data-drop-placement]")).toBeNull();
+    fireEvent.pointerUp(last_tab, pointer(25));
+    fireEvent.click(last_tab, { detail: 1 });
+    expect(reorder).not.toHaveBeenCalled();
+    expect(keys()).toEqual(order);
+
+    fireEvent.pointerDown(task_tab, pointer(150));
+    fireEvent.pointerMove(task_tab, pointer(25));
+    expect(first_tab.parentElement?.getAttribute("data-drop-placement")).toBe("before");
+    fireEvent.pointerUp(task_tab, pointer(25));
+    fireEvent.click(task_tab, { detail: 1 });
+    expect(keys()).toEqual([task_key, sessionKey(first), sessionKey(last)]);
+    expect(reorder).toHaveBeenCalledExactlyOnceWith(task_key, sessionKey(first), "before");
+    expect(select).not.toHaveBeenCalled();
+  });
 
   it("marks a real insertion and commits a mixed-tab drop once without selecting", () => {
     const { first_tab, task_tab, select, reorder, keys } = renderReorderable();

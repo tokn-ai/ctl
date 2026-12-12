@@ -14,6 +14,7 @@ const paths = {
   chevron_right: <path d="m9 5 7 7-7 7" />,
   chevron_down: <path d="m5 9 7 7 7-7" />,
   plus: <path d="M12 5v14M5 12h14" />,
+  pin: <path d="M8 3h8l-1 8 3 3v2H6v-2l3-3zM12 16v6" transform="rotate(30 12 12)" />,
   close: <path d="m6 6 12 12M6 18 18 6" />,
   refresh: <><path d="M20 7v5h-5M4 17v-5h5" /><path d="M6.1 6.1A8 8 0 0 1 20 12M4 12a8 8 0 0 0 13.9 5.9" /></>,
   trash: <><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" /></>,

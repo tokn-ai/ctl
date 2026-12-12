@@ -167,6 +167,75 @@ it("limits dimming to visible splits and keeps focus changes local", async () =>
   expect(panes.dataset.dimInactive).toBe("true");
 });
 
+describe("focused pane directory", () => {
+  const primary = {
+    shell_type: "zsh", cwd: "/work/source", cwd_display: "~/source", running_command: null,
+    prompt_phase: "at_prompt", tui_hint: "inline", revision: "1", observed_sequence: "1",
+  } as const;
+  const secondary: AttachmentViewState = {
+    ...initialAttachmentState(), phase: "attached", session: { ...session, terminal_id: "b" },
+    shell_state: { ...primary, cwd: "/work/build output", cwd_display: "~/build output" },
+  };
+  const owner = { session_key: sessionKey(session), view_id: session.view_id };
+  const first = { ...owner, terminal_id: "a", cwd: primary.cwd, display: primary.cwd_display };
+  const second = { ...owner, terminal_id: "b", cwd: "/work/build output", display: "~/build output" };
+
+  async function mount() {
+    mocks.request.mockResolvedValue(split);
+    mocks.attachment_state = secondary;
+    const report = vi.fn();
+    const actions = { ...props(), shell_state: primary, on_focused_directory: report };
+    const mounted = render(<SessionViewSurface {...actions} />);
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledOnce());
+    const focusSecond = () => act(() => screen.getAllByLabelText("Terminal input")[1].focus());
+    return { ...mounted, actions, report, focusSecond };
+  }
+
+  it("follows local focus, live directory changes and shared zoom without promoting a pane", async () => {
+    const { report, actions, focusSecond, rerender } = await mount();
+    expect(report).toHaveBeenLastCalledWith(first);
+    focusSecond();
+    expect(report).toHaveBeenLastCalledWith(second);
+    mocks.attachment_state = { ...secondary, shell_state: { ...primary, cwd: "/work/logs", cwd_display: "~/logs" } };
+    rerender(<SessionViewSurface {...actions} />);
+    expect(report).toHaveBeenLastCalledWith({ ...second, cwd: "/work/logs", display: "~/logs" });
+    act(() => publishSessionView({ session, attachment_id: "primary-owner",
+      view: { ...split, revision: "2", zoomed_terminal_id: "a" } }));
+    expect(report).toHaveBeenLastCalledWith(first);
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    expect(mocks.connect).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { reason: "missing shell state", change: { shell_state: null } },
+    { reason: "disconnected", change: { phase: "disconnected" } },
+    { reason: "another terminal", change: { session } },
+    { reason: "another session", change: { session: { ...session, session_id: "other", terminal_id: "b" } } },
+    { reason: "another layout", change: { session: { ...session, view_id: "replaced", terminal_id: "b" } } },
+  ] as const)("clears the focused directory for a stale secondary attachment ($reason)", async ({ change }) => {
+    const { report, actions, focusSecond, rerender } = await mount();
+    focusSecond();
+    expect(report).toHaveBeenLastCalledWith(second);
+    mocks.attachment_state = { ...secondary, ...change };
+    rerender(<SessionViewSurface {...actions} />);
+    expect(report).toHaveBeenLastCalledWith(null);
+  });
+
+  it.each([
+    { reason: "hidden split", change: { pane_visible: false }, split_focus: true },
+    { reason: "another tab selected", change: { selected_session_key: sessionKey({ ...session, session_id: "other" }) }, split_focus: true },
+    { reason: "primary disconnected", change: { phase: "disconnected" }, split_focus: false },
+    { reason: "layout replaced", change: { session: { ...session, view_id: "new" } }, split_focus: true },
+    { reason: "primary missing cwd", change: { shell_state: { ...primary, cwd: null } }, split_focus: false },
+  ] as const)("clears the focused directory when unavailable ($reason)", async ({ change, split_focus }) => {
+    const { report, actions, rerender, focusSecond } = await mount();
+    if (split_focus) focusSecond();
+    expect(report).toHaveBeenLastCalledWith(split_focus ? second : first);
+    rerender(<SessionViewSurface {...actions} {...change} />);
+    expect(report).toHaveBeenLastCalledWith(null);
+  });
+});
+
 describe("local pane selection", () => {
   it("lets an observer toggle the two most recent panes from the menu, prefix and palette even offline", async () => {
     const acquire = observeLayout();

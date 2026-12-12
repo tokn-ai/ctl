@@ -64,6 +64,8 @@ import { WorkspaceTabActions } from "../components/tabs/WorkspaceTabActions";
 import { Icon } from "../components/ui/Icon";
 import { RecentTabSwitcher } from "../components/tabs/RecentTabSwitcher";
 import { TerminalWorkspaceCanvas } from "../components/terminal/TerminalWorkspaceCanvas";
+import { sameShellHost } from "../features/sessions/shellFolders";
+import type { FocusedDirectory } from "../features/terminal/useFocusedDirectory";
 import { EmptyWorkspace } from "../components/terminal/EmptyWorkspace";
 import { SavedSession } from "../components/terminal/SavedSession";
 import { terminalTabStatus } from "../features/tabs/terminalTabStatus";
@@ -311,11 +313,7 @@ function TerminalWorkbench() {
     attachment.retainSessions(open_session_keys);
     renderer?.retainSessions(open_session_keys);
   }, [renderer, open_session_keys, attachment.retainSessions]);
-  const currentShellState = attachment.state.shell_state;
-  const currentWorkingDirectory = currentShellState?.cwd || null;
-  const currentWorkingDirectoryDisplay = currentShellState
-    ? displayWorkingDirectory(currentShellState)
-    : null;
+  const [focused_directory, setFocusedDirectory] = useState<FocusedDirectory | null>(null);
   const { sshConfigHosts, sshConfigWarning, tailscaleDevices, tailscaleWarnings } = workspace;
   const discoveryWarning = [sshConfigWarning, ...tailscaleWarnings.map(formatText)].filter(Boolean).join("\n") || null;
   const [targetErrors, setTargetErrors] = useState<ReadonlyMap<string, ErrorDetails>>(
@@ -1510,6 +1508,13 @@ function TerminalWorkbench() {
   const show_terminal = !utility_page && !saved_tab && (!taskWorkspace.active ||
     (taskWorkspace.activeTask?.definition.execution_mode === "interactive" && !!taskWorkspace.activeTask.active_run));
   const shell_visible = show_terminal && !!activeTab && attachedSessionKey === activeTabKey;
+  const new_tab_source = shell_visible && !taskWorkspace.active && activeTab && observed_session &&
+    attachment.selected_session_key === activeTabKey && focused_directory?.session_key === activeTabKey &&
+    focused_directory.view_id === observed_session.view_id && sameShellHost(activeTab.target, observed_session.target) &&
+    !(activeTab.target.kind === "local" && managed_session_ids.has(activeTab.session_id))
+    ? focused_directory : null;
+  const currentWorkingDirectory = new_tab_source?.cwd ?? null;
+  const currentWorkingDirectoryDisplay = new_tab_source?.display ?? null;
   const focus_mode = focus_requested && shell_visible;
   const show_sidebar = sidebar_visible && !focus_mode;
   // Browsing another attached shell keeps the layout. A task, saved tab or
@@ -1567,8 +1572,8 @@ function TerminalWorkbench() {
         }
       },
       openShellTab: () => {
-        if (currentWorkingDirectory && activeTab) {
-          void create(activeTab.target, currentWorkingDirectory, sessionKey(activeTab)).catch(
+        if (new_tab_source && activeTab && activeTabKeyRef.current === new_tab_source.session_key) {
+          void create(activeTab.target, new_tab_source.cwd, new_tab_source.session_key).catch(
             (failure) => notifyFailure(message("shell.create_failed"), message("command.category_sessions"), failure),
           );
         }
@@ -2423,6 +2428,7 @@ function TerminalWorkbench() {
                 session_layouts={session_layouts.layouts}
                 zoomed_session_keys={session_layouts.zoomed_session_keys}
                 activeSessionKey={activeTabKey}
+                current_directory={currentWorkingDirectoryDisplay}
                 canCreate={
                   currentWorkingDirectory !== null &&
                   !creating &&
@@ -2474,6 +2480,7 @@ function TerminalWorkbench() {
                 on_command={executeCommandById}
                 on_view={session_layouts.observeView}
                 on_live_output={onTerminalOutput}
+                on_focused_directory={setFocusedDirectory}
                 on_pane_commands={setPaneCommands}
                 on_promoted={rememberPromotedSession}
                 on_dismiss={dismissSession}

@@ -42,6 +42,7 @@ interface TerminalTabsProps {
   pinned_tab_keys?: readonly string[];
   activeSessionKey: string | null;
   canCreate: boolean;
+  current_directory?: string | null;
   on_browse(tab_key: string): void;
   onSelect(session: SessionSummary): void;
   onClose(session: SessionSummary): void;
@@ -364,6 +365,7 @@ export function TerminalTabs({
   pinned_tab_keys = [],
   activeSessionKey,
   canCreate,
+  current_directory,
   on_browse,
   onSelect,
   onClose,
@@ -605,7 +607,7 @@ export function TerminalTabs({
         className="terminal-tab-new"
         type="button"
         aria-label={t("tabs.new_tab")}
-        title={t("tabs.new_tab")}
+        title={current_directory ? `${t("tabs.new_tab")} · ${current_directory}` : t("command.working_dir_unknown")}
         disabled={!canCreate}
         onClick={onCreate}
       >

@@ -174,7 +174,7 @@ vi.mock("../features/attachment/useSessionAttachments", () => ({
       storage_error: null,
       controllers: null,
       states: attachment.states,
-      selected_session_key: null,
+      selected_session_key: attachment.state.session ? sessionKey(attachment.state.session) : null,
       closeSession: vi.fn(),
       retainSessions: vi.fn(),
       disconnectHost: async (host_id: string) => {
@@ -407,7 +407,7 @@ function newTabWorkspace() {
   Object.assign(attachment.state, {
     phase: "attached", session: source,
     shell_state: {
-      shell_type: "unknown", cwd: "/source", running_command: null,
+      shell_type: "unknown", cwd: "/source", cwd_display: "~/source", running_command: null,
       prompt_phase: "at_prompt", tui_hint: "unknown", revision: "1", observed_sequence: "0",
     },
   });
@@ -4298,6 +4298,29 @@ describe("workspace-backed terminal page", () => {
     expect(api.listSessions).not.toHaveBeenCalled();
   });
 
+  it.each(["other host", "other session", "disconnected"])("withholds the previous folder during a tab change (%s)", async (transition) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const { source } = newTabWorkspace();
+    const page = render(<TerminalPage />);
+    const add = await screen.findByRole<HTMLButtonElement>("button", { name: "New tab in current folder" });
+    await waitFor(() => expect(add.disabled).toBe(false));
+    const remote = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
+    Object.assign(attachment.state, {
+      session: transition === "other host" ? { ...source, target: remote.target }
+        : transition === "other session" ? { ...source, session_id: "first" } : source,
+      phase: transition === "disconnected" ? "disconnected" : "attached",
+    });
+    page.rerender(<TerminalPage />);
+    expect(add.disabled).toBe(true);
+    expect(add.title).not.toContain("/source");
+    await waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
+      expect.objectContaining({ command_id: COMMAND_IDS.newTab, enabled: false }),
+    ]), expect.anything()));
+    fireEvent.click(add);
+    nativeCommand(COMMAND_IDS.newTab);
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
   it.each(["shortcut", "button"])("opens the new tab after its source among task tabs and restores that order (%s)", async (trigger) => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     const { saved } = newTabWorkspace();
@@ -4312,8 +4335,10 @@ describe("workspace-backed terminal page", () => {
     await waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
       expect.objectContaining({ command_id: COMMAND_IDS.newTab, enabled: true }),
     ]), expect.objectContaining({ commands: "Commands" })));
+    const add = screen.getByRole("button", { name: "New tab in current folder" });
+    expect(add.title).toContain("~/source");
     if (trigger === "shortcut") nativeCommand(COMMAND_IDS.newTab);
-    else fireEvent.click(screen.getByRole("button", { name: "New tab in current folder" }));
+    else fireEvent.click(add);
 
     const expected_tabs = [
       ...saved.document.tabs.slice(0, 2),

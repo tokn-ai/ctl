@@ -2,7 +2,7 @@
   container: tab-bar / inline-size;
   display: flex;
   min-width: 0;
-  height: 46px;
+  height: var(--workspace-header-height);
   padding: 4px 8px;
   gap: 4px;
   flex-shrink: 0;

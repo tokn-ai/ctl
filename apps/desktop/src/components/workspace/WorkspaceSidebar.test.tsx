@@ -81,6 +81,8 @@ describe("workspace sidebar", () => {
       />,
     );
 
+    const tools = screen.getByRole("navigation").querySelectorAll("button");
+    expect(Array.from(tools, (tool) => tool.textContent)).toEqual(["Sessions", "Tasks", "Ports", "VPN"]);
     await user.click(screen.getByRole("button", { name: "Ports" }));
     expect(onSelect).toHaveBeenCalledWith("ports");
   });

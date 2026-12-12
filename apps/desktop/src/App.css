@@ -13,6 +13,7 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   --surface-0: #17191b;
+  --workspace-header-height: 46px;
   --surface-1: #202224;
   --surface-2: #27292c;
   --surface-3: #33373c;
@@ -170,7 +171,7 @@ svg {
 }
 
 .session-row.active .session-icon {
-  color: #b4c8e0;
+  color: var(--text);
 }
 
 .session-status[data-status="running"],
@@ -200,7 +201,7 @@ svg {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 42px;
+  height: 40px;
   padding: 0 calc(12px - var(--divider-gutter, 0px)) 0 16px;
 }
 
@@ -208,8 +209,9 @@ svg {
   min-width: 0;
   margin-right: auto;
   font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--muted);
 }
 
@@ -256,7 +258,7 @@ button:disabled {
 }
 
 .session-group + .session-group {
-  margin-top: 14px;
+  margin-top: 10px;
 }
 
 .session-group > h3 {
@@ -289,11 +291,12 @@ button:disabled {
 }
 
 .session-row:hover {
-  background: var(--surface-3);
+  background: var(--surface-2);
 }
 
 .session-row.active {
   background: var(--selection);
+  box-shadow: inset 2px 0 var(--text);
 }
 
 .session-select {
@@ -315,11 +318,6 @@ button:disabled {
 .session-select:hover:not(:disabled) {
   border-color: transparent;
   background: transparent;
-}
-
-.host-group-children {
-  border-radius: 6px;
-  background: var(--surface-2);
 }
 
 .session-action {
@@ -357,10 +355,14 @@ button:disabled {
 
 .session-copy strong {
   overflow: hidden;
-  font-size: 12px;
-  font-weight: 400;
+  font-size: 13px;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.session-row.active .session-copy strong {
+  font-weight: 600;
 }
 
 .session-copy small {
@@ -391,10 +393,14 @@ button:disabled {
   white-space: nowrap;
 }
 
-.session-details,
-.session-age {
+.session-details {
   display: flex;
-  column-gap: 4px;
+  column-gap: 8px;
+}
+
+.session-details[data-folder-first] .session-detail-label,
+.session-age {
+  margin-inline-start: auto;
 }
 
 .session-detail-label {
@@ -412,6 +418,7 @@ button:disabled {
 
 .session-age {
   flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
 }
 
 .sidebar-state {

@@ -822,7 +822,7 @@ describe("workspace-backed terminal page", () => {
     expect(api.executeComponentAction).not.toHaveBeenCalled();
   });
 
-  it("opens About from the rail and native menu without remounting or disconnecting the terminal", async () => {
+  it("opens About from sidebar settings and the native menu without remounting or disconnecting the terminal", async () => {
     const page = render(<TerminalPage />);
     await screen.findByRole("button", { name: "Connect host" });
     const terminal = page.container.querySelector(".terminal-workspace")!;
@@ -844,7 +844,7 @@ describe("workspace-backed terminal page", () => {
     expect(terminal.hasAttribute("hidden")).toBe(false);
   });
 
-  it("opens Credentials from the rail and native menu while preserving the workspace", async () => {
+  it("opens Credentials from sidebar settings and the native menu while preserving the workspace", async () => {
     const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
     Object.assign(attachment.state, { phase: "attached", session });
     const page = render(<TerminalPage />);

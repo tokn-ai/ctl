@@ -78,6 +78,9 @@ export function SessionRow({
     : session.status === "running" ? t("sidebar.last_running") : observed_status;
   const status_kind = attachment?.phase ?? (session.status === "running" ? "unknown" : session.status);
   const age = attachment?.phase === "attached" ? null : lastSeenAge(session.last_seen_at_ms, now_ms, locale);
+  const folder = directory && <DirectoryLabel class_name="session-directory" directory={directory} query={query} />;
+  const folder_first = !!folder && (saved || attachment?.phase === "attached");
+  const show_status = !folder || !saved || age === null;
   const observed_at = age !== null && isObservationTime(session.last_seen_at_ms)
     ? new Date(session.last_seen_at_ms).toISOString() : null;
   const observation_title = observed_at ? t("sidebar.observed_at", { time: observed_at }) : undefined;
@@ -125,18 +128,15 @@ export function SessionRow({
               <SearchLabel text={activity.text} query={query} />
             </span> : null}
           </span>
-          <small className="session-details" title={details_title}>
-            <span className="session-detail-label">
+          <small className="session-details" title={details_title} data-folder-first={folder_first || undefined}>
+            {folder_first && folder}
+            {show_status && <span className="session-detail-label">
               <span className="session-status" data-status={status_kind}>{status}</span>
-            </span>
+            </span>}
+            {!folder_first && folder}
             {age !== null ? <span className="session-age">
-              <span aria-hidden="true">·</span>
               <time dateTime={observed_at ?? undefined} title={observation_title}>{age}</time>
             </span> : null}
-            {directory ? <>
-              <span aria-hidden="true">·</span>
-              <DirectoryLabel class_name="session-directory" directory={directory} query={query} />
-            </> : null}
           </small>
         </span>
       </button>

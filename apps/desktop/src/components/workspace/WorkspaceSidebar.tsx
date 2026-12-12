@@ -27,7 +27,7 @@ interface Props {
   credentials_open?: boolean;
 }
 
-/** Each rail destination selects one sidebar without changing the active terminal. */
+/** Switching tools changes the sidebar without changing the active terminal. */
 export function WorkspaceSidebar({
   hidden = false,
   selected,
@@ -61,27 +61,31 @@ export function WorkspaceSidebar({
 
   return (
     <SidebarFrame hidden={hidden}>
-      <div className="workspace-rail">
+      <div className="workspace-tools">
         <nav className="workspace-navigation" aria-label={t("nav.tools")}>
-          <button type="button" title={t("nav.sessions_hint")} aria-label={t("command.category_sessions")} aria-pressed={selected === "sessions"} onClick={() => onSelect("sessions")}>
-            <Icon name="terminal" size={20} />
+          <button type="button" title={t("nav.sessions_hint")} aria-pressed={selected === "sessions"} onClick={() => onSelect("sessions")}>
+            <Icon name="terminal" size={16} />
+            {t("command.category_sessions")}
           </button>
           <button type="button" id="workspace-tasks-toggle" aria-label={t("command.category_tasks")} title={running_task_count ? t("nav.tasks_running", { v1: running_task_count }) : t("command.category_tasks")} aria-pressed={selected === "tasks"} aria-controls="workspace-tasks" onClick={() => onSelect("tasks")}>
-            <Icon name="tasks" size={20} />
-            {running_task_count > 0 && <span className="rail-activity-dot" aria-label={t("nav.running_tasks", { v1: running_task_count })} />}
+            <Icon name="tasks" size={16} />
+            {t("command.category_tasks")}
+            {running_task_count > 0 && <span className="task-activity-dot" aria-label={t("nav.running_tasks", { v1: running_task_count })} />}
           </button>
-          <button type="button" title={t("shell.port_forwarding")} aria-label={t("nav.ports")} aria-pressed={selected === "ports"} onClick={() => onSelect("ports")}>
-            <Icon name="ports" size={20} />
+          <button type="button" title={t("shell.port_forwarding")} aria-pressed={selected === "ports"} onClick={() => onSelect("ports")}>
+            <Icon name="ports" size={16} />
+            {t("nav.ports")}
           </button>
-          <button type="button" aria-label="VPN" aria-pressed={selected === "vpn"} aria-description={vpn_description} title={vpn_description ? t("nav.vpn_hint", { v1: vpn_description }) : "VPN"} onClick={() => onSelect("vpn")}>
-            <Icon name="vpn" size={20} />
+          <button type="button" aria-pressed={selected === "vpn"} aria-description={vpn_description} title={vpn_description ? t("nav.vpn_hint", { v1: vpn_description }) : "VPN"} onClick={() => onSelect("vpn")}>
+            <Icon name="vpn" size={16} />
+            VPN
             {vpn_unavailable || (vpn_state && vpn_state !== "stopped") ? (
               <span className={`vpn-activity-indicator ${vpn_unavailable ? "stale" : vpn_state}`} aria-hidden="true" />
             ) : null}
           </button>
         </nav>
         <div className="workspace-settings">
-          <ControlPopover label={t("command.category_settings")} trigger_content={<Icon name="settings" size={20} />} placement="right" close_on_select>
+          <ControlPopover label={t("command.category_settings")} trigger_content={<Icon name="settings" size={16} />} placement="below" close_on_select>
             <label className="workspace-language">
               <span>{t("nav.language")}</span>
               <select value={preference} onChange={(event) => setPreference(event.currentTarget.value as LocalePreference)}>

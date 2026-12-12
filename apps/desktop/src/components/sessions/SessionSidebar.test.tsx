@@ -994,6 +994,22 @@ describe("SessionSidebar", () => {
     expect(markup).not.toContain("<form");
   });
 
+  it("pairs the last known folder with its age and keeps saved state in the row description", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime("2026-10-01T12:00:00.000Z");
+    const known: SessionSummary = { ...session, status: "unknown", last_seen_at_ms: Date.parse("2026-10-01T10:00:00.000Z") };
+    renderHostConnection(undefined, {
+      sessions: [known],
+      shellStates: new Map([[sessionKey(known), { ...shellState, cwd_display: "~/projects/web" }]]),
+    });
+    const row = screen.getByRole("button", { name: /projects\/web.*first/ });
+    expect(row.querySelector("small")?.firstElementChild?.textContent).toBe("~/projects/web");
+    expect(within(row).getByText("2h ago").tagName).toBe("TIME");
+    expect(within(row).queryByText("Saved")).toBeNull();
+    expect(row.getAttribute("aria-description")).toContain("Saved");
+    expect(row.querySelector("small")?.title).toContain("Saved");
+  });
+
   it("distinguishes a saved session from the SSH connection and keeps its full display path", () => {
     const known: SessionSummary = { ...session, target: remoteHost, status: "unknown" };
     const directory = "~/projects/workspace/frontend/src";

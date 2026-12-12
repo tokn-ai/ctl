@@ -22,20 +22,20 @@
   margin: 0 calc(8px - var(--divider-gutter, 0px)) 8px 8px;
 }
 
-/* Keep the host identity on its own line. Only the status shares space
-   with the remote actions, whose number varies with host capabilities. */
+/* Routine SSH status shares the heading with the host name. A problem
+   keeps its own line, even when the host actions appear. */
 .host-group-header {
   position: relative;
   display: grid;
-  grid-template-columns: 12px 22px minmax(0, 1fr) max-content;
-  grid-template-rows: 30px;
+  grid-template-columns: 12px 22px minmax(0, 1fr) fit-content(40%) max-content;
+  grid-template-rows: 32px;
   column-gap: 2px;
   align-items: center;
   padding: 0 4px;
 }
 
-.host-group-header:has(.host-group-state) {
-  grid-template-rows: 26px 24px;
+.host-group-header:has(.host-group-state:is([data-tone="warning"], [data-tone="error"])) {
+  grid-template-rows: 32px 20px;
 }
 
 .host-group-toggle,
@@ -70,20 +70,16 @@
   min-width: 0;
 }
 
-.host-group-identity:has(+ .host-group-state) {
-  grid-column-end: -1;
-}
-
 .host-group-name {
   overflow: hidden;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .host-group-count {
-  margin-left: auto;
+  margin-inline-start: 3px;
   color: var(--muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -120,13 +116,18 @@
 .host-group-name[data-tone="error"] { color: var(--danger); }
 
 .host-group-state {
-  grid-area: 2 / 1 / 3 / 4;
-  padding-inline-start: 2px;
+  grid-area: 1 / 4;
+  padding-inline-end: 2px;
   overflow: hidden;
   color: var(--muted);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.host-group-state:is([data-tone="warning"], [data-tone="error"]) {
+  grid-area: 2 / 2 / 3 / -1;
+  align-self: start;
 }
 
 .host-group-state[data-tone="normal"][data-connected="true"] { color: var(--success); }
@@ -142,8 +143,7 @@
 
 .host-group-actions {
   display: flex;
-  grid-column: 4;
-  grid-row: -2;
+  grid-area: 1 / 5;
   background: inherit;
 }
 
@@ -191,7 +191,7 @@
 .session-list .session-copy > small {
   grid-area: 2 / 2 / 3 / -1;
   align-self: start;
-  margin-inline-end: 5px;
+  margin-inline-end: 8px;
 }
 
 /* The status and age remain in the row description and tooltip. Reserve the
@@ -214,7 +214,16 @@
   padding-inline: 3px;
 }
 
+@media (hover: none) {
+  .host-group-header:has(.host-group-state) { grid-template-rows: 32px 20px; }
+  .host-group-state { grid-area: 2 / 2 / 3 / -1; align-self: start; }
+}
+
 @media (hover: hover) {
+  .host-group-header:is(:hover, :focus-within) .host-group-state:is([data-tone="normal"], [data-tone="muted"]) {
+    display: none;
+  }
+
   .host-group-header:not(:hover, :focus-within) > .host-group-actions,
   .session-list .session-row:not(:hover, :focus-within) > .session-actions {
     width: 0;

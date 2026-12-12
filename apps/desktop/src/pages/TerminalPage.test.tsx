@@ -4068,6 +4068,20 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.detach).not.toHaveBeenCalled();
   });
 
+  it("returns from the sidebar to the selected saved tab without connecting on Escape", async () => {
+    const user = userEvent.setup();
+    render(<TerminalPage />);
+    const tab = await screen.findByRole("tab", { selected: true });
+    const trigger = screen.getByRole("button", { name: "Session actions for remembered" });
+    await user.click(trigger);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(trigger);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(tab);
+    expect(screen.getByRole("tab", { selected: true })).toBe(tab);
+    expectNoSshActivation();
+  });
+
   it("keeps a saved path selectable after a denied copy and allows retry", async () => {
     const user = userEvent.setup();
     const write = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("Denied"))

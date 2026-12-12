@@ -12,12 +12,15 @@ interface Props {
   compact: boolean;
   on_compact(value: boolean): void;
   selected_key: string | null;
+  on_return_to_tab?(): void;
   reveal?: { clear_filter: boolean; expand(): void };
   active_row: RefObject<HTMLDivElement | null>;
   on_query(value: string): void;
 }
 
-export function SessionListFrame({ actions, children, query, selected_key, active_row, on_query, compact, on_compact, reveal }: Props) {
+export function SessionListFrame({
+  actions, children, query, selected_key, active_row, on_query, compact, on_compact, reveal, on_return_to_tab,
+}: Props) {
   const { t } = useLocale();
   const list_id = useId();
   const { list, rememberVisibleRow, rememberScroll, revealControl } = useSessionListScroll({
@@ -112,6 +115,16 @@ export function SessionListFrame({ actions, children, query, selected_key, activ
         ref={list}
         id={list_id}
         className="session-list"
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing ||
+              event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+              !(event.target instanceof Element) || !event.target.closest(".session-row")) return;
+          const leave = open ? close : on_return_to_tab;
+          if (!leave) return;
+          event.preventDefault();
+          event.stopPropagation();
+          leave();
+        }}
         onFocus={(event) => {
           if (event.target.matches(":focus-visible")) revealControl(event.target);
         }}

@@ -2295,6 +2295,18 @@ function TerminalWorkbench() {
       ?.focus({ preventScroll: true }));
   }
 
+  function returnFromSessionList() {
+    // Task tabs own a terminal session with a different key. Only focus the
+    // visible attachment, never open the row the user was browsing.
+    if (show_terminal && attachment.state.phase === "attached" &&
+        attachedSessionKey && attachedSessionKey === attachment.selected_session_key &&
+        (attachedSessionKey === activeTabKey || interactive_task_tab_keys.get(attachedSessionKey) === activeTabKey)) {
+      setPaneFocusRequest({ session_key: attachedSessionKey, active_pane: true });
+      return;
+    }
+    document.querySelector<HTMLElement>(".terminal-tabs [aria-selected='true']")?.focus({ preventScroll: true });
+  }
+
   // Browsing changes which open tab is visible. Starting or retrying an SSH
   // connection belongs to an explicit activation of the tab or its Connect action.
   function browseWorkspaceTab(key: string, focus: "strip" | "content") {
@@ -2390,6 +2402,8 @@ function TerminalWorkbench() {
                   shellStates={displayedSessionShellStates}
                   session_layouts={session_layouts.layouts}
                   selectedSessionKey={activeTabKey}
+                  on_return_to_tab={activeTabKey && !utility_page && !dialogOpen && !quick_navigation_open &&
+                    canChangeWorkspaceTabs() ? returnFromSessionList : undefined}
                   unseen_output_keys={unseen_output_keys}
                   openTabKeys={open_tab_keys}
                   loading={loading || !workspace.ready}

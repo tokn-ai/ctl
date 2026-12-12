@@ -1864,6 +1864,36 @@ describe("SessionSidebar", () => {
     };
   }
 
+  it("returns from browsing on Escape after closing menus and filters, without activating rows", async () => {
+    const user = userEvent.setup();
+    const leave = vi.fn();
+    const props = renderHostConnection(undefined, {
+      sessions: [session, secondSession], selectedSessionKey: sessionKey(session), on_return_to_tab: leave,
+      interactiveTasks: [interactiveTask()], onSelectTask: vi.fn(),
+    });
+    const row = screen.getByRole("button", { name: "Shell — second" });
+    row.focus();
+    for (const key of ["isComposing", "repeat", "ctrlKey", "metaKey", "altKey", "shiftKey"]) {
+      expect(fireEvent.keyDown(row, { key: "Escape", [key]: true })).toBe(true);
+    }
+    await user.keyboard("{Shift>}{F10}{/Shift}{Escape}");
+    expect(document.activeElement).toBe(row);
+    await user.keyboard("/");
+    expect(screen.getByRole("searchbox")).toBe(document.activeElement);
+    await user.keyboard("{ArrowDown}{Escape}");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(leave).not.toHaveBeenCalled();
+    const trigger = screen.getByRole("button", { name: "Task actions for Dev server" });
+    for (const target of [row, trigger]) {
+      target.focus();
+      expect(fireEvent.keyDown(target, { key: "Escape" })).toBe(false);
+    }
+    expect(leave).toHaveBeenCalledTimes(2);
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(props.onSelectTask).not.toHaveBeenCalled();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+  });
+
   it("opens the task menu without selecting the task and keeps Stop separate from tab actions", async () => {
     const user = userEvent.setup();
     const task = interactiveTask();

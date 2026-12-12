@@ -74,6 +74,7 @@ interface SessionSidebarProps {
   folder_actions?(session: SessionSummary): MenuAction[];
   onSelectTask?(task: ManagedTask): void;
   onCloseTaskTab?(key: string): void;
+  on_return_to_tab?(): void;
   onStopTask?(task: ManagedTask): void;
 }
 
@@ -119,6 +120,7 @@ export function SessionSidebar({
   folder_actions,
   onSelectTask,
   onCloseTaskTab,
+  on_return_to_tab,
   onStopTask,
 }: SessionSidebarProps) {
   const { t, locale, formatText } = useLocale();
@@ -181,6 +183,7 @@ export function SessionSidebar({
   return (
     <SessionListFrame
       selected_key={selectedSessionKey}
+      on_return_to_tab={on_return_to_tab}
       reveal={selection && selectedSessionKey && !closingSessionKeys.has(selectedSessionKey) ? {
         clear_filter: selection.filtered_out, expand: expandSelection,
       } : undefined}

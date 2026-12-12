@@ -26,7 +26,7 @@ export function useSessionRowFocus() {
             document.activeElement !== document.body) return;
         const rows = navigableRows(list, ".session-select");
         const sidebar = list.closest(".session-sidebar");
-        const target = rows[index] ?? rows.at(-1)
+        const target = rows[index] ?? rows[rows.length - 1]
           ?? sidebar?.querySelector<HTMLElement>(".session-filter input:enabled")
           ?? sidebar?.querySelector<HTMLElement>(".sidebar-header button:enabled");
         target?.focus({ preventScroll: true });

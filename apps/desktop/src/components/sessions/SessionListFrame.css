@@ -63,6 +63,7 @@
 }
 
 .host-group-identity {
+  container: host-heading / inline-size;
   grid-area: 1 / 3;
   display: flex;
   align-items: center;
@@ -117,7 +118,7 @@
 
 .host-group-state {
   grid-area: 1 / 4;
-  padding-inline-end: 2px;
+  padding-inline: 6px 2px;
   overflow: hidden;
   color: var(--muted);
   font-size: 11px;
@@ -127,6 +128,7 @@
 
 .host-group-state:is([data-tone="warning"], [data-tone="error"]) {
   grid-area: 2 / 2 / 3 / -1;
+  padding-inline-start: 0;
   align-self: start;
 }
 
@@ -141,6 +143,17 @@
   letter-spacing: 0.04em;
 }
 
+/* The identity shares its row with up to four actions. Keep the host name,
+   unread dot and total visible as that space shrinks. */
+@container host-heading (max-width: 210px) {
+  .host-config-source:has(+ .host-group-unseen) { display: none; }
+}
+
+@container host-heading (max-width: 150px) {
+  .host-config-source { display: none; }
+  .host-group-unseen > span { display: none; }
+}
+
 .host-group-actions {
   display: flex;
   grid-area: 1 / 5;
@@ -150,7 +163,7 @@
 .host-group-header:has(.host-group-toggle[aria-current="true"]) {
   border-radius: 6px;
   background: var(--selection);
-  box-shadow: inset 2px 0 var(--accent-strong);
+  box-shadow: inset 2px 0 var(--text);
 }
 
 /* Share the title line with the row's actual actions. The second line
@@ -216,7 +229,7 @@
 
 @media (hover: none) {
   .host-group-header:has(.host-group-state) { grid-template-rows: 32px 20px; }
-  .host-group-state { grid-area: 2 / 2 / 3 / -1; align-self: start; }
+  .host-group-state { grid-area: 2 / 2 / 3 / -1; padding-inline-start: 0; align-self: start; }
 }
 
 @media (hover: hover) {

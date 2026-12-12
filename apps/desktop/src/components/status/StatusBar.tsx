@@ -36,28 +36,30 @@ export function StatusBar({
 
   return (
     <footer className="status-bar" aria-label={t("status.workspace_status")} inert={inert}>
-      <div className="status-session">
-        {groups ? <ControlPopover ref={details_ref} label={details_label} title={`${details_title}\n${host}`}
-          trigger_content={<>
-            <span className={`connection-dot ${secondary?.phase ?? state.phase}`} aria-hidden="true" />
-            <bdi>{host}</bdi>
-            <Icon name="chevron_up" size={10} />
-          </>}>
-          <SessionDetails host={host} name={state.session?.name} groups={groups} />
-        </ControlPopover> : <span className="status-item">{context_label ?? t("status.tasks")}</span>}
-        {focus_session_name && <bdi className="status-session-name" title={focus_session_name}>{focus_session_name}</bdi>}
-        {groups?.current_directory && (
-          <span className="status-session-location">
-            <Icon name="folder" size={15} />
-            <DirectoryLabel class_name="status-session-folder" directory={groups.current_directory} />
+      <div className="status-context">
+        <div className="status-session">
+          {groups ? <ControlPopover ref={details_ref} label={details_label} title={`${details_title}\n${host}`}
+            trigger_content={<>
+              <span className={`connection-dot ${secondary?.phase ?? state.phase}`} aria-hidden="true" />
+              <bdi>{host}</bdi>
+              <Icon name="chevron_up" size={10} />
+            </>}>
+            <SessionDetails host={host} name={state.session?.name} groups={groups} />
+          </ControlPopover> : <span className="status-item">{context_label ?? t("status.tasks")}</span>}
+          {focus_session_name && <bdi className="status-session-name" title={focus_session_name}>{focus_session_name}</bdi>}
+          {groups?.current_directory && (
+            <span className="status-session-location">
+              <Icon name="folder" size={15} />
+              <DirectoryLabel class_name="status-session-folder" directory={groups.current_directory} />
+            </span>
+          )}
+        </div>
+        {groups?.current_size && (
+          <span className="status-pane-size" title={groups.current_size.title}>
+            {groups.current_size.label}
           </span>
         )}
       </div>
-      {groups?.current_size && (
-        <span className="status-pane-size" title={groups.current_size.title}>
-          {groups.current_size.label}
-        </span>
-      )}
       <div className="status-alerts" role="status">
         {groups?.alerts.map((item) => <span key={item.key} className={`status-item status-tone-${item.tone}`} title={item.title}>{item.label.toLocaleLowerCase(locale)}</span>)}
       </div>

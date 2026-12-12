@@ -272,7 +272,9 @@ export function SessionSidebar({
           ? presentation.connection_label
           : presentation.label;
         const host_error = targetErrors.get(key);
-        const description = [active_hint, output_hint, presentation.description].filter(Boolean).join("\n");
+        const source = host?.source === "ssh_config" ? { label: "SSH", hint: t("sidebar.ssh_config_source") }
+          : host?.source === "tailscale" ? { label: "Tailscale", hint: t("sidebar.tailscale_source") } : null;
+        const description = [active_hint, output_hint, source?.hint, presentation.description].filter(Boolean).join("\n");
         const details_description = [
           description,
           ...presentation.details.map((detail) => t("sidebar.detail", { label: detail.label, value: detail.value })),
@@ -296,10 +298,9 @@ export function SessionSidebar({
               data-tone={presentation.tone}
               data-connected={presentation.connected}
             ><SearchLabel text={host_name} query={query} /></span>
-            {host?.source === "ssh_config" ? <span className="host-config-source" title={t("sidebar.ssh_config_source")}>SSH</span> : null}
-            {host?.source === "tailscale" ? <span className="host-config-source" title={t("sidebar.tailscale_source")}>Tailscale</span> : null}
+            {source && <span className="host-config-source" title={source.hint}>{source.label}</span>}
             {unseen_count > 0 && <span className="host-group-unseen" aria-hidden="true">
-              {t("sidebar.unseen_count", { count: unseen_count })}
+              <span>{t("sidebar.unseen_count", { count: unseen_count })}</span>
             </span>}
             {can_expand && <span className="host-group-count">{groupSessions.length}</span>}
           </span>

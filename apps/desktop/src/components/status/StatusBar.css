@@ -127,10 +127,18 @@
   color: var(--warning);
 }
 
+.status-context {
+  container: status-context / inline-size;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+
 .status-alerts {
   display: flex;
-  flex: 1 0 auto;
-  min-width: 0;
+  flex: none;
+  align-items: center;
   overflow: hidden;
 }
 
@@ -239,10 +247,22 @@
   line-height: 1.5;
 }
 
-/* Give the folder and warnings priority. The full size is always available
-   from Session details, and the focus toggle keeps its accessible label. */
+/* Measure what the pane controls and warnings leave for the session.
+   The size and name remain available in Session details. */
+@container status-context (max-width: 335px) {
+  .status-pane-size { display: none; }
+}
+
+@container status-context (max-width: 225px) {
+  .status-session-name:has(+ .status-session-location) { display: none; }
+}
+
+@container status-context (max-width: 125px) {
+  .status-session-location,
+  .status-session-name { display: none; }
+}
+
 @media (max-width: 900px) {
-  .status-bar:has(.exit-focus-mode, .restore-panes, .status-alerts:not(:empty)) .status-pane-size,
   .status-bar:has(.restore-panes, .status-alerts:not(:empty)) .exit-focus-mode > span {
     display: none;
   }

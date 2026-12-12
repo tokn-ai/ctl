@@ -564,6 +564,7 @@ describe("SessionSidebar", () => {
     const background = { ...session, target: remoteHost };
     renderHostConnection({ state: "connected", method_names: ["Office"], message: null }, {
       sessions: [background, active],
+      hosts: [{ ...hostFromTarget(remoteHost), source: "tailscale" }],
       selectedSessionKey: sessionKey(active),
       openTabSessionKeys: new Set([sessionKey(background), sessionKey(active)]),
       unseen_output_keys: new Set([sessionKey(background)]),
@@ -574,6 +575,7 @@ describe("SessionSidebar", () => {
     expect(trigger.querySelector(".host-group-count")?.textContent).toBe("2");
     expect(trigger.querySelector(".host-group-unseen")?.textContent).toBe("1 new");
     expect(trigger.getAttribute("aria-description")).toContain("1 tab with unseen output");
+    expect(trigger.getAttribute("aria-description")).toContain("Discovered from Tailscale");
     const { place } = listGeometry();
     place(trigger, 0, 38);
     place(trigger.closest(".host-group-header")!, 0, 38);
@@ -582,6 +584,7 @@ describe("SessionSidebar", () => {
     expect(trigger.getAttribute("aria-describedby")).toBe(card.id);
     expect(card.textContent).toContain("Office");
     expect(card.textContent).toContain(active.name);
+    expect(card.textContent).toContain("Discovered from Tailscale");
     expect(card.textContent).toContain("1 tab with unseen output");
   });
 

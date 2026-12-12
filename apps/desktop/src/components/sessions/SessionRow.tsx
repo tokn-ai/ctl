@@ -15,6 +15,7 @@ import { SessionIcon, sessionIconLabel } from "./SessionIcon";
 
 interface SessionRowProps {
   session: SessionSummary;
+  session_key: string;
   summary?: { folder: TabDirectoryLabel | null };
   query: string;
   shell_state?: ShellStateSummary | null;
@@ -52,6 +53,7 @@ function sidebarTitle(
 
 export function SessionRow({
   session,
+  session_key,
   summary,
   query,
   shell_state = null,
@@ -121,6 +123,7 @@ export function SessionRow({
     >
       <button
         className="session-select"
+        data-search-key={session_key}
         type="button"
         onClick={() => on_select(session)}
         disabled={closing}

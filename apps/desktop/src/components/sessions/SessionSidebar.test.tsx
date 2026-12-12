@@ -219,6 +219,23 @@ describe("SessionSidebar", () => {
       expect(list.scrollTop).toBe(140);
     });
 
+    it("anchors a visible host heading when all session rows are above the viewport", () => {
+      renderHostConnection(undefined, { sessions: [session], selectedSessionKey: sessionKey(session) });
+      const { list, place } = listGeometry();
+      const first = list.querySelector(".session-row")!;
+      place(first, 10);
+      list.scrollTop = 140;
+      const host = screen.getByRole("region", { name: "Build machine sessions" });
+      host.querySelector(".host-group-header")!.getBoundingClientRect = () => {
+        const top = first.hasAttribute("data-compact") ? 176 : 192;
+        return new DOMRect(10, 24 + top - list.scrollTop, 220, 32);
+      };
+      fireEvent.click(toggle());
+      expect(list.scrollTop).toBe(124);
+      fireEvent.click(toggle());
+      expect(list.scrollTop).toBe(140);
+    });
+
     it("allows compact rows when local storage is unavailable", () => {
       vi.stubGlobal("localStorage", {
         getItem: () => { throw new Error("Unavailable"); },
@@ -511,6 +528,82 @@ describe("SessionSidebar", () => {
     expect(props.onSelectTask).not.toHaveBeenCalled();
     await user.keyboard("{Enter}");
     expect(props.onSelect).toHaveBeenCalledExactlyOnceWith(session);
+  });
+
+  it("opens search from a row and returns to the same session after filtering it out", async () => {
+    const user = userEvent.setup();
+    const remote = { ...session, target: remoteHost };
+    const props = renderHostConnection(undefined, { sessions: [session, secondSession, remote] });
+    const trigger = screen.getByRole("button", { name: "Search hosts and sessions" });
+    expect(trigger.getAttribute("aria-keyshortcuts")).toBe("/");
+    const origin = () => within(screen.getByRole("region", { name: "Build machine sessions" }))
+      .getByRole("button", { name: "Shell — first" });
+    origin().focus();
+    await user.keyboard("/");
+    const field = screen.getByRole<HTMLInputElement>("searchbox");
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("");
+    await user.keyboard("/");
+    expect(field.value).toBe("/");
+    await user.clear(field);
+    await user.type(field, "second{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shell — second" }));
+    expect(screen.queryByRole("region", { name: "Build machine sessions" })).toBeNull();
+    await user.keyboard("/");
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("second");
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(origin());
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+  });
+
+  it("restores the collapsed host or task that opened search without activating it", async () => {
+    const user = userEvent.setup();
+    const props = renderHostConnection(undefined, {
+      sessions: [session, { ...secondSession, target: remoteHost }],
+      interactiveTasks: [interactiveTask()], onSelectTask: vi.fn(),
+    });
+    await user.click(screen.getByRole("button", { name: "Collapse Build machine" }));
+    for (const name of ["Expand Build machine", "Dev server — interactive task"]) {
+      screen.getByRole("button", { name }).focus();
+      await user.keyboard("/first{ArrowDown}");
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shell — first" }));
+      await user.keyboard("{Escape}");
+      expect(document.activeElement).toBe(screen.getByRole("button", { name }));
+    }
+    expect(props.onSelectTask).not.toHaveBeenCalled();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+  });
+
+  it("reveals a new selection instead of returning focus to the previous row", async () => {
+    const user = userEvent.setup();
+    const props = renderHostConnection(undefined, {
+      sessions: [session, secondSession, listedOnlySession], selectedSessionKey: sessionKey(session),
+    });
+    const { list, place } = listGeometry();
+    screen.getByRole("button", { name: "Shell — second" }).focus();
+    await user.keyboard("/listed");
+    place(screen.getByRole("button", { name: "Shell — listed-only" }).closest(".session-row")!, 208);
+    props.update({ selectedSessionKey: sessionKey(listedOnlySession) });
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Search hosts and sessions" }));
+    expect(list.scrollTop).toBe(128);
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the search trigger when its original row disappears", async () => {
+    const user = userEvent.setup();
+    const props = renderHostConnection(undefined, { sessions: [session, secondSession] });
+    const row = screen.getByRole("button", { name: "Shell — second" });
+    row.focus();
+    expect(fireEvent.keyDown(row, { key: "/", isComposing: true })).toBe(true);
+    expect(fireEvent.keyDown(row, { key: "/", ctrlKey: true })).toBe(true);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    await user.keyboard("/first");
+    props.update({ sessions: [session] });
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Search hosts and sessions" }));
   });
 
   it("leaves action buttons, composition, modifier shortcuts and search editing keys alone", async () => {

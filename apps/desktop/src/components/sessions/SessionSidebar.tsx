@@ -243,6 +243,7 @@ export function SessionSidebar({
               >
                 <button
                   className="session-select"
+                  data-search-key={tab_key}
                   type="button"
                   onClick={() => onSelectTask?.(task)}
                   aria-current={selected ? "true" : undefined}
@@ -350,6 +351,7 @@ export function SessionSidebar({
               >{(trigger_props) => can_expand ? <button
                 {...trigger_props}
                 className="host-group-toggle"
+                data-search-key={`host:${key}`}
                 type="button"
                 aria-expanded={expanded}
                 aria-current={active_child ? "true" : undefined}
@@ -362,6 +364,7 @@ export function SessionSidebar({
               </button> : <div
                 {...trigger_props}
                 className="host-group-label"
+                data-search-key={`host:${key}`}
                 tabIndex={0}
                 aria-label={host_name}
                 aria-description={details_description}
@@ -448,6 +451,7 @@ export function SessionSidebar({
                 return (
                   <SessionRow
                     key={identity}
+                    session_key={identity}
                     summary={summaries?.get(identity)}
                     query={query}
                     active_row={expanded ? active_row : undefined}

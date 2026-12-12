@@ -55,18 +55,25 @@ interface Navigation {
   list: HTMLElement | null;
   row_selector: string;
   prevent_scroll?: boolean;
+  focus_search?(key: string): void;
   dismiss?(): void;
 }
 
 /** Rows can be browsed independently of the search field. Let the controls
  * handle activation and leave Home and End to text editing inside the field. */
 export function handleSessionFilterKeys(event: KeyboardEvent<HTMLElement>, {
-  field, list, row_selector, prevent_scroll, dismiss,
+  field, list, row_selector, prevent_scroll, focus_search, dismiss,
 }: Navigation) {
   if (!list || event.defaultPrevented || event.nativeEvent.isComposing ||
     event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
+  if (event.key === "/" && focus_search && target.dataset.searchKey && list.contains(target)) {
+    event.preventDefault();
+    event.stopPropagation();
+    focus_search(target.dataset.searchKey);
+    return;
+  }
   const row = list.contains(target) && target.matches(row_selector);
   if (!row && target !== field && !target.matches(".session-filter-clear")) return;
   if (event.key === "Escape" && field && dismiss) {

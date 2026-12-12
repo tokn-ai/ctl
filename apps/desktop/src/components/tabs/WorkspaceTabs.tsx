@@ -1,6 +1,6 @@
 import { useMemo, type ComponentProps } from "react";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
-import type { CommandArguments } from "../../features/commands/types";
+import { WorkspaceTabActions, type WorkspaceTabActionsProps } from "./WorkspaceTabActions";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { sessionKey } from "../../features/targets/targets";
 import { managedTaskFor, taskState } from "../../features/tasks/taskModel";
@@ -11,19 +11,15 @@ import { TerminalTabs } from "./TerminalTabs";
 
 interface WorkspaceTabsProps extends Pick<ComponentProps<typeof TerminalTabs>,
   "tabs" | "tab_order" | "host_colors" | "shellStates" | "session_layouts" | "activeSessionKey" | "canCreate" | "attachment_states"
-  | "on_browse" | "on_reorder" | "unseen_output_keys" | "pinned_tab_keys" | "on_toggle_pin"
-> {
+  | "on_browse" | "on_reorder" | "pinned_tab_keys" | "on_toggle_pin"
+>, WorkspaceTabActionsProps {
   hosts: readonly WorkspaceHost[];
   task_tabs: readonly TaskTab[];
   tasks: readonly ManagedTask[];
   sidebar_visible: boolean;
-  palette_shortcut_label: string;
-  switch_tab_shortcut_label: string;
-  can_switch_tab: boolean;
   on_toggle_sidebar(): void;
   on_open_task(tab: TaskTab): void;
   on_close_task(key: string): void;
-  execute_command(id: string, args?: CommandArguments): void;
 }
 
 export function WorkspaceTabs({
@@ -40,14 +36,8 @@ export function WorkspaceTabs({
   execute_command,
   ...terminal_tabs
 }: WorkspaceTabsProps) {
-  const { t, intl } = useLocale();
+  const { t } = useLocale();
   const sidebar_label = sidebar_visible ? t("shell.hide_sidebar") : t("shell.show_sidebar");
-  const switch_tab_label = t("tabs.switcher_title");
-  const switch_hint = switch_tab_shortcut_label
-    ? t("tabs.switcher_shortcut", { title: switch_tab_label, shortcut: switch_tab_shortcut_label })
-    : switch_tab_label;
-  const unseen = terminal_tabs.unseen_output_keys?.size ?? 0;
-  const activity = unseen ? t("tabs.unseen_count", { count: unseen }) : undefined;
   const extra_tabs = useMemo(() => task_tabs.map((tab) => {
     const task = managedTaskFor(tasks, tab);
     return {
@@ -77,32 +67,13 @@ export function WorkspaceTabs({
         <Icon name="panel_left" />
       </button>
     )}
-    trailing_actions={<>
-      <button
-        type="button"
-        className="terminal-tab-new terminal-tab-switch"
-        aria-label={switch_tab_label}
-        aria-description={activity}
-        title={activity ? `${switch_hint}\n${activity}` : switch_hint}
-        aria-haspopup="dialog"
-        disabled={!can_switch_tab}
-        onClick={() => execute_command(COMMAND_IDS.switchTab)}
-      >
-        <Icon name="search" />
-        {unseen > 0 && (
-          <span className="terminal-tab-count" aria-hidden="true">{unseen > 9 ? "9+" : intl.formatNumber(unseen)}</span>
-        )}
-      </button>
-      <button
-        type="button"
-        className="terminal-tab-new"
-        aria-label={t("command.category_commands")}
-        title={t("shell.commands_shortcut", { v1: palette_shortcut_label })}
-        onClick={() => execute_command(COMMAND_IDS.showPalette)}
-      >
-        <Icon name="command" />
-      </button>
-    </>}
+    trailing_actions={<WorkspaceTabActions
+      palette_shortcut_label={palette_shortcut_label}
+      switch_tab_shortcut_label={switch_tab_shortcut_label}
+      can_switch_tab={can_switch_tab}
+      unseen_output_keys={terminal_tabs.unseen_output_keys}
+      execute_command={execute_command}
+    />}
     extra_tabs={extra_tabs}
     on_select_extra={(key) => {
       const tab = task_tabs.find((item) => workspaceTabKey(item) === key);

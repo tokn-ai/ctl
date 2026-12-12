@@ -59,6 +59,8 @@ import { useWorkbenchNotifications } from "../features/notifications/useWorkbenc
 import { useHostConnectionNotifications } from "../features/notifications/useHostConnectionNotifications";
 import { InlineFeedback } from "../components/feedback/InlineFeedback";
 import { WorkspaceTabs } from "../components/tabs/WorkspaceTabs";
+import { WorkspaceTabActions } from "../components/tabs/WorkspaceTabActions";
+import { Icon } from "../components/ui/Icon";
 import { RecentTabSwitcher } from "../components/tabs/RecentTabSwitcher";
 import { TerminalWorkspaceCanvas } from "../components/terminal/TerminalWorkspaceCanvas";
 import { EmptyWorkspace } from "../components/terminal/EmptyWorkspace";
@@ -102,7 +104,7 @@ import { mergeSessionObservation } from "../features/sessions/sessionObservation
 import { sessionShellStatePresentation, useSessionAttachmentObservations } from "../features/sessions/useSessionAttachmentObservations";
 import { useSessionLayouts } from "../features/sessions/useSessionLayouts";
 import { XtermRenderer } from "../features/terminal/XtermRenderer";
-import type { TerminalLocation } from "../features/terminal/terminalLocation";
+import type { PaneFocusRequest } from "../features/terminal/terminalLocation";
 import {
   adjacentTabKey,
   reconcileTerminalTabs,
@@ -229,6 +231,7 @@ function TerminalWorkbench() {
     persist: persistWorkspace,
   } = workspace;
   const [sidebar_visible, setSidebarVisible] = useState(true);
+  const [focus_requested, setFocusRequested] = useState(false);
   const [pane_controls_host, setPaneControlsHost] = useState<HTMLDivElement | null>(null);
   const [renderer, setRenderer] = useState<XtermRenderer | null>(null);
   const [shortcutPlatform] = useState(detectShortcutPlatform);
@@ -236,7 +239,7 @@ function TerminalWorkbench() {
   const [keybindingsOpen, setKeybindingsOpen] = useState(false);
   const [dispatcher] = useState(() => new CommandDispatcher());
   const [pane_commands, setPaneCommands] = useState<AppCommand[]>([]);
-  const [pane_focus_request, setPaneFocusRequest] = useState<TerminalLocation | null>(null);
+  const [pane_focus_request, setPaneFocusRequest] = useState<PaneFocusRequest | null>(null);
   const [utility_page, setUtilityPage] = useState<"about" | "credentials" | null>(null);
   const open_tab_keys = useMemo(() => new Set([
     ...tabs.map(sessionKey), ...workspace.task_tabs.map(workspaceTabKey),
@@ -1486,6 +1489,14 @@ function TerminalWorkbench() {
     : undefined;
   const show_terminal = !utility_page && !saved_tab && (!taskWorkspace.active ||
     (taskWorkspace.activeTask?.definition.execution_mode === "interactive" && !!taskWorkspace.activeTask.active_run));
+  const shell_visible = show_terminal && !!activeTab && attachedSessionKey === activeTabKey;
+  const focus_mode = focus_requested && shell_visible;
+  const show_sidebar = sidebar_visible && !focus_mode;
+  // Browsing another attached shell keeps the layout. A task, saved tab or
+  // utility page needs normal navigation, including when the user returns.
+  useEffect(() => {
+    if (!shell_visible) setFocusRequested(false);
+  }, [shell_visible]);
   useWindowTitle(
     utility_page ? (utility_page === "about" ? t("command.category_about") : t("command.category_credentials")) : taskWorkspace.active
       ? (taskWorkspace.activeTask?.definition.name ??
@@ -1687,6 +1698,21 @@ function TerminalWorkbench() {
   // A utility page can hide even a single tab with fresh output.
   const can_switch_tab = workspace.ready && !workspace.closing &&
     !daemonRestartBlocksInteractions() && open_tab_keys.size > (utility_page ? 0 : 1);
+  const focus_title = focus_mode ? "command.exit_focus_mode" : "command.enter_focus_mode";
+  addCommands({
+    id: COMMAND_IDS.toggleFocusMode,
+    title: message(focus_title),
+    category: message("command.category_view"),
+    keywords: ["focus", "distraction", "zen", "tabs", "sidebar"],
+    enabled: shell_visible,
+    disabledReason: shell_visible ? undefined : t("command.focus_mode_unavailable"),
+    keybinding: keybindings.bindings.get(COMMAND_IDS.toggleFocusMode),
+    focusTerminalAfterRun: false,
+    run: () => {
+      setFocusRequested(!focus_mode);
+      resumeActivePane();
+    },
+  });
   addCommands({
     id: COMMAND_IDS.switchTab,
     category: message("command.category_view"),
@@ -1965,10 +1991,15 @@ function TerminalWorkbench() {
     [attachment, utility_page, daemonRestartBlocksInteractions, dialogOpen, quick_navigation_open],
   );
 
+  function resumeActivePane() {
+    if (shell_visible && activeTabKey) setPaneFocusRequest({ session_key: activeTabKey, active_pane: true });
+    else if (!utility_page) requestAnimationFrame(() => renderer?.focus());
+  }
+
   function dismissPalette() {
     setPaletteOpen(false);
     cancelDaemonRestart();
-    if (!utility_page) requestAnimationFrame(() => renderer?.focus());
+    resumeActivePane();
   }
 
   function canChangeWorkspaceTabs() {
@@ -2156,6 +2187,14 @@ function TerminalWorkbench() {
     setRecentTabsOpen(false);
   }
 
+  const tab_actions = {
+    palette_shortcut_label: paletteShortcutLabel,
+    switch_tab_shortcut_label,
+    can_switch_tab: can_switch_tab && keybindings.ready && !preview_focused,
+    unseen_output_keys,
+    execute_command: executeCommandById,
+  };
+  const focus_shortcut = shortcutLabel(COMMAND_IDS.toggleFocusMode);
   return (
       <CommandProvider
         value={{ dispatcher, keybinding: (id) => keybindings.bindings.get(id) }}
@@ -2168,13 +2207,13 @@ function TerminalWorkbench() {
           </section> : null}
           <main
             hidden={!!workspace.load_error}
-            className={`app-shell${sidebar_visible ? "" : " sidebar-collapsed"}`}
+            className={`app-shell${show_sidebar ? "" : " sidebar-collapsed"}`}
             inert={
               !workspace.ready || workspace.closing || dialogOpen || quick_navigation_open
             }
           >
             <WorkspaceSidebar
-              hidden={!sidebar_visible}
+              hidden={!show_sidebar}
               on_about={() => executeCommandById(COMMAND_IDS.about)}
               about_open={utility_page === "about"}
               on_credentials={() => executeCommandById(COMMAND_IDS.credentials)}
@@ -2200,7 +2239,7 @@ function TerminalWorkbench() {
                   targets={sidebarTargets}
                   hosts={workspace.hosts}
                   host_colors={workspace.host_colors}
-                  color_picker_disabled={!workspace.ready || workspace.closing}
+                  color_picker_disabled={!show_sidebar || !workspace.ready || workspace.closing}
                   on_host_color_change={(host_id, color) => {
                     void workspace.replaceView((view) => updateHostColor(view, host_id, color))
                       .catch(() => {});
@@ -2293,14 +2332,11 @@ function TerminalWorkbench() {
               }
             />
             <div className="workspace-main">
-              <WorkspaceTabs
+              {!focus_mode && <WorkspaceTabs
+                {...tab_actions}
                 sidebar_visible={sidebar_visible}
-                palette_shortcut_label={paletteShortcutLabel}
-                switch_tab_shortcut_label={switch_tab_shortcut_label}
-                can_switch_tab={can_switch_tab && keybindings.ready && !preview_focused}
                 on_toggle_sidebar={() => setSidebarVisible((visible) => !visible)}
                 on_browse={(key) => browseWorkspaceTab(key, "strip")}
-                execute_command={executeCommandById}
                 tabs={tabs}
                 hosts={workspace.hosts}
                 attachment_states={attachment_states}
@@ -2313,7 +2349,6 @@ function TerminalWorkbench() {
                   const pinned = tabPinState(key);
                   if (pinned !== null) workspace.setTabPinned(key, !pinned);
                 } : undefined}
-                unseen_output_keys={unseen_output_keys}
                 on_reorder={canChangeWorkspaceTabs()
                   ? (key, anchor_key, side) => moveWorkspaceTab(key, { anchor_key, side })
                   : undefined}
@@ -2332,7 +2367,7 @@ function TerminalWorkbench() {
                   !daemonRestartConfirmationPending &&
                   !restartingDaemon
                 }
-              />
+              />}
               <TerminalWorkspaceCanvas
                 start_view={saved_tab ? (
                   <SavedSession
@@ -2401,6 +2436,7 @@ function TerminalWorkbench() {
           <StatusBar
             state={resize_display_state}
             show_terminal={show_terminal}
+            session_name={focus_mode ? activeTab?.name : undefined}
             context_label={utility_page === "about" ? t("command.category_about")
               : utility_page === "credentials" ? t("command.category_credentials")
               : saved_tab ? t(terminalTabStatus(saved_tab).label_id) : t("command.category_tasks")}
@@ -2409,6 +2445,20 @@ function TerminalWorkbench() {
             {workspace.saving ? <span className="status-item" role="status">{t("shell.workspace_saving")}</span> : null}
             {workspace.close_blocked && (creating || renaming_ref.current || restartingDaemon || taskWorkspace.busy) ? <span className="status-item" role="status">{t("shell.wait_before_close")}</span> : null}
             {restartingDaemon || taskWorkspace.daemonStatus === "restarting" ? <span className="status-item" role="status">{restartingDaemon ? t("shell.restarting_daemon") : t("tasks.daemon_restarting")}</span> : null}
+            {shell_visible && <div className="status-focus-actions">
+              {focus_mode && <WorkspaceTabActions {...tab_actions} />}
+              <button
+                type="button"
+                className={focus_mode ? "exit-focus-mode" : undefined}
+                aria-label={t(focus_title)}
+                title={focus_shortcut ? t("tabs.switcher_shortcut", { title: t(focus_title), shortcut: focus_shortcut }) : t(focus_title)}
+                disabled={!keybindings.ready || preview_focused}
+                onClick={() => executeCommandById(COMMAND_IDS.toggleFocusMode)}
+              >
+                <Icon name={focus_mode ? "collapse" : "expand"} size={15} />
+                {focus_mode && t(focus_title)}
+              </button>
+            </div>}
             <div className="status-terminal-controls" hidden={!show_terminal}>
               <div ref={setPaneControlsHost} />
                 <TerminalControls

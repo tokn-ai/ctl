@@ -3,6 +3,7 @@ export const COMMAND_IDS = {
   updateComponents: "app.update_components",
   credentials: "app.credentials",
   showPalette: "view.show_command_palette",
+  toggleFocusMode: "view.toggle_focus_mode",
   showNotifications: "view.show_notifications",
   recoverSessionComponents: "session.recover_components",
   reconnectNotificationAttachment: "session.reconnect_notification_attachment",

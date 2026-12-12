@@ -10,7 +10,7 @@ import { useAttachmentNotifications } from "../../features/notifications/useAtta
 import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { adjacentPane, swapPanes } from "../../features/terminal/viewLayout";
-import type { TerminalLocation } from "../../features/terminal/terminalLocation";
+import type { PaneFocusRequest, TerminalLocation } from "../../features/terminal/terminalLocation";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { AT_LATEST_OUTPUT } from "../../features/terminal/latestOutput";
 import { sessionKey } from "../../features/targets/targets";
@@ -44,7 +44,7 @@ interface Props extends SurfaceProps {
   controls_container?: HTMLElement | null;
   session: SessionSummary | null;
   selected_session_key?: string | null;
-  focus_request?: TerminalLocation | null;
+  focus_request?: PaneFocusRequest | null;
   open_session_keys?: ReadonlySet<string>;
   shell_state?: ShellStateSummary | null;
   renderer?: XtermRenderer | null;
@@ -85,7 +85,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
   const [find_location, setFindLocation] = useState<TerminalLocation | null>(null);
   const canvas_element = useRef<HTMLDivElement>(null);
   const primary_element = useRef<HTMLDivElement>(null);
-  const handled_focus = useRef<TerminalLocation | null>(null);
+  const handled_focus = useRef<PaneFocusRequest | null>(null);
   const pane_elements = useRef(new Map<string, HTMLDivElement>());
   const [pane_renderers, setPaneRenderers] = useState(new Map<string, XtermRenderer>());
   const registerPaneRenderer = useCallback((pane_key: string, owner: XtermRenderer) => {
@@ -364,7 +364,8 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
 
   useEffect(() => {
     if (!focus_request || handled_focus.current === focus_request || focus_request.session_key !== selected_key || focus_request.session_key !== key || !input_enabled) return;
-    const terminal_id = focus_request.terminal_id ?? active_zoom ?? primary_id;
+    const resume = "active_pane" in focus_request;
+    const terminal_id = resume ? focused : focus_request.terminal_id ?? active_zoom ?? primary_id;
     const view_known = observed_view !== null || (!connected && current_view !== null);
     const target_missing = view_known && !current_view?.panes.some((pane) => pane.terminal_id === terminal_id);
     // Wait for both the visible pane refs and notification-center focus restoration.
@@ -383,14 +384,15 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
       pane.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       const input = Array.from(pane.querySelectorAll<HTMLTextAreaElement>("textarea:not(:disabled)"))
         .find((element) => !element.closest("[hidden], [inert]"));
-      const target = input
+      const find = resume ? pane.querySelector<HTMLInputElement>(".terminal-find-bar input") : null;
+      const target = find ?? input
         ?? pane.querySelector<HTMLElement>(".session-banner button:not(:disabled)")
         ?? pane;
       target.focus({ preventScroll: true });
       if (document.activeElement !== target) pane.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [active_zoom, connected, current_view, focus_request, input_enabled, key, observed_view, primary_id, selected_key, takeover_id]);
+  }, [active_zoom, connected, current_view, focus_request, focused, input_enabled, key, observed_view, primary_id, selected_key, takeover_id]);
 
   async function changeZoom(terminal_id: string | null): Promise<SessionView | null> {
     const baseline = view_ref.current;

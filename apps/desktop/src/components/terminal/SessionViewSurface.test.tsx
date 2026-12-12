@@ -190,6 +190,29 @@ describe("session compositor", () => {
     await waitFor(() => expect(document.activeElement).toBe(visible_input));
   });
 
+  it("resumes the active split or its Find field after a workspace control takes focus", async () => {
+    mocks.request.mockResolvedValue(split);
+    const commands = vi.fn<(commands: AppCommand[]) => void>();
+    const actions = { ...props(), on_pane_commands: commands };
+    const mounted = render(<SessionViewSurface {...actions} />);
+    const resume = () => mounted.rerender(<SessionViewSurface {...actions}
+      focus_request={{ session_key: sessionKey(session), active_pane: true }} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    act(() => { second.focus(); second.blur(); });
+    resume();
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    const find = commands.mock.lastCall?.[0].find((command) => command.id === COMMAND_IDS.findTerminal);
+    act(() => { find?.run(); });
+    const field = screen.getByRole<HTMLInputElement>("searchbox", { name: "Find in terminal" });
+    fireEvent.change(field, { target: { value: "active" } });
+    act(() => field.blur());
+    resume();
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    expect(field.value).toBe("active");
+    expect(mocks.unmount).not.toHaveBeenCalled();
+  });
+
   it("starts Find from the focused pane selection and keeps edits and case local until closed", async () => {
     mocks.request.mockResolvedValue(split);
     const renderer = {

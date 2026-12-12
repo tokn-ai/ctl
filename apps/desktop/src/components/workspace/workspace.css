@@ -241,11 +241,44 @@
   overflow: hidden;
 }
 
+.status-session > .control-popover {
+  min-width: 0;
+}
+
 .status-session > .control-popover > button {
+  width: 100%;
   max-width: 220px;
+}
+
+.status-session .connection-dot {
+  flex: none;
+}
+
+.status-session bdi {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.status-session-name {
+  min-width: 0;
+  max-width: min(22vw, 280px);
+  padding-inline: 10px;
+  border-inline-start: 1px solid var(--border);
+  color: var(--text);
+}
+
+.status-focus-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.status-bar .exit-focus-mode {
+  margin-inline: 4px;
+  background: var(--selection);
+  color: var(--accent-strong);
+  white-space: nowrap;
 }
 
 .status-session .control-popover-content {

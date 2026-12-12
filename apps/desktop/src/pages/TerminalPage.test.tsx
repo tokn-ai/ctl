@@ -550,6 +550,87 @@ describe("workspace-backed terminal page", () => {
     expect(screen.getByRole("navigation", { name: "Workspace tabs" })).toBe(tabs);
   });
 
+  it("enters Focus Mode from Commands and keeps the same SSH terminal, host and shell Escape", async () => {
+    const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
+    Object.assign(attachment.state, { phase: "attached", session });
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    const terminal = screen.getByText("Terminal renderer");
+    const connection_count = attachment.connect.mock.calls.length;
+    shortcut("KeyP");
+    fireEvent.change(screen.getByRole("combobox", { name: "Search commands" }), { target: { value: "Focus Mode" } });
+    fireEvent.click(screen.getByRole("option", { name: /Enter Focus Mode/ }));
+
+    const status = within(screen.getByLabelText("Workspace status"));
+    const exit = await status.findByRole("button", { name: "Exit Focus Mode" });
+    expect(screen.queryByRole("navigation", { name: "Workspace tabs" })).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Workspace navigation" })).toBeNull();
+    expect(screen.getByLabelText("Workspace status").textContent).toContain("test");
+    expect(screen.getByText("Terminal renderer")).toBe(terminal);
+    expect(fireEvent.keyDown(terminal, { key: "Escape", code: "Escape" })).toBe(true);
+    expect(status.getByRole("button", { name: "Exit Focus Mode" })).toBe(exit);
+    act(() => terminalSurface.on_input?.(new Uint8Array([27])));
+    expect(attachment.handleInput).toHaveBeenCalledWith(new Uint8Array([27]));
+
+    fireEvent.click(status.getByRole("button", { name: "Commands" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Search commands" }), { target: { value: "Focus Mode" } });
+    fireEvent.click(screen.getByRole("option", { name: /Exit Focus Mode/ }));
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    expect(screen.getByRole("complementary", { name: "Workspace navigation" })).toBeTruthy();
+    expect(screen.getByText("Terminal renderer")).toBe(terminal);
+    expect(attachment.detach).not.toHaveBeenCalled();
+    expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
+  });
+
+  it("restores a collapsed sidebar after Focus Mode and leaves the mode when switching to a task", async () => {
+    newTabWorkspace();
+    api.loadKeybindings.mockResolvedValue({
+      path: "keybindings.json", revision: null, document: { schema_version: 1, overrides: [
+        { command_id: COMMAND_IDS.toggleFocusMode, keybinding: { primary: false, alt: true, code: "F2" } },
+      ] },
+    });
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    const order = () => screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"));
+    const before = order();
+    fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+    fireEvent.keyDown(window, { code: "F2", altKey: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Exit Focus Mode" }));
+    expect(screen.getByRole("button", { name: "Show sidebar" })).toBeTruthy();
+    expect(order()).toEqual(before);
+
+    fireEvent.click(screen.getByRole("button", { name: "Enter Focus Mode" }));
+    const status = within(screen.getByLabelText("Workspace status"));
+    fireEvent.click(status.getByRole("button", { name: "Switch tab" }));
+    const picker = within(await screen.findByRole("dialog", { name: "Switch tab" }));
+    fireEvent.click(picker.getByRole("option", { name: /^Saved task / }));
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    expect(screen.getByRole("button", { name: "Show sidebar" })).toBeTruthy();
+    expect(order()).toEqual(before);
+    nativeCommand(COMMAND_IDS.toggleFocusMode);
+    expect(screen.queryByRole("button", { name: "Exit Focus Mode" })).toBeNull();
+  });
+
+  it("keeps navigation available on saved tabs and after opening About from Focus Mode", async () => {
+    const page = render(<TerminalPage />);
+    await screen.findByRole("region", { name: "remembered" });
+    nativeCommand(COMMAND_IDS.toggleFocusMode);
+    expect(screen.getByRole("navigation", { name: "Workspace tabs" })).toBeTruthy();
+    expect(attachment.connect).not.toHaveBeenCalled();
+
+    const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
+    Object.assign(attachment.state, { phase: "attached", session });
+    page.rerender(<TerminalPage />);
+    nativeCommand(COMMAND_IDS.toggleFocusMode);
+    await screen.findByRole("button", { name: "Exit Focus Mode" });
+    nativeCommand(COMMAND_IDS.about);
+    await screen.findByRole("heading", { name: "About ctmux" });
+    expect(screen.getByRole("navigation", { name: "Workspace tabs" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back to workspace" }));
+    expect(screen.getByRole("button", { name: "Enter Focus Mode" })).toBeTruthy();
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
   it("shows and releases a verified alias owner in this window instead of reporting another client", async () => {
     const selected: SessionSummary = { ...newSession({ kind: "ssh", host_id: "test-id", destination: "test", remote_info: remoteInfo }),
       session_id: "known-id", terminal_id: "primary", view_id: "shared-view" };

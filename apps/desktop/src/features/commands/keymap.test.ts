@@ -110,11 +110,12 @@ describe("configurable command keymap", () => {
     );
   });
 
-  it.each(["macos", "other"] as const)("lets users choose the next unseen tab shortcut on %s", (platform) => {
-    const id = COMMAND_IDS.nextUnseenTab;
-    expect(defaultKeybindings(platform).has(id)).toBe(false);
-    const settings = document(id, "Alt+F2");
-    expect(resolveKeymap(settings, platform).get(id)).toEqual(parseKeybinding("Alt+F2"));
+  it.each(["macos", "other"] as const)("lets users assign unbound view shortcuts on %s", (platform) => {
+    for (const id of [COMMAND_IDS.nextUnseenTab, COMMAND_IDS.toggleFocusMode]) {
+      expect(defaultKeybindings(platform).has(id)).toBe(false);
+      const settings = document(id, "Alt+F2");
+      expect(resolveKeymap(settings, platform).get(id)).toEqual(parseKeybinding("Alt+F2"));
+    }
   });
 
   it("gives an existing assignment precedence over the tab switcher's default", () => {

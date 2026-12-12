@@ -505,31 +505,30 @@ after every desktop target and remote bundle succeeds; releases are published
 manually. Manual branch builds upload artifacts without changing the draft.
 
 GUI-created shells receive an automatic `session-N` name. **Close tab**
-removes an open tab while leaving its shell running. For the active tab it also
-detaches the live view; inactive tabs have no live attachment to detach.
-**Terminate session** is deliberately destructive: after confirmation it terminates the
-session for all clients. **Remove from workspace** forgets an entry and closes
-its tab without terminating its shell. Closing the app itself only detaches its
-active view. Normal window close waits for pending workspace saves; save failures
+detaches that tab's live view and leaves its shell running and listed.
+**Remove from workspace** also forgets the sidebar entry and leaves the shell
+running. **Terminate session** stops all its panes for everyone after confirmation.
+Closing the app detaches its views and leaves the sessions running.
+Normal window close waits for pending workspace saves. Save failures
 remain visible with a retry action.
 
 The desktop normally has one native window and one WebView. A session and tab
 are identified by both host and daemon session ID, so equal IDs from different
-daemons remain distinct. Only the active tab holds an attachment.
+daemons remain distinct. Open tabs can keep their attachments in the background.
 Switching or closing tabs does not terminate their daemon-owned sessions.
 The active tab and native window title show the last observed `path — command`
-(or shell name while idle). Inactive tabs retain their last title snapshot in
-this window until they are selected again, when they receive a fresh attachment.
+(or shell name while idle). Returning to a live tab reuses its attachment.
 If xterm is still starting, the latest selected tab remains in an attaching
 state and is connected as soon as the renderer is ready. A failed attachment
 leaves its tab selected and can be retried from the session list or command
 palette.
 
 Open the command palette with `Cmd-Shift-P` on macOS or `Ctrl-Shift-P` on
-Windows/Linux. It exposes session creation, refresh, switching, disconnect and
-close, plus terminal input, layout, reconnect, focus, and a destructive
-`Restart ctmuxd` maintenance action. Restart has no default shortcut or permanent
-button: selecting it opens a quick-input confirmation, with Cancel focused.
+Windows/Linux. It offers session creation, refresh, switching, **Close tab**
+and **Terminate Active Session**, as well as terminal input, layout, reconnect
+and focus controls. The destructive `Restart ctmuxd` maintenance action has no
+default shortcut or permanent button. Selecting it opens a confirmation with
+**Cancel** focused.
 It first verifies the running daemon's separate local-control
 endpoint; an older daemon that lacks it leaves the active tab attached and
 reports that restart is unavailable. Once accepted, it terminates every local
@@ -544,9 +543,9 @@ terminal shortcuts are:
 - new shell: `Cmd/Ctrl-Shift-N`
 - new tab in the current shell-reported directory: `Cmd-T` on macOS or
   `Ctrl-Shift-T` on Windows/Linux
-- detach active tab: `Cmd-W` on macOS or `Ctrl-Shift-W` on Windows/Linux
-- close active session after confirmation: `Cmd-E` on macOS or `Ctrl-Shift-E`
-  on Windows/Linux
+- **Close tab** with `Cmd-W` on macOS or `Ctrl-Shift-W` on Windows/Linux
+- **Terminate Active Session** with `Cmd-E` on macOS or `Ctrl-Shift-E` on
+  Windows/Linux, followed by confirmation
 - next tab: `Cmd/Ctrl-Shift-]`
 - previous tab: `Cmd/Ctrl-Shift-[`
 
@@ -555,8 +554,8 @@ With a live terminal, **+** uses the focused pane’s current folder. It waits
 for that folder during tab switches. The new tab opens immediately after
 its source, including when task tabs follow it. The workspace saves this order.
 
-The close shortcut opens a quick-input confirmation with **Cancel** focused.
-Press the close shortcut again (`Cmd-E` on macOS, `Ctrl-Shift-E` on Windows/Linux)
+The termination shortcut opens a confirmation with **Cancel** focused.
+Press the same shortcut again (`Cmd-E` on macOS, `Ctrl-Shift-E` on Windows/Linux)
 or choose **Terminate session** to terminate the session named in the prompt.
 Press `Esc` to cancel. Other commands remain blocked while confirmation is open.
 

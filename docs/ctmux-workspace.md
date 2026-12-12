@@ -288,9 +288,9 @@ restart action.
 | Create shell | Persist new membership before attaching | Authenticate and verify the selected SSH host if remote, then create one session |
 | Add existing session | Remember selected entries | Authenticate and verify the selected host, then enumerate its sessions; no attachment |
 | Refresh known sessions | Update observations; retain missing/unreachable entries | Inspect known IDs only, not full inventory |
-| Close/detach tab | Remove tab, retain membership | Detach its view; shell continues |
-| Remove from workspace | Remove membership and its tab | No kill |
-| Terminate session | Remove membership after accepted kill or not-found | Explicitly terminate the session |
+| Close tab | Close the tab and keep the sidebar entry | Detach this tab's pane channels and leave the session running |
+| Remove from workspace | Forget the sidebar entry and close its tab | Leave the session running |
+| Terminate session | Remove the entry after termination succeeds or the host reports it missing | Stop all panes in the session for everyone |
 | Restart local ctmuxd | Mark local entries missing | Terminate all local sessions, including other apps' sessions |
 
 An unreachable host is not evidence of a missing session. Successful inspection

@@ -13,7 +13,8 @@
   }
 }
 
-.sidebar-header .session-filter-trigger[aria-expanded="true"] {
+.sidebar-header .session-filter-trigger[aria-expanded="true"],
+.sidebar-header .session-density-toggle[aria-pressed="true"] {
   color: var(--text);
   background: var(--selection);
 }
@@ -205,6 +206,46 @@
   grid-area: 2 / 2 / 3 / -1;
   align-self: start;
   margin-inline-end: 8px;
+}
+
+/* A filter match or a connection problem keeps the full second line.
+   Routine rows share the main column, leaving actions their own hit area. */
+.session-list .session-row[data-compact] {
+  grid-template-columns: 40px minmax(0, 1fr) max-content;
+  grid-template-rows: 30px;
+}
+
+.session-row[data-compact] .session-select {
+  min-height: 0;
+}
+
+.session-row[data-compact] .session-copy {
+  container: session-summary / inline-size;
+  grid-area: 1 / 2;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  padding-inline-end: 8px;
+}
+
+.session-row[data-compact] .session-copy > * {
+  align-self: center;
+  margin: 0;
+}
+
+.session-row[data-compact] .session-details {
+  max-width: 44%;
+  flex-shrink: 0;
+}
+
+@container session-summary (max-width: 170px) {
+  .session-activity { display: none; }
+}
+
+.session-row[data-compact="attached"] .session-icon {
+  color: var(--success);
 }
 
 /* The status and age remain in the row description and tooltip. Reserve the

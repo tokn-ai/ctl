@@ -147,6 +147,91 @@ it("keeps a session refresh error beside remembered data with a local retry", as
 });
 
 describe("SessionSidebar", () => {
+  describe("compact session rows", () => {
+    const preference = "ctmux.desktop.compact_sessions";
+    const toggle = () => screen.getByRole("button", { name: "Compact session rows" });
+    afterEach(() => localStorage.removeItem(preference));
+
+    it("distinguishes matching folder names and restores full search results without changing preference", async () => {
+      const saved: SessionSummary = { ...secondSession, status: "unknown" };
+      const props = renderHostConnection(undefined, {
+        sessions: [session, saved],
+        shellStates: new Map([
+          [sessionKey(session), { ...shellState, cwd_display: "~/project/web/src" }],
+          [sessionKey(saved), { ...shellState, cwd_display: "~/project/api/src" }],
+        ]),
+        attachmentStates: new Map([[sessionKey(session), { ...initialAttachmentState(), phase: "attached" }]]),
+        unseen_output_keys: new Set([sessionKey(saved)]),
+        selectedSessionKey: sessionKey(session),
+      });
+      const folders = () => Array.from(document.querySelectorAll(".session-directory"), (node) => node.textContent);
+      expect(toggle().getAttribute("aria-pressed")).toBe("false");
+      expect(folders()).toEqual(["~/project/web/src", "~/project/api/src"]);
+      fireEvent.click(toggle());
+      expect(folders()).toEqual(["web/src", "api/src"]);
+      expect(document.querySelector('.session-row[data-compact="attached"] [aria-current="true"]')).toBeTruthy();
+      const saved_row = document.querySelector('.session-row[data-compact="observed"][data-unseen-output]')!;
+      expect(saved_row.querySelector("small")?.title).toContain("~/project/api/src");
+      expect(saved_row.querySelector(".session-select")?.getAttribute("aria-description")).toContain("Saved");
+      const { user, filter } = await openFilter();
+      await user.type(filter, "project");
+      expect(toggle()).toHaveProperty("disabled", true);
+      expect(document.querySelector(".session-row[data-compact]")).toBeNull();
+      expect(document.querySelectorAll(".session-directory mark")).toHaveLength(2);
+      await user.keyboard("{Escape}");
+      expect(folders()).toEqual(["web/src", "api/src"]);
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onConnectHost).not.toHaveBeenCalled();
+      cleanup();
+      renderHostConnection();
+      expect(toggle().getAttribute("aria-pressed")).toBe("true");
+      fireEvent.click(toggle());
+      expect(localStorage.getItem(preference)).toBeNull();
+    });
+
+    it("retains failure, connection progress, and missing session details", () => {
+      renderHostConnection(undefined, {
+        sessions: [session, secondSession, { ...listedOnlySession, status: "missing" }],
+        attachmentStates: new Map([
+          [sessionKey(session), { ...initialAttachmentState(), phase: "error" }],
+          [sessionKey(secondSession), { ...initialAttachmentState(), phase: "reconnecting" }],
+        ]),
+      });
+      fireEvent.click(toggle());
+      expect(document.querySelector(".session-row[data-compact]")).toBeNull();
+      expect(Array.from(document.querySelectorAll<HTMLElement>(".session-status"), (node) => node.dataset.status))
+        .toEqual(["error", "reconnecting", "missing"]);
+    });
+
+    it("keeps the visible row at the same offset when the selection is above the viewport", () => {
+      renderHostConnection(undefined, { sessions: [session, secondSession], selectedSessionKey: sessionKey(session) });
+      const { list, place } = listGeometry();
+      const [first, second] = list.querySelectorAll<HTMLElement>(".session-row");
+      place(first, 10);
+      list.scrollTop = 140;
+      second.getBoundingClientRect = () => {
+        const compact = second.hasAttribute("data-compact");
+        return new DOMRect(10, 24 + (compact ? 112 : 192) - list.scrollTop, 220, compact ? 30 : 46);
+      };
+      fireEvent.click(toggle());
+      expect(list.scrollTop).toBe(60);
+      fireEvent.click(toggle());
+      expect(list.scrollTop).toBe(140);
+    });
+
+    it("allows compact rows when local storage is unavailable", () => {
+      vi.stubGlobal("localStorage", {
+        getItem: () => { throw new Error("Unavailable"); },
+        setItem: () => { throw new Error("Unavailable"); },
+        removeItem: vi.fn(),
+      });
+      renderHostConnection();
+      fireEvent.click(toggle());
+      expect(toggle().getAttribute("aria-pressed")).toBe("true");
+      expect(document.querySelector(".session-row[data-compact]")).toBeTruthy();
+    });
+  });
+
   it("reveals a newly selected shell or task without changing focus or undoing manual scrolling", () => {
     const onSelectTask = vi.fn();
     const props = renderHostConnection(undefined, {

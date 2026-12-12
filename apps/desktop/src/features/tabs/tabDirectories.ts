@@ -14,7 +14,7 @@ interface TabDirectory {
   directory: string | null;
 }
 
-interface TabDirectoryLabel {
+export interface TabDirectoryLabel {
   suffix: string;
   keep_start: boolean;
 }

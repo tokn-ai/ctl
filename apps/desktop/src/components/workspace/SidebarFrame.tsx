@@ -1,16 +1,14 @@
 import { useEffect, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { readPreference, savePreference } from "../../lib/displayPreferences";
 
 const preference_key = "ctmux.desktop.sidebar_width";
 const minimum = 248;
 const maximum = 560;
 
 function readWidth() {
-  try {
-    const value = Number(window.localStorage.getItem(preference_key));
-    if (Number.isInteger(value) && value >= minimum && value <= maximum) return value;
-  } catch { /* The sidebar also works without persistent storage. */ }
-  return null;
+  const value = Number(readPreference(preference_key));
+  return Number.isInteger(value) && value >= minimum && value <= maximum ? value : null;
 }
 
 function subscribeWindow(on_resize: () => void) {
@@ -29,10 +27,7 @@ export function SidebarFrame({ hidden, children }: { hidden: boolean; children: 
   function commit(value: number | null) {
     if (value === width) return;
     setPreferred(value);
-    try {
-      if (value === null) window.localStorage.removeItem(preference_key);
-      else window.localStorage.setItem(preference_key, String(value));
-    } catch { /* Keep the choice for this window. */ }
+    savePreference(preference_key, value === null ? null : String(value));
   }
 
   return (

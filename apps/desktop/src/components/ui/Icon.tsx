@@ -4,6 +4,7 @@ const paths = {
   archive: <><rect x="3" y="3" width="18" height="5" rx="1" /><path d="M5 8v13h14V8M10 12h4" /></>,
   undo: <path d="m8 4-5 5 5 5M3 9h12a5 5 0 0 1 0 10h-4" />,
   activity: <path d="M3 12h4l3-8 4 16 3-8h4" />,
+  compact_rows: <path d="M4 5h16M4 10h16M4 15h16M4 20h16" />,
   info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v6" /><circle cx="12" cy="7" r="1" stroke="none" fill="currentColor" /></>,
   key: <><circle cx="8" cy="8" r="5" /><path d="m12 12 9 9m-4-4 3-3m-6 0 3-3" /><circle cx="7" cy="7" r="1" stroke="none" fill="currentColor" /></>,
   terminal: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="m7 9 3 3-3 3m6 0h4" /></>,

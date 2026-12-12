@@ -1,26 +1,9 @@
 import { createContext, useContext, useEffect, useMemo, useReducer, useState, type ReactNode } from "react";
 import { adjustTextSize, DEFAULT_TEXT_SIZE, validTextSize, type TextSizeAction } from "./terminalTextSize";
+import { readPreference, savePreference } from "../../lib/displayPreferences";
 
 const text_size_key = "ctmux.desktop.terminal_text_size";
 const dim_panes_key = "ctmux.desktop.dim_inactive_panes";
-
-function readPreference(key: string) {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    // Storage can be disabled in the webview.
-    return null;
-  }
-}
-
-function savePreference(key: string, value: string | null) {
-  try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
-  } catch {
-    // Changes still apply to every pane in this window.
-  }
-}
 
 function readTextSize() {
   const size = Number(readPreference(text_size_key));

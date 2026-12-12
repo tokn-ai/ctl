@@ -490,6 +490,8 @@
   "sidebar.search": "搜索主机和会话",
   "sidebar.filter": "筛选主机和会话",
   "sidebar.clear_filter": "清除筛选",
+  "sidebar.compact": "紧凑会话列表",
+  "sidebar.compact_filter": "搜索结果始终显示会话详情",
   "sidebar.no_matches": "没有匹配的主机或会话",
   "sidebar.interactive_task": "{name} — 交互式任务",
   "sidebar.last_running": "上次看到时正在运行",

@@ -5,6 +5,7 @@ import { translate, type Locale } from "../../features/i18n/messages";
 import { isObservationTime, lastSeenAge } from "../../features/sessions/lastSeen";
 import { hasKnownTerminalSize } from "../../features/sessions/sessionObservation";
 import { commandBesideName, formatTerminalTitle } from "../../features/tabs/terminalTitle";
+import type { TabDirectoryLabel } from "../../features/tabs/tabDirectories";
 import { displayWorkingDirectory } from "../../lib/shellState";
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, ViewLayout } from "../../lib/types";
 import { Icon } from "../ui/Icon";
@@ -14,6 +15,7 @@ import { SessionIcon, sessionIconLabel } from "./SessionIcon";
 
 interface SessionRowProps {
   session: SessionSummary;
+  summary?: { folder: TabDirectoryLabel | null };
   query: string;
   shell_state?: ShellStateSummary | null;
   layout?: ViewLayout;
@@ -50,6 +52,7 @@ function sidebarTitle(
 
 export function SessionRow({
   session,
+  summary,
   query,
   shell_state = null,
   layout,
@@ -69,6 +72,9 @@ export function SessionRow({
   const { t, locale, formatText } = useLocale();
   const { full_title, activity, directory } = sidebarTitle(session, shell_state, locale);
   const saved = session.status === "unknown" && (!attachment || attachment.phase === "idle");
+  const attached = attachment?.phase === "attached";
+  const compact = !!summary && !attachment?.message && !closing && !disconnecting &&
+    (attached || saved || (!attachment && session.status === "running"));
   const saved_hint = saved ? t("sidebar.saved_hint") : null;
   const observed_status = t(`sidebar.observed_${session.status}`);
   const reconnect_failed = attachment?.phase === "error" && attachment.error_code === "automatic_reconnect_timeout";
@@ -77,18 +83,23 @@ export function SessionRow({
     : attachment ? attachmentPhaseLabel(attachment.phase, locale)
     : session.status === "running" ? t("sidebar.last_running") : observed_status;
   const status_kind = attachment?.phase ?? (session.status === "running" ? "unknown" : session.status);
-  const age = attachment?.phase === "attached" ? null : lastSeenAge(session.last_seen_at_ms, now_ms, locale);
-  const folder = directory && <DirectoryLabel class_name="session-directory" directory={directory} query={query} />;
-  const folder_first = !!folder && (saved || attachment?.phase === "attached");
-  const show_status = !folder || !saved || age === null;
+  const age = attached ? null : lastSeenAge(session.last_seen_at_ms, now_ms, locale);
+  const label = compact ? summary.folder : null;
+  const folder = directory && label?.suffix !== session.name && (
+    <DirectoryLabel class_name="session-directory" directory={directory} query={query}
+      distinct_suffix={label?.suffix} keep_start={label?.keep_start} />
+  );
+  const folder_first = !!folder && (saved || attached);
+  const show_status = compact ? !folder && age === null : !folder || !saved || age === null;
   const observed_at = age !== null && isObservationTime(session.last_seen_at_ms)
     ? new Date(session.last_seen_at_ms).toISOString() : null;
   const observation_title = observed_at ? t("sidebar.observed_at", { time: observed_at }) : undefined;
-  const dimensions = attachment?.phase === "attached" || hasKnownTerminalSize(session)
+  const dimensions = attached || hasKnownTerminalSize(session)
     ? ` · ${session.terminal_size.columns}×${session.terminal_size.rows}`
     : "";
   const output_hint = unseen_output ? t("tabs.unseen_output") : undefined;
   const details_title = [
+    compact ? directory : null,
     saved ? `${status}${dimensions}` : t("sidebar.observed_status", {
       name: session.name, status, dimensions, observed: observed_status,
     }),
@@ -104,6 +115,7 @@ export function SessionRow({
   return (
     <div
       className={`session-row ${selected ? "active" : ""}`}
+      data-compact={compact ? (attached ? "attached" : "observed") : undefined}
       data-unseen-output={unseen_output || undefined}
       ref={selected ? active_row : undefined}
     >
@@ -134,7 +146,7 @@ export function SessionRow({
               <span className="session-status" data-status={status_kind}>{status}</span>
             </span>}
             {!folder_first && folder}
-            {age !== null ? <span className="session-age">
+            {age !== null && (!compact || !folder) ? <span className="session-age">
               <time dateTime={observed_at ?? undefined} title={observation_title}>{age}</time>
             </span> : null}
           </small>

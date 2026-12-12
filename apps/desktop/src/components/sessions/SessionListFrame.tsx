@@ -8,6 +8,8 @@ interface Props {
   actions: ReactNode;
   children: ReactNode;
   query: string;
+  compact: boolean;
+  on_compact(value: boolean): void;
   selected_key: string | null;
   active_row: RefObject<HTMLDivElement | null>;
   on_query(value: string): void;
@@ -30,16 +32,45 @@ function revealRow(list: HTMLElement, row: HTMLElement | null) {
   return true;
 }
 
-export function SessionListFrame({ actions, children, query, selected_key, active_row, on_query }: Props) {
+export function SessionListFrame({ actions, children, query, selected_key, active_row, on_query, compact, on_compact }: Props) {
   const { t } = useLocale();
   const list_id = useId();
   const list = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
+  const filtering = !!query.trim();
+  const anchor = useRef<{ row: HTMLElement; top: number } | null>(null);
   const saved_scroll = useRef<{ top: number; key: string | null } | null>(null);
   const pending_reveal = useRef(false);
   const previous = useRef<{ row: HTMLElement | null; key: string | null; query: string } | null>(null);
+
+  function toggleDensity() {
+    const viewport = list.current!;
+    const bounds = viewport.getBoundingClientRect();
+    // Keep a visible selection in view. When browsing elsewhere, keep the
+    // first visible row in place instead of jumping back to the selection.
+    const visible = (row: HTMLElement) => {
+      const { top, bottom, height } = row.getBoundingClientRect();
+      if (!height || top < bounds.top || bottom > bounds.bottom) return false;
+      const heading = row.closest(".session-group")?.firstElementChild;
+      return !heading || heading === row || heading.getBoundingClientRect().bottom <= top;
+    };
+    const active = active_row.current;
+    const row = active && visible(active) ? active
+      : viewport.scrollTop > 0 && Array.from(viewport.querySelectorAll<HTMLElement>(".session-row")).find(visible);
+    if (row) anchor.current = { row, top: row.getBoundingClientRect().top };
+    on_compact(!compact);
+  }
+
+  useLayoutEffect(() => {
+    const saved = anchor.current;
+    anchor.current = null;
+    if (saved && list.current?.contains(saved.row)) {
+      list.current.scrollTop += saved.row.getBoundingClientRect().top - saved.top;
+      revealRow(list.current, saved.row);
+    }
+  }, [compact]);
 
   function change(value: string) {
     if (value.trim() && !saved_scroll.current) {
@@ -108,6 +139,18 @@ export function SessionListFrame({ actions, children, query, selected_key, activ
               onClick={() => open ? close() : setOpen(true)}
             >
               <Icon name="search" />
+            </button>
+            <button
+              type="button"
+              className="icon-button session-density-toggle"
+              aria-label={t("sidebar.compact")}
+              aria-pressed={compact}
+              aria-controls={list_id}
+              disabled={filtering}
+              title={t(filtering ? "sidebar.compact_filter" : "sidebar.compact")}
+              onClick={toggleDensity}
+            >
+              <Icon name="compact_rows" />
             </button>
             {actions}
           </div>

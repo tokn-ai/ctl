@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { formatter, formatText, translate, type DisplayText, type Locale, type LocalePreference, type MessageValues } from "./messages";
+import { readPreference, savePreference } from "../../lib/displayPreferences";
 
 const PREFERENCE_KEY = "ctmux.desktop.language";
 
@@ -7,9 +8,8 @@ function validPreference(value: string | null): LocalePreference {
   return value === "en" || value === "zh-Hans" ? value : "system";
 }
 
-function readPreference(): LocalePreference {
-  try { return validPreference(window.localStorage.getItem(PREFERENCE_KEY)); }
-  catch { return "system"; }
+function readLanguage(): LocalePreference {
+  return validPreference(readPreference(PREFERENCE_KEY));
 }
 
 export function resolveLocale(preference: LocalePreference, languages: readonly string[]): Locale {
@@ -46,17 +46,16 @@ export function useLocale() {
 }
 
 export function LocaleProvider({ children }: { children: ReactNode }) {
-  const [preference, updatePreference] = useState(readPreference);
+  const [preference, updatePreference] = useState(readLanguage);
   const [system_locale, setSystemLocale] = useState(systemLocale);
   const locale = preference === "system" ? system_locale : preference;
   const setPreference = useCallback((next: LocalePreference) => {
     updatePreference(next);
-    try { window.localStorage.setItem(PREFERENCE_KEY, next); }
-    catch { /* The selected language still applies when storage is unavailable. */ }
+    savePreference(PREFERENCE_KEY, next);
   }, []);
   useEffect(() => {
     const storage = (event: StorageEvent) => {
-      if (event.key === PREFERENCE_KEY || event.key === null) updatePreference(readPreference());
+      if (event.key === PREFERENCE_KEY || event.key === null) updatePreference(readLanguage());
     };
     const language = () => setSystemLocale(systemLocale());
     window.addEventListener("storage", storage);

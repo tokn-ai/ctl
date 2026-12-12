@@ -1,10 +1,13 @@
 import { translate, type Locale } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { ControlPopover } from "../ui/ControlPopover";
-import { useId, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { Icon } from "../ui/Icon";
 import { SearchLabel } from "../ui/SearchLabel";
 import { buildSidebarSessions } from "../../features/sessions/sidebarSessions";
+import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
+import { readPreference, savePreference } from "../../lib/displayPreferences";
+import { displayWorkingDirectory } from "../../lib/shellState";
 import { SessionListFrame } from "./SessionListFrame";
 import { SessionRow } from "./SessionRow";
 import { HostColorPicker } from "./HostColorPicker";
@@ -30,6 +33,8 @@ import {
   targetKey,
   targetLabel,
 } from "../../features/targets/targets";
+
+const compact_key = "ctmux.desktop.compact_sessions";
 
 interface SessionSidebarProps {
   targets: readonly ConnectionTarget[];
@@ -138,7 +143,20 @@ export function SessionSidebar({
   );
   const [filteredCollapsed, setFilteredCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [query, setQuery] = useState("");
+  const [compact, setCompact] = useState(() => readPreference(compact_key) === "true");
   const filtering = !!query.trim();
+  // Share tab disambiguation, but compare all sessions on a host, even
+  // those without open tabs. Search needs the full path for highlighting.
+  const summaries = useMemo(() => {
+    if (!compact || filtering) return null;
+    const rows = sessions.map((session) => {
+      const key = sessionKey(session);
+      const shell = shellStates.get(key);
+      return { key, host_key: targetKey(session.target), directory: shell ? displayWorkingDirectory(shell) : null };
+    });
+    const labels = tabDirectoryLabels(rows);
+    return new Map(rows.map((row, index) => [row.key, { folder: labels[index] }]));
+  }, [compact, filtering, sessions, shellStates]);
   const { task_sessions: taskSessions, groups: sessionGroups } = buildSidebarSessions({
     targets, hosts, sessions, interactive_tasks: interactiveTasks, shell_states: shellStates, query, locale,
   });
@@ -163,6 +181,11 @@ export function SessionSidebar({
   return (
     <SessionListFrame
       selected_key={selectedSessionKey}
+      compact={compact}
+      on_compact={(value) => {
+        setCompact(value);
+        savePreference(compact_key, value ? "true" : null);
+      }}
       active_row={active_row}
       query={query}
       on_query={(value) => {
@@ -425,6 +448,7 @@ export function SessionSidebar({
                 return (
                   <SessionRow
                     key={identity}
+                    summary={summaries?.get(identity)}
                     query={query}
                     active_row={expanded ? active_row : undefined}
                     session={session}

@@ -307,7 +307,12 @@
 }
 
 @media (hover: hover) {
-  .session-list .session-row:not(:hover, :focus-within, :has(.session-menu-trigger[aria-expanded="true"])) > .session-actions {
+  .session-list .session-row:not(
+    .active:has(.session-menu-trigger),
+    :hover,
+    :focus-within,
+    :has(.session-menu-trigger[aria-expanded="true"])
+  ) > .session-actions {
     width: 0;
     padding: 0;
     overflow: hidden;

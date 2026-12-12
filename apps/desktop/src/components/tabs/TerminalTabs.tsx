@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, TaskRun, ViewLayout } from "../../lib/types";
 import { terminalTabStatus } from "../../features/tabs/terminalTabStatus";
 import { formatTerminalTitle } from "../../features/tabs/terminalTitle";
-import { renderedTabOrder, reorderTab, tabMovePlacement, type TabPlacement } from "../../features/tabs/tabState";
+import { adjacentTabKey, renderedTabOrder, reorderTab, tabMovePlacement, type TabPlacement } from "../../features/tabs/tabState";
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
 import { hostColor, hostIdColor } from "../../features/workspace/hostColor";
 import { SessionIcon, sessionIconLabel } from "../sessions/SessionIcon";
@@ -35,6 +35,7 @@ interface TerminalTabsProps {
   pinned_tab_keys?: readonly string[];
   activeSessionKey: string | null;
   canCreate: boolean;
+  on_browse(tab_key: string): void;
   onSelect(session: SessionSummary): void;
   onClose(session: SessionSummary): void;
   on_rename?(session: SessionSummary): void;
@@ -161,24 +162,6 @@ function revealTab(tab: HTMLElement | null) {
   } else if (right > bounds.right) {
     list.scrollLeft += Math.ceil(right - bounds.right);
   }
-}
-
-function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-  const buttons = Array.from(
-    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-  );
-  const position = buttons.indexOf(event.target as HTMLButtonElement);
-  if (position < 0) return;
-  event.preventDefault();
-  const index = event.key === "Home"
-    ? 0
-    : event.key === "End"
-      ? buttons.length - 1
-      : (position + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
-  buttons[index]?.focus();
-  buttons[index]?.click();
 }
 
 interface TabDrag {
@@ -379,6 +362,7 @@ export function TerminalTabs({
   pinned_tab_keys = [],
   activeSessionKey,
   canCreate,
+  on_browse,
   onSelect,
   onClose,
   on_rename,
@@ -585,17 +569,28 @@ export function TerminalTabs({
   }
 
   function handleTabKeys(event: KeyboardEvent<HTMLDivElement>) {
-    if (reorderable && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
-      (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
-      const trigger = tabButton(event.target);
-      const key = trigger && buttonTabKey(trigger);
-      if (!key || !trigger) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+    const trigger = tabButton(event.target);
+    const key = trigger && buttonTabKey(trigger);
+    if (!key || !trigger) return;
+    const direction = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : null;
+    if (event.shiftKey) {
+      if (!reorderable || !direction) return;
       event.preventDefault();
-      const placement = tabMovePlacement(ordered_keys, key, event.key === "ArrowLeft" ? -1 : 1, pinned_tab_keys);
+      const placement = tabMovePlacement(ordered_keys, key, direction, pinned_tab_keys);
       if (placement) applyMove(key, placement, trigger);
       return;
     }
-    navigateTabs(event);
+    const destination = direction ? adjacentTabKey(ordered_keys, key, direction)
+      : event.key === "Home" ? ordered_keys[0] : event.key === "End" ? ordered_keys[ordered_keys.length - 1] : null;
+    if (!destination) return;
+    event.preventDefault();
+    const next = event.currentTarget.children[ordered_keys.indexOf(destination)]?.querySelector<HTMLButtonElement>('[role="tab"]');
+    if (!next) return;
+    // Arrow navigation previews the tab. Only explicit activation may open SSH.
+    next.focus({ preventScroll: true });
+    revealTab(next.closest(".terminal-tab"));
+    on_browse(destination);
   }
 
   return (

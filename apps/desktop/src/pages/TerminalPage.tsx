@@ -103,6 +103,7 @@ import { useSessionLayouts } from "../features/sessions/useSessionLayouts";
 import { XtermRenderer } from "../features/terminal/XtermRenderer";
 import type { TerminalLocation } from "../features/terminal/terminalLocation";
 import {
+  adjacentTabKey,
   reconcileTerminalTabs,
   reorderTab,
   tabMovePlacement,
@@ -249,9 +250,17 @@ function TerminalWorkbench() {
   const resize_with_window = useResizeWithWindow(attachment.state.session, attachment.state.resize_with_window);
   const resize_display_state = { ...attachment.state, resize_with_window,
     layout_lease: { held: resize_control_status === "owned" || resize_control_status === "held_elsewhere", owned_by_client: resize_control_status === "owned" } };
+  const browsed_task_key = useRef<string | null>(null);
   const taskWorkspace = useTaskWorkspace(
     workspace,
     async (session) => {
+      // An interactive task can finish inspecting its local shell after the
+      // user has already started moving through the tab strip.
+      if (browsed_task_key.current && browsed_task_key.current === workspace.viewRef.current.active_tab_key) {
+        if (!attachment.selectExisting(sessionKey(session)))
+          await attachment.connect(session, { resize_with_window: true, focus_on_connect: false });
+        return;
+      }
       await attachment.connect(session, { resize_with_window: true });
     },
     attachment.detach,
@@ -346,6 +355,7 @@ function TerminalWorkbench() {
   const [credentials_dialog_open, setCredentialsDialogOpen] = useState(false);
   useEffect(() => {
     setUtilityPage(null);
+    if (browsed_task_key.current !== activeTabKey) browsed_task_key.current = null;
     setPaneFocusRequest((request) => request?.session_key === activeTabKey ? request : null);
   }, [activeTabKey]);
   useEffect(() => {
@@ -1457,7 +1467,7 @@ function TerminalWorkbench() {
       targets,
       connectableHostKeys,
       sessions,
-      tabs,
+      tab_order: workspace.tab_order,
       activeSessionKey: activeTabKey,
       attachmentSessionKey: attachedSessionKey,
       phase: attachment.state.phase,
@@ -1502,6 +1512,11 @@ function TerminalWorkbench() {
       refreshSessions: () => void workspace.refreshHostDiscovery().then(() =>
         Promise.all([refresh(), hostConnections.refresh()])),
       selectSession: (session) => activateTab(session, { exact_session_id: true }),
+      browseAdjacentTab: (direction) => {
+        const current = workspace.viewRef.current;
+        const key = adjacentTabKey(workspaceTabOrder(current), current.active_tab_key, direction);
+        if (key) browseWorkspaceTab(key, "content");
+      },
       disconnectSession: disconnect,
       requestCloseSession: requestClose,
       confirmCloseSession: confirmClose,
@@ -1562,32 +1577,6 @@ function TerminalWorkbench() {
         run: (args) => args?.session_key === undefined ? closeTaskTab(active_task_key) : base.run(args),
       };
     }
-    if (
-      command.id === COMMAND_IDS.nextTab ||
-      command.id === COMMAND_IDS.previousTab
-    )
-      return {
-        ...base,
-        enabled: workspace.tab_order.length > 1,
-        focusTerminalAfterRun: false,
-        run: () => {
-          const offset = command.id === COMMAND_IDS.nextTab ? 1 : -1;
-          const order = workspace.tab_order;
-          const key =
-            order[
-              (order.indexOf(activeTabKey ?? "") + offset + order.length) %
-                order.length
-            ];
-          const taskTab = workspace.task_tabs.find(
-            (tab) => workspaceTabKey(tab) === key,
-          );
-          if (taskTab) taskWorkspace.open(taskTab);
-          else {
-            const terminal = tabs.find((tab) => sessionKey(tab) === key);
-            if (terminal) void activateTab(terminal);
-          }
-        },
-      };
     return base;
   });
   for (const pane_command of pane_commands) {
@@ -2107,28 +2096,30 @@ function TerminalWorkbench() {
       ?.focus({ preventScroll: true }));
   }
 
-  function selectRecentTab(key: string) {
-    if (workspace.isClosing() || daemonRestartBlocksInteractions()) {
-      dismissRecentTabs();
-      return;
-    }
+  // Browsing changes which open tab is visible. Starting or retrying an SSH
+  // connection belongs to an explicit activation of the tab or its Connect action.
+  function browseWorkspaceTab(key: string, focus: "strip" | "content") {
+    if (!canChangeWorkspaceTabs()) return false;
     const current = workspace.viewRef.current;
+    if (current.active_tab_key === key && !utility_page) return false;
     const shell = current.tabs.find((tab) => sessionKey(tab) === key);
-    if (!shell && !current.task_tabs.some((tab) => workspaceTabKey(tab) === key)) return;
-    if (current.active_tab_key === key && !utility_page) {
+    if (!shell && !current.task_tabs.some((tab) => workspaceTabKey(tab) === key)) return false;
+    browsed_task_key.current = !shell && focus === "strip" ? key : null;
+    revealTab(key);
+    const attached = shell && attachment.selectExisting(key);
+    if (shell && !attached) showSavedShellTab(shell);
+    setPaneFocusRequest(attached && focus === "content" ? { session_key: key, terminal_id: null } : null);
+    if (!attached && focus === "content") focusSelectedWorkspaceTab();
+    return true;
+  }
+
+  function selectRecentTab(key: string) {
+    if (!browseWorkspaceTab(key, "content")) {
       dismissRecentTabs();
       return;
     }
     quick_navigation_origin.current = null;
     setRecentTabsOpen(false);
-    revealTab(key);
-    if (shell && attachment.selectExisting(key)) {
-      setPaneFocusRequest({ session_key: key, terminal_id: null });
-      return;
-    }
-    if (shell) showSavedShellTab(shell);
-    setPaneFocusRequest(null);
-    focusSelectedWorkspaceTab();
   }
 
   return (
@@ -2273,6 +2264,7 @@ function TerminalWorkbench() {
                 switch_tab_shortcut_label={switch_tab_shortcut_label}
                 can_switch_tab={can_switch_tab && keybindings.ready && !preview_focused}
                 on_toggle_sidebar={() => setSidebarVisible((visible) => !visible)}
+                on_browse={(key) => browseWorkspaceTab(key, "strip")}
                 execute_command={executeCommandById}
                 tabs={tabs}
                 hosts={workspace.hosts}
@@ -2291,6 +2283,7 @@ function TerminalWorkbench() {
                   ? (key, anchor_key, side) => moveWorkspaceTab(key, { anchor_key, side })
                   : undefined}
                 on_open_task={(tab) => {
+                  browsed_task_key.current = null;
                   setUtilityPage(null);
                   taskWorkspace.open(tab);
                 }}

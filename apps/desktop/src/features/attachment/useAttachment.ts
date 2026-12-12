@@ -70,6 +70,8 @@ function matchesRecoveryPhase(phase: ConnectionPhase): boolean {
 }
 
 export interface ConnectOptions {
+  /** Set false to leave keyboard focus on the calling control while browsing tabs. */
+  focus_on_connect?: boolean;
   resize_with_window?: boolean;
   /** Request manual resize control without requiring automatic canvas sizing. */
   resize_control?: boolean;
@@ -98,13 +100,21 @@ interface ConnectionOutcome {
   error_code: string | null;
 }
 
+type ConnectionFocus = Pick<ConnectionRequest, "focus_on_connect" | "focus_origin">;
+
+interface ConnectAtOptions extends Partial<ConnectionFocus> {
+  use_cached_state?: boolean;
+  intent?: ConnectionIntent;
+  on_complete?: ConnectionRequest["on_complete"];
+}
+
 export interface AttachmentActions {
   state: AttachmentViewState;
   has_cached_content: boolean;
   /** Advances for explicit opens/retries, never for automatic recovery. */
   connection_attempt: number;
   connect(session: SessionSummary, options?: ConnectOptions): Promise<void>;
-  reconnect(): Promise<void>;
+  reconnect(options?: Pick<ConnectOptions, "focus_on_connect">): Promise<void>;
   /** Quiet recovery triggered by typing; never prompts, resets the budget, or replays input. */
   reconnectOnInteraction(): Promise<void>;
   cancelPendingConnection(session: SessionSummary): void;
@@ -1069,11 +1079,10 @@ export function useAttachment(
       resumeFrom: string | null,
       resizeWithWindow: boolean,
       resizeControlDesired: boolean,
-      use_cached_state = false,
-      intent: ConnectionIntent = "attach",
-      on_complete?: (outcome: ConnectionOutcome) => void,
-      focus_on_connect = true,
-      focus_origin = document.activeElement,
+      {
+        use_cached_state = false, intent = "attach", on_complete,
+        focus_on_connect = true, focus_origin = document.activeElement,
+      }: ConnectAtOptions,
     ): Promise<void> => {
       const generation = generationRef.current + 1;
       generationRef.current = generation;
@@ -1108,7 +1117,7 @@ export function useAttachment(
         resize_with_window: resizeWithWindow,
         resize_control_desired: resizeControlDesired,
         use_cached_state,
-        focus_on_connect: focus_on_connect || rendererRef.current?.isFocused?.() === true,
+        focus_on_connect,
         focus_origin,
         on_complete,
       };
@@ -1134,13 +1143,19 @@ export function useAttachment(
       }
       const selected = { ...session, terminal_id: options.terminal_id };
       const resizeWithWindow = options.resize_with_window ?? view_resize_ref.current;
-      return connectAt(selected, null, resizeWithWindow, resizeWithWindow || (options.resize_control ?? false), Boolean(options.terminal_id));
+      return connectAt(selected, null, resizeWithWindow, resizeWithWindow || (options.resize_control ?? false), {
+        use_cached_state: Boolean(options.terminal_id),
+        focus_on_connect: options.focus_on_connect,
+      });
     },
     [abortManualReconnect, connectAt, resetRecovery],
   );
 
   const reconnectCurrent = useCallback(
-    async (resetBackoff: boolean, focus_origin = document.activeElement): Promise<ConnectionOutcome | null> => {
+    async (
+      resetBackoff: boolean,
+      { focus_on_connect, focus_origin = document.activeElement }: Partial<ConnectionFocus> = {},
+    ): Promise<ConnectionOutcome | null> => {
       const current = stateRef.current;
       if (!current.session || current.phase === "ended" || (!resetBackoff && manualReconnectRef.current)) {
         return null;
@@ -1180,11 +1195,12 @@ export function useAttachment(
         current.reconnect_sequence,
         current.resize_with_window,
         current.resize_control_desired,
-        false,
-        "reconnect",
-        (outcome) => { completion.outcome = outcome; },
-        resetBackoff,
-        focus_origin,
+        {
+          intent: "reconnect",
+          on_complete: (outcome) => { completion.outcome = outcome; },
+          focus_origin,
+          focus_on_connect: focus_on_connect ?? (resetBackoff || rendererRef.current?.isFocused?.() === true),
+        },
       );
       return completion.outcome?.generation === generationRef.current ? completion.outcome : null;
     },
@@ -1192,14 +1208,14 @@ export function useAttachment(
   );
 
   const reconnect = useCallback(
-    (): Promise<void> => {
+    ({ focus_on_connect = true }: Pick<ConnectOptions, "focus_on_connect"> = {}): Promise<void> => {
       if (manualReconnectRef.current) return manualReconnectRef.current.promise;
       const session = stateRef.current.session;
       if (!session || stateRef.current.phase === "ended") return Promise.resolve();
-      const focus_origin = document.activeElement;
+      const focus = { focus_on_connect, focus_origin: document.activeElement };
       if (session.target.kind !== "ssh" || !prepareManualReconnect) {
         if (directReconnectRef.current) return directReconnectRef.current;
-        const pending = reconnectCurrent(true, focus_origin).then(() => undefined).finally(() => {
+        const pending = reconnectCurrent(true, focus).then(() => undefined).finally(() => {
           if (directReconnectRef.current === pending) directReconnectRef.current = null;
         });
         directReconnectRef.current = pending;
@@ -1229,14 +1245,14 @@ export function useAttachment(
       pending.promise = (async () => {
         try {
           if (!prepared(await prepareManualReconnect(session.target, pending.abort.signal))) return;
-          const outcome = await reconnectCurrent(true, focus_origin);
+          const outcome = await reconnectCurrent(true, focus);
           if (!outcome || manualReconnectRef.current !== pending || pending.abort.signal.aborted) return;
           generation = outcome.generation;
           if (!isCurrent() || !["ssh_authentication_required", "ssh_host_disconnected"].includes(outcome.error_code ?? "")) return;
           // The master may disappear after preflight. One explicit retry can
           // authenticate again; ordinary transport failures never prompt here.
           if (!prepared(await prepareManualReconnect(session.target, pending.abort.signal, true))) return;
-          await reconnectCurrent(true, focus_origin);
+          await reconnectCurrent(true, focus);
         } catch (error) {
           if (isCurrent()) setState((current) => activeAttachmentRef.current
             ? errorCode(error) === "attachment_cancelled" ? current : { ...current, message: localizedErrorText(error), message_kind: null }

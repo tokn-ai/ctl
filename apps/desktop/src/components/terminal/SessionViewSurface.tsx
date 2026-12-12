@@ -354,12 +354,17 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
   useEffect(() => {
     if (!active_zoom) return;
     setFocusedId(active_zoom);
-    requestAnimationFrame(() => pane_elements.current.get(active_zoom)?.querySelector<HTMLTextAreaElement>("textarea")?.focus());
+    const frame = requestAnimationFrame(() => {
+      // A restored or shared zoom can arrive while the user is browsing tabs.
+      if (document.activeElement !== document.body && !canvas_element.current?.contains(document.activeElement)) return;
+      pane_elements.current.get(active_zoom)?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
   }, [active_zoom, key]);
 
   useEffect(() => {
     if (!focus_request || handled_focus.current === focus_request || focus_request.session_key !== selected_key || focus_request.session_key !== key || !input_enabled) return;
-    const terminal_id = focus_request.terminal_id ?? primary_id;
+    const terminal_id = focus_request.terminal_id ?? active_zoom ?? primary_id;
     const view_known = observed_view !== null || (!connected && current_view !== null);
     const target_missing = view_known && !current_view?.panes.some((pane) => pane.terminal_id === terminal_id);
     // Wait for both the visible pane refs and notification-center focus restoration.
@@ -385,7 +390,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
       if (document.activeElement !== target) pane.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [connected, current_view, focus_request, input_enabled, key, observed_view, primary_id, selected_key, takeover_id]);
+  }, [active_zoom, connected, current_view, focus_request, input_enabled, key, observed_view, primary_id, selected_key, takeover_id]);
 
   async function changeZoom(terminal_id: string | null): Promise<SessionView | null> {
     const baseline = view_ref.current;

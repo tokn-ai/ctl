@@ -54,6 +54,7 @@ describe("TerminalTabs", () => {
         shellStates={new Map([[sessionKey(second), shellState()]])}
         activeSessionKey={sessionKey(second)}
         canCreate
+        on_browse={vi.fn()}
         onSelect={vi.fn()}
         onClose={vi.fn()}
         onCreate={vi.fn()}
@@ -86,6 +87,7 @@ describe("TerminalTabs", () => {
         shellStates={new Map([[sessionKey(first), homeRelativeState]])}
         activeSessionKey={sessionKey(first)}
         canCreate
+        on_browse={vi.fn()}
         onSelect={vi.fn()}
         onClose={vi.fn()}
         onCreate={vi.fn()}
@@ -120,6 +122,7 @@ describe("TerminalTabs", () => {
         shellStates={new Map()}
         activeSessionKey={key}
         canCreate
+        on_browse={vi.fn()}
         onSelect={vi.fn()}
         onClose={vi.fn()}
         onCreate={vi.fn()}
@@ -149,6 +152,7 @@ describe("TerminalTabs", () => {
         shellStates={new Map()}
         activeSessionKey={sessionKey(remote)}
         canCreate
+        on_browse={vi.fn()}
         onSelect={vi.fn()}
         onClose={vi.fn()}
         onCreate={vi.fn()}
@@ -185,6 +189,7 @@ describe("TerminalTabs", () => {
         session_layouts={new Map([[sessionKey(split), layout]])}
         activeSessionKey={sessionKey(single)}
         canCreate
+        on_browse={vi.fn()}
         onSelect={vi.fn()}
         onClose={vi.fn()}
         onCreate={vi.fn()}
@@ -220,6 +225,7 @@ describe("WorkspaceTabs session actions", () => {
       switch_tab_shortcut_label=""
       can_switch_tab
       canCreate
+      on_browse={vi.fn()}
       on_toggle_sidebar={vi.fn()}
       on_open_task={vi.fn()}
       on_close_task={vi.fn()}
@@ -270,7 +276,7 @@ describe("tab pinning", () => {
       return <TerminalTabs tabs={tabs} extra_tabs={extra_tabs} activeSessionKey={key}
         attachment_states={new Map()} shellStates={new Map()} canCreate
         pinned_tab_keys={pinned ? [key] : []} on_toggle_pin={toggle}
-        onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()} />;
+        on_browse={vi.fn()} onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()} />;
     }
     const mounted = render(strip(false));
     const tab = screen.getByRole("tab", { name: label });
@@ -300,7 +306,7 @@ describe("tab pinning", () => {
         attachment_states={new Map()} shellStates={new Map()} canCreate
         unseen_output_keys={new Set([task_key])} pinned_tab_keys={pins}
         on_toggle_pin={(key) => setPins([key])}
-        onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()} />;
+        on_browse={vi.fn()} onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()} />;
     }
     render(<Fixture />);
     const background = screen.getByRole("tab", { name: "Build on Local", selected: false });
@@ -339,6 +345,7 @@ it("marks unseen output on the exact shell and task tabs without announcing it l
       switch_tab_shortcut_label=""
       can_switch_tab
       canCreate
+      on_browse={vi.fn()}
       on_toggle_sidebar={vi.fn()}
       on_open_task={vi.fn()}
       on_close_task={vi.fn()}
@@ -386,6 +393,7 @@ describe("tab reordering", () => {
 
   function renderReorderable(viewport_width = 300, pinned_tab_keys: string[] = []) {
     const select = vi.fn();
+    const browse = vi.fn();
     const reorder = vi.fn();
 
     function Fixture({ active_key = sessionKey(first) }: { active_key?: string }) {
@@ -394,7 +402,7 @@ describe("tab reordering", () => {
         extra_tabs={[{ tab_key: task_key, title: "Build", host: "Local", status: "running" }]}
         attachment_states={new Map()} shellStates={new Map()}
         activeSessionKey={active_key} canCreate
-        onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()}
+        on_browse={browse} onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()}
         on_reorder={(key, anchor_key, side: TabPlacement["side"]) => {
           reorder(key, anchor_key, side);
           setOrder((previous) => reorderTab(previous, key, { anchor_key, side }, pinned_tab_keys));
@@ -410,7 +418,7 @@ describe("tab reordering", () => {
         new DOMRect([...list.children].indexOf(child) * 100 - list.scrollLeft, 0, 100, 40));
     }
     return {
-      list, select, reorder,
+      list, browse, select, reorder,
       show: (active_key: string) => mounted.rerender(<Fixture active_key={active_key} />),
       resize: (width: number) => { viewport_width = width; },
       unmount: mounted.unmount,
@@ -578,8 +586,8 @@ describe("tab reordering", () => {
     expect(select).not.toHaveBeenCalled();
   });
 
-  it("reorders a focused task and then uses its context menu while plain arrows still select", () => {
-    const { first_tab, task_tab, select, reorder, keys } = renderReorderable();
+  it("reorders a focused task and then uses its context menu while plain arrows browse without activation", () => {
+    const { first_tab, task_tab, browse, select, reorder, keys } = renderReorderable();
     task_tab.focus();
     fireEvent.keyDown(task_tab, { key: "ArrowLeft", shiftKey: true });
     expect(reorder).toHaveBeenCalledExactlyOnceWith(task_key, sessionKey(first), "before");
@@ -599,7 +607,8 @@ describe("tab reordering", () => {
     expect(select).not.toHaveBeenCalled();
 
     fireEvent.keyDown(task_tab, { key: "ArrowLeft" });
-    expect(select).toHaveBeenCalledExactlyOnceWith(first);
+    expect(browse).toHaveBeenCalledExactlyOnceWith(sessionKey(first));
+    expect(select).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(first_tab);
   });
 });

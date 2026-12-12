@@ -54,6 +54,7 @@ function setup(
     openShellTab: vi.fn(),
     refreshSessions: vi.fn(),
     selectSession: vi.fn(),
+    browseAdjacentTab: vi.fn(),
     disconnectSession: vi.fn(),
     requestCloseSession: vi.fn(),
     confirmCloseSession: vi.fn(),
@@ -74,7 +75,7 @@ function setup(
   const context: Parameters<typeof buildTerminalCommands>[0] = {
     targets: [{ kind: "local" }],
     sessions,
-    tabs,
+    tab_order: tabs.map(sessionKey),
     activeSessionKey: identityFor(activeSessionId),
     attachmentSessionKey: identityFor(attachmentSessionId),
     phase,
@@ -235,17 +236,20 @@ describe("terminal commands", () => {
     expect(actions.showNewShell).toHaveBeenLastCalledWith({ kind: "local" });
   });
 
-  it("cycles through open tabs and wraps around", () => {
-    const { tabs, actions, commands } = setup("first", "macos", "/work/ctmux", [
-      "first",
-      "third",
-    ]);
-
-    findCommand(commands, COMMAND_IDS.nextTab).run();
-    findCommand(commands, COMMAND_IDS.previousTab).run();
-
-    expect(actions.selectSession).toHaveBeenNthCalledWith(1, tabs[1]);
-    expect(actions.selectSession).toHaveBeenNthCalledWith(2, tabs[1]);
+  it("browses mixed tabs without invoking session activation or forcing terminal focus", () => {
+    const { actions, context } = setup();
+    const mixed = { ...context, tab_order: [context.tab_order[0], "task:local:build"] };
+    const commands = buildTerminalCommands(mixed, actions);
+    for (const id of [COMMAND_IDS.nextTab, COMMAND_IDS.previousTab]) {
+      const command = findCommand(commands, id);
+      expect(command.enabled).toBe(true);
+      expect(command.focusTerminalAfterRun).toBe(false);
+      command.run();
+      expect(findCommand(buildTerminalCommands({ ...mixed, restartingDaemon: true }, actions), id).enabled).toBe(false);
+      expect(findCommand(buildTerminalCommands({ ...mixed, tab_order: ["one"] }, actions), id).enabled).toBe(false);
+    }
+    expect(actions.browseAdjacentTab.mock.calls).toEqual([[1], [-1]]);
+    expect(actions.selectSession).not.toHaveBeenCalled();
   });
 
   it("uses the existing confirmation flow for close", () => {

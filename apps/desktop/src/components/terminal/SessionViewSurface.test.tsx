@@ -1077,6 +1077,25 @@ describe("session compositor", () => {
     expect(mocks.detach).not.toHaveBeenCalled();
   });
 
+  it("keeps tab focus when restoring a zoomed split until a command requests focus in its visible pane", async () => {
+    mocks.request.mockResolvedValue({ ...split, zoomed_terminal_id: "b" });
+    const actions = props();
+    const surface = (focus = false) => <>
+      <button role="tab">Build</button>
+      <SessionViewSurface {...actions}
+        focus_request={focus ? { session_key: sessionKey(session), terminal_id: null } : null} />
+    </>;
+    const mounted = render(surface());
+    const tab = screen.getByRole("tab");
+    tab.focus();
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(document.activeElement).toBe(tab);
+    mounted.rerender(surface(true));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByLabelText("Terminal input")[1]));
+    expect(mocks.zoom).not.toHaveBeenCalled();
+  });
+
   it("waits for shared unzoom before changing focus", async () => {
     mocks.request.mockResolvedValue({ ...split, zoomed_terminal_id: "b" });
     mocks.zoom.mockResolvedValue(undefined);

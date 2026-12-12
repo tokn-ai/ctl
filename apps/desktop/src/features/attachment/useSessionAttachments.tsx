@@ -89,13 +89,16 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
 
   const connect = useCallback(async (session: SessionSummary, options: ConnectOptions = {}) => {
     const key = sessionKey(session);
+    const focus_on_connect = options.focus_on_connect ?? true;
     setStorageError(null);
     selected.current = key;
     let entry = entries.current.get(key);
     renderer_ref.current?.selectSession({ ...(entry?.session ?? session), terminal_id: entry?.options.terminal_id ?? options.terminal_id });
-    renderer_ref.current?.focus();
+    if (focus_on_connect) renderer_ref.current?.focus();
     notify();
     if (entry) {
+      // Focus follows the latest request, even while waiting for the renderer.
+      entry.options = { ...entry.options, focus_on_connect };
       await entry.ready;
       if (entries.current.get(key) !== entry || !entry.actions) return;
       const actions = entry.actions;
@@ -107,7 +110,7 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
         await actions.connect(session, entry.options);
       } else if (current.phase === "disconnected" || current.phase === "error") {
         notify();
-        await actions.reconnect();
+        await actions.reconnect({ focus_on_connect });
       } else {
         notify();
       }
@@ -165,7 +168,7 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
     selected_session_key: selected.current,
     selectExisting,
     connect,
-    reconnect: () => active()?.reconnect() ?? Promise.resolve(),
+    reconnect: (options) => active()?.reconnect(options) ?? Promise.resolve(),
     reconnectOnInteraction: () => active()?.reconnectOnInteraction() ?? Promise.resolve(),
     cancelPendingConnection: (session) => {
       const entry = entries.current.get(sessionKey(session));

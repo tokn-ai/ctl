@@ -5,6 +5,7 @@ import {
   emptyWorkspaceView, hostCatalogDocument, hostFromTarget, restoreWorkspace, workspaceDocument, workspaceTabKey,
 } from "../workspace/workspaceModel";
 import {
+  adjacentTabKey,
   openTerminalTab,
   reconcileTerminalTabs,
   renderedTabOrder,
@@ -30,6 +31,17 @@ function session(id: string): SessionSummary {
 }
 
 describe("terminal tab state", () => {
+  it("cycles through the visible order including pinned tasks and starts at an edge without a selection", () => {
+    const task = "task:local:build";
+    const order = renderedTabOrder(["shell", task, "remote"], ["shell", "remote", task], [task]);
+    expect(adjacentTabKey(order, "remote", 1)).toBe(task);
+    expect(adjacentTabKey(order, task, -1)).toBe("remote");
+    expect(adjacentTabKey(order, task, 1)).toBe("shell");
+    expect(adjacentTabKey(order, null, 1)).toBe(task);
+    expect(adjacentTabKey(order, "removed", -1)).toBe("remote");
+    expect(adjacentTabKey([], null, 1)).toBeNull();
+  });
+
   it("inserts a new session after its source without mutating the existing tabs", () => {
     const tabs = [session("first"), session("second"), session("third")];
     const created = session("created");

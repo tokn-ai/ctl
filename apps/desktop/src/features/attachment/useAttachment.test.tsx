@@ -2593,6 +2593,49 @@ describe("durable terminal previews", () => {
 });
 
 describe("opened session channels", () => {
+  it("leaves focus on the tab during a background open and restores normal focus for explicit activation", async () => {
+    let attachments!: ReturnType<typeof useSessionAttachments>;
+    function TestComponent() {
+      attachments = useSessionAttachments(renderer);
+      return <><button type="button" role="tab">Task</button>{attachments.controllers}</>;
+    }
+    render(<TestComponent />);
+    const tab = screen.getByRole("tab");
+    tab.focus();
+    const focus = vi.spyOn(renderer, "focus");
+    act(() => { void attachments.connect(first, { focus_on_connect: false }); });
+    expect(document.activeElement).toBe(tab);
+    await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    expect(document.activeElement).toBe(tab);
+    expect(focus).not.toHaveBeenCalled();
+    expect(api.openAttachment.mock.lastCall?.[0]).not.toHaveProperty("focus_on_connect");
+
+    // Opening a specific pane reuses the same entry and merges its options.
+    await act(async () => { await attachments.connect(first, { terminal_id: first.terminal_id }); });
+    expect(api.openAttachment).toHaveBeenCalledTimes(2);
+    expect(focus).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(visibleTerminal().container.querySelector("textarea"));
+  });
+
+  it("preserves tab focus when browsing an existing channel that needs a retry", async () => {
+    let attachments!: ReturnType<typeof useSessionAttachments>;
+    function TestComponent() {
+      attachments = useSessionAttachments(renderer);
+      return <><button type="button" role="tab">Task</button>{attachments.controllers}</>;
+    }
+    render(<TestComponent />);
+    act(() => { void attachments.connect(first); });
+    await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    const attachment_id = attachments.state.attachment_id!;
+    await emit({ event_type: "attachment_error", attachment_id, code: "invalid_request", message: "Stopped" });
+    const tab = screen.getByRole("tab");
+    tab.focus();
+    await act(async () => { await attachments.connect(first, { focus_on_connect: false }); });
+    expect(attachments.state.phase).toBe("attached");
+    expect(api.openAttachment).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(tab);
+  });
+
   it("does not reclaim focus after a selected tab finishes reconnecting", async () => {
     let attachments!: ReturnType<typeof useSessionAttachments>;
     function TestComponent() {

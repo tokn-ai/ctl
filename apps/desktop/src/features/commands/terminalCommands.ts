@@ -17,7 +17,7 @@ interface TerminalCommandContext {
   /** Host-level availability can include an alternate to the target's method. */
   connectableHostKeys?: ReadonlySet<string>;
   sessions: readonly SessionSummary[];
-  tabs: readonly SessionSummary[];
+  tab_order: readonly string[];
   activeSessionKey: string | null;
   attachmentSessionKey: string | null;
   phase: ConnectionPhase;
@@ -49,6 +49,7 @@ interface TerminalCommandActions {
   openShellTab(): void;
   refreshSessions(): void;
   selectSession(session: SessionSummary): void | Promise<void>;
+  browseAdjacentTab(direction: -1 | 1): void;
   disconnectSession(session: SessionSummary): void | Promise<void>;
   requestCloseSession(session: SessionSummary): void;
   confirmCloseSession(session: SessionSummary): void | Promise<void>;
@@ -88,12 +89,6 @@ export function buildTerminalCommands(
     closeSession !== null &&
     (context.closingSessionKeys.has(sessionKey(closeSession)) ||
       context.disconnectingSessionKey === sessionKey(closeSession));
-  const nextTab = adjacentSession(context.tabs, context.activeSessionKey, 1);
-  const previousTab = adjacentSession(
-    context.tabs,
-    context.activeSessionKey,
-    -1,
-  );
   const activeAttachmentMatchesTab =
     activeSession !== null &&
     sessionKey(activeSession) === context.attachmentSessionKey;
@@ -265,30 +260,24 @@ export function buildTerminalCommands(
       allow_concurrent: true,
       category: message("command.category_terminal"),
       title: message("command.next_tab"),
-      enabled: nextTab !== null && !daemonRestartInteractionBlocked,
+      enabled: context.tab_order.length > 1 && !daemonRestartInteractionBlocked,
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : t("command.no_other_tabs"),
-      run: () => {
-        if (nextTab) {
-          return actions.selectSession(nextTab);
-        }
-      },
+      focusTerminalAfterRun: false,
+      run: () => actions.browseAdjacentTab(1),
     },
     {
       id: COMMAND_IDS.previousTab,
       allow_concurrent: true,
       category: message("command.category_terminal"),
       title: message("command.previous_tab"),
-      enabled: previousTab !== null && !daemonRestartInteractionBlocked,
+      enabled: context.tab_order.length > 1 && !daemonRestartInteractionBlocked,
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : t("command.no_other_tabs"),
-      run: () => {
-        if (previousTab) {
-          return actions.selectSession(previousTab);
-        }
-      },
+      focusTerminalAfterRun: false,
+      run: () => actions.browseAdjacentTab(-1),
     },
     {
       id: COMMAND_IDS.disconnect,
@@ -314,7 +303,7 @@ export function buildTerminalCommands(
         const session = sessionFor(args);
         return (
           sessionAvailable(session) &&
-          context.tabs.some((tab) => sessionKey(tab) === sessionKey(session!))
+          context.tab_order.includes(sessionKey(session!))
         );
       },
       run: (args) => {
@@ -588,28 +577,6 @@ export function buildTerminalCommands(
     ...localizeCommand(locale, command),
     keybinding: defaults.get(command.id),
   }));
-}
-
-function adjacentSession(
-  sessions: readonly SessionSummary[],
-  activeSessionKey: string | null,
-  direction: 1 | -1,
-): SessionSummary | null {
-  if (sessions.length === 0) {
-    return null;
-  }
-  const activeIndex = sessions.findIndex(
-    (session) => sessionKey(session) === activeSessionKey,
-  );
-  if (activeIndex === -1) {
-    return direction === 1 ? sessions[0] : sessions[sessions.length - 1];
-  }
-  if (sessions.length === 1) {
-    return null;
-  }
-  return sessions[
-    (activeIndex + direction + sessions.length) % sessions.length
-  ];
 }
 
 export function sessionSwitchCommandId(session: SessionSummary): string {

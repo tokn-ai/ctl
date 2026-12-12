@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { flushSync } from "react-dom";
+import userEvent from "@testing-library/user-event";
 import {
   act,
   cleanup,
@@ -393,6 +394,53 @@ function newTabWorkspace() {
     },
   });
   return { source, saved };
+}
+
+function sshTabsWithTask() {
+  const saved = snapshot();
+  const task = { kind: "task", host_id: "local", task_id: "job" } as const;
+  saved.document.task_references = [{ host_id: task.host_id, task_id: task.task_id, definition_id: null, applied_revision: null, is_default: false }];
+  saved.document.sessions.push({
+    host_id: "unused-id", session_id: "live", name: "background", last_known_cwd: null, last_known_cwd_display: null,
+  });
+  saved.document.pinned_tabs = [saved.document.tabs[0]];
+  saved.document.tabs.unshift(task);
+  saved.document.tabs.push({ kind: "session", host_id: "unused-id", session_id: "live" });
+  saved.document.active_tab = task;
+  api.loadWorkspace.mockResolvedValue(saved);
+  const [remembered, background] = restoreWorkspace(saved.document, hostSnapshot().document).tabs;
+  const background_key = sessionKey(background);
+  attachment.session_keys.add(background_key);
+  attachment.states = [{
+    ...attachment.state, phase: "attached", attachment_id: "background-attachment", session: background,
+  } as AttachmentViewState];
+  return { remembered, background_key };
+}
+
+function expectNoSshActivation() {
+  expect(attachment.connect).not.toHaveBeenCalled();
+  expect(attachment.reconnect).not.toHaveBeenCalled();
+  expect(api.probeSshHost).not.toHaveBeenCalled();
+  expect(api.respondSshPrompt).not.toHaveBeenCalled();
+  expect(api.inspectKnownSessions).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+}
+
+function interactiveTaskWorkspace() {
+  const { source } = newTabWorkspace();
+  const task_session = { ...newSession(), session_id: "task-shell" };
+  const task: ManagedTask = {
+    task_id: "job",
+    definition: { name: "Build", program: "cargo", arguments: ["build"], working_directory: null, execution_mode: "interactive" },
+    desired_state: "running",
+    active_run: {
+      run_id: "build-run", state: "running", started_at_ms: 1, ended_at_ms: null, exit_code: null,
+      interactive: { session_id: task_session.session_id, instance_id: "task-instance", ctmux_socket: "task.sock", released: false },
+    },
+    last_run: null,
+  };
+  api.taskRequest.mockResolvedValue({ type: "task_list", tasks: [task] });
+  return { source, task_session };
 }
 
 function sidebarAction(name: string): HTMLElement {
@@ -1216,6 +1264,120 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
     expect(attachment.reconnect).toHaveBeenCalledTimes(recovery_count);
     expect(screen.queryByRole("dialog", { name: "Switch tab" })).toBeNull();
+  });
+
+  it("browses saved SSH tabs with Previous Tab and Next Tab until Connect host is requested", async () => {
+    const { remembered, background_key } = sshTabsWithTask();
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+
+    nativeCommand(COMMAND_IDS.previousTab);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    expectNoSshActivation();
+    nativeCommand(COMMAND_IDS.nextTab);
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    nativeCommand(COMMAND_IDS.nextTab);
+    await screen.findByRole("tab", { name: "background on unused", selected: true });
+    expect(attachment.selectExisting).toHaveBeenCalledWith(background_key);
+    nativeCommand(COMMAND_IDS.nextTab);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    expectNoSshActivation();
+
+    api.inspectKnownSessions.mockResolvedValueOnce([{
+      session_id: remembered.session_id, session: { ...remembered, status: "running" }, shell_state: null, error: null,
+    }]);
+    fireEvent.click(screen.getByRole("button", { name: "Connect host" }));
+    await waitFor(() => expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ session_id: "known-id", target: expect.objectContaining({ host_id: "test-id" }) }),
+      expect.objectContaining({ exact_session_id: true }),
+    ));
+    expect(api.probeSshHost).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ host_id: "test-id" }), expect.any(String), expect.any(Function),
+    );
+  });
+
+  it("keeps focus on the tab strip while browsing SSH sessions and tasks with arrows, Home and End", async () => {
+    const { background_key } = sshTabsWithTask();
+    const user = userEvent.setup();
+    render(<TerminalPage />);
+    const task = await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    const saved = screen.getByRole("tab", { name: "remembered on test" });
+    const background = screen.getByRole("tab", { name: "background on unused" });
+    expect(background.getAttribute("data-attachment-status")).toBe("live");
+    task.focus();
+    for (const [key, expected] of [
+      ["ArrowLeft", saved],
+      ["End", background],
+      ["ArrowRight", saved],
+      ["ArrowRight", task],
+      ["Home", saved],
+    ] as const) {
+      await user.keyboard(`{${key}}`);
+      expect(screen.getByRole("tab", { selected: true })).toBe(expected);
+      expect(document.activeElement).toBe(expected);
+      expectNoSshActivation();
+    }
+    expect(attachment.selectExisting).toHaveBeenCalledWith(background_key);
+    expect(screen.getByRole("button", { name: "Connect host" })).toBeTruthy();
+  });
+
+  it.each([
+    { kind: "new", control: "task tab" },
+    { kind: "existing", control: "task tab" },
+    { kind: "new", control: "Commands" },
+  ])("keeps focus on $control after delayed lookup of an interactive task ($kind attachment)", async ({ kind, control }) => {
+    const { task_session } = interactiveTaskWorkspace();
+    const key = sessionKey(task_session);
+    if (kind === "existing") attachment.session_keys.add(key);
+    const user = userEvent.setup();
+    render(<TerminalPage />);
+    const build = await screen.findByRole("tab", { name: "Build on Local" });
+    let finish!: () => void;
+    api.inspectKnownSessions.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve([{ session_id: task_session.session_id, session: task_session, shell_state: null, error: null }]);
+    }));
+    screen.getByRole("tab", { name: "source on local", selected: true }).focus();
+    await user.keyboard("{ArrowRight}");
+    await waitFor(() => expect(api.inspectKnownSessions).toHaveBeenCalledWith({ kind: "local" }, [task_session.session_id]));
+    expect(document.activeElement).toBe(build);
+    expect(build.getAttribute("aria-selected")).toBe("true");
+    expect(attachment.connect).not.toHaveBeenCalled();
+
+    const focused = control === "Commands" ? screen.getByRole("button", { name: "Commands" }) : build;
+    if (focused !== build) focused.focus();
+    await act(async () => finish());
+    if (kind === "existing") {
+      expect(attachment.selectExisting).toHaveBeenCalledWith(key);
+      expect(attachment.connect).not.toHaveBeenCalled();
+    } else {
+      expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(
+        task_session, expect.objectContaining({ focus_on_connect: false }),
+      );
+    }
+    expect(attachment.reconnect).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(focused);
+  });
+
+  it.each(["tab click", "Enter", "sidebar click"])("opens the exact saved SSH session on explicit activation by %s", async (action) => {
+    sshTabsWithTask();
+    const user = userEvent.setup();
+    render(<TerminalPage />);
+    const saved = await screen.findByRole("tab", { name: "remembered on test" });
+    if (action === "tab click") {
+      await user.click(saved);
+    } else if (action === "sidebar click") {
+      await user.click(screen.getByRole("button", { name: "~/work — remembered" }));
+    } else {
+      screen.getByRole("tab", { selected: true }).focus();
+      await user.keyboard("{ArrowLeft}");
+      expectNoSshActivation();
+      await user.keyboard("{Enter}");
+    }
+    expect(saved.getAttribute("aria-selected")).toBe("true");
+    expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ session_id: "known-id", target: expect.objectContaining({ host_id: "test-id" }) }),
+      expect.objectContaining({ exact_session_id: true }),
+    );
   });
 
   it("keeps the confirmed session name when an earlier refresh finishes after the rename", async () => {
@@ -3909,18 +4071,7 @@ describe("workspace-backed terminal page", () => {
   });
 
   it("marks background shell and interactive task output until each tab is viewed or closed", async () => {
-    const { source } = newTabWorkspace();
-    const task: ManagedTask = {
-      task_id: "job",
-      definition: { name: "Build", program: "cargo", arguments: ["build"], working_directory: null, execution_mode: "interactive" },
-      desired_state: "running",
-      active_run: {
-        run_id: "build-run", state: "running", started_at_ms: 1, ended_at_ms: null, exit_code: null,
-        interactive: { session_id: "task-shell", instance_id: "task-instance", ctmux_socket: "task.sock", released: false },
-      },
-      last_run: null,
-    };
-    api.taskRequest.mockResolvedValue({ type: "task_list", tasks: [task] });
+    const { source, task_session } = interactiveTaskWorkspace();
     render(<TerminalPage />);
     const build = await screen.findByRole("tab", { name: "Build on Local" });
     const first = screen.getByRole("tab", { name: "first on local" });
@@ -3932,7 +4083,7 @@ describe("workspace-backed terminal page", () => {
     const previous_writes = api.updateWorkspace.mock.calls.length;
     emit(sessionKey(source));
     emit(key("first"));
-    emit(key("task-shell"));
+    emit(sessionKey(task_session));
     expect(marked(selected)).toBe(false);
     expect(marked(first)).toBe(true);
     expect(marked(build)).toBe(true);
@@ -3942,7 +4093,7 @@ describe("workspace-backed terminal page", () => {
     expect(build.getAttribute("aria-selected")).toBe("true");
     expect(marked(build)).toBe(false);
     expect(marked(first)).toBe(true);
-    emit(key("task-shell"));
+    emit(sessionKey(task_session));
     expect(marked(build)).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Close first tab" }));

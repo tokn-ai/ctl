@@ -23,6 +23,17 @@ export function renderedTabOrder(
     : visible;
 }
 
+export function adjacentTabKey(
+  order: readonly string[],
+  current: string | null,
+  direction: -1 | 1,
+): string | null {
+  if (!order.length) return null;
+  const index = current === null ? -1 : order.indexOf(current);
+  if (index < 0) return direction === 1 ? order[0] : order[order.length - 1];
+  return order[(index + direction + order.length) % order.length];
+}
+
 export function tabMovePlacement(
   order: readonly string[],
   tab_key: string,

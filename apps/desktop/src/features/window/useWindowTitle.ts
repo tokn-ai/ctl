@@ -47,7 +47,9 @@ export class WindowTitleWriter {
     this.writing = true;
     try {
       await this.target.setNativeTitle(title);
-      if (!this.disposed && this.requestedTitle === title) {
+      // A completed write changed the native title even if focus already
+      // returned to the previous pane. The next flush must restore its title.
+      if (!this.disposed) {
         this.appliedNativeTitle = title;
       }
     } catch {

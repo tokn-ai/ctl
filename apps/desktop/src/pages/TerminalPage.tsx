@@ -64,8 +64,7 @@ import { WorkspaceTabActions } from "../components/tabs/WorkspaceTabActions";
 import { Icon } from "../components/ui/Icon";
 import { RecentTabSwitcher } from "../components/tabs/RecentTabSwitcher";
 import { TerminalWorkspaceCanvas } from "../components/terminal/TerminalWorkspaceCanvas";
-import { sameShellHost } from "../features/sessions/shellFolders";
-import type { FocusedDirectory } from "../features/terminal/useFocusedDirectory";
+import type { FocusedPane } from "../features/terminal/useFocusedPane";
 import { EmptyWorkspace } from "../components/terminal/EmptyWorkspace";
 import { SavedSession } from "../components/terminal/SavedSession";
 import { terminalTabStatus } from "../features/tabs/terminalTabStatus";
@@ -103,7 +102,8 @@ import {
   updateSessionName,
 } from "../features/sessions/sessionListState";
 import { mergeSessionObservation } from "../features/sessions/sessionObservation";
-import { sessionShellStatePresentation, useSessionAttachmentObservations } from "../features/sessions/useSessionAttachmentObservations";
+import { useSessionAttachmentObservations } from "../features/sessions/useSessionAttachmentObservations";
+import { tabShellPresentation } from "../features/tabs/tabShellPresentation";
 import { useSessionLayouts } from "../features/sessions/useSessionLayouts";
 import { XtermRenderer } from "../features/terminal/XtermRenderer";
 import type { PaneFocusRequest } from "../features/terminal/terminalLocation";
@@ -313,7 +313,7 @@ function TerminalWorkbench() {
     attachment.retainSessions(open_session_keys);
     renderer?.retainSessions(open_session_keys);
   }, [renderer, open_session_keys, attachment.retainSessions]);
-  const [focused_directory, setFocusedDirectory] = useState<FocusedDirectory | null>(null);
+  const [focused_pane, setFocusedPane] = useState<FocusedPane | null>(null);
   const { sshConfigHosts, sshConfigWarning, tailscaleDevices, tailscaleWarnings } = workspace;
   const discoveryWarning = [sshConfigWarning, ...tailscaleWarnings.map(formatText)].filter(Boolean).join("\n") || null;
   const [targetErrors, setTargetErrors] = useState<ReadonlyMap<string, ErrorDetails>>(
@@ -1488,15 +1488,15 @@ function TerminalWorkbench() {
   const canvas_size = session_layouts.canvasSize(observed_session);
   const {
     attached_key: attachedSessionKey,
+    directory, status_shell,
     active_shell_state: activeShellState,
     displayed_sessions: displayedSessionShellStates,
     displayed_tabs: displayedTabShellStates,
-  } = useMemo(() => sessionShellStatePresentation(
-    activeTabKey,
-    { session: observed_session, shell_state: observed_shell },
-    sessionShellStates,
-    tabShellStates,
-  ), [activeTabKey, observed_session, observed_shell, sessionShellStates, tabShellStates]);
+  } = useMemo(() => tabShellPresentation({
+    active_tab: activeTab, selected_key: attachment.selected_session_key, focused_pane,
+    session: observed_session, shell_state: observed_shell,
+    session_cache: sessionShellStates, tab_cache: tabShellStates,
+  }), [activeTab, attachment.selected_session_key, focused_pane, observed_session, observed_shell, sessionShellStates, tabShellStates]);
   const activeTitle = formatTerminalTitle(activeTab, activeShellState);
   const show_start = workspace.ready && !taskWorkspace.active && attachment.state.phase === "idle" &&
     attachment.state.session === null && !attachment.selected_session_key && !attachment.state.error_code;
@@ -1508,11 +1508,9 @@ function TerminalWorkbench() {
   const show_terminal = !utility_page && !saved_tab && (!taskWorkspace.active ||
     (taskWorkspace.activeTask?.definition.execution_mode === "interactive" && !!taskWorkspace.activeTask.active_run));
   const shell_visible = show_terminal && !!activeTab && attachedSessionKey === activeTabKey;
-  const new_tab_source = shell_visible && !taskWorkspace.active && activeTab && observed_session &&
-    attachment.selected_session_key === activeTabKey && focused_directory?.session_key === activeTabKey &&
-    focused_directory.view_id === observed_session.view_id && sameShellHost(activeTab.target, observed_session.target) &&
+  const new_tab_source = shell_visible && !taskWorkspace.active && activeTab &&
     !(activeTab.target.kind === "local" && managed_session_ids.has(activeTab.session_id))
-    ? focused_directory : null;
+    ? directory : null;
   const currentWorkingDirectory = new_tab_source?.cwd ?? null;
   const currentWorkingDirectoryDisplay = new_tab_source?.display ?? null;
   const focus_mode = focus_requested && shell_visible;
@@ -2480,7 +2478,7 @@ function TerminalWorkbench() {
                 on_command={executeCommandById}
                 on_view={session_layouts.observeView}
                 on_live_output={onTerminalOutput}
-                on_focused_directory={setFocusedDirectory}
+                on_focused_pane={setFocusedPane}
                 on_pane_commands={setPaneCommands}
                 on_promoted={rememberPromotedSession}
                 on_dismiss={dismissSession}
@@ -2514,7 +2512,7 @@ function TerminalWorkbench() {
             </div>
           </main>
           <StatusBar
-            state={resize_display_state}
+            state={{ ...resize_display_state, shell_state: status_shell }}
             show_terminal={show_terminal}
             session_name={focus_mode ? activeTab?.name : undefined}
             context_label={utility_page === "about" ? t("command.category_about")

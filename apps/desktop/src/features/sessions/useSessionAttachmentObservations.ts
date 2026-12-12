@@ -110,23 +110,3 @@ export function useSessionAttachmentObservations({ active, attachments, sessions
     set_tabs(update);
   }, [phase, error_code, attached_key, set_sessions, set_tabs]);
 }
-
-export function sessionShellStatePresentation(
-  active_tab_key: string | null,
-  attachment: Pick<AttachmentViewState, "session" | "shell_state">,
-  session_cache: ShellStateCache,
-  tab_cache: ShellStateCache,
-) {
-  const { session, shell_state } = attachment;
-  const attached_key = session ? sessionKey(session) : null;
-  const active_shell_state = attached_key === active_tab_key && shell_state
-    ? shell_state
-    : active_tab_key ? tab_cache.get(active_tab_key) ?? session_cache.get(active_tab_key) ?? null : null;
-  const displayed_sessions = new Map(session_cache);
-  let displayed_tabs: ShellStateCache = new Map([...session_cache, ...tab_cache]);
-  if (attached_key !== null && shell_state) {
-    displayed_sessions.set(attached_key, shell_state);
-    displayed_tabs = rememberShellState(displayed_tabs, attached_key, shell_state, { replaceEqualRevision: true });
-  }
-  return { attached_key, active_shell_state, displayed_sessions, displayed_tabs };
-}

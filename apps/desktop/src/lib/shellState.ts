@@ -12,9 +12,14 @@ export function displayWorkingDirectory(
   return shellState.cwd_display ?? shellState.cwd;
 }
 
+export function shellActivity(state: ShellStateSummary | null | undefined): string | null {
+  if (!state) return null;
+  const command = state.prompt_phase === "running" && state.running_command?.trim();
+  return command || (state.shell_type === "unknown" ? null : state.shell_type);
+}
+
 export function terminalPaneTitle(state: ShellStateSummary | null | undefined, locale: Locale = "en"): string {
-  const activity = state?.running_command?.trim() ||
-    (state?.shell_type && state.shell_type !== "unknown" ? state.shell_type : translate(locale, "session.terminal"));
+  const activity = shellActivity(state) ?? translate(locale, "session.terminal");
   const directory = state ? displayWorkingDirectory(state) : null;
   return directory ? `${activity} · ${directory}` : activity;
 }

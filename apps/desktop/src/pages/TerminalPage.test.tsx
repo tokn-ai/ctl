@@ -611,7 +611,9 @@ describe("workspace-backed terminal page", () => {
       shortcut(code, false);
       const layout = screen.getByRole("button", { name: /^Layout/ });
       fireEvent.click(layout);
-      expect(await screen.findByText(`${size} px`)).toBeTruthy();
+      // Layout renders synchronously. The shortcut restores pane focus on
+      // the next animation frame, which also dismisses this popover.
+      expect(within(screen.getByRole("group", { name: /^Layout/ })).getByText(`${size} px`)).toBeTruthy();
       fireEvent.click(layout);
     }
     expect(attachment.handleInput).not.toHaveBeenCalled();

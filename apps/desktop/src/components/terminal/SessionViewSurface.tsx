@@ -19,7 +19,7 @@ import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { AT_LATEST_OUTPUT } from "../../features/terminal/latestOutput";
 import { sessionKey } from "../../features/targets/targets";
 import { sameShellHost } from "../../features/sessions/shellFolders";
-import { useFocusedDirectory, type DirectoryReporter } from "../../features/terminal/useFocusedDirectory";
+import { useFocusedPane, type PaneReporter } from "../../features/terminal/useFocusedPane";
 import { errorCode, localizedErrorText } from "../../lib/errors";
 import { sessionView } from "../../lib/tauri";
 import type { AttachmentViewState, ResizeDirection, SessionSummary, SessionView, ShellStateSummary, ViewAction } from "../../lib/types";
@@ -80,7 +80,7 @@ interface Props extends SurfaceProps {
   on_command?(id: string): void;
   on_pane_commands?(commands: AppCommand[]): void;
   on_live_output?(session_key: string): void;
-  on_focused_directory?: DirectoryReporter;
+  on_focused_pane?: PaneReporter;
   on_view?(session: SessionSummary, view: SessionView): void;
 }
 
@@ -88,7 +88,7 @@ export function SessionViewSurface({
   controls_container, session, selected_session_key, focus_request, pane_picker, open_session_keys,
   shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input,
   on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true,
-  pane_visible = true, on_command, on_pane_commands, on_live_output, on_focused_directory, on_view, ...surface
+  pane_visible = true, on_command, on_pane_commands, on_live_output, on_focused_pane, on_view, ...surface
 }: Props) {
   const { t, locale, formatText } = useLocale();
   const { dim_inactive } = usePaneDimming();
@@ -419,14 +419,14 @@ export function SessionViewSurface({
   }
   const focused_ended = ended_ids.has(focused ?? "") || (focused === primary_id && primary_ended.current);
   // A cached split can still be painted while the selected tab reconnects.
-  // Wait for its own layout before using any pane's working directory.
+  // Wait for its own layout before using a pane's shell state.
   const layout_ready = view
     ? (!session?.view_id || session.view_id === view.view_id) && view.panes.some((pane) => pane.terminal_id === focused)
     : !current_view && !session?.view_id && !primary_id;
-  const report_directory = pane_visible && key === selected_key && connected && layout_ready && !takeover_id && !focused_ended
-    ? on_focused_directory : undefined;
-  useFocusedDirectory(focused === primary_id ? report_directory : undefined, session,
-    surface.phase === "attached" ? shell_state : null);
+  const report_pane = pane_visible && key === selected_key && connected && layout_ready && !takeover_id
+    ? on_focused_pane : undefined;
+  useFocusedPane(focused === primary_id ? report_pane : undefined, session,
+    surface.phase === "attached" && !focused_ended ? shell_state : null);
   const split_visible = pane_visible && key === selected_key && !active_zoom && !takeover_id && panes.length > 1;
   // Keep numbers stable across resizes. A changed pane order invalidates the
   // choice, even when the server keeps the same view identifier.
@@ -703,7 +703,7 @@ export function SessionViewSurface({
               confirmed_missing={visible && ended_ids.has(pane.terminal_id)}
               session={{ ...cached.session, ...terminal, view_id: cached.view.view_id }}
               on_live_output={on_live_output && (() => on_live_output(owner_key))}
-              on_focused_directory={visible && focused === pane.terminal_id ? report_directory : undefined}
+              on_focused_pane={visible && focused === pane.terminal_id ? report_pane : undefined}
               detach_registry={pane_detachers}
               input_registry={pane_inputs}
               toggle_registry={pane_toggle_inputs}
@@ -739,12 +739,12 @@ function InputLeaseButton({ live, owned = false, request, feedback, on_toggle }:
 }
 
 function AdditionalTerminal({
-  visible, input_enabled, on_ended, on_dismiss, confirmed_missing, session, on_live_output, on_focused_directory,
+  visible, input_enabled, on_ended, on_dismiss, confirmed_missing, session, on_live_output, on_focused_pane,
   detach_registry, input_registry, toggle_registry, register_renderer, render_controls,
 }: {
   session: SessionSummary;
   on_live_output?(): void;
-  on_focused_directory?: DirectoryReporter;
+  on_focused_pane?: PaneReporter;
   visible: boolean;
   input_enabled: boolean;
   on_ended(): void;
@@ -768,7 +768,7 @@ function AdditionalTerminal({
   const live = attachment.state.phase === "attached" && !ended_message && !confirmed_missing && owner &&
     owner.session_id === session.session_id && owner.terminal_id === session.terminal_id &&
     owner.view_id === session.view_id && sameShellHost(owner.target, session.target);
-  useFocusedDirectory(on_focused_directory, session, live ? attachment.state.shell_state : null);
+  useFocusedPane(on_focused_pane, session, live ? attachment.state.shell_state : null);
   useEffect(() => { if (ended_message && visible) on_ended_ref.current(); }, [ended_message, visible]);
   const actions = useRef(attachment);
   actions.current = attachment;

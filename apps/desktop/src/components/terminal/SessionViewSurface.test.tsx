@@ -167,24 +167,28 @@ it("limits dimming to visible splits and keeps focus changes local", async () =>
   expect(panes.dataset.dimInactive).toBe("true");
 });
 
-describe("focused pane directory", () => {
+describe("focused pane reporting", () => {
   const primary = {
     shell_type: "zsh", cwd: "/work/source", cwd_display: "~/source", running_command: null,
     prompt_phase: "at_prompt", tui_hint: "inline", revision: "1", observed_sequence: "1",
   } as const;
+  const build = {
+    ...primary, cwd: "/work/build output", cwd_display: "~/build output",
+    prompt_phase: "running", running_command: "cargo check",
+  } as const;
   const secondary: AttachmentViewState = {
     ...initialAttachmentState(), phase: "attached", session: { ...session, terminal_id: "b" },
-    shell_state: { ...primary, cwd: "/work/build output", cwd_display: "~/build output" },
+    shell_state: build,
   };
   const owner = { session_key: sessionKey(session), view_id: session.view_id };
-  const first = { ...owner, terminal_id: "a", cwd: primary.cwd, display: primary.cwd_display };
-  const second = { ...owner, terminal_id: "b", cwd: "/work/build output", display: "~/build output" };
+  const first = { ...owner, terminal_id: "a", shell_state: primary };
+  const second = { ...owner, terminal_id: "b", shell_state: build };
 
   async function mount() {
     mocks.request.mockResolvedValue(split);
     mocks.attachment_state = secondary;
     const report = vi.fn();
-    const actions = { ...props(), shell_state: primary, on_focused_directory: report };
+    const actions = { ...props(), shell_state: primary, on_focused_pane: report };
     const mounted = render(<SessionViewSurface {...actions} />);
     await waitFor(() => expect(mocks.connect).toHaveBeenCalledOnce());
     const focusSecond = () => act(() => screen.getAllByLabelText("Terminal input")[1].focus());
@@ -196,14 +200,39 @@ describe("focused pane directory", () => {
     expect(report).toHaveBeenLastCalledWith(first);
     focusSecond();
     expect(report).toHaveBeenLastCalledWith(second);
-    mocks.attachment_state = { ...secondary, shell_state: { ...primary, cwd: "/work/logs", cwd_display: "~/logs" } };
+    const logs = { ...primary, cwd: "/work/logs", cwd_display: "~/logs" };
+    mocks.attachment_state = { ...secondary, shell_state: logs };
     rerender(<SessionViewSurface {...actions} />);
-    expect(report).toHaveBeenLastCalledWith({ ...second, cwd: "/work/logs", display: "~/logs" });
+    expect(report).toHaveBeenLastCalledWith({ ...second, shell_state: logs });
     act(() => publishSessionView({ session, attachment_id: "primary-owner",
       view: { ...split, revision: "2", zoomed_terminal_id: "a" } }));
     expect(report).toHaveBeenLastCalledWith(first);
     expect(actions.on_select_terminal).not.toHaveBeenCalled();
     expect(mocks.connect).toHaveBeenCalledOnce();
+  });
+
+  it("reports a new command in the same folder and ignores revision-only updates", async () => {
+    const { report, actions, focusSecond, rerender } = await mount();
+    focusSecond();
+    expect(report).toHaveBeenLastCalledWith(second);
+    const running = { ...build, running_command: "cargo test" };
+    mocks.attachment_state = { ...secondary, shell_state: running };
+    rerender(<SessionViewSurface {...actions} />);
+    expect(report).toHaveBeenLastCalledWith({ ...second, shell_state: running });
+    report.mockClear();
+    mocks.attachment_state = { ...secondary, shell_state: { ...running, revision: "2" } };
+    rerender(<SessionViewSurface {...actions} />);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it("reports the primary command without a working directory when focus returns", async () => {
+    const { report, actions, focusSecond, rerender } = await mount();
+    focusSecond();
+    const running = { ...build, cwd: null, cwd_display: null, running_command: "make test" };
+    rerender(<SessionViewSurface {...actions} shell_state={running} />);
+    expect(report).toHaveBeenLastCalledWith(second);
+    act(() => screen.getAllByLabelText("Terminal input")[0].focus());
+    expect(report).toHaveBeenLastCalledWith({ ...first, shell_state: running });
   });
 
   it.each([
@@ -212,13 +241,13 @@ describe("focused pane directory", () => {
     { reason: "another terminal", change: { session } },
     { reason: "another session", change: { session: { ...session, session_id: "other", terminal_id: "b" } } },
     { reason: "another layout", change: { session: { ...session, view_id: "replaced", terminal_id: "b" } } },
-  ] as const)("clears the focused directory for a stale secondary attachment ($reason)", async ({ change }) => {
+  ] as const)("keeps pane identity without stale secondary shell state ($reason)", async ({ change }) => {
     const { report, actions, focusSecond, rerender } = await mount();
     focusSecond();
     expect(report).toHaveBeenLastCalledWith(second);
     mocks.attachment_state = { ...secondary, ...change };
     rerender(<SessionViewSurface {...actions} />);
-    expect(report).toHaveBeenLastCalledWith(null);
+    expect(report).toHaveBeenLastCalledWith({ ...second, shell_state: null });
   });
 
   it.each([
@@ -226,8 +255,7 @@ describe("focused pane directory", () => {
     { reason: "another tab selected", change: { selected_session_key: sessionKey({ ...session, session_id: "other" }) }, split_focus: true },
     { reason: "primary disconnected", change: { phase: "disconnected" }, split_focus: false },
     { reason: "layout replaced", change: { session: { ...session, view_id: "new" } }, split_focus: true },
-    { reason: "primary missing cwd", change: { shell_state: { ...primary, cwd: null } }, split_focus: false },
-  ] as const)("clears the focused directory when unavailable ($reason)", async ({ change, split_focus }) => {
+  ] as const)("clears the report when pane focus is unavailable ($reason)", async ({ change, split_focus }) => {
     const { report, actions, rerender, focusSecond } = await mount();
     if (split_focus) focusSecond();
     expect(report).toHaveBeenLastCalledWith(split_focus ? second : first);

@@ -30,6 +30,36 @@
   border-color: var(--accent);
 }
 
+.search-picker .search-picker-search:has(.search-picker-filter) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  padding-inline-end: 4px;
+}
+
+.search-picker-search .search-picker-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.search-picker-filter span {
+  color: var(--accent-strong);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.search-picker-filter[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--selection);
+  border-color: var(--accent);
+}
+
+.search-picker-filter:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
 .search-picker .command-palette-results {
   border-top: 1px solid var(--border);
 }

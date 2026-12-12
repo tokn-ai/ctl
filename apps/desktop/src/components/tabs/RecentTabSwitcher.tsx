@@ -8,14 +8,17 @@ import "./RecentTabSwitcher.css";
 interface RecentTabSwitcherProps {
   tabs: readonly RecentTabOption[];
   active_key: string | null;
+  unseen_output_keys?: ReadonlySet<string>;
   on_select(tab_key: string): void;
   on_dismiss(): void;
 }
 
-export function RecentTabSwitcher({ tabs, active_key, on_select, on_dismiss }: RecentTabSwitcherProps) {
+export function RecentTabSwitcher({ tabs, active_key, unseen_output_keys, on_select, on_dismiss }: RecentTabSwitcherProps) {
   const { t, locale } = useLocale();
   const [query, setQuery] = useState("");
-  const filtered = filterRecentTabs(tabs, query, locale);
+  const [unseen_only, setUnseenOnly] = useState(false);
+  const unseen = tabs.filter((tab) => unseen_output_keys?.has(tab.tab_key));
+  const filtered = filterRecentTabs(unseen_only ? unseen : tabs, query, locale);
   const previous = query.trim() ? null : filtered.find((tab) => tab.tab_key !== active_key);
   return (
     <SearchPicker
@@ -25,6 +28,12 @@ export function RecentTabSwitcher({ tabs, active_key, on_select, on_dismiss }: R
       class_name="recent-tab-switcher"
       query={query}
       on_query={setQuery}
+      filter={unseen.length || unseen_only ? {
+        label: t("tabs.unseen_output"),
+        count: unseen.length,
+        pressed: unseen_only,
+        on_toggle: () => setUnseenOnly(!unseen_only),
+      } : undefined}
       items={filtered}
       item_key={(tab) => tab.tab_key}
       default_key={previous?.tab_key}
@@ -33,8 +42,10 @@ export function RecentTabSwitcher({ tabs, active_key, on_select, on_dismiss }: R
       render_option={(tab, props) => {
         const { id } = props;
         const current = tab.tab_key === active_key;
+        const has_output = unseen_output_keys?.has(tab.tab_key);
         const label_ids = [
           `${id}-title`, `${id}-host`, tab.status && `${id}-status`, tab.directory && `${id}-directory`,
+          has_output && `${id}-activity`,
         ].filter(Boolean).join(" ");
         return (
           <button
@@ -49,6 +60,9 @@ export function RecentTabSwitcher({ tabs, active_key, on_select, on_dismiss }: R
             <span className="recent-tab-copy">
               <span className="recent-tab-title-row">
                 <strong id={`${id}-title`} className="recent-tab-title" title={tab.title}>{tab.title}</strong>
+                {has_output && (
+                  <span id={`${id}-activity`} className="recent-tab-activity">{t("tabs.unseen_output")}</span>
+                )}
                 {current ? <span className="recent-tab-current">{t("tabs.switcher_active")}</span> : null}
               </span>
               <span className="recent-tab-detail">

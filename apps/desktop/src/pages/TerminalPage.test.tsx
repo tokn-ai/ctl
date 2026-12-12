@@ -4379,6 +4379,43 @@ describe("workspace-backed terminal page", () => {
     expect(marked(await screen.findByRole("tab", { name: "first on local", selected: true }))).toBe(false);
   });
 
+  it("keeps unseen output when canceling the tab switcher and clears only the chosen filtered tab", async () => {
+    const { task_session } = interactiveTaskWorkspace();
+    render(<TerminalPage />);
+    const build = await screen.findByRole("tab", { name: "Build on Local" });
+    const first = screen.getByRole("tab", { name: "first on local" });
+    act(() => {
+      attachment.on_live_output!(sessionKey({ target: { kind: "local" }, session_id: "first" }));
+      attachment.on_live_output!(sessionKey(task_session));
+    });
+    const openSwitcher = async () => {
+      nativeCommand(COMMAND_IDS.switchTab);
+      return within(await screen.findByRole("dialog", { name: "Switch tab" }));
+    };
+
+    const switcher = await openSwitcher();
+    expect(switcher.getByRole("option", { name: /^first .*Unseen output$/ })).toBeTruthy();
+    expect(switcher.getByRole("option", { name: /^Build .*Unseen output$/ })).toBeTruthy();
+    fireEvent.click(switcher.getByRole("button", { name: "Unseen output 2" }));
+    expect(switcher.getAllByRole("option")).toHaveLength(2);
+    expect(switcher.getAllByRole("option", { name: /Unseen output$/ })).toHaveLength(2);
+    fireEvent.keyDown(switcher.getByRole("combobox", { name: "Find a tab" }), { key: "Escape", code: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Switch tab" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "source on local", selected: true })).toBeTruthy();
+    expect(first.getAttribute("aria-description")).toContain("Unseen output");
+    expect(build.getAttribute("aria-description")).toContain("Unseen output");
+
+    const reopened = await openSwitcher();
+    fireEvent.click(reopened.getByRole("button", { name: "Unseen output 2" }));
+    fireEvent.click(reopened.getByRole("option", { name: /^first .*Unseen output$/ }));
+    expect(screen.getByRole("tab", { selected: true })).toBe(first);
+    expect(first.getAttribute("aria-description")).not.toContain("Unseen output");
+    expect(build.getAttribute("aria-description")).toContain("Unseen output");
+    const remaining = await openSwitcher();
+    expect(remaining.getByRole("button", { name: "Unseen output 1" })).toBeTruthy();
+    expect(remaining.getByRole("option", { name: /Unseen output$/ }).textContent).toContain("Build");
+  });
+
   it.each(["switch", "close"])("retains the original new-tab insertion anchor during pending creation (%s)", async (action) => {
     const { saved } = newTabWorkspace();
     const created = newSession();

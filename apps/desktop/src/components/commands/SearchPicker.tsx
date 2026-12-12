@@ -22,15 +22,22 @@ interface SearchPickerProps<T> {
   render_option(item: T, props: ComponentPropsWithRef<"button"> & { id: string; className: string }): ReactNode;
   class_name?: string;
   footer?: ReactNode;
+  filter?: {
+    label: string;
+    count: number;
+    pressed: boolean;
+    on_toggle(): void;
+  };
 }
 
 /** The caller owns filtering and item identity. Selection never leaves the search field on arrow keys. */
 export function SearchPicker<T>({
   title, search_label, empty_label, query, on_query, items, item_key, default_key,
-  on_select, on_dismiss, render_option, class_name, footer,
+  on_select, on_dismiss, render_option, class_name, footer, filter,
 }: SearchPickerProps<T>) {
   const { t } = useLocale();
   const list_id = useId();
+  const search = useRef<HTMLInputElement>(null);
   const selected_option = useRef<HTMLButtonElement>(null);
   const [highlight_key, setHighlightKey] = useState<string | null>(null);
   const keys = items.map(item_key);
@@ -61,6 +68,9 @@ export function SearchPicker<T>({
   });
 
   useEffect(() => {
+    // A live filter can insert a new match above the default result between
+    // keystrokes. Keep Enter bound to the item the user has already seen.
+    if (selected_key !== undefined) setHighlightKey(selected_key);
     selected_option.current?.scrollIntoView?.({ block: "nearest" });
   }, [selected_key, selected_index, query]);
 
@@ -94,6 +104,7 @@ export function SearchPicker<T>({
       <div className="command-palette-input-row search-picker-search">
         <Icon name="search" />
         <input
+          ref={search}
           value={query}
           onChange={(event) => {
             on_query(event.currentTarget.value);
@@ -110,6 +121,21 @@ export function SearchPicker<T>({
           spellCheck={false}
           autoFocus
         />
+        {filter && (
+          <button
+            type="button"
+            className="search-picker-filter"
+            aria-pressed={filter.pressed}
+            aria-controls={list_id}
+            onClick={() => {
+              filter.on_toggle();
+              setHighlightKey(null);
+              search.current?.focus();
+            }}
+          >
+            {filter.label} <span>{filter.count}</span>
+          </button>
+        )}
       </div>
       {!items.length && <p className="command-palette-empty" role="status">{empty_label}</p>}
       <div id={list_id} className="command-palette-results" role="listbox" aria-label={title} hidden={!items.length}>

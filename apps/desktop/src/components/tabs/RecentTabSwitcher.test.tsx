@@ -13,15 +13,69 @@ const tabs: readonly RecentTabOption[] = [
   { tab_key: "task:local:release", kind: "task", title: "Release", host: "Local", status: "Running" },
 ];
 
-function renderSwitcher() {
+function renderSwitcher(unseen_output_keys?: ReadonlySet<string>) {
   const select = vi.fn();
   const dismiss = vi.fn();
-  render(<RecentTabSwitcher tabs={tabs} active_key={tabs[0].tab_key} on_select={select} on_dismiss={dismiss} />);
+  const switcher = (keys?: ReadonlySet<string>) => (
+    <RecentTabSwitcher tabs={tabs} active_key={tabs[0].tab_key} unseen_output_keys={keys} on_select={select} on_dismiss={dismiss} />
+  );
+  const { rerender } = render(switcher(unseen_output_keys));
   const dialog = within(screen.getByRole("dialog", { name: "Switch tab" }));
-  return { select, dismiss, dialog, search: dialog.getByRole("combobox", { name: "Find a tab" }) };
+  return {
+    select, dismiss, dialog, search: dialog.getByRole("combobox", { name: "Find a tab" }),
+    mark: (...keys: string[]) => rerender(switcher(new Set(keys))),
+  };
 }
 
 describe("RecentTabSwitcher", () => {
+  it("combines unseen output with typed filters and keeps keyboard focus in search", async () => {
+    const { select, dialog, search } = renderSwitcher(new Set([tabs[2].tab_key]));
+    const user = userEvent.setup();
+    await user.type(search, "build");
+    const filter = dialog.getByRole("button", { name: "Unseen output 1", pressed: false });
+    await user.click(filter);
+    expect(document.activeElement).toBe(search);
+    expect(filter.getAttribute("aria-pressed")).toBe("true");
+    expect(dialog.getByRole("status").textContent).toBe("No matching tabs");
+    await user.keyboard("{Enter}");
+    expect(select).not.toHaveBeenCalled();
+    await user.clear(search);
+    expect(dialog.getByRole("option", { name: /Release Local Running Unseen output/, selected: true })).toBeTruthy();
+    await user.keyboard("{Enter}");
+    expect(select).toHaveBeenCalledExactlyOnceWith(tabs[2].tab_key);
+  });
+
+  it("reflects incoming output without moving a keyboard selection and lets an empty filter be cleared", async () => {
+    const { select, dialog, search, mark } = renderSwitcher();
+    const user = userEvent.setup();
+    expect(dialog.queryByRole("button", { name: /Unseen output/ })).toBeNull();
+    await user.keyboard("{ArrowDown}");
+    mark(tabs[1].tab_key, tabs[2].tab_key);
+    expect(dialog.getByRole("option", { selected: true }).textContent).toContain("Release");
+    await user.tab();
+    expect(document.activeElement).toBe(dialog.getByRole("button", { name: "Unseen output 2" }));
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(search);
+    expect(dialog.getAllByRole("option")).toHaveLength(2);
+    mark();
+    expect(dialog.queryByRole("option")).toBeNull();
+    await user.click(dialog.getByRole("button", { name: "Unseen output 0", pressed: true }));
+    expect(dialog.getAllByRole("option")).toHaveLength(3);
+    expect(document.activeElement).toBe(search);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("keeps Enter on the filtered result when another tab gains output above it", async () => {
+    const { select, dialog, mark } = renderSwitcher(new Set([tabs[2].tab_key]));
+    const user = userEvent.setup();
+    await user.click(dialog.getByRole("button", { name: "Unseen output 1" }));
+    expect(dialog.getByRole("option", { selected: true }).textContent).toContain("Release");
+    mark(tabs[1].tab_key, tabs[2].tab_key);
+    expect(dialog.getAllByRole("option")).toHaveLength(2);
+    await user.keyboard("{Enter}");
+    expect(select).toHaveBeenCalledExactlyOnceWith(tabs[2].tab_key);
+  });
+
   it("focuses search and accepts the previous tab respecting its host identity", async () => {
     const { select, dismiss, dialog, search } = renderSwitcher();
     expect(document.activeElement).toBe(search);

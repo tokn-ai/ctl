@@ -33,6 +33,24 @@
   font-weight: 600;
 }
 
+.recent-tab-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline-start: auto;
+  color: var(--accent-strong);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.recent-tab-activity::before {
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+  content: "";
+}
+
 .recent-tab-detail,
 .recent-tab-current {
   color: var(--muted);

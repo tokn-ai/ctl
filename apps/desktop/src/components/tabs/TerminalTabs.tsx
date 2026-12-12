@@ -42,7 +42,6 @@ interface TerminalTabsProps {
   unseen_output_keys?: ReadonlySet<string>;
   pinned_tab_keys?: readonly string[];
   activeSessionKey: string | null;
-  canCreate: boolean;
   current_directory?: string | null;
   on_browse(tab_key: string): void;
   onSelect(session: SessionSummary): void;
@@ -51,7 +50,6 @@ interface TerminalTabsProps {
   can_rename?(key: string): boolean;
   on_toggle_pin?(tab_key: string): void;
   on_reorder?(tab_key: string, anchor_key: string, placement: TabPlacement["side"]): void;
-  onCreate(): void;
 }
 
 interface WorkspaceTabProps {
@@ -394,7 +392,6 @@ export function TerminalTabs({
   unseen_output_keys,
   pinned_tab_keys = [],
   activeSessionKey,
-  canCreate,
   current_directory,
   on_browse,
   onSelect,
@@ -403,7 +400,6 @@ export function TerminalTabs({
   can_rename,
   on_toggle_pin,
   on_reorder,
-  onCreate,
 }: TerminalTabsProps) {
   const { t, locale } = useLocale();
   const [actions, setActions] = useState<TabActions | null>(null);
@@ -649,19 +645,7 @@ export function TerminalTabs({
       >
         {ordered_keys.map((key) => by_key.get(key)?.node)}
       </TabViewport>
-      <div className="terminal-tab-create">
-        <button
-          className="terminal-tab-new"
-          type="button"
-          aria-label={t("tabs.new_tab")}
-          title={current_directory ? `${t("tabs.new_tab")} · ${current_directory}` : t("command.working_dir_unknown")}
-          disabled={!canCreate}
-          onClick={onCreate}
-        >
-          <Icon name="plus" />
-        </button>
-        <TabLaunchMenu />
-      </div>
+      <TabLaunchMenu empty={ordered_keys.length === 0} current_directory={current_directory} />
       {trailing_actions}
       {reorderable ? <span className="terminal-tab-announcement" role="status" aria-atomic="true">{announcement}</span> : null}
       {actions && action_tab ? (

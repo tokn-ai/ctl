@@ -2456,12 +2456,6 @@ function TerminalWorkbench() {
                 zoomed_session_keys={session_layouts.zoomed_session_keys}
                 activeSessionKey={activeTabKey}
                 current_directory={currentWorkingDirectoryDisplay}
-                canCreate={
-                  currentWorkingDirectory !== null &&
-                  !creating &&
-                  !daemonRestartConfirmationPending &&
-                  !restartingDaemon
-                }
               />}
               <TerminalWorkspaceCanvas
                 canvas_size={canvas_size}

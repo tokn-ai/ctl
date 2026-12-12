@@ -58,11 +58,9 @@ describe("TerminalTabs", () => {
         attachment_states={new Map()}
         shellStates={new Map([[sessionKey(second), shellState()]])}
         activeSessionKey={sessionKey(second)}
-        canCreate
         on_browse={vi.fn()}
         onSelect={vi.fn()}
         onClose={vi.fn()}
-        onCreate={vi.fn()}
       />,
     );
 
@@ -73,7 +71,6 @@ describe("TerminalTabs", () => {
     expect(markup).toContain('<bdi dir="ltr">workspace</bdi>');
     expect(markup).toContain('class="terminal-tab-command">cargo test');
     expect(markup).toContain('title="Close tab without stopping the session"');
-    expect(markup).toContain('aria-label="New tab in current folder"');
   });
 
   it.each([
@@ -87,11 +84,9 @@ describe("TerminalTabs", () => {
       attachment_states={new Map()}
       shellStates={new Map([[key, { ...shellState(), running_command }]])}
       activeSessionKey={key}
-      canCreate
       on_browse={vi.fn()}
       onSelect={vi.fn()}
       onClose={vi.fn()}
-      onCreate={vi.fn()}
     />);
     const tab = screen.getByRole("tab", { name: `${name} on local` });
     const title = within(tab.querySelector<HTMLElement>(".terminal-tab-title")!);
@@ -109,11 +104,9 @@ describe("TerminalTabs", () => {
         attachment_states={new Map()}
         shellStates={new Map([[sessionKey(first), homeFolder("projects/client")]])}
         activeSessionKey={sessionKey(first)}
-        canCreate
         on_browse={vi.fn()}
         onSelect={vi.fn()}
         onClose={vi.fn()}
-        onCreate={vi.fn()}
       />,
     );
 
@@ -129,11 +122,9 @@ describe("TerminalTabs", () => {
       attachment_states={new Map()}
       shellStates={new Map([[key, homeFolder("projects/client")]])}
       activeSessionKey={key}
-      canCreate
       on_browse={vi.fn()}
       onSelect={vi.fn()}
       onClose={vi.fn()}
-      onCreate={vi.fn()}
     />);
     const tab = screen.getByRole("tab", { name: "client on local" });
     expect(within(tab).getByText("client")).toBeTruthy();
@@ -159,11 +150,9 @@ describe("TerminalTabs", () => {
         [sessionKey(remote), homeFolder("backend/src")],
       ])}
       activeSessionKey={sessionKey(build)}
-      canCreate
       on_browse={browse}
       onSelect={select}
       onClose={vi.fn()}
-      onCreate={vi.fn()}
     />);
     const first = screen.getByRole("tab", { name: "build on local" });
     const second = screen.getByRole("tab", { name: "test on local" });
@@ -205,11 +194,9 @@ describe("TerminalTabs", () => {
         attachment_states={new Map([[key, state]])}
         shellStates={new Map()}
         activeSessionKey={key}
-        canCreate
         on_browse={vi.fn()}
         onSelect={vi.fn()}
         onClose={vi.fn()}
-        onCreate={vi.fn()}
       />,
     );
 
@@ -235,11 +222,9 @@ describe("TerminalTabs", () => {
         }]}
         shellStates={new Map()}
         activeSessionKey={sessionKey(remote)}
-        canCreate
         on_browse={vi.fn()}
         onSelect={vi.fn()}
         onClose={vi.fn()}
-        onCreate={vi.fn()}
       />,
     );
 
@@ -260,8 +245,8 @@ describe("TerminalTabs", () => {
     const extra = { tab_key: "task:pool-b:build", title: "build", host: "Build pool 02", status: "running" } as const;
     const tabs = (with_task: boolean) => <TerminalTabs
       tabs={[remote]} extra_tabs={with_task ? [extra] : []} activeSessionKey={sessionKey(remote)}
-      attachment_states={new Map()} shellStates={new Map()} canCreate
-      onSelect={vi.fn()} onClose={vi.fn()} onCreate={vi.fn()} on_browse={vi.fn()}
+      attachment_states={new Map()} shellStates={new Map()}
+      onSelect={vi.fn()} onClose={vi.fn()} on_browse={vi.fn()}
     />;
     const { rerender } = render(tabs(true));
     for (const number of ["1", "2"]) {
@@ -282,9 +267,9 @@ describe("TerminalTabs", () => {
     const split = session("split");
     const tabs = (zoomed: boolean) => <TerminalTabs
       tabs={[single, split]} attachment_states={new Map()} shellStates={new Map()}
-      activeSessionKey={sessionKey(single)} canCreate
+      activeSessionKey={sessionKey(single)}
       zoomed_session_keys={new Set(zoomed ? [sessionKey(split)] : [])}
-      on_browse={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()} onCreate={vi.fn()}
+      on_browse={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()}
     />;
     const page = render(tabs(true));
     const background = screen.getByRole("tab", { selected: false });
@@ -317,11 +302,9 @@ describe("TerminalTabs", () => {
         ])}
         session_layouts={new Map([[sessionKey(split), layout]])}
         activeSessionKey={sessionKey(single)}
-        canCreate
         on_browse={vi.fn()}
         onSelect={vi.fn()}
         onClose={vi.fn()}
-        onCreate={vi.fn()}
       />,
     );
 
@@ -354,7 +337,6 @@ describe("WorkspaceTabs session actions", () => {
       palette_shortcut_label=""
       switch_tab_shortcut_label=""
       can_switch_tab
-      canCreate
       on_browse={vi.fn()}
       on_toggle_sidebar={vi.fn()}
       on_open_task={vi.fn()}
@@ -428,9 +410,9 @@ describe("tab pinning", () => {
     const select = vi.fn();
     function strip(pinned: boolean) {
       return <TerminalTabs tabs={tabs} extra_tabs={extra_tabs} activeSessionKey={key}
-        attachment_states={new Map()} shellStates={new Map()} canCreate
+        attachment_states={new Map()} shellStates={new Map()}
         pinned_tab_keys={pinned ? [key] : []} on_toggle_pin={toggle}
-        on_browse={vi.fn()} onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()} />;
+        on_browse={vi.fn()} onSelect={select} on_select_extra={select} onClose={vi.fn()} />;
     }
     const mounted = render(strip(false));
     const tab = screen.getByRole("tab", { name: label });
@@ -457,10 +439,10 @@ describe("tab pinning", () => {
     function Fixture() {
       const [pins, setPins] = useState<string[]>([]);
       return <TerminalTabs tabs={[shell]} extra_tabs={[task]} activeSessionKey={sessionKey(shell)}
-        attachment_states={new Map()} shellStates={new Map()} canCreate
+        attachment_states={new Map()} shellStates={new Map()}
         unseen_output_keys={new Set([task_key])} pinned_tab_keys={pins}
         on_toggle_pin={(key) => setPins([key])}
-        on_browse={vi.fn()} onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()} />;
+        on_browse={vi.fn()} onSelect={select} on_select_extra={select} onClose={vi.fn()} />;
     }
     render(<Fixture />);
     const background = screen.getByRole("tab", { name: "Build on Local", selected: false });
@@ -498,7 +480,6 @@ it("marks unseen output on the exact shell and task tabs without announcing it l
       palette_shortcut_label=""
       switch_tab_shortcut_label="Ctrl+Shift+O"
       can_switch_tab
-      canCreate
       on_browse={vi.fn()}
       on_toggle_sidebar={vi.fn()}
       on_open_task={vi.fn()}
@@ -572,8 +553,8 @@ describe("tab reordering", () => {
       return <TerminalTabs tabs={[first, last]} tab_order={current} pinned_tab_keys={pinned_tab_keys}
         extra_tabs={[{ tab_key: task_key, title: "Build", host: "Local", status: "running" }]}
         attachment_states={new Map()} shellStates={new Map()}
-        activeSessionKey={active_key} canCreate
-        on_browse={browse} onSelect={select} on_select_extra={select} onClose={close} onCreate={vi.fn()}
+        activeSessionKey={active_key}
+        on_browse={browse} onSelect={select} on_select_extra={select} onClose={close}
         on_reorder={(key, anchor_key, side: TabPlacement["side"]) => {
           reorder(key, anchor_key, side);
           setOrder((previous) => reorderTab(previous, key, { anchor_key, side }, pinned_tab_keys));

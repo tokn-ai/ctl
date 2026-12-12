@@ -1,4 +1,4 @@
-import { useCallback, useId, useState } from "react";
+import { useCallback, useId, useState, useSyncExternalStore } from "react";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useCommandEnvironment, useEffectiveCommands, type CommandEnvironment } from "../../features/commands/CommandContext";
 import { detectShortcutPlatform, formatKeybinding } from "../../features/commands/keybindings";
@@ -41,7 +41,39 @@ function LaunchItems({ environment, on_select }: { environment: CommandEnvironme
   });
 }
 
-export function TabLaunchMenu() {
+interface LaunchProps {
+  empty: boolean;
+  current_directory?: string | null;
+}
+
+function LaunchButton({ empty, current_directory, dispatcher }: LaunchProps & Pick<CommandEnvironment, "dispatcher">) {
+  const { t } = useLocale();
+  // A saved or connecting tab can have no cwd. It still owns the folder
+  // action, so only an empty strip falls back to choosing a host.
+  const command = empty ? COMMAND_IDS.newShell : COMMAND_IDS.newTab;
+  const enabled = useSyncExternalStore(dispatcher.subscribe, () => dispatcher.canExecute(command), () => false);
+  const label = t(empty ? "sidebar.new_shell" : "tabs.new_tab");
+  const hint = empty ? t("new_shell.pick_host")
+    : current_directory ? `${label} · ${current_directory}` : t("command.working_dir_unknown");
+
+  return <button
+    className="terminal-tab-new"
+    type="button"
+    aria-label={label}
+    aria-haspopup={empty ? "dialog" : undefined}
+    title={hint}
+    disabled={!enabled}
+    onClick={(event) => {
+      // WebKit does not focus clicked buttons. Preserve the chooser origin.
+      if (empty) event.currentTarget.focus({ preventScroll: true });
+      dispatcher.execute(command);
+    }}
+  >
+    <Icon name="plus" />
+  </button>;
+}
+
+export function TabLaunchMenu(props: LaunchProps) {
   const { t } = useLocale();
   const environment = useCommandEnvironment();
   const label = t("tabs.more_options");
@@ -49,7 +81,8 @@ export function TabLaunchMenu() {
   const [anchor, setAnchor] = useState<{ trigger: HTMLButtonElement; initial_focus: "first" | "last" } | null>(null);
   const close = useCallback(() => setAnchor(null), []);
   if (!environment) return null;
-  return <>
+  return <div className="terminal-tab-create">
+    <LaunchButton {...props} dispatcher={environment.dispatcher} />
     <button
       type="button"
       className="terminal-tab-new terminal-tab-launch"
@@ -76,5 +109,5 @@ export function TabLaunchMenu() {
         }} />
       </ActionMenu>
     )}
-  </>;
+  </div>;
 }

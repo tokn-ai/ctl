@@ -4796,6 +4796,26 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.detach).not.toHaveBeenCalled();
   });
 
+  it("opens the host chooser from + after the last tab closes and restores focus on Escape", async () => {
+    render(<TerminalPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Close remembered tab" }));
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({ tabs: [], active_tab: null }));
+    const saves = api.updateWorkspace.mock.calls.length;
+    const strip = within(screen.getByRole("navigation", { name: "Workspace tabs" }));
+    const plus = strip.getByRole("button", { name: "New shell" });
+    strip.getByRole("button", { name: "More tab options" }).focus();
+    fireEvent.click(plus);
+    const dialog = await screen.findByRole("dialog", { name: "New shell — Choose a host" });
+    expect(within(dialog).getByRole("option", { name: "Local", selected: true })).toBeTruthy();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(plus));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.updateWorkspace).toHaveBeenCalledTimes(saves);
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+  });
+
   it("keeps the reopen menu within keyboard reach after closing the last tab", async () => {
     render(<TerminalPage />);
     const tab = await screen.findByRole("tab", { name: "remembered on test", selected: true });

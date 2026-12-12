@@ -26,12 +26,47 @@ function setup(disabled?: string) {
   const execute = vi.spyOn(dispatcher, "execute");
   const keybinding = (id: string) => id === COMMAND_IDS.newShell ? shortcut : undefined;
   render(<CommandProvider value={{ dispatcher, keybinding }}>
-    <TabLaunchMenu />
+    <TabLaunchMenu empty />
     <button>Outside</button>
   </CommandProvider>);
   const trigger = screen.getByRole("button", { name: "More tab options" });
   return { trigger, user: userEvent.setup(), dispatcher, execute, commands };
 }
+
+it("chooses a host only with an empty strip and follows the current command availability", async () => {
+  const user = userEvent.setup();
+  const dispatcher = new CommandDispatcher();
+  const shell = { id: COMMAND_IDS.newShell, title: "New Shell", category: "Test", enabled: true, run: vi.fn() };
+  const tab = { id: COMMAND_IDS.newTab, title: "New Tab", category: "Test", enabled: false, run: vi.fn() };
+  dispatcher.update([shell, tab], true, vi.fn());
+  const launch = (empty: boolean, current_directory?: string) => (
+    <CommandProvider value={{ dispatcher, keybinding: () => undefined }}>
+      <TabLaunchMenu empty={empty} current_directory={current_directory} />
+    </CommandProvider>
+  );
+  const { rerender } = render(launch(true));
+  const plus = screen.getByRole<HTMLButtonElement>("button", { name: "New shell" });
+  expect(plus.title).toBe("New shell — Choose a host");
+  expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
+  act(() => dispatcher.update([shell, tab], false, vi.fn()));
+  expect(plus.disabled).toBe(true);
+  act(() => dispatcher.update([shell, tab], true, vi.fn()));
+  await user.click(plus);
+  expect(shell.run).toHaveBeenCalledOnce();
+
+  rerender(launch(false));
+  expect(screen.getByRole("button", { name: "New tab in current folder" })).toBe(plus);
+  expect(plus.hasAttribute("aria-haspopup")).toBe(false);
+  expect(plus.disabled).toBe(true);
+  await user.click(plus);
+  expect(shell.run).toHaveBeenCalledOnce();
+  expect(tab.run).not.toHaveBeenCalled();
+  rerender(launch(false, "~/project"));
+  act(() => dispatcher.update([shell, { ...tab, enabled: true }], true, vi.fn()));
+  expect(plus.title).toContain("~/project");
+  await user.click(plus);
+  expect(tab.run).toHaveBeenCalledOnce();
+});
 
 it("uses command titles and shortcuts, skips disabled actions and returns focus on Escape", async () => {
   const { user, trigger, execute } = setup(COMMAND_IDS.addExistingSession);

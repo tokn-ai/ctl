@@ -550,8 +550,10 @@ terminal shortcuts are:
 - next tab: `Cmd/Ctrl-Shift-]`
 - previous tab: `Cmd/Ctrl-Shift-[`
 
-New tabs open immediately after the session where the command was invoked,
-including when task tabs follow it. This order is saved with the workspace.
+With no tabs open, **+** opens the **New shell** host chooser.
+With a live terminal, **+** uses the focused pane’s current folder. It waits
+for that folder during tab switches. The new tab opens immediately after
+its source, including when task tabs follow it. The workspace saves this order.
 
 The close shortcut opens a quick-input confirmation with **Cancel** focused.
 Press the close shortcut again (`Cmd-E` on macOS, `Ctrl-Shift-E` on Windows/Linux)

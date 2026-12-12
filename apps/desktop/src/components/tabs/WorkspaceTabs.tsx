@@ -10,7 +10,7 @@ import { Icon } from "../ui/Icon";
 import { TerminalTabs } from "./TerminalTabs";
 
 interface WorkspaceTabsProps extends Pick<ComponentProps<typeof TerminalTabs>,
-  "tabs" | "tab_order" | "host_colors" | "shellStates" | "session_layouts" | "activeSessionKey" | "canCreate" | "attachment_states"
+  "tabs" | "tab_order" | "host_colors" | "shellStates" | "session_layouts" | "activeSessionKey" | "attachment_states"
   | "on_browse" | "on_reorder" | "pinned_tab_keys" | "on_toggle_pin" | "zoomed_session_keys" | "current_directory" | "can_rename"
 >, WorkspaceTabActionsProps {
   hosts: readonly WorkspaceHost[];
@@ -83,6 +83,5 @@ export function WorkspaceTabs({
     onSelect={(session) => execute_command(COMMAND_IDS.selectSession, { session_key: sessionKey(session) })}
     onClose={(session) => execute_command(COMMAND_IDS.disconnect, { session_key: sessionKey(session) })}
     on_rename={(session) => execute_command(COMMAND_IDS.renameSession, { session_key: sessionKey(session) })}
-    onCreate={() => execute_command(COMMAND_IDS.newTab)}
   />;
 }

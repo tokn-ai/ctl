@@ -25,7 +25,7 @@ it("keeps the local task name and run state off a saved remote tab with the same
     hosts={[{ host_id: remote.host_id, name: "Development Lab", preferred_method_id: null, connection_methods: [] }]}
     activeSessionKey={workspaceTabKey(local)}
     attachment_states={new Map()} shellStates={new Map()}
-    sidebar_visible can_switch_tab canCreate
+    sidebar_visible can_switch_tab
     palette_shortcut_label="" switch_tab_shortcut_label=""
     on_open_task={on_open_task} on_close_task={vi.fn()}
     on_browse={vi.fn()} on_toggle_sidebar={vi.fn()} execute_command={vi.fn()}

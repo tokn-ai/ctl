@@ -700,6 +700,58 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).toHaveBeenCalledTimes(connections);
   });
 
+  it("shows the active session from Commands and returns to the same terminal on Escape", async () => {
+    const user = userEvent.setup();
+    newTabWorkspace();
+    render(<TerminalPage />);
+    const tab = await screen.findByRole("tab", { name: "source on local", selected: true });
+    const pane = screen.getByText("Terminal renderer").closest(".view-pane");
+    const connections = attachment.connect.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Collapse local" }));
+    await user.click(screen.getByRole("button", { name: "Tasks" }));
+    await user.click(screen.getByRole("button", { name: "Hide sidebar" }));
+    shortcut("KeyP");
+    fireEvent.change(screen.getByRole("combobox", { name: "Search commands" }), { target: { value: "Show active session" } });
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(await screen.findByRole("button", { name: / — source$/ }));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(pane));
+    expect(screen.getByRole("tab", { selected: true })).toBe(tab);
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.detach).not.toHaveBeenCalled();
+    expect(attachment.handleInput).not.toHaveBeenCalled();
+  });
+
+  it("leaves Focus Mode for the active row with an assigned shortcut", async () => {
+    newTabWorkspace();
+    api.loadKeybindings.mockResolvedValue({
+      path: "keybindings.json", revision: null, document: { schema_version: 1, overrides: [
+        { command_id: COMMAND_IDS.showActiveSession, keybinding: { primary: false, alt: true, code: "F2" } },
+      ] },
+    });
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    fireEvent.click(screen.getByRole("button", { name: "Enter Focus Mode" }));
+    await screen.findByRole("button", { name: "Exit Focus Mode" });
+    fireEvent.keyDown(window, { code: "F2", altKey: true });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: / — source$/ }));
+    expect(screen.getByRole("button", { name: "Enter Focus Mode" })).toBeTruthy();
+  });
+
+  it("shows the interactive task row without reopening its shell", async () => {
+    interactiveTaskWorkspace();
+    render(<TerminalPage />);
+    const build = await screen.findByRole("tab", { name: "Build on Local" });
+    fireEvent.click(build);
+    await screen.findByRole("tab", { name: "Build on Local", selected: true });
+    const lookups = api.inspectKnownSessions.mock.calls.length;
+    const connections = attachment.connect.mock.calls.length;
+    nativeCommand(COMMAND_IDS.showActiveSession);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Build — interactive task" }));
+    expect(api.inspectKnownSessions).toHaveBeenCalledTimes(lookups);
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+  });
+
   it("opens Session details with a custom shortcut in Focus Mode", async () => {
     newTabWorkspace();
     api.loadKeybindings.mockResolvedValue({
@@ -4072,6 +4124,8 @@ describe("workspace-backed terminal page", () => {
     const user = userEvent.setup();
     render(<TerminalPage />);
     const tab = await screen.findByRole("tab", { selected: true });
+    nativeCommand(COMMAND_IDS.showActiveSession);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: / — remembered$/ }));
     const trigger = screen.getByRole("button", { name: "Session actions for remembered" });
     await user.click(trigger);
     await user.keyboard("{Escape}");

@@ -722,6 +722,10 @@ host goes directly to its folder picker. Escape returns to the same button.
 The **…** beside Hosts opens session and host commands, including **Add existing
 session**, **Archived sessions**, **Add host**, and **Connect host**. Use the
 same menu to show the active session, refresh sessions, or toggle compact rows.
+**Show active session** in Commands opens the Sessions sidebar and focuses
+the current shell or interactive task, even in Focus Mode. It expands the
+host and clears a filter only if it hides the row. You can assign a shortcut
+in Settings. Press **Escape** to return to the active pane or saved tab.
 The **…** menu on a remote host offers
 Connect or Disconnect, Port forwarding, and Host settings. Right-click a host
 name or focus it and press Shift+F10 to open the same menu.

@@ -488,12 +488,14 @@ describe("SessionSidebar", () => {
       expect(props.onSelect).not.toHaveBeenCalled();
     });
 
-    it("disables the action with no selection, a missing session or a closing session", () => {
+    it("disables the action without an available session row", () => {
       const props = renderHostConnection(undefined, { sessions: [session] });
       expect(locate()).toHaveProperty("disabled", true);
       props.update({ selectedSessionKey: sessionKey(secondSession) });
       expect(locate()).toHaveProperty("disabled", true);
       props.update({ selectedSessionKey: sessionKey(session), closingSessionKeys: new Set([sessionKey(session)]) });
+      expect(locate()).toHaveProperty("disabled", true);
+      props.update({ closingSessionKeys: new Set(), disconnectingSessionKey: sessionKey(session) });
       expect(locate()).toHaveProperty("disabled", true);
     });
   });

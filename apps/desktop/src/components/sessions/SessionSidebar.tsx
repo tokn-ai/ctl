@@ -1,11 +1,11 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState, type Ref } from "react";
 import { TaskSessionRow } from "./TaskSessionRow";
 import { buildSidebarSessions, sidebarTaskKey } from "../../features/sessions/sidebarSessions";
 import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
 import { readPreference, savePreference } from "../../lib/displayPreferences";
 import { displayWorkingDirectory } from "../../lib/shellState";
-import { SessionListFrame } from "./SessionListFrame";
+import { SessionListFrame, type SessionListHandle } from "./SessionListFrame";
 import { SessionRow } from "./SessionRow";
 import { useMenuShortcut } from "../ui/menuShortcut";
 import type { MenuAction } from "../ui/ActionMenu";
@@ -32,6 +32,7 @@ import {
 const compact_key = "ctmux.desktop.compact_sessions";
 
 interface SessionSidebarProps {
+  list_ref?: Ref<SessionListHandle>;
   targets: readonly ConnectionTarget[];
   hosts?: readonly WorkspaceHost[];
   host_colors?: Readonly<Record<string, string>>;
@@ -79,6 +80,7 @@ interface SessionSidebarProps {
 }
 
 export function SessionSidebar({
+  list_ref,
   targets,
   hosts = [],
   host_colors = {},
@@ -182,9 +184,10 @@ export function SessionSidebar({
 
   return (
     <SessionListFrame
+      list_ref={list_ref}
       selected_key={selectedSessionKey}
       on_return_to_tab={on_return_to_tab}
-      reveal={selection && selectedSessionKey && !closingSessionKeys.has(selectedSessionKey) ? {
+      reveal={selection && selectedSessionKey && selectedSessionKey !== disconnectingSessionKey && !closingSessionKeys.has(selectedSessionKey) ? {
         clear_filter: selection.filtered_out, expand: expandSelection,
       } : undefined}
       compact={compact}

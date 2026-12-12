@@ -124,7 +124,9 @@ describe("configurable command keymap", () => {
   });
 
   it.each(["macos", "other"] as const)("lets users assign unbound view shortcuts on %s", (platform) => {
-    for (const id of [COMMAND_IDS.nextUnseenTab, COMMAND_IDS.toggleFocusMode, COMMAND_IDS.sessionDetails]) {
+    for (const id of [
+      COMMAND_IDS.nextUnseenTab, COMMAND_IDS.toggleFocusMode, COMMAND_IDS.sessionDetails, COMMAND_IDS.showActiveSession,
+    ]) {
       expect(defaultKeybindings(platform).has(id)).toBe(false);
       const settings = document(id, "Alt+F2");
       expect(resolveKeymap(settings, platform).get(id)).toEqual(parseKeybinding("Alt+F2"));

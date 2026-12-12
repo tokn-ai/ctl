@@ -1,11 +1,16 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { SessionListHeader, type SessionListActions } from "./SessionListHeader";
 import { handleSessionFilterKeys, SessionFilter } from "./SessionFilter";
 import { useSessionListScroll } from "./useSessionListScroll";
 import "./SessionListFrame.css";
 
+export interface SessionListHandle {
+  showActiveSession?: () => void;
+}
+
 interface Props {
+  list_ref?: Ref<SessionListHandle>;
   actions: SessionListActions;
   children: ReactNode;
   query: string;
@@ -19,7 +24,7 @@ interface Props {
 }
 
 export function SessionListFrame({
-  actions, children, query, selected_key, active_row, on_query, compact, on_compact, reveal, on_return_to_tab,
+  actions, children, query, selected_key, active_row, on_query, compact, on_compact, reveal, on_return_to_tab, list_ref,
 }: Props) {
   const { t } = useLocale();
   const list_id = useId();
@@ -72,6 +77,16 @@ export function SessionListFrame({
     else trigger.current?.focus();
   }
 
+  const showActiveSession = reveal && (() => {
+    search_origin.current = null;
+    if (reveal.clear_filter) {
+      setOpen(false);
+      change("");
+    }
+    reveal.expand();
+    requestFocus({ kind: "active" });
+  });
+  useImperativeHandle(list_ref, () => ({ showActiveSession }));
   const reveal_label = t(reveal?.clear_filter ? "sidebar.reveal_filtered" : "sidebar.reveal");
   return (
     <aside className="session-sidebar" aria-label={t("sidebar.sessions_panel")} onKeyDown={(event) => handleSessionFilterKeys(event, {
@@ -90,15 +105,7 @@ export function SessionListFrame({
             else setOpen(true);
           }}
           reveal_label={reveal_label}
-          on_reveal={reveal && (() => {
-            search_origin.current = null;
-            if (reveal.clear_filter) {
-              setOpen(false);
-              change("");
-            }
-            reveal.expand();
-            requestFocus({ kind: "active" });
-          })}
+          on_reveal={showActiveSession}
           compact={compact}
           filtering={filtering}
           on_compact={() => {

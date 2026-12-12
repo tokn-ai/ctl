@@ -54,6 +54,7 @@ import { isHostRouteStep } from "../features/workspace/sshRoute";
 import { CommandPalette } from "../components/commands/CommandPalette";
 import { ArchiveBrowser } from "../components/sessions/ArchiveBrowser";
 import { SessionSidebar } from "../components/sessions/SessionSidebar";
+import type { SessionListHandle } from "../components/sessions/SessionListFrame";
 import type { MenuAction } from "../components/ui/ActionMenu";
 import { directoryDraftKey, sessionFolder } from "../features/sessions/shellFolders";
 import { StatusBar } from "../components/status/StatusBar";
@@ -344,6 +345,7 @@ function TerminalWorkbench() {
   const [component_update_context, setComponentUpdateContext] = useState<ComponentUpdateContext | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const session_details = useRef<ControlPopoverHandle>(null);
+  const session_list = useRef<SessionListHandle>(null);
   const [recent_tabs_open, setRecentTabsOpen] = useState(false);
   const [pane_picker_origin, setPanePickerOrigin] = useState<string | null>(null);
   const [recent_tab_keys, setRecentTabKeys] = useState<readonly string[]>([]);
@@ -1822,6 +1824,30 @@ function TerminalWorkbench() {
     focusTerminalAfterRun: false,
     run: () => session_details.current?.open(resumeActivePane),
   });
+  const has_active_row = taskWorkspace.active
+    ? !!taskWorkspace.activeTask && !!interactiveSessionId(taskWorkspace.activeTask)
+    : !!activeTab && !(activeTab.target.kind === "local" && managed_session_ids.has(activeTab.session_id)) &&
+      sessions.some((session) => sessionKey(session) === activeTabKey);
+  addCommands({
+    id: COMMAND_IDS.showActiveSession,
+    title: message("sidebar.reveal"),
+    category: message("command.category_view"),
+    keywords: ["sidebar", "host", "locate", "task"],
+    enabled: !utility_page && canChangeWorkspaceTabs() && has_active_row && !!activeTabKey &&
+      !closingSessionKeys.has(activeTabKey) && disconnectingSessionKey !== activeTabKey,
+    disabledReason: t("command.no_active_session"),
+    keybinding: keybindings.bindings.get(COMMAND_IDS.showActiveSession),
+    focusTerminalAfterRun: false,
+    run: () => {
+      const reveal = session_list.current?.showActiveSession;
+      if (!reveal) return;
+      setPaneFocusRequest(null);
+      setFocusRequested(false);
+      setSidebarVisible(true);
+      if (workspace.sidebar_view !== "sessions") workspace.update("sidebar_view", "sessions");
+      reveal();
+    },
+  });
   addCommands({
     id: COMMAND_IDS.switchTab,
     category: message("command.category_view"),
@@ -2381,6 +2407,7 @@ function TerminalWorkbench() {
               running_task_count={taskWorkspace.tasks.filter((task) => !!task.active_run).length}
               sessions={
                 <SessionSidebar
+                  list_ref={session_list}
                   on_archives={() => dispatcher.execute(COMMAND_IDS.showArchives)}
                   targets={sidebarTargets}
                   hosts={workspace.hosts}

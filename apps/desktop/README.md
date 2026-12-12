@@ -700,6 +700,8 @@ unavailable until their components are updated. See the
 [file-service proposal](../../docs/proposals/0019-file-service-previews.md).
 
 The workbench keeps a collapsible host/session tree beside compact terminal tabs.
+A short line beside a session or task marks an open background tab. The
+selected row has a full-height line. A dot indicates unseen output.
 Middle-click a tab or its row in Sessions to close the tab. You can also choose
 **Close tab** from the right-click menu (**Shift+F10**). Closing a background
 tab leaves the current terminal selected. The session or task keeps running

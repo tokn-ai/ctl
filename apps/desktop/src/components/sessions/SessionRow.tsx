@@ -118,6 +118,8 @@ export function SessionRow({
     ? ` · ${session.terminal_size.columns}×${session.terminal_size.rows}`
     : "";
   const output_hint = unseen_output ? t("tabs.unseen_output") : undefined;
+  const tab_status = tab_open ? t("sidebar.tab_open") : undefined;
+  const close_hint = tab_open && !busy ? t("sidebar.middle_click_close") : undefined;
   const details_title = [
     compact ? directory : null,
     saved ? `${status}${dimensions}` : t("sidebar.observed_status", {
@@ -127,9 +129,11 @@ export function SessionRow({
     attachment?.message ? formatText(attachment.message) : null,
     observation_title,
     output_hint,
+    tab_status,
+    close_hint,
   ].filter(Boolean).join("\n");
   const description = [
-    sessionIconLabel(shell_state?.shell_type, layout, locale), status, output_hint, saved_hint, observation_title,
+    sessionIconLabel(shell_state?.shell_type, layout, locale), status, tab_status, output_hint, saved_hint, observation_title,
   ].filter(Boolean).join(" · ");
 
   function sessionActions(): MenuAction[] {
@@ -173,6 +177,7 @@ export function SessionRow({
     <div
       className={`session-row ${selected ? "active" : ""}`}
       data-compact={compact ? (attached ? "attached" : "observed") : undefined}
+      data-tab-open={tab_open || undefined}
       data-unseen-output={unseen_output || undefined}
       ref={selected ? active_row : undefined}
     >
@@ -200,7 +205,7 @@ export function SessionRow({
         aria-current={selected ? "true" : undefined}
         aria-label={t("sidebar.session_label", { title: full_title, name: session.name })}
         aria-description={description}
-        title={[full_title, output_hint].filter(Boolean).join("\n")}
+        title={[full_title, output_hint, tab_status, close_hint].filter(Boolean).join("\n")}
       >
         <span aria-label={status} title={details_title}>
           <SessionIcon shell_type={shell_state?.shell_type} layout={layout} class_name="session-icon" />

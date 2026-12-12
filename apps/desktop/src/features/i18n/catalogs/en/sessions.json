@@ -483,6 +483,8 @@
   "sidebar.session_actions": "Session actions for {name}",
   "sidebar.open_tab": "Open tab",
   "sidebar.open_tab_hint": "Connect to this session",
+  "sidebar.tab_open": "Tab is open",
+  "sidebar.middle_click_close": "Middle-click to close the tab",
   "sidebar.remove_ended_hint": "Clears the saved entry",
   "sidebar.remove_session": "Remove from workspace…",
   "sidebar.remove_session_hint": "Keeps running on the host",

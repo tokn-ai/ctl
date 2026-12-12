@@ -197,6 +197,18 @@
   grid-template-rows: minmax(24px, auto) minmax(22px, auto);
 }
 
+/* Echo the selected row's full-height line. Keep the output dot independent. */
+.session-list .session-row[data-tab-open]:not(.active)::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: calc(50% - 6px);
+  height: 12px;
+  border-inline-start: 2px solid var(--muted);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
 .session-list .session-select {
   grid-area: 1 / 1 / -1 / -1;
   grid-template-columns: subgrid;

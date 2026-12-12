@@ -32,6 +32,8 @@ export function TaskSessionRow({
   if (!run) return null;
   const { name } = task.definition;
   const output_hint = unseen ? t("tabs.unseen_output") : undefined;
+  const tab_status = tab_open ? t("sidebar.tab_open") : undefined;
+  const close_hint = tab_open && on_close_tab ? t("sidebar.middle_click_close") : undefined;
 
   function actions(): MenuAction[] {
     return [
@@ -51,6 +53,7 @@ export function TaskSessionRow({
   return (
     <div
       className={`session-row task-session-row ${selected ? "active" : ""}`}
+      data-tab-open={tab_open || undefined}
       data-unseen-output={unseen || undefined}
       ref={selected ? active_row : undefined}
     >
@@ -65,8 +68,8 @@ export function TaskSessionRow({
         aria-keyshortcuts="Shift+F10"
         aria-current={selected ? "true" : undefined}
         aria-label={t("sidebar.interactive_task", { name })}
-        aria-description={output_hint}
-        title={[name, output_hint].filter(Boolean).join("\n")}
+        aria-description={[tab_status, output_hint].filter(Boolean).join(" · ") || undefined}
+        title={[name, output_hint, tab_status, close_hint].filter(Boolean).join("\n")}
       >
         <Icon name="tasks" class_name="session-icon" />
         <span className="session-copy">

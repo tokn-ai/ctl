@@ -1649,6 +1649,34 @@ describe("SessionSidebar", () => {
       expect(props.onSelect).toHaveBeenCalledExactlyOnceWith(session);
     });
 
+    it("marks open shell and task tabs independently of unseen output and attachment", () => {
+      const key = sessionKey(session);
+      const task_key = "task:local:task-1";
+      const props = renderHostConnection(undefined, {
+        sessions: [session, secondSession], selectedSessionKey: sessionKey(secondSession),
+        openTabKeys: new Set([key, task_key, sessionKey(secondSession)]),
+        unseen_output_keys: new Set([key, task_key]),
+        interactiveTasks: [interactiveTask()], onCloseTaskTab: vi.fn(),
+      });
+      const shell = screen.getByRole("button", { name: "Shell — first" });
+      const task = screen.getByRole("button", { name: "Dev server — interactive task" });
+      for (const row of [shell, task]) {
+        expect(row.closest("[data-tab-open]")).toBeTruthy();
+        expect(row.getAttribute("aria-description")).toContain("Tab is open");
+        expect(row.getAttribute("aria-description")).toContain("Unseen output");
+        expect(row.title).toContain("Middle-click to close the tab");
+      }
+      props.update({ disconnectingSessionKey: key, onCloseTaskTab: undefined });
+      for (const row of [shell, task]) expect(row.title).not.toContain("Middle-click");
+      props.update({ openTabKeys: new Set([sessionKey(secondSession)]), unseen_output_keys: new Set() });
+      for (const row of [shell, task]) {
+        expect(row.isConnected).toBe(true);
+        expect(row.closest("[data-tab-open]")).toBeNull();
+        expect(row.getAttribute("aria-description") ?? "").not.toContain("Tab is open");
+        expect(row.title).not.toContain("Middle-click");
+      }
+    });
+
     it("only closes an available tab on a completed middle click on its row", () => {
       const key = sessionKey(session);
       const task_key = "task:local:task-1";

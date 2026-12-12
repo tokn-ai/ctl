@@ -202,11 +202,6 @@
   }
 }
 
-/* A long session name can otherwise leave no space for a matching command. */
-.session-title:has(.session-activity .search-match) strong {
-  max-width: 50%;
-}
-
 .session-activity:has(.search-match) {
   display: flex;
   gap: 4px;

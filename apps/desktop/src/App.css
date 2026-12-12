@@ -372,14 +372,14 @@ button:disabled {
   white-space: nowrap;
 }
 
+/* Give each title part up to its natural width. A short name or command
+   then leaves all spare space for the longer one, and two long parts share it. */
 .session-title {
-  display: flex;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, max-content);
+  align-items: center;
   gap: 4px;
-}
-
-.session-title strong {
-  flex-shrink: 0;
-  max-width: 100%;
 }
 
 .session-activity {

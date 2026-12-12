@@ -160,10 +160,7 @@
 
 .terminal-tab-title,
 .terminal-tab-detail {
-  display: flex;
   min-width: 0;
-  align-items: center;
-  gap: 4px;
   overflow: hidden;
   white-space: nowrap;
 }
@@ -178,12 +175,14 @@
 }
 
 .terminal-tab-pin {
-  flex: none;
   color: var(--accent-strong);
   stroke-width: 2;
 }
 
 .terminal-tab-detail {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   color: var(--muted);
   font-size: 11px;
   line-height: 13px;
@@ -200,10 +199,6 @@
 .terminal-tab-host {
   color: var(--host-color);
   opacity: 0.86;
-}
-
-.terminal-tab-title > .terminal-tab-command {
-  flex-shrink: 2;
 }
 
 .terminal-tab-status {
@@ -259,7 +254,6 @@
 }
 
 .terminal-tab-separator {
-  flex-shrink: 0;
   color: var(--muted);
 }
 

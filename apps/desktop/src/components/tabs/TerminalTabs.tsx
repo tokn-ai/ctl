@@ -132,7 +132,7 @@ function WorkspaceTab({
           {shortcut?.hint && <span className="terminal-tab-shortcut" aria-hidden="true">{shortcut.hint}</span>}
         </span>
         <span className="terminal-tab-copy">
-          <span className="terminal-tab-title">
+          <span className="terminal-tab-title session-title">
             {pinned ? <Icon name="pin" size={13} class_name="terminal-tab-pin" /> : null}
             {children}
           </span>

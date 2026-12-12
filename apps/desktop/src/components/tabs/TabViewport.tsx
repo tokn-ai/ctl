@@ -45,10 +45,12 @@ function scrollTabs(list: HTMLElement, direction: -1 | 1) {
   let distance = list.clientWidth;
   for (let tab = forward ? list.firstElementChild : list.lastElementChild; tab;
     tab = forward ? tab.nextElementSibling : tab.previousElementSibling) {
-    const { left, right } = tab.getBoundingClientRect();
+    const { left, right, width } = tab.getBoundingClientRect();
     const clipped = forward ? right - bounds.right : bounds.left - left;
     if (clipped <= 0.5) continue;
-    distance = Math.min(distance, Math.ceil(clipped));
+    // Include the gutter when the next tab fits in one step. Keep paging
+    // through an oversized tab so none of its contents are skipped.
+    distance = width <= bounds.width ? Math.ceil(clipped) : Math.min(distance, Math.ceil(clipped));
     break;
   }
   list.scrollLeft = Math.max(0, Math.min(max, list.scrollLeft + direction * distance));

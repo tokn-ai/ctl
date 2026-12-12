@@ -97,6 +97,7 @@ describe("TerminalTabs", () => {
     expect(title.getByText(name)).toBeTruthy();
     expect(title.getByText(activity)).toBeTruthy();
     expect(tab.title).toContain(running_command);
+    expect(tab.title).toContain("Saved");
   });
 
   it("shows just the folder name and keeps the full home-relative path in the tab description", () => {
@@ -244,8 +245,9 @@ describe("TerminalTabs", () => {
     const accents = [...markup.matchAll(/style="--host-color:([^"]+)"/g)].map((match) => match[1]);
     expect(accents).toEqual(["#ffffff", host_colors?.["build-server"] ?? hostIdColor("build-server"), host_colors?.["build-server"] ?? hostIdColor("build-server")]);
     expect(markup).toContain('aria-label="remote-shell on Build"');
-    expect(markup).toContain('title="remote-shell · Build"');
+    expect(markup).toContain('title="remote-shell · Build\nSaved"');
     expect(markup).toContain('aria-label="Compile on Build"');
+    expect(markup).toContain('title="Compile · Build\nrunning"');
     expect(markup).toContain('class="task-state-dot running"');
   });
 
@@ -635,6 +637,25 @@ describe("tab reordering", () => {
     resize(249);
     resized();
     expect(screen.queryByRole("button", { name: /^Scroll tabs/ })).toBeNull();
+  });
+
+  it("shows the entire next tab in one step when a tab fills the viewport", () => {
+    const { resized } = observeTabResize();
+    const { list, first_tab, task_tab, select, browse } = renderReorderable(100);
+    // Each 100px tab is separated by a 3px gutter.
+    Object.defineProperty(list, "scrollWidth", { value: 306 });
+    for (const [index, tab] of [...list.children].entries()) {
+      vi.mocked(tab.getBoundingClientRect).mockImplementation(() => new DOMRect(index * 103 - list.scrollLeft, 0, 100, 40));
+    }
+    resized();
+    fireEvent.click(screen.getByRole("button", { name: "Scroll tabs right" }));
+    expect(task_tab.parentElement!.getBoundingClientRect().right).toBe(100);
+    fireEvent.click(screen.getByRole("button", { name: "Scroll tabs right" }));
+    fireEvent.click(screen.getByRole("button", { name: "Scroll tabs left" }));
+    expect(task_tab.parentElement!.getBoundingClientRect().left).toBe(0);
+    expect(screen.getByRole("tab", { selected: true })).toBe(first_tab);
+    expect(select).not.toHaveBeenCalled();
+    expect(browse).not.toHaveBeenCalled();
   });
 
   it("pans across oversized tabs without skipping any part of the strip or getting stuck", () => {

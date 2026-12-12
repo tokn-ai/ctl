@@ -112,7 +112,7 @@ function WorkspaceTab({
         aria-expanded={on_actions ? actions_open : undefined}
         aria-keyshortcuts={shortcuts.filter(Boolean).join(" ") || undefined}
         data-attachment-status={attachment_status}
-        title={[tooltip, title_context, pin_status, output_status].filter(Boolean).join("\n")}
+        title={[tooltip, status_label, title_context, pin_status, output_status].filter(Boolean).join("\n")}
         onClick={on_select}
         onContextMenu={on_actions ? (event) => {
           event.preventDefault();

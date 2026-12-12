@@ -93,6 +93,7 @@ export function QuickInput({
         enabled:
           mode.kind !== "progress" &&
           (mode.kind !== "confirm" || !mode.disabled) &&
+          (mode.kind !== "input" || !mode.submit_disabled) &&
           (mode.kind !== "pick" || enabledChoices.length > 0),
         run: (args) => {
           const value =

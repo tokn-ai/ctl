@@ -33,3 +33,63 @@
   margin-top: 6px;
   font-size: 12px;
 }
+
+form:has(> .session-rename-hint) .command-palette-input-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 8px 12px;
+  border: 0;
+}
+
+form:has(> .session-rename-hint) .command-palette-input-row > span {
+  display: none;
+}
+
+form:has(> .session-rename-hint) input {
+  padding: 8px 10px;
+  background: var(--surface-0);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+
+form:has(> .session-rename-hint) input:focus {
+  border-color: var(--muted);
+}
+
+form:has(> .session-rename-hint) input[aria-invalid="true"] {
+  border-color: var(--warning);
+}
+
+form:has(> .session-rename-hint) button {
+  min-height: 34px;
+  padding-inline: 14px;
+  border-radius: 5px;
+}
+
+form:has(> .session-rename-hint) button:enabled {
+  color: white;
+  background: var(--accent);
+}
+
+form:has(> .session-rename-hint) button:enabled:hover {
+  filter: brightness(1.14);
+}
+
+.session-rename-hint {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 12px 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.session-rename-hint[data-invalid] {
+  color: var(--warning);
+}
+
+.session-rename-hint > :last-child {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}

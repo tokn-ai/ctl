@@ -1,10 +1,21 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { SessionSummary } from "../../lib/types";
 import { errorCode, localizedErrorText } from "../../lib/errors";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { QuickInput } from "../commands/QuickInput";
 import { SessionActionTarget } from "./SessionActionDialog";
+
+const NAME_LIMIT = 64;
+
+// ctmuxd validates bytes. Each allowed character is a single ASCII byte.
+function nameIssue(name: string) {
+  if (!name) return "session.rename_empty";
+  if (/\s/.test(name)) return "session.rename_spaces";
+  if (/[^a-zA-Z0-9._-]/.test(name)) return "session.rename_invalid_name";
+  if (name.length > NAME_LIMIT) return "session.rename_too_long";
+  return null;
+}
 
 function renameError(error: unknown): DisplayText {
   switch (errorCode(error)) {
@@ -27,19 +38,13 @@ export function RenameSessionDialog({ session, on_rename, on_close }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<DisplayText | null>(null);
   const in_flight = useRef(false);
+  const hint_id = useId();
+  const name = draft.trim();
+  const unchanged = name === session.name;
+  const issue = unchanged ? null : nameIssue(name);
 
-  async function rename(value: string) {
-    if (in_flight.current) return;
-    const name = value.trim();
-    // The daemon validates bytes. All accepted characters are single-byte ASCII.
-    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(name)) {
-      setError(message("session.rename_invalid_name"));
-      return;
-    }
-    if (name === session.name) {
-      on_close();
-      return;
-    }
+  async function rename() {
+    if (in_flight.current || issue || unchanged) return;
     setDraft(name);
     setError(null);
     in_flight.current = true;
@@ -57,17 +62,28 @@ export function RenameSessionDialog({ session, on_rename, on_close }: {
 
   return <QuickInput
     title={t("command.rename_session")}
-    description={<SessionActionTarget session={session} />}
+    description={<>
+      <SessionActionTarget session={session} />
+      {t("session.rename_shared")}
+    </>}
     mode={busy
       ? { kind: "progress", message: t("session.renaming") }
       : {
         kind: "input", label: t("session.rename_name"), initial_value: draft,
-        select_initial: true, submit_label: t("session.rename_action"),
+        select_initial: true, placeholder: t("session.rename_name"), submit_label: t("session.rename_action"),
+        submit_disabled: unchanged || !!issue, invalid: !!issue, described_by: hint_id,
+        additional_field: <div id={hint_id} className="session-rename-hint" data-invalid={!!issue || undefined}>
+          <span aria-live="polite">{t(issue ?? "session.rename_format")}</span>
+          <span>{Array.from(name).length} / {NAME_LIMIT}</span>
+        </div>,
       }}
     error={error && formatText(error)}
     cancel_disabled={busy}
     onSubmit={rename}
-    onChange={() => setError(null)}
+    onChange={(value) => {
+      setDraft(value);
+      setError(null);
+    }}
     onCancel={on_close}
   />;
 }

@@ -32,6 +32,7 @@ import type {
 } from "../lib/types";
 import { projectedHostId, tailscaleHostId, restoreWorkspace } from "../features/workspace/workspaceModel";
 import { TerminalPage } from "./TerminalPage";
+import { NUMBERED_TAB_COMMAND_IDS } from "../features/commands/commandIds";
 import { detectShortcutPlatform } from "../features/commands/keybindings";
 import { COMMAND_IDS } from "../features/commands/terminalCommands";
 import { NATIVE_COMMAND_EVENT } from "../features/commands/useNativeCommandEvents";
@@ -1264,6 +1265,118 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
     expect(attachment.reconnect).toHaveBeenCalledTimes(recovery_count);
     expect(screen.queryByRole("dialog", { name: "Switch tab" })).toBeNull();
+  });
+
+  it("uses the visible pinned order for numbered native tab commands and follows moved tasks", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const { background_key } = sshTabsWithTask();
+    const [first, second, third] = NUMBERED_TAB_COMMAND_IDS;
+    render(<TerminalPage />);
+    const task = await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    const saved = screen.getByRole("tab", { name: "remembered on test" });
+    const background = screen.getByRole("tab", { name: "background on unused" });
+    expect(screen.getAllByRole("tab")).toEqual([saved, task, background]);
+    await waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
+      expect.objectContaining({ command_id: first, enabled: true, keybinding: expect.objectContaining({ code: "Digit1", primary: true }) }),
+    ]), expect.anything()));
+    expect(api.syncCommandMenu.mock.lastCall?.[0]).not.toContainEqual(
+      expect.objectContaining({ command_id: NUMBERED_TAB_COMMAND_IDS[8] }),
+    );
+
+    // AppKit owns Command-modified keys in the native macOS app.
+    shortcut("Digit1", false);
+    expect(screen.getByRole("tab", { selected: true })).toBe(task);
+    nativeCommand(first);
+    await waitFor(() => expect(document.activeElement).toBe(saved));
+    expect(screen.getByRole("tab", { selected: true })).toBe(saved);
+    expect(screen.getByRole("region", { name: "remembered" })).toBeTruthy();
+    nativeCommand(third);
+    expect(screen.getByRole("tab", { selected: true })).toBe(background);
+    expect(attachment.selectExisting).toHaveBeenCalledWith(background_key);
+
+    nativeCommand(second);
+    await waitFor(() => expect(document.activeElement).toBe(task));
+    expect(screen.getByRole("tab", { selected: true })).toBe(task);
+    nativeCommand(COMMAND_IDS.moveTabRight);
+    await waitFor(() => expect(screen.getAllByRole("tab")).toEqual([saved, background, task]));
+    nativeCommand(second);
+    expect(screen.getByRole("tab", { selected: true })).toBe(background);
+    expect(attachment.selectExisting).toHaveBeenLastCalledWith(background_key);
+    expectNoSshActivation();
+  });
+
+  it("returns from About to the selected tab by number and ignores an absent ninth tab", async () => {
+    sshTabsWithTask();
+    render(<TerminalPage />);
+    const task = await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    nativeCommand(COMMAND_IDS.about);
+    const about = await screen.findByRole("heading", { name: "About ctmux" });
+    nativeCommand(NUMBERED_TAB_COMMAND_IDS[8]);
+    expect(screen.getByRole("heading", { name: "About ctmux" })).toBe(about);
+    expect(attachment.selectExisting).not.toHaveBeenCalled();
+    nativeCommand(NUMBERED_TAB_COMMAND_IDS[1]);
+    await waitFor(() => expect(document.activeElement).toBe(task));
+    expect(screen.queryByRole("heading", { name: "About ctmux" })).toBeNull();
+    expect(screen.getByRole("tab", { selected: true })).toBe(task);
+    expectNoSshActivation();
+  });
+
+  it("shows the assigned position keys while the matching modifiers are held and clears them on blur", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    sshTabsWithTask();
+    api.loadKeybindings.mockResolvedValue({
+      path: "keybindings.json", revision: null, document: { schema_version: 1, overrides: [
+        { command_id: NUMBERED_TAB_COMMAND_IDS[1], keybinding: null },
+        { command_id: NUMBERED_TAB_COMMAND_IDS[2], keybinding: { primary: false, alt: true, code: "KeyG" } },
+      ] },
+    });
+    render(<TerminalPage />);
+    const task = await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    const saved = screen.getByRole("tab", { name: "remembered on test" });
+    const background = screen.getByRole("tab", { name: "background on unused" });
+    await waitFor(() => expect(saved.title).toContain("⌘1"));
+    expect(saved.getAttribute("aria-keyshortcuts")).toContain("Meta+1");
+    expect(task.title).not.toContain("⌘2");
+    expect(background.title).toContain("⌥G");
+    expect(background.getAttribute("aria-keyshortcuts")).toContain("Alt+G");
+    const hints = () => [...document.querySelectorAll(".terminal-tab-shortcut")].map((node) => node.textContent);
+    expect(hints()).toEqual([]);
+    fireEvent.keyDown(window, { key: "Meta", metaKey: true });
+    expect(hints()).toEqual(["1"]);
+    fireEvent.keyUp(window, { key: "Meta" });
+    expect(hints()).toEqual([]);
+    fireEvent.keyDown(window, { key: "Alt", altKey: true });
+    expect(hints()).toEqual(["G"]);
+    fireEvent.blur(window);
+    expect(hints()).toEqual([]);
+    expectNoSshActivation();
+  });
+
+  it.each([
+    { platform: "MacIntel", shift: false },
+    { platform: "Linux", shift: true },
+  ])("limits numbered tab shortcuts to the workspace on $platform", async ({ platform, shift }) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    sshTabsWithTask();
+    render(<TerminalPage />);
+    const task = await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    shortcut("Digit1", !shift);
+    expect(screen.getByRole("tab", { selected: true })).toBe(task);
+    const modifiers = { ctrlKey: platform === "Linux", metaKey: platform === "MacIntel", shiftKey: shift };
+    expect(fireEvent.keyDown(task, { code: "Digit9", ...modifiers })).toBe(true);
+    shortcut("KeyO");
+    const query = await screen.findByRole("combobox", { name: "Find a tab" });
+    fireEvent.keyDown(query, { code: "Digit1", ...modifiers });
+    nativeCommand(NUMBERED_TAB_COMMAND_IDS[2]);
+    expect(task.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(query);
+    expect(attachment.selectExisting).not.toHaveBeenCalled();
+    fireEvent.keyDown(query, { key: "Escape", code: "Escape" });
+    expect(fireEvent.keyDown(task, { code: "Digit1", ...modifiers })).toBe(false);
+    const saved = await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    await waitFor(() => expect(document.activeElement).toBe(saved));
+    expectNoSshActivation();
   });
 
   it("browses saved SSH tabs with Previous Tab and Next Tab until Connect host is requested", async () => {

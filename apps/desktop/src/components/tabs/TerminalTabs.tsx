@@ -9,6 +9,7 @@ import { sessionKey, targetKey, targetLabel } from "../../features/targets/targe
 import { hostColor, hostIdColor } from "../../features/workspace/hostColor";
 import { SessionIcon, sessionIconLabel } from "../sessions/SessionIcon";
 import { Icon } from "../ui/Icon";
+import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
 import "../ui/controlPopover.css";
 import "./TerminalTabs.css";
 
@@ -47,6 +48,7 @@ interface TerminalTabsProps {
 
 interface WorkspaceTabProps {
   tab_key: string;
+  shortcut?: TabShortcut;
   active: boolean;
   title: string;
   host: string;
@@ -73,12 +75,14 @@ interface WorkspaceTabProps {
 }
 
 function WorkspaceTab({
-  tab_key, active, title, host, host_label, host_color, status_label, pinned, unseen_output, attachment_status, description, directory, title_context,
+  tab_key, shortcut, active, title, host, host_label, host_color, status_label, pinned, unseen_output, attachment_status, description, directory, title_context,
   close_label, close_hint, icon, children,
   on_select, on_close, on_actions, actions_open, reorderable, dragging, drop_placement,
 }: WorkspaceTabProps) {
   const { t } = useLocale();
   const hint = t("tabs.title", { title, host });
+  const tooltip = shortcut ? t("tabs.switcher_shortcut", { title: hint, shortcut: shortcut.label }) : hint;
+  const shortcuts = [shortcut?.aria, on_actions && "Shift+F10", reorderable && "Shift+ArrowLeft Shift+ArrowRight"];
   const pin_status = pinned ? t("tabs.pinned") : null;
   const output_status = unseen_output ? t("tabs.unseen_output") : null;
   return (
@@ -100,9 +104,9 @@ function WorkspaceTab({
         aria-description={[description, status_label, pin_status, output_status, title_context].filter(Boolean).join(" · ")}
         aria-haspopup={on_actions ? "menu" : undefined}
         aria-expanded={on_actions ? actions_open : undefined}
-        aria-keyshortcuts={reorderable ? "Shift+F10 Shift+ArrowLeft Shift+ArrowRight" : on_actions ? "Shift+F10" : undefined}
+        aria-keyshortcuts={shortcuts.filter(Boolean).join(" ") || undefined}
         data-attachment-status={attachment_status}
-        title={[hint, title_context, pin_status, output_status].filter(Boolean).join("\n")}
+        title={[tooltip, title_context, pin_status, output_status].filter(Boolean).join("\n")}
         onClick={on_select}
         onContextMenu={on_actions ? (event) => {
           event.preventDefault();
@@ -115,7 +119,10 @@ function WorkspaceTab({
           }
         } : undefined}
       >
-        {icon}
+        <span className="terminal-tab-symbol">
+          {icon}
+          {shortcut?.hint && <span className="terminal-tab-shortcut" aria-hidden="true">{shortcut.hint}</span>}
+        </span>
         <span className="terminal-tab-copy">
           <span className="terminal-tab-title">
             {pinned ? <Icon name="pin" size={13} class_name="terminal-tab-pin" /> : null}
@@ -423,6 +430,8 @@ export function TerminalTabs({
     return { tab, key, host_key: targetKey(tab.target), shell_state, name, directory, command, title_context };
   });
   const directories = tabDirectoryLabels(titles);
+  const ordered_keys = renderedTabOrder(tab_order, [...titles.map(({ key }) => key), ...extra_tabs.map((tab) => tab.tab_key)], pinned_tab_keys);
+  const shortcuts = useTabShortcuts(ordered_keys);
   const terminalNodes = titles.map(({ tab, key, host_key, shell_state, name, command, title_context }, index) => {
     const host_id = tab.target.kind === "local" ? "local" : tab.target.host_id ?? host_key;
     const layout = session_layouts?.get(key);
@@ -435,6 +444,7 @@ export function TerminalTabs({
         <WorkspaceTab
           key={key}
           tab_key={key}
+          shortcut={shortcuts.get(key)}
           active={key === activeSessionKey}
           title={name}
           host={targetLabel(tab.target, locale)}
@@ -483,6 +493,7 @@ export function TerminalTabs({
         <WorkspaceTab
           key={tab.tab_key}
           tab_key={tab.tab_key}
+          shortcut={shortcuts.get(tab.tab_key)}
           active={tab.tab_key === activeSessionKey}
           title={tab.title}
           host={tab.host}
@@ -505,7 +516,6 @@ export function TerminalTabs({
     };
   });
   const by_key = new Map([...terminalNodes, ...extraNodes].map((tab) => [tab.tab_key, tab]));
-  const ordered_keys = renderedTabOrder(tab_order, [...by_key.keys()], pinned_tab_keys);
   const selected_index = activeSessionKey === null ? -1 : ordered_keys.indexOf(activeSessionKey);
   const action_tab = actions && by_key.get(actions.tab_key);
   const move_left = action_tab && tabMovePlacement(ordered_keys, action_tab.tab_key, -1, pinned_tab_keys);

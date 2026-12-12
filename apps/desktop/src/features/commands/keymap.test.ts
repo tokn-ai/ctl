@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { COMMAND_IDS, QUICK_INPUT_IDS } from "./commandIds";
+import { COMMAND_IDS, NUMBERED_TAB_COMMAND_IDS, QUICK_INPUT_IDS } from "./commandIds";
+import { resolvePrefix } from "./prefixKeymap";
 import {
   defaultKeybindings,
   editableKeybinding,
@@ -116,6 +117,34 @@ describe("configurable command keymap", () => {
     expect(bindings.has(COMMAND_IDS.switchTab)).toBe(false);
     settings.overrides.push(...document(COMMAND_IDS.switchTab, "Primary+Shift+O").overrides);
     expect(() => resolveKeymap(settings, "macos")).toThrow(/already assigned/);
+  });
+
+  it.each(["macos", "other"] as const)("assigns the nine tab positions to the number row on %s", (platform) => {
+    const bindings = resolveKeymap(EMPTY_KEYBINDINGS, platform);
+    NUMBERED_TAB_COMMAND_IDS.forEach((id, index) => {
+      expect(bindings.get(id)).toEqual({ code: `Digit${index + 1}`, primary: true, shift: platform === "other" });
+    });
+  });
+
+  it.each(["macos", "other"] as const)("keeps custom shortcuts and prefix actions when loading tab defaults on %s", (platform) => {
+    const modifier = platform === "macos" ? "Primary" : "Primary+Shift";
+    const settings = document(COMMAND_IDS.focus, `${modifier}+2`);
+    settings.prefix = { key: "Ctrl+A", bindings: [{ command_id: "pane.zoom", key: "3" }] };
+    settings.overrides.push(...document("tab.select_1", `${modifier}+4`).overrides);
+    settings.overrides.push(...document("tab.select_9", "").overrides);
+    const bindings = resolveKeymap(settings, platform);
+    expect(bindings.get(COMMAND_IDS.focus)).toEqual(parseKeybinding(`${modifier}+2`));
+    expect(bindings.get("tab.select_1")).toEqual(parseKeybinding(`${modifier}+4`));
+    expect(bindings.has("tab.select_2")).toBe(false);
+    expect(bindings.get("tab.select_3")?.code).toBe("Digit3");
+    expect(bindings.has("tab.select_4")).toBe(false);
+    expect(bindings.has("tab.select_9")).toBe(false);
+    const prefix = resolvePrefix(settings, bindings, platform);
+    expect(prefix.label).toBe("Ctrl+A");
+    expect(prefix.bindings.get("pane.zoom")).toBe("3");
+
+    settings.overrides.push(...document("tab.select_2", `${modifier}+2`).overrides);
+    expect(() => resolveKeymap(settings, platform)).toThrow(/already assigned/);
   });
 
   it("uses the platform Find shortcut and preserves an existing assignment", () => {

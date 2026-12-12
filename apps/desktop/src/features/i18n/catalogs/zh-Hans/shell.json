@@ -51,6 +51,7 @@
   "command.new_shell_open": "新建 Shell 对话框已打开。",
   "command.new_tab_here": "在当前文件夹新建标签页",
   "command.next_tab": "切换到下一个标签页",
+  "command.switch_to_tab_number": "切换到第 {number, number} 个标签页",
   "command.no_active_session": "当前没有活动会话。",
   "command.no_other_tabs": "没有其他可切换的标签页。",
   "command.no_ssh_hosts": "没有可用的 SSH 主机。",

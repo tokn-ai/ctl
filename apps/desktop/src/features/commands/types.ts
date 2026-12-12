@@ -29,6 +29,8 @@ export interface AppCommand {
   isEnabled?(args: CommandArguments): boolean;
   disabledReason?: string;
   visibleInPalette?: boolean;
+  /** Editable even when its target is absent. Do not claim a key or menu entry. */
+  settingsOnly?: boolean;
   /** Keep the palette open when this starts a staged command flow. */
   keepPaletteOpen?: boolean;
   focusTerminalAfterRun?: boolean;

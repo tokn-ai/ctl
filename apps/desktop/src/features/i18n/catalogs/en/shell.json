@@ -51,6 +51,7 @@
   "command.new_shell_open": "The new-shell dialog is already open.",
   "command.new_tab_here": "New Tab in Current Folder",
   "command.next_tab": "Switch to Next Tab",
+  "command.switch_to_tab_number": "Switch to Tab {number, number}",
   "command.no_active_session": "No session is active.",
   "command.no_other_tabs": "There is no other tab to select.",
   "command.no_ssh_hosts": "No SSH hosts are available.",

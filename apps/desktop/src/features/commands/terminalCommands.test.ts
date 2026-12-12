@@ -6,6 +6,8 @@ import {
   sessionSwitchCommandId,
 } from "./terminalCommands";
 import { sessionKey } from "../targets/targets";
+import { NUMBERED_TAB_COMMAND_IDS } from "./commandIds";
+import { CommandDispatcher } from "./CommandDispatcher";
 
 function session(id: string): SessionSummary {
   return {
@@ -55,6 +57,7 @@ function setup(
     refreshSessions: vi.fn(),
     selectSession: vi.fn(),
     browseAdjacentTab: vi.fn(),
+    browseTabAt: vi.fn(),
     disconnectSession: vi.fn(),
     requestCloseSession: vi.fn(),
     confirmCloseSession: vi.fn(),
@@ -249,6 +252,28 @@ describe("terminal commands", () => {
       expect(findCommand(buildTerminalCommands({ ...mixed, tab_order: ["one"] }, actions), id).enabled).toBe(false);
     }
     expect(actions.browseAdjacentTab.mock.calls).toEqual([[1], [-1]]);
+    expect(actions.selectSession).not.toHaveBeenCalled();
+  });
+
+  it("exposes all nine positions to settings but only enables occupied positions", () => {
+    const { actions, context } = setup();
+    const order = ["task:local:build", ...context.tab_order];
+    const commands = buildTerminalCommands({ ...context, tab_order: order }, actions);
+    const dispatcher = new CommandDispatcher();
+    dispatcher.update(commands, true, vi.fn());
+    const effective = dispatcher.effectiveCommands().map(({ id }) => id);
+    const restarting = buildTerminalCommands({ ...context, restartingDaemon: true, tab_order: order }, actions);
+    NUMBERED_TAB_COMMAND_IDS.forEach((id, index) => {
+      const command = findCommand(commands, id);
+      expect(command).toMatchObject({
+        title: `Switch to Tab ${index + 1}`, visibleInPalette: false, focusTerminalAfterRun: false,
+        enabled: index < order.length,
+      });
+      expect(findCommand(restarting, id).enabled).toBe(false);
+      expect(effective.includes(id)).toBe(index < order.length);
+      if (command.enabled) command.run();
+    });
+    expect(actions.browseTabAt.mock.calls).toEqual([[0], [1], [2], [3]]);
     expect(actions.selectSession).not.toHaveBeenCalled();
   });
 

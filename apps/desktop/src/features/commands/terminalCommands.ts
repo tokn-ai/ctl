@@ -7,7 +7,7 @@ import { localizeCommand, type AppCommand, type CommandArguments, type Localized
 import { formatter, message, translate, type Locale, type MessageValues } from "../i18n/messages";
 import { sessionKey, targetKey, targetLabel } from "../targets/targets";
 
-import { COMMAND_IDS } from "./commandIds";
+import { COMMAND_IDS, NUMBERED_TAB_COMMAND_IDS } from "./commandIds";
 import { defaultKeybindings } from "./keymap";
 import type { ResizeControlStatus } from "../attachment/componentActions";
 export { COMMAND_IDS } from "./commandIds";
@@ -50,6 +50,7 @@ interface TerminalCommandActions {
   refreshSessions(): void;
   selectSession(session: SessionSummary): void | Promise<void>;
   browseAdjacentTab(direction: -1 | 1): void;
+  browseTabAt(index: number): void;
   disconnectSession(session: SessionSummary): void | Promise<void>;
   requestCloseSession(session: SessionSummary): void;
   confirmCloseSession(session: SessionSummary): void | Promise<void>;
@@ -279,6 +280,19 @@ export function buildTerminalCommands(
       focusTerminalAfterRun: false,
       run: () => actions.browseAdjacentTab(-1),
     },
+    ...NUMBERED_TAB_COMMAND_IDS.map((id, index): LocalizedCommand => ({
+      id,
+      allow_concurrent: true,
+      category: message("command.category_view"),
+      title: message("command.switch_to_tab_number", { number: index + 1 }),
+      enabled: index < context.tab_order.length && !daemonRestartInteractionBlocked,
+      settingsOnly: index >= context.tab_order.length,
+      // The palette already has a searchable switcher. Keep every position
+      // available in shortcut settings, even with no matching tab open.
+      visibleInPalette: false,
+      focusTerminalAfterRun: false,
+      run: () => actions.browseTabAt(index),
+    })),
     {
       id: COMMAND_IDS.disconnect,
       // Closing may connect a neighboring tab after cleanup.

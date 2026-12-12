@@ -1545,6 +1545,10 @@ function TerminalWorkbench() {
         const key = adjacentTabKey(workspaceTabOrder(current), current.active_tab_key, direction);
         if (key) browseWorkspaceTab(key, "content");
       },
+      browseTabAt: (index) => {
+        const key = workspaceTabOrder(workspace.viewRef.current)[index];
+        if (key) browseWorkspaceTab(key, "content");
+      },
       disconnectSession: disconnect,
       requestCloseSession: requestClose,
       confirmCloseSession: confirmClose,

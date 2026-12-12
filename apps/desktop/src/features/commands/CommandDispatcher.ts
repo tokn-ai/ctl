@@ -31,7 +31,7 @@ export class CommandDispatcher {
     available: boolean,
     onError: (error: unknown) => void,
   ) {
-    this.commands = commands;
+    this.commands = commands.filter((command) => !command.settingsOnly);
     this.available = available;
     this.onError = onError;
     this.changed();

@@ -4,6 +4,7 @@ import type { KeybindingsDocument } from "../../lib/types";
 import {
   COMMAND_IDS,
   CONFIGURABLE_COMMAND_IDS,
+  NUMBERED_TAB_COMMAND_IDS,
   QUICK_INPUT_IDS,
 } from "./commandIds";
 import type { Keybinding, ShortcutPlatform } from "./types";
@@ -40,6 +41,9 @@ export function defaultKeybindings(
   if (platform === "macos") {
     bindings.set(COMMAND_IDS.reopenClosedTab, { code: "KeyT", primary: true, shift: true });
   }
+  NUMBERED_TAB_COMMAND_IDS.forEach((id, index) => {
+    bindings.set(id, { code: `Digit${index + 1}`, primary: true, shift: nativeShift });
+  });
   return bindings;
 }
 
@@ -138,6 +142,7 @@ export function resolveKeymap(
     throw new LocalizedError("shortcuts.unsupported_settings");
   const bindings = new Map(defaultKeybindings(platform));
   const seen = new Set<string>();
+  const assigned = new Set<string>();
   for (const override of document.overrides) {
     if (
       !CONFIGURABLE_COMMAND_IDS.includes(override.command_id) ||
@@ -154,8 +159,10 @@ export function resolveKeymap(
         (key.alt !== undefined && typeof key.alt !== "boolean"))
     )
       throw new LocalizedError("shortcuts.invalid_for_command", { command: override.command_id });
-    if (key) bindings.set(override.command_id, key);
-    else bindings.delete(override.command_id);
+    if (key) {
+      bindings.set(override.command_id, key);
+      assigned.add(formatKeybinding(key, "other"));
+    } else bindings.delete(override.command_id);
   }
   // These defaults are suggestions when a user has already assigned their keys.
   for (const id of [
@@ -163,10 +170,10 @@ export function resolveKeymap(
     COMMAND_IDS.findTerminal,
     COMMAND_IDS.latestOutput,
     COMMAND_IDS.reopenClosedTab,
+    ...NUMBERED_TAB_COMMAND_IDS,
   ]) {
     const binding = bindings.get(id);
-    if (binding && !seen.has(id) && document.overrides.some(({ keybinding }) =>
-      keybinding && formatKeybinding(keybinding, "other") === formatKeybinding(binding, "other"))) {
+    if (binding && !seen.has(id) && assigned.has(formatKeybinding(binding, "other"))) {
       bindings.delete(id);
     }
   }

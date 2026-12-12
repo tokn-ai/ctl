@@ -45,6 +45,18 @@ export const COMMAND_IDS = {
   reloadKeybindings: "settings.reload_keybindings",
 } as const;
 
+export const NUMBERED_TAB_COMMAND_IDS = [
+  "tab.select_1",
+  "tab.select_2",
+  "tab.select_3",
+  "tab.select_4",
+  "tab.select_5",
+  "tab.select_6",
+  "tab.select_7",
+  "tab.select_8",
+  "tab.select_9",
+] as const;
+
 export const QUICK_INPUT_IDS = {
   accept: "quick_input.accept",
   cancel: "quick_input.cancel",
@@ -57,5 +69,6 @@ export const INTERNAL_COMMAND_IDS = {
 
 export const CONFIGURABLE_COMMAND_IDS: readonly string[] = [
   ...Object.values(COMMAND_IDS),
+  ...NUMBERED_TAB_COMMAND_IDS,
   ...Object.values(QUICK_INPUT_IDS),
 ];

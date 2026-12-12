@@ -480,6 +480,29 @@ describe("new-shell quick-input flow", () => {
     ],
   };
 
+  it("keeps the submitted folder tied to its original environment while choosing a method", async () => {
+    const { create, verify, close, view, props, user } = setup({
+      initial_target_key: "host:remote-id", initial_directory: "/work/project",
+      targets: [{ ...remote, remote_info: remoteInfo }], hosts: [{ ...host, remote_info: remoteInfo }],
+    });
+    await user.keyboard("{Enter}");
+    await screen.findByRole("combobox", { name: "Filter connection methods" });
+
+    const replacement = { ...remoteInfo, remote_id: "replacement" };
+    view.rerender(<StrictMode><NewShellFlow {...props}
+      targets={[{ ...remote, remote_info: replacement }]} hosts={[{ ...host, remote_info: replacement }]}
+    /></StrictMode>);
+    vi.mocked(probeSshHost).mockResolvedValueOnce(replacement);
+    await user.click(screen.getByRole("option", { name: /Home/ }));
+    await screen.findByText(/different remote environment/);
+    expect(probeSshHost).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ method_id: "home", remote_info: remoteInfo }), expect.any(String), expect.any(Function),
+    );
+    expect(verify).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it("carries only the hidden method term through directory submission", async () => {
     const { user, create, close } = setup({ hosts: [host] });
     await user.keyboard("ReMoTe HoMe{Enter}");

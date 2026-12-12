@@ -127,6 +127,7 @@ export function NewShellFlow({
         suggestions={[]}
         warning={null}
         target={connecting}
+        expectedIdentity={connecting.kind === "ssh" ? connecting.remote_info : undefined}
         method_query={step.kind === "directory" ? step.choice.method_query : undefined}
         host={connecting.kind === "ssh" ? hosts?.find((host) => host.host_id === connecting.host_id) : undefined}
         gateways={gateways}

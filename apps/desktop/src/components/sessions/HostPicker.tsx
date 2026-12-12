@@ -11,6 +11,7 @@ import "./hostPicker.css";
 export interface HostSelection {
   target_key: string;
   query: string;
+  method_query?: string;
 }
 
 interface Props {
@@ -44,7 +45,10 @@ export function HostPicker({ title, description, previous, targets, hosts, local
     item_key={(choice) => choice.id}
     item_group={(choice) => choice.group}
     initial_highlight_key={previous?.target_key}
-    on_select={(target_key) => onSelect({ target_key, query })}
+    on_select={(target_key) => {
+      const choice = choices.find(({ id }) => id === target_key);
+      if (choice) onSelect({ target_key, query, method_query: choice.method_query });
+    }}
     on_dismiss={onCancel}
     render_option={({ id, label, detail, matched_terms }, props) => {
       const match = matched_terms && t("host_picker.matched", { terms: matched_terms });

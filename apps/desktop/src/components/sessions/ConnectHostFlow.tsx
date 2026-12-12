@@ -10,6 +10,8 @@ import type { ConnectionTarget, WorkspaceHost } from "../../lib/types";
 interface ConnectHostFlowProps extends Omit<SshHostFlowProps, "target" | "autoConnect" | "retry_method"> {
   target: ConnectionTarget;
   host?: WorkspaceHost;
+  /** Present when the user chose a host with multiple methods, even for an empty search. */
+  method_query?: string;
   /** A method already chosen explicitly, such as Connect in host settings. */
   selected_method_id?: string;
 }
@@ -22,6 +24,7 @@ type MethodStep =
 export function ConnectHostFlow({
   target,
   host,
+  method_query,
   selected_method_id,
   gateways = [],
   ...props
@@ -30,7 +33,7 @@ export function ConnectHostFlow({
   // A live refresh must never choose the last remaining route for the user.
   const [initial_host_id] = useState(host?.host_id);
   const [only_method_id] = useState(() =>
-    host?.connection_methods.length === 1 ? host.connection_methods[0].method_id : undefined);
+    method_query === undefined && host?.connection_methods.length === 1 ? host.connection_methods[0].method_id : undefined);
   const [step, setStep] = useState<MethodStep>({ kind: "choose" });
   const [interruption, setInterruption] = useState<string>();
   const choice = step.kind === "verify" ? step.choice : undefined;
@@ -46,7 +49,8 @@ export function ConnectHostFlow({
     : undefined;
   let candidate = target;
   let unavailable = target.kind === "ssh" && (!host || props.updateRequired) ? target.unavailable : undefined;
-  if (!props.updateRequired && initial_host_id && host?.host_id !== initial_host_id) {
+  const missing_host = initial_host_id ? host?.host_id !== initial_host_id : method_query !== undefined && !host;
+  if (!props.updateRequired && missing_host) {
     unavailable = t("host_connect.missing");
   } else if (host && !props.updateRequired) {
     if (host.source === "unavailable") {
@@ -89,6 +93,7 @@ export function ConnectHostFlow({
   if (host && !method_id && !props.updateRequired) {
     return <ConnectionMethodPicker
       key={host.host_id} host={host} gateways={gateways} hosts={props.hosts}
+      initial_query={method_query}
       previous={step.kind === "choose" ? step.previous : undefined}
       onSelect={(choice) => setStep({ kind: "verify", choice })} onCancel={props.onClose}
     />;

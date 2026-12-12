@@ -282,14 +282,47 @@ describe("new-shell quick-input flow", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  const host: WorkspaceHost = {
+    host_id: "remote-id", name: "Remote", preferred_method_id: "office",
+    connection_methods: [
+      { method_id: "office", name: "Office", target: { kind: "ssh", destination: "office" } },
+      { method_id: "home", name: "Home", target: { kind: "ssh", destination: "home" } },
+    ],
+  };
+
+  it("carries only the hidden method term through directory submission", async () => {
+    const { user, create, close } = setup({ hosts: [host] });
+    await user.keyboard("ReMoTe HoMe{Enter}");
+    await user.type(screen.getByLabelText("Working directory"), "/work{Enter}");
+    const search = screen.getByRole("combobox", { name: "Filter connection methods" });
+    expect(document.activeElement).toBe(search);
+    expect(search).toHaveProperty("value", "HoMe");
+    expect(screen.getByRole("option", { name: /Home/, selected: true })).toBeTruthy();
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(probeSshHost).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    const home = expect.objectContaining({ method_id: "home", destination: "home" });
+    expect(probeSshHost).toHaveBeenCalledExactlyOnceWith(home, expect.any(String), expect.any(Function));
+    expect(create).toHaveBeenCalledExactlyOnceWith(home, "/work");
+  });
+
+  it("does not switch routes when the matching method disappears at the directory step", async () => {
+    const { user, create, view, props } = setup({ hosts: [host] });
+    await user.keyboard("remote home{Enter}");
+    await user.type(screen.getByLabelText("Working directory"), "/work");
+    const remaining = { ...host, connection_methods: [host.connection_methods[0]] };
+    view.rerender(<StrictMode><NewShellFlow {...props} hosts={[remaining]} /></StrictMode>);
+    await user.keyboard("{Enter}");
+    const search = screen.getByRole("combobox", { name: "Filter connection methods" });
+    expect(search).toHaveProperty("value", "home");
+    expect(search.hasAttribute("aria-activedescendant")).toBe(false);
+    await user.keyboard("{Enter}");
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("chooses a method after directory submission and creates through that method", async () => {
-    const host: WorkspaceHost = {
-      host_id: "remote-id", name: "Remote", preferred_method_id: "office",
-      connection_methods: [
-        { method_id: "office", name: "Office", target: { kind: "ssh", destination: "office" } },
-        { method_id: "home", name: "Home", target: { kind: "ssh", destination: "home" } },
-      ],
-    };
     const { create, close, user } = setup({ hosts: [host] });
     await user.click(screen.getByRole("option", { name: "remote" }));
     await user.type(screen.getByLabelText("Working directory"), "/work/project{Enter}");
@@ -306,13 +339,6 @@ describe("new-shell quick-input flow", () => {
   });
 
   it("retains the directory when method selection is cancelled and creates only after resubmission", async () => {
-    const host: WorkspaceHost = {
-      host_id: "remote-id", name: "Remote", preferred_method_id: "office",
-      connection_methods: [
-        { method_id: "office", name: "Office", target: { kind: "ssh", destination: "office" } },
-        { method_id: "home", name: "Home", target: { kind: "ssh", destination: "home" } },
-      ],
-    };
     const { create, close, user } = setup({ hosts: [host] });
     await user.click(screen.getByRole("option", { name: "remote" }));
     await user.type(screen.getByLabelText("Working directory"), "/work/project{Enter}");

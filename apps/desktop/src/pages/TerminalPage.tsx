@@ -2750,6 +2750,7 @@ function TerminalWorkbench() {
               ? workspace.hosts.find((host) => host.host_id === hostFlow.target.host_id)
               : undefined}
             selected_method_id={hostFlow.selected_method_id}
+            method_query={hostFlow.picker_choice?.method_query}
             gateways={workspace.ssh_gateways}
             hosts={workspace.hosts}
             updateRequired={portForwardUpdateTarget !== null || hostFlow.update_required === true}

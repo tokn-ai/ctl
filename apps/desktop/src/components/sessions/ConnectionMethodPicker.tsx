@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { sshSearchText } from "../../features/targets/hostSearch";
+import { methodSearchText } from "../../features/targets/hostSearch";
 import { methodEndpoint, methodRoute } from "../../features/targets/methodDetails";
 import { connectionUnavailableLabel } from "../../features/targets/targets";
 import { hostTarget } from "../../features/workspace/workspaceModel";
@@ -22,13 +22,14 @@ interface Props {
   hosts?: readonly WorkspaceHost[];
   gateways: readonly WorkspaceSshGateway[];
   previous?: MethodSelection;
+  initial_query?: string;
   onSelect(choice: MethodSelection): void;
   onCancel(): void;
 }
 
-export function ConnectionMethodPicker({ host, hosts, gateways, previous, onSelect, onCancel }: Props) {
+export function ConnectionMethodPicker({ host, hosts, gateways, previous, initial_query, onSelect, onCancel }: Props) {
   const { locale, t } = useLocale();
-  const [query, setQuery] = useState(previous?.query ?? "");
+  const [query, setQuery] = useState(previous?.query ?? initial_query ?? "");
   const choices = useMemo(() => {
     const preferred = host.connection_methods.find((method) => method.method_id === host.preferred_method_id);
     const ordered = preferred
@@ -51,7 +52,7 @@ export function ConnectionMethodPicker({ host, hosts, gateways, previous, onSele
     const { method, detail, preferred, unavailable } = choice;
     const badge = preferred ? t("host_connect.preferred") : undefined;
     const hits = match?.([method.name, detail, badge, unavailable], {
-      alias: [method.ssh_config_alias, sshSearchText(method.target)].join(" "),
+      alias: methodSearchText(method),
     });
     if (hits === null) return [];
     return [{ method, detail, badge, unavailable, terms: hits?.[0]?.terms }];

@@ -9,6 +9,19 @@ const device: TailscaleDevice = {
 };
 
 describe("host selector ownership groups", () => {
+  it("passes only method terms along and never includes the rest of an SSH alias", () => {
+    const saved = hostFromTarget({ kind: "ssh", host_id: "build", host_name: "Build", destination: "main" });
+    saved.connection_methods.push({
+      method_id: "backup", name: "Backup", ssh_config_alias: "private-vector-route",
+      target: { kind: "ssh", destination: "fallback.invalid" },
+    });
+    const choices = (query: string) => hostSelectorChoices([hostTarget(saved, [])], [saved], undefined, "en", query);
+    expect(choices("Saved Build")[0].method_query).toBe("");
+    const result = choices("Saved Build VeCtOr Back");
+    expect(result).toMatchObject([{ method_query: "VeCtOr Back", matched_terms: "VeCtOr Back" }]);
+    expect(JSON.stringify(result)).not.toContain("private-vector-route");
+  });
+
   it("groups saved and virtual hosts consistently even when their target order is mixed", () => {
     const virtual = {
       ...hostFromTarget({ kind: "ssh", host_id: "ssh-config:build", destination: "build" }),

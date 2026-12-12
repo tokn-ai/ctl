@@ -286,14 +286,40 @@ describe("explicit discovery", () => {
     expect(list).not.toHaveBeenCalled();
   });
 
+  const host: WorkspaceHost = {
+    host_id: "remote-id", name: "Remote", preferred_method_id: "office",
+    connection_methods: [
+      { method_id: "home", name: "Home", target: { kind: "ssh", destination: "home" } },
+      { method_id: "office", name: "Office", target: { kind: "ssh", destination: "office" } },
+    ],
+  };
+
+  it("clears the method filter independently and restores the original host query on Escape", async () => {
+    const user = userEvent.setup();
+    renderFlow({ hosts: [host] });
+    const query = "ReMoTe  HoMe";
+    await user.keyboard(query + "{Enter}");
+    const methods = screen.getByRole("combobox", { name: "Filter connection methods" });
+    expect(document.activeElement).toBe(methods);
+    expect(methods).toHaveProperty("value", "HoMe");
+    expect(screen.getByRole("option", { name: /Home/, selected: true })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /Office/ })).toBeNull();
+    await user.keyboard("{End}x");
+    expect(methods).toHaveProperty("value", "HoMex");
+    await user.click(screen.getByRole("button", { name: "Clear filter" }));
+    expect(document.activeElement).toBe(methods);
+    expect(methods).toHaveProperty("value", "");
+    expect(screen.getByRole("option", { name: /Office/, selected: true })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    const hosts = screen.getByRole("combobox", { name: "Filter hosts" });
+    expect(document.activeElement).toBe(hosts);
+    expect(hosts).toHaveProperty("value", query);
+    expect(screen.getByRole("option", { name: "remote", selected: true })).toBeTruthy();
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+  });
+
   it("selects a method before discovery and retries the verified method directly", async () => {
-    const host: WorkspaceHost = {
-      host_id: "remote-id", name: "Remote", preferred_method_id: "office",
-      connection_methods: [
-        { method_id: "home", name: "Home", target: { kind: "ssh", destination: "home" } },
-        { method_id: "office", name: "Office", target: { kind: "ssh", destination: "office" } },
-      ],
-    };
     list.mockRejectedValueOnce(new Error("Connection interrupted")).mockResolvedValue({ sessions: [], shell_states: {} });
     const user = userEvent.setup();
     renderFlow({ hosts: [host] });
@@ -315,13 +341,6 @@ describe("explicit discovery", () => {
   });
 
   it("returns to host selection when the method picker is cancelled without discovering sessions", async () => {
-    const host: WorkspaceHost = {
-      host_id: "remote-id", name: "Remote", preferred_method_id: "office",
-      connection_methods: [
-        { method_id: "office", name: "Office", target: { kind: "ssh", destination: "office" } },
-        { method_id: "home", name: "Home", target: { kind: "ssh", destination: "home" } },
-      ],
-    };
     const user = userEvent.setup();
     const { onClose } = renderFlow({ hosts: [host] });
     await user.keyboard("o{ArrowDown}{Enter}");

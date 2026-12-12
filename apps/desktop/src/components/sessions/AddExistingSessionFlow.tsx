@@ -56,6 +56,7 @@ export function AddExistingSessionFlow(props: AddExistingSessionFlowProps) {
         gateways={props.gateways}
         hosts={props.hosts}
         selected_method_id={retryMethodId}
+        method_query={previous?.method_query}
         onConnectionChange={props.onConnectionChange}
         onVerified={props.onVerifyHost}
         onConnected={setConnectedTarget}

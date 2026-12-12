@@ -88,6 +88,10 @@ export function SearchPicker<T>({
   }, [selected_key, selected_index, query]);
 
   const dismiss = () => { dispatcher.execute(QUICK_INPUT_IDS.cancel); };
+  function changeQuery(value: string) {
+    on_query(value);
+    setHighlightKey(null);
+  }
 
   return (
     <QuickInputFrame
@@ -121,10 +125,7 @@ export function SearchPicker<T>({
         <input
           ref={search}
           value={query}
-          onChange={(event) => {
-            on_query(event.currentTarget.value);
-            setHighlightKey(null);
-          }}
+          onChange={(event) => changeQuery(event.currentTarget.value)}
           role="combobox"
           aria-label={search_label}
           aria-autocomplete="list"
@@ -136,6 +137,16 @@ export function SearchPicker<T>({
           spellCheck={false}
           autoFocus
         />
+        {query && (
+          <button type="button" className="search-picker-clear icon-button" aria-label={t("sidebar.clear_filter")}
+            title={t("sidebar.clear_filter")} aria-controls={list_id}
+            onClick={() => {
+              changeQuery("");
+              search.current?.focus();
+            }}>
+            <Icon name="close" size={14} />
+          </button>
+        )}
         {filter && (
           <button
             type="button"

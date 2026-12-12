@@ -46,6 +46,19 @@ it("filters across group and host labels and keeps keyboard focus in the search 
   expect(onSelect).toHaveBeenCalledExactlyOnceWith({ target_key: targetKey(west), query: "" });
 });
 
+it("clears a filter with the keyboard and keeps focus in the picker", async () => {
+  const { user, search, onSelect, onCancel } = openPicker();
+  await user.type(search, "East");
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Clear filter" }));
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toBe(search);
+  expect(search).toHaveProperty("value", "");
+  expect(screen.getByRole("option", { name: "local", selected: true })).toBeTruthy();
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(onCancel).not.toHaveBeenCalled();
+});
+
 it("shows only the typed SSH alias and hostname terms and cancels on Escape", async () => {
   const { user, search, onSelect, onCancel } = openPicker();
   await user.type(search, "VecTor CoBALT");

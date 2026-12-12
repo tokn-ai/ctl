@@ -16,7 +16,7 @@
 }
 
 .search-picker .search-picker-search {
-  grid-template-columns: auto minmax(0, 1fr);
+  display: flex;
   gap: 8px;
   padding: 4px 9px;
   margin: 0 12px 7px;
@@ -30,9 +30,24 @@
   border-color: var(--accent);
 }
 
-.search-picker .search-picker-search:has(.search-picker-filter) {
-  grid-template-columns: auto minmax(0, 1fr) auto;
+.search-picker-search input { flex: 1; }
+
+.search-picker .search-picker-search:has(button) {
   padding-inline-end: 4px;
+}
+
+.search-picker-search .search-picker-clear {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  color: var(--muted);
+  background: transparent;
+}
+
+.search-picker-search .search-picker-clear:hover {
+  color: var(--text);
+  background: var(--surface-2);
 }
 
 .search-picker-search .search-picker-filter {

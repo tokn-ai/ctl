@@ -320,6 +320,8 @@
   "workspace.account_mismatch": "此连接指向不同的远程环境。每台主机支持一个账号，请为其他账号另行添加主机。",
   "workspace.saved_method_missing": "主机上已没有此连接方式。",
   "workspace.restore_unavailable": "此主机不可用。请恢复其定义后再连接。",
+  "workspace.empty_title": "打开终端",
+  "workspace.remembered_sessions": "已记住的会话",
   "workspace.not_loaded": "工作区尚未加载。",
   "workspace.hosts_not_loaded": "主机尚未加载。",
   "workspace.not_available": "工作区不可用。",

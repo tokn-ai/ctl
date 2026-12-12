@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import type { useSessionAttachments } from "../../features/attachment/useSessionAttachments";
 import { COMMAND_IDS } from "../../features/commands/terminalCommands";
 import type { CommandArguments } from "../../features/commands/types";
@@ -13,6 +13,7 @@ import { SessionViewSurface } from "./SessionViewSurface";
 type SurfaceProps = ComponentProps<typeof SessionViewSurface>;
 
 interface TerminalWorkspaceCanvasProps {
+  empty_workspace: ReactNode;
   hidden: boolean;
   interactions_blocked: boolean;
   input_blocked: boolean;
@@ -38,7 +39,7 @@ interface TerminalWorkspaceCanvasProps {
 }
 
 export function TerminalWorkspaceCanvas({
-  hidden, interactions_blocked, input_blocked, shortcuts_ready, task_workspace, active_tab,
+  empty_workspace, hidden, interactions_blocked, input_blocked, shortcuts_ready, task_workspace, active_tab,
   selected_session_key, focus_request, attachment, renderer, controls_container, prefix_settings, on_view, on_pane_commands,
   on_command, on_promoted, on_dismiss, on_input, on_ready, on_live_output,
 }: TerminalWorkspaceCanvasProps) {
@@ -46,8 +47,9 @@ export function TerminalWorkspaceCanvas({
   const { active, activeTask: active_task } = task_workspace;
   const { state } = attachment;
   const { session, phase, error_code, message: attachment_message } = state;
-  const pane_hidden = !!active && !(active_task?.definition.execution_mode === "interactive" && active_task.active_run);
-  const interactions_enabled = !hidden && !interactions_blocked;
+  const show_empty = !!empty_workspace && !active && !active_tab && session === null && phase === "idle";
+  const pane_hidden = show_empty || (!!active && !(active_task?.definition.execution_mode === "interactive" && active_task.active_run));
+  const interactions_enabled = !hidden && !interactions_blocked && !show_empty;
   const saved_remote_tab = active_tab?.target.kind === "ssh";
   const ended_message = phase === "ended"
     ? attachment_message ?? t("shell.session_exited")
@@ -56,6 +58,7 @@ export function TerminalWorkspaceCanvas({
   // Utility pages and noninteractive tasks hide the canvas without unmounting its
   // renderer, pane controls portal, or background attachments.
   return <section className="terminal-workspace" hidden={hidden}>
+    {show_empty && empty_workspace}
     {active?.kind === "task" ? (
       <TaskDetail
         key={`${active.host_id}:${active.task_id}`}
@@ -104,7 +107,6 @@ export function TerminalWorkspaceCanvas({
         on_dismiss={() => { if (session) void on_dismiss(session); }}
         phase={phase}
         hasSession={session !== null}
-        show_welcome={!active_tab && !active}
         has_cached_content={attachment.has_cached_content}
         on_reconnect={attachment.reconnect}
         on_reconnect_interaction={attachment.reconnectOnInteraction}

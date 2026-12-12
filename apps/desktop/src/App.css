@@ -614,8 +614,7 @@ button:disabled {
   font-weight: 600;
 }
 
-.empty-glyph,
-.terminal-mark {
+.empty-glyph {
   color: var(--accent);
   font-family: "SFMono-Regular", Consolas, monospace;
   font-weight: 700;
@@ -628,6 +627,7 @@ button:disabled {
 }
 
 .terminal-workspace {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -692,7 +692,6 @@ button:disabled {
   height: 100%;
 }
 
-.terminal-placeholder,
 .terminal-overlay {
   position: absolute;
   inset: 0;
@@ -700,33 +699,6 @@ button:disabled {
   align-items: center;
   justify-content: center;
   background: #17191be8;
-}
-
-.terminal-placeholder {
-  flex-direction: column;
-  padding: 30px;
-  text-align: center;
-}
-
-.terminal-placeholder .terminal-mark {
-  margin-bottom: 20px;
-  color: #555555;
-}
-
-.terminal-placeholder h2 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 400;
-  letter-spacing: -0.02em;
-}
-
-.terminal-placeholder p {
-  margin: 8px 0 0;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.terminal-overlay {
   gap: 9px;
   color: #c4c9d1;
   font-size: 12px;

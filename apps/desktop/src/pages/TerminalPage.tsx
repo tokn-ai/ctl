@@ -60,6 +60,7 @@ import { InlineFeedback } from "../components/feedback/InlineFeedback";
 import { WorkspaceTabs } from "../components/tabs/WorkspaceTabs";
 import { RecentTabSwitcher } from "../components/tabs/RecentTabSwitcher";
 import { TerminalWorkspaceCanvas } from "../components/terminal/TerminalWorkspaceCanvas";
+import { EmptyWorkspace } from "../components/terminal/EmptyWorkspace";
 import { TerminalControls } from "../components/terminal/TerminalControls";
 import { useResizeControl, useResizeWithWindow } from "../features/attachment/useResizeControl";
 import { useSessionAttachments } from "../features/attachment/useSessionAttachments";
@@ -706,7 +707,11 @@ function TerminalWorkbench() {
   }
 
   const activateTab = useCallback(
-    async (requestedSession: SessionSummary, resizeWithWindow = false, after_tab_key?: string) => {
+    async (requestedSession: SessionSummary, options: {
+      resize_with_window?: boolean;
+      after_tab_key?: string;
+      exact_session_id?: boolean;
+    } = {}) => {
       const isCurrent = captureDaemonOperation(requestedSession.target);
       if (daemonRestartBlocksInteractions()) {
         return;
@@ -731,7 +736,7 @@ function TerminalWorkbench() {
       const session =
         sessionsRef.current.find((known) => sessionKey(known) === identity) ??
         requestedSession;
-      if (!workspace.openSessionTab(session, after_tab_key)) return;
+      if (!workspace.openSessionTab(session, options.after_tab_key)) return;
       tabsRef.current = workspace.viewRef.current.tabs;
       activeTabKeyRef.current = identity;
 
@@ -768,7 +773,8 @@ function TerminalWorkbench() {
         return;
       }
       await attachment.connect(session, {
-        resize_with_window: resizeWithWindow,
+        resize_with_window: options.resize_with_window ?? false,
+        ...(options.exact_session_id && { exact_session_id: true }),
       });
     },
     [captureDaemonOperation, attachment, daemonRestartBlocksInteractions, renderer, hostConnections.isPaused, workspace.openSessionTab, workspace.viewRef],
@@ -1090,7 +1096,7 @@ function TerminalWorkbench() {
           return;
         }
         try {
-          await activateTab(session, true, after_tab_key);
+          await activateTab(session, { resize_with_window: true, after_tab_key });
         } catch (failure) {
           // Creation already succeeded: close the input flow rather than offer
           // a retry that would create a second persistent shell.
@@ -1495,7 +1501,7 @@ function TerminalWorkbench() {
       },
       refreshSessions: () => void workspace.refreshHostDiscovery().then(() =>
         Promise.all([refresh(), hostConnections.refresh()])),
-      selectSession: activateTab,
+      selectSession: (session) => activateTab(session, { exact_session_id: true }),
       disconnectSession: disconnect,
       requestCloseSession: requestClose,
       confirmCloseSession: confirmClose,
@@ -2299,6 +2305,14 @@ function TerminalWorkbench() {
                 }
               />
               <TerminalWorkspaceCanvas
+                empty_workspace={workspace.ready && !activeTab && !taskWorkspace.active ? (
+                  <EmptyWorkspace
+                    sessions={sessions.filter((session) => !hostConnections.isPaused(session.target))}
+                    hosts={workspace.hosts}
+                    shell_states={displayedSessionShellStates}
+                    dispatcher={dispatcher}
+                  />
+                ) : null}
                 hidden={utility_page !== null}
                 interactions_blocked={dialogOpen || quick_navigation_open || workspace.closing}
                 input_blocked={daemonRestartBlocksInteractions()}

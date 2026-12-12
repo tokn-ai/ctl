@@ -1,0 +1,137 @@
+.empty-workspace {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  padding: clamp(16px, 4vw, 40px);
+  color: var(--text);
+  background: var(--surface-0);
+}
+
+.empty-workspace-content {
+  width: min(100%, 400px);
+  margin: auto;
+}
+
+.empty-workspace h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 22px;
+  font-weight: 580;
+  letter-spacing: -0.025em;
+}
+
+.empty-workspace h2 svg {
+  color: var(--accent-strong);
+}
+
+.empty-workspace-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-start: 18px;
+}
+
+.empty-workspace-actions button,
+.empty-workspace-sessions button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.empty-workspace button svg {
+  flex: none;
+}
+
+.empty-workspace-actions button {
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-weight: 500;
+}
+
+.empty-workspace-actions button:hover:enabled {
+  filter: brightness(1.14);
+}
+
+.empty-workspace button:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+
+.empty-workspace button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.empty-workspace h3 {
+  margin: 28px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.empty-workspace-sessions {
+  max-height: min(38vh, 288px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border-block: 1px solid var(--border);
+}
+
+.empty-workspace-sessions li + li {
+  border-block-start: 1px solid var(--border);
+}
+
+.empty-workspace-sessions button {
+  width: 100%;
+  padding: 9px 8px;
+  gap: 10px;
+  color: var(--muted);
+  text-align: start;
+  border: 0;
+  background: transparent;
+}
+
+.empty-workspace-sessions button:hover:enabled,
+.empty-workspace-sessions button:focus-visible {
+  background: var(--surface-2);
+}
+
+.empty-workspace-sessions button:focus-visible {
+  outline-offset: -2px;
+}
+
+.empty-workspace-session {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 3px;
+}
+
+.empty-workspace-session strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.empty-workspace-session-detail {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.empty-workspace-session strong,
+.empty-workspace-session-detail > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

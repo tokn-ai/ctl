@@ -409,6 +409,32 @@ async function findSidebarAction(name: string): Promise<HTMLElement> {
 }
 
 describe("workspace-backed terminal page", () => {
+  it("opens the exact remembered session from the empty workspace only after it is selected", async () => {
+    const saved = snapshot();
+    saved.document.tabs = [];
+    saved.document.active_tab = null;
+    saved.document.sessions.unshift({
+      host_id: "local", session_id: "other-id", name: "remembered", last_known_cwd: null, last_known_cwd_display: null,
+    });
+    api.loadWorkspace.mockResolvedValue(saved);
+    render(<TerminalPage />);
+    const start = await screen.findByRole("region", { name: "Open a terminal" });
+    const remembered = within(start).getByRole("list", { name: "Remembered sessions" });
+    const remote = within(remembered).getByRole<HTMLButtonElement>("button", { name: /remembered.*test/i });
+    await waitFor(() => expect(remote.disabled).toBe(false));
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(api.listSessions).not.toHaveBeenCalled();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+
+    fireEvent.click(remote);
+    await waitFor(() => expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      target: expect.objectContaining({ kind: "ssh", host_id: "test-id" }), session_id: "known-id",
+    }), { resize_with_window: false, exact_session_id: true }));
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    expect(screen.queryByRole("region", { name: "Open a terminal" })).toBeNull();
+    expect(api.listSessions).not.toHaveBeenCalled();
+  });
+
   it("persists a chosen host dot color, shares it with tabs, and restores the default", async () => {
     render(<TerminalPage />);
     const picker = await screen.findByRole("button", { name: "Change color for test" });
@@ -3129,7 +3155,9 @@ describe("workspace-backed terminal page", () => {
     const restored = restoreWorkspace(snapshot().document, hostSnapshot().document, []);
     Object.assign(attachment.state, { phase: "disconnected", session: restored.sessions[0], error_code: "session_not_found", message: "Session no longer exists" });
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Dismiss ended session" }));
+    const dismiss = await screen.findByRole("button", { name: "Dismiss ended session" });
+    expect(screen.queryByRole("region", { name: "Open a terminal" })).toBeNull();
+    fireEvent.click(dismiss);
     await waitFor(() => expect(api.sessionCache).toHaveBeenCalledWith(expect.objectContaining({ kind: "archive", session_id: "known-id", reason: "Session no longer exists" })));
     await waitFor(() => expect(api.updateWorkspace).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ sessions: [], tabs: [] })));
     expect(api.killSession).not.toHaveBeenCalled();
@@ -3715,6 +3743,7 @@ describe("workspace-backed terminal page", () => {
     nativeCommand(COMMAND_IDS.reopenClosedTab);
     await screen.findByRole("tab", { name: "remembered on test", selected: true });
     expect(screen.getByRole("button", { name: "Connect host" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Open a terminal" })).toBeNull();
     expect(attachment.connect).not.toHaveBeenCalled();
     expect(api.probeSshHost).not.toHaveBeenCalled();
   });

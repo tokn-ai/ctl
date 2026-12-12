@@ -397,8 +397,6 @@
   "session.status": "Session status",
   "session.terminal": "Terminal",
   "session.terminal_input": "Terminal input",
-  "session.welcome": "A terminal that outlives its window.",
-  "session.welcome_hint": "Select a remembered session to connect, or create a new shell.",
   "session_import.available": "{count, plural, =0 {} one {# added. } other {# added. }}Choose sessions to remember without attaching. Select Done when finished.",
   "session_import.discovering": "Discovering sessions on this host…",
   "session_import.done": "Done",

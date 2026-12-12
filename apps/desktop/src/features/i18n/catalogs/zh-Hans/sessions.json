@@ -397,8 +397,6 @@
   "session.status": "会话状态",
   "session.terminal": "终端",
   "session.terminal_input": "终端输入",
-  "session.welcome": "终端持续运行，不受窗口关闭影响。",
-  "session.welcome_hint": "请选择一个已保存的会话进行连接，或新建 Shell。",
   "session_import.available": "{count, plural, =0 {} other {已添加 # 个。}}选择要保留的会话。此操作不会连接会话。完成后选择“完成”。",
   "session_import.discovering": "正在查找此主机上的会话…",
   "session_import.done": "完成",

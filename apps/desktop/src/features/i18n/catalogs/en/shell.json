@@ -320,6 +320,8 @@
   "workspace.account_mismatch": "This connection reaches a different remote environment. Each host supports one account; add a separate host for another account.",
   "workspace.saved_method_missing": "This connection method is no longer saved on the host.",
   "workspace.restore_unavailable": "This host is unavailable. Restore its definition before connecting.",
+  "workspace.empty_title": "Open a terminal",
+  "workspace.remembered_sessions": "Remembered sessions",
   "workspace.not_loaded": "Workspace is not loaded.",
   "workspace.hosts_not_loaded": "Hosts are not loaded.",
   "workspace.not_available": "Workspace is not available.",

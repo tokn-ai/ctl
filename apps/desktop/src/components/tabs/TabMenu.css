@@ -1,0 +1,64 @@
+.control-popover-content.terminal-tab-actions {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  width: min(200px, calc(100vw - 16px));
+  padding: 4px;
+}
+
+.terminal-tab-actions > button {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.terminal-tab-actions > button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.terminal-tab-actions:has(.terminal-tab-launch-item) {
+  width: min(292px, calc(100vw - 16px));
+  gap: 2px;
+  padding: 5px;
+}
+
+.terminal-tab-actions > .terminal-tab-launch-item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  padding: 7px 10px;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.terminal-tab-launch-item :is(svg, kbd, small) {
+  color: var(--muted);
+}
+
+.terminal-tab-launch-item kbd {
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.terminal-tab-launch-item small {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.terminal-tab-actions > button:focus {
+  background: var(--surface-3);
+  box-shadow: inset 2px 0 var(--accent-strong);
+}
+
+.terminal-tab-actions > button:focus svg {
+  color: var(--accent-strong);
+}

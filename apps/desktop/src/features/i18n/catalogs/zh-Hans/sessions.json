@@ -732,6 +732,7 @@
   "tabs.close": "关闭 {name} 标签页",
   "tabs.close_session_hint": "关闭标签页，会话继续运行",
   "tabs.close_task_hint": "关闭视图，任务继续运行",
+  "tabs.more_options": "更多标签页选项",
   "tabs.new_tab": "在当前文件夹中新建标签页",
   "tabs.pinned": "已固定的标签页",
   "tabs.select_label": "{host} 上的 {title}",

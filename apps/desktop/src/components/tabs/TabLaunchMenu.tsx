@@ -1,0 +1,80 @@
+import { useCallback, useId, useState } from "react";
+import { COMMAND_IDS } from "../../features/commands/commandIds";
+import { useCommandEnvironment, useEffectiveCommands, type CommandEnvironment } from "../../features/commands/CommandContext";
+import { detectShortcutPlatform, formatKeybinding } from "../../features/commands/keybindings";
+import { useLocale } from "../../features/i18n/LocaleContext";
+import { Icon } from "../ui/Icon";
+import { TabMenu } from "./TabMenu";
+
+const actions = [
+  [COMMAND_IDS.newShell, "terminal"],
+  [COMMAND_IDS.addExistingSession, "plug"],
+  [COMMAND_IDS.reopenClosedTab, "undo"],
+] as const;
+
+function LaunchItems({ environment, on_select }: { environment: CommandEnvironment; on_select(id: string): void }) {
+  const commands = useEffectiveCommands(environment.dispatcher);
+  const platform = detectShortcutPlatform();
+  return actions.map(([id, icon]) => {
+    const command = commands.find((item) => item.id === id);
+    if (!command) return null;
+    const binding = environment.keybinding(id);
+    const detail = id === COMMAND_IDS.reopenClosedTab && command.enabled ? command.detail : undefined;
+    return (
+      <button
+        key={id}
+        type="button"
+        role="menuitem"
+        tabIndex={-1}
+        className="terminal-tab-launch-item"
+        aria-label={command.title}
+        aria-description={detail}
+        title={command.enabled ? detail : command.disabledReason}
+        disabled={!command.enabled}
+        onClick={() => on_select(id)}
+      >
+        <Icon name={icon} size={15} />
+        <span>{command.title}{detail && <small>{detail}</small>}</span>
+        {binding && <kbd>{formatKeybinding(binding, platform)}</kbd>}
+      </button>
+    );
+  });
+}
+
+export function TabLaunchMenu() {
+  const { t } = useLocale();
+  const environment = useCommandEnvironment();
+  const label = t("tabs.more_options");
+  const id = useId();
+  const [anchor, setAnchor] = useState<{ trigger: HTMLButtonElement; initial_focus: "first" | "last" } | null>(null);
+  const close = useCallback(() => setAnchor(null), []);
+  if (!environment) return null;
+  return <>
+    <button
+      type="button"
+      className="terminal-tab-new terminal-tab-launch"
+      aria-label={label}
+      title={label}
+      aria-haspopup="menu"
+      aria-expanded={!!anchor}
+      aria-controls={anchor ? id : undefined}
+      onClick={(event) => setAnchor(anchor ? null : { trigger: event.currentTarget, initial_focus: "first" })}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        event.preventDefault();
+        setAnchor({ trigger: event.currentTarget, initial_focus: event.key === "ArrowUp" ? "last" : "first" });
+      }}
+    >
+      <Icon name="chevron_down" size={14} />
+    </button>
+    {anchor && (
+      <TabMenu id={id} label={label} {...anchor} align="end" on_close={close}>
+        <LaunchItems environment={environment} on_select={(command_id) => {
+          close();
+          anchor.trigger.focus({ preventScroll: true });
+          environment.dispatcher.execute(command_id);
+        }} />
+      </TabMenu>
+    )}
+  </>;
+}

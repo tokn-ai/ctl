@@ -4298,6 +4298,24 @@ describe("workspace-backed terminal page", () => {
     expect(api.listSessions).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["New Shell", "New shell — host · 1/2"],
+    ["Add existing session", "Add existing session — host"],
+  ])("opens %s from the tab bar without a working directory or sidebar", async (action, title) => {
+    render(<TerminalPage />);
+    await screen.findByRole("button", { name: "Connect host" });
+    fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "New tab in current folder" }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "More tab options" }));
+    expect(screen.getByRole<HTMLButtonElement>("menuitem", { name: "Reopen Closed Tab" }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("menuitem", { name: action }));
+    await screen.findByRole("dialog", { name: title });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+  });
+
   it.each(["other host", "other session", "disconnected"])("withholds the previous folder during a tab change (%s)", async (transition) => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     const { source } = newTabWorkspace();
@@ -4560,6 +4578,22 @@ describe("workspace-backed terminal page", () => {
       expect.objectContaining({ commands: "Commands" }),
     ));
   }
+
+  it("names the last closed shell in the tab options and reopens it without creating a session", async () => {
+    newTabWorkspace();
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    fireEvent.click(screen.getByRole("button", { name: "Close source tab" }));
+    await waitForReopen(true);
+    fireEvent.click(screen.getByRole("button", { name: "More tab options" }));
+    const reopen = screen.getByRole("menuitem", { name: "Reopen Closed Tab" });
+    expect(reopen.textContent).toContain("source");
+    expect(reopen.getAttribute("aria-description")).toMatch(/source · local/i);
+    fireEvent.click(reopen);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
 
   it("reopens closed task and shell tabs in reverse order with their original identities", async () => {
     const { source, saved } = newTabWorkspace();

@@ -350,23 +350,32 @@
   outline-offset: -2px;
 }
 
-.control-popover-content.terminal-tab-actions {
-  position: fixed;
-  right: auto;
-  bottom: auto;
-  width: min(200px, calc(100vw - 16px));
-  padding: 4px;
+.terminal-tab-create {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  border-radius: 5px;
 }
 
-.terminal-tab-actions > button {
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  cursor: pointer;
+.terminal-tab-create:is(:hover, :focus-within) {
+  background: var(--surface-2);
 }
 
-.terminal-tab-actions > button:disabled {
-  opacity: 0.45;
-  cursor: default;
+.terminal-tab-create .terminal-tab-launch {
+  position: relative;
+  width: 24px;
+  flex-basis: 24px;
+}
+
+.terminal-tab-launch::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  height: 14px;
+  border-left: 1px solid var(--border);
+}
+
+.terminal-tab-launch[aria-expanded="true"] {
+  color: var(--text);
+  background: var(--surface-3);
 }

@@ -14,7 +14,8 @@ import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { TabViewport, revealTab } from "./TabViewport";
 import { TabHostLabel } from "./TabHostLabel";
 import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
-import "../ui/controlPopover.css";
+import { TabMenu } from "./TabMenu";
+import { TabLaunchMenu } from "./TabLaunchMenu";
 import "./TerminalTabs.css";
 
 export interface ExtraTab {
@@ -162,8 +163,6 @@ function WorkspaceTab({
 interface TabActions {
   tab_key: string;
   trigger: HTMLButtonElement;
-  left: number;
-  top: number;
 }
 
 interface TabDrag {
@@ -377,33 +376,15 @@ export function TerminalTabs({
   const { t, locale } = useLocale();
   const [actions, setActions] = useState<TabActions | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  const menu = useRef<HTMLDivElement>(null);
+  const closeActions = useCallback(() => setActions(null), []);
   const pin_trigger = useRef<HTMLButtonElement | null>(null);
   const pending_move = useRef<{ key: string; position: number; focus?: HTMLButtonElement } | null>(null);
   const reorderable = Boolean(on_reorder && tabs.length + extra_tabs.length > 1);
   const drag = useTabDrag(reorderable ? applyMove : undefined, pinned_tab_keys);
   const pinned_keys = new Set(pinned_tab_keys);
 
-  useEffect(() => {
-    if (!actions) return;
-    menu.current?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')?.focus();
-    const close = () => setActions(null);
-    const closeOutside = (event: Event) => {
-      if (event.target instanceof Node && !menu.current?.contains(event.target)) close();
-    };
-    document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("focusin", closeOutside);
-    window.addEventListener("resize", close);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("focusin", closeOutside);
-      window.removeEventListener("resize", close);
-    };
-  }, [actions]);
-
   function openActions(tab_key: string, trigger: HTMLButtonElement) {
-    const { left, bottom } = trigger.getBoundingClientRect();
-    setActions({ tab_key, trigger, left, top: bottom + 4 });
+    setActions({ tab_key, trigger });
   }
 
   function dragProps(key: string) {
@@ -603,40 +584,26 @@ export function TerminalTabs({
       >
         {ordered_keys.map((key) => by_key.get(key)?.node)}
       </TabViewport>
-      <button
-        className="terminal-tab-new"
-        type="button"
-        aria-label={t("tabs.new_tab")}
-        title={current_directory ? `${t("tabs.new_tab")} · ${current_directory}` : t("command.working_dir_unknown")}
-        disabled={!canCreate}
-        onClick={onCreate}
-      >
-        <Icon name="plus" />
-      </button>
+      <div className="terminal-tab-create">
+        <button
+          className="terminal-tab-new"
+          type="button"
+          aria-label={t("tabs.new_tab")}
+          title={current_directory ? `${t("tabs.new_tab")} · ${current_directory}` : t("command.working_dir_unknown")}
+          disabled={!canCreate}
+          onClick={onCreate}
+        >
+          <Icon name="plus" />
+        </button>
+        <TabLaunchMenu />
+      </div>
       {trailing_actions}
       {reorderable ? <span className="terminal-tab-announcement" role="status" aria-atomic="true">{announcement}</span> : null}
       {actions && action_tab && (on_toggle_pin || reorderable || action_tab.session && on_rename) ? (
-        <div
-          ref={menu}
-          className="control-popover-content terminal-tab-actions"
-          role="menu"
-          aria-label={t("tabs.session_actions", { name: action_tab.title })}
-          style={{ left: `clamp(8px, ${actions.left}px, calc(100vw - 208px))`, top: actions.top }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              setActions(null);
-              actions.trigger.focus({ preventScroll: true });
-            } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
-              event.preventDefault();
-              const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')];
-              const current = items.indexOf(document.activeElement as HTMLButtonElement);
-              const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
-                : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-              items[next]?.focus();
-            }
-          }}
+        <TabMenu
+          trigger={actions.trigger}
+          label={t("tabs.session_actions", { name: action_tab.title })}
+          on_close={closeActions}
         >
           {on_rename && action_tab.session ? <button
             type="button"
@@ -681,7 +648,7 @@ export function TerminalTabs({
               {t(label)}
             </button>
           )) : null}
-        </div>
+        </TabMenu>
       ) : null}
     </nav>
   );

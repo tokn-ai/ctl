@@ -732,6 +732,7 @@
   "tabs.close": "Close {name} tab",
   "tabs.close_session_hint": "Close tab; keep session running",
   "tabs.close_task_hint": "Close view; keep task running",
+  "tabs.more_options": "More tab options",
   "tabs.new_tab": "New tab in current folder",
   "tabs.pinned": "Pinned tab",
   "tabs.select_label": "{title} on {host}",

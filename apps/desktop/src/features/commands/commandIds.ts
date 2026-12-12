@@ -42,6 +42,10 @@ export const QUICK_INPUT_IDS = {
   back: "quick_input.back",
 } as const;
 
+export const INTERNAL_COMMAND_IDS = {
+  showNotificationPane: "notification.show_pane",
+} as const;
+
 export const CONFIGURABLE_COMMAND_IDS: readonly string[] = [
   ...Object.values(COMMAND_IDS),
   ...Object.values(QUICK_INPUT_IDS),

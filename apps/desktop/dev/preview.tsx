@@ -26,6 +26,7 @@ import type {
   TaskDefinitionScope,
   TaskLogEvent,
   TaskRequest,
+  ViewAction,
   WorkspaceDocument,
   WorkspaceSnapshot,
   VpnConnectionInput,
@@ -39,6 +40,7 @@ import type {
 import {
   previewDefinitions,
   previewHostCatalog,
+  previewNotificationView,
   previewOutput,
   previewSessions,
   previewShell,
@@ -58,6 +60,8 @@ if (!import.meta.env.DEV) throw new Error("The sample workspace is development-o
 const params = new URLSearchParams(location.search);
 const view_param = params.get("view");
 const initial_view = view_param === "tasks" || view_param === "ports" || view_param === "vpn" ? view_param : "sessions";
+const workbench = params.get("workbench");
+const notification_view = workbench === "notifications" ? previewNotificationView : null;
 const about_param = new URLSearchParams(location.search).get("about");
 const credentials_param = new URLSearchParams(location.search).get("credentials");
 let credentials = previewCredentials();
@@ -107,7 +111,7 @@ if (about_param === "legacy") {
 }
 let workspace: WorkspaceSnapshot = {
   revision: "preview-1",
-  document: previewWorkspace(initial_view, params.get("workbench") === "orientation"),
+  document: previewWorkspace(initial_view, workbench === "orientation"),
 };
 const connectedHosts = new Set(["dev-server"]);
 const pausedHosts = new Set<string>();
@@ -192,6 +196,10 @@ function sameTarget(left: ConnectionTarget, right: ConnectionTarget): boolean {
     : right.kind === "ssh" && left.destination === right.destination;
 }
 
+function encodeOutput(bytes: Uint8Array): string {
+  return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
+}
+
 function emitOutput(attachment_id: string, text: string): void {
   const attachment = attachments.get(attachment_id);
   if (!attachment) return;
@@ -205,7 +213,7 @@ function emitOutput(attachment_id: string, text: string): void {
     event_id: `${attachment_id}:${attachment.sequence}`,
     sequence_start: String(start),
     sequence_end: String(attachment.sequence),
-    data_base64: btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join("")),
+    data_base64: encodeOutput(bytes),
   });
 }
 
@@ -457,8 +465,11 @@ mockIPC((command, payload) => {
       return request<{ action: { kind: string } }>(payload).action.kind === "load"
         ? { kind: "loaded", cache: null }
         : { kind: "archived" };
-    case "session_view":
-      return null;
+    case "session_view": {
+      const { target, action } = request<{ target: ConnectionTarget; action: ViewAction }>(payload);
+      return target.kind === "local" && action.kind === "get" && action.session_id === notification_view?.session_id
+        ? notification_view : null;
+    }
     case "list_ssh_config_hosts":
       return { hosts: structuredClone(ssh_config_hosts), warnings: [] };
     case "list_ssh_identity_files":
@@ -509,16 +520,40 @@ mockIPC((command, payload) => {
     }
     case "open_attachment": {
       const data = request<OpenAttachmentRequest>(payload);
-      const session = requireSession(data.session);
+      const view = data.target.kind === "local" ? notification_view : null;
+      const pane = view?.session_id === data.session ? view.terminals[0]
+        : view?.terminals.find(({ terminal_id }) => terminal_id === data.session);
+      const session = view && pane
+        ? { ...requireSession(view.session_id), ...pane, view_id: view.view_id }
+        : requireSession(data.session);
+      const terminal_size = pane?.terminal_size ?? data.terminal_size;
       const attachment_id = `sample-attachment-${++revision}`;
       const on_event = channel<AttachmentEvent>(payload, "on_event");
       channel<string>(payload, "on_opening").onmessage(attachment_id);
       attachments.set(attachment_id, { channel: on_event, sequence: Number(data.resume_from ?? 0), session,
         uploaded_bytes: 0, downloaded_bytes: 0 });
-      if (data.resume_from === null) emitOutput(attachment_id, previewOutput(session));
+      if (data.resume_from === null) {
+        if (view && pane) {
+          const truncated = pane !== view.terminals[0];
+          const output = truncated ? "Build log\r\n\r\nBuild finished successfully.\r\n" : previewOutput(session);
+          const bytes = new TextEncoder().encode(output);
+          on_event.onmessage({
+            event_type: "checkpoint", attachment_id, event_id: `sample-checkpoint-${attachment_id}`,
+            checkpoint: {
+              format: "vt", format_version: 1, terminal_size, sequence: "0",
+              payload_base64: encodeOutput(bytes), input_prefix_base64: "",
+            },
+            history: {
+              format: "lines", format_version: 1, sequence: "0", generation: "0", revision: "0",
+              retained_bytes: "0", lines: [], truncated,
+            },
+            history_gap: false,
+          });
+        } else emitOutput(attachment_id, previewOutput(session));
+      }
       return {
         attachment_id,
-        session: { ...session, terminal_size: data.terminal_size },
+        session: { ...session, terminal_size },
         replay_from: data.resume_from ?? "0",
         history_gap: false,
         terminal_size_mismatch: false,

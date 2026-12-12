@@ -70,6 +70,7 @@ import {
   buildTerminalCommands,
   COMMAND_IDS,
 } from "../features/commands/terminalCommands";
+import { INTERNAL_COMMAND_IDS } from "../features/commands/commandIds";
 import { localizeCommand, type AppCommand, type CommandArguments, type LocalizedCommand } from "../features/commands/types";
 import { useLocale } from "../features/i18n/LocaleContext";
 import { LocalizedError, message, textSignature, type DisplayText } from "../features/i18n/messages";
@@ -93,6 +94,7 @@ import { mergeSessionObservation } from "../features/sessions/sessionObservation
 import { sessionShellStatePresentation, useSessionAttachmentObservations } from "../features/sessions/useSessionAttachmentObservations";
 import { useSessionLayouts } from "../features/sessions/useSessionLayouts";
 import { XtermRenderer } from "../features/terminal/XtermRenderer";
+import type { TerminalLocation } from "../features/terminal/terminalLocation";
 import {
   closeTerminalTab,
   reconcileTerminalTabs,
@@ -219,6 +221,7 @@ function TerminalWorkbench() {
   const [keybindingsOpen, setKeybindingsOpen] = useState(false);
   const [dispatcher] = useState(() => new CommandDispatcher());
   const [pane_commands, setPaneCommands] = useState<AppCommand[]>([]);
+  const [pane_focus_request, setPaneFocusRequest] = useState<TerminalLocation | null>(null);
   const attachment = useSessionAttachments(renderer);
   const resize_control_status = useResizeControl(attachment.state.session,
     attachment.state.phase === "attached" ? attachment.state.layout_lease : null);
@@ -307,7 +310,10 @@ function TerminalWorkbench() {
   const [utility_page, setUtilityPage] = useState<"about" | "credentials" | null>(null);
   const [about_dialog_open, setAboutDialogOpen] = useState(false);
   const [credentials_dialog_open, setCredentialsDialogOpen] = useState(false);
-  useEffect(() => { setUtilityPage(null); }, [activeTabKey]);
+  useEffect(() => {
+    setUtilityPage(null);
+    setPaneFocusRequest((request) => request?.session_key === activeTabKey ? request : null);
+  }, [activeTabKey]);
   const [pendingCloseSessionKey, setPendingCloseSessionKey] = useState<
     string | null
   >(null);
@@ -1575,6 +1581,15 @@ function TerminalWorkbench() {
     focusTerminalAfterRun: false,
     run: () => setUtilityPage("credentials"),
   });
+  const notificationPane = (owner?: string) => {
+    if (!workspace.ready || workspace.isClosing() || daemonRestartBlocksInteractions()) return null;
+    const location = attachmentNotifications.location(owner);
+    if (!location || !attachment.session_keys.has(location.session_key)) return null;
+    return workspace.viewRef.current.tabs.some((tab) => sessionKey(tab) === location.session_key)
+      ? location
+      : null;
+  };
+
   addCommands({
     id: COMMAND_IDS.showNotifications,
     category: message("command.category_view"),
@@ -1583,6 +1598,22 @@ function TerminalWorkbench() {
     keybinding: keybindings.bindings.get(COMMAND_IDS.showNotifications),
     focusTerminalAfterRun: false,
     run: () => notifications.setCenterOpen(true),
+  }, {
+    id: INTERNAL_COMMAND_IDS.showNotificationPane,
+    category: message("command.category_session"),
+    title: message("notifications.show_pane"),
+    enabled: false,
+    visibleInPalette: false,
+    focusTerminalAfterRun: false,
+    isEnabled: (args) => notificationPane(args.value) !== null,
+    run: (args) => {
+      const location = notificationPane(args?.value);
+      if (!location || !attachment.selectExisting(location.session_key)) return;
+      activeTabKeyRef.current = location.session_key;
+      setActiveTabKey(location.session_key);
+      setUtilityPage(null);
+      setPaneFocusRequest({ ...location });
+    },
   }, {
     id: COMMAND_IDS.recoverSessionComponents,
     category: message("command.category_session"),
@@ -1937,6 +1968,8 @@ function TerminalWorkbench() {
                 shortcuts_ready={keybindings.ready}
                 task_workspace={taskWorkspace}
                 active_tab={activeTab}
+                selected_session_key={attachment.selected_session_key}
+                focus_request={pane_focus_request}
                 attachment={attachment}
                 renderer={renderer}
                 controls_container={pane_controls_host}

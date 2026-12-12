@@ -31,7 +31,7 @@
   "attachment.interrupted": "Attachment interrupted.",
   "attachment.layout_release_failed": "Could not release terminal layout: {detail}",
   "attachment.layout_released": "Resize with window stopped because layout ownership was released.",
-  "attachment.local_source": "local · {name}{pane}",
+  "attachment.local_source": "local · {name}",
   "attachment.reconnect_cancelled": "Reconnect cancelled.",
   "attachment.remote_guidance": "{detail} Update the remote components on the host, then reconnect.",
   "attachment.resize_acquire_failed": "Could not acquire resize control: {detail}",

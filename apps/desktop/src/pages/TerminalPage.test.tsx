@@ -124,6 +124,8 @@ const api = vi.hoisted(() => ({
 }));
 const attachment = vi.hoisted(() => ({
   states: [] as AttachmentViewState[],
+  session_keys: new Set<string>(),
+  selectExisting: vi.fn(),
   state: {
     phase: "idle",
     error_code: null,
@@ -165,7 +167,7 @@ vi.mock("../features/attachment/useSessionAttachments", () => ({
       storage_error: null,
       controllers: null,
       states: attachment.states,
-      session_keys: new Set(),
+      selected_session_key: null,
       closeSession: vi.fn(),
       retainSessions: vi.fn(),
       disconnectHost: async (host_id: string) => {
@@ -239,6 +241,8 @@ beforeEach(() => {
   attachment.state.resize_control_desired = false;
   attachment.requestResizeControl.mockReset().mockResolvedValue(undefined);
   attachment.states = [];
+  attachment.session_keys.clear();
+  attachment.selectExisting.mockReset().mockReturnValue(true);
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   nativeWindow.onCloseRequested.mockResolvedValue(() => {});
   api.closeAttachmentWindow.mockResolvedValue(undefined);
@@ -1129,6 +1133,33 @@ describe("workspace-backed terminal page", () => {
     const center = await screen.findByRole("region", { name: "Notification center" });
     expect(document.activeElement).toBe(center);
     fireEvent.keyDown(window, { code: "Escape" });
+    expect(screen.queryByRole("region", { name: "Notification center" })).toBeNull();
+  });
+
+  it("selects an existing background tab from a notification without reopening the attachment", async () => {
+    const { source, saved } = newTabWorkspace();
+    api.loadWorkspace.mockResolvedValue({
+      ...saved,
+      document: { ...saved.document, active_tab: { host_id: "local", session_id: "first" } },
+    });
+    attachment.session_keys.add(sessionKey(source));
+    Object.assign(attachment.state, {
+      phase: "error", error_code: "automatic_reconnect_timeout", message: "The connection timed out.",
+    });
+
+    render(<TerminalPage />);
+    const source_tab = await screen.findByRole("tab", { name: /source/ });
+    expect(source_tab.getAttribute("aria-selected")).toBe("false");
+    const connection_count = attachment.connect.mock.calls.length;
+    const recovery_count = attachment.reconnect.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Notifications, 1 unread" }));
+    const center = screen.getByRole("region", { name: "Notification center" });
+    fireEvent.click(within(center).getByRole("button", { name: "Show pane" }));
+
+    await waitFor(() => expect(source_tab.getAttribute("aria-selected")).toBe("true"));
+    expect(attachment.selectExisting).toHaveBeenCalledWith(sessionKey(source));
+    expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
+    expect(attachment.reconnect).toHaveBeenCalledTimes(recovery_count);
     expect(screen.queryByRole("region", { name: "Notification center" })).toBeNull();
   });
 

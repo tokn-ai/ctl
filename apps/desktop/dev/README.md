@@ -11,6 +11,9 @@ on reload. Terminal typing echoes input; it does not execute commands.
 Use `?view=tasks`, `?view=ports`, or `?view=vpn` to open the corresponding sidebar directly.
 Use `?workbench=orientation` to show saved tabs with the same working directory
 on the Development and Staging servers, alongside the live local shell.
+Use `?workbench=notifications` to open a split local session with a truncated
+history warning on its **Build log** pane. Open **Notifications** and choose
+**Show pane** on **Earlier output unavailable** to focus the affected pane.
 The VPN preview uses sample connections and simulated status; it never starts a container
 or saves credentials to disk. Add `&vpn=connected` for a saved connection or
 `&vpn=external` for a CLI connection, including when previewing another sidebar

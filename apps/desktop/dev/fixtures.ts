@@ -4,6 +4,7 @@ import type {
   ManagedTask,
   SavedTaskDefinition,
   SessionSummary,
+  SessionView,
   ShellStateSummary,
   WorkspaceDocument,
   WorkspaceSidebarView,
@@ -44,6 +45,33 @@ export const previewSessions: SessionSummary[] = [
   next_sequence: "0",
   terminal_size: { columns: 112, rows: 30, pixel_width: null, pixel_height: null },
 }));
+
+const notification_session = previewSessions[0];
+const notification_canvas_size = { ...notification_session.terminal_size, columns: 80, rows: 24 };
+const notification_panes = [
+  { terminal_id: "preview-shell", name: notification_session.name, left: 0, columns: 40 },
+  { terminal_id: "preview-build-log", name: "Build log", left: 41, columns: 39 },
+];
+
+export const previewNotificationView: SessionView = {
+  session_id: notification_session.session_id,
+  session_name: notification_session.name,
+  view_id: "preview-notification-view",
+  revision: "1",
+  canvas_size: notification_canvas_size,
+  zoomed_terminal_id: null,
+  panes: notification_panes.map(({ terminal_id, left, columns }) => ({
+    terminal_id, left, columns, top: 0, rows: notification_canvas_size.rows,
+  })),
+  layout: {
+    kind: "split",
+    axis: "horizontal",
+    children: notification_panes.map(({ terminal_id }) => ({ kind: "terminal", terminal_id })),
+  },
+  terminals: notification_panes.map(({ terminal_id, name, columns }) => ({
+    terminal_id, name, next_sequence: "0", terminal_size: { ...notification_canvas_size, columns },
+  })),
+};
 
 export function previewShell(session: SessionSummary): ShellStateSummary {
   const local = session.target.kind === "local";

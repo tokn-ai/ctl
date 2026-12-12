@@ -9,6 +9,7 @@ import { useAttachmentNotifications } from "../../features/notifications/useAtta
 import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { adjacentPane, swapPanes } from "../../features/terminal/viewLayout";
+import type { TerminalLocation } from "../../features/terminal/terminalLocation";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { sessionKey } from "../../features/targets/targets";
 import { errorCode, localizedErrorText } from "../../lib/errors";
@@ -30,6 +31,8 @@ type SurfaceProps = ComponentProps<typeof TerminalSurface>;
 interface Props extends SurfaceProps {
   controls_container?: HTMLElement | null;
   session: SessionSummary | null;
+  selected_session_key?: string | null;
+  focus_request?: TerminalLocation | null;
   open_session_keys?: ReadonlySet<string>;
   shell_state?: ShellStateSummary | null;
   renderer?: XtermRenderer | null;
@@ -47,8 +50,10 @@ interface Props extends SurfaceProps {
   on_view?(session: SessionSummary, view: SessionView): void;
 }
 
-export function SessionViewSurface({ controls_container, session, open_session_keys, shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input, on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true, on_command, on_pane_commands, on_view, ...surface }: Props) {
+export function SessionViewSurface({ controls_container, session, selected_session_key, focus_request, open_session_keys, shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input, on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true, on_command, on_pane_commands, on_view, ...surface }: Props) {
   const { t, locale, formatText } = useLocale();
+  const key = session ? sessionKey(session) : "";
+  const selected_key = selected_session_key === undefined ? key : selected_session_key;
   const on_view_ref = useRef(on_view);
   on_view_ref.current = on_view;
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
@@ -63,6 +68,9 @@ export function SessionViewSurface({ controls_container, session, open_session_k
     return () => { stop(); renderer.setViewport(null); };
   }, [renderer, viewport]);
   const [focused_id, setFocusedId] = useState<string | null>(null);
+  const canvas_element = useRef<HTMLDivElement>(null);
+  const primary_element = useRef<HTMLDivElement>(null);
+  const handled_focus = useRef<TerminalLocation | null>(null);
   const pane_elements = useRef(new Map<string, HTMLDivElement>());
   const pane_toggle_inputs = useRef(new Map<string, () => Promise<void>>());
   const pane_inputs = useRef(new Map<string, (data: Uint8Array) => void>());
@@ -75,11 +83,14 @@ export function SessionViewSurface({ controls_container, session, open_session_k
   const ended_ref = useRef(ended_ids);
   ended_ref.current = ended_ids;
   const [cached_views, setCachedViews] = useState(new Map<string, { session: SessionSummary; view: SessionView }>());
-  const [view, setView] = useState<SessionView | null>(null);
+  const [view_observation, setViewObservation] = useState<{ session_key: string; view: SessionView | null } | null>(null);
+  const observed_view = view_observation?.session_key === key ? view_observation : null;
+  const view = observed_view?.view ?? null;
+  const current_view = view ?? cached_views.get(key)?.view ?? null;
   useEffect(() => {
     if (!session || !view || view.session_id !== session.session_id) return;
-    setCachedViews((previous) => new Map(previous).set(sessionKey(session), { session, view }));
-  }, [session, view]);
+    setCachedViews((previous) => new Map(previous).set(key, { session, view }));
+  }, [key, session, view]);
   useEffect(() => {
     if (!open_session_keys) return;
     setCachedViews((previous) => {
@@ -87,18 +98,20 @@ export function SessionViewSurface({ controls_container, session, open_session_k
       return new Map([...previous].filter(([key]) => open_session_keys.has(key)));
     });
   }, [open_session_keys]);
-  const view_ref = useRef(view);
-  view_ref.current = view?.session_id === session?.session_id ? view : session ? cached_views.get(sessionKey(session))?.view ?? null : null;
+  const view_ref = useRef(current_view);
+  view_ref.current = current_view;
   const reportView = (next: SessionView | null) => {
     const owner = session_ref.current;
     if (owner && next?.session_id === owner.session_id) on_view_ref.current?.(owner, next);
   };
   const storeView = (next: SessionView | null, report = true) => {
+    const owner = session_ref.current;
+    if (next && (!owner || next.session_id !== owner.session_id)) return;
     const previous = view_ref.current;
     if (next && previous?.view_id === next.view_id && BigInt(next.revision) < BigInt(previous.revision)) return;
     if (report) reportView(next);
     view_ref.current = next;
-    setView(next);
+    setViewObservation(owner ? { session_key: sessionKey(owner), view: next } : null);
   };
   const [error, setError] = useState<DisplayText | null>(null);
   const [refresh_attempt, setRefreshAttempt] = useState(0);
@@ -112,7 +125,6 @@ export function SessionViewSurface({ controls_container, session, open_session_k
   const pane_detachers = useRef(new Map<string, () => Promise<void>>());
   const session_ref = useRef(session);
   session_ref.current = session;
-  const key = session ? sessionKey(session) : "";
   const notifyActionFailure = useCallback((detail: DisplayText, id = "pane.operation_failed") => {
     notifications?.notify(`pane_action:${key}:${id}`, { severity: "error", title: message(id), source: session?.name ?? message("session.terminal"), message: detail });
   }, [notifications, key, session?.name]);
@@ -125,7 +137,7 @@ export function SessionViewSurface({ controls_container, session, open_session_k
   select_ref.current = on_select_terminal;
 
   useEffect(() => {
-    setView(null);
+    setViewObservation((previous) => previous?.session_key === key ? previous : null);
     setEndedIds(new Set());
     setError(null);
     busy_ref.current = false;
@@ -264,9 +276,12 @@ export function SessionViewSurface({ controls_container, session, open_session_k
     }
   }
 
-  const current_view = view?.session_id === session?.session_id ? view : cached_views.get(key)?.view ?? null;
   const primary_id = session?.terminal_id;
   const panes = current_view?.panes.map((pane) => ({ terminal_id: pane.terminal_id, left: pane.left, top: pane.top, width: pane.columns, height: pane.rows, visible: true })) ?? [];
+  const primary_rect = panes.find((pane) => pane.terminal_id === primary_id);
+  const takeover_id = current_view && primary_id && !primary_rect
+    ? current_view.terminals[0]?.terminal_id
+    : null;
   const active_zoom = panes.some((pane) => pane.terminal_id === current_view?.zoomed_terminal_id) ? current_view!.zoomed_terminal_id : null;
   const focused = active_zoom ?? (panes.some((pane) => pane.terminal_id === focused_id && pane.visible) ? focused_id! : panes.find((pane) => pane.visible)?.terminal_id ?? primary_id);
   useEffect(() => {
@@ -274,6 +289,34 @@ export function SessionViewSurface({ controls_container, session, open_session_k
     setFocusedId(active_zoom);
     requestAnimationFrame(() => pane_elements.current.get(active_zoom)?.querySelector<HTMLTextAreaElement>("textarea")?.focus());
   }, [active_zoom, key]);
+
+  useEffect(() => {
+    if (!focus_request || handled_focus.current === focus_request || focus_request.session_key !== selected_key || focus_request.session_key !== key || !input_enabled) return;
+    const terminal_id = focus_request.terminal_id ?? primary_id;
+    const view_known = observed_view !== null || (!connected && current_view !== null);
+    const target_missing = view_known && !current_view?.panes.some((pane) => pane.terminal_id === terminal_id);
+    // Wait for both the visible pane refs and notification-center focus restoration.
+    const frame = requestAnimationFrame(() => {
+      const canvas = canvas_element.current;
+      if (!canvas || canvas.closest("[hidden], [inert]")) return;
+      const pane = terminal_id ? pane_elements.current.get(terminal_id) : primary_element.current;
+      // A background view refresh may supply a pane that hasn't mounted yet.
+      if (!pane && terminal_id !== primary_id && terminal_id !== takeover_id && !target_missing) return;
+      handled_focus.current = focus_request;
+      if (!pane || pane.hidden || pane.style.visibility === "hidden") {
+        canvas.focus({ preventScroll: true });
+        return;
+      }
+      setFocusedId(terminal_id ?? null);
+      pane.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      const target = pane.querySelector<HTMLElement>("textarea:not(:disabled)")
+        ?? pane.querySelector<HTMLElement>(".session-banner button:not(:disabled)")
+        ?? pane;
+      target.focus({ preventScroll: true });
+      if (document.activeElement !== target) pane.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [connected, current_view, focus_request, input_enabled, key, observed_view, primary_id, selected_key, takeover_id]);
 
   async function changeZoom(terminal_id: string | null): Promise<SessionView | null> {
     const baseline = view_ref.current;
@@ -411,10 +454,6 @@ export function SessionViewSurface({ controls_container, session, open_session_k
     if (element) pane_elements.current.set(id, element);
     else pane_elements.current.delete(id);
   };
-  const primary_rect = panes.find((pane) => pane.terminal_id === primary_id);
-  const takeover_id = current_view && primary_id && !primary_rect
-    ? current_view.terminals[0]?.terminal_id
-    : null;
   primary_input.current.enabled = input_enabled && !takeover_id && (!active_zoom || active_zoom === primary_id);
   const paneStyle = (rect: typeof primary_rect) => rect ? {
     left: active_zoom ? 0 : rect.left * cell.width,
@@ -449,7 +488,7 @@ export function SessionViewSurface({ controls_container, session, open_session_k
     </div>
   );
 
-  return <div className="session-view" onKeyDownCapture={(event) => {
+  return <div className="session-view" ref={canvas_element} tabIndex={-1} role="group" aria-label={t("session.terminal")} onKeyDownCapture={(event) => {
     const pane = event.target instanceof Element ? event.target.closest<HTMLElement>(".view-pane") : null;
     if (pane && !pane.hidden && pane.style.visibility !== "hidden") prefix.onKeyDown(event);
   }} onBlurCapture={(event) => {
@@ -470,7 +509,10 @@ export function SessionViewSurface({ controls_container, session, open_session_k
         can_begin={() => !busy_ref.current}
         on_busy={(next) => { busy_ref.current = next; setBusy(next); if (next) { ++sequence.current; prefix.cancel(); } }}
         on_error={(message) => { if (message) notifyActionFailure(message, "pane.resize_failed"); }} on_confirm={(next) => { ++sequence.current; storeView(next); }} />
-      <div className="view-pane" data-active={focused === primary_id} ref={paneRef(primary_id)} onFocusCapture={() => setFocusedId(primary_id ?? null)} style={{ ...paneStyle(primary_rect), ...(takeover_id ? { visibility: "hidden" } : {}) }}>
+      <div className="view-pane" data-active={focused === primary_id} tabIndex={-1} ref={(element) => {
+        primary_element.current = element;
+        paneRef(primary_id)(element);
+      }} onFocusCapture={() => setFocusedId(primary_id ?? null)} style={{ ...paneStyle(primary_rect), ...(takeover_id ? { visibility: "hidden" } : {}) }}>
         <TerminalSurface {...surface} file_context={session ? { target: session.target, cwd: shell_state?.cwd ?? null } : undefined} interaction_enabled={input_enabled} onInput={handlePrimaryInput} ended_message={surface.ended_message ?? (surface.phase === "ended" ? t("pane.exited") : surface.phase !== "attached" && ended_ids.has(primary_id ?? "") ? t("pane.missing") : null)} on_dismiss={() => void dismissPane(primary_id)} />
       </div>
       {[...rendered_views].flatMap(([owner_key, cached]) => {
@@ -479,7 +521,7 @@ export function SessionViewSurface({ controls_container, session, open_session_k
         return cached.view.panes.filter((pane) => pane.terminal_id !== owner_primary && (!visible || pane.terminal_id !== takeover_id)).map((pane) => {
           const terminal = cached.view.terminals.find((candidate) => candidate.terminal_id === pane.terminal_id)!;
           const rect = { terminal_id: pane.terminal_id, left: pane.left, top: pane.top, width: pane.columns, height: pane.rows, visible: true };
-          return <div className="view-pane" hidden={!visible} data-active={visible && focused === pane.terminal_id} key={`${owner_key}:${pane.terminal_id}`} ref={visible ? paneRef(pane.terminal_id) : undefined} onFocusCapture={() => setFocusedId(pane.terminal_id)} style={paneStyle(rect)}>
+          return <div className="view-pane" hidden={!visible} data-active={visible && focused === pane.terminal_id} key={`${owner_key}:${pane.terminal_id}`} tabIndex={-1} ref={visible ? paneRef(pane.terminal_id) : undefined} onFocusCapture={() => setFocusedId(pane.terminal_id)} style={paneStyle(rect)}>
             <AdditionalTerminal visible={visible} input_enabled={input_enabled && (!active_zoom || active_zoom === pane.terminal_id)} on_ended={() => { if (visible) setEndedIds((previous) => new Set([...previous, pane.terminal_id])); }} on_dismiss={() => void dismissPane(pane.terminal_id)} confirmed_missing={visible && ended_ids.has(pane.terminal_id)} session={{ ...cached.session, ...terminal, view_id: cached.view.view_id }} detach_registry={pane_detachers} input_registry={pane_inputs} toggle_registry={pane_toggle_inputs} render_controls={(state, input_control) => visible && focused === pane.terminal_id && controls_host ? createPortal(controls(pane.terminal_id, state, input_control), controls_host) : null} />
           </div>;
         });

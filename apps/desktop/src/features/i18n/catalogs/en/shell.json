@@ -138,6 +138,7 @@
   "notifications.severity_success": "Success",
   "notifications.severity_warning": "Warning",
   "notifications.show_center": "Show notification center",
+  "notifications.show_pane": "Show pane",
   "notifications.ssh_lost": "SSH connection lost",
   "notifications.ssh_lost_detail": "The SSH connection is no longer open. Connect this host to resume.",
   "notifications.task_failed": "Task failed",

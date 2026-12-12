@@ -19,6 +19,8 @@ interface TerminalWorkspaceCanvasProps {
   shortcuts_ready: boolean;
   task_workspace: TaskWorkspace;
   active_tab: SessionSummary | null;
+  selected_session_key?: SurfaceProps["selected_session_key"];
+  focus_request?: SurfaceProps["focus_request"];
   attachment: Pick<ReturnType<typeof useSessionAttachments>,
     "state" | "has_cached_content" | "session_keys" | "controllers" | "connect"
     | "toggleInputLease" | "reconnect" | "reconnectOnInteraction">;
@@ -36,7 +38,7 @@ interface TerminalWorkspaceCanvasProps {
 
 export function TerminalWorkspaceCanvas({
   hidden, interactions_blocked, input_blocked, shortcuts_ready, task_workspace, active_tab,
-  attachment, renderer, controls_container, prefix_settings, on_view, on_pane_commands,
+  selected_session_key, focus_request, attachment, renderer, controls_container, prefix_settings, on_view, on_pane_commands,
   on_command, on_promoted, on_dismiss, on_input, on_ready,
 }: TerminalWorkspaceCanvasProps) {
   const { t } = useLocale();
@@ -85,6 +87,8 @@ export function TerminalWorkspaceCanvas({
         on_view={on_view}
         open_session_keys={attachment.session_keys}
         session={session}
+        selected_session_key={selected_session_key}
+        focus_request={pane_hidden ? null : focus_request}
         shell_state={state.shell_state}
         renderer={renderer}
         input_owned={state.input_lease.owned_by_client}

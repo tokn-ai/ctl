@@ -33,7 +33,7 @@ vi.mock("./TerminalSurface", async () => {
     }, []);
     return <div data-testid="terminal-surface" className="terminal-container"><textarea aria-label="Terminal input" />
       {ended_message && <button onClick={on_dismiss}>Dismiss ended pane</button>}
-      {on_reconnect && ["disconnected", "error", "retry_wait"].includes(phase) && <button onClick={on_reconnect}>Reconnect terminal</button>}
+      {on_reconnect && ["disconnected", "error", "retry_wait"].includes(phase) && <div className="session-banner"><button onClick={on_reconnect}>Reconnect terminal</button></div>}
     </div>;
   } };
 });
@@ -149,6 +149,108 @@ describe("session compositor", () => {
       result.unmount();
       footer.remove();
     }
+  });
+
+  it("focuses the exact pane in a different host's existing view without changing shared zoom", async () => {
+    const remote: SessionSummary = {
+      ...session,
+      target: { kind: "ssh", host_id: "sample-remote", destination: "sample.example" },
+    };
+    const local_key = sessionKey(session);
+    const remote_key = sessionKey(remote);
+    const focus_request = { session_key: remote_key, terminal_id: "b" };
+    const actions = props();
+    mocks.request.mockResolvedValue(split);
+    const mounted = render(<SessionViewSurface {...actions} selected_session_key={local_key} />);
+    const inputs = () => Array.from(mounted.container.querySelectorAll<HTMLTextAreaElement>(".view-pane:not([hidden]) textarea"));
+    await waitFor(() => expect(inputs()).toHaveLength(2));
+    const [local_primary, local_secondary] = inputs();
+    mounted.rerender(<SessionViewSurface {...actions} session={remote} selected_session_key={remote_key} />);
+    await waitFor(() => expect(inputs()).toHaveLength(2));
+    const [remote_primary, remote_secondary] = inputs();
+    expect(remote_secondary).not.toBe(local_secondary);
+
+    mounted.rerender(<SessionViewSurface {...actions} selected_session_key={local_key} focus_request={focus_request} />);
+    act(() => local_primary.focus());
+    expect(document.activeElement).toBe(local_primary);
+    const connects = mocks.connect.mock.calls.length;
+    mounted.rerender(<SessionViewSurface {...actions} session={remote} selected_session_key={remote_key} focus_request={focus_request} />);
+    await waitFor(() => expect(document.activeElement).toBe(remote_secondary));
+    expect(remote_secondary.closest(".view-pane")?.getAttribute("data-active")).toBe("true");
+
+    act(() => publishSessionView({ session: remote, attachment_id: "remote-owner", view: { ...split, revision: "2", zoomed_terminal_id: "a" } }));
+    await waitFor(() => expect(document.activeElement).toBe(remote_primary));
+    mounted.rerender(<SessionViewSurface {...actions} session={remote} selected_session_key={remote_key} focus_request={{ ...focus_request }} />);
+    await waitFor(() => expect(document.activeElement).toBe(mounted.container.querySelector(".session-view")));
+    expect(remote_primary.closest(".view-pane")?.getAttribute("data-active")).toBe("true");
+    expect(remote_secondary.closest<HTMLElement>(".view-pane")?.style.visibility).toBe("hidden");
+    expect(mocks.connect).toHaveBeenCalledTimes(connects);
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+  });
+
+  it("waits for the requested host's view when selection changes before its pane mounts", async () => {
+    const remote: SessionSummary = {
+      ...session, target: { kind: "ssh", host_id: "sample-remote", destination: "sample.example" },
+    };
+    const remote_key = sessionKey(remote);
+    const focus_request = { session_key: remote_key, terminal_id: "b" };
+    const actions = props();
+    mocks.request.mockResolvedValueOnce(split);
+    const mounted = render(<SessionViewSurface {...actions} selected_session_key={sessionKey(session)} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [local_primary, local_secondary] = screen.getAllByLabelText("Terminal input");
+    act(() => local_primary.focus());
+
+    mounted.rerender(<SessionViewSurface {...actions} selected_session_key={remote_key} focus_request={focus_request} />);
+    await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(document.activeElement).toBe(local_primary);
+
+    let publish!: (view: SessionView) => void;
+    mocks.request.mockReturnValueOnce(new Promise<SessionView>((resolve) => { publish = resolve; }));
+    mounted.rerender(<SessionViewSurface {...actions} session={remote} selected_session_key={remote_key} focus_request={focus_request} />);
+    await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(document.activeElement).toBe(local_primary);
+
+    await act(async () => publish(split));
+    const remote_secondary = mounted.container.querySelectorAll<HTMLTextAreaElement>(".view-pane:not([hidden]) textarea")[1];
+    expect(remote_secondary).toBeDefined();
+    expect(remote_secondary).not.toBe(local_secondary);
+    await waitFor(() => expect(document.activeElement).toBe(remote_secondary));
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+  });
+
+  it("focuses a root without waiting for its view and falls back when that view confirms no pane", async () => {
+    let publish!: (value: SessionView | null) => void;
+    mocks.request.mockReturnValueOnce(new Promise<SessionView | null>((resolve) => { publish = resolve; }));
+    const actions = props();
+    const root = { ...session, terminal_id: undefined };
+    const session_key = sessionKey(root);
+    const mounted = render(<SessionViewSurface {...actions} session={root} focus_request={{ session_key, terminal_id: null }} />);
+    const root_input = await screen.findByLabelText("Terminal input");
+    await waitFor(() => expect(document.activeElement).toBe(root_input));
+
+    mounted.rerender(<SessionViewSurface {...actions} session={root} focus_request={{ session_key, terminal_id: "removed" }} />);
+    await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(document.activeElement).toBe(root_input);
+    await act(async () => publish(null));
+    await waitFor(() => expect(document.activeElement).toBe(mounted.container.querySelector(".session-view")));
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+  });
+
+  it("can focus a pane's reconnect button without invoking it", async () => {
+    mocks.request.mockResolvedValue(split);
+    mocks.attachment_state = { ...initialAttachmentState(), phase: "disconnected", session: { ...session, terminal_id: "b" } };
+    const actions = props();
+    const mounted = render(<SessionViewSurface {...actions} />);
+    const reconnect = await screen.findByRole("button", { name: "Reconnect terminal" });
+    reconnect.closest(".view-pane")!.querySelector("textarea")!.disabled = true;
+    mounted.rerender(<SessionViewSurface {...actions} focus_request={{ session_key: sessionKey(session), terminal_id: "b" }} />);
+    await waitFor(() => expect(document.activeElement).toBe(reconnect));
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
   });
 
   it("shows input request progress and denial on the focused pane", async () => {
@@ -447,7 +549,7 @@ describe("session compositor", () => {
     mounted.rerender(view(other));
     await waitFor(() => expect(store.snapshot().entries).toHaveLength(1));
     expect(screen.queryByText("Secondary authentication failed")).toBeNull();
-    expect(store.snapshot().entries[0]).toMatchObject({ title: { id: "attachment.connection_failed" }, source: { id: "attachment.local_source", values: { name: "Root", pane: " · b" } } });
+    expect(store.snapshot().entries[0]).toMatchObject({ title: { id: "attachment.connection_failed" }, source: { id: "attachment.local_source", values: { name: "Root" } } });
     const owner = store.snapshot().entries[0].actions![0].args!.value;
     await act(async () => registry.reconnect(owner));
     expect(mocks.reconnect).toHaveBeenCalledOnce();

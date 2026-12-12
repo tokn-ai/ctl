@@ -31,7 +31,7 @@
   "attachment.interrupted": "会话连接已中断。",
   "attachment.layout_release_failed": "无法释放终端布局控制权：{detail}",
   "attachment.layout_released": "布局控制权已释放，终端停止随窗口调整大小。",
-  "attachment.local_source": "本机 · {name}{pane}",
+  "attachment.local_source": "本机 · {name}",
   "attachment.reconnect_cancelled": "已取消重新连接。",
   "attachment.remote_guidance": "{detail} 请更新主机上的远程组件，然后重新连接。",
   "attachment.resize_acquire_failed": "无法获取尺寸调整控制权：{detail}",

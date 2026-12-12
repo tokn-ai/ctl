@@ -32,7 +32,10 @@ function SessionAttachment({ entry, renderer, onChange }: {
 }) {
   const scoped = useMemo(() => renderer?.sessionRenderer(entry.session) ?? null, [renderer, entry]);
   const actions = useAttachment(scoped, true);
-  useAttachmentNotifications(actions);
+  useAttachmentNotifications(actions, {
+    session_key: sessionKey(entry.session),
+    terminal_id: entry.options.terminal_id ?? null,
+  });
   const actions_ref = useRef(actions);
   actions_ref.current = actions;
   entry.actions = actions;
@@ -50,6 +53,8 @@ export function useSessionAttachments(renderer: XtermRenderer | null): Attachmen
   states: readonly AttachmentViewState[];
   storage_error: DisplayText | null;
   session_keys: ReadonlySet<string>;
+  selected_session_key: string | null;
+  selectExisting(key: string): boolean;
   closeSession(session: SessionSummary): Promise<void>;
   retainSessions(keys: ReadonlySet<string>): void;
   disconnectHost(host_id: string, archive_reason?: string): Promise<void>;
@@ -70,6 +75,15 @@ export function useSessionAttachments(renderer: XtermRenderer | null): Attachmen
     const entry = entries.current.get(selected.current ?? "");
     if (entry) renderer?.selectSession({ ...entry.session, terminal_id: entry.options.terminal_id });
   }, [renderer]);
+
+  const selectExisting = useCallback((key: string) => {
+    const entry = entries.current.get(key);
+    if (!entry?.actions?.state.session) return false;
+    selected.current = key;
+    renderer_ref.current?.selectSession({ ...entry.session, terminal_id: entry.options.terminal_id });
+    notify();
+    return true;
+  }, [notify]);
 
   const connect = useCallback(async (session: SessionSummary, options: ConnectOptions = {}) => {
     const key = sessionKey(session);
@@ -146,6 +160,8 @@ export function useSessionAttachments(renderer: XtermRenderer | null): Attachmen
     storage_error,
     states,
     session_keys,
+    selected_session_key: selected.current,
+    selectExisting,
     connect,
     reconnect: () => active()?.reconnect() ?? Promise.resolve(),
     reconnectOnInteraction: () => active()?.reconnectOnInteraction() ?? Promise.resolve(),

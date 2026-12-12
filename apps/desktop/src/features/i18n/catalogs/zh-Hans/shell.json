@@ -138,6 +138,7 @@
   "notifications.severity_success": "成功",
   "notifications.severity_warning": "警告",
   "notifications.show_center": "显示通知中心",
+  "notifications.show_pane": "转到窗格",
   "notifications.ssh_lost": "SSH 连接已断开",
   "notifications.ssh_lost_detail": "SSH 连接已关闭。请连接此主机以继续。",
   "notifications.task_failed": "任务失败",

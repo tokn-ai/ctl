@@ -6,7 +6,9 @@ interface ActionMenuProps {
   id?: string;
   label: string;
   class_name?: string;
-  trigger: HTMLButtonElement;
+  trigger: HTMLElement;
+  /** Keep the entire owning row visible even if its button occupies just the title line. */
+  anchor?: HTMLElement | null;
   align?: "start" | "end";
   initial_focus?: "first" | "last";
   on_close(): void;
@@ -18,7 +20,7 @@ function enabledItems(menu: HTMLElement) {
 }
 
 /** Keep menus on screen, including actions for the last visible row. */
-export function ActionMenu({ id, label, class_name, trigger, align = "start", initial_focus = "first", on_close, children }: ActionMenuProps) {
+export function ActionMenu({ id, label, class_name, trigger, anchor, align = "start", initial_focus = "first", on_close, children }: ActionMenuProps) {
   const menu = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!trigger.isConnected || trigger.matches(':disabled, [aria-disabled="true"]') ||
@@ -27,7 +29,7 @@ export function ActionMenu({ id, label, class_name, trigger, align = "start", in
 
   useLayoutEffect(() => {
     const element = menu.current!;
-    const rect = trigger.getBoundingClientRect();
+    const rect = (anchor ?? trigger).getBoundingClientRect();
     const left = align === "start" ? rect.left : rect.right - element.offsetWidth;
     element.style.left = `clamp(8px, ${left}px, calc(100vw - ${element.offsetWidth + 8}px))`;
     const below = rect.bottom + 4;
@@ -57,7 +59,7 @@ export function ActionMenu({ id, label, class_name, trigger, align = "start", in
       document.removeEventListener("scroll", closeOnScroll, true);
       window.removeEventListener("resize", on_close);
     };
-  }, [trigger, align, initial_focus, id, on_close]);
+  }, [trigger, anchor, align, initial_focus, id, on_close]);
 
   return (
     <div

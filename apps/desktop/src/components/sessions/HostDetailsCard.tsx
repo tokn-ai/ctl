@@ -17,6 +17,7 @@ export interface HostDetailsTriggerProps {
 
 interface Props {
   host_name: string;
+  suppressed?: boolean;
   label: string;
   tone: "normal" | "muted" | "warning" | "error";
   description?: string;
@@ -40,7 +41,7 @@ function isVisible(anchor: HTMLElement, bounds: DOMRect, width: number, height: 
 }
 
 /** A hoverable, noninteractive tooltip. The render prop adds no header wrapper. */
-export function HostDetailsCard({ host_name, label, tone, description, details, children }: Props) {
+export function HostDetailsCard({ host_name, suppressed, label, tone, description, details, children }: Props) {
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState({ top: 0, left: 0 });
   const trigger = useRef<HTMLElement | null>(null);
@@ -77,6 +78,10 @@ export function HostDetailsCard({ host_name, label, tone, description, details, 
   }, [close]);
 
   useEffect(() => clearTimers, [clearTimers]);
+
+  useLayoutEffect(() => {
+    if (suppressed) close(true);
+  }, [suppressed, close]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -147,7 +152,7 @@ export function HostDetailsCard({ host_name, label, tone, description, details, 
     ref: triggerRef,
     "aria-describedby": open ? id : undefined,
     onPointerEnter: (event) => {
-      if (event.pointerType === "touch") return;
+      if (suppressed || event.pointerType === "touch") return;
       trigger_hovered.current = true;
       clearTimers();
       if (dismissed.current) return;
@@ -163,6 +168,7 @@ export function HostDetailsCard({ host_name, label, tone, description, details, 
     },
     onFocus: () => {
       focused.current = true;
+      if (suppressed) return;
       dismissed.current = false;
       clearTimers();
       setOpen(true);

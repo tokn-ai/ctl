@@ -1,4 +1,3 @@
-import { translate, type Locale } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { ControlPopover } from "../ui/ControlPopover";
 import { useId, useMemo, useRef, useState } from "react";
@@ -10,11 +9,8 @@ import { readPreference, savePreference } from "../../lib/displayPreferences";
 import { displayWorkingDirectory } from "../../lib/shellState";
 import { SessionListFrame } from "./SessionListFrame";
 import { SessionRow } from "./SessionRow";
-import { HostColorPicker } from "./HostColorPicker";
-import { HostDetailsCard } from "./HostDetailsCard";
+import { HostHeader } from "./HostHeader";
 import { InlineFeedback } from "../feedback/InlineFeedback";
-import { hostPresentation } from "../../features/workspace/hostPresentation";
-import { hostColor } from "../../features/workspace/hostColor";
 import { isObservationTime, useLastSeenClock } from "../../features/sessions/lastSeen";
 import type { ErrorDetails } from "../../lib/errors";
 import type {
@@ -75,23 +71,6 @@ interface SessionSidebarProps {
   onForget(session: SessionSummary): void;
   onSelectTask?(task: ManagedTask): void;
   onStopTask?(task: ManagedTask): void;
-}
-
-function hostTitle(target: ConnectionTarget, locale: Locale): string {
-  const lines = [targetLabel(target, locale)];
-  if (target.kind === "ssh" && target.remote_info) {
-    lines.push(
-      translate(locale, "sidebar.agent", { version: target.remote_info.agent_version }),
-      translate(locale, "sidebar.remote_id", { id: target.remote_info.remote_id }),
-    );
-    if (target.remote_info.bundle) {
-      lines.push(
-        translate(locale, "sidebar.bundle", { bundle: target.remote_info.bundle.bundle_id }),
-        translate(locale, "sidebar.revision", { revision: target.remote_info.bundle.git_revision }),
-      );
-    }
-  }
-  return lines.join("\n");
 }
 
 export function SessionSidebar({
@@ -291,172 +270,48 @@ export function SessionSidebar({
       {sessionGroups.map(({ target, host, sessions: groupSessions }) => {
         const key = targetKey(target);
         const host_id = target.kind === "local" ? "local" : target.host_id ?? key;
-        const host_name = target.kind === "local" ? t("sidebar.local") : targetLabel(target, locale);
         const can_expand = groupSessions.length > 0;
         const expanded = can_expand && !collapsed.has(key);
         const active_child = expanded || !selectedSessionKey ? undefined
           : groupSessions.find((session) => sessionKey(session) === selectedSessionKey);
-        const active_hint = active_child ? t("sidebar.active_session", { name: active_child.name }) : undefined;
         const unseen_count = !expanded && unseen_output_keys?.size
           ? groupSessions.filter((session) => unseen_output_keys.has(sessionKey(session))).length
           : 0;
-        const output_hint = unseen_count ? t("tabs.unseen_count", { count: unseen_count }) : undefined;
         const childrenId = `${groupId}-${encodeURIComponent(key)}`;
         const connection = target.kind === "ssh"
           ? hostConnections?.get(target.host_id ?? "")
           : undefined;
-        const operation = connection?.operation;
-        const presentation = hostPresentation(target, connection, targetErrors.get(key), locale);
-        const host_status = presentation.connected && !presentation.operation_label
-          ? presentation.connection_label
-          : presentation.label;
         const host_error = targetErrors.get(key);
-        const source = host?.source === "ssh_config" ? { label: "SSH", hint: t("sidebar.ssh_config_source") }
-          : host?.source === "tailscale" ? { label: "Tailscale", hint: t("sidebar.tailscale_source") } : null;
-        const description = [active_hint, output_hint, source?.hint, presentation.description].filter(Boolean).join("\n");
-        const details_description = [
-          description,
-          ...presentation.details.map((detail) => t("sidebar.detail", { label: detail.label, value: detail.value })),
-        ].filter(Boolean).join("\n");
-        const connectionBusy = connection?.state === "connecting" ||
-          connection?.state === "disconnecting" || operation?.state === "pending";
-        const showDisconnect = onDisconnectHost && (
-          connection?.state === "connected" ||
-          connection?.state === "disconnecting" ||
-          (connection?.state === "error" && connection.method_names.length > 0)
-        );
-        const heading = <>
-          {can_expand ? <Icon name={expanded ? "chevron_down" : "chevron_right"} size={12} />
-            : <span className="host-chevron-spacer" aria-hidden="true" />}
-          <span className="host-group-identity">
-            <span
-              className="host-group-name"
-              role={target.kind === "ssh" ? "status" : undefined}
-              aria-label={target.kind === "ssh" ? t("sidebar.host_status", { host: targetLabel(target, locale), status: presentation.label }) : undefined}
-              aria-description={details_description}
-              data-tone={presentation.tone}
-              data-connected={presentation.connected}
-            ><SearchLabel text={host_name} query={query} /></span>
-            {source && <span className="host-config-source" title={source.hint}>{source.label}</span>}
-            {unseen_count > 0 && <span className="host-group-unseen" aria-hidden="true">
-              <span>{t("sidebar.unseen_count", { count: unseen_count })}</span>
-            </span>}
-            {can_expand && <span className="host-group-count">{groupSessions.length}</span>}
-          </span>
-          {target.kind === "ssh" ? <span
-            className="host-group-state"
-            data-tone={presentation.tone}
-            data-connected={presentation.connected}
-            aria-hidden="true"
-          >{host_status}</span> : null}
-        </>;
         return (
           <section
             className="session-group host-group"
             key={key}
             aria-label={t("sidebar.host_sessions", { host: targetLabel(target, locale) })}
           >
-            <div className="host-group-header" ref={active_child ? active_row : undefined}>
-              <HostDetailsCard
-                host_name={host_name}
-                label={presentation.label}
-                tone={presentation.tone}
-                details={presentation.details}
-                description={description}
-              >{(trigger_props) => can_expand ? <button
-                {...trigger_props}
-                className="host-group-toggle"
-                data-search-key={`host:${key}`}
-                type="button"
-                aria-expanded={expanded}
-                aria-current={active_child ? "true" : undefined}
-                aria-controls={childrenId}
-                aria-label={t("sidebar.toggle_host", { expanded: String(expanded), host: targetLabel(target, locale) })}
-                aria-description={details_description}
-                onClick={() => toggleHost(key)}
-              >
-                {heading}
-              </button> : <div
-                {...trigger_props}
-                className="host-group-label"
-                data-search-key={`host:${key}`}
-                tabIndex={0}
-                aria-label={host_name}
-                aria-description={details_description}
-              >{heading}</div>}</HostDetailsCard>
-              <div className="host-color-control">
-                {target.kind === "local" ? <span className="host-color-fixed" title={t("sidebar.local_color")} aria-hidden="true">
-                  <span className="host-color-dot" style={{ background: hostColor(target) }} />
-                </span> : <HostColorPicker
-                  host_name={targetLabel(target, locale)}
-                  color={hostColor(target, host_colors[host_id])}
-                  connected={presentation.connected}
-                  default_color={hostColor(target)}
-                  disabled={color_picker_disabled}
-                  on_change={(color) => on_host_color_change?.(host_id, color)}
-                />}
-              </div>
-              <div className="host-group-actions">
-                <button
-                  className="session-action"
-                  type="button"
-                  onClick={() => onNewShell(target)}
-                  disabled={creating || Boolean(target.kind === "ssh" && target.unavailable)}
-                  aria-label={t("sidebar.new_on_host", { host: targetLabel(target, locale) })}
-                  title={t("sidebar.new_on_host", { host: targetLabel(target, locale) })}
-                >
-                  <Icon name="plus" size={14} />
-                </button>
-                {target.kind === "ssh" ? <>
-                  {showDisconnect ? (
-                    <button
-                      className="session-action"
-                      type="button"
-                      onClick={() => onDisconnectHost?.(target)}
-                      disabled={connectionBusy}
-                      aria-label={t("sidebar.disconnect_host", { host: targetLabel(target, locale) })}
-                      title={t("sidebar.disconnect_host_hint")}
-                    >
-                      <Icon name="unplug" size={14} />
-                    </button>
-                  ) : (
-                    <button
-                      className="session-action"
-                      type="button"
-                      onClick={() => onConnectHost(target)}
-                      disabled={!(connectableHostKeys?.has(key) ?? !target.unavailable) || connectionBusy}
-                      aria-label={t("sidebar.connect_to", { host: targetLabel(target, locale) })}
-                      title={t("sidebar.connect_to", { host: hostTitle(target, locale) })}
-                    >
-                      <Icon name="plug" size={14} />
-                    </button>
-                  )}
-                  {onPortForward ? (
-                    <button
-                      className="session-action"
-                      type="button"
-                      onClick={() => onPortForward(target)}
-                      disabled={Boolean(target.unavailable)}
-                      aria-label={t("sidebar.forwards_for", { host: targetLabel(target, locale) })}
-                      title={t("sidebar.forwards_for", { host: targetLabel(target, locale) })}
-                    >
-                      <Icon name="ports" size={14} />
-                    </button>
-                  ) : null}
-                  {onHostSettings ? (
-                    <button
-                      className="session-action"
-                      type="button"
-                      onClick={() => onHostSettings(target)}
-                      aria-label={t("sidebar.settings_for", { host: targetLabel(target, locale) })}
-                      title={t("sidebar.settings_for", { host: targetLabel(target, locale) })}
-                    >
-                      <Icon name="settings" size={14} />
-                    </button>
-                  ) : null}
-                </> : null}
-              </div>
-            </div>
+            <HostHeader
+              target={target}
+              source_kind={host?.source}
+              connection={connection}
+              error={host_error}
+              connectable={connectableHostKeys?.has(key)}
+              session_count={groupSessions.length}
+              unseen_count={unseen_count}
+              active_session={active_child?.name}
+              active_row={active_child ? active_row : undefined}
+              children_id={childrenId}
+              expanded={expanded}
+              query={query}
+              color={host_colors[host_id]}
+              color_picker_disabled={color_picker_disabled}
+              creating={creating}
+              on_toggle={() => toggleHost(key)}
+              on_color_change={(color) => on_host_color_change?.(host_id, color)}
+              on_new_shell={onNewShell}
+              on_connect={onConnectHost}
+              on_disconnect={onDisconnectHost}
+              on_forward={onPortForward}
+              on_settings={onHostSettings}
+            />
             {host_error ? <InlineFeedback action={{ label: t("sidebar.retry_host"), on_click: on_retry ?? onRefresh, disabled: loading }}>
               {t("sidebar.host_failed", { detail: formatText(host_error.message), cached: String(groupSessions.length > 0) })}
             </InlineFeedback> : null}

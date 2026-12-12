@@ -272,7 +272,7 @@ policy. For
 `ControlMaster ask` or `autoask`, start the alias in a terminal first so its
 master retains a working helper for sharing confirmations; ctmux can then reuse it.
 
-Open **Host settings** from the host row to rename the machine or its methods,
+Open **… → Host settings** on the host row to rename the machine or its methods,
 add or edit a connection, remove a method while retaining at least one, or
 **Make preferred**. **Connect host**, **New shell**, and **Add existing session** use
 the current saved preferred method. **Connect using**
@@ -283,8 +283,8 @@ does not switch an existing session's transport. Use an explicit connection to
 apply that route to the host's remembered sessions.
 
 Remote host rows show live **Connected**, **Connecting**, **Disconnected**, or
-**Error** status; hover the status to see active connection methods or diagnostics.
-**Disconnect host** closes ctmux's channels for the host's saved and active
+**Error** status. Hover the status to see active connection methods or diagnostics.
+**… → Disconnect** closes ctmux's channels for the host's saved and active
 methods and pauses its forwards. It stops private masters, but leaves configured
 masters and other applications' channels under OpenSSH's lifetime policy. Port
 forwards through a configured master use local listeners owned by ctmux, so
@@ -692,7 +692,10 @@ and **VPN** in the left icon rail open connection tools; **Sessions** returns to
 the host tree. Every rail icon has a tooltip and accessible name. The rail's
 **Settings** menu contains labeled entries for credentials, shortcuts, and About.
 The **+** beside Hosts offers New shell, Attach session, Add host, Connect host,
-and Archives. These occasional actions no longer occupy a sidebar footer.
+and Archives. The **+** on an individual host opens the folder picker for that
+host. Escape returns to the same button. The **…** menu on a remote host offers
+Connect or Disconnect, Port forwarding, and Host settings. Right-click a host
+name or focus it and press Shift+F10 to open the same menu.
 
 One workspace footer shows the selected host and actionable connection/history
 warnings. Its controls open session details, diagnostics, pane actions, and layout
@@ -700,8 +703,9 @@ settings on demand. Input control follows the focused pane and remains independe
 of resize ownership. Read-only panes retain a visible label. Popovers close on
 Escape or outside interaction. Routine metrics and repeated host labels are kept
 out of the terminal and tab strip. The native window title is the only title bar.
-Host and session row actions appear on hover or keyboard focus. Closing a tab
-keeps its session running; **Terminate session** is the separate destructive action.
+Hover a session or focus it with the keyboard to see its **…** menu. **Close tab**
+keeps the session listed and running. **Remove from workspace** drops the entry
+and leaves the shell running. **Terminate session** stops all its panes for everyone.
 
 For a browser preview with sample data, run `pnpm desktop:preview`
 and open `/preview.html` at the URL Vite prints. This development-only entry renders

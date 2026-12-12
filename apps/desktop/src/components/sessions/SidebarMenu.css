@@ -14,7 +14,7 @@
   line-height: 1.35;
 }
 
-.session-menu > button:is(:hover, :focus) {
+.session-menu > button:enabled:is(:hover, :focus) {
   background: var(--surface-3);
   outline-offset: -2px;
   outline-color: var(--muted);
@@ -38,6 +38,6 @@
   background: var(--border);
 }
 
-.session-menu > button:last-child {
+.session-menu > button[data-danger] {
   color: var(--danger);
 }

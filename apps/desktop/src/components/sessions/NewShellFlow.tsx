@@ -31,7 +31,7 @@ interface NewShellFlowProps {
     target: ConnectionTarget,
     working_directory: string | null,
   ): Promise<void>;
-  onClose(): void;
+  onClose(outcome: "cancelled" | "created"): void;
 }
 
 type ShellStep =
@@ -82,7 +82,7 @@ export function NewShellFlow({
   function close() {
     if (busyRef.current || closedRef.current) return;
     closedRef.current = true;
-    onClose();
+    onClose("cancelled");
   }
 
   function submit(working_directory: string | null) {
@@ -103,7 +103,7 @@ export function NewShellFlow({
       await onCreate(verified, working_directory);
       if (!closedRef.current) {
         closedRef.current = true;
-        onClose();
+        onClose("created");
       }
     } catch (failure) {
       if (!closedRef.current) setError(localizedErrorText(failure));

@@ -1,4 +1,4 @@
-import { useCallback, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
+import { useRef, type RefObject } from "react";
 import { attachmentPhaseLabel } from "../../features/attachment/attachmentState";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { translate, type Locale } from "../../features/i18n/messages";
@@ -8,11 +8,10 @@ import { commandBesideName, formatTerminalTitle } from "../../features/tabs/term
 import type { TabDirectoryLabel } from "../../features/tabs/tabDirectories";
 import { displayWorkingDirectory } from "../../lib/shellState";
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, ViewLayout } from "../../lib/types";
-import { Icon } from "../ui/Icon";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { SearchLabel } from "../ui/SearchLabel";
 import { SessionIcon, sessionIconLabel } from "./SessionIcon";
-import { SessionMenu } from "./SessionMenu";
+import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
 
 interface SessionRowProps {
   session: SessionSummary;
@@ -73,26 +72,10 @@ export function SessionRow({
   on_close,
 }: SessionRowProps) {
   const { t, locale, formatText } = useLocale();
-  const menu_id = useId();
   const row_button = useRef<HTMLButtonElement>(null);
   const menu_label = t("sidebar.session_actions", { name: session.name });
   const busy = closing || disconnecting;
-  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
-  const dismiss = useCallback(() => setTrigger(null), []);
-  const context_actions = {
-    onContextMenu(event: MouseEvent<HTMLButtonElement>) {
-      event.preventDefault();
-      if (!busy) setTrigger(event.currentTarget);
-    },
-    onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-      if (event.nativeEvent.isComposing || event.defaultPrevented) return;
-      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!busy) setTrigger(event.currentTarget);
-      }
-    },
-  };
+  const menu = useSidebarMenu(busy);
   const { full_title, activity, directory } = sidebarTitle(session, shell_state, locale);
   const saved = session.status === "unknown" && (!attachment || attachment.phase === "idle");
   const attached = attachment?.phase === "attached";
@@ -143,13 +126,13 @@ export function SessionRow({
       ref={selected ? active_row : undefined}
     >
       <button
-        {...context_actions}
+        {...menu.context_actions}
         className="session-select"
         ref={row_button}
         data-search-key={session_key}
         type="button"
         onClick={() => {
-          dismiss();
+          menu.dismiss();
           if (!busy) on_select(session);
         }}
         disabled={closing}
@@ -184,30 +167,28 @@ export function SessionRow({
         </span>
       </button>
       <div className="session-actions">
-        <button
-          {...context_actions}
-          className="session-action session-menu-trigger"
-          type="button"
-          aria-label={menu_label}
-          title={menu_label}
-          aria-haspopup="menu"
-          aria-controls={trigger ? menu_id : undefined}
-          aria-expanded={!!trigger}
-          onClick={(event) => setTrigger(trigger ? null : event.currentTarget)}
-          disabled={busy}
-        >
-          <Icon name="more" />
-        </button>
+        <SidebarMenu menu={menu} label={menu_label} actions={() => [
+          tab_open ? {
+            icon: "close", title: t("shell.close_tab"), detail: t("sidebar.close_tab_hint"),
+            run: () => {
+              // The menu button becomes disabled during close. The session stays.
+              row_button.current?.focus({ preventScroll: true });
+              on_disconnect(session);
+            },
+          } : {
+            icon: "terminal", title: t("sidebar.open_tab"), detail: t("sidebar.open_tab_hint"),
+            run: () => on_select(session),
+          },
+          {
+            icon: "minus", title: t("sidebar.remove_session"), detail: t("sidebar.remove_session_hint"),
+            run: () => on_forget(session),
+          },
+          {
+            icon: "stop", title: t("sidebar.terminate_session"), detail: t("sidebar.terminate_session_hint"),
+            danger: true, run: () => on_close(session),
+          },
+        ]} />
       </div>
-      {trigger && <SessionMenu id={menu_id} label={menu_label} trigger={trigger} on_close={dismiss}
-        tab_open={tab_open}
-        on_tab={() => {
-          if (!tab_open) return on_select(session);
-          // The menu button becomes disabled during close. The session stays.
-          row_button.current?.focus({ preventScroll: true });
-          on_disconnect(session);
-        }}
-        on_remove={() => on_forget(session)} on_terminate={() => on_close(session)} />}
     </div>
   );
 }

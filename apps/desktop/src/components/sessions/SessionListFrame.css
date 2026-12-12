@@ -23,8 +23,7 @@
   margin: 0 calc(8px - var(--divider-gutter, 0px)) 8px 8px;
 }
 
-/* Routine SSH status shares the heading with the host name. A problem
-   keeps its own line, even when the host actions appear. */
+/* The controls have dedicated space so hovering never replaces host status. */
 .host-group-header {
   position: relative;
   display: grid;
@@ -144,8 +143,7 @@
   letter-spacing: 0.04em;
 }
 
-/* The identity shares its row with up to four actions. Keep the host name,
-   unread dot and total visible as that space shrinks. */
+/* Keep the host name, unread dot and total visible as space shrinks. */
 @container host-heading (max-width: 210px) {
   .host-config-source:has(+ .host-group-unseen) { display: none; }
 }
@@ -159,6 +157,11 @@
   display: flex;
   grid-area: 1 / 5;
   background: inherit;
+}
+
+.host-group-actions .host-new-shell {
+  width: 26px;
+  color: var(--text);
 }
 
 .host-group-header:has(.host-group-toggle[aria-current="true"]) {
@@ -278,17 +281,12 @@
   padding-inline: 3px;
 }
 
-@media (hover: none) {
-  .host-group-header:has(.host-group-state) { grid-template-rows: 32px 20px; }
-  .host-group-state { grid-area: 2 / 2 / 3 / -1; padding-inline-start: 0; align-self: start; }
+@container sessions (max-width: 300px) {
+  .host-group-header:has(.host-group-state) { grid-template-rows: 28px 18px; }
+  .host-group-state { grid-area: 2 / 3 / 3 / -1; padding-inline-start: 0; align-self: start; }
 }
 
 @media (hover: hover) {
-  .host-group-header:is(:hover, :focus-within) .host-group-state:is([data-tone="normal"], [data-tone="muted"]) {
-    display: none;
-  }
-
-  .host-group-header:not(:hover, :focus-within) > .host-group-actions,
   .session-list .session-row:not(:hover, :focus-within, :has(.session-menu-trigger[aria-expanded="true"])) > .session-actions {
     width: 0;
     padding: 0;

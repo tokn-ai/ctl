@@ -474,6 +474,18 @@ async function findSidebarAction(name: string): Promise<HTMLElement> {
   return sidebarAction(name);
 }
 
+async function openHostActions(host: string) {
+  const name = `Host actions for ${host}`;
+  fireEvent.click(await screen.findByRole("button", { name }));
+  return screen.getByRole("menu", { name });
+}
+
+async function chooseHostAction(host: string, action: string) {
+  const menu = await openHostActions(host);
+  fireEvent.click(await within(menu).findByRole("menuitem", { name: action }));
+  expect(menu.isConnected).toBe(false);
+}
+
 function chooseSessionAction(session: string, action: string) {
   const name = `Session actions for ${session}`;
   fireEvent.click(screen.getByRole("button", { name }));
@@ -781,7 +793,7 @@ describe("workspace-backed terminal page", () => {
     attachment.requestResizeControl.mockImplementation((acquire: boolean) => requestSessionResizeControl(selected, acquire, "primary"));
     try {
       render(<TerminalPage />);
-      await screen.findByRole("button", { name: "Host settings for test" });
+      await screen.findByRole("button", { name: "Host actions for test" });
       fireEvent.click(await screen.findByRole("button", { name: /^Layout/ }));
       await screen.findByRole("button", { name: "Release resize control" });
       await waitFor(() => expect(screen.getByRole("button", { name: "Release resize control" }).hasAttribute("disabled")).toBe(false));
@@ -798,7 +810,7 @@ describe("workspace-backed terminal page", () => {
     let finish!: (session: SessionSummary) => void;
     api.createSession.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     render(<TerminalPage />);
-    await screen.findByRole("button", { name: "Host settings for test" });
+    await screen.findByRole("button", { name: "Host actions for test" });
     fireEvent.click(sidebarAction("New shell"));
     fireEvent.click(screen.getByRole("option", { name: "test" }));
     fireEvent.click(screen.getByRole("button", { name: "Create shell" }));
@@ -2147,6 +2159,19 @@ describe("workspace-backed terminal page", () => {
     expect(api.killSession).not.toHaveBeenCalled();
   });
 
+  it.each(["test", "local"])("restores the New shell button on %s after Escape without contacting a host", async (host) => {
+    render(<TerminalPage />);
+    const button = await screen.findByRole("button", { name: `New shell on ${host}` });
+    fireEvent.click(button);
+    const dialog = screen.getByRole("dialog", { name: "New shell — working directory · 2/2" });
+    expect(within(dialog).getByLabelText("Working directory")).toBe(document.activeElement);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+  });
+
   it("opens new-shell quick input from its shortcut and blocks other commands until cancelled", async () => {
     render(<TerminalPage />);
     await screen.findByRole("button", { name: "Connect host" });
@@ -2268,8 +2293,8 @@ describe("workspace-backed terminal page", () => {
 
   it("keeps unused SSH config projections out of the sidebar while offering them in pickers", async () => {
     render(<TerminalPage />);
-    await screen.findByRole("button", { name: "Host settings for test" });
-    expect(screen.queryByRole("button", { name: "Host settings for only-in-ssh-config" })).toBeNull();
+    await screen.findByRole("button", { name: "Host actions for test" });
+    expect(screen.queryByRole("button", { name: "Host actions for only-in-ssh-config" })).toBeNull();
     expect(screen.queryByRole("region", { name: "only-in-ssh-config sessions" })).toBeNull();
     fireEvent.click(sidebarAction("New shell"));
     expect(screen.getByRole("option", { name: "only-in-ssh-config" })).toBeTruthy();
@@ -2386,7 +2411,7 @@ describe("workspace-backed terminal page", () => {
   });
 
   async function openConnectionPicker(query: string) {
-    await screen.findByRole("button", { name: "Host settings for test" });
+    await screen.findByRole("button", { name: "Host actions for test" });
     shortcut("KeyP");
     fireEvent.change(screen.getByRole("combobox", { name: "Search commands" }), { target: { value: "Connect Host" } });
     fireEvent.click(screen.getByRole("option", { name: /Connect Host/ }));
@@ -2430,7 +2455,7 @@ describe("workspace-backed terminal page", () => {
     ["Add existing session", true],
   ] as const)("labels virtual projections explicitly in the %s selector", async (button, includesSaved) => {
     render(<TerminalPage />);
-    await screen.findByRole("button", { name: "Host settings for test" });
+    await screen.findByRole("button", { name: "Host actions for test" });
     fireEvent.click(sidebarAction(button));
     const virtual = screen.getByRole("group", { name: "SSH config · Virtual" });
     expect(within(virtual).getByRole("option", { name: "only-in-ssh-config" })).toBeTruthy();
@@ -2501,7 +2526,7 @@ describe("workspace-backed terminal page", () => {
     api.probeSshHost.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     api.createSession.mockImplementation(async (request: { target: ConnectionTarget }) => newSession(request.target));
     render(<TerminalPage />);
-    await screen.findByRole("button", { name: "Host settings for test" });
+    await screen.findByRole("button", { name: "Host actions for test" });
     fireEvent.click(sidebarAction("New shell"));
     fireEvent.click(screen.getByRole("option", { name: "only-in-ssh-config" }));
     fireEvent.click(screen.getByRole("button", { name: "Create shell" }));
@@ -2516,7 +2541,8 @@ describe("workspace-backed terminal page", () => {
     expect(saved.host_identities).toContainEqual({ host_id, remote_info: remoteInfo });
     expect(saved.sessions).toContainEqual(expect.objectContaining({ host_id, session_id: "created-id" }));
     if (!promoted) expect(api.updateHosts).not.toHaveBeenCalled();
-    expect(await screen.findByRole("button", { name: "Disconnect host only-in-ssh-config" })).toBeTruthy();
+    const menu = await openHostActions("only-in-ssh-config");
+    expect(await within(menu).findByRole("menuitem", { name: "Disconnect host only-in-ssh-config" })).toBeTruthy();
   });
 
   it.each(["session", "task", "forward"])("keeps SSH config projections with a %s reference visible", async (reference) => {
@@ -2533,7 +2559,7 @@ describe("workspace-backed terminal page", () => {
     }
     api.loadWorkspace.mockResolvedValue(saved);
     render(<TerminalPage />);
-    expect(await screen.findByRole("button", { name: "Host settings for only-in-ssh-config" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Host actions for only-in-ssh-config" })).toBeTruthy();
     expect(api.probeSshHost).not.toHaveBeenCalled();
     expect(api.updateHosts).not.toHaveBeenCalled();
     expect(api.updateWorkspace).not.toHaveBeenCalled();
@@ -2545,7 +2571,7 @@ describe("workspace-backed terminal page", () => {
     api.probeSshHost.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     api.listSessions.mockImplementation(async (target: ConnectionTarget) => discoveredSessions(target));
     render(<TerminalPage />);
-    await screen.findByRole("button", { name: "Host settings for test" });
+    await screen.findByRole("button", { name: "Host actions for test" });
     fireEvent.click(sidebarAction("Add existing session"));
     fireEvent.click(screen.getByRole("option", { name: "only-in-ssh-config" }));
     await waitFor(() => expect(api.probeSshHost).toHaveBeenCalledOnce());
@@ -2617,7 +2643,7 @@ describe("workspace-backed terminal page", () => {
     savedWorkspace.document.active_tab = { host_id, session_id: "known-id" };
     api.loadWorkspace.mockResolvedValue(savedWorkspace);
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Port forwarding for only-in-ssh-config" }));
+    await chooseHostAction("only-in-ssh-config", "Port forwarding for only-in-ssh-config");
     const dialog = await screen.findByRole("dialog", { name: "Port forwarding" });
     expect(api.probeSshHost).toHaveBeenCalledOnce();
     fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Web" } });
@@ -2644,7 +2670,7 @@ describe("workspace-backed terminal page", () => {
     });
     api.createSession.mockImplementation(async (request: { target: ConnectionTarget }) => newSession(request.target));
     render(<TerminalPage />);
-    await screen.findByRole("button", { name: "Host settings for test" });
+    await screen.findByRole("button", { name: "Host actions for test" });
     fireEvent.click(sidebarAction("New shell"));
     fireEvent.click(screen.getByRole("option", { name: "only-in-ssh-config" }));
     fireEvent.change(screen.getByLabelText("Working directory"), { target: { value: "/project/work" } });
@@ -2690,7 +2716,7 @@ describe("workspace-backed terminal page", () => {
     api.createSession.mockImplementation(async (request: { target: ConnectionTarget }) => newSession(request.target));
     api.listSessions.mockImplementation(async () => ({ sessions: [], shell_states: {} }));
     render(<TerminalPage />);
-    await screen.findByRole("button", { name: "Host settings for test" });
+    await screen.findByRole("button", { name: "Host actions for test" });
     await waitFor(() => expect(nativeWindow.onCloseRequested).toHaveBeenCalledOnce());
     fireEvent.click(sidebarAction(action));
     fireEvent.click(screen.getByRole("option", { name: "test" }));
@@ -2767,7 +2793,7 @@ describe("workspace-backed terminal page", () => {
     });
     api.createSession.mockImplementation(async (request: { target: ConnectionTarget }) => newSession(request.target));
     render(<TerminalPage />);
-    await screen.findByRole("button", { name: "Host settings for test" });
+    await screen.findByRole("button", { name: "Host actions for test" });
     fireEvent.click(sidebarAction("New shell"));
     fireEvent.click(screen.getByRole("option", { name: "only-in-ssh-config" }));
     fireEvent.change(screen.getByLabelText("Working directory"), { target: { value: "/keep/this-draft" } });
@@ -2798,7 +2824,7 @@ describe("workspace-backed terminal page", () => {
       return new Promise((resolve) => { finish = resolve; });
     });
     render(<TerminalPage />);
-    await screen.findByRole("button", { name: "Host settings for test" });
+    await screen.findByRole("button", { name: "Host actions for test" });
     fireEvent.click(sidebarAction("Add existing session"));
     fireEvent.click(screen.getByRole("option", { name: "only-in-ssh-config" }));
     await waitFor(() => expect(api.probeSshHost).toHaveBeenCalledOnce());
@@ -2826,7 +2852,7 @@ describe("workspace-backed terminal page", () => {
     api.createSession.mockImplementation(async (request: { target: ConnectionTarget }) => newSession(request.target));
     api.listSessions.mockImplementation(async (target: ConnectionTarget) => ({ sessions: [newSession(target)], shell_states: {} }));
     render(<TerminalPage />);
-    await screen.findByRole("button", { name: "Host settings for test" });
+    await screen.findByRole("button", { name: "Host actions for test" });
     expect(api.probeSshHost).not.toHaveBeenCalled();
     fireEvent.click(sidebarAction(action));
     fireEvent.click(screen.getByRole("option", { name: "test" }));
@@ -2866,12 +2892,12 @@ describe("workspace-backed terminal page", () => {
     saved.document.active_tab = { host_id, session_id: "known-id" };
     api.loadWorkspace.mockResolvedValue(saved);
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Host settings for only-in-ssh-config" }));
+    await chooseHostAction("only-in-ssh-config", "Host settings for only-in-ssh-config");
     fireEvent.change(screen.getByLabelText("Host name"), { target: { value: "Office machine" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.getByRole("button", { name: "Host settings for Office machine" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Host settings for only-in-ssh-config" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Host actions for Office machine" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Host actions for only-in-ssh-config" })).toBeNull();
     expect(api.updateHosts).toHaveBeenCalledOnce();
     const catalog = api.updateHosts.mock.calls[0][1] as HostCatalogDocument;
     expect(catalog.hosts).toHaveLength(3);
@@ -2904,7 +2930,7 @@ describe("workspace-backed terminal page", () => {
     fireEvent.click(screen.getByRole("option", { name: /Direct/ }));
     fireEvent.click(screen.getByRole("option", { name: /SSH config \/ agent/ }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.getByRole("button", { name: "Host settings for Build server at home" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Host actions for Build server at home" })).toBeTruthy();
 
     const persisted = api.updateWorkspace.mock.calls.slice(-1)[0]![1] as WorkspaceDocument;
     const hosts = api.updateHosts.mock.calls.slice(-1)[0]![1] as HostCatalogDocument;
@@ -3078,7 +3104,7 @@ describe("workspace-backed terminal page", () => {
     api.createSession.mockImplementation(async (request: { target: ConnectionTarget }) => newSession(request.target));
     api.listSessions.mockImplementation(async (target: ConnectionTarget) => ({ sessions: [newSession(target)], shell_states: {} }));
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Host settings for test" }));
+    await chooseHostAction("test", "Host settings for test");
     const method = within(screen.getByRole("region", { name: "SSH" }));
     if (change === "removed") {
       fireEvent.click(method.getByRole("button", { name: "Remove" }));
@@ -3138,11 +3164,11 @@ describe("workspace-backed terminal page", () => {
     }]);
     Object.assign(attachment.state, { phase: "attached", session: known } satisfies Partial<AttachmentViewState>);
     render(<TerminalPage />);
-    await screen.findByRole("button", { name: "Host settings for test" });
+    await screen.findByRole("button", { name: "Host actions for test" });
     await waitFor(() => expect(api.listPortForwards).toHaveBeenCalledOnce());
     api.configurePortForward.mockClear();
     api.listPortForwards.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Host settings for test" }));
+    await chooseHostAction("test", "Host settings for test");
     fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
     fireEvent.change(screen.getByLabelText("Method name"), { target: { value: "VPN" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -3212,7 +3238,7 @@ describe("workspace-backed terminal page", () => {
     const known = restoreWorkspace(saved.document, hostSnapshot().document).sessions[0];
     Object.assign(attachment.state, { phase: "attached", session: known } satisfies Partial<AttachmentViewState>);
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Host settings for test" }));
+    await chooseHostAction("test", "Host settings for test");
     fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
     fireEvent.change(screen.getByLabelText("Method name"), { target: { value: "Direct" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -3260,10 +3286,10 @@ describe("workspace-backed terminal page", () => {
     fireEvent.click(screen.getByRole("option", { name: /Direct/ }));
     fireEvent.click(screen.getByRole("option", { name: /SSH config \/ agent/ }));
     await screen.findByRole("dialog", { name: "Could not save host" });
-    expect(screen.queryByRole("button", { name: "Host settings for Build machine" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Host actions for Build machine" })).toBeNull();
     fireEvent.click(screen.getByRole("option", { name: "Retry saving host" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.getByRole("button", { name: "Host settings for Build machine" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Host actions for Build machine" })).toBeTruthy();
     const document = api.updateHosts.mock.calls.slice(-1)[0][1] as HostCatalogDocument;
     expect(document.hosts).toHaveLength(3);
     const added = document.hosts.filter((host) => host.name === "Build machine");
@@ -3274,7 +3300,7 @@ describe("workspace-backed terminal page", () => {
 
   it("retries a failed method save without retaining the failed method in workspace state", async () => {
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Host settings for test" }));
+    await chooseHostAction("test", "Host settings for test");
     fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
     fireEvent.change(screen.getByLabelText("Method name"), { target: { value: "VPN" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -3301,7 +3327,7 @@ describe("workspace-backed terminal page", () => {
     api.loadHosts.mockResolvedValue(catalog);
     api.updateComponents.mockResolvedValueOnce([{ host_index: 0, state: "failed", result: null, error: "SSH account identity changed." }]);
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Host settings for test" }));
+    await chooseHostAction("test", "Host settings for test");
     fireEvent.click(screen.getByRole("button", { name: "Update components…" }));
     const dialog = await screen.findByRole("dialog", { name: "Update components" });
     expect(within(dialog).getByRole("checkbox", { name: "test" })).toHaveProperty("checked", true);
@@ -3314,17 +3340,17 @@ describe("workspace-backed terminal page", () => {
 
   it("keeps host settings draft retryable after a failed save", async () => {
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Host settings for test" }));
+    await chooseHostAction("test", "Host settings for test");
     fireEvent.change(screen.getByLabelText("Host name"), { target: { value: "Build machine" } });
     api.updateHosts.mockRejectedValueOnce(new Error("disk full"));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty("disabled", false));
     expect(screen.getByRole("dialog", { name: "Host settings · test" })).toBeTruthy();
     expect(screen.getByLabelText("Host name")).toHaveProperty("value", "Build machine");
-    expect(screen.getByRole("button", { name: "Host settings for test" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Host actions for test" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.getByRole("button", { name: "Host settings for Build machine" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Host actions for Build machine" })).toBeTruthy();
     expect(api.updateHosts.mock.calls.slice(-1)[0][1].hosts[0].name).toBe("Build machine");
     expect(attachment.connect).not.toHaveBeenCalled();
   });
@@ -3345,12 +3371,12 @@ describe("workspace-backed terminal page", () => {
       session: { ...known, target, status: "running" }, shell_state: null, error: null,
     }]);
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Host settings for test" }));
+    await chooseHostAction("test", "Host settings for test");
     fireEvent.change(screen.getByLabelText("Host name"), { target: { value: "Build server" } });
     fireEvent.click(within(screen.getByRole("region", { name: "VPN" })).getByRole("button", { name: "Make preferred" }));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.getByRole("button", { name: "Host settings for Build server" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Host actions for Build server" })).toBeTruthy();
     expect(api.probeSshHost).not.toHaveBeenCalled();
     expect(api.inspectKnownSessions).not.toHaveBeenCalled();
     expect(attachment.connect).not.toHaveBeenCalled();
@@ -3423,12 +3449,12 @@ describe("workspace-backed terminal page", () => {
   it.each(["picker", "sidebar"])("offers a working alternative when the preferred SSH alias is missing via %s", async (entry) => {
     mockMissingAliasWithBackup();
     render(<TerminalPage />);
-    await screen.findByRole("button", { name: "Host settings for test" });
+    await screen.findByRole("button", { name: "Host actions for test" });
     if (entry === "picker") {
       fireEvent.click(sidebarAction("Choose host to connect"));
       fireEvent.click(screen.getByRole("option", { name: "test" }));
     } else {
-      const connect = screen.getByRole("button", { name: "Connect to test" });
+      const connect = within(await openHostActions("test")).getByRole("menuitem", { name: "Connect to test" });
       expect(connect).toHaveProperty("disabled", false);
       fireEvent.click(connect);
     }
@@ -3515,10 +3541,10 @@ describe("workspace-backed terminal page", () => {
     });
     api.loadHosts.mockResolvedValue(catalog);
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Host settings for test" }));
+    await chooseHostAction("test", "Host settings for test");
     fireEvent.click(screen.getByRole("button", { name: "Remove host…" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm remove host" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Host settings for test" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Host actions for test" })).toBeNull());
     expect(api.disconnectSshHost).toHaveBeenCalledExactlyOnceWith(
       expect.arrayContaining([
         expect.objectContaining({ host_id: "test-id", destination: "test" }),
@@ -3529,7 +3555,7 @@ describe("workspace-backed terminal page", () => {
     expect(api.forgetSshCredentials).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       host_id: "test-id", destination: "private.example", method_id: "private",
     }));
-    expect(screen.getByRole("button", { name: "Host settings for unused" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Host actions for unused" })).toBeTruthy();
     expect(api.killSession).not.toHaveBeenCalled();
   });
 
@@ -3548,7 +3574,7 @@ describe("workspace-backed terminal page", () => {
     const known = restoreWorkspace(saved.document, catalog.document).sessions[0];
     Object.assign(attachment.state, { phase: "attached", session: known } satisfies Partial<AttachmentViewState>);
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Host settings for test" }));
+    await chooseHostAction("test", "Host settings for test");
     fireEvent.click(screen.getByRole("button", { name: "Remove host…" }));
     const remove = screen.getByRole("button", { name: "Confirm remove host" });
     api.configurePortForward.mockClear();
@@ -3561,16 +3587,16 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.detach).not.toHaveBeenCalled();
     expect(api.updateHosts).not.toHaveBeenCalled();
     expect(api.updateWorkspace).toHaveBeenCalledTimes(saved_before);
-    expect(screen.getByRole("button", { name: "Host settings for test" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Host actions for test" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "remembered on test" })).toBeTruthy();
   });
 
   it("deletes an unshared credential scope once when removing its only host", async () => {
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Host settings for test" }));
+    await chooseHostAction("test", "Host settings for test");
     fireEvent.click(screen.getByRole("button", { name: "Remove host…" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm remove host" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Host settings for test" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Host actions for test" })).toBeNull());
     expect(api.forgetSshCredentials).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       host_id: "test-id", destination: "test",
     }));
@@ -3757,7 +3783,9 @@ describe("workspace-backed terminal page", () => {
     expect(connected.getAttribute("aria-description")).toContain("Connected methods: VPN");
     expect(connected.getAttribute("aria-description")).toContain("does not freshly verify remote responsiveness or terminal health");
     expect(connected.getAttribute("data-connected")).toBe("true");
-    expect(screen.getByRole("button", { name: "Disconnect host test" })).toBeTruthy();
+    const connected_menu = await openHostActions("test");
+    expect(within(connected_menu).getByRole("menuitem", { name: "Disconnect host test" })).toBeTruthy();
+    fireEvent.keyDown(connected_menu, { key: "Escape" });
     const connectedTab = screen.getByRole("tab", { name: "remembered on test" });
     const otherTab = screen.getByRole("tab", { name: "remembered on unused" });
     expect(within(connectedTab).getByText("test")).toBeTruthy();
@@ -3766,7 +3794,9 @@ describe("workspace-backed terminal page", () => {
     expect(connectedTab.getAttribute("data-attachment-status")).toBe("saved");
     expect(otherTab.getAttribute("data-attachment-status")).toBe("saved");
     expect(await screen.findByRole("status", { name: "Host connection for unused: SSH unavailable" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Connect to unused" })).toBeTruthy();
+    const unused_menu = await openHostActions("unused");
+    expect(within(unused_menu).getByRole("menuitem", { name: "Connect to unused" })).toBeTruthy();
+    fireEvent.keyDown(unused_menu, { key: "Escape" });
     expect(api.probeSshHost).not.toHaveBeenCalled();
     expect(api.sshReachability).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ host_id: "unused-id" }));
     expect(api.inspectKnownSessions).not.toHaveBeenCalled();
@@ -3781,7 +3811,9 @@ describe("workspace-backed terminal page", () => {
     expect(await screen.findByRole("status", { name: "Host connection for unused: SSH available" })).toBeTruthy();
     expect(api.sshReachability).toHaveBeenCalledTimes(2);
     expect(api.probeSshHost).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Disconnect host unused" })).toBeNull();
+    const refreshed_menu = await openHostActions("unused");
+    expect(within(refreshed_menu).getByRole("menuitem", { name: "Connect to unused" })).toBeTruthy();
+    expect(within(refreshed_menu).queryByRole("menuitem", { name: "Disconnect host unused" })).toBeNull();
   });
 
   it("disconnects a host while preserving its tab, sessions, and enabled forwards, then resumes explicitly", async () => {
@@ -3819,16 +3851,18 @@ describe("workspace-backed terminal page", () => {
       session: { ...known, target, status: "running" }, shell_state: null, error: null,
     }]);
     render(<TerminalPage />);
-    const disconnect = await screen.findByRole("button", { name: "Disconnect host test" });
+    await screen.findByRole("status", { name: "Host connection for test: SSH connected" });
     await waitFor(() => expect(api.listPortForwards).toHaveBeenCalledOnce());
     const savedBefore = api.updateWorkspace.mock.calls.length;
     api.configurePortForward.mockClear();
     api.listPortForwards.mockClear();
 
-    fireEvent.click(disconnect);
+    await chooseHostAction("test", "Disconnect host test");
     await waitFor(() => expect(api.disconnectSshHost).toHaveBeenCalledOnce());
     expect(screen.getByRole("status", { name: "Host connection for test: Disconnecting…" })).toBeTruthy();
-    expect(disconnect).toHaveProperty("disabled", true);
+    const pending_menu = await openHostActions("test");
+    expect(within(pending_menu).getByRole("menuitem", { name: "Disconnect host test" })).toHaveProperty("disabled", true);
+    fireEvent.keyDown(pending_menu, { key: "Escape" });
     expect(attachment.detach).toHaveBeenCalledOnce();
     expect(attachment.cancelPendingConnection).toHaveBeenCalledWith(known);
     expect(api.disconnectSshHost).toHaveBeenCalledWith([known.target]);
@@ -3857,7 +3891,7 @@ describe("workspace-backed terminal page", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Sessions" }));
-    fireEvent.click(screen.getByRole("button", { name: "Connect to test" }));
+    await chooseHostAction("test", "Connect to test");
     await waitFor(() => expect(attachment.connect).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.getByRole("status", { name: /^Host connection for test:/ })
       .getAttribute("data-connected")).toBe("true"));
@@ -3885,7 +3919,7 @@ describe("workspace-backed terminal page", () => {
     const restored = restoreWorkspace(saved.document, hostSnapshot().document);
     Object.assign(attachment.state, { phase: "attached", session: restored.sessions[0] } satisfies Partial<AttachmentViewState>);
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Disconnect host unused" }));
+    await chooseHostAction("unused", "Disconnect host unused");
     const disconnected = await screen.findByRole("status", { name: "Host connection for unused: Disconnected manually" });
     expect(disconnected.getAttribute("aria-description")).toContain("manual disconnect");
     expect(disconnected.getAttribute("data-connected")).toBe("false");

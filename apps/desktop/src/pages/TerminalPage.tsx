@@ -1564,6 +1564,7 @@ function TerminalWorkbench() {
       forgetSession: (session) => requestSessionAction("remove", session),
       showNewShell: (target) => {
         if (!daemonRestartBlocksInteractions()) {
+          if (!paletteOpen) rememberQuickNavigationOrigin();
           setNewShellTargetKey(target ? targetKey(target) : undefined);
           setNewShellOpen(true);
         }
@@ -2628,8 +2629,13 @@ function TerminalWorkbench() {
             onVerifyHost={recoverHost}
             onConnectionChange={hostConnections.connectionChanged}
             onCreate={create}
-            onClose={() => {
+            onClose={(outcome) => {
               setNewShellOpen(false);
+              if (outcome === "cancelled") {
+                restoreQuickNavigationOrigin();
+                return;
+              }
+              quick_navigation_origin.current = null;
               requestAnimationFrame(() => renderer?.focus());
             }}
           />

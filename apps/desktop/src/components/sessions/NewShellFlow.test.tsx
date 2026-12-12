@@ -113,7 +113,7 @@ describe("new-shell quick-input flow", () => {
     );
     expect(create).not.toHaveBeenCalled();
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    await waitFor(() => expect(close).toHaveBeenCalledExactlyOnceWith("created"));
     expect(create).toHaveBeenCalledExactlyOnceWith(local, null);
   });
 
@@ -233,7 +233,7 @@ describe("new-shell quick-input flow", () => {
       const { create, close, user } = setup();
       if (step === "directory") await user.keyboard("{Enter}");
       await user.keyboard("{Escape}");
-      expect(close).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledExactlyOnceWith("cancelled");
       expect(create).not.toHaveBeenCalled();
     },
   );

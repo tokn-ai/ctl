@@ -100,6 +100,12 @@ function renderHostConnection(
   };
 }
 
+function openHostActions(host = "Build machine") {
+  const name = `Host actions for ${host}`;
+  fireEvent.click(screen.getByRole("button", { name }));
+  return within(screen.getByRole("menu", { name }));
+}
+
 function mockListResizeObserver() {
   let resized: () => void;
   vi.stubGlobal("ResizeObserver", class {
@@ -785,8 +791,61 @@ describe("SessionSidebar", () => {
     expect(screen.queryByText("No known sessions")).toBeNull();
     expect(props.onNewShell).toHaveBeenNthCalledWith(1, session.target);
     expect(props.onNewShell).toHaveBeenNthCalledWith(2, remoteHost);
-    await user.click(screen.getByRole("button", { name: "Connect to Build machine" }));
+    await user.click(openHostActions().getByRole("menuitem", { name: "Connect to Build machine" }));
     expect(props.onConnectHost).toHaveBeenCalledWith(remoteHost);
+  });
+
+  it("keeps New shell inline and puts SSH controls in a single keyboard-accessible menu", async () => {
+    const user = userEvent.setup();
+    const onPortForward = vi.fn();
+    const props = renderHostConnection(undefined, { onPortForward, onHostSettings: vi.fn() });
+    const shell = screen.getByRole("button", { name: "New shell on Build machine" });
+    const more = screen.getByRole("button", { name: "Host actions for Build machine" });
+    expect(within(shell.closest<HTMLElement>(".host-group-actions")!).getAllByRole("button")).toEqual([shell, more]);
+    expect(screen.queryByRole("button", { name: /Host actions for local/i })).toBeNull();
+    expect(more.getAttribute("aria-haspopup")).toBe("menu");
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    await user.click(more);
+    const actions = within(screen.getByRole("menu", { name: "Host actions for Build machine" }));
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(actions.getByRole("menuitem", { name: "Connect to Build machine" }));
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(actions.getByRole("menuitem", { name: "Port forwarding for Build machine" }));
+    await user.keyboard("{Enter}");
+    expect(onPortForward).toHaveBeenCalledExactlyOnceWith(remoteHost);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(more);
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+    expect(props.onNewShell).not.toHaveBeenCalled();
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("opens actions without toggling the host heading (has sessions: %s)", async (has_sessions) => {
+    const user = userEvent.setup();
+    const props = renderHostConnection(undefined, {
+      sessions: has_sessions ? [{ ...session, target: remoteHost }] : [],
+    });
+    const group = screen.getByRole("region", { name: "Build machine sessions" });
+    const heading = group.querySelector<HTMLElement>(".host-group-toggle, .host-group-label")!;
+    const { place } = listGeometry();
+    place(heading, 0, 32);
+    place(heading.closest(".host-group-header")!, 0, 32);
+    const connect = () => screen.getByRole("menuitem", { name: "Connect to Build machine" });
+    act(() => heading.focus());
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    expect(document.activeElement).toBe(connect());
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(heading);
+    fireEvent.contextMenu(heading);
+    await user.click(connect());
+    expect(props.onConnectHost).toHaveBeenCalledExactlyOnceWith(remoteHost);
+    expect(heading.getAttribute("aria-expanded")).toBe(has_sessions ? "true" : null);
+    expect(props.onNewShell).not.toHaveBeenCalled();
+    expect(props.onSelect).not.toHaveBeenCalled();
   });
 
   it("uses host colors and shell or actual split-layout icons", () => {
@@ -928,7 +987,10 @@ describe("SessionSidebar", () => {
       targets: [target], hosts: [{ ...hostFromTarget(target), source: "unavailable" }], onHostSettings,
     });
     expect((screen.getByRole("button", { name: "New shell on Build machine" }) as HTMLButtonElement).disabled).toBe(true);
-    await user.click(screen.getByRole("button", { name: "Host settings for Build machine" }));
+    const actions = openHostActions();
+    expect(actions.getByRole("menuitem", { name: "Connect to Build machine" })).toHaveProperty("disabled", true);
+    expect(document.activeElement).toBe(actions.getByRole("menuitem", { name: "Host settings for Build machine" }));
+    await user.keyboard("{Enter}");
     expect(onHostSettings).toHaveBeenCalledWith(target);
   });
 
@@ -1035,8 +1097,9 @@ describe("SessionSidebar", () => {
       expect(status.getAttribute("aria-description")).toContain("Authentication has not been checked");
       expect(status.getAttribute("data-connected")).toBe("false");
     }
-    expect(screen.queryByRole("button", { name: "Disconnect host Build machine" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Connect to Build machine" }));
+    const actions = openHostActions();
+    expect(actions.queryByRole("menuitem", { name: "Disconnect host Build machine" })).toBeNull();
+    await user.click(actions.getByRole("menuitem", { name: "Connect to Build machine" }));
     expect(props.onConnectHost).toHaveBeenCalledExactlyOnceWith(remoteHost);
   });
 
@@ -1045,7 +1108,7 @@ describe("SessionSidebar", () => {
       reachability: { state: "unavailable", reason: "timed_out", method_names: [], message: null, checked_at_ms: 1 } });
     const status = screen.getByRole("status", { name: "Host connection for Build machine: SSH connected" });
     expect(status.getAttribute("aria-description")).toContain("does not freshly verify remote responsiveness");
-    expect(screen.getByRole("button", { name: "Disconnect host Build machine" })).toBeDefined();
+    expect(openHostActions().getByRole("menuitem", { name: "Disconnect host Build machine" })).toBeDefined();
   });
 
   it.each(["inspection", "attachment"])("keeps a timed-out %s separate from an open SSH connection", (source) => {
@@ -1062,7 +1125,7 @@ describe("SessionSidebar", () => {
     if (source === "inspection") expect(status.getAttribute("aria-description")).toContain(`Sessions: ${failure.message}`);
     else expect(status.getAttribute("aria-description")).not.toContain(failure.message);
     expect(status.getAttribute("aria-description")).toContain("local SSH control connection is open");
-    expect(screen.getByRole("button", { name: "Disconnect host Build machine" })).toBeDefined();
+    expect(openHostActions().getByRole("menuitem", { name: "Disconnect host Build machine" })).toBeDefined();
     expect(status.getAttribute("data-connected")).toBe("true");
   });
 
@@ -1078,7 +1141,7 @@ describe("SessionSidebar", () => {
     });
     expect(screen.getByRole("status", { name: "Host connection for Build machine: SSH connected" })).toBeTruthy();
     expect(screen.getByText(label)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Disconnect host Build machine" })).toBeTruthy();
+    expect(openHostActions().getByRole("menuitem", { name: "Disconnect host Build machine" })).toBeTruthy();
   });
 
   it("keeps SSH connected when one session attaches and another fails to reconnect", () => {
@@ -1112,8 +1175,9 @@ describe("SessionSidebar", () => {
     const status = screen.getByRole("status", { name: "Host connection for Build machine: Tailscale unavailable" });
     expect(status.getAttribute("aria-description")).toContain("Available methods: Direct");
     expect(status.getAttribute("aria-description")).toContain(TAILSCALE_UNAVAILABLE);
-    expect(screen.queryByRole("button", { name: "Disconnect host Build machine" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Connect to Build machine" }));
+    const actions = openHostActions();
+    expect(actions.queryByRole("menuitem", { name: "Disconnect host Build machine" })).toBeNull();
+    await user.click(actions.getByRole("menuitem", { name: "Connect to Build machine" }));
     expect(props.onConnectHost).toHaveBeenCalledExactlyOnceWith(target);
   });
 
@@ -1124,6 +1188,7 @@ describe("SessionSidebar", () => {
     expect(screen.getByText("Tailscale").title).toBe("Discovered from Tailscale; saved only when customized");
     expect(screen.getByRole("status", { name: "Host connection for Build machine: SSH disconnected" }).textContent).toBe("Build machine");
     expect(screen.queryByRole("button", { name: "Remove Build machine" })).toBeNull();
+    expect(openHostActions().queryByRole("menuitem", { name: "Remove Build machine" })).toBeNull();
   });
 
   it("keeps name status available when collapsed and disconnects the host independently", async () => {
@@ -1140,20 +1205,21 @@ describe("SessionSidebar", () => {
     expect(status.getAttribute("aria-description")).toContain("Connected methods: Office network, VPN");
     expect(screen.getByRole("button", { name: "Change color for Build machine" }).getAttribute("data-connected")).toBe("true");
     expect(status.closest("button")?.getAttribute("aria-description")).toContain("SSH connected");
-    expect(screen.queryByRole("button", { name: "Connect to Build machine" })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Collapse Build machine" }));
     expect(status.closest("[hidden]")).toBeNull();
     expect(screen.queryByRole("button", { name: "Shell — first" })).toBeNull();
 
-    const disconnect = screen.getByRole("button", { name: "Disconnect host Build machine" });
+    const actions = openHostActions();
+    expect(actions.queryByRole("menuitem", { name: "Connect to Build machine" })).toBeNull();
+    const disconnect = actions.getByRole("menuitem", { name: "Disconnect host Build machine" });
     expect(disconnect.title).toBe("Close the shared SSH connection and pause forwards. Remote sessions keep running.");
     await user.click(disconnect);
     expect(props.onDisconnectHost).toHaveBeenCalledExactlyOnceWith(remoteHost);
     expect(props.onDisconnect).not.toHaveBeenCalled();
     expect(props.onRequestClose).not.toHaveBeenCalled();
     expect(within(screen.getByRole("region", { name: "local sessions" })).queryByRole("status")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Disconnect host local" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Host actions for local/i })).toBeNull();
   });
 
   it.each([
@@ -1163,8 +1229,9 @@ describe("SessionSidebar", () => {
     const user = userEvent.setup();
     const props = renderHostConnection(connection);
     expect(screen.getByRole("status", { name: `Host connection for Build machine: ${label}` }).textContent).toBe("Build machine");
-    expect(screen.queryByRole("button", { name: "Disconnect host Build machine" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Connect to Build machine" }));
+    const actions = openHostActions();
+    expect(actions.queryByRole("menuitem", { name: "Disconnect host Build machine" })).toBeNull();
+    await user.click(actions.getByRole("menuitem", { name: "Connect to Build machine" }));
     expect(props.onConnectHost).toHaveBeenCalledExactlyOnceWith(remoteHost);
   });
 
@@ -1177,7 +1244,7 @@ describe("SessionSidebar", () => {
       connectableHostKeys: new Set([targetKey(remoteHost)]),
     });
     expect(screen.getByRole("status", { name: `Host connection for Build machine: ${label}` }).textContent).toBe("Build machine");
-    const action = screen.getByRole("button", { name: actionLabel }) as HTMLButtonElement;
+    const action = openHostActions().getByRole("menuitem", { name: actionLabel }) as HTMLButtonElement;
     expect(action.disabled).toBe(true);
     await user.click(action);
     expect(props.onConnectHost).not.toHaveBeenCalled();
@@ -1195,7 +1262,7 @@ describe("SessionSidebar", () => {
     expect(status.textContent).toBe("Build machine");
     expect(status.getAttribute("aria-description")).toContain("Office network");
     expect(status.getAttribute("aria-description")).toContain("VPN status check failed");
-    await user.click(screen.getByRole("button", { name: "Disconnect host Build machine" }));
+    await user.click(openHostActions().getByRole("menuitem", { name: "Disconnect host Build machine" }));
     expect(props.onDisconnectHost).toHaveBeenCalledExactlyOnceWith(remoteHost);
   });
 
@@ -1223,15 +1290,16 @@ describe("SessionSidebar", () => {
     expect(status.getAttribute("aria-description")).toContain("Status unknown for: Tailscale");
     expect(status.getAttribute("aria-description")).toContain(TAILSCALE_UNAVAILABLE);
     expect(screen.queryByText(TAILSCALE_UNAVAILABLE)).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Disconnect host Build machine" }));
+    await user.click(openHostActions().getByRole("menuitem", { name: "Disconnect host Build machine" }));
     expect(props.onDisconnectHost).toHaveBeenCalledExactlyOnceWith(target);
   });
 
   it("offers reconnect after a connection error without an active method", async () => {
     const user = userEvent.setup();
     const props = renderHostConnection({ state: "error", method_names: [], message: "SSH connection lost" });
-    expect(screen.queryByRole("button", { name: "Disconnect host Build machine" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Connect to Build machine" }));
+    const actions = openHostActions();
+    expect(actions.queryByRole("menuitem", { name: "Disconnect host Build machine" })).toBeNull();
+    await user.click(actions.getByRole("menuitem", { name: "Connect to Build machine" }));
     expect(props.onConnectHost).toHaveBeenCalledExactlyOnceWith(remoteHost);
   });
 
@@ -1252,7 +1320,7 @@ describe("SessionSidebar", () => {
     expect(status.getAttribute("aria-description")).toContain("Sessions: Session listing failed");
     expect(status.getAttribute("data-tone")).toBe("muted");
     expect(screen.queryByText("Session listing failed")).toBeNull();
-    const connect = screen.getByRole("button", { name: "Connect to Build machine" }) as HTMLButtonElement;
+    const connect = openHostActions().getByRole("menuitem", { name: "Connect to Build machine" }) as HTMLButtonElement;
     expect(connect.disabled).toBe(true);
     await user.click(connect);
     expect(props.onConnectHost).not.toHaveBeenCalled();
@@ -1266,12 +1334,13 @@ describe("SessionSidebar", () => {
       connectableHostKeys: new Set(connectable ? [targetKey(target)] : []),
       onPortForward: vi.fn(),
     });
-    const connect = screen.getByRole("button", { name: "Connect to Build machine" });
+    const actions = openHostActions();
+    const connect = actions.getByRole("menuitem", { name: "Connect to Build machine" });
+    expect(actions.getByRole("menuitem", { name: "Port forwarding for Build machine" })).toHaveProperty("disabled", connectable);
     expect(connect).toHaveProperty("disabled", !connectable);
     await user.click(connect);
     expect(props.onConnectHost).toHaveBeenCalledTimes(connectable ? 1 : 0);
     if (connectable) expect(props.onConnectHost).toHaveBeenCalledWith(target);
-    expect(screen.getByRole("button", { name: "Port forwarding for Build machine" })).toHaveProperty("disabled", connectable);
   });
 
   it("delegates close, add-host, and new-shell interactions without inline forms", () => {
@@ -1613,10 +1682,12 @@ describe("SessionSidebar", () => {
     expect(screen.queryByText("No known sessions")).toBeNull();
     expect(screen.queryByRole("button", { name: "Expand build-host" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Collapse build-host" })).toBeNull();
-    const connect = screen.getByRole("button", { name: "Connect to build-host" });
+    const actions = openHostActions("build-host");
+    expect(actions.queryByRole("menuitem", { name: "Remove build-host" })).toBeNull();
+    const connect = actions.getByRole("menuitem", { name: "Connect to build-host" });
     expect(connect.title).toContain("Agent 0.1.0\nRemote ID: remote-1");
     await user.click(connect);
-    await user.click(screen.getByRole("button", { name: "Port forwarding for build-host" }));
+    await user.click(openHostActions("build-host").getByRole("menuitem", { name: "Port forwarding for build-host" }));
     expect(screen.queryByRole("button", { name: "Remove build-host" })).toBeNull();
     expect(onConnectHost).toHaveBeenCalledWith(remote);
     expect(onPortForward).toHaveBeenCalledWith(remote);
@@ -1625,7 +1696,7 @@ describe("SessionSidebar", () => {
     await user.click(screen.getByRole("button", { name: "New shell on local" }));
     expect(onNewShell).toHaveBeenLastCalledWith(session.target);
 
-    await user.click(screen.getByRole("button", { name: "Host settings for build-host" }));
+    await user.click(openHostActions("build-host").getByRole("menuitem", { name: "Host settings for build-host" }));
     expect(onHostSettings).toHaveBeenCalledWith(remote);
     await user.click(screen.getByRole("button", { name: "Add or manage sessions" }));
     await user.click(screen.getByRole("button", { name: "Add host" }));

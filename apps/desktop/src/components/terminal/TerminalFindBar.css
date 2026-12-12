@@ -115,6 +115,41 @@
   background: var(--selection);
 }
 
+.terminal-find-position {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  min-height: 26px;
+}
+
+.terminal-find-bar .terminal-find-position button {
+  width: auto;
+  min-width: 24px;
+  height: 24px;
+  font: inherit;
+  cursor: text;
+}
+
+.terminal-find-position input {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 2px;
+  font: inherit;
+  text-align: end;
+  background: var(--surface-0);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+}
+
+.terminal-find-position :focus-visible {
+  outline-offset: -1px;
+}
+.terminal-find-position input[aria-invalid="true"] {
+  border-color: var(--danger);
+  outline-color: var(--danger);
+}
+
 .terminal-find-bar .terminal-find-option {
   height: 24px;
   font-size: 12px;

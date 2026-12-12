@@ -237,6 +237,47 @@ describe("terminal scrollback search", () => {
     expect(updates).not.toHaveBeenCalled();
   });
 
+  it("jumps directly to numbered matches and continues navigation from the selected result", async () => {
+    const text = encoder.encode("hit hit hit\r\nr1\r\nr2\r\nr3\r\nr4\r\nhit");
+    await renderer.write(text, String(text.length));
+    renderer.find({ term: "hit" });
+    await matches(4);
+    const updates = vi.fn();
+    const stop = renderer.subscribeFind(updates);
+    renderer.jumpToFindMatch(2);
+    expect(renderer.getFindStatus()).toMatchObject({ current: 2, total: 4, searching: false });
+    expect(renderer.getFindRange()?.start).toEqual({ x: 4, y: 0 });
+    expect(updates).toHaveBeenCalledOnce();
+    stop();
+    renderer.navigateFind(1);
+    expect(renderer.getFindRange()?.start).toEqual({ x: 8, y: 0 });
+    renderer.jumpToFindMatch(1);
+    expect(renderer.getFindRange()?.start).toEqual({ x: 0, y: 0 });
+    renderer.jumpToFindMatch(4);
+    expect(renderer.getFindRange()?.start).toEqual({ x: 0, y: 5 });
+    expect(renderer.getFindStatus().map?.active).toBe(5 / 6);
+  });
+
+  it("ignores invalid result numbers and jumps without a completed index", async () => {
+    await renderer.write(encoder.encode("hit hit hit"), "11");
+    renderer.find({ term: "hit" });
+    renderer.jumpToFindMatch(2);
+    await matches(3);
+    expect(renderer.getFindStatus().current).toBe(1);
+    renderer.jumpToFindMatch(2);
+    const status = renderer.getFindStatus();
+    const range = renderer.getFindRange();
+    for (const invalid of [0, -1, 1.5, 4, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER]) {
+      renderer.jumpToFindMatch(invalid);
+      expect(renderer.getFindStatus()).toBe(status);
+      expect(renderer.getFindRange()).toBe(range);
+    }
+    renderer.clearFind();
+    renderer.jumpToFindMatch(1);
+    expect(renderer.getFindRange()).toBeUndefined();
+    expect(renderer.getFindStatus().current).toBe(0);
+  });
+
   it("keeps overlapping matches navigable without tinting the active match twice", async () => {
     await renderer.resize({ ...size, columns: 10 });
     await renderer.write(encoder.encode("banana"), "6");

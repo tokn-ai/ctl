@@ -158,6 +158,7 @@ export class XtermRenderer {
     this.terminalFind.find(query, resume_range);
   }
   navigateFind(direction: 1 | -1): void { this.terminalFind.navigate(direction); }
+  jumpToFindMatch(position: number): void { this.terminalFind.jumpToMatch(position); }
   seekFind(position: number): void { this.terminalFind.seek(position); }
   clearFind(): void { this.terminalFind.find({ term: "" }); }
   getLatestOutputStatus = (): LatestOutputStatus => this.latest_output_status;

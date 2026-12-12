@@ -14,6 +14,7 @@ function findProps() {
     on_query_change: vi.fn(),
     on_previous: vi.fn(),
     on_next: vi.fn(),
+    on_jump: vi.fn(),
     on_seek: vi.fn(),
     on_close: vi.fn(),
   };
@@ -141,15 +142,46 @@ describe("TerminalFindBar", () => {
     expect(props.on_close).toHaveBeenCalledOnce();
   });
 
+  it("edits the match number without treating Enter or Escape as query actions", async () => {
+    const props = findProps();
+    const user = userEvent.setup();
+    render(<TerminalFindBar {...props} />);
+    const query = screen.getByRole("searchbox");
+    const edit = () => user.click(screen.getByRole("button", { name: "Go to match" }));
+    await edit();
+    const number = screen.getByRole<HTMLInputElement>("textbox", { name: "Match number" });
+    expect(document.activeElement).toBe(number);
+    expect(number.value).toBe("2");
+    for (const invalid of ["0", "-1", "5", "1.5", "1e0"]) {
+      fireEvent.change(number, { target: { value: invalid } });
+      await user.keyboard("{Enter}");
+      expect(number.getAttribute("aria-invalid")).toBe("true");
+      expect(document.activeElement).toBe(number);
+    }
+    expect(props.on_jump).not.toHaveBeenCalled();
+    fireEvent.change(number, { target: { value: "4" } });
+    fireEvent.keyDown(number, { key: "Enter", isComposing: true });
+    expect(props.on_jump).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(props.on_jump).toHaveBeenCalledExactlyOnceWith(4);
+    expect(document.activeElement).toBe(query);
+    await edit();
+    await user.keyboard("1{Escape}");
+    expect(document.activeElement).toBe(query);
+    expect(props.on_jump).toHaveBeenCalledOnce();
+    expect(props.on_close).not.toHaveBeenCalled();
+    expect(props.on_next).not.toHaveBeenCalled();
+  });
+
   it("allows independent native keyboard activation of each control", async () => {
     const props = findProps();
     render(<TerminalFindBar {...props} />);
     const user = userEvent.setup();
-    for (const name of ["Match case", "Match whole word", "Previous match", "Next match", "Close find"]) {
+    for (const name of ["Match case", "Match whole word", "Go to match", "Previous match", "Next match", "Close find"]) {
       const button = screen.getByRole("button", { name });
       await user.tab();
       expect(document.activeElement).toBe(button);
-      await user.keyboard("{Enter}");
+      if (name !== "Go to match") await user.keyboard("{Enter}");
     }
     expect(props.on_query_change).toHaveBeenCalledWith({ ...props.query, case_sensitive: true });
     expect(props.on_query_change).toHaveBeenCalledWith({ ...props.query, whole_word: true });

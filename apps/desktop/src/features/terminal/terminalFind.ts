@@ -241,6 +241,11 @@ export class TerminalFind {
     this.move((index) => (this.current + direction + index.matches.length) % index.matches.length);
   }
 
+  jumpToMatch(position: number): void {
+    if (!Number.isSafeInteger(position) || position < 1 || position > (this.index?.matches.length ?? 0)) return;
+    this.move(() => position - 1);
+  }
+
   seek(position: number): void {
     if (!Number.isFinite(position)) return;
     this.move(({ matches, columns, buffer }, shift) =>

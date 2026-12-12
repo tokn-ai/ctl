@@ -1911,13 +1911,73 @@ describe("SessionSidebar", () => {
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Stop task" }));
     const replacement = { ...task, active_run: { ...task.active_run!, run_id: "next-run" } };
     props.update({ interactiveTasks: [replacement], onStopTask: undefined });
+    await Promise.resolve();
     expect(screen.queryByRole("menu")).toBeNull();
-    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dev server — interactive task" }));
     expect(props.onStopTask).not.toHaveBeenCalled();
     await user.click(trigger());
     expect(screen.getByRole("menuitem", { name: "Stop task" }).hasAttribute("disabled")).toBe(true);
     await user.keyboard("{Escape}");
     expect(document.activeElement).toBe(trigger());
+  });
+
+  it("moves from a stopped task to the next available row without activating it", async () => {
+    const user = userEvent.setup();
+    const task = interactiveTask();
+    const props = renderHostConnection(undefined, {
+      interactiveTasks: [task], sessions: [session, secondSession], closingSessionKeys: new Set([sessionKey(session)]),
+      onSelectTask: vi.fn(), onStopTask: vi.fn(),
+    });
+    const trigger = screen.getByRole("button", { name: "Task actions for Dev server" });
+    await user.click(trigger);
+    await user.click(screen.getByRole("menuitem", { name: "Stop task" }));
+    expect(document.activeElement).toBe(trigger);
+    expect(props.onStopTask).toHaveBeenCalledExactlyOnceWith(task);
+    props.update({ interactiveTasks: [] });
+    await Promise.resolve();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shell — second" }));
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(props.onSelectTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps keyboard focus on a surviving row or the sidebar when the list empties", async () => {
+    const props = renderHostConnection(undefined, { sessions: [session, secondSession] });
+    screen.getByRole("button", { name: "Shell — second" }).focus();
+    props.update({ sessions: [session] });
+    await Promise.resolve();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shell — first" }));
+    props.update({ sessions: [] });
+    await Promise.resolve();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "New shell" }));
+    expect(props.onNewShell).not.toHaveBeenCalled();
+  });
+
+  it("returns to the filter if the focused row was the last match", async () => {
+    const props = renderHostConnection(undefined, {
+      sessions: [session], interactiveTasks: [interactiveTask()], onSelectTask: vi.fn(),
+    });
+    const { user, filter } = await openFilter();
+    await user.type(filter, "Dev server");
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dev server — interactive task" }));
+    props.update({ interactiveTasks: [] });
+    await Promise.resolve();
+    expect(document.activeElement).toBe(filter);
+    expect(filter.value).toBe("Dev server");
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("preserves a newer focus choice when a background task finishes", async () => {
+    const props = renderHostConnection(undefined, {
+      sessions: [session], interactiveTasks: [interactiveTask()], onSelectTask: vi.fn(),
+    });
+    screen.getByRole("button", { name: "Dev server — interactive task" }).focus();
+    props.update({ interactiveTasks: [] });
+    const newer = screen.getByRole("button", { name: "New shell" });
+    newer.focus();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(newer);
+    expect(props.onSelect).not.toHaveBeenCalled();
   });
 
   it("groups ordinary sessions by host and lists active interactive tasks separately", () => {

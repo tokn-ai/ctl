@@ -5,6 +5,7 @@ import type { MenuAction } from "../ui/ActionMenu";
 import { Icon } from "../ui/Icon";
 import { SearchLabel } from "../ui/SearchLabel";
 import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
+import { useSessionRowFocus } from "./useSessionRowFocus";
 
 interface Props {
   task: ManagedTask;
@@ -23,6 +24,7 @@ export function TaskSessionRow({
   task, tab_key, tab_open, selected, unseen, query, active_row, on_select, on_close_tab, on_stop,
 }: Props) {
   const { t } = useLocale();
+  const row_button = useSessionRowFocus();
   // The initial menu selection must be a tab action, never Stop task.
   const menu = useSidebarMenu(tab_open ? !on_close_tab : !on_select);
   const run = task.active_run;
@@ -53,6 +55,7 @@ export function TaskSessionRow({
     >
       <button
         {...menu.context_actions}
+        ref={row_button}
         className="session-select"
         data-search-key={tab_key}
         type="button"

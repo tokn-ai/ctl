@@ -1497,7 +1497,6 @@ function TerminalWorkbench() {
     refresh_guard: refreshGuardRef.current,
   });
 
-  const openTabKeys = new Set([...tabs.map(sessionKey), ...workspace.task_tabs.map(workspaceTabKey)]);
   const attachment_states = new Map(attachment.states.flatMap((state) =>
     state.session ? [[sessionKey(state.session), state] as const] : [],
   ));
@@ -2392,7 +2391,7 @@ function TerminalWorkbench() {
                   session_layouts={session_layouts.layouts}
                   selectedSessionKey={activeTabKey}
                   unseen_output_keys={unseen_output_keys}
-                  openTabKeys={openTabKeys}
+                  openTabKeys={open_tab_keys}
                   loading={loading || !workspace.ready}
                   list_error={listError === null ? null : formatText(listError)}
                   on_retry={() => { void refresh(); }}
@@ -2743,7 +2742,7 @@ function TerminalWorkbench() {
           <SessionActionDialog
             action={confirmation.action}
             session={sessions.find((session) => sessionKey(session) === confirmation.session_key)}
-            tab_open={openTabKeys.has(confirmation.session_key)}
+            tab_open={open_tab_keys.has(confirmation.session_key)}
             shortcut={closeShortcutLabel}
             on_cancel={cancelSessionAction}
             on_confirm={(session) => confirmSessionAction(confirmation.action, session)}

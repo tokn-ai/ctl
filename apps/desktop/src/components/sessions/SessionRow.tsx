@@ -1,4 +1,4 @@
-import { useRef, type RefObject } from "react";
+import type { RefObject } from "react";
 import { attachmentPhaseLabel } from "../../features/attachment/attachmentState";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { translate, type Locale } from "../../features/i18n/messages";
@@ -12,6 +12,7 @@ import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { SearchLabel } from "../ui/SearchLabel";
 import { SessionIcon, sessionIconLabel } from "./SessionIcon";
 import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
+import { useSessionRowFocus } from "./useSessionRowFocus";
 import { matchesMenuShortcut } from "../ui/menuShortcut";
 import type { MenuAction } from "../ui/ActionMenu";
 
@@ -82,7 +83,7 @@ export function SessionRow({
   on_close,
 }: SessionRowProps) {
   const { t, locale, formatText } = useLocale();
-  const row_button = useRef<HTMLButtonElement>(null);
+  const row_button = useSessionRowFocus();
   const menu_label = t("sidebar.session_actions", { name: session.name });
   const busy = closing || disconnecting;
   const menu = useSidebarMenu(busy);

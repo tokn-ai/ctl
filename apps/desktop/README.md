@@ -739,6 +739,8 @@ Hover or focus any other session to reveal its menu. Right-click a row or
 press **Shift+F10** to open the same menu.
 For an interactive task, **Close tab** leaves the task running. Use **Open tab**
 to return to it or **Stop task** to stop the task and its terminal.
+If a focused row disappears, the keyboard moves to the next available row
+or back to the previous one at the end of the list. The selected tab stays open.
 Press **F2** on a focused session row or tab to rename that session.
 The terminal keeps its own F2 input, and custom shortcuts take precedence.
 **Rename session…** changes the name for everyone using the session. The dialog

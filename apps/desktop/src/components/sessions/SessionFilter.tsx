@@ -50,6 +50,11 @@ export function SessionFilter({ input_ref, list_id, label, query, auto_focus, di
   );
 }
 
+export function navigableRows(list: HTMLElement, selector: string) {
+  return [...list.querySelectorAll<HTMLElement>(selector)]
+    .filter((entry) => entry.matches(':enabled:not([aria-disabled="true"])') && !entry.closest("[hidden], [inert]"));
+}
+
 interface Navigation {
   field: HTMLInputElement | null;
   list: HTMLElement | null;
@@ -85,8 +90,7 @@ export function handleSessionFilterKeys(event: KeyboardEvent<HTMLElement>, {
   const boundary = row && (event.key === "Home" || event.key === "End");
   if (!boundary && event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
   event.preventDefault();
-  const rows = [...list.querySelectorAll<HTMLElement>(row_selector)]
-    .filter((entry) => entry.matches(':enabled:not([aria-disabled="true"])') && !entry.closest("[hidden]"));
+  const rows = navigableRows(list, row_selector);
   if (boundary) {
     rows[event.key === "Home" ? 0 : rows.length - 1]?.focus({ preventScroll: prevent_scroll });
     return;

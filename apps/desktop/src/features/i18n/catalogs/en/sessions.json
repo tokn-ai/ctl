@@ -676,6 +676,7 @@
   "tabs.new_tab": "New tab in current folder",
   "tabs.select_label": "{title} on {host}",
   "tabs.session_actions": "Actions for {name}",
+  "tabs.moved_position": "{name} moved to tab {position, number} of {total, number}",
   "tabs.status_connecting": "Connecting",
   "tabs.status_disconnected": "Disconnected",
   "tabs.status_ended": "Ended",

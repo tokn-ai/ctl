@@ -1,8 +1,9 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, TaskRun, ViewLayout } from "../../lib/types";
 import { terminalTabStatus } from "../../features/tabs/terminalTabStatus";
 import { formatTerminalTitle } from "../../features/tabs/terminalTitle";
+import { renderedTabOrder, reorderTab, tabMovePlacement, type TabPlacement } from "../../features/tabs/tabState";
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
 import { hostColor, hostIdColor } from "../../features/workspace/hostColor";
 import { SessionIcon, sessionIconLabel } from "../sessions/SessionIcon";
@@ -35,10 +36,12 @@ interface TerminalTabsProps {
   onSelect(session: SessionSummary): void;
   onClose(session: SessionSummary): void;
   on_rename?(session: SessionSummary): void;
+  on_reorder?(tab_key: string, anchor_key: string, placement: TabPlacement["side"]): void;
   onCreate(): void;
 }
 
 interface WorkspaceTabProps {
+  tab_key: string;
   active: boolean;
   title: string;
   host: string;
@@ -57,18 +60,24 @@ interface WorkspaceTabProps {
   on_close(): void;
   on_actions?(trigger: HTMLButtonElement): void;
   actions_open?: boolean;
+  reorderable: boolean;
+  dragging?: boolean;
+  drop_placement?: TabPlacement["side"];
 }
 
 function WorkspaceTab({
-  active, title, host, host_label, host_color, status_label, attachment_status, description, directory, title_context,
+  tab_key, active, title, host, host_label, host_color, status_label, attachment_status, description, directory, title_context,
   close_label, close_hint, icon, children,
-  on_select, on_close, on_actions, actions_open,
+  on_select, on_close, on_actions, actions_open, reorderable, dragging, drop_placement,
 }: WorkspaceTabProps) {
   const { t } = useLocale();
   const hint = t("tabs.title", { title, host });
   return (
     <div
       className={`terminal-tab ${active ? "active" : ""}`}
+      data-tab-key={tab_key}
+      data-dragging={dragging || undefined}
+      data-drop-placement={drop_placement}
       style={{ "--host-color": host_color } as CSSProperties}
     >
       <button
@@ -80,7 +89,7 @@ function WorkspaceTab({
         aria-description={[description, status_label, title_context].filter(Boolean).join(" · ")}
         aria-haspopup={on_actions ? "menu" : undefined}
         aria-expanded={on_actions ? actions_open : undefined}
-        aria-keyshortcuts={on_actions ? "Shift+F10" : undefined}
+        aria-keyshortcuts={reorderable ? "Shift+F10 Shift+ArrowLeft Shift+ArrowRight" : on_actions ? "Shift+F10" : undefined}
         data-attachment-status={attachment_status}
         title={title_context ? `${hint}\n${title_context}` : hint}
         onClick={on_select}
@@ -123,13 +132,14 @@ function WorkspaceTab({
 }
 
 interface TabActions {
-  session_key: string;
+  tab_key: string;
   trigger: HTMLButtonElement;
   left: number;
   top: number;
 }
 
 function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
   const buttons = Array.from(
     event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
@@ -144,6 +154,188 @@ function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
       : (position + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
   buttons[index]?.focus();
   buttons[index]?.click();
+}
+
+interface TabDrag {
+  key: string;
+  pointer: number;
+  trigger: HTMLButtonElement;
+  list: HTMLDivElement;
+  start_x: number;
+  start_y: number;
+  x: number;
+  y: number;
+  started: boolean;
+  frame: number | null;
+}
+
+function tabButton(target: EventTarget | null): HTMLButtonElement | null {
+  return target instanceof Element ? target.closest<HTMLButtonElement>('button[role="tab"]') : null;
+}
+
+function buttonTabKey(trigger: HTMLButtonElement): string | undefined {
+  return trigger.closest<HTMLElement>(".terminal-tab")?.dataset.tabKey;
+}
+
+function insideList(bounds: DOMRect, x: number, y: number): boolean {
+  return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
+}
+
+function dropPlacement(drag: TabDrag): TabPlacement | null {
+  const { list, key, x, y } = drag;
+  const bounds = list.getBoundingClientRect();
+  if (!insideList(bounds, x, y)) return null;
+  const order: string[] = [];
+  let placement: TabPlacement | null = null;
+  let last_visible: string | undefined;
+  for (const child of list.children) {
+    if (!(child instanceof HTMLElement) || !child.dataset.tabKey) continue;
+    const anchor_key = child.dataset.tabKey;
+    order.push(anchor_key);
+    const { left, right } = child.getBoundingClientRect();
+    if (right <= bounds.left || left >= bounds.right) continue;
+    last_visible = anchor_key;
+    if (!placement && x <= right) {
+      placement = { anchor_key, side: x < (left + right) / 2 ? "before" : "after" };
+    }
+  }
+  if (!placement && last_visible) placement = { anchor_key: last_visible, side: "after" };
+  return placement && reorderTab(order, key, placement) !== order ? placement : null;
+}
+
+function edgeScroll(drag: TabDrag): number {
+  const { list, x, y } = drag;
+  if (list.scrollWidth <= list.clientWidth) return 0;
+  const bounds = list.getBoundingClientRect();
+  if (!insideList(bounds, x, y)) return 0;
+  const edge = Math.min(36, bounds.width / 3);
+  if (edge <= 0) return 0;
+  const penetration = Math.max(0, edge - Math.min(x - bounds.left, bounds.right - x));
+  return Math.sign(x - (bounds.left + bounds.right) / 2) * Math.ceil(16 * penetration / edge);
+}
+
+function useTabDrag(on_drop: ((key: string, placement: TabPlacement) => void) | undefined) {
+  const drag = useRef<TabDrag | null>(null);
+  const suppress_pointer_click = useRef(false);
+  const [preview, setPreview] = useState<{ key: string; placement: TabPlacement | null } | null>(null);
+
+  const releaseDrag = useCallback(() => {
+    const current = drag.current;
+    if (!current) return false;
+    drag.current = null;
+    if (current.frame !== null) cancelAnimationFrame(current.frame);
+    if (current.trigger.hasPointerCapture?.(current.pointer)) current.trigger.releasePointerCapture(current.pointer);
+    return true;
+  }, []);
+
+  const cancel = useCallback(() => {
+    if (!releaseDrag()) return false;
+    suppress_pointer_click.current = true;
+    setPreview(null);
+    return true;
+  }, [releaseDrag]);
+
+  useEffect(() => {
+    const cancelOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && cancel()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener("blur", cancel);
+    window.addEventListener("keydown", cancelOnEscape, true);
+    return () => {
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("keydown", cancelOnEscape, true);
+      releaseDrag();
+    };
+  }, [cancel, releaseDrag]);
+
+  function updatePreview(current: TabDrag) {
+    const placement = dropPlacement(current);
+    setPreview((previous) => previous?.key === current.key &&
+      previous.placement?.anchor_key === placement?.anchor_key && previous.placement?.side === placement?.side
+      ? previous : { key: current.key, placement });
+  }
+
+  function scrollAtEdge(current: TabDrag) {
+    if (current.frame !== null || !edgeScroll(current)) return;
+    current.frame = requestAnimationFrame(() => {
+      current.frame = null;
+      if (drag.current !== current) return;
+      const previous = current.list.scrollLeft;
+      current.list.scrollLeft += edgeScroll(current);
+      if (current.list.scrollLeft !== previous) {
+        updatePreview(current);
+        scrollAtEdge(current);
+      }
+    });
+  }
+
+  function updatePosition(current: TabDrag, event: PointerEvent<HTMLDivElement>) {
+    current.x = event.clientX;
+    current.y = event.clientY;
+    current.started ||= Math.hypot(current.x - current.start_x, current.y - current.start_y) >= 6;
+    if (current.started) {
+      suppress_pointer_click.current = true;
+      event.preventDefault();
+    }
+  }
+
+  return {
+    preview,
+    handlers: {
+      onPointerDown(event: PointerEvent<HTMLDivElement>) {
+        if (event.button !== 0 || event.isPrimary === false) return;
+        // Touch can keep its native swipe-to-scroll behavior on the strip.
+        if (drag.current) cancel();
+        suppress_pointer_click.current = false;
+        if (!on_drop || event.pointerType === "touch") return;
+        const trigger = tabButton(event.target);
+        const key = trigger && buttonTabKey(trigger);
+        if (!trigger || !key || event.ctrlKey) return;
+        const { pointerId: pointer, clientX: x, clientY: y } = event;
+        drag.current = { key, trigger, pointer, list: event.currentTarget, start_x: x, start_y: y, x, y, started: false, frame: null };
+        try { trigger.setPointerCapture?.(pointer); }
+        catch { releaseDrag(); }
+      },
+      onPointerMove(event: PointerEvent<HTMLDivElement>) {
+        const current = drag.current;
+        if (!current || current.pointer !== event.pointerId) return;
+        updatePosition(current, event);
+        if (current.started) {
+          updatePreview(current);
+          scrollAtEdge(current);
+        }
+      },
+      onPointerUp(event: PointerEvent<HTMLDivElement>) {
+        const current = drag.current;
+        if (!current || current.pointer !== event.pointerId) return;
+        updatePosition(current, event);
+        const placement = current.started ? dropPlacement(current) : null;
+        const trigger_bounds = current.trigger.getBoundingClientRect();
+        if (!current.started && trigger_bounds.width > 0 && !insideList(trigger_bounds, current.x, current.y)) {
+          suppress_pointer_click.current = true;
+        }
+        releaseDrag();
+        setPreview(null);
+        if (placement) on_drop?.(current.key, placement);
+      },
+      onPointerCancel(event: PointerEvent<HTMLDivElement>) {
+        if (drag.current?.pointer === event.pointerId) cancel();
+      },
+      onLostPointerCapture(event: PointerEvent<HTMLDivElement>) {
+        if (drag.current?.pointer === event.pointerId) cancel();
+      },
+      onClickCapture(event: MouseEvent<HTMLDivElement>) {
+        if (event.detail > 0 && suppress_pointer_click.current) {
+          suppress_pointer_click.current = false;
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      },
+    },
+  };
 }
 
 export function TerminalTabs({
@@ -163,15 +355,20 @@ export function TerminalTabs({
   onSelect,
   onClose,
   on_rename,
+  on_reorder,
   onCreate,
 }: TerminalTabsProps) {
   const { t, locale } = useLocale();
   const [actions, setActions] = useState<TabActions | null>(null);
+  const [announcement, setAnnouncement] = useState("");
   const menu = useRef<HTMLDivElement>(null);
-  const action_session = actions && tabs.find((tab) => sessionKey(tab) === actions.session_key);
+  const pending_move = useRef<{ key: string; position: number; focus?: HTMLButtonElement } | null>(null);
+  const reorderable = Boolean(on_reorder && tabs.length + extra_tabs.length > 1);
+  const drag = useTabDrag(reorderable ? applyMove : undefined);
 
   useEffect(() => {
     if (!actions) return;
+    menu.current?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')?.focus();
     const close = () => setActions(null);
     const closeOutside = (event: Event) => {
       if (event.target instanceof Node && !menu.current?.contains(event.target)) close();
@@ -186,9 +383,17 @@ export function TerminalTabs({
     };
   }, [actions]);
 
-  function openActions(session_key: string, trigger: HTMLButtonElement) {
+  function openActions(tab_key: string, trigger: HTMLButtonElement) {
     const { left, bottom } = trigger.getBoundingClientRect();
-    setActions({ session_key, trigger, left, top: bottom + 4 });
+    setActions({ tab_key, trigger, left, top: bottom + 4 });
+  }
+
+  function dragProps(key: string) {
+    return {
+      reorderable,
+      dragging: drag.preview?.key === key,
+      drop_placement: drag.preview?.placement?.anchor_key === key ? drag.preview.placement.side : undefined,
+    };
   }
 
   const terminalNodes = tabs.map((tab) => {
@@ -204,9 +409,12 @@ export function TerminalTabs({
     const status = terminalTabStatus(tab, attachment_states.get(key));
     return {
       tab_key: key,
+      title: name,
+      session: tab,
       node: (
         <WorkspaceTab
           key={key}
+          tab_key={key}
           active={key === activeSessionKey}
           title={name}
           host={targetLabel(tab.target, locale)}
@@ -228,8 +436,9 @@ export function TerminalTabs({
           )}
           on_select={() => onSelect(tab)}
           on_close={() => onClose(tab)}
-          on_actions={on_rename ? (trigger) => openActions(key, trigger) : undefined}
-          actions_open={actions?.session_key === key}
+          on_actions={on_rename || reorderable ? (trigger) => openActions(key, trigger) : undefined}
+          actions_open={actions?.tab_key === key}
+          {...dragProps(key)}
         >
           <span className="terminal-tab-name"><bdi>{name}</bdi></span>
           {command ? (
@@ -246,9 +455,12 @@ export function TerminalTabs({
     const host_id = tab.host_id ?? (tab.host.toLowerCase() === "local" ? "local" : tab.host);
     return {
       tab_key: tab.tab_key,
+      title: tab.title,
+      session: null,
       node: (
         <WorkspaceTab
           key={tab.tab_key}
+          tab_key={tab.tab_key}
           active={tab.tab_key === activeSessionKey}
           title={tab.title}
           host={tab.host}
@@ -259,27 +471,72 @@ export function TerminalTabs({
           icon={<span className={`task-state-dot ${tab.status}`} aria-hidden="true" />}
           on_select={() => on_select_extra?.(tab.tab_key)}
           on_close={() => on_close_extra?.(tab.tab_key)}
+          on_actions={reorderable ? (trigger) => openActions(tab.tab_key, trigger) : undefined}
+          actions_open={actions?.tab_key === tab.tab_key}
+          {...dragProps(tab.tab_key)}
         >
           <span className="terminal-tab-command">{tab.title}</span>
         </WorkspaceTab>
       ),
     };
   });
-  const nodes = [...terminalNodes, ...extraNodes].sort((a, b) => {
-    const first = tab_order.indexOf(a.tab_key);
-    const second = tab_order.indexOf(b.tab_key);
-    return (first < 0 ? Infinity : first) - (second < 0 ? Infinity : second);
+  const by_key = new Map([...terminalNodes, ...extraNodes].map((tab) => [tab.tab_key, tab]));
+  const ordered_keys = renderedTabOrder(tab_order, [...by_key.keys()]);
+  const action_tab = actions && by_key.get(actions.tab_key);
+  const move_left = action_tab && tabMovePlacement(ordered_keys, action_tab.tab_key, -1);
+  const move_right = action_tab && tabMovePlacement(ordered_keys, action_tab.tab_key, 1);
+
+  useLayoutEffect(() => {
+    const pending = pending_move.current;
+    if (!pending || ordered_keys[pending.position] !== pending.key) return;
+    pending_move.current = null;
+    const { focus } = pending;
+    if (focus?.isConnected && (document.activeElement === focus || document.activeElement === document.body)) {
+      focus.focus({ preventScroll: true });
+      focus.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
+    setAnnouncement(t("tabs.moved_position", {
+      name: by_key.get(pending.key)?.title ?? "",
+      position: pending.position + 1,
+      total: ordered_keys.length,
+    }));
   });
+
+  function applyMove(key: string, placement: TabPlacement, focus?: HTMLButtonElement) {
+    if (!on_reorder) return;
+    const next = reorderTab(ordered_keys, key, placement);
+    if (next === ordered_keys) return;
+    pending_move.current = { key, position: next.indexOf(key), focus };
+    on_reorder(key, placement.anchor_key, placement.side);
+  }
+
+  function handleTabKeys(event: KeyboardEvent<HTMLDivElement>) {
+    if (reorderable && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
+      (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      const trigger = tabButton(event.target);
+      const key = trigger && buttonTabKey(trigger);
+      if (!key || !trigger) return;
+      event.preventDefault();
+      const placement = tabMovePlacement(ordered_keys, key, event.key === "ArrowLeft" ? -1 : 1);
+      if (placement) applyMove(key, placement, trigger);
+      return;
+    }
+    navigateTabs(event);
+  }
+
   return (
     <nav className="terminal-tabs" aria-label={t("tabs.workspace_tabs")}>
       {leading_actions}
       <div
         className="terminal-tab-list"
         role="tablist"
-        onKeyDown={navigateTabs}
+        data-reorderable={reorderable || undefined}
+        data-dragging={Boolean(drag.preview) || undefined}
+        onKeyDown={handleTabKeys}
         onScroll={actions ? () => setActions(null) : undefined}
+        {...drag.handlers}
       >
-        {nodes.map((item) => item.node)}
+        {ordered_keys.map((key) => by_key.get(key)?.node)}
       </div>
       <button
         className="terminal-tab-new"
@@ -292,12 +549,13 @@ export function TerminalTabs({
         <Icon name="plus" />
       </button>
       {trailing_actions}
-      {actions && action_session && on_rename ? (
+      {reorderable ? <span className="terminal-tab-announcement" role="status" aria-atomic="true">{announcement}</span> : null}
+      {actions && action_tab && (reorderable || action_tab.session && on_rename) ? (
         <div
           ref={menu}
           className="control-popover-content terminal-tab-actions"
           role="menu"
-          aria-label={t("tabs.session_actions", { name: action_session.name })}
+          aria-label={t("tabs.session_actions", { name: action_tab.title })}
           style={{ left: `clamp(8px, ${actions.left}px, calc(100vw - 208px))`, top: actions.top }}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
@@ -305,22 +563,47 @@ export function TerminalTabs({
               event.stopPropagation();
               setActions(null);
               actions.trigger.focus({ preventScroll: true });
+            } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+              event.preventDefault();
+              const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')];
+              const current = items.indexOf(document.activeElement as HTMLButtonElement);
+              const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+                : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+              items[next]?.focus();
             }
           }}
         >
-          <button
+          {on_rename && action_tab.session ? <button
             type="button"
             role="menuitem"
             tabIndex={-1}
-            autoFocus
             onClick={() => {
               setActions(null);
               actions.trigger.focus({ preventScroll: true });
-              on_rename(action_session);
+              if (action_tab.session) on_rename(action_tab.session);
             }}
           >
             {t("command.rename_session")}
-          </button>
+          </button> : null}
+          {reorderable ? ([
+            [move_left, "command.move_tab_left"], [move_right, "command.move_tab_right"],
+          ] as const).map(([placement, label]) => (
+            <button
+              key={label}
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              disabled={!placement}
+              onClick={() => {
+                if (!placement) return;
+                setActions(null);
+                actions.trigger.focus({ preventScroll: true });
+                applyMove(action_tab.tab_key, placement, actions.trigger);
+              }}
+            >
+              {t(label)}
+            </button>
+          )) : null}
         </div>
       ) : null}
     </nav>

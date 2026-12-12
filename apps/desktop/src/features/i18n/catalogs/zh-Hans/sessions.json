@@ -676,6 +676,7 @@
   "tabs.new_tab": "在当前文件夹中新建标签页",
   "tabs.select_label": "{host} 上的 {title}",
   "tabs.session_actions": "{name} 的操作",
+  "tabs.moved_position": "{name} 已移动到第 {position, number} 个标签页，共 {total, number} 个",
   "tabs.status_connecting": "正在连接",
   "tabs.status_disconnected": "已断开",
   "tabs.status_ended": "已结束",

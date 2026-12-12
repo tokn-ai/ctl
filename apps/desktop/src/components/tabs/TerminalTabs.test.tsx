@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, ViewLayout } from "../../lib/types";
 import { initialAttachmentState } from "../../features/attachment/attachmentState";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
+import { reorderTab, type TabPlacement } from "../../features/tabs/tabState";
 import { sessionKey } from "../../features/targets/targets";
 import { hostIdColor } from "../../features/workspace/hostColor";
 import { TerminalTabs } from "./TerminalTabs";
@@ -249,5 +251,141 @@ describe("WorkspaceTabs session actions", () => {
     expect(document.activeElement).toBe(tab);
     expect(screen.queryByRole("menu")).toBeNull();
     expect(execute_command).not.toHaveBeenCalled();
+  });
+});
+
+describe("tab reordering", () => {
+  const first = session("first");
+  const last = session("last");
+  const task_key = "task:local:build";
+  const order = [sessionKey(first), task_key, sessionKey(last)];
+
+  beforeEach(() => {
+    vi.stubGlobal("PointerEvent", class extends MouseEvent {
+      constructor(type: string, { pointerId = 0, pointerType = "", ...init }: PointerEventInit = {}) {
+        super(type, init);
+        Object.defineProperties(this, { pointerId: { value: pointerId }, pointerType: { value: pointerType } });
+      }
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  function renderReorderable(viewport_width = 300) {
+    const select = vi.fn();
+    const reorder = vi.fn();
+
+    function Fixture() {
+      const [current, setOrder] = useState(order);
+      return <TerminalTabs tabs={[first, last]} tab_order={current}
+        extra_tabs={[{ tab_key: task_key, title: "Build", host: "Local", status: "running" }]}
+        attachment_states={new Map()} shellStates={new Map()}
+        activeSessionKey={sessionKey(first)} canCreate
+        onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()}
+        on_reorder={(key, anchor_key, side: TabPlacement["side"]) => {
+          reorder(key, anchor_key, side);
+          setOrder((previous) => reorderTab(previous, key, { anchor_key, side }));
+        }} />;
+    }
+
+    render(<Fixture />);
+    const list = screen.getByRole("tablist");
+    Object.defineProperties(list, { scrollWidth: { value: 300 }, clientWidth: { value: viewport_width } });
+    vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, viewport_width, 40));
+    for (const child of list.children) {
+      vi.spyOn(child, "getBoundingClientRect").mockImplementation(() =>
+        new DOMRect([...list.children].indexOf(child) * 100 - list.scrollLeft, 0, 100, 40));
+    }
+    return {
+      list, select, reorder,
+      first_tab: screen.getByRole("tab", { name: "first on local" }),
+      task_tab: screen.getByRole("tab", { name: "Build on Local" }),
+      last_tab: screen.getByRole("tab", { name: "last on local" }),
+      keys: () => [...list.children].map((child) => child.getAttribute("data-tab-key")),
+    };
+  }
+
+  const pointer = (clientX: number, clientY = 20) => ({ pointerId: 1, pointerType: "mouse", button: 0, clientX, clientY });
+
+  it("marks a real insertion and commits a mixed-tab drop once without selecting", () => {
+    const { first_tab, task_tab, select, reorder, keys } = renderReorderable();
+    fireEvent.pointerDown(task_tab, pointer(150));
+    fireEvent.pointerMove(task_tab, pointer(152));
+    expect(task_tab.parentElement?.hasAttribute("data-dragging")).toBe(false);
+    fireEvent.pointerMove(task_tab, pointer(25));
+    expect(task_tab.parentElement?.hasAttribute("data-dragging")).toBe(true);
+    expect(first_tab.parentElement?.getAttribute("data-drop-placement")).toBe("before");
+    expect(reorder).not.toHaveBeenCalled();
+
+    fireEvent.pointerUp(task_tab, pointer(25));
+    fireEvent.click(task_tab, { detail: 1 });
+    expect(reorder).toHaveBeenCalledExactlyOnceWith(task_key, sessionKey(first), "before");
+    expect(keys()).toEqual([task_key, sessionKey(first), sessionKey(last)]);
+    expect(select).not.toHaveBeenCalled();
+    expect(first_tab.getAttribute("aria-selected")).toBe("true");
+    expect(task_tab.parentElement?.hasAttribute("data-dragging")).toBe(false);
+    expect(screen.getByRole("status").textContent).toBe("Build moved to tab 1 of 3");
+  });
+
+  it("cancels a drag outside the strip or on Escape and keeps the next regular click", () => {
+    const { first_tab, last_tab, select, reorder, keys } = renderReorderable();
+    fireEvent.pointerDown(last_tab, pointer(250));
+    fireEvent.pointerMove(last_tab, pointer(25));
+    fireEvent.pointerUp(last_tab, pointer(25, 80));
+    fireEvent.click(last_tab, { detail: 1 });
+    fireEvent.pointerDown(last_tab, pointer(250));
+    fireEvent.pointerMove(last_tab, pointer(25));
+    fireEvent.keyDown(last_tab, { key: "Escape" });
+    fireEvent.pointerUp(last_tab, pointer(25));
+    fireEvent.click(last_tab, { detail: 1 });
+    expect(keys()).toEqual(order);
+    expect(reorder).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(first_tab, pointer(25));
+    fireEvent.pointerUp(first_tab, pointer(25));
+    fireEvent.click(first_tab, { detail: 1 });
+    expect(select).toHaveBeenCalledExactlyOnceWith(first);
+  });
+
+  it("scrolls the overflow edge during a drag and stops after pointer cancellation", () => {
+    const { first_tab, list, select, reorder } = renderReorderable(180);
+    let frame: FrameRequestCallback | undefined;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frame = callback; return 1; });
+    const cancel = vi.fn();
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    fireEvent.pointerDown(first_tab, pointer(25));
+    fireEvent.pointerMove(first_tab, pointer(176));
+    expect(frame).toBeDefined();
+    act(() => frame?.(0));
+    expect(list.scrollLeft).toBeGreaterThan(0);
+    fireEvent.pointerCancel(first_tab, pointer(176));
+    expect(cancel).toHaveBeenCalledWith(1);
+    expect(reorder).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("reorders a focused task and then uses its context menu while plain arrows still select", () => {
+    const { first_tab, task_tab, select, reorder, keys } = renderReorderable();
+    task_tab.focus();
+    fireEvent.keyDown(task_tab, { key: "ArrowLeft", shiftKey: true });
+    expect(reorder).toHaveBeenCalledExactlyOnceWith(task_key, sessionKey(first), "before");
+    expect(document.activeElement).toBe(task_tab);
+    expect(keys()).toEqual([task_key, sessionKey(first), sessionKey(last)]);
+    expect(select).not.toHaveBeenCalled();
+
+    fireEvent.contextMenu(task_tab);
+    const menu = within(screen.getByRole("menu", { name: "Actions for Build" }));
+    expect(menu.getByRole<HTMLButtonElement>("menuitem", { name: "Move Tab Left" }).disabled).toBe(true);
+    const move_right = menu.getByRole("menuitem", { name: "Move Tab Right" });
+    expect(document.activeElement).toBe(move_right);
+    fireEvent.click(move_right);
+    expect(reorder).toHaveBeenLastCalledWith(task_key, sessionKey(first), "after");
+    expect(keys()).toEqual(order);
+    expect(document.activeElement).toBe(task_tab);
+    expect(select).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(task_tab, { key: "ArrowLeft" });
+    expect(select).toHaveBeenCalledExactlyOnceWith(first);
+    expect(document.activeElement).toBe(first_tab);
   });
 });

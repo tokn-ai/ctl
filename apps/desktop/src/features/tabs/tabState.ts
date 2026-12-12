@@ -6,6 +6,46 @@ export interface ClosedTabState {
   nextTab: SessionSummary | null;
 }
 
+export interface TabPlacement {
+  anchor_key: string;
+  side: "before" | "after";
+}
+
+/** Match the strip's order for open shell and task keys, including unindexed tabs. */
+export function renderedTabOrder(order: string[], open_keys: readonly string[]): string[] {
+  const unplaced = new Set(open_keys);
+  const visible = [...order.filter((key) => unplaced.delete(key)), ...unplaced];
+  return visible.length === order.length && visible.every((key, index) => key === order[index])
+    ? order
+    : visible;
+}
+
+export function tabMovePlacement(
+  order: readonly string[],
+  tab_key: string,
+  direction: -1 | 1,
+): TabPlacement | null {
+  const index = order.indexOf(tab_key);
+  const anchor_key = order[index + direction];
+  if (index < 0 || anchor_key === undefined) return null;
+  return { anchor_key, side: direction === -1 ? "before" : "after" };
+}
+
+export function reorderTab(order: string[], tab_key: string, placement: TabPlacement): string[] {
+  const source = order.indexOf(tab_key);
+  const anchor = order.indexOf(placement.anchor_key);
+  if (source < 0 || anchor < 0 || source === anchor) return order;
+
+  // Removing the source shifts anchors that originally appeared after it.
+  const destination = anchor + (placement.side === "after" ? 1 : 0) - (source < anchor ? 1 : 0);
+  if (destination === source) return order;
+
+  const result = [...order];
+  result.splice(source, 1);
+  result.splice(destination, 0, tab_key);
+  return result;
+}
+
 export function openTerminalTab(
   tabs: readonly SessionSummary[],
   session: SessionSummary,

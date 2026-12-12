@@ -3572,6 +3572,35 @@ describe("workspace-backed terminal page", () => {
     ]);
   });
 
+  it("moves the active shell across a task and restores the order without changing its selection", async () => {
+    const { saved } = newTabWorkspace();
+    let disk = saved;
+    api.updateWorkspace.mockImplementation(async (_revision: string | null, document: WorkspaceDocument) => {
+      disk = { revision: crypto.randomUUID(), document };
+      return disk;
+    });
+    const rendered = render(<TerminalPage />);
+    await waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
+      expect.objectContaining({ command_id: COMMAND_IDS.moveTabRight, enabled: true }),
+    ]), expect.objectContaining({ commands: "Commands" })));
+    const connection_count = attachment.connect.mock.calls.length;
+
+    nativeCommand(COMMAND_IDS.moveTabRight);
+    const [first, source, task, last] = saved.document.tabs;
+    await waitFor(() => expect(disk.document.tabs).toEqual([first, task, source, last]));
+    expect(disk.document.active_tab).toEqual(saved.document.active_tab);
+    expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
+    expect(attachment.detach).not.toHaveBeenCalled();
+
+    rendered.unmount();
+    api.loadWorkspace.mockResolvedValue(disk);
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual([
+      "first on local", "Saved task on Local", "source on local", "last on local",
+    ]);
+  });
+
   it.each(["switch", "close"])("retains the original new-tab insertion anchor during pending creation (%s)", async (action) => {
     const { saved } = newTabWorkspace();
     const created = newSession();

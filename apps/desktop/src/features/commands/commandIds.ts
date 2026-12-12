@@ -19,6 +19,8 @@ export const COMMAND_IDS = {
   switchTab: "tab.switch",
   nextTab: "tab.next",
   previousTab: "tab.previous",
+  moveTabLeft: "tab.move_left",
+  moveTabRight: "tab.move_right",
   disconnect: "session.disconnect",
   close: "session.close",
   toggleInput: "terminal.toggle_input",

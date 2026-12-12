@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
-import type { SessionSummary } from "../../lib/types";
+import type { SessionSummary, TaskTab } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
+import {
+  emptyWorkspaceView, hostCatalogDocument, hostFromTarget, restoreWorkspace, workspaceDocument, workspaceTabKey,
+} from "../workspace/workspaceModel";
 import {
   closeTerminalTab,
   openTerminalTab,
   reconcileTerminalTabs,
+  renderedTabOrder,
+  reorderTab,
   syncTabTerminalSize,
+  tabMovePlacement,
 } from "./tabState";
 
 function session(id: string): SessionSummary {
@@ -112,5 +118,72 @@ describe("terminal tab state", () => {
       tabs[0],
       { ...tabs[1], terminal_size: terminalSize },
     ]);
+  });
+});
+
+describe("workspace tab ordering", () => {
+  it("moves an open tab before or after a stable anchor without changing other tabs", () => {
+    const order = ["first", "second", "third", "fourth"];
+    expect(reorderTab(order, "first", { anchor_key: "third", side: "after" }))
+      .toEqual(["second", "third", "first", "fourth"]);
+    expect(reorderTab(order, "fourth", { anchor_key: "second", side: "before" }))
+      .toEqual(["first", "fourth", "second", "third"]);
+    expect(order).toEqual(["first", "second", "third", "fourth"]);
+  });
+
+  it("finds a neighboring placement without wrapping at either end", () => {
+    const order = ["first", "second", "third"];
+    expect(tabMovePlacement(order, "second", -1)).toEqual({ anchor_key: "first", side: "before" });
+    expect(tabMovePlacement(order, "second", 1)).toEqual({ anchor_key: "third", side: "after" });
+    expect(tabMovePlacement(order, "first", -1)).toBeNull();
+    expect(tabMovePlacement(order, "third", 1)).toBeNull();
+    expect(tabMovePlacement(order, "closed", 1)).toBeNull();
+  });
+
+  it("returns the original order for stale or unchanged placements", () => {
+    const order = ["first", "second", "third"];
+    expect(reorderTab(order, "closed", { anchor_key: "first", side: "before" })).toBe(order);
+    expect(reorderTab(order, "first", { anchor_key: "closed", side: "before" })).toBe(order);
+    expect(reorderTab(order, "first", { anchor_key: "first", side: "after" })).toBe(order);
+    expect(reorderTab(order, "first", { anchor_key: "second", side: "before" })).toBe(order);
+    expect(reorderTab(order, "third", { anchor_key: "second", side: "after" })).toBe(order);
+  });
+
+  it("uses only visible tabs and preserves the strip's fallback order", () => {
+    const order = ["task", "closed", "task", "first"];
+    const visible = renderedTabOrder(order, ["first", "second", "task", "unplaced-task"]);
+    expect(visible).toEqual(["task", "first", "second", "unplaced-task"]);
+    expect(renderedTabOrder(visible, ["first", "second", "task", "unplaced-task"])).toBe(visible);
+    expect(tabMovePlacement(visible, "task", 1)).toEqual({ anchor_key: "first", side: "after" });
+  });
+
+  it("persists interleaved tasks and same-ID sessions without changing the active tab", () => {
+    const local = session("same");
+    const remote = {
+      ...session("same"),
+      target: { kind: "ssh", host_id: "builder", destination: "build.example" } as const,
+    };
+    const task: TaskTab = { kind: "task", host_id: "local", task_id: "checks" };
+    const active_key = workspaceTabKey(task);
+    const order = [sessionKey(local), active_key, sessionKey(remote)];
+    const tab_order = reorderTab(order, sessionKey(local), { anchor_key: sessionKey(remote), side: "after" });
+    const view = {
+      ...emptyWorkspaceView(),
+      hosts: [hostFromTarget(local.target), hostFromTarget(remote.target)],
+      targets: [local.target, remote.target],
+      sessions: [local, remote],
+      tabs: [local, remote],
+      task_references: [{ host_id: task.host_id, task_id: task.task_id, definition_id: null, applied_revision: null, is_default: false }],
+      task_tabs: [task],
+      tab_order,
+      active_tab_key: active_key,
+    };
+    const document = workspaceDocument(view);
+    expect(document.schema_version).toBe(8);
+    expect(document.tabs.map(workspaceTabKey)).toEqual([active_key, sessionKey(remote), sessionKey(local)]);
+    expect(document.active_tab).toEqual(task);
+    const restored = restoreWorkspace(document, hostCatalogDocument(view));
+    expect(restored.tab_order).toEqual(tab_order);
+    expect(restored.active_tab_key).toBe(active_key);
   });
 });

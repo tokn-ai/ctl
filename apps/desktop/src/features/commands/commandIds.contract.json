@@ -19,6 +19,8 @@
   "tab.switch",
   "tab.next",
   "tab.previous",
+  "tab.move_left",
+  "tab.move_right",
   "session.disconnect",
   "session.close",
   "terminal.toggle_input",

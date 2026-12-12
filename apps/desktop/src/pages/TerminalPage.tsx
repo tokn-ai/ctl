@@ -101,6 +101,10 @@ import type { TerminalLocation } from "../features/terminal/terminalLocation";
 import {
   closeTerminalTab,
   reconcileTerminalTabs,
+  renderedTabOrder,
+  reorderTab,
+  tabMovePlacement,
+  type TabPlacement,
 } from "../features/tabs/tabState";
 import { buildRecentTabs, rememberRecentTab } from "../features/tabs/recentTabs";
 import {
@@ -1567,6 +1571,27 @@ function TerminalWorkbench() {
   const addCommands = (...definitions: LocalizedCommand[]) => {
     commands.push(...definitions.map((definition) => localizeCommand(locale, definition)));
   };
+  for (const [id, title, direction] of [
+    [COMMAND_IDS.moveTabLeft, "command.move_tab_left", -1],
+    [COMMAND_IDS.moveTabRight, "command.move_tab_right", 1],
+  ] as const) {
+    addCommands({
+      id,
+      title: message(title),
+      category: message("command.category_view"),
+      keywords: ["reorder", "arrange"],
+      enabled: !!workspaceTabMove(activeTabKey, direction),
+      keybinding: keybindings.bindings.get(id),
+      focusTerminalAfterRun: false,
+      isEnabled: (args) => !!workspaceTabMove(args.session_key ?? activeTabKeyRef.current, direction),
+      run: (args) => {
+        const key = args?.session_key ?? activeTabKeyRef.current;
+        const placement = workspaceTabMove(key, direction);
+        if (key && placement) moveWorkspaceTab(key, placement);
+        if (paletteOpen) restoreQuickNavigationOrigin();
+      },
+    });
+  }
   addCommands({
     id: COMMAND_IDS.renameSession,
     category: message("command.category_sessions"),
@@ -1859,6 +1884,33 @@ function TerminalWorkbench() {
     if (!utility_page) requestAnimationFrame(() => renderer?.focus());
   }
 
+  function canReorderTabs() {
+    return workspace.ready && !workspace.isClosing() && !daemonRestartBlocksInteractions();
+  }
+
+  function openTabOrder(order: string[]) {
+    const current = workspace.viewRef.current;
+    return renderedTabOrder(order, [
+      ...current.tabs.map(sessionKey),
+      ...current.task_tabs.map(workspaceTabKey),
+    ]);
+  }
+
+  function workspaceTabMove(key: string | null, direction: -1 | 1) {
+    if (!key || !canReorderTabs()) return null;
+    return tabMovePlacement(openTabOrder(workspace.viewRef.current.tab_order), key, direction);
+  }
+
+  function moveWorkspaceTab(key: string, placement: TabPlacement) {
+    if (!canReorderTabs()) return;
+    workspace.update("tab_order", (order) => {
+      const open_order = openTabOrder(order);
+      const next = reorderTab(open_order, key, placement);
+      // A drop on its original slot needs no workspace write.
+      return next === open_order ? order : next;
+    });
+  }
+
   function renameCandidate(key = activeTabKeyRef.current) {
     if (!key || !workspace.ready || workspace.isClosing() || daemonRestartBlocksInteractions()) return null;
     const current = workspace.viewRef.current;
@@ -2108,6 +2160,9 @@ function TerminalWorkbench() {
                 task_tabs={workspace.task_tabs}
                 tasks={taskWorkspace.tasks}
                 tab_order={workspace.tab_order}
+                on_reorder={canReorderTabs()
+                  ? (key, anchor_key, side) => moveWorkspaceTab(key, { anchor_key, side })
+                  : undefined}
                 on_open_task={(tab) => {
                   setUtilityPage(null);
                   taskWorkspace.open(tab);

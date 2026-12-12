@@ -312,8 +312,10 @@ export function buildTerminalCommands(
       // Closing may connect a neighboring tab after cleanup.
       // That connection must not block closing another tab.
       allow_concurrent: true,
+      // finishTabClose moves focus only when the active tab changes.
+      focusTerminalAfterRun: false,
       category: message("command.category_session"),
-      title: message("command.detach_active"),
+      title: message("shell.close_tab"),
       detail: activeSession?.name,
       keywords: ["detach", "disconnect"],
       enabled:
@@ -325,7 +327,7 @@ export function buildTerminalCommands(
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : activeSession
-          ? t("command.cannot_detach")
+          ? t("command.cannot_close_tab")
           : t("command.no_active_session"),
       isEnabled: (args) => {
         const session = sessionFor(args);

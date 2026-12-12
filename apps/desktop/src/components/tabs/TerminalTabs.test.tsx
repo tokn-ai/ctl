@@ -71,7 +71,7 @@ describe("TerminalTabs", () => {
     expect(markup).toContain('class="terminal-tab-name"><bdi>second</bdi>');
     expect(markup).toContain('<bdi dir="ltr">workspace</bdi>');
     expect(markup).toContain('class="terminal-tab-command">cargo test');
-    expect(markup).toContain('title="Close tab; keep session running"');
+    expect(markup).toContain('title="Close tab and keep the session running"');
     expect(markup).toContain('aria-label="New tab in current folder"');
   });
 

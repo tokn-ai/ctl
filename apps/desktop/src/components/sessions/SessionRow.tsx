@@ -1,4 +1,4 @@
-import { useCallback, useId, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
+import { useCallback, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { attachmentPhaseLabel } from "../../features/attachment/attachmentState";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { translate, type Locale } from "../../features/i18n/messages";
@@ -74,6 +74,7 @@ export function SessionRow({
 }: SessionRowProps) {
   const { t, locale, formatText } = useLocale();
   const menu_id = useId();
+  const row_button = useRef<HTMLButtonElement>(null);
   const menu_label = t("sidebar.session_actions", { name: session.name });
   const busy = closing || disconnecting;
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
@@ -144,13 +145,15 @@ export function SessionRow({
       <button
         {...context_actions}
         className="session-select"
+        ref={row_button}
         data-search-key={session_key}
         type="button"
         onClick={() => {
           dismiss();
-          on_select(session);
+          if (!busy) on_select(session);
         }}
-        disabled={busy}
+        disabled={closing}
+        aria-disabled={disconnecting || undefined}
         aria-keyshortcuts="Shift+F10"
         aria-current={selected ? "true" : undefined}
         aria-label={t("sidebar.session_label", { title: full_title, name: session.name })}
@@ -197,7 +200,13 @@ export function SessionRow({
         </button>
       </div>
       {trigger && <SessionMenu id={menu_id} label={menu_label} trigger={trigger} on_close={dismiss}
-        tab_open={tab_open} on_tab={() => tab_open ? on_disconnect(session) : on_select(session)}
+        tab_open={tab_open}
+        on_tab={() => {
+          if (!tab_open) return on_select(session);
+          // The menu button becomes disabled during close. The session stays.
+          row_button.current?.focus({ preventScroll: true });
+          on_disconnect(session);
+        }}
         on_remove={() => on_forget(session)} on_terminate={() => on_close(session)} />}
     </div>
   );

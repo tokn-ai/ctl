@@ -1462,7 +1462,14 @@ describe("SessionSidebar", () => {
       expect(within(menu("second")).queryByRole("menuitem", { name: "Open tab" })).toBeNull();
       await user.click(within(menu("second")).getByRole("menuitem", { name: "Close tab" }));
       expect(props.onDisconnect).toHaveBeenCalledExactlyOnceWith(secondSession);
+      const row = screen.getByRole("button", { name: "Shell — second" });
+      expect(document.activeElement).toBe(row);
+      props.update({ disconnectingSessionKey: sessionKey(secondSession) });
+      expect(document.activeElement).toBe(row);
+      await user.keyboard("{Enter}");
       expect(props.onSelect).not.toHaveBeenCalled();
+      props.update({ openTabSessionKeys: new Set([sessionKey(session)]) });
+      expect(document.activeElement).toBe(row);
       await user.click(trigger("listed-only"));
       expect(within(menu("listed-only")).queryByRole("menuitem", { name: "Close tab" })).toBeNull();
       await user.click(within(menu("listed-only")).getByRole("menuitem", { name: "Open tab" }));
@@ -1508,13 +1515,28 @@ describe("SessionSidebar", () => {
       expect(props.onForget).not.toHaveBeenCalled();
     });
 
+    it("continues tab navigation from the row after leaving the action menu", async () => {
+      const user = userEvent.setup();
+      const props = renderHostConnection(undefined, { sessions: [session, secondSession] });
+      await user.click(trigger("first"));
+      await user.tab();
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shell — second" }));
+      await user.click(trigger("first"));
+      await user.tab({ shift: true });
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(trigger("first"));
+      expect(props.onSelect).not.toHaveBeenCalled();
+    });
+
     it("dismisses a menu when its row scrolls away, becomes busy or is hidden", () => {
       const props = renderHostConnection(undefined, { sessions: [session] });
       fireEvent.click(trigger("first"));
       expect(menu("first")).toBeTruthy();
       fireEvent.scroll(document.querySelector(".session-list")!);
       expect(screen.queryByRole("menu")).toBeNull();
-      fireEvent.click(trigger("first"));
+      fireEvent.contextMenu(screen.getByRole("button", { name: "Shell — first" }));
+      expect(menu("first")).toBeTruthy();
       props.update({ disconnectingSessionKey: sessionKey(session) });
       expect(screen.queryByRole("menu")).toBeNull();
       props.update({ disconnectingSessionKey: null });

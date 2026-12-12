@@ -86,7 +86,7 @@ export function handleSessionFilterKeys(event: KeyboardEvent<HTMLElement>, {
   if (!boundary && event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
   event.preventDefault();
   const rows = [...list.querySelectorAll<HTMLElement>(row_selector)]
-    .filter((entry) => entry.matches(":enabled") && !entry.closest("[hidden]"));
+    .filter((entry) => entry.matches(':enabled:not([aria-disabled="true"])') && !entry.closest("[hidden]"));
   if (boundary) {
     rows[event.key === "Home" ? 0 : rows.length - 1]?.focus({ preventScroll: prevent_scroll });
     return;

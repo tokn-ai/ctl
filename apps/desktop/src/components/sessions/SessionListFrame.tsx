@@ -52,7 +52,7 @@ export function SessionListFrame({ actions, children, query, selected_key, activ
       ? active_row.current?.querySelector<HTMLElement>(".session-select")
       : Array.from(list.current!.querySelectorAll<HTMLElement>("[data-search-key]"))
         .find((node) => node.dataset.searchKey === focus_request.key);
-    if (!target || target.matches(":disabled") || target.closest("[hidden]")) {
+    if (!target || target.matches(':disabled, [aria-disabled="true"]') || target.closest("[hidden]")) {
       trigger.current?.focus();
       return;
     }

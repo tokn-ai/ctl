@@ -481,7 +481,6 @@
   "sidebar.session_actions": "会话操作 · {name}",
   "sidebar.open_tab": "打开标签页",
   "sidebar.open_tab_hint": "连接到此会话",
-  "sidebar.close_tab": "关闭标签页",
   "sidebar.close_tab_hint": "会话继续运行，保留在列表中",
   "sidebar.remove_session": "从工作区移除…",
   "sidebar.remove_session_hint": "从此列表移除，会话继续运行",

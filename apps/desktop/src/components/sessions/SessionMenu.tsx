@@ -37,7 +37,7 @@ export function SessionMenu({ id, label, trigger, tab_open, on_close, on_tab, on
   return createPortal(
     <ActionMenu id={id} label={label} class_name="session-menu" trigger={trigger} align="end" on_close={on_close}>
       {tab_open
-        ? item("close", t("sidebar.close_tab"), t("sidebar.close_tab_hint"), on_tab)
+        ? item("close", t("shell.close_tab"), t("sidebar.close_tab_hint"), on_tab)
         : item("terminal", t("sidebar.open_tab"), t("sidebar.open_tab_hint"), on_tab)}
       {item("minus", t("sidebar.remove_session"), t("sidebar.remove_session_hint"), on_remove)}
       <div role="separator" />

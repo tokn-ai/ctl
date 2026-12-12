@@ -401,6 +401,8 @@ describe("terminal commands", () => {
     const other = setup("first", "other");
 
     expect(findCommand(macos.commands, COMMAND_IDS.disconnect)).toMatchObject({
+      title: "Close tab",
+      focusTerminalAfterRun: false,
       keybinding: { code: "KeyW", primary: true, shift: false },
     });
     expect(findCommand(macos.commands, COMMAND_IDS.close)).toMatchObject({

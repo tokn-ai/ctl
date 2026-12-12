@@ -21,7 +21,8 @@ function enabledItems(menu: HTMLElement) {
 export function ActionMenu({ id, label, class_name, trigger, align = "start", initial_focus = "first", on_close, children }: ActionMenuProps) {
   const menu = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (!trigger.isConnected || trigger.disabled || trigger.closest("[hidden], [inert]")) on_close();
+    if (!trigger.isConnected || trigger.matches(':disabled, [aria-disabled="true"]') ||
+      trigger.closest("[hidden], [inert]")) on_close();
   });
 
   useLayoutEffect(() => {
@@ -67,8 +68,10 @@ export function ActionMenu({ id, label, class_name, trigger, align = "start", in
       tabIndex={-1}
       aria-label={label}
       onKeyDown={(event) => {
-        if (event.key === "Escape" || (id && event.shiftKey && event.key === "Tab")) {
-          event.preventDefault();
+        if (event.key === "Escape" || event.key === "Tab") {
+          // A portaled menu sits at the end of the document. Resume normal
+          // forward Tab navigation from the button that opened it.
+          if (event.key === "Escape" || event.shiftKey) event.preventDefault();
           event.stopPropagation();
           on_close();
           trigger.focus({ preventScroll: true });

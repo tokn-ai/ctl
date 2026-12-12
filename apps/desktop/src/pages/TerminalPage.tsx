@@ -1643,11 +1643,8 @@ function TerminalWorkbench() {
       const active_task_key = workspaceTabKey(taskWorkspace.active);
       return {
         ...base,
-        title: t("shell.close_tab"),
-        title_text: message("shell.close_tab"),
         enabled: true,
         isEnabled: (args) => args.session_key === undefined || (base.isEnabled?.(args) ?? base.enabled),
-        focusTerminalAfterRun: false,
         run: (args) => args?.session_key === undefined ? closeTaskTab(active_task_key) : base.run(args),
       };
     }

@@ -222,6 +222,92 @@ describe("local pane selection", () => {
   });
 });
 
+describe("pane focus across open sessions", () => {
+  const other = { ...session, session_id: "other", view_id: "other-view" };
+  const other_view = { ...split, session_id: other.session_id, view_id: other.view_id };
+  const open_keys = new Set([sessionKey(session), sessionKey(other)]);
+  const resume = (): PaneFocusRequest => ({ session_key: sessionKey(session), active_pane: true });
+
+  async function switchAway() {
+    const actions = { ...props(), on_view: vi.fn() };
+    mocks.request.mockImplementation(async (_target, action) => action.session_id === other.session_id ? other_view : split);
+    const surface = (active: SessionSummary, focus_request?: PaneFocusRequest, open_session_keys = open_keys) => <>
+      <button role="tab">Sessions</button>
+      <SessionViewSurface {...actions} session={active} open_session_keys={open_session_keys} focus_request={focus_request} />
+    </>;
+    const mounted = render(surface(session));
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledOnce());
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    const tab = screen.getByRole("tab");
+    act(() => second.focus());
+    act(() => tab.focus());
+    mounted.rerender(surface(other));
+    await waitFor(() => expect(actions.on_view).toHaveBeenCalledWith(other, other_view));
+    // The two sessions deliberately reuse terminal IDs. Only the first selected b.
+    expect(second.closest<HTMLElement>(".view-pane")?.hidden).toBe(true);
+    expect(screen.getAllByLabelText("Terminal input")[0].closest(".view-pane")?.getAttribute("data-active")).toBe("true");
+    function restore(focus_request?: PaneFocusRequest, view = split) {
+      mocks.request.mockResolvedValue(view);
+      mounted.rerender(surface({ ...session, view_id: view.view_id }, focus_request));
+    }
+    const close = () => mounted.rerender(surface(other, undefined, new Set([sessionKey(other)])));
+    return { actions, tab, second, restore, close };
+  }
+
+  it("resumes the original secondary pane across layout revisions without reattaching", async () => {
+    const { actions, second, restore } = await switchAway();
+    restore(resume(), { ...split, revision: "2" });
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(second.closest(".view-pane")?.getAttribute("data-active")).toBe("true");
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    expect(mocks.detach).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+  });
+
+  it("marks the remembered split active without taking keyboard focus from the tab strip", async () => {
+    const { tab, second, restore } = await switchAway();
+    restore();
+    await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(document.activeElement).toBe(tab);
+    expect(second.closest(".view-pane")?.getAttribute("data-active")).toBe("true");
+  });
+
+  it("honors an explicit notification target over the remembered split", async () => {
+    const { second, restore } = await switchAway();
+    restore({ session_key: sessionKey(session), terminal_id: "a" });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByLabelText("Terminal input")[0]));
+    expect(second.closest(".view-pane")?.getAttribute("data-active")).toBe("false");
+    expect(mocks.zoom).not.toHaveBeenCalled();
+  });
+
+  it.each(["close", "view replacement"])("forgets a remembered terminal on %s even if its ID reappears", async (change) => {
+    const { close, second, restore } = await switchAway();
+    const view = change === "close" ? split : { ...split, view_id: "replacement" };
+    if (change === "close") {
+      close();
+      expect(second.isConnected).toBe(false);
+    } else {
+      act(() => publishSessionView({ session, attachment_id: "primary-owner", view }));
+    }
+    restore(resume(), view);
+    await waitFor(() => expect(screen.getAllByRole("textbox", { name: "Terminal input" })).toHaveLength(2));
+    const first = screen.getAllByRole("textbox", { name: "Terminal input" })[0];
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    expect(first.closest(".view-pane")?.getAttribute("data-active")).toBe("true");
+  });
+
+  it("respects a shared zoom applied while the session was hidden", async () => {
+    const { second, restore } = await switchAway();
+    const view = { ...split, revision: "2", zoomed_terminal_id: "a" };
+    act(() => publishSessionView({ session, attachment_id: "primary-owner", view }));
+    restore(resume(), view);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByLabelText("Terminal input")[0]));
+    expect(second.closest<HTMLElement>(".view-pane")?.style.visibility).toBe("hidden");
+    expect(mocks.zoom).not.toHaveBeenCalled();
+  });
+});
+
 describe("session compositor", () => {
   it("keeps layout refresh failures local and clears them after an explicit successful retry", async () => {
     mocks.request.mockRejectedValueOnce(new Error("Layout unavailable")).mockResolvedValue(initial);

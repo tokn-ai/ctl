@@ -11,6 +11,7 @@ import { useAttachmentNotifications } from "../../features/notifications/useAtta
 import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { adjacentPane, swapPanes } from "../../features/terminal/viewLayout";
+import { useSessionViewCache } from "../../features/terminal/useSessionViewCache";
 import type { PaneFocusRequest, TerminalLocation } from "../../features/terminal/terminalLocation";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { AT_LATEST_OUTPUT } from "../../features/terminal/latestOutput";
@@ -92,7 +93,6 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     });
     return () => { stop(); renderer.setViewport(null); };
   }, [renderer, viewport]);
-  const [focused_id, setFocusedId] = useState<string | null>(null);
   const [find_location, setFindLocation] = useState<TerminalLocation | null>(null);
   const canvas_element = useRef<HTMLDivElement>(null);
   const primary_element = useRef<HTMLDivElement>(null);
@@ -118,22 +118,11 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
   const [ended_ids, setEndedIds] = useState<ReadonlySet<string>>(new Set());
   const ended_ref = useRef(ended_ids);
   ended_ref.current = ended_ids;
-  const [cached_views, setCachedViews] = useState(new Map<string, { session: SessionSummary; view: SessionView }>());
   const [view_observation, setViewObservation] = useState<{ session_key: string; view: SessionView | null } | null>(null);
   const observed_view = view_observation?.session_key === key ? view_observation : null;
   const view = observed_view?.view ?? null;
-  const current_view = view ?? cached_views.get(key)?.view ?? null;
-  useEffect(() => {
-    if (!session || !view || view.session_id !== session.session_id) return;
-    setCachedViews((previous) => new Map(previous).set(key, { session, view }));
-  }, [key, session, view]);
-  useEffect(() => {
-    if (!open_session_keys) return;
-    setCachedViews((previous) => {
-      if ([...previous.keys()].every((key) => open_session_keys.has(key))) return previous;
-      return new Map([...previous].filter(([key]) => open_session_keys.has(key)));
-    });
-  }, [open_session_keys]);
+  const { current_view, focused_id, setFocusedId, updateBackground, rendered_views } =
+    useSessionViewCache(key, session, view, open_session_keys);
   const view_ref = useRef(current_view);
   view_ref.current = current_view;
   const reportView = (next: SessionView | null) => {
@@ -178,7 +167,6 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     setError(null);
     busy_ref.current = false;
     setBusy(false);
-    setFocusedId(null);
   }, [key]);
 
   useEffect(() => subscribeSessionViews((event) => {
@@ -196,14 +184,8 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
         // Keep exited panes and their final screen until the user dismisses them.
         storeView({ ...previous, revision: next.revision, zoomed_terminal_id: next.zoomed_terminal_id }, false);
       } else storeView(next, false);
-    } else {
-      setCachedViews((previous) => {
-        const cached = previous.get(owner_key);
-        if (!cached || (cached.view.view_id === next.view_id && BigInt(next.revision) < BigInt(cached.view.revision))) return previous;
-        return new Map(previous).set(owner_key, { ...cached, view: next });
-      });
-    }
-  }), []);
+    } else updateBackground(owner_key, next);
+  }), [updateBackground]);
 
   useEffect(() => {
     if (!resize_worker.current) return;
@@ -319,7 +301,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     ? current_view.terminals[0]?.terminal_id
     : null;
   const active_zoom = panes.some((pane) => pane.terminal_id === current_view?.zoomed_terminal_id) ? current_view!.zoomed_terminal_id : null;
-  const focused = active_zoom ?? (panes.some((pane) => pane.terminal_id === focused_id && pane.visible) ? focused_id! : panes.find((pane) => pane.visible)?.terminal_id ?? primary_id);
+  const focused = active_zoom ?? focused_id ?? panes[0]?.terminal_id ?? primary_id;
   const active_renderer = focused === primary_id ? renderer : focused ? pane_renderers.get(paneKey(key, focused)) : undefined;
   const active_renderer_ref = useRef(active_renderer);
   active_renderer_ref.current = active_renderer;
@@ -635,10 +617,6 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
       on_terminate={() => void mutate({ kind: "kill_terminal", terminal_id })}
     />;
   }
-
-  // Keep secondary panes mounted for every opened session, even when hidden.
-  const rendered_views = new Map(cached_views);
-  if (session && current_view) rendered_views.set(key, { session, view: current_view });
 
   const pane_controls = (
     <div className="view-controls" ref={setControlsHost}>

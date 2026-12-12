@@ -433,6 +433,7 @@ export function buildTerminalCommands(
       title: message("command.focus_terminal"),
       enabled: context.terminalReady,
       disabledReason: t("command.renderer_not_ready"),
+      focusTerminalAfterRun: false,
       run: actions.focusTerminal,
     },
     {
@@ -467,6 +468,7 @@ export function buildTerminalCommands(
     },
     {
       id: COMMAND_IDS.selectSession,
+      focusTerminalAfterRun: false,
       allow_concurrent: true,
       category: message("command.category_session"),
       title: message("command.connect_active"),
@@ -579,6 +581,7 @@ export function buildTerminalCommands(
       : `${targetLabel(session.target, locale)} · ${intl.formatNumber(session.terminal_size.columns)}×${intl.formatNumber(session.terminal_size.rows)} · ${t(`command.session_status_${session.status}`)}`;
     commands.push({
       id: sessionSwitchCommandId(session),
+      focusTerminalAfterRun: false,
       allow_concurrent: true,
       category: message("command.category_session"),
       title,

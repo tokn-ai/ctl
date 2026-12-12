@@ -781,7 +781,10 @@ function TerminalWorkbench() {
       // Select the requested tab before asking for a different route. Verification
       // remaps this host's sessions to the chosen method without changing their IDs.
       if (session.target.kind === "ssh" && session.target.unavailable) {
-        if (attachment.selectExisting(identity)) return;
+        if (attachment.selectExisting(identity)) {
+          setPaneFocusRequest({ session_key: identity, active_pane: true });
+          return;
+        }
         showSavedShellTab(session);
         if (session.status !== "exited" && session.status !== "missing" && connectableHostKeys.has(targetKey(session.target))) {
           connectHostMethod(session.target, undefined, identity);
@@ -798,7 +801,7 @@ function TerminalWorkbench() {
           attachment.state.phase === "connecting" ||
           attachment.state.phase === "reconnecting"
         ) {
-          renderer?.focus();
+          setPaneFocusRequest({ session_key: identity, active_pane: true });
           return;
         }
         if (
@@ -821,12 +824,17 @@ function TerminalWorkbench() {
       ) {
         return;
       }
+      // A returning session owns its pane selection. A new connection retains
+      // the attachment's usual focus-on-ready behavior.
+      const returning = attachment.session_keys.has(identity);
+      if (returning) setPaneFocusRequest({ session_key: identity, active_pane: true });
       await attachment.connect(session, {
+        ...(returning && { focus_on_connect: false }),
         resize_with_window: options.resize_with_window ?? false,
         ...(options.exact_session_id && { exact_session_id: true }),
       });
     },
-    [captureDaemonOperation, attachment, daemonRestartBlocksInteractions, renderer, hostConnections.isPaused,
+    [captureDaemonOperation, attachment, daemonRestartBlocksInteractions, hostConnections.isPaused,
       workspace.openSessionTab, workspace.viewRef, connectableHostKeys, connectHostMethod, showSavedShellTab],
   );
 
@@ -960,7 +968,7 @@ function TerminalWorkbench() {
       return;
     }
     if (attachment.selectExisting(key)) {
-      setPaneFocusRequest({ session_key: key, terminal_id: null });
+      setPaneFocusRequest({ session_key: key, active_pane: true });
     } else if (shell.target.kind === "local" && daemon_epoch === daemonEpochRef.current &&
         shell.status !== "missing" && shell.status !== "exited") {
       await attachment.connect(shell, { exact_session_id: true });
@@ -1603,7 +1611,7 @@ function TerminalWorkbench() {
           void attachment.reconnect();
         }
       },
-      focusTerminal: () => renderer?.focus(),
+      focusTerminal: resumeActivePane,
       requestDaemonRestart,
       connectHost: (target) => {
         setPaletteOpen(false);
@@ -2210,7 +2218,7 @@ function TerminalWorkbench() {
     revealTab(key);
     const attached = shell && attachment.selectExisting(key);
     if (shell && !attached) showSavedShellTab(shell);
-    setPaneFocusRequest(attached && focus === "content" ? { session_key: key, terminal_id: null } : null);
+    setPaneFocusRequest(attached && focus === "content" ? { session_key: key, active_pane: true } : null);
     if (!attached && focus === "content") focusSelectedWorkspaceTab();
     return true;
   }

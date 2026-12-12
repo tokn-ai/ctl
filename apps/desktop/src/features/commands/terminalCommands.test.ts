@@ -115,6 +115,13 @@ function findCommand(
 }
 
 describe("terminal commands", () => {
+  it("lets the selected view restore its pane without a second focus on the primary renderer", () => {
+    const { commands, sessions } = setup();
+    for (const id of [COMMAND_IDS.selectSession, COMMAND_IDS.focus, sessionSwitchCommandId(sessions[1])]) {
+      expect(findCommand(commands, id).focusTerminalAfterRun).toBe(false);
+    }
+  });
+
   it.each([
     ["available", "Take Resize Control", true, true],
     ["owned", "Release Resize Control", true, false],

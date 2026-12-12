@@ -2594,6 +2594,24 @@ describe("durable terminal previews", () => {
 });
 
 describe("opened session channels", () => {
+  it("waits for the first attachment before moving focus from the previous session", async () => {
+    let attachments!: ReturnType<typeof useSessionAttachments>;
+    function TestComponent() {
+      attachments = useSessionAttachments(renderer);
+      return <><button type="button" role="tab">New session</button>{attachments.controllers}</>;
+    }
+    render(<TestComponent />);
+    const tab = screen.getByRole("tab");
+    tab.focus();
+    const focus = vi.spyOn(renderer, "focus");
+    act(() => { void attachments.connect(first); });
+    expect(focus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(tab);
+    await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    expect(focus).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(visibleTerminal().container.querySelector("textarea"));
+  });
+
   it("leaves focus on the tab during a background open and restores normal focus for explicit activation", async () => {
     let attachments!: ReturnType<typeof useSessionAttachments>;
     function TestComponent() {

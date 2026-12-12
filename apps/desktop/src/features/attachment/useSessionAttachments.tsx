@@ -94,7 +94,10 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
     selected.current = key;
     let entry = entries.current.get(key);
     renderer_ref.current?.selectSession({ ...(entry?.session ?? session), terminal_id: entry?.options.terminal_id ?? options.terminal_id });
-    if (focus_on_connect) renderer_ref.current?.focus();
+    // The root DOM still belongs to the previous session during a new open.
+    // Its focus handler would erase that session's selected split. The new
+    // attachment handles focus once its terminal is ready.
+    if (entry && focus_on_connect) renderer_ref.current?.focus();
     notify();
     if (entry) {
       // Focus follows the latest request, even while waiting for the renderer.

@@ -13,7 +13,7 @@ import { attachmentPhaseLabel } from "../../features/attachment/attachmentState"
 import { isObservationTime, lastSeenAge, useLastSeenClock } from "../../features/sessions/lastSeen";
 import { hasKnownTerminalSize } from "../../features/sessions/sessionObservation";
 import type { ErrorDetails } from "../../lib/errors";
-import { compactTerminalTitle, formatTerminalTitle } from "../../features/tabs/terminalTitle";
+import { formatTerminalTitle } from "../../features/tabs/terminalTitle";
 import { displayWorkingDirectory } from "../../lib/shellState";
 import type {
   ConnectionTarget,
@@ -30,8 +30,6 @@ import {
   targetKey,
   targetLabel,
 } from "../../features/targets/targets";
-
-const SIDEBAR_DIRECTORY_MAX_LENGTH = 28;
 
 interface SessionSidebarProps {
   targets: readonly ConnectionTarget[];
@@ -437,8 +435,11 @@ export function SessionSidebar({
                   const disconnecting = identity === disconnectingSessionKey;
                   const canDisconnect = openTabSessionKeys.has(identity);
                   const attachment = attachmentStates?.get(identity);
+                  const saved = session.status === "unknown" && (!attachment || attachment.phase === "idle");
+                  const saved_hint = saved ? t("sidebar.saved_hint") : null;
                   const observed_status = t(`sidebar.observed_${session.status}`);
-                  const status = attachment?.phase === "error" && attachment.error_code === "automatic_reconnect_timeout"
+                  const status = saved ? t("tabs.status_saved")
+                    : attachment?.phase === "error" && attachment.error_code === "automatic_reconnect_timeout"
                     ? t("sidebar.reconnect_failed")
                     : attachment ? attachmentPhaseLabel(attachment.phase, locale)
                     : session.status === "running" ? t("sidebar.last_running") : observed_status;
@@ -449,7 +450,12 @@ export function SessionSidebar({
                   const dimensions = attachment?.phase === "attached" || hasKnownTerminalSize(session)
                     ? ` · ${session.terminal_size.columns}×${session.terminal_size.rows}`
                     : "";
-                  const details_title = [t("sidebar.observed_status", { name: session.name, status: status, dimensions: dimensions, observed: observed_status }), attachment?.message ? formatText(attachment.message) : null, observation_title].filter(Boolean).join("\n");
+                  const details_title = [
+                    saved ? `${status}${dimensions}` : t("sidebar.observed_status", { name: session.name, status, dimensions, observed: observed_status }),
+                    saved_hint,
+                    attachment?.message ? formatText(attachment.message) : null,
+                    observation_title,
+                  ].filter(Boolean).join("\n");
                   return (
                     <div
                       className={`session-row ${selected ? "active" : ""}`}
@@ -462,7 +468,7 @@ export function SessionSidebar({
                         disabled={closing}
                         aria-current={selected ? "true" : undefined}
                         aria-label={t("sidebar.session_label", { title: fullTitle, name: session.name })}
-                        aria-description={[sessionIconLabel(shellState?.shell_type, layout, locale), observation_title].filter(Boolean).join(". ")}
+                        aria-description={[sessionIconLabel(shellState?.shell_type, layout, locale), status, saved_hint, observation_title].filter(Boolean).join(" · ")}
                         title={fullTitle}
                       >
                         <span aria-label={status} title={details_title}><SessionIcon
@@ -485,13 +491,13 @@ export function SessionSidebar({
                               </span>
                             </span>
                             {age !== null ? <span className="session-age">
-                              <span aria-hidden="true"> · </span>
+                              <span aria-hidden="true">·</span>
                               <time dateTime={observed_at ?? undefined} title={observation_title}>{age}</time>
                             </span> : null}
-                            {directory ? <span className="session-directory" title={directory}>
-                              <span aria-hidden="true"> · </span>
-                              {compactTerminalTitle(directory, SIDEBAR_DIRECTORY_MAX_LENGTH)}
-                            </span> : null}
+                            {directory ? <>
+                              <span aria-hidden="true">·</span>
+                              <span className="session-directory" title={directory}><bdi dir="ltr">{directory}</bdi></span>
+                            </> : null}
                           </small>
                         </span>
                       </button>

@@ -3166,7 +3166,9 @@ describe("workspace-backed terminal page", () => {
     const footer = screen.getByLabelText("Workspace status");
     expect(footer.textContent).toContain("Saved");
     expect(footer.textContent).not.toContain("No session");
-    expect(screen.getByText("unverified")).toBeTruthy();
+    const row = screen.getByRole("button", { name: /~\/work.*remembered/ });
+    expect(within(row).getByText("Saved")).toBeTruthy();
+    expect(row.getAttribute("aria-description")).toContain("This session has not been checked");
     expect(api.listSessions).not.toHaveBeenCalled();
     expect(api.inspectKnownSessions).not.toHaveBeenCalled();
     expect(attachment.connect).not.toHaveBeenCalled();

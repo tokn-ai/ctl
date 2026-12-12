@@ -141,8 +141,8 @@ describe("SessionSidebar", () => {
     });
     expect(screen.getByRole("img", { name: "Zsh session" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "2-pane session layout" })).toBeTruthy();
-    expect(screen.getByRole("img", { name: "Zsh session" }).closest("button")?.getAttribute("aria-description")).toBe("Zsh session");
-    expect(screen.getByRole("button", { name: "Shell — second" }).getAttribute("aria-description")).toBe("2-pane session layout");
+    expect(screen.getByRole("img", { name: "Zsh session" }).closest("button")?.getAttribute("aria-description")).toBe("Zsh session · Last seen running");
+    expect(screen.getByRole("button", { name: "Shell — second" }).getAttribute("aria-description")).toBe("2-pane session layout · Last seen running");
     for (const target of [session.target, remoteHost]) {
       const group = screen.getByRole("region", { name: `${target.kind === "local" ? "local" : "Build machine"} sessions` });
       const expected = document.createElement("span");
@@ -290,7 +290,7 @@ describe("SessionSidebar", () => {
       const row = screen.getByRole("button", { name: `Shell — ${name}` });
       expect(row.querySelector("time")).toBeNull();
       expect(row.querySelector("small")?.title).not.toContain("80×24");
-      expect(row.getAttribute("aria-description")).toBe("Terminal session");
+      expect(row.getAttribute("aria-description")).toBe("Terminal session · Last seen running");
     }
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -616,6 +616,24 @@ describe("SessionSidebar", () => {
     expect(markup).not.toContain("host-form");
     expect(markup).toContain("Add or manage sessions");
     expect(markup).not.toContain("<form");
+  });
+
+  it("distinguishes a saved session from the SSH connection and keeps its full display path", () => {
+    const known: SessionSummary = { ...session, target: remoteHost, status: "unknown" };
+    const directory = "~/projects/workspace/frontend/src";
+    renderHostConnection({ state: "connected", method_names: ["Direct"], message: null }, {
+      sessions: [known],
+      shellStates: new Map([[sessionKey(known), { ...shellState, cwd_display: directory }]]),
+    });
+    expect(screen.getByRole("status", { name: "Host connection for Build machine: SSH connected" })).toBeTruthy();
+    const row = screen.getByRole("button", { name: /frontend\/src.*first/ });
+    expect(within(row).getByText("Saved")).toBeTruthy();
+    const hint = "This session has not been checked since it was restored.";
+    expect(row.getAttribute("aria-description")).toContain(`Saved · ${hint}`);
+    expect(row.querySelector("small")?.title).toContain(hint);
+    const folder = row.querySelector(".session-directory");
+    expect(folder?.getAttribute("title")).toBe(directory);
+    expect(folder?.querySelector('bdi[dir="ltr"]')?.textContent).toBe(directory);
   });
 
   it("shows the session name, running command, and working directory", () => {

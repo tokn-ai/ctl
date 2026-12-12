@@ -539,8 +539,10 @@ button:disabled {
   white-space: nowrap;
 }
 
-.session-details {
+.session-details,
+.session-age {
   display: flex;
+  column-gap: 4px;
 }
 
 .session-detail-label {
@@ -551,10 +553,17 @@ button:disabled {
   white-space: nowrap;
 }
 
+.session-details:has(.session-directory) .session-detail-label {
+  flex-shrink: 0;
+  max-width: 52%;
+}
+
 .session-directory {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
 }
 
 .session-age {

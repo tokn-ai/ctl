@@ -550,6 +550,40 @@ describe("workspace-backed terminal page", () => {
     expect(screen.getByRole("navigation", { name: "Workspace tabs" })).toBe(tabs);
   });
 
+  it("clears resize feedback across session changes, disconnects and hidden workspaces", async () => {
+    const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
+    const live = (columns: number, session_id = session.session_id) => ({
+      ...session, session_id, terminal_size_known: true, view_id: undefined,
+      terminal_size: { ...session.terminal_size, columns, rows: 24 },
+    });
+    Object.assign(attachment.state, { phase: "attached", session: live(80) });
+    const page = render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    const indicator = () => page.container.querySelector(".terminal-grid-indicator");
+    const update = (selection: SessionSummary, phase = "attached") => {
+      Object.assign(attachment.state, { phase, session: selection });
+      page.rerender(<TerminalPage />);
+    };
+    expect(indicator()).toBeNull();
+    update(live(96));
+    expect(indicator()?.textContent).toBe("96 × 24");
+    update(live(120, "another"));
+    expect(indicator()).toBeNull();
+    update(live(96));
+    expect(indicator()).toBeNull();
+    update(live(90));
+    expect(indicator()?.textContent).toBe("90 × 24");
+    update(live(90), "disconnected");
+    expect(indicator()).toBeNull();
+    update(live(100));
+    expect(indicator()).toBeNull();
+    nativeCommand(COMMAND_IDS.about);
+    await screen.findByRole("heading", { name: "About ctmux" });
+    update(live(80));
+    fireEvent.click(screen.getByRole("button", { name: "Back to workspace" }));
+    expect(indicator()).toBeNull();
+  });
+
   it("adjusts text from the keyboard without sending input or reconnecting", async () => {
     const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
     Object.assign(attachment.state, { phase: "attached", session });

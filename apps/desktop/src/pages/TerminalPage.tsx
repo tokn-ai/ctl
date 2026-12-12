@@ -1480,6 +1480,7 @@ function TerminalWorkbench() {
   ));
   const activeTab = tabs.find((tab) => sessionKey(tab) === activeTabKey) ?? null;
   const { session: observed_session, shell_state: observed_shell } = attachment.state;
+  const canvas_size = session_layouts.canvasSize(observed_session);
   const {
     attached_key: attachedSessionKey,
     active_shell_state: activeShellState,
@@ -2403,6 +2404,7 @@ function TerminalWorkbench() {
                 }
               />}
               <TerminalWorkspaceCanvas
+                canvas_size={canvas_size}
                 start_view={saved_tab ? (
                   <SavedSession
                     session={saved_tab}
@@ -2497,7 +2499,7 @@ function TerminalWorkbench() {
               <div ref={setPaneControlsHost} />
                 <TerminalControls
                   state={resize_display_state}
-                  canvas_size={session_layouts.canvasSize(observed_session)}
+                  canvas_size={canvas_size}
                   resize_control_status={resize_control_status}
                   onRequestResizeControl={() => executeCommandById(COMMAND_IDS.toggleResizeControl)}
                   onToggleResizeWithWindow={() =>

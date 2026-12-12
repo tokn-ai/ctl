@@ -90,6 +90,21 @@ describe("new-shell quick-input flow", () => {
     expect(create).toHaveBeenCalledWith(local, "/work");
   });
 
+  it("wraps the directory visually but submits one path with a deliberate Enter", async () => {
+    const { user, create } = setup({ initial_target_key: "local" });
+    const field = screen.getByRole("textbox", { name: "Working directory" });
+    expect(field.getAttribute("aria-multiline")).toBe("false");
+    const path = "/project/" + "folder/".repeat(16) + "release files";
+    await user.paste(path + "\r\n");
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
+    fireEvent.keyDown(field, { key: "Enter", repeat: true });
+    fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+    expect(field).toHaveProperty("value", path);
+    expect(create).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(create).toHaveBeenCalledExactlyOnceWith(local, path);
+  });
+
   it("opens a saved remote folder for review and cancels without contacting the host", async () => {
     const { create, verify, close, user } = setup({
       initial_target_key: "host:remote-id", initial_directory: "/work/Build  files", folders: recentFolders(),
@@ -110,19 +125,18 @@ describe("new-shell quick-input flow", () => {
     const { user, create } = setup({
       initial_target_key: "local", initial_directory: original, folders: recentFolders(),
     });
-    const field = screen.getByRole("combobox", { name: "Working directory" });
-    expect(field.getAttribute("aria-expanded")).toBe("false");
-    expect(field.getAttribute("title")).toBe(original);
+    const field = screen.getByRole("textbox", { name: "Working directory" });
+    expect(field.hasAttribute("aria-controls")).toBe(false);
+    expect(field.getAttribute("aria-haspopup")).toBe("listbox");
     expect(screen.queryByRole("listbox")).toBeNull();
     await user.keyboard("{ArrowUp}");
-    expect(field.getAttribute("aria-expanded")).toBe("true");
     expect(field.getAttribute("aria-controls")).toBe(screen.getByRole("listbox").id);
     expect(screen.getAllByRole("option")).toHaveLength(2);
     expect(field).toHaveProperty("value", original);
     expect(field.getAttribute("aria-activedescendant")).toBe(screen.getByRole("option", { name: /Logs/ }).id);
     await user.keyboard("{Enter}");
     expect(field).toHaveProperty("value", "/work/Archive");
-    expect(field.getAttribute("aria-expanded")).toBe("false");
+    expect(field.hasAttribute("aria-controls")).toBe(false);
     expect(field.hasAttribute("aria-activedescendant")).toBe(false);
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(create).not.toHaveBeenCalled();
@@ -208,7 +222,7 @@ describe("new-shell quick-input flow", () => {
 
   it("filters by session and folder, then fills the editable raw path before Enter creates", async () => {
     const { user, create } = setup({ folders: recentFolders(), initial_target_key: "local" });
-    const field = screen.getByRole("combobox", { name: "Working directory" });
+    const field = screen.getByRole("textbox", { name: "Working directory" });
     expect(screen.getAllByRole("option")).toHaveLength(2);
     await user.type(field, "eDit  NoTeS");
     const match = screen.getByRole("option");
@@ -226,12 +240,12 @@ describe("new-shell quick-input flow", () => {
 
   it("fills a remote folder on click and verifies SSH only after Create shell", async () => {
     const { user, create, verify, close } = setup({ folders: recentFolders(), initial_target_key: "host:remote-id" });
-    const field = screen.getByRole("combobox", { name: "Working directory" });
+    const field = screen.getByRole("textbox", { name: "Working directory" });
     await user.click(screen.getByRole("option", { name: /Builder/ }));
     expect(document.activeElement).toBe(field);
     expect(field).toHaveProperty("value", "/work/Build  files");
     expect(screen.queryByRole("listbox")).toBeNull();
-    expect(field.getAttribute("aria-expanded")).toBe("false");
+    expect(field.hasAttribute("aria-controls")).toBe(false);
     expect(probeSshHost).not.toHaveBeenCalled();
     expect(verify).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
@@ -303,7 +317,7 @@ describe("new-shell quick-input flow", () => {
     expect(search.getAttribute("aria-activedescendant")).toBe(selected.id);
     await user.keyboard("{Enter}");
     expect(
-      (screen.getByLabelText("Working directory") as HTMLInputElement).value,
+      screen.getByLabelText<HTMLTextAreaElement>("Working directory").value,
     ).toBe("  /work/my project  ");
     await user.click(screen.getByRole("button", { name: "Create shell" }));
     await waitFor(() => expect(close).toHaveBeenCalledOnce());
@@ -344,7 +358,7 @@ describe("new-shell quick-input flow", () => {
     );
     expect(close).not.toHaveBeenCalled();
     expect(
-      (screen.getByLabelText("Working directory") as HTMLInputElement).value,
+      screen.getByLabelText<HTMLTextAreaElement>("Working directory").value,
     ).toBe("/missing");
     await user.clear(screen.getByLabelText("Working directory"));
     await user.type(
@@ -455,7 +469,7 @@ describe("new-shell quick-input flow", () => {
     expect(create).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
     await user.keyboard("{Escape}");
-    expect((screen.getByLabelText("Working directory") as HTMLInputElement).value).toBe("/work");
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Working directory").value).toBe("/work");
   });
 
   it("cancels a pending SSH probe on unmount without creating from its late result", async () => {

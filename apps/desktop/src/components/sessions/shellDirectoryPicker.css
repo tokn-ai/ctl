@@ -36,14 +36,39 @@
 }
 
 .shell-directory-field:focus-within { border-color: var(--muted); }
-.shell-directory-field input {
+.shell-directory-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1;
   min-width: 0;
-  height: 34px;
+}
+
+/* Size the editor to its wrapped path without measuring on each keystroke. */
+.shell-directory-editor::after {
+  content: attr(data-path);
+  visibility: hidden;
+  overflow: hidden;
+}
+
+.shell-directory-editor::after,
+.shell-directory-editor textarea {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 34px;
+  max-height: min(124px, 22vh);
+  padding: 8px 0;
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.shell-directory-editor textarea {
+  resize: none;
   background: transparent;
   color: var(--text);
-  font-size: 13px;
-  padding: 0;
   border: 0;
   outline: none;
 }

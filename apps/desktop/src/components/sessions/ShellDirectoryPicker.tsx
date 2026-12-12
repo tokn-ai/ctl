@@ -34,7 +34,7 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
   const { t, locale } = useLocale();
   const [{ value, from_folder }, setDraft] = useState<DirectoryDraft>(draft ?? { value: "", from_folder: false });
   const [selected, setSelected] = useState<string | null>(null);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const list_id = useId();
   const hint_id = useId();
@@ -102,24 +102,30 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
     }}>
       <div className="shell-directory-field">
         <Icon name="folder" size={16} />
-        <input ref={input} type="text" title={value || undefined}
-          aria-label={t("new_shell.working_directory")} aria-describedby={hint_id}
-          role={options.length ? "combobox" : undefined}
-          aria-autocomplete={options.length ? "list" : undefined}
-          aria-controls={show_folders ? list_id : undefined}
-          aria-expanded={options.length ? show_folders && !!rows.length : undefined}
-          aria-activedescendant={index < 0 ? undefined : `${list_id}-${index}`}
-          value={value} placeholder={t("new_shell.home_directory")} autoFocus autoComplete="off" spellCheck={false}
-          onChange={(event) => edit(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-            if (event.key === "Enter" && event.repeat) event.preventDefault();
-            if (!rows.length || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
-            event.preventDefault();
-            const move = event.key === "ArrowDown" ? 1 : -1;
-            const start = index < 0 && move < 0 ? 0 : index;
-            setSelected(rows[(start + move + rows.length) % rows.length].cwd);
-          }} />
+        <div className="shell-directory-editor" data-path={value}>
+          <textarea ref={input} rows={1} wrap="soft" aria-multiline="false"
+            aria-label={t("new_shell.working_directory")} aria-describedby={hint_id}
+            aria-autocomplete={options.length ? "list" : undefined}
+            aria-haspopup={options.length ? "listbox" : undefined}
+            aria-controls={show_folders && rows.length ? list_id : undefined}
+            aria-activedescendant={index < 0 ? undefined : `${list_id}-${index}`}
+            value={value} placeholder={t("new_shell.home_directory")} autoFocus autoComplete="off" spellCheck={false}
+            onChange={(event) => edit(event.currentTarget.value.replace(/[\r\n]/g, ""))}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              const modified = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
+              if (event.key === "Enter") {
+                event.preventDefault();
+                if (!modified && !event.repeat) dispatcher.execute(QUICK_INPUT_IDS.accept);
+                return;
+              }
+              if (modified || !rows.length || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+              event.preventDefault();
+              const move = event.key === "ArrowDown" ? 1 : -1;
+              const start = index < 0 && move < 0 ? 0 : index;
+              setSelected(rows[(start + move + rows.length) % rows.length].cwd);
+            }} />
+        </div>
         {value && <button type="button" className="icon-button" aria-label={clear} title={clear}
           onClick={() => { edit(""); input.current?.focus(); }}><Icon name="close" size={14} /></button>}
       </div>

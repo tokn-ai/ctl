@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { SessionSummary, ShellStateSummary, ViewLayout } from "../../lib/types";
+import type { AttachmentViewState, SessionSummary, ShellStateSummary, ViewLayout } from "../../lib/types";
+import { initialAttachmentState } from "../../features/attachment/attachmentState";
 import { sessionKey } from "../../features/targets/targets";
 import { hostIdColor } from "../../features/workspace/hostColor";
 import { TerminalTabs } from "./TerminalTabs";
@@ -40,6 +41,7 @@ describe("TerminalTabs", () => {
     const markup = renderToStaticMarkup(
       <TerminalTabs
         tabs={[first, second]}
+        attachment_states={new Map()}
         shellStates={new Map([[sessionKey(second), shellState()]])}
         activeSessionKey={sessionKey(second)}
         canCreate
@@ -70,6 +72,7 @@ describe("TerminalTabs", () => {
     const markup = renderToStaticMarkup(
       <TerminalTabs
         tabs={[first]}
+        attachment_states={new Map()}
         shellStates={new Map([[sessionKey(first), homeRelativeState]])}
         activeSessionKey={sessionKey(first)}
         canCreate
@@ -85,6 +88,38 @@ describe("TerminalTabs", () => {
     expect(markup).not.toContain("Projects/Agents/~");
   });
 
+  it.each([
+    ["connecting", null, "running", "connecting", "Connecting"],
+    ["reconnecting", null, "running", "reconnecting", "Reconnecting"],
+    ["retry_wait", null, "running", "reconnecting", "Reconnecting"],
+    ["disconnected", null, "running", "disconnected", "Disconnected"],
+    ["ended", null, "running", "ended", "Ended"],
+    ["error", null, "running", "error", "Connection failed"],
+    ["error", "automatic_reconnect_timeout", "running", "disconnected", "Disconnected"],
+    ["error", "session_not_found", "running", "missing", "Session missing"],
+    ["idle", null, "missing", "missing", "Session missing"],
+    ["idle", null, "exited", "ended", "Ended"],
+  ] as const)("renders %s (%s) with session status %s as %s", (phase, error_code, status, kind, label) => {
+    const tab: SessionSummary = { ...session("shell"), status };
+    const key = sessionKey(tab);
+    const state: AttachmentViewState = { ...initialAttachmentState(), phase, error_code, session: tab };
+    const markup = renderToStaticMarkup(
+      <TerminalTabs
+        tabs={[tab]}
+        attachment_states={new Map([[key, state]])}
+        shellStates={new Map()}
+        activeSessionKey={key}
+        canCreate
+        onSelect={vi.fn()}
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+      />,
+    );
+
+    expect(markup).toContain(`data-attachment-status="${kind}"`);
+    expect(markup).toContain(`class="terminal-tab-status">${label}</span>`);
+  });
+
   it.each([undefined, { local: "#e79acb", "build-server": "#91b7f2" }])("matches terminal and task accents by host ID with preferences %j", (host_colors) => {
     const local = session("local-shell");
     const remote: SessionSummary = {
@@ -96,6 +131,7 @@ describe("TerminalTabs", () => {
     const markup = renderToStaticMarkup(
       <TerminalTabs
         tabs={[local, remote]}
+        attachment_states={new Map()}
         host_colors={host_colors}
         extra_tabs={[{
           tab_key: "task:compile", title: "Compile", host: "Build", host_id: "build-server", status: "running",
@@ -131,6 +167,7 @@ describe("TerminalTabs", () => {
     const markup = renderToStaticMarkup(
       <TerminalTabs
         tabs={[single, split]}
+        attachment_states={new Map()}
         shellStates={new Map([
           [sessionKey(single), { ...shellState(), shell_type: "fish" }],
           [sessionKey(split), shellState()],
@@ -146,8 +183,8 @@ describe("TerminalTabs", () => {
 
     expect(markup).toContain('aria-label="Fish session"');
     expect(markup).toContain('aria-label="2-pane session layout"');
-    expect(markup).toContain('aria-label="/workspace — cargo test on local" aria-description="Fish session"');
-    expect(markup).toContain('aria-label="/workspace — cargo test on local" aria-description="2-pane session layout"');
+    expect(markup).toContain('aria-description="Fish session · Saved"');
+    expect(markup).toContain('aria-description="2-pane session layout · Saved"');
     expect(markup).not.toContain('aria-label="Zsh session"');
   });
 });

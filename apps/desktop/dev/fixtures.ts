@@ -114,7 +114,7 @@ export function previewHostCatalog(): HostCatalogDocument {
   };
 }
 
-export function previewWorkspace(view: WorkspaceSidebarView): WorkspaceDocument {
+export function previewWorkspace(view: WorkspaceSidebarView, show_staging_tab = false): WorkspaceDocument {
   const session_refs = previewSessions.map((session) => ({
     kind: "session" as const,
     host_id: session.target.kind === "local" ? "local" : session.target.host_id!,
@@ -132,7 +132,12 @@ export function previewWorkspace(view: WorkspaceSidebarView): WorkspaceDocument 
       last_known_cwd: previewShell(session).cwd,
       last_known_cwd_display: previewShell(session).cwd_display ?? null,
     })),
-    tabs: [session_refs[0], session_refs[2], { kind: "task", host_id: "local", task_id: "preview-task-0" }],
+    tabs: [
+      session_refs[0],
+      session_refs[2],
+      ...(show_staging_tab ? [session_refs[4]] : []),
+      { kind: "task", host_id: "local", task_id: "preview-task-0" },
+    ],
     active_tab: view === "tasks" ? { kind: "task", host_id: "local", task_id: "preview-task-0" } : session_refs[0],
     task_definition_scope: { kind: "global" },
     task_references: previewTasks.map((task, index) => ({

@@ -204,6 +204,14 @@ svg {
 
 .host-group-title {
   display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding-block: 4px;
+}
+
+.host-group-identity {
+  display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -228,6 +236,18 @@ svg {
 .host-group-name[data-tone="muted"] { color: var(--muted); }
 .host-group-name[data-tone="warning"] { color: var(--warning); }
 .host-group-name[data-tone="error"] { color: var(--danger); }
+
+.host-group-state {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-group-state[data-tone="normal"][data-connected="true"] { color: var(--success); }
+.host-group-state[data-tone="warning"] { color: var(--warning); }
+.host-group-state[data-tone="error"] { color: var(--danger); }
 
 .host-group-actions {
   grid-column: 4;
@@ -285,6 +305,8 @@ svg {
 .session-status[data-status="retry_wait"] {
   color: var(--warning);
 }
+
+.session-status[data-status="error"] { color: var(--danger); }
 
 @media (hover: none) {
   .host-group-actions,
@@ -499,6 +521,24 @@ button:disabled {
   white-space: nowrap;
 }
 
+.session-title {
+  display: flex;
+}
+
+.session-title strong {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.session-activity {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .session-details {
   display: flex;
 }
@@ -509,6 +549,12 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.session-directory {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .session-age {
@@ -587,157 +633,6 @@ button:disabled {
   min-width: 0;
   min-height: 0;
   background: var(--surface-0);
-}
-
-.terminal-tabs {
-  display: flex;
-  min-width: 0;
-  height: 42px;
-  padding: 5px 8px 0;
-  gap: 3px;
-  flex-shrink: 0;
-  align-items: stretch;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-1);
-}
-
-.terminal-tab-list {
-  display: flex;
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-
-.terminal-tab {
-  display: flex;
-  min-width: 140px;
-  max-width: 260px;
-  flex: 0 0 auto;
-  align-items: stretch;
-  color: var(--muted);
-  border-radius: 6px 6px 0 0;
-  background: var(--surface-1);
-}
-
-.terminal-tab.active {
-  color: var(--text);
-  background: var(--surface-0);
-  box-shadow: inset 0 -2px var(--muted);
-}
-
-.terminal-tab-select {
-  display: flex;
-  min-width: 0;
-  flex: 1 1 auto;
-  align-items: center;
-  gap: 7px;
-  padding: 0 4px 0 10px;
-  overflow: hidden;
-  color: inherit;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  cursor: pointer;
-}
-
-.app-shell .terminal-tab-select:hover:not(:disabled) {
-  border-color: transparent;
-  background: #ffffff08;
-}
-
-.terminal-tab-copy {
-  display: flex;
-  min-width: 0;
-  flex: 1 1 auto;
-  align-items: center;
-  gap: 4px;
-  overflow: hidden;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.terminal-tab-host {
-  max-width: 70px;
-  flex: 0 1 auto;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.terminal-tab-path,
-.terminal-tab-command {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.terminal-tab-path {
-  flex: 1 1 auto;
-  /*
-   * RTL overflow keeps the distinguishing path tail visible. The nested LTR
-   * bidi isolate preserves filesystem character order, especially for the
-   * neutral `~` and `/` characters in home-relative paths.
-   */
-  direction: rtl;
-  text-align: left;
-}
-
-.terminal-tab-separator {
-  flex: 0 0 auto;
-  color: #777777;
-}
-
-.terminal-tab-command {
-  flex: 0 1 auto;
-  color: #aaaaaa;
-}
-
-.terminal-tab.active .terminal-tab-command {
-  color: #e7e7e7;
-}
-
-.terminal-tab-close,
-.terminal-tab-new {
-  display: grid;
-  place-items: center;
-  color: var(--muted);
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  cursor: pointer;
-}
-
-.tab-icon {
-  color: var(--muted);
-}
-
-.terminal-tab.active .tab-icon {
-  color: #b4c8e0;
-}
-
-.terminal-tab-close {
-  width: 27px;
-  flex: 0 0 27px;
-  padding: 0;
-  font-size: 15px;
-}
-
-.app-shell .terminal-tab-close:hover:not(:disabled),
-.app-shell .terminal-tab-new:hover:not(:disabled) {
-  color: var(--text);
-  border-color: transparent;
-  background: #ffffff0d;
-}
-
-.terminal-tab-new {
-  width: 34px;
-  flex: 0 0 34px;
-  padding: 0;
-  font-size: 17px;
 }
 
 .connection-dot {

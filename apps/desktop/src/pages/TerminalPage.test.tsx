@@ -2762,6 +2762,12 @@ describe("workspace-backed terminal page", () => {
   });
 
   it("shows connected masters and checks disconnected hosts without authenticating or persisting status", async () => {
+    const saved = snapshot();
+    saved.document.sessions.push({
+      ...saved.document.sessions[0], host_id: "unused-id", session_id: "other-id",
+    });
+    saved.document.tabs.push({ host_id: "unused-id", session_id: "other-id" });
+    api.loadWorkspace.mockResolvedValue(saved);
     const catalog = hostSnapshot();
     catalog.document.hosts[0].connection_methods.push({
       method_id: "vpn", name: "VPN", target: { kind: "ssh", destination: "vpn.example" },
@@ -2779,6 +2785,13 @@ describe("workspace-backed terminal page", () => {
     expect(connected.getAttribute("aria-description")).toContain("does not freshly verify remote responsiveness or terminal health");
     expect(connected.getAttribute("data-connected")).toBe("true");
     expect(screen.getByRole("button", { name: "Disconnect host test" })).toBeTruthy();
+    const connectedTab = screen.getByRole("tab", { name: "~/work on test" });
+    const otherTab = screen.getByRole("tab", { name: "~/work on unused" });
+    expect(within(connectedTab).getByText("test")).toBeTruthy();
+    expect(within(otherTab).getByText("unused")).toBeTruthy();
+    expect(within(connectedTab).getByText("Saved")).toBeTruthy();
+    expect(connectedTab.getAttribute("data-attachment-status")).toBe("saved");
+    expect(otherTab.getAttribute("data-attachment-status")).toBe("saved");
     expect(await screen.findByRole("status", { name: "Host connection for unused: SSH unavailable" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Connect to unused" })).toBeTruthy();
     expect(api.probeSshHost).not.toHaveBeenCalled();
@@ -3118,6 +3131,8 @@ describe("workspace-backed terminal page", () => {
     api.loadWorkspace.mockResolvedValueOnce(saved);
     const { rerender } = render(<TerminalPage />);
     await screen.findByRole("button", { name: "Connect host" });
+    const backgroundTab = screen.getByRole("tab", { name: "background on test" });
+    expect(backgroundTab.getAttribute("data-attachment-status")).toBe("saved");
     const last_seen_at_ms = Date.now() - 5_000;
     const terminal_size = { columns: 111, rows: 37, pixel_width: null, pixel_height: null };
     const session: SessionSummary = {
@@ -3125,9 +3140,12 @@ describe("workspace-backed terminal page", () => {
       terminal_size, terminal_size_known: true, last_seen_at_ms, status: "running",
     };
     attachment.states = [{
-      ...attachment.state, phase: "attached", session,
+      ...attachment.state, phase: "attached", attachment_id: "background-attachment", session,
     } as AttachmentViewState];
     rerender(<TerminalPage />);
+    expect(backgroundTab.getAttribute("data-attachment-status")).toBe("live");
+    expect(backgroundTab.getAttribute("aria-selected")).toBe("false");
+    expect(within(backgroundTab).getByText("Live")).toBeTruthy();
     await waitFor(() => expect(api.updateWorkspace.mock.calls.slice(-1)[0]?.[1].sessions[1]).toMatchObject({
       last_known_terminal_size: terminal_size, last_seen_at_ms,
     }));
@@ -3154,10 +3172,9 @@ describe("workspace-backed terminal page", () => {
       { kind: "ssh", destination: "test", host_id: "test-id", host_name: "test", method_id: "default" },
       ["known-id"],
     ]);
-    await screen.findByText("missing", { exact: false });
-    expect(
-      screen.getByRole("button", { name: "~/work — remembered" }),
-    ).toBeTruthy();
+    const remembered = screen.getByRole("button", { name: "~/work — remembered" });
+    await within(remembered).findByText("missing", { exact: false });
+    expect(screen.getByRole("tab", { name: /on test$/ }).getAttribute("data-attachment-status")).toBe("missing");
     expect(api.listSessions).not.toHaveBeenCalled();
     expect(attachment.connect).not.toHaveBeenCalled();
   });

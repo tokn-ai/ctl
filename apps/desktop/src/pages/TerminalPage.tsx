@@ -1,4 +1,3 @@
-import { Icon } from "../components/ui/Icon";
 import { useFilePreview } from "../features/files/FilePreview";
 import { WorkspaceSidebar } from "../components/workspace/WorkspaceSidebar";
 import { AboutPage } from "./AboutPage";
@@ -9,8 +8,6 @@ import { componentResetMatches } from "../features/attachment/componentActions";
 import { useTaskWorkspace } from "../features/tasks/useTaskWorkspace";
 import { TaskSidebar } from "../components/tasks/TaskSidebar";
 import { TaskEditor } from "../components/tasks/TaskEditor";
-import { TaskDetail } from "../components/tasks/TaskDetail";
-import { taskState } from "../features/tasks/taskModel";
 import { workspaceTabKey } from "../features/workspace/workspaceModel";
 import "../components/tasks/tasks.css";
 import {
@@ -58,9 +55,8 @@ import { NotificationProvider, useNotificationEnvironment } from "../features/no
 import { useWorkbenchNotifications } from "../features/notifications/useWorkbenchNotifications";
 import { useHostConnectionNotifications } from "../features/notifications/useHostConnectionNotifications";
 import { InlineFeedback } from "../components/feedback/InlineFeedback";
-import { SessionBanner } from "../components/terminal/SessionBanner";
-import { TerminalTabs } from "../components/tabs/TerminalTabs";
-import { SessionViewSurface } from "../components/terminal/SessionViewSurface";
+import { WorkspaceTabs } from "../components/tabs/WorkspaceTabs";
+import { TerminalWorkspaceCanvas } from "../components/terminal/TerminalWorkspaceCanvas";
 import { TerminalControls } from "../components/terminal/TerminalControls";
 import { useResizeControl, useResizeWithWindow } from "../features/attachment/useResizeControl";
 import { useSessionAttachments } from "../features/attachment/useSessionAttachments";
@@ -92,9 +88,9 @@ import {
   SessionListRefreshGuard,
   prependSession,
   removeSession,
-  syncSessionObservation,
 } from "../features/sessions/sessionListState";
 import { mergeSessionObservation } from "../features/sessions/sessionObservation";
+import { sessionShellStatePresentation, useSessionAttachmentObservations } from "../features/sessions/useSessionAttachmentObservations";
 import { useSessionLayouts } from "../features/sessions/useSessionLayouts";
 import { XtermRenderer } from "../features/terminal/XtermRenderer";
 import {
@@ -1373,170 +1369,25 @@ function TerminalWorkbench() {
     void restartDaemon();
   }, [restartDaemon]);
 
-  useEffect(() => {
-    for (const state of attachment.states) {
-      const session = state.session;
-      if (!session || sameSession(session, attachment.state.session) || !tabsRef.current.some((tab) => sameSession(tab, session))) continue;
-      const key = sessionKey(session);
-      if (state.shell_state) {
-        const shell_state = state.shell_state;
-        setTabShellStates((current) => rememberShellState(current, key, shell_state, { replaceEqualRevision: true }));
-        setSessionShellStates((current) => rememberShellState(current, key, shell_state, { replaceEqualRevision: true }));
-      }
-      const status: SessionSummary["status"] | null = state.phase === "ended" ? "exited"
-        : state.phase === "error" ? state.error_code === "session_not_found" ? "missing" : "unreachable"
-        : state.phase === "attached" ? "running" : null;
-      const update = (current: SessionSummary[]) => {
-        const resized = syncSessionObservation(current, key, session);
-        if (status && resized.some((candidate) => sameSession(candidate, session) && candidate.status !== status)) {
-          refreshGuardRef.current.recordMutation();
-          return resized.map((candidate) => sameSession(candidate, session) ? { ...candidate, status } : candidate);
-        }
-        return resized;
-      };
-      setSessions((current) => {
-        const next = update(current);
-        sessionsRef.current = next;
-        return next;
-      });
-      setTabs((current) => {
-        const next = update(current);
-        tabsRef.current = next;
-        return next;
-      });
-    }
-  }, [attachment.states, setSessions, setTabs, setSessionShellStates]);
-
-  const attachedSession = attachment.state.session;
-  const attachedSessionKey = attachedSession
-    ? sessionKey(attachedSession)
-    : null;
-  const attachedTerminalSize = attachedSession?.terminal_size;
-  const attachedShellState = attachment.state.shell_state;
-  useEffect(() => {
-    if (!attachedSession || !attachedShellState) {
-      return;
-    }
-    if (!tabsRef.current.some((tab) => sameSession(tab, attachedSession))) {
-      return;
-    }
-    setTabShellStates((current) =>
-      rememberShellState(
-        current,
-        sessionKey(attachedSession),
-        attachedShellState,
-        { replaceEqualRevision: true },
-      ),
-    );
-    setSessionShellStates((current) =>
-      rememberShellState(
-        current,
-        sessionKey(attachedSession),
-        attachedShellState,
-        { replaceEqualRevision: true },
-      ),
-    );
-  }, [attachedSessionKey, attachedShellState]);
-
-  useEffect(() => {
-    if (!attachedSession || !attachedTerminalSize) {
-      return;
-    }
-    setSessions((current) => {
-      const next = syncSessionObservation(
-        current,
-        sessionKey(attachedSession),
-        attachedSession,
-      );
-      sessionsRef.current = next;
-      return next;
-    });
-    setTabs((current) => {
-      const next = syncSessionObservation(
-        current,
-        sessionKey(attachedSession),
-        attachedSession,
-      );
-      tabsRef.current = next;
-      return next;
-    });
-  }, [
-    attachedSessionKey,
-    attachedTerminalSize?.columns,
-    attachedTerminalSize?.rows,
-    attachedTerminalSize?.pixel_width,
-    attachedTerminalSize?.pixel_height,
-    attachedSession?.last_seen_at_ms,
-    attachedSession?.terminal_size_known,
-  ]);
-
-  useEffect(() => {
-    if (!attachedSession) return;
-    const phase = attachment.state.phase;
-    const status =
-      phase === "ended"
-        ? "exited"
-        : phase === "error"
-          ? attachment.state.error_code === "session_not_found"
-            ? "missing"
-            : "unreachable"
-          : phase === "attached"
-            ? "running"
-            : null;
-    if (!status) return;
-    const updateStatus = (current: SessionSummary[]): SessionSummary[] => {
-      if (
-        !current.some(
-          (session) =>
-            sameSession(session, attachedSession) && session.status !== status,
-        )
-      )
-        return current;
-      refreshGuardRef.current.recordMutation();
-      return current.map((session) =>
-        sameSession(session, attachedSession)
-          ? { ...session, status }
-          : session,
-      );
-    };
-    setSessions(updateStatus);
-    setTabs(updateStatus);
-  }, [
-    attachment.state.phase,
-    attachment.state.error_code,
-    attachedSessionKey,
-    setSessions,
-    setTabs,
-  ]);
+  useSessionAttachmentObservations({
+    active: attachment.state,
+    attachments: attachment.states,
+    sessions: { ref: sessionsRef, set_sessions: setSessions, set_shell_states: setSessionShellStates },
+    tabs: { ref: tabsRef, set_sessions: setTabs, set_shell_states: setTabShellStates },
+    refresh_guard: refreshGuardRef.current,
+  });
 
   const openTabSessionKeys = new Set(tabs.map(sessionKey));
-
-  const activeTab =
-    tabs.find((tab) => sessionKey(tab) === activeTabKey) ?? null;
-  const activeShellState =
-    attachedSessionKey === activeTabKey && attachedShellState
-      ? attachedShellState
-      : activeTabKey
-        ? (tabShellStates.get(activeTabKey) ??
-          sessionShellStates.get(activeTabKey) ??
-          null)
-        : null;
-  const displayedTabShellStates =
-    attachedSession && attachedShellState
-      ? rememberShellState(
-          new Map([...sessionShellStates, ...tabShellStates]),
-          sessionKey(attachedSession),
-          attachedShellState,
-          { replaceEqualRevision: true },
-        )
-      : new Map([...sessionShellStates, ...tabShellStates]);
-  const displayedSessionShellStates = new Map(sessionShellStates);
-  if (attachedSession && attachedShellState) {
-    displayedSessionShellStates.set(
-      sessionKey(attachedSession),
-      attachedShellState,
-    );
-  }
+  const attachment_states = new Map(attachment.states.flatMap((state) =>
+    state.session ? [[sessionKey(state.session), state] as const] : [],
+  ));
+  const activeTab = tabs.find((tab) => sessionKey(tab) === activeTabKey) ?? null;
+  const {
+    attached_key: attachedSessionKey,
+    active_shell_state: activeShellState,
+    displayed_sessions: displayedSessionShellStates,
+    displayed_tabs: displayedTabShellStates,
+  } = sessionShellStatePresentation(activeTabKey, attachment.state, sessionShellStates, tabShellStates);
   const activeTitle = formatTerminalTitle(activeTab, activeShellState);
   useWindowTitle(
     utility_page ? (utility_page === "about" ? t("command.category_about") : t("command.category_credentials")) : taskWorkspace.active
@@ -1966,7 +1817,7 @@ function TerminalWorkbench() {
                   }}
                   connectableHostKeys={connectableHostKeys}
                   hostConnections={hostConnections.statuses}
-                  attachmentStates={new Map(attachment.states.flatMap((state) => state.session ? [[sessionKey(state.session), state] as const] : []))}
+                  attachmentStates={attachment_states}
                   onDisconnectHost={(target) => {
                     void hostConnections.disconnect(target).catch((failure) => notifyFailure(message("shell.disconnect_host_failed"), message("command.category_hosts"), failure));
                   }}
@@ -2052,31 +1903,23 @@ function TerminalWorkbench() {
               }
             />
             <div className="workspace-main">
-              <TerminalTabs
-                leading_actions={<button type="button" id="workspace-sidebar-toggle" className="terminal-tab-new" aria-label={sidebar_visible ? t("shell.hide_sidebar") : t("shell.show_sidebar")} title={sidebar_visible ? t("shell.hide_sidebar") : t("shell.show_sidebar")} aria-expanded={sidebar_visible} aria-controls="workspace-sidebar" onClick={() => setSidebarVisible((visible) => !visible)}><Icon name="panel_left" /></button>}
-                trailing_actions={<button type="button" className="terminal-tab-new" aria-label={t("command.category_commands")} title={t("shell.commands_shortcut", { v1: paletteShortcutLabel })} onClick={() => executeCommandById(COMMAND_IDS.showPalette)}><Icon name="command" /></button>}
+              <WorkspaceTabs
+                sidebar_visible={sidebar_visible}
+                palette_shortcut_label={paletteShortcutLabel}
+                on_toggle_sidebar={() => setSidebarVisible((visible) => !visible)}
+                execute_command={executeCommandById}
                 tabs={tabs}
+                hosts={workspace.hosts}
+                attachment_states={attachment_states}
                 host_colors={workspace.host_colors}
-                extra_tabs={workspace.task_tabs.map((tab) => {
-                  const task = taskWorkspace.tasks.find(
-                    (item) => item.task_id === tab.task_id,
-                  );
-                  return {
-                    tab_key: workspaceTabKey(tab),
-                    title: task?.definition.name ?? t("shell.saved_task"),
-                    host: tab.host_id === "local" ? t("shell.local") : tab.host_id,
-                    host_id: tab.host_id,
-                    status: task ? taskState(task) : "unknown",
-                  };
-                })}
+                task_tabs={workspace.task_tabs}
+                tasks={taskWorkspace.tasks}
                 tab_order={workspace.tab_order}
-                on_select_extra={(key) => {
-                  const tab = workspace.task_tabs.find(
-                    (item) => workspaceTabKey(item) === key,
-                  );
-                  if (tab) { setUtilityPage(null); taskWorkspace.open(tab); }
+                on_open_task={(tab) => {
+                  setUtilityPage(null);
+                  taskWorkspace.open(tab);
                 }}
-                on_close_extra={taskWorkspace.close}
+                on_close_task={taskWorkspace.close}
                 shellStates={displayedTabShellStates}
                 session_layouts={session_layouts.layouts}
                 activeSessionKey={activeTabKey}
@@ -2086,86 +1929,26 @@ function TerminalWorkbench() {
                   !daemonRestartConfirmationPending &&
                   !restartingDaemon
                 }
-                onSelect={(session) =>
-                  executeCommandById(COMMAND_IDS.selectSession, {
-                    session_key: sessionKey(session),
-                  })
-                }
-                onClose={(session) =>
-                  executeCommandById(COMMAND_IDS.disconnect, {
-                    session_key: sessionKey(session),
-                  })
-                }
-                onCreate={() => executeCommandById(COMMAND_IDS.newTab)}
               />
-              <section className="terminal-workspace" hidden={utility_page !== null}>
-              {taskWorkspace.active?.kind === "task" ? (
-                <TaskDetail
-                  key={`${taskWorkspace.active.host_id}:${taskWorkspace.active.task_id}`}
-                  model={taskWorkspace}
-                  saved={taskWorkspace.activeSaved}
-                />
-              ) : null}
-              <div
-                className="terminal-pane"
-                hidden={
-                  !!taskWorkspace.active &&
-                  !(
-                    taskWorkspace.activeTask?.definition.execution_mode ===
-                      "interactive" && taskWorkspace.activeTask.active_run
-                  )
-                }
-              >
-                {activeTab && attachment.state.session === null ? (
-                  <SessionBanner severity="info" title={t("shell.session_disconnected")} message={activeTab.target.kind === "ssh"
-                    ? t("shell.resume_saved_tab")
-                    : t("shell.local_not_connected")}
-                    action={{
-                      label: activeTab.target.kind === "ssh" ? t("shell.connect_host") : t("shell.connect_session"),
-                      on_click: () => {
-                        if (activeTab.target.kind === "ssh") {
-                          executeCommandById(COMMAND_IDS.connectHost, { target_key: targetKey(activeTab.target) });
-                        } else {
-                          executeCommandById(COMMAND_IDS.selectSession, { session_key: sessionKey(activeTab) });
-                        }
-                      },
-                    }} />
-                ) : null}
-                <SessionViewSurface
-                  on_view={session_layouts.observeView}
-                  controls_container={pane_controls_host}
-                  prefix_settings={{ document: keybindings.document, bindings: keybindings.bindings, platform: shortcutPlatform }}
-                  shortcuts_enabled={!utility_page && !dialogOpen && !paletteOpen && keybindings.ready && !workspace.closing}
-                  input_enabled={!utility_page && !dialogOpen && !paletteOpen && !workspace.closing && !daemonRestartBlocksInteractions()}
-                  on_command={executeCommandById}
-                  on_pane_commands={setPaneCommands}
-                  open_session_keys={attachment.session_keys}
-                  session={attachment.state.session}
-                  shell_state={attachment.state.shell_state}
-                  renderer={renderer}
-                  input_owned={attachment.state.input_lease.owned_by_client}
-                  input_request={attachment.state.input_lease_request}
-                  input_feedback={attachment.state.message_kind === "input" ? attachment.state.message : null}
-                  on_toggle_input={attachment.toggleInputLease}
-                  on_promoted={(session) => importSession(session, null)}
-                  on_select_terminal={(session) => attachment.connect(session, { resize_with_window: true, terminal_id: session.terminal_id })}
-                  ended_message={attachment.state.phase === "ended" ? attachment.state.message ?? t("shell.session_exited") : attachment.state.error_code === "session_not_found" ? t("shell.session_missing") : null}
-                  on_dismiss={() => { if (attachment.state.session) void dismissSession(attachment.state.session); }}
-                  phase={attachment.state.phase}
-                  hasSession={attachment.state.session !== null}
-                  has_cached_content={attachment.has_cached_content}
-                  on_reconnect={attachment.reconnect}
-                  on_reconnect_interaction={attachment.reconnectOnInteraction}
-                  reconnect_available={attachment.state.error_code !== "protocol_version_mismatch"}
-                  reconnect_error={attachment.state.message}
-                  connection_state={attachment.state}
-                  retry_paused={attachment.state.error_code === "automatic_reconnect_timeout"}
-                  onInput={handleTerminalInput}
-                  onReady={setRenderer}
-                />
-                {attachment.controllers}
-              </div>
-            </section>
+              <TerminalWorkspaceCanvas
+                hidden={utility_page !== null}
+                interactions_blocked={dialogOpen || paletteOpen || workspace.closing}
+                input_blocked={daemonRestartBlocksInteractions()}
+                shortcuts_ready={keybindings.ready}
+                task_workspace={taskWorkspace}
+                active_tab={activeTab}
+                attachment={attachment}
+                renderer={renderer}
+                controls_container={pane_controls_host}
+                prefix_settings={{ document: keybindings.document, bindings: keybindings.bindings, platform: shortcutPlatform }}
+                on_command={executeCommandById}
+                on_view={session_layouts.observeView}
+                on_pane_commands={setPaneCommands}
+                on_promoted={(session) => importSession(session, null)}
+                on_dismiss={dismissSession}
+                on_input={handleTerminalInput}
+                on_ready={setRenderer}
+              />
             <CredentialsPage
               visible={utility_page === "credentials"}
               targets={credential_targets}

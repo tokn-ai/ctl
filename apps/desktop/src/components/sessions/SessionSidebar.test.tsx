@@ -218,7 +218,7 @@ describe("SessionSidebar", () => {
     Object.defineProperty(trigger, "getBoundingClientRect", { value: () => new DOMRect(10, 20, 180, 30) });
     Object.defineProperty(group.querySelector(".host-group-header"), "getBoundingClientRect", { value: () => new DOMRect(10, 20, 220, 30) });
     expect(screen.queryByRole("tooltip")).toBeNull();
-    expect(within(group).queryByText("SSH connected")).toBeNull();
+    expect(within(group).getByText("SSH connected")).toBeTruthy();
     fireEvent.focus(trigger);
     const card = screen.getByRole("tooltip");
     expect(card.textContent).toContain("SSH connected");
@@ -279,7 +279,7 @@ describe("SessionSidebar", () => {
     const row = screen.getByRole("button", { name: "Shell — first" });
     expect(within(row).getByLabelText("Attached").getAttribute("title")).toContain("80×24");
     expect(row.querySelector("time")).toBeNull();
-    expect(row.querySelector("small")).toBeNull();
+    expect(within(row).getByText("Attached").getAttribute("data-status")).toBe("attached");
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -405,6 +405,7 @@ describe("SessionSidebar", () => {
     const host = screen.getByRole("status", { name: "Host connection for Build machine: SSH connected" });
     expect(host.getAttribute("data-connected")).toBe("true");
     expect(host.getAttribute("aria-description")).not.toContain(message);
+    expect(within(screen.getByRole("region", { name: "Build machine sessions" })).getByText("SSH connected")).toBeTruthy();
     expect(screen.getByLabelText("Attached")).toBeTruthy();
     const failure = screen.getByText("Reconnect failed");
     expect(failure.closest(".session-details")?.getAttribute("title")).toContain(message);
@@ -617,68 +618,55 @@ describe("SessionSidebar", () => {
     expect(markup).not.toContain("<form");
   });
 
-  it("uses the observed terminal title as the primary label", () => {
-    const markup = renderToStaticMarkup(
-      <SessionSidebar
-        targets={[session.target]}
-        targetErrors={new Map()}
-        sessions={[session]}
-        shellStates={new Map([[sessionKey(session), shellState]])}
-        selectedSessionKey={null}
-        openTabSessionKeys={new Set()}
-        loading={false}
-        creating={false}
-        closingSessionKeys={new Set()}
-        disconnectingSessionKey={null}
-        onRefresh={vi.fn()}
-        onSelect={vi.fn()}
-        onNewShell={vi.fn()}
-        onDisconnect={vi.fn()}
-        onRequestClose={vi.fn()}
-        onAddHost={vi.fn()}
-        onConnectHost={vi.fn()}
-        onAddExisting={vi.fn()}
-        onForget={vi.fn()}
-      />,
-    );
-
-    const fullTitle =
-      "/workspace/project/apps/desktop — cargo test -p ctmux-app";
-    expect(markup).toContain(`title="${fullTitle}"`);
-    expect(markup).toContain("<strong>…/desktop — …mux-app</strong>");
-    expect(markup).toContain(
-      `<small class="session-details" title="${session.name} · Last seen running · Session last reported running"><span class="session-detail-label">`,
-    );
-    expect(markup).not.toContain(`<strong>${session.name}</strong>`);
+  it("shows the session name, running command, and working directory", () => {
+    renderHostConnection(undefined, {
+      sessions: [session],
+      shellStates: new Map([[sessionKey(session), shellState]]),
+    });
+    const fullTitle = "/workspace/project/apps/desktop — cargo test -p ctmux-app";
+    const row = screen.getByRole("button", { name: `${fullTitle} — first` });
+    expect(row.title).toBe(fullTitle);
+    expect(row.querySelector("strong")?.textContent).toBe("first");
+    expect(within(row).getByText("cargo test -p ctmux-app")).toBeTruthy();
+    expect(row.querySelector(".session-directory")?.textContent).toContain("/apps/desktop");
+    expect(within(row).getByText("Last seen running")).toBeTruthy();
   });
 
-  it("uses a neutral primary label until shell state is observed", () => {
-    const markup = renderToStaticMarkup(
-      <SessionSidebar
-        targets={[session.target]}
-        targetErrors={new Map()}
-        sessions={[session]}
-        shellStates={new Map()}
-        selectedSessionKey={null}
-        openTabSessionKeys={new Set()}
-        loading={false}
-        creating={false}
-        closingSessionKeys={new Set()}
-        disconnectingSessionKey={null}
-        onRefresh={vi.fn()}
-        onSelect={vi.fn()}
-        onNewShell={vi.fn()}
-        onDisconnect={vi.fn()}
-        onRequestClose={vi.fn()}
-        onAddHost={vi.fn()}
-        onConnectHost={vi.fn()}
-        onAddExisting={vi.fn()}
-        onForget={vi.fn()}
-      />,
-    );
+  it("shows the directory once when it matches the observed command", () => {
+    renderHostConnection(undefined, {
+      sessions: [session],
+      shellStates: new Map([[sessionKey(session), {
+        ...shellState,
+        cwd_display: "~/desktop",
+        running_command: shellState.cwd,
+      }]]),
+    });
+    const row = screen.getByRole("button", { name: "~/desktop — first" });
+    expect(row.title).toBe("~/desktop");
+    expect(row.querySelector("strong")?.textContent).toBe("first");
+    expect(within(row).getAllByText("~/desktop")).toHaveLength(1);
+    expect(row.querySelector(".session-activity")).toBeNull();
+  });
 
-    expect(markup).toContain("<strong>Shell</strong>");
-    expect(markup).toContain(session.name);
+  it("distinguishes idle sessions in the same working directory", () => {
+    const idleState = { ...shellState, cwd_display: "~/desktop", prompt_phase: "at_prompt" } as const;
+    renderHostConnection(undefined, {
+      sessions: [session, secondSession],
+      shellStates: new Map([[sessionKey(session), idleState], [sessionKey(secondSession), idleState]]),
+    });
+    for (const name of ["first", "second"]) {
+      const row = screen.getByRole("button", { name: `~/desktop — zsh — ${name}` });
+      expect(row.querySelector("strong")?.textContent).toBe(name);
+      expect(within(row).getByText("~/desktop")).toBeTruthy();
+    }
+  });
+
+  it("uses the saved names to distinguish sessions without shell state", () => {
+    renderHostConnection(undefined, { sessions: [session, secondSession] });
+    for (const name of ["first", "second"]) {
+      const row = screen.getByRole("button", { name: `Shell — ${name}` });
+      expect(row.querySelector("strong")?.textContent).toBe(name);
+    }
   });
 
   it("shows Disconnect for every open tab, not merely the active attachment", () => {

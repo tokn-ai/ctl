@@ -13,11 +13,8 @@ import { attachmentPhaseLabel } from "../../features/attachment/attachmentState"
 import { isObservationTime, lastSeenAge, useLastSeenClock } from "../../features/sessions/lastSeen";
 import { hasKnownTerminalSize } from "../../features/sessions/sessionObservation";
 import type { ErrorDetails } from "../../lib/errors";
-import {
-  compactTerminalTitle,
-  compactTerminalTitleParts,
-  formatTerminalTitle,
-} from "../../features/tabs/terminalTitle";
+import { compactTerminalTitle, formatTerminalTitle } from "../../features/tabs/terminalTitle";
+import { displayWorkingDirectory } from "../../lib/shellState";
 import type {
   ConnectionTarget,
   AttachmentViewState,
@@ -34,7 +31,7 @@ import {
   targetLabel,
 } from "../../features/targets/targets";
 
-const SIDEBAR_TERMINAL_TITLE_MAX_LENGTH = 20;
+const SIDEBAR_DIRECTORY_MAX_LENGTH = 28;
 
 interface SessionSidebarProps {
   targets: readonly ConnectionTarget[];
@@ -81,29 +78,16 @@ function sidebarTitle(
   session: SessionSummary,
   shellState: ShellStateSummary | null,
   locale: Locale,
-): { fullTitle: string; compactTitle: string } {
+): { fullTitle: string; activity: string | null; directory: string | null } {
   const title = formatTerminalTitle(session, shellState);
-
-  // `formatTerminalTitle` deliberately uses the session name as a general
-  // fallback. In the sidebar, keep that stable identifier in the detail line
-  // instead, so an unobserved shell remains visually neutral rather than
-  // repeating the same `session-1` label twice.
-  if (!shellState?.cwd) {
-    const fullTitle = title.command ?? translate(locale, "sidebar.shell");
-    return {
-      fullTitle,
-      compactTitle: compactTerminalTitle(
-        fullTitle,
-        SIDEBAR_TERMINAL_TITLE_MAX_LENGTH,
-      ),
-    };
-  }
+  const directory = shellState ? displayWorkingDirectory(shellState) : null;
+  const command = shellState?.prompt_phase === "running" ? shellState.running_command?.trim() : null;
+  const command_is_directory = command && (command === directory || command === shellState?.cwd);
+  const fullTitle = shellState?.cwd ? title.text : title.command ?? translate(locale, "sidebar.shell");
   return {
-    fullTitle: title.text,
-    compactTitle: compactTerminalTitleParts(
-      title,
-      SIDEBAR_TERMINAL_TITLE_MAX_LENGTH,
-    ),
+    fullTitle: command_is_directory && directory ? directory : fullTitle,
+    activity: command && !command_is_directory && command !== session.name ? command : null,
+    directory: directory !== session.name ? directory : null,
   };
 }
 
@@ -295,6 +279,9 @@ export function SessionSidebar({
             : undefined;
           const operation = connection?.operation;
           const presentation = hostPresentation(target, connection, targetErrors.get(key), locale);
+          const host_status = presentation.connected && !presentation.operation_label
+            ? presentation.connection_label
+            : presentation.label;
           const host_error = targetErrors.get(key);
           const details_description = [presentation.description,
             ...presentation.details.map((detail) => t("sidebar.detail", { label: detail.label, value: detail.value })),
@@ -311,17 +298,25 @@ export function SessionSidebar({
               : <span className="host-chevron-spacer" aria-hidden="true" />}
             <span aria-hidden="true" />
             <span className="host-group-title">
-              <span
-                className="host-group-name"
-                role={target.kind === "ssh" ? "status" : undefined}
-                aria-label={target.kind === "ssh" ? t("sidebar.host_status", { host: targetLabel(target, locale), status: presentation.label }) : undefined}
-                aria-description={details_description}
+              <span className="host-group-identity">
+                <span
+                  className="host-group-name"
+                  role={target.kind === "ssh" ? "status" : undefined}
+                  aria-label={target.kind === "ssh" ? t("sidebar.host_status", { host: targetLabel(target, locale), status: presentation.label }) : undefined}
+                  aria-description={details_description}
+                  data-tone={presentation.tone}
+                  data-connected={presentation.connected}
+                >{target.kind === "local" ? t("sidebar.local") : targetLabel(target, locale)}</span>
+                {host?.source === "ssh_config" ? <span className="host-config-source" title={t("sidebar.ssh_config_source")}>SSH</span> : null}
+                {host?.source === "tailscale" ? <span className="host-config-source" title={t("sidebar.tailscale_source")}>Tailscale</span> : null}
+                {can_expand && <span className="host-group-count">{groupSessions.length}</span>}
+              </span>
+              {target.kind === "ssh" ? <span
+                className="host-group-state"
                 data-tone={presentation.tone}
                 data-connected={presentation.connected}
-              >{target.kind === "local" ? t("sidebar.local") : targetLabel(target, locale)}</span>
-              {host?.source === "ssh_config" ? <span className="host-config-source" title={t("sidebar.ssh_config_source")}>SSH</span> : null}
-              {host?.source === "tailscale" ? <span className="host-config-source" title={t("sidebar.tailscale_source")}>Tailscale</span> : null}
-              {can_expand && <span className="host-group-count">{groupSessions.length}</span>}
+                aria-hidden="true"
+              >{host_status}</span> : null}
             </span>
           </>;
           return (
@@ -434,11 +429,9 @@ export function SessionSidebar({
               {can_expand && <div className="host-group-children" id={childrenId} hidden={!expanded}>
                 {groupSessions.map((session) => {
                   const identity = sessionKey(session);
-                  const { fullTitle, compactTitle } = sidebarTitle(
-                    session,
-                    shellStates.get(identity) ?? null,
-                    locale,
-                  );
+                  const shellState = shellStates.get(identity) ?? null;
+                  const layout = session_layouts?.get(identity);
+                  const { fullTitle, activity, directory } = sidebarTitle(session, shellState, locale);
                   const selected = identity === selectedSessionKey;
                   const closing = closingSessionKeys.has(identity);
                   const disconnecting = identity === disconnectingSessionKey;
@@ -469,17 +462,23 @@ export function SessionSidebar({
                         disabled={closing}
                         aria-current={selected ? "true" : undefined}
                         aria-label={t("sidebar.session_label", { title: fullTitle, name: session.name })}
-                        aria-description={[sessionIconLabel(shellStates.get(identity)?.shell_type, session_layouts?.get(identity), locale), observation_title].filter(Boolean).join(". ")}
+                        aria-description={[sessionIconLabel(shellState?.shell_type, layout, locale), observation_title].filter(Boolean).join(". ")}
                         title={fullTitle}
                       >
                         <span aria-label={status} title={details_title}><SessionIcon
-                          shell_type={shellStates.get(identity)?.shell_type}
-                          layout={session_layouts?.get(identity)}
+                          shell_type={shellState?.shell_type}
+                          layout={layout}
                           class_name="session-icon"
                         /></span>
                         <span className="session-copy">
-                          <strong>{compactTitle}</strong>
-                          {attachment?.phase !== "attached" && <small className="session-details" title={details_title}>
+                          <span className="session-title">
+                            <strong>{session.name}</strong>
+                            {activity ? <span className="session-activity" title={activity}>
+                              <span aria-hidden="true"> · </span>
+                              {activity}
+                            </span> : null}
+                          </span>
+                          <small className="session-details" title={details_title}>
                             <span className="session-detail-label">
                               <span className="session-status" data-status={attachment?.phase ?? (session.status === "running" ? "unknown" : session.status)}>
                                 {status}
@@ -489,7 +488,11 @@ export function SessionSidebar({
                               <span aria-hidden="true"> · </span>
                               <time dateTime={observed_at ?? undefined} title={observation_title}>{age}</time>
                             </span> : null}
-                          </small>}
+                            {directory ? <span className="session-directory" title={directory}>
+                              <span aria-hidden="true"> · </span>
+                              {compactTerminalTitle(directory, SIDEBAR_DIRECTORY_MAX_LENGTH)}
+                            </span> : null}
+                          </small>
                         </span>
                       </button>
                       <div className="session-actions">

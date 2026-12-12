@@ -1,6 +1,7 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
-import type { SessionSummary, ShellStateSummary, ViewLayout } from "../../lib/types";
+import type { AttachmentViewState, SessionSummary, ShellStateSummary, TaskRun, ViewLayout } from "../../lib/types";
+import { terminalTabStatus } from "../../features/tabs/terminalTabStatus";
 import { formatTerminalTitle } from "../../features/tabs/terminalTitle";
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
 import { hostColor, hostIdColor } from "../../features/workspace/hostColor";
@@ -13,7 +14,7 @@ export interface ExtraTab {
   title: string;
   host: string;
   host_id?: string;
-  status: string;
+  status: TaskRun["state"];
 }
 
 interface TerminalTabsProps {
@@ -24,6 +25,7 @@ interface TerminalTabsProps {
   on_select_extra?(key: string): void;
   on_close_extra?(key: string): void;
   tabs: readonly SessionSummary[];
+  attachment_states: ReadonlyMap<string, AttachmentViewState>;
   shellStates: ReadonlyMap<string, ShellStateSummary>;
   session_layouts?: ReadonlyMap<string, ViewLayout>;
   host_colors?: Readonly<Record<string, string>>;
@@ -38,7 +40,10 @@ interface WorkspaceTabProps {
   active: boolean;
   title: string;
   host: string;
+  host_label?: string;
   host_color: string;
+  status_label: string;
+  attachment_status?: ReturnType<typeof terminalTabStatus>["kind"];
   description?: string;
   close_label: string;
   close_hint: string;
@@ -49,7 +54,8 @@ interface WorkspaceTabProps {
 }
 
 function WorkspaceTab({
-  active, title, host, host_color, description, close_label, close_hint, icon, children,
+  active, title, host, host_label, host_color, status_label, attachment_status, description,
+  close_label, close_hint, icon, children,
   on_select, on_close,
 }: WorkspaceTabProps) {
   const { t } = useLocale();
@@ -64,12 +70,20 @@ function WorkspaceTab({
         role="tab"
         aria-selected={active}
         aria-label={t("tabs.select_label", { title: title, host: host })}
-        aria-description={description}
+        aria-description={description ? `${description} · ${status_label}` : status_label}
+        data-attachment-status={attachment_status}
         title={t("tabs.title", { title: title, host: host })}
         onClick={on_select}
       >
         {icon}
-        <span className="terminal-tab-copy">{children}</span>
+        <span className="terminal-tab-copy">
+          <span className="terminal-tab-title">{children}</span>
+          <span className="terminal-tab-detail">
+            <span className="terminal-tab-host">{host_label ?? host}</span>
+            <span aria-hidden="true">·</span>
+            <span className="terminal-tab-status">{status_label}</span>
+          </span>
+        </span>
       </button>
       <button
         className="terminal-tab-close"
@@ -109,6 +123,7 @@ export function TerminalTabs({
   on_select_extra,
   on_close_extra,
   tabs,
+  attachment_states,
   shellStates,
   session_layouts,
   host_colors = {},
@@ -125,6 +140,7 @@ export function TerminalTabs({
     const shell_state = shellStates.get(key);
     const layout = session_layouts?.get(key);
     const title = formatTerminalTitle(tab, shell_state ?? null);
+    const status = terminalTabStatus(tab, attachment_states.get(key));
     return {
       tab_key: key,
       node: (
@@ -133,7 +149,10 @@ export function TerminalTabs({
           active={key === activeSessionKey}
           title={title.text}
           host={targetLabel(tab.target, locale)}
+          host_label={tab.target.kind === "local" ? t("shell.local") : undefined}
           host_color={hostColor(tab.target, host_colors[host_id])}
+          status_label={t(status.label_id)}
+          attachment_status={status.kind}
           description={sessionIconLabel(shell_state?.shell_type, layout, locale)}
           close_label={t("tabs.close", { name: tab.name })}
           close_hint={t("tabs.close_session_hint")}
@@ -169,13 +188,14 @@ export function TerminalTabs({
           title={tab.title}
           host={tab.host}
           host_color={hostIdColor(host_id, host_colors[host_id])}
+          status_label={t(`tasks.state_${tab.status}`)}
           close_label={t("tabs.close", { name: tab.title })}
           close_hint={t("tabs.close_task_hint")}
-          icon={<span className={`task-state-dot ${tab.status}`} />}
+          icon={<span className={`task-state-dot ${tab.status}`} aria-hidden="true" />}
           on_select={() => on_select_extra?.(tab.tab_key)}
           on_close={() => on_close_extra?.(tab.tab_key)}
         >
-          {tab.title}
+          <span className="terminal-tab-command">{tab.title}</span>
         </WorkspaceTab>
       ),
     };

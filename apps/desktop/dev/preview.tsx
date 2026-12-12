@@ -55,7 +55,8 @@ import { previewCredentials, previewIdentityFiles } from "./credentialsFixtures"
 // SSH connection, shell process, or the real persisted workspace.
 if (!import.meta.env.DEV) throw new Error("The sample workspace is development-only.");
 
-const view_param = new URLSearchParams(location.search).get("view");
+const params = new URLSearchParams(location.search);
+const view_param = params.get("view");
 const initial_view = view_param === "tasks" || view_param === "ports" || view_param === "vpn" ? view_param : "sessions";
 const about_param = new URLSearchParams(location.search).get("about");
 const credentials_param = new URLSearchParams(location.search).get("credentials");
@@ -104,7 +105,10 @@ if (about_param === "legacy") {
   agent.status = "unknown";
   agent.restart_required = false;
 }
-let workspace: WorkspaceSnapshot = { revision: "preview-1", document: previewWorkspace(initial_view) };
+let workspace: WorkspaceSnapshot = {
+  revision: "preview-1",
+  document: previewWorkspace(initial_view, params.get("workbench") === "orientation"),
+};
 const connectedHosts = new Set(["dev-server"]);
 const pausedHosts = new Set<string>();
 const connectionKey = (target: ConnectionTarget) => target.kind === "ssh" ? target.destination : "local";

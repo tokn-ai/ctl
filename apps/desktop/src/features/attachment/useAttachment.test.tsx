@@ -187,6 +187,18 @@ async function emit(event: AttachmentEvent) {
   }
 }
 
+function output(attachment_id: string, sequence_start: number, text: string): AttachmentEvent {
+  const sequence_end = sequence_start + text.length;
+  return {
+    event_type: "output",
+    attachment_id,
+    event_id: `output-${attachment_id}-${sequence_start}-${sequence_end}`,
+    sequence_start: String(sequence_start),
+    sequence_end: String(sequence_end),
+    data_base64: btoa(text),
+  };
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -237,6 +249,97 @@ afterEach(async () => {
   renderer.dispose();
   container.remove();
   await Promise.resolve();
+});
+
+describe("live output observation", () => {
+  it("skips queued raw replay and history while reporting new output past the attach head", async () => {
+    const original_open = api.openAttachment.getMockImplementation()!;
+    let initial!: CheckpointEvent;
+    api.openAttachment.mockImplementationOnce(async (request: OpenAttachmentRequest, on_event: (event: AttachmentEvent) => void) => {
+      const response = await original_open(request, on_event);
+      const { attached } = response;
+      initial = withHistoryManifest(checkpoint(attached.attachment_id, "screen"));
+      on_event(initial);
+      on_event(output(attached.attachment_id, 0, "startup"));
+      return { ...response, attached: { ...attached, session: { ...attached.session, next_sequence: "7" } } };
+    });
+    const on_live_output = vi.fn();
+    const { result } = renderHook(() => useAttachment(renderer, false, on_live_output));
+    await act(async () => { await result.current.connect(first); });
+    await waitFor(() => expect(result.current.state.applied_sequence).toBe("7"));
+    expect(on_live_output).not.toHaveBeenCalled();
+
+    await emit(syncedHistory(initial));
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+    const { attachment_id } = initial;
+    await emit({ event_type: "lease_status", attachment_id, lease: "input", status: { held: true, owned_by_client: true } });
+    expect(on_live_output).not.toHaveBeenCalled();
+
+    await emit(output(attachment_id, 7, "fresh"));
+    expect(on_live_output).toHaveBeenCalledOnce();
+    await emit(output(attachment_id, 12, ""));
+    expect(on_live_output).toHaveBeenCalledOnce();
+  });
+
+  it("sets a new raw-replay fence on reconnect and uses the latest observer", async () => {
+    const original_open = api.openAttachment.getMockImplementation()!;
+    const original_observer = vi.fn();
+    const observer = vi.fn();
+    const { result, rerender } = renderHook(({ notify }) => useAttachment(renderer, false, notify), {
+      initialProps: { notify: original_observer },
+    });
+    await act(async () => { await result.current.connect(first); });
+    const original_id = result.current.state.attachment_id!;
+    await emit(output(original_id, 0, "old"));
+    expect(original_observer).toHaveBeenCalledOnce();
+    rerender({ notify: observer });
+
+    api.openAttachment.mockImplementationOnce(async (...args) => {
+      const response = await original_open(...args);
+      return {
+        ...response,
+        attached: { ...response.attached, session: { ...response.attached.session, next_sequence: "6" } },
+      };
+    });
+    await act(async () => { await result.current.reconnect(); });
+    const { attachment_id } = result.current.state;
+    expect(attachment_id).not.toBe(original_id);
+    expect(api.openAttachment).toHaveBeenCalledTimes(2);
+    await emit(output(attachment_id!, 3, "old"));
+    expect(observer).not.toHaveBeenCalled();
+    await emit(output(attachment_id!, 6, "new"));
+    expect(observer).toHaveBeenCalledOnce();
+    expect(original_observer).toHaveBeenCalledOnce();
+  });
+
+  it("allows acknowledgements to complete even if the output observer throws", async () => {
+    const on_live_output = vi.fn(() => { throw new Error("Tab indicator failed"); });
+    const { result } = renderHook(() => useAttachment(renderer, false, on_live_output));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    await emit(output(attachment_id, 0, "new"));
+    expect(result.current.state).toMatchObject({ phase: "attached", applied_sequence: "3" });
+    await emit(output(attachment_id, 3, "er"));
+    expect(result.current.state).toMatchObject({ phase: "attached", applied_sequence: "5" });
+    expect(on_live_output).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not report an output write that finishes after its attachment is retired", async () => {
+    let finish!: () => void;
+    const write = vi.spyOn(renderer, "write").mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finish = resolve; }),
+    );
+    const on_live_output = vi.fn();
+    const { result } = renderHook(() => useAttachment(renderer, false, on_live_output));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    await act(async () => { channels.get(attachment_id)!(output(attachment_id, 0, "old")); });
+    expect(write).toHaveBeenCalledOnce();
+    await act(async () => { await result.current.detach(); });
+    await act(async () => { finish(); });
+    expect(on_live_output).not.toHaveBeenCalled();
+    expect(api.acknowledgeAttachmentEvent).not.toHaveBeenCalled();
+  });
 });
 
 it("records primary and secondary pane receipt and statistics while rendering acknowledgements are stalled", async () => {

@@ -25,15 +25,17 @@ function createEntry(session: SessionSummary, options: ConnectOptions): Entry {
   return { session, options, ready, publish };
 }
 
-function SessionAttachment({ entry, renderer, onChange }: {
+function SessionAttachment({ entry, renderer, onChange, on_live_output }: {
   entry: Entry;
   renderer: XtermRenderer | null;
   onChange(): void;
+  on_live_output?(session_key: string): void;
 }) {
   const scoped = useMemo(() => renderer?.sessionRenderer(entry.session) ?? null, [renderer, entry]);
-  const actions = useAttachment(scoped, true);
+  const key = sessionKey(entry.session);
+  const actions = useAttachment(scoped, true, on_live_output && (() => on_live_output(key)));
   useAttachmentNotifications(actions, {
-    session_key: sessionKey(entry.session),
+    session_key: key,
     terminal_id: entry.options.terminal_id ?? null,
   });
   const actions_ref = useRef(actions);
@@ -48,7 +50,7 @@ function SessionAttachment({ entry, renderer, onChange }: {
 }
 
 /** Open tabs own streams. Selecting a tab only changes the visible renderer. */
-export function useSessionAttachments(renderer: XtermRenderer | null): AttachmentActions & {
+export function useSessionAttachments(renderer: XtermRenderer | null, on_live_output?: (session_key: string) => void): AttachmentActions & {
   controllers: ReactNode;
   states: readonly AttachmentViewState[];
   storage_error: DisplayText | null;
@@ -209,6 +211,6 @@ export function useSessionAttachments(renderer: XtermRenderer | null): Attachmen
         .map(({ session }) => archive_reason ? closeAndArchive(session, archive_reason, true) : closeSession(session)));
     },
     controllers: [...entries.current].map(([key, entry]) =>
-      <SessionAttachment key={key} entry={entry} renderer={renderer} onChange={notify} />),
+      <SessionAttachment key={key} entry={entry} renderer={renderer} onChange={notify} on_live_output={on_live_output} />),
   };
 }

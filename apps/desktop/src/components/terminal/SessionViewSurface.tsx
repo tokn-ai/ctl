@@ -59,10 +59,11 @@ interface Props extends SurfaceProps {
   pane_visible?: boolean;
   on_command?(id: string): void;
   on_pane_commands?(commands: AppCommand[]): void;
+  on_live_output?(session_key: string): void;
   on_view?(session: SessionSummary, view: SessionView): void;
 }
 
-export function SessionViewSurface({ controls_container, session, selected_session_key, focus_request, open_session_keys, shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input, on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true, pane_visible = true, on_command, on_pane_commands, on_view, ...surface }: Props) {
+export function SessionViewSurface({ controls_container, session, selected_session_key, focus_request, open_session_keys, shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input, on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true, pane_visible = true, on_command, on_pane_commands, on_live_output, on_view, ...surface }: Props) {
   const { t, locale, formatText } = useLocale();
   const key = session ? sessionKey(session) : "";
   const selected_key = selected_session_key === undefined ? key : selected_session_key;
@@ -608,6 +609,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
               on_dismiss={() => void dismissPane(pane.terminal_id)}
               confirmed_missing={visible && ended_ids.has(pane.terminal_id)}
               session={{ ...cached.session, ...terminal, view_id: cached.view.view_id }}
+              on_live_output={on_live_output && (() => on_live_output(owner_key))}
               detach_registry={pane_detachers}
               input_registry={pane_inputs}
               toggle_registry={pane_toggle_inputs}
@@ -642,8 +644,9 @@ function InputLeaseButton({ live, owned = false, request, feedback, on_toggle }:
   </button>{live && feedback ? <InlineFeedback severity="warning">{formatText(feedback)}</InlineFeedback> : null}</>;
 }
 
-function AdditionalTerminal({ visible, input_enabled, on_ended, on_dismiss, confirmed_missing, session, detach_registry, input_registry, toggle_registry, register_renderer, render_controls }: {
+function AdditionalTerminal({ visible, input_enabled, on_ended, on_dismiss, confirmed_missing, session, on_live_output, detach_registry, input_registry, toggle_registry, register_renderer, render_controls }: {
   session: SessionSummary;
+  on_live_output?(): void;
   visible: boolean;
   input_enabled: boolean;
   on_ended(): void;
@@ -657,7 +660,7 @@ function AdditionalTerminal({ visible, input_enabled, on_ended, on_dismiss, conf
 }) {
   const { t } = useLocale();
   const [renderer, setRenderer] = useState<XtermRenderer | null>(null);
-  const attachment = useAttachment(renderer);
+  const attachment = useAttachment(renderer, false, on_live_output);
   useAttachmentNotifications(attachment);
   const on_ended_ref = useRef(on_ended);
   on_ended_ref.current = on_ended;

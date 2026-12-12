@@ -21,6 +21,7 @@ import type {
   HostCatalogDocument,
   HostCatalogSnapshot,
   KeybindingsDocument,
+  ManagedTask,
   TaskDefinition,
   TaskDefinitionScope,
   SavedTaskDefinition,
@@ -124,6 +125,7 @@ const api = vi.hoisted(() => ({
   syncCommandMenu: vi.fn(),
 }));
 const attachment = vi.hoisted(() => ({
+  on_live_output: undefined as ((session_key: string) => void) | undefined,
   states: [] as AttachmentViewState[],
   session_keys: new Set<string>(),
   selectExisting: vi.fn(),
@@ -160,7 +162,8 @@ vi.mock("../lib/tauri", async (original) => ({
   ...api,
 }));
 vi.mock("../features/attachment/useSessionAttachments", () => ({
-  useSessionAttachments: () => {
+  useSessionAttachments: (_renderer: unknown, on_live_output?: (session_key: string) => void) => {
+    attachment.on_live_output = on_live_output;
     manualReconnect.request = useManualReconnect();
     useAttachmentNotifications(attachment as unknown as Parameters<typeof useAttachmentNotifications>[0]);
     return {
@@ -242,6 +245,7 @@ beforeEach(() => {
   attachment.state.resize_control_desired = false;
   attachment.requestResizeControl.mockReset().mockResolvedValue(undefined);
   attachment.states = [];
+  attachment.on_live_output = undefined;
   attachment.session_keys.clear();
   attachment.selectExisting.mockReset().mockReturnValue(true);
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
@@ -3599,6 +3603,51 @@ describe("workspace-backed terminal page", () => {
     expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual([
       "first on local", "Saved task on Local", "source on local", "last on local",
     ]);
+  });
+
+  it("marks background shell and interactive task output until each tab is viewed or closed", async () => {
+    const { source } = newTabWorkspace();
+    const task: ManagedTask = {
+      task_id: "job",
+      definition: { name: "Build", program: "cargo", arguments: ["build"], working_directory: null, execution_mode: "interactive" },
+      desired_state: "running",
+      active_run: {
+        run_id: "build-run", state: "running", started_at_ms: 1, ended_at_ms: null, exit_code: null,
+        interactive: { session_id: "task-shell", instance_id: "task-instance", ctmux_socket: "task.sock", released: false },
+      },
+      last_run: null,
+    };
+    api.taskRequest.mockResolvedValue({ type: "task_list", tasks: [task] });
+    render(<TerminalPage />);
+    const build = await screen.findByRole("tab", { name: "Build on Local" });
+    const first = screen.getByRole("tab", { name: "first on local" });
+    const selected = screen.getByRole("tab", { name: "source on local", selected: true });
+    const key = (session_id: string) => sessionKey({ target: { kind: "local" }, session_id });
+    const marked = (tab: HTMLElement) => tab.closest("[data-unseen-output]") !== null;
+    const emit = (session_key: string) => act(() => attachment.on_live_output!(session_key));
+
+    const previous_writes = api.updateWorkspace.mock.calls.length;
+    emit(sessionKey(source));
+    emit(key("first"));
+    emit(key("task-shell"));
+    expect(marked(selected)).toBe(false);
+    expect(marked(first)).toBe(true);
+    expect(marked(build)).toBe(true);
+    expect(api.updateWorkspace).toHaveBeenCalledTimes(previous_writes);
+
+    fireEvent.click(build);
+    expect(build.getAttribute("aria-selected")).toBe("true");
+    expect(marked(build)).toBe(false);
+    expect(marked(first)).toBe(true);
+    emit(key("task-shell"));
+    expect(marked(build)).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close first tab" }));
+    await waitFor(() => expect(first.isConnected).toBe(false));
+    expect(build.getAttribute("aria-selected")).toBe("true");
+    emit(key("first"));
+    fireEvent.click(screen.getByRole("button", { name: / — first$/ }));
+    expect(marked(await screen.findByRole("tab", { name: "first on local", selected: true }))).toBe(false);
   });
 
   it.each(["switch", "close"])("retains the original new-tab insertion anchor during pending creation (%s)", async (action) => {

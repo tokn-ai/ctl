@@ -107,6 +107,7 @@ import {
   type TabPlacement,
 } from "../features/tabs/tabState";
 import { buildRecentTabs, rememberRecentTab } from "../features/tabs/recentTabs";
+import { useUnseenTabOutput } from "../features/tabs/useUnseenTabOutput";
 import {
   compactTerminalTitleParts,
   formatTerminalTitle,
@@ -231,7 +232,16 @@ function TerminalWorkbench() {
   const [dispatcher] = useState(() => new CommandDispatcher());
   const [pane_commands, setPaneCommands] = useState<AppCommand[]>([]);
   const [pane_focus_request, setPaneFocusRequest] = useState<TerminalLocation | null>(null);
-  const attachment = useSessionAttachments(renderer);
+  const [utility_page, setUtilityPage] = useState<"about" | "credentials" | null>(null);
+  const open_tab_keys = useMemo(() => new Set([
+    ...tabs.map(sessionKey), ...workspace.task_tabs.map(workspaceTabKey),
+  ]), [tabs, workspace.task_tabs]);
+  const { unseen_output_keys, markUnseenOutput } = useUnseenTabOutput(open_tab_keys, utility_page ? null : activeTabKey);
+  const interactive_task_tab_keys_ref = useRef<ReadonlyMap<string, string>>(new Map());
+  const onTerminalOutput = useCallback((key: string) => {
+    markUnseenOutput(interactive_task_tab_keys_ref.current.get(key) ?? key);
+  }, [markUnseenOutput]);
+  const attachment = useSessionAttachments(renderer, onTerminalOutput);
   const resize_control_status = useResizeControl(attachment.state.session,
     attachment.state.phase === "attached" ? attachment.state.layout_lease : null);
   const resize_with_window = useResizeWithWindow(attachment.state.session, attachment.state.resize_with_window);
@@ -246,19 +256,25 @@ function TerminalWorkbench() {
   );
   const taskWorkspaceRef = useRef(taskWorkspace);
   taskWorkspaceRef.current = taskWorkspace;
-  const open_session_keys = useMemo(() => {
-    const session_keys = new Set(tabs.map(sessionKey));
+  const interactive_task_tab_keys = useMemo(() => {
+    const tab_keys = new Map<string, string>();
     for (const tab of workspace.task_tabs) {
       if (tab.kind !== "task" || tab.host_id !== "local") continue;
       const session_id = taskWorkspace.tasks.find(
         (task) => task.task_id === tab.task_id,
       )?.active_run?.interactive?.session_id;
       if (session_id) {
-        session_keys.add(sessionKey({ target: { kind: "local" }, session_id }));
+        tab_keys.set(sessionKey({ target: { kind: "local" }, session_id }), workspaceTabKey(tab));
       }
     }
-    return session_keys;
-  }, [tabs, workspace.task_tabs, taskWorkspace.tasks]);
+    return tab_keys;
+  }, [workspace.task_tabs, taskWorkspace.tasks]);
+  useLayoutEffect(() => {
+    interactive_task_tab_keys_ref.current = interactive_task_tab_keys;
+  }, [interactive_task_tab_keys]);
+  const open_session_keys = useMemo(() => new Set([
+    ...tabs.map(sessionKey), ...interactive_task_tab_keys.keys(),
+  ]), [tabs, interactive_task_tab_keys]);
   useEffect(() => {
     attachment.retainSessions(open_session_keys);
     renderer?.retainSessions(open_session_keys);
@@ -322,7 +338,6 @@ function TerminalWorkbench() {
     setDaemonRestartConfirmationPending,
   ] = useState(false);
   const [restartingDaemon, setRestartingDaemon] = useState(false);
-  const [utility_page, setUtilityPage] = useState<"about" | "credentials" | null>(null);
   const [about_dialog_open, setAboutDialogOpen] = useState(false);
   const [credentials_dialog_open, setCredentialsDialogOpen] = useState(false);
   useEffect(() => {
@@ -1524,16 +1539,18 @@ function TerminalWorkbench() {
       ...command,
       keybinding: keybindings.bindings.get(command.id),
     };
-    if (command.id === COMMAND_IDS.disconnect && taskWorkspace.active)
+    if (command.id === COMMAND_IDS.disconnect && taskWorkspace.active) {
+      const active_task_key = workspaceTabKey(taskWorkspace.active);
       return {
         ...base,
         title: t("shell.close_tab"),
         title_text: message("shell.close_tab"),
         enabled: true,
-        isEnabled: () => true,
+        isEnabled: (args) => args.session_key === undefined || (base.isEnabled?.(args) ?? base.enabled),
         focusTerminalAfterRun: false,
-        run: () => taskWorkspace.close(workspaceTabKey(taskWorkspace.active!)),
+        run: (args) => args?.session_key === undefined ? taskWorkspace.close(active_task_key) : base.run(args),
       };
+    }
     if (
       command.id === COMMAND_IDS.nextTab ||
       command.id === COMMAND_IDS.previousTab
@@ -2160,6 +2177,7 @@ function TerminalWorkbench() {
                 task_tabs={workspace.task_tabs}
                 tasks={taskWorkspace.tasks}
                 tab_order={workspace.tab_order}
+                unseen_output_keys={unseen_output_keys}
                 on_reorder={canReorderTabs()
                   ? (key, anchor_key, side) => moveWorkspaceTab(key, { anchor_key, side })
                   : undefined}
@@ -2193,6 +2211,7 @@ function TerminalWorkbench() {
                 prefix_settings={{ document: keybindings.document, bindings: keybindings.bindings, platform: shortcutPlatform }}
                 on_command={executeCommandById}
                 on_view={session_layouts.observeView}
+                on_live_output={onTerminalOutput}
                 on_pane_commands={setPaneCommands}
                 on_promoted={(session) => importSession(session, null)}
                 on_dismiss={dismissSession}

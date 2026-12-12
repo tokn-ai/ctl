@@ -686,6 +686,7 @@
   "tabs.status_reconnecting": "Reconnecting",
   "tabs.status_saved": "Saved",
   "tabs.title": "{title} · {host}",
+  "tabs.unseen_output": "Unseen output",
   "tabs.workspace_tabs": "Workspace tabs",
   "tabs.switcher_title": "Switch tab",
   "tabs.switcher_search": "Find a tab",

@@ -686,6 +686,7 @@
   "tabs.status_reconnecting": "正在重新连接",
   "tabs.status_saved": "已保存",
   "tabs.title": "{title} · {host}",
+  "tabs.unseen_output": "未查看的输出",
   "tabs.workspace_tabs": "工作区标签页",
   "tabs.switcher_title": "切换标签页",
   "tabs.switcher_search": "查找标签页",

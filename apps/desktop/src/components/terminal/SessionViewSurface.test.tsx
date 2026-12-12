@@ -15,7 +15,7 @@ import { NotificationStore } from "../../features/notifications/NotificationStor
 import type { AttachmentNotifications } from "../../features/notifications/AttachmentNotifications";
 import { publishPaneResizeResult, publishSessionView, registerAttachmentControl } from "../../features/attachment/componentActions";
 
-const mocks = vi.hoisted(() => ({ request: vi.fn(), zoom: vi.fn(), resize: vi.fn(), divider: vi.fn(), mount: vi.fn(), unmount: vi.fn(), connect: vi.fn(), reconnect: vi.fn(), detach: vi.fn(), input: vi.fn(), attachment_state: null as AttachmentViewState | null, mounted_inputs: [] as ((data: Uint8Array) => void)[] }));
+const mocks = vi.hoisted(() => ({ request: vi.fn(), zoom: vi.fn(), resize: vi.fn(), divider: vi.fn(), mount: vi.fn(), unmount: vi.fn(), connect: vi.fn(), reconnect: vi.fn(), detach: vi.fn(), input: vi.fn(), observe_output: vi.fn<(callback?: () => void) => void>(), attachment_state: null as AttachmentViewState | null, mounted_inputs: [] as ((data: Uint8Array) => void)[] }));
 const secondary_renderer = vi.hoisted(() => {
   const status = { total: 0, current: 0, searching: false };
   const latest = { above_latest: false, new_output: false };
@@ -33,11 +33,16 @@ const secondary_renderer = vi.hoisted(() => {
   };
 });
 vi.mock("../../lib/tauri", () => ({ sessionView: mocks.request }));
-vi.mock("../../features/attachment/useAttachment", () => ({ useAttachment: () => ({
-  state: mocks.attachment_state ?? { phase: "attached", applied_sequence: "0", input_lease: { owned_by_client: true } },
-  has_cached_content: true, reconnectOnInteraction: vi.fn(),
-  connect: mocks.connect, reconnect: mocks.reconnect, detach: mocks.detach, handleInput: mocks.input, toggleInputLease: vi.fn(), toggleResizeWithWindow: vi.fn(),
-}) }));
+vi.mock("../../features/attachment/useAttachment", () => ({
+  useAttachment: (_renderer: unknown, _view_resize: boolean, on_live_output?: () => void) => {
+    mocks.observe_output(on_live_output);
+    return {
+      state: mocks.attachment_state ?? { phase: "attached", applied_sequence: "0", input_lease: { owned_by_client: true } },
+      has_cached_content: true, reconnectOnInteraction: vi.fn(),
+      connect: mocks.connect, reconnect: mocks.reconnect, detach: mocks.detach, handleInput: mocks.input, toggleInputLease: vi.fn(), toggleResizeWithWindow: vi.fn(),
+    };
+  },
+}));
 vi.mock("./TerminalSurface", async () => {
   const { useEffect } = await import("react");
   const renderer = secondary_renderer;
@@ -741,21 +746,25 @@ describe("session compositor", () => {
     expect(stop).toHaveBeenCalled();
   });
 
-  it("keeps split pane channels mounted while another opened session is selected", async () => {
+  it("keeps split pane channels mounted and reports their output to the owning tab after switching", async () => {
     const other = { ...session, session_id: "other", terminal_id: "other-a", view_id: "other-view" };
     const other_view = { ...initial, session_id: "other", view_id: "other-view", panes: [{ ...initial.panes[0], terminal_id: "other-a" }], terminals: [terminal("other-a")] };
     mocks.request.mockImplementation((_target, action) => Promise.resolve(action.session_id === "other" ? other_view : split));
     const open_session_keys = new Set([sessionKey(session), sessionKey(other)]);
-    const mounted = render(<SessionViewSurface {...props()} open_session_keys={open_session_keys} />);
+    const on_live_output = vi.fn();
+    const actions = { ...props(), on_live_output };
+    const mounted = render(<SessionViewSurface {...actions} open_session_keys={open_session_keys} />);
     await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(1));
-    mounted.rerender(<SessionViewSurface {...props()} session={other} open_session_keys={open_session_keys} />);
+    mounted.rerender(<SessionViewSurface {...actions} session={other} open_session_keys={open_session_keys} />);
     await waitFor(() => expect(mocks.request).toHaveBeenCalledWith(other.target, { kind: "get", session_id: "other" }));
     expect(mocks.detach).not.toHaveBeenCalled();
-    mounted.rerender(<SessionViewSurface {...props()} open_session_keys={open_session_keys} />);
+    mocks.observe_output.mock.lastCall![0]!();
+    expect(on_live_output).toHaveBeenCalledExactlyOnceWith(sessionKey(session));
+    mounted.rerender(<SessionViewSurface {...actions} open_session_keys={open_session_keys} />);
     await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
     expect(mocks.connect).toHaveBeenCalledTimes(1);
     expect(mocks.detach).not.toHaveBeenCalled();
-    mounted.rerender(<SessionViewSurface {...props()} session={other} open_session_keys={new Set([sessionKey(other)])} />);
+    mounted.rerender(<SessionViewSurface {...actions} session={other} open_session_keys={new Set([sessionKey(other)])} />);
     await waitFor(() => expect(mocks.detach).toHaveBeenCalled());
   });
 

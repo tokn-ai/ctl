@@ -3,12 +3,13 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AttachmentViewState, SessionSummary, ShellStateSummary, ViewLayout } from "../../lib/types";
+import type { AttachmentViewState, SessionSummary, ShellStateSummary, TaskTab, ViewLayout } from "../../lib/types";
 import { initialAttachmentState } from "../../features/attachment/attachmentState";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { reorderTab, type TabPlacement } from "../../features/tabs/tabState";
 import { sessionKey } from "../../features/targets/targets";
 import { hostIdColor } from "../../features/workspace/hostColor";
+import { workspaceTabKey } from "../../features/workspace/workspaceModel";
 import { TerminalTabs } from "./TerminalTabs";
 import { WorkspaceTabs } from "./WorkspaceTabs";
 
@@ -252,6 +253,57 @@ describe("WorkspaceTabs session actions", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     expect(execute_command).not.toHaveBeenCalled();
   });
+});
+
+it("marks unseen output on the exact shell and task tabs without announcing it live", () => {
+  const local = session("shell");
+  const remote: SessionSummary = {
+    ...local,
+    target: { kind: "ssh", host_id: "builder", host_name: "Builder", destination: "builder" },
+  };
+  const task: TaskTab = { kind: "task", host_id: "local", task_id: "build" };
+  function strip(unseen_output_keys: ReadonlySet<string>) {
+    return <WorkspaceTabs
+      tabs={[local, remote]}
+      attachment_states={new Map()}
+      shellStates={new Map([[sessionKey(remote), shellState()]])}
+      unseen_output_keys={unseen_output_keys}
+      activeSessionKey={sessionKey(local)}
+      hosts={[]}
+      tasks={[]}
+      task_tabs={[task]}
+      sidebar_visible
+      palette_shortcut_label=""
+      switch_tab_shortcut_label=""
+      can_switch_tab
+      canCreate
+      on_toggle_sidebar={vi.fn()}
+      on_open_task={vi.fn()}
+      on_close_task={vi.fn()}
+      execute_command={vi.fn()}
+      on_reorder={vi.fn()}
+    />;
+  }
+
+  const mounted = render(strip(new Set([sessionKey(remote), workspaceTabKey(task)])));
+  const local_tab = screen.getByRole("tab", { name: "shell on local", selected: true });
+  const remote_tab = screen.getByRole("tab", { name: "shell on Builder", selected: false });
+  const task_tab = screen.getByRole("tab", { name: "Saved task on Local", selected: false });
+  expect(local_tab.parentElement?.hasAttribute("data-unseen-output")).toBe(false);
+  expect(remote_tab.parentElement?.hasAttribute("data-unseen-output")).toBe(true);
+  expect(remote_tab.getAttribute("aria-description")).toContain("Saved · Unseen output · /workspace — cargo test");
+  expect(remote_tab.getAttribute("title")).toContain("Unseen output");
+  expect(task_tab.parentElement?.hasAttribute("data-unseen-output")).toBe(true);
+  expect(task_tab.getAttribute("aria-description")).toContain("Unseen output");
+  expect(task_tab.querySelector(".task-state-dot")).not.toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("");
+
+  mounted.rerender(strip(new Set()));
+  expect(screen.getByRole("tab", { name: "shell on Builder" })).toBe(remote_tab);
+  expect(remote_tab.parentElement?.hasAttribute("data-unseen-output")).toBe(false);
+  expect(remote_tab.getAttribute("aria-description")).not.toContain("Unseen output");
+  expect(task_tab.parentElement?.hasAttribute("data-unseen-output")).toBe(false);
+  expect(task_tab.getAttribute("aria-description")).not.toContain("Unseen output");
 });
 
 describe("tab reordering", () => {

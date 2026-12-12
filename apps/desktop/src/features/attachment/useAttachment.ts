@@ -117,12 +117,18 @@ export interface AttachmentActions {
   requestResizeControl(acquire: boolean): Promise<void>;
 }
 
-export function useAttachment(renderer: AttachmentRenderer | null, view_resize = false): AttachmentActions {
+export function useAttachment(
+  renderer: AttachmentRenderer | null,
+  view_resize = false,
+  on_live_output?: () => void,
+): AttachmentActions {
   const statistics = useTerminalStatisticsStore();
   const [statistics_id] = useState(() => Symbol("terminal attachment"));
   const prepareManualReconnect = useManualReconnect();
   const view_resize_ref = useRef(view_resize);
   view_resize_ref.current = view_resize;
+  const onLiveOutputRef = useRef(on_live_output);
+  onLiveOutputRef.current = on_live_output;
   const [state, publishState] = useState(INITIAL_STATE);
   const [manualReconnectPending, setManualReconnectPending] = useState(false);
   const connection_attempt = useRef(0);
@@ -158,6 +164,7 @@ export function useAttachment(renderer: AttachmentRenderer | null, view_resize =
   const generationRef = useRef(0);
   const eventTailRef = useRef(Promise.resolve());
   const appliedSequenceRef = useRef<string | null>(null);
+  const initialOutputEndRef = useRef<string | null>(null);
   const historySnapshotRef = useRef<{ snapshot_id: string | null; truncated: boolean; received: boolean } | null>(null);
   const pendingShellStateRef = useRef<ShellStateSummary | null>(null);
   const inputLeaseOwnedRef = useRef(false);
@@ -601,10 +608,21 @@ export function useAttachment(renderer: AttachmentRenderer | null, view_resize =
           }).catch(historyFailed);
           break;
         }
-        case "output":
-          await renderer.write(decodeBase64(event.data_base64), event.sequence_end, event.sequence_start);
+        case "output": {
+          const data = decodeBase64(event.data_base64);
+          await renderer.write(data, event.sequence_end, event.sequence_start);
           if (!isCurrent()) {
             return;
+          }
+          const notify = onLiveOutputRef.current;
+          if (notify && data.length > 0 && !sequenceAtLeast(initialOutputEndRef.current, event.sequence_end)) {
+            // Ordered output stays past the initial snapshot once caught up.
+            initialOutputEndRef.current = null;
+            try {
+              notify();
+            } catch {
+              // A tab indicator cannot interrupt output acknowledgements.
+            }
           }
           await acknowledge(event.attachment_id, event.event_id);
           if (!isCurrent()) {
@@ -612,6 +630,7 @@ export function useAttachment(renderer: AttachmentRenderer | null, view_resize =
           }
           publishAppliedSequence(event.sequence_end);
           break;
+        }
         case "pty_geometry_changed": {
           const history_interrupted = stateRef.current.history_loading && historySnapshotRef.current !== null;
           cancelPendingHistory();
@@ -952,6 +971,9 @@ export function useAttachment(renderer: AttachmentRenderer | null, view_resize =
           }
           appliedSequenceRef.current = null;
         }
+        // The attach snapshot and its journal head are captured together.
+        // Buffered output through that head is raw replay, including on resume.
+        initialOutputEndRef.current = result.attached.session.next_sequence;
         activeAttachmentRef.current = result.attached.attachment_id;
         unclaimed_attachment_id = null;
         closeChannelRef.current = result.close;

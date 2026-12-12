@@ -20,6 +20,7 @@
 }
 
 .terminal-tab {
+  --tab-close-width: 25px;
   position: relative;
   display: flex;
   min-width: 148px;
@@ -36,6 +37,19 @@
   color: var(--text);
   border-color: var(--accent);
   background: var(--selection);
+}
+
+.terminal-tab[data-unseen-output]::before {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 8px;
+  inset-inline-end: calc(var(--tab-close-width) - 2px);
+  inline-size: 6px;
+  block-size: 6px;
+  pointer-events: none;
+  border: 3px solid var(--accent-strong);
+  border-radius: 50%;
+  content: "";
 }
 
 .terminal-tab-list[data-reorderable] .terminal-tab-select {
@@ -183,8 +197,8 @@
 }
 
 .terminal-tab-close {
-  width: 25px;
-  flex: 0 0 25px;
+  width: var(--tab-close-width);
+  flex: 0 0 var(--tab-close-width);
   border-radius: 0 4px 4px 0;
 }
 

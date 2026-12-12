@@ -31,6 +31,7 @@ interface TerminalTabsProps {
   shellStates: ReadonlyMap<string, ShellStateSummary>;
   session_layouts?: ReadonlyMap<string, ViewLayout>;
   host_colors?: Readonly<Record<string, string>>;
+  unseen_output_keys?: ReadonlySet<string>;
   activeSessionKey: string | null;
   canCreate: boolean;
   onSelect(session: SessionSummary): void;
@@ -48,6 +49,7 @@ interface WorkspaceTabProps {
   host_label?: string;
   host_color: string;
   status_label: string;
+  unseen_output?: boolean;
   attachment_status?: ReturnType<typeof terminalTabStatus>["kind"];
   description?: string;
   directory?: string | null;
@@ -66,18 +68,20 @@ interface WorkspaceTabProps {
 }
 
 function WorkspaceTab({
-  tab_key, active, title, host, host_label, host_color, status_label, attachment_status, description, directory, title_context,
+  tab_key, active, title, host, host_label, host_color, status_label, unseen_output, attachment_status, description, directory, title_context,
   close_label, close_hint, icon, children,
   on_select, on_close, on_actions, actions_open, reorderable, dragging, drop_placement,
 }: WorkspaceTabProps) {
   const { t } = useLocale();
   const hint = t("tabs.title", { title, host });
+  const output_status = unseen_output ? t("tabs.unseen_output") : null;
   return (
     <div
       className={`terminal-tab ${active ? "active" : ""}`}
       data-tab-key={tab_key}
       data-dragging={dragging || undefined}
       data-drop-placement={drop_placement}
+      data-unseen-output={unseen_output || undefined}
       style={{ "--host-color": host_color } as CSSProperties}
     >
       <button
@@ -86,12 +90,12 @@ function WorkspaceTab({
         role="tab"
         aria-selected={active}
         aria-label={t("tabs.select_label", { title, host })}
-        aria-description={[description, status_label, title_context].filter(Boolean).join(" · ")}
+        aria-description={[description, status_label, output_status, title_context].filter(Boolean).join(" · ")}
         aria-haspopup={on_actions ? "menu" : undefined}
         aria-expanded={on_actions ? actions_open : undefined}
         aria-keyshortcuts={reorderable ? "Shift+F10 Shift+ArrowLeft Shift+ArrowRight" : on_actions ? "Shift+F10" : undefined}
         data-attachment-status={attachment_status}
-        title={title_context ? `${hint}\n${title_context}` : hint}
+        title={[hint, title_context, output_status].filter(Boolean).join("\n")}
         onClick={on_select}
         onContextMenu={on_actions ? (event) => {
           event.preventDefault();
@@ -350,6 +354,7 @@ export function TerminalTabs({
   shellStates,
   session_layouts,
   host_colors = {},
+  unseen_output_keys,
   activeSessionKey,
   canCreate,
   onSelect,
@@ -421,6 +426,7 @@ export function TerminalTabs({
           host_label={tab.target.kind === "local" ? t("shell.local") : undefined}
           host_color={hostColor(tab.target, host_colors[host_id])}
           status_label={t(status.label_id)}
+          unseen_output={unseen_output_keys?.has(key)}
           attachment_status={status.kind}
           description={sessionIconLabel(shell_state?.shell_type, layout, locale)}
           directory={directory}
@@ -466,6 +472,7 @@ export function TerminalTabs({
           host={tab.host}
           host_color={hostIdColor(host_id, host_colors[host_id])}
           status_label={t(`tasks.state_${tab.status}`)}
+          unseen_output={unseen_output_keys?.has(tab.tab_key)}
           close_label={t("tabs.close", { name: tab.title })}
           close_hint={t("tabs.close_task_hint")}
           icon={<span className={`task-state-dot ${tab.status}`} aria-hidden="true" />}

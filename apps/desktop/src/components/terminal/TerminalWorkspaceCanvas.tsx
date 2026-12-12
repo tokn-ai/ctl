@@ -28,6 +28,7 @@ interface TerminalWorkspaceCanvasProps {
   controls_container: SurfaceProps["controls_container"];
   prefix_settings: NonNullable<SurfaceProps["prefix_settings"]>;
   on_view: NonNullable<SurfaceProps["on_view"]>;
+  on_live_output?: SurfaceProps["on_live_output"];
   on_pane_commands: NonNullable<SurfaceProps["on_pane_commands"]>;
   on_command(id: string, args?: CommandArguments): void;
   on_promoted: SurfaceProps["on_promoted"];
@@ -39,7 +40,7 @@ interface TerminalWorkspaceCanvasProps {
 export function TerminalWorkspaceCanvas({
   hidden, interactions_blocked, input_blocked, shortcuts_ready, task_workspace, active_tab,
   selected_session_key, focus_request, attachment, renderer, controls_container, prefix_settings, on_view, on_pane_commands,
-  on_command, on_promoted, on_dismiss, on_input, on_ready,
+  on_command, on_promoted, on_dismiss, on_input, on_ready, on_live_output,
 }: TerminalWorkspaceCanvasProps) {
   const { t } = useLocale();
   const { active, activeTask: active_task } = task_workspace;
@@ -85,6 +86,7 @@ export function TerminalWorkspaceCanvas({
         pane_visible={!hidden && !pane_hidden}
         on_command={on_command}
         on_pane_commands={on_pane_commands}
+        on_live_output={on_live_output}
         on_view={on_view}
         open_session_keys={attachment.session_keys}
         session={session}

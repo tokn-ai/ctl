@@ -43,6 +43,10 @@ type SurfaceProps = ComponentProps<typeof TerminalSurface>;
 const noLatestOutputSubscription = () => () => {};
 const atLatestOutput = () => AT_LATEST_OUTPUT;
 
+function focusMovedFrom(source: Element | null) {
+  return document.activeElement !== source && document.activeElement !== document.body;
+}
+
 function focusPaneInput(pane: HTMLElement | undefined, { resume = true, reveal = false } = {}) {
   if (!pane?.isConnected || pane.closest("[hidden], [inert]") || pane.style.visibility === "hidden") return;
   if (reveal) pane.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -105,7 +109,7 @@ export function SessionViewSurface({
   }, [renderer, viewport]);
   const canvas_element = useRef<HTMLDivElement>(null);
   const primary_element = useRef<HTMLDivElement>(null);
-  const handled_focus = useRef<PaneFocusRequest | null>(null);
+  const pending_focus = useRef<{ request: PaneFocusRequest; source: Element | null } | null>(null);
   const pane_elements = useRef(new Map<string, HTMLDivElement>());
   const [pane_renderers, setPaneRenderers] = useState(new Map<string, XtermRenderer>());
   const registerPaneRenderer = useCallback((pane_key: string, owner: XtermRenderer) => {
@@ -365,20 +369,29 @@ export function SessionViewSurface({
     return () => cancelAnimationFrame(frame);
   }, [active_zoom, key]);
 
+  // A layout refresh can reschedule the frame. Keep the focus origin from the
+  // original request so a newer tab or sidebar selection still takes priority.
+  useLayoutEffect(() => {
+    pending_focus.current = focus_request ? { request: focus_request, source: document.activeElement } : null;
+  }, [focus_request]);
+
   useEffect(() => {
-    if (!focus_request || handled_focus.current === focus_request || focus_request.session_key !== selected_key || focus_request.session_key !== key || !input_enabled) return;
+    const pending = pending_focus.current;
+    if (!focus_request || pending?.request !== focus_request || focus_request.session_key !== selected_key || focus_request.session_key !== key || !input_enabled) return;
     const resume = "active_pane" in focus_request;
     const terminal_id = resume ? focused : focus_request.terminal_id ?? active_zoom ?? primary_id;
     const view_known = observed_view !== null || (!connected && current_view !== null);
     const target_missing = view_known && !current_view?.panes.some((pane) => pane.terminal_id === terminal_id);
     // Wait for both the visible pane refs and notification-center focus restoration.
     const frame = requestAnimationFrame(() => {
+      if (pending_focus.current !== pending) return;
       const canvas = canvas_element.current;
       if (!canvas || canvas.closest("[hidden], [inert]")) return;
       const pane = terminal_id ? pane_elements.current.get(terminal_id) : primary_element.current;
       // A background view refresh may supply a pane that hasn't mounted yet.
       if (!pane && terminal_id !== primary_id && terminal_id !== takeover_id && !target_missing) return;
-      handled_focus.current = focus_request;
+      pending_focus.current = null;
+      if (resume && focusMovedFrom(pending.source)) return;
       if (!pane || pane.hidden || pane.style.visibility === "hidden") {
         canvas.focus({ preventScroll: true });
         return;
@@ -468,7 +481,7 @@ export function SessionViewSurface({
     // anyone who has already moved to a different control.
     focus_frame.current = requestAnimationFrame(() => {
       focus_frame.current = null;
-      if (document.activeElement !== source && document.activeElement !== document.body) return;
+      if (focusMovedFrom(source)) return;
       if (view_ref.current?.view_id !== current_view?.view_id || pane !== pane_elements.current.get(terminal_id)) return;
       focusPaneInput(pane, { reveal: terminal_id !== focused });
     });

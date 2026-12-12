@@ -504,6 +504,19 @@ describe("pane focus across open sessions", () => {
     expect(second.closest(".view-pane")?.getAttribute("data-active")).toBe("true");
   });
 
+  it("respects newer tab focus while a pending resume waits for a refreshed layout", async () => {
+    const { tab, second, restore } = await switchAway();
+    act(() => tab.blur());
+    const request = resume();
+    restore(request);
+    act(() => tab.focus());
+    restore(request, { ...split, revision: "3" });
+    await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(document.activeElement).toBe(tab);
+    restore(resume());
+    await waitFor(() => expect(document.activeElement).toBe(second));
+  });
+
   it("honors an explicit notification target over the remembered split", async () => {
     const { second, restore } = await switchAway();
     restore({ session_key: sessionKey(session), terminal_id: "a" });

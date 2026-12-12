@@ -471,7 +471,6 @@
   "sidebar.agent": "Agent {version}",
   "sidebar.archives": "Archives",
   "sidebar.archives_label": "Archived sessions",
-  "sidebar.attach": "Attach session",
   "sidebar.bundle": "Bundle: {bundle}",
   "sidebar.choose_host": "Choose host to connect",
   "sidebar.connect_host": "Connect host",

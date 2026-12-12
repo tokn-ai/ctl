@@ -1,12 +1,12 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { Icon } from "../ui/Icon";
+import { SessionListHeader, type SessionListActions } from "./SessionListHeader";
 import { handleSessionFilterKeys, SessionFilter } from "./SessionFilter";
 import { useSessionListScroll } from "./useSessionListScroll";
 import "./SessionListFrame.css";
 
 interface Props {
-  actions: ReactNode;
+  actions: SessionListActions;
   children: ReactNode;
   query: string;
   compact: boolean;
@@ -69,7 +69,6 @@ export function SessionListFrame({ actions, children, query, selected_key, activ
     else trigger.current?.focus();
   }
 
-  const label = t("sidebar.search");
   const reveal_label = t(reveal?.clear_filter ? "sidebar.reveal_filtered" : "sidebar.reveal");
   return (
     <aside className="session-sidebar" aria-label={t("sidebar.sessions_panel")} onKeyDown={(event) => handleSessionFilterKeys(event, {
@@ -77,62 +76,33 @@ export function SessionListFrame({ actions, children, query, selected_key, activ
       focus_search: beginSearch, dismiss: close,
     })}>
       <div className="sidebar-connections">
-        <header className="sidebar-header">
-          <strong>{t("sidebar.hosts")}</strong>
-          <div className="sidebar-header-actions">
-            <button
-              type="button"
-              className="icon-button session-reveal-active"
-              aria-label={reveal_label}
-              title={reveal_label}
-              aria-controls={list_id}
-              disabled={!reveal}
-              onClick={() => {
-                search_origin.current = null;
-                if (reveal?.clear_filter) {
-                  setOpen(false);
-                  change("");
-                }
-                reveal?.expand();
-                requestFocus({ kind: "active" });
-              }}
-            >
-              <Icon name="locate" />
-            </button>
-            <button
-              ref={trigger}
-              className="icon-button session-filter-trigger"
-              type="button"
-              aria-label={label}
-              aria-keyshortcuts="/"
-              title={t("tabs.switcher_shortcut", { title: label, shortcut: "/" })}
-              aria-expanded={open}
-              onClick={() => {
-                search_origin.current = null;
-                if (open) close();
-                else setOpen(true);
-              }}
-            >
-              <Icon name="search" />
-            </button>
-            <button
-              type="button"
-              className="icon-button session-density-toggle"
-              aria-label={t("sidebar.compact")}
-              aria-pressed={compact}
-              aria-controls={list_id}
-              disabled={filtering}
-              title={t(filtering ? "sidebar.compact_filter" : "sidebar.compact")}
-              onClick={() => {
-                rememberVisibleRow();
-                on_compact(!compact);
-              }}
-            >
-              <Icon name="compact_rows" />
-            </button>
-            {actions}
-          </div>
-        </header>
+        <SessionListHeader
+          actions={actions}
+          list_id={list_id}
+          search_trigger={trigger}
+          search_open={open}
+          on_search={() => {
+            search_origin.current = null;
+            if (open) close();
+            else setOpen(true);
+          }}
+          reveal_label={reveal_label}
+          on_reveal={reveal && (() => {
+            search_origin.current = null;
+            if (reveal.clear_filter) {
+              setOpen(false);
+              change("");
+            }
+            reveal.expand();
+            requestFocus({ kind: "active" });
+          })}
+          compact={compact}
+          filtering={filtering}
+          on_compact={() => {
+            rememberVisibleRow();
+            on_compact(!compact);
+          }}
+        />
         {open && (
           <SessionFilter input_ref={search} list_id={list_id} label={t("sidebar.filter")}
             auto_focus query={query} on_query={change} />

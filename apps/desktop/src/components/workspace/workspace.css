@@ -189,19 +189,6 @@
   background: var(--surface-3);
 }
 
-.sidebar-header-actions > .control-popover > button {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  color: var(--muted);
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  cursor: pointer;
-}
-
 .vpn-activity-indicator,
 .task-activity-dot {
   position: absolute;

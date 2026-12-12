@@ -335,9 +335,9 @@ hover shows the exact observation time. Startup
 restores those entries as unverified and automatically connects the selected
 local tab. Remote terminal tabs stay disconnected until explicitly opened; **Connect
 host** resumes that host's selected tab, or its first open tab if another host
-was selected. No daemon inventory is discovered automatically. Use **Attach session** in the sidebar **+** menu, or **Add existing session**
-in the command palette, to discover one host's
-inventory and explicitly remember sessions without attaching. **Refresh Known
+was selected. Choose **Add existing session** from the **…** menu beside Hosts
+or from the command palette to list sessions on one host. Adding a session
+remembers it in the sidebar without opening a tab. **Refresh Known
 Sessions** inspects only remembered IDs; it does not adopt other apps' sessions.
 **New shell** and **Add existing session** authenticate the selected SSH host
 before creating or discovering sessions, reusing its connection when available.
@@ -691,9 +691,12 @@ unchanged. Selecting a task opens its existing task detail tab. **Ports**
 and **VPN** in the left icon rail open connection tools; **Sessions** returns to
 the host tree. Every rail icon has a tooltip and accessible name. The rail's
 **Settings** menu contains labeled entries for credentials, shortcuts, and About.
-The **+** beside Hosts offers New shell, Attach session, Add host, Connect host,
-and Archives. The **+** on an individual host opens the folder picker for that
-host. Escape returns to the same button. The **…** menu on a remote host offers
+**New shell** beside Hosts opens the host chooser. The **+** on an individual
+host goes directly to its folder picker. Escape returns to the same button.
+The **…** beside Hosts opens session and host commands, including **Add existing
+session**, **Archived sessions**, **Add host**, and **Connect host**. Use the
+same menu to show the active session, refresh sessions, or toggle compact rows.
+The **…** menu on a remote host offers
 Connect or Disconnect, Port forwarding, and Host settings. Right-click a host
 name or focus it and press Shift+F10 to open the same menu.
 

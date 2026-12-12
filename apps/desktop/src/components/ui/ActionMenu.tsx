@@ -16,7 +16,7 @@ interface ActionMenuProps {
 }
 
 function enabledItems(menu: HTMLElement) {
-  return [...menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:enabled')];
+  return [...menu.querySelectorAll<HTMLButtonElement>('button:is([role="menuitem"], [role="menuitemcheckbox"]):enabled')];
 }
 
 /** Keep menus on screen, including actions for the last visible row. */

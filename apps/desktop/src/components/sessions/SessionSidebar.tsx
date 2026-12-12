@@ -1,5 +1,4 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { ControlPopover } from "../ui/ControlPopover";
 import { useId, useMemo, useRef, useState } from "react";
 import { Icon } from "../ui/Icon";
 import { SearchLabel } from "../ui/SearchLabel";
@@ -186,25 +185,10 @@ export function SessionSidebar({
         setQuery(value);
         if (filteredCollapsed.size) setFilteredCollapsed(new Set());
       }}
-      actions={<>
-        <ControlPopover label={t("sidebar.manage_sessions")} trigger_content={<Icon name="plus" />} placement="below" close_on_select>
-          <button type="button" onClick={() => onNewShell()} disabled={creating}><Icon name="terminal" />{t("sidebar.new_shell")}</button>
-          <button type="button" onClick={onAddExisting} aria-label={t("sidebar.add_existing")}><Icon name="plug" />{t("sidebar.attach")}</button>
-          <button type="button" onClick={onAddHost}><Icon name="server" />{t("sidebar.add_host")}</button>
-          {onChooseHost && <button type="button" onClick={onChooseHost} aria-label={t("sidebar.choose_host")}><Icon name="plug" />{t("sidebar.connect_host")}</button>}
-          {on_archives && <button type="button" onClick={on_archives} aria-label={t("sidebar.archives_label")}><Icon name="archive" />{t("sidebar.archives")}</button>}
-        </ControlPopover>
-        <button
-          className="icon-button"
-          type="button"
-          onClick={onRefresh}
-          disabled={loading}
-          aria-label={t("sidebar.refresh")}
-          title={t("sidebar.refresh")}
-        >
-          <Icon name="refresh" />
-        </button>
-      </>}
+      actions={{
+        creating, loading, new_shell: onNewShell, add_existing: onAddExisting, archives: on_archives,
+        add_host: onAddHost, choose_host: onChooseHost, refresh: onRefresh,
+      }}
     >
       {list_error ? <InlineFeedback action={{ label: t("sidebar.retry_sessions"), on_click: on_retry ?? onRefresh, disabled: loading }}>
         {t("sidebar.refresh_failed", { detail: list_error, cached: String(sessions.length > 0) })}

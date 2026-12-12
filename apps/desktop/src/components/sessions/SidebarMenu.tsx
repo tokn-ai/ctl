@@ -35,6 +35,9 @@ export interface MenuAction {
   detail?: string;
   tooltip?: string;
   disabled?: boolean;
+  checked?: boolean;
+  controls?: string;
+  separator?: boolean;
   danger?: boolean;
   run(): void;
 }
@@ -68,8 +71,9 @@ export function SidebarMenu({ menu, label, actions }: Props) {
       <ActionMenu id={id} label={label} class_name="session-menu" trigger={trigger}
         anchor={trigger.closest<HTMLElement>(".host-group-header, .session-row")} align="end" on_close={dismiss}>
         {actions().map((action) => <Fragment key={action.title}>
-          {action.danger && <div role="separator" />}
-          <button type="button" role="menuitem" tabIndex={-1}
+          {(action.separator || action.danger) && <div role="separator" />}
+          <button type="button" role={action.checked === undefined ? "menuitem" : "menuitemcheckbox"} tabIndex={-1}
+            aria-checked={action.checked} aria-controls={action.controls}
             aria-label={action.label ?? action.title} aria-description={action.detail}
             title={action.tooltip} disabled={action.disabled} data-danger={action.danger || undefined}
             onClick={() => {
@@ -80,6 +84,7 @@ export function SidebarMenu({ menu, label, actions }: Props) {
           >
             <Icon name={action.icon} size={15} />
             <span>{action.title}{action.detail && <small>{action.detail}</small>}</span>
+            {action.checked && <Icon class_name="menu-check" name="check" size={15} />}
           </button>
         </Fragment>)}
       </ActionMenu>,

@@ -471,7 +471,6 @@
   "sidebar.agent": "代理 {version}",
   "sidebar.archives": "归档",
   "sidebar.archives_label": "已归档的会话",
-  "sidebar.attach": "连接会话",
   "sidebar.bundle": "组件包：{bundle}",
   "sidebar.choose_host": "选择要连接的主机",
   "sidebar.connect_host": "连接主机",

@@ -361,6 +361,7 @@ function TerminalWorkbench() {
   } | null>(null);
   const [addHostOpen, setAddHostOpen] = useState(false);
   const openAddHost = () => {
+    if (!paletteOpen) rememberQuickNavigationOrigin();
     void workspace.refreshHostDiscovery();
     setAddHostOpen(true);
   };
@@ -1568,7 +1569,10 @@ function TerminalWorkbench() {
       },
       showAddHost: openAddHost,
       showAddRoutedHost: openAddHost,
-      showAddExistingSession: () => setImportOpen(true),
+      showAddExistingSession: () => {
+        if (!paletteOpen) rememberQuickNavigationOrigin();
+        setImportOpen(true);
+      },
       forgetSession: (session) => requestSessionAction("remove", session),
       showNewShell: (target) => {
         if (!daemonRestartBlocksInteractions()) {
@@ -2662,7 +2666,10 @@ function TerminalWorkbench() {
               return save;
             }}
             onRetrySave={() => persistWorkspace(true)}
-            onClose={() => setImportOpen(false)}
+            onClose={() => {
+              setImportOpen(false);
+              restoreQuickNavigationOrigin();
+            }}
           />
         ) : pending_rename ? (
           <RenameSessionDialog
@@ -2714,7 +2721,10 @@ function TerminalWorkbench() {
             vpn_loading={!vpn.catalog_loaded && vpn.catalog_loading}
             vpn_error={vpn.catalog_error ?? vpn.status_error}
             onSaveNewHost={saveNewHost}
-            onClose={() => setAddHostOpen(false)}
+            onClose={() => {
+              setAddHostOpen(false);
+              restoreQuickNavigationOrigin();
+            }}
           />
         ) : methodDraft && methodNameOpen ? (
           <QuickInput

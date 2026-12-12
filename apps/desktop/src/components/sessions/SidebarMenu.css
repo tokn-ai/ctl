@@ -25,6 +25,10 @@
   color: inherit;
 }
 
+.session-menu .menu-check {
+  margin-inline-start: auto;
+}
+
 .session-menu small {
   display: block;
   margin-top: 2px;

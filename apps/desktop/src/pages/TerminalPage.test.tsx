@@ -462,11 +462,15 @@ function interactiveTaskWorkspace() {
 }
 
 function sidebarAction(name: string): HTMLElement {
-  const menu = ["Credentials", "About ctmux", "Configure Keyboard Shortcuts"].includes(name) ? "Settings" : "Add or manage sessions";
-  if (!screen.queryByRole("button", { name })) {
-    flushSync(() => fireEvent.click(screen.getByRole("button", { name: menu })));
+  if (["Credentials", "About ctmux", "Configure Keyboard Shortcuts"].includes(name)) {
+    flushSync(() => fireEvent.click(screen.getByRole("button", { name: "Settings" })));
+    return screen.getByRole("button", { name });
   }
-  return screen.getByRole("button", { name });
+  const sidebar = within(screen.getByRole("complementary", { name: "ctmux sessions" }));
+  if (name === "New shell") return sidebar.getByRole("button", { name });
+  const menu = "Add or manage sessions";
+  flushSync(() => fireEvent.click(sidebar.getByRole("button", { name: menu })));
+  return within(screen.getByRole("menu", { name: menu })).getByRole("menuitem", { name });
 }
 
 async function findSidebarAction(name: string): Promise<HTMLElement> {
@@ -2159,6 +2163,26 @@ describe("workspace-backed terminal page", () => {
     expect(api.killSession).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["New shell", "New shell — Choose a host"],
+    ["Add existing session", "Add existing session — host"],
+    ["Add host", "Add host · 1/4"],
+    ["Choose host to connect", "Connect host"],
+  ])("returns focus to the Hosts heading after cancelling %s", async (action, title) => {
+    render(<TerminalPage />);
+    const control = await findSidebarAction(action);
+    const trigger = action === "New shell" ? control : screen.getByRole("button", { name: "Add or manage sessions" });
+    fireEvent.click(control);
+    const dialog = await screen.findByRole("dialog", { name: title });
+    expect(screen.queryByRole("menu", { name: "Add or manage sessions" })).toBeNull();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+  });
+
   it.each(["test", "local"])("restores the New shell button on %s after Escape without contacting a host", async (host) => {
     render(<TerminalPage />);
     const button = await screen.findByRole("button", { name: `New shell on ${host}` });
@@ -2756,9 +2780,13 @@ describe("workspace-backed terminal page", () => {
       error: null,
     }]);
     render(<TerminalPage />);
-    await screen.findByRole("button", { name: "Connect host" });
-    fireEvent.click(sidebarAction(action));
-    if (action !== "Connect host") fireEvent.click(screen.getByRole("option", { name: "test" }));
+    const connect = await screen.findByRole("button", { name: "Connect host" });
+    if (action === "Connect host") {
+      fireEvent.click(connect);
+    } else {
+      fireEvent.click(sidebarAction(action));
+      fireEvent.click(screen.getByRole("option", { name: "test" }));
+    }
     if (action === "New shell") fireEvent.click(screen.getByRole("button", { name: "Create shell" }));
 
     if (action === "Add existing session") {
@@ -3827,7 +3855,7 @@ describe("workspace-backed terminal page", () => {
     // Manual refresh must bypass the greeting cache even when discovery and
     // configured routes are unchanged.
     api.sshReachability.mockResolvedValue({ state: "available", reason: null, message: null });
-    fireEvent.click(screen.getByRole("button", { name: "Refresh sessions" }));
+    fireEvent.click(sidebarAction("Refresh sessions"));
     expect(await screen.findByRole("status", { name: "Host connection for unused: SSH available" })).toBeTruthy();
     expect(api.sshReachability).toHaveBeenCalledTimes(2);
     expect(api.probeSshHost).not.toHaveBeenCalled();
@@ -3898,7 +3926,7 @@ describe("workspace-backed terminal page", () => {
     expect(api.killSession).not.toHaveBeenCalled();
     expect(api.forgetSshCredentials).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh sessions" }));
+    fireEvent.click(sidebarAction("Refresh sessions"));
     fireEvent.click(screen.getByRole("button", { name: "~/work — remembered" }));
     fireEvent.click(screen.getByRole("button", { name: "Ports" }));
     await screen.findByText("Host disconnected. Connect this host to resume forwarding.");
@@ -4100,8 +4128,7 @@ describe("workspace-backed terminal page", () => {
     Object.assign(attachment.state, { phase: "disconnected", session: observed });
     rerender(<TerminalPage />);
     api.inspectKnownSessions.mockRejectedValueOnce(new Error("Remote connection unavailable"));
-    const refresh = screen.getByRole("button", { name: "Refresh sessions" });
-    fireEvent.click(refresh);
+    fireEvent.click(sidebarAction("Refresh sessions"));
     const sidebar = screen.getByRole("complementary", { name: "ctmux sessions" });
     await within(sidebar).findByText(/^Remote connection unavailable/);
     expect(within(screen.getByRole("log", { name: "Notifications" })).queryByRole("article")).toBeNull();
@@ -4109,7 +4136,7 @@ describe("workspace-backed terminal page", () => {
 
     const earlier = { ...observed, terminal_size: { ...terminal_size, columns: 80 }, last_seen_at_ms: last_seen_at_ms - 60_000 };
     api.inspectKnownSessions.mockResolvedValueOnce([{ session_id: observed.session_id, session: earlier, shell_state: null, error: null }]);
-    fireEvent.click(refresh);
+    fireEvent.click(sidebarAction("Refresh sessions"));
     await waitFor(() => expect(api.inspectKnownSessions).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(within(sidebar).queryByText(/^Remote connection unavailable/)).toBeNull());
     await waitFor(() => expect(api.updateWorkspace.mock.calls.slice(-1)[0]?.[1].sessions[0]).toMatchObject({
@@ -4134,7 +4161,7 @@ describe("workspace-backed terminal page", () => {
     await waitFor(() => expect(api.updateWorkspace.mock.calls.slice(-1)[0]?.[1].sessions[0].last_seen_at_ms).toBe(last_seen_at_ms));
     let finish!: (response: unknown) => void;
     api.inspectKnownSessions.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-    fireEvent.click(screen.getByRole("button", { name: "Refresh sessions" }));
+    fireEvent.click(sidebarAction("Refresh sessions"));
     await waitFor(() => expect(api.inspectKnownSessions).toHaveBeenCalledTimes(1));
 
     publish({ ...observed, last_seen_at_ms: last_seen_at_ms + 20_000 });
@@ -4193,7 +4220,7 @@ describe("workspace-backed terminal page", () => {
     ]);
     render(<TerminalPage />);
     await screen.findByRole("button", { name: "Connect host" });
-    fireEvent.click(screen.getByRole("button", { name: "Refresh sessions" }));
+    fireEvent.click(sidebarAction("Refresh sessions"));
     await waitFor(() =>
       expect(api.inspectKnownSessions).toHaveBeenCalledTimes(1),
     );
@@ -4224,7 +4251,7 @@ describe("workspace-backed terminal page", () => {
     api.inspectKnownSessions.mockRejectedValueOnce(failure);
     render(<TerminalPage />);
     await screen.findByRole("status", { name: "Host connection for test: SSH connected" });
-    fireEvent.click(screen.getByRole("button", { name: "Refresh sessions" }));
+    fireEvent.click(sidebarAction("Refresh sessions"));
     await waitFor(() => expect(api.inspectKnownSessions).toHaveBeenCalledOnce());
     const lookup_failed = screen.getByRole("status", { name: "Host connection for test: Session lookup failed" });
     expect(lookup_failed.getAttribute("data-connected")).toBe("true");
@@ -4258,7 +4285,7 @@ describe("workspace-backed terminal page", () => {
     });
     render(<TerminalPage />);
     await screen.findByRole("button", { name: "Connect host" });
-    fireEvent.click(screen.getByRole("button", { name: "Refresh sessions" }));
+    fireEvent.click(sidebarAction("Refresh sessions"));
     const sidebar = screen.getByRole("complementary", { name: "ctmux sessions" });
     await within(sidebar).findByText("unreachable", { exact: false });
     expect(within(sidebar).getByText(/^Authenticate first/)).toBeTruthy();

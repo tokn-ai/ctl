@@ -106,6 +106,13 @@ function openHostActions(host = "Build machine") {
   return within(screen.getByRole("menu", { name }));
 }
 
+function openHeadingActions() {
+  const name = "Add or manage sessions";
+  const trigger = screen.getByRole("button", { name });
+  if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);
+  return within(screen.getByRole("menu", { name }));
+}
+
 function mockListResizeObserver() {
   let resized: () => void;
   vi.stubGlobal("ResizeObserver", class {
@@ -153,10 +160,87 @@ it("keeps a session refresh error beside remembered data with a local retry", as
 });
 
 describe("SessionSidebar", () => {
+  describe("Hosts heading", () => {
+    it("offers New shell directly without selecting a host or opening the menu", async () => {
+      const user = userEvent.setup();
+      const props = renderHostConnection();
+      const heading = within(screen.getByText("Hosts").closest("header")!);
+      const create = heading.getByRole("button", { name: "New shell" });
+      expect(heading.getAllByRole("button")).toHaveLength(3);
+      expect(heading.getByRole("button", { name: "Search hosts and sessions" })).toBeTruthy();
+      expect(heading.getByRole("button", { name: "Add or manage sessions" })).toBeTruthy();
+      await user.click(create);
+      expect(props.onNewShell).toHaveBeenCalledExactlyOnceWith();
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onConnectHost).not.toHaveBeenCalled();
+    });
+
+    it("opens the menu by keyboard and dismisses it on selection or Escape", async () => {
+      const user = userEvent.setup();
+      const props = renderHostConnection();
+      const trigger = screen.getByRole("button", { name: "Add or manage sessions" });
+      trigger.focus();
+      await user.keyboard("{Enter}");
+      const menu = within(screen.getByRole("menu", { name: "Add or manage sessions" }));
+      expect(document.activeElement).toBe(menu.getByRole("menuitem", { name: "Add existing session" }));
+      expect(menu.queryByRole("menuitem", { name: "New shell" })).toBeNull();
+      await user.keyboard("{Escape}");
+      expect(document.activeElement).toBe(trigger);
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(props.onAddExisting).not.toHaveBeenCalled();
+      await user.keyboard("{Enter}{Enter}");
+      expect(props.onAddExisting).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+
+    it.each([
+      ["Choose host to connect", "onChooseHost"],
+      ["Archived sessions", "on_archives"],
+      ["Refresh sessions", "onRefresh"],
+    ] as const)("dispatches %s once and closes the heading menu", async (name, callback) => {
+      const user = userEvent.setup();
+      const props = renderHostConnection(undefined, { onChooseHost: vi.fn(), on_archives: vi.fn() });
+      await user.click(openHeadingActions().getByRole("menuitem", { name }));
+      expect(props[callback]).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add or manage sessions" }));
+    });
+
+    it("keeps creation and refresh disabled while busy and omits unavailable commands", async () => {
+      const user = userEvent.setup();
+      const props = renderHostConnection(undefined, { creating: true, loading: true });
+      const create = screen.getByRole("button", { name: "New shell" });
+      expect(create).toHaveProperty("disabled", true);
+      await user.click(create);
+      const actions = openHeadingActions();
+      const refresh = actions.getByRole("menuitem", { name: "Refresh sessions" });
+      expect(refresh).toHaveProperty("disabled", true);
+      expect(actions.queryByRole("menuitem", { name: "Choose host to connect" })).toBeNull();
+      expect(actions.queryByRole("menuitem", { name: "Archived sessions" })).toBeNull();
+      await user.click(refresh);
+      expect(props.onRefresh).not.toHaveBeenCalled();
+      expect(props.onNewShell).not.toHaveBeenCalled();
+    });
+  });
+
   describe("compact session rows", () => {
     const preference = "ctmux.desktop.compact_sessions";
-    const toggle = () => screen.getByRole("button", { name: "Compact session rows" });
+    const toggle = () => openHeadingActions().getByRole("menuitemcheckbox", { name: "Compact session rows" });
     afterEach(() => localStorage.removeItem(preference));
+
+    it("includes the density checkbox in keyboard navigation and returns focus after toggling", async () => {
+      const user = userEvent.setup();
+      renderHostConnection();
+      const trigger = screen.getByRole("button", { name: "Add or manage sessions" });
+      await user.click(trigger);
+      await user.keyboard("{End}");
+      expect(document.activeElement).toBe(toggle());
+      await user.keyboard(" ");
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      expect(toggle().getAttribute("aria-checked")).toBe("true");
+    });
 
     it("distinguishes matching folder names and restores full search results without changing preference", async () => {
       const saved: SessionSummary = { ...secondSession, status: "unknown" };
@@ -171,7 +255,7 @@ describe("SessionSidebar", () => {
         selectedSessionKey: sessionKey(session),
       });
       const folders = () => Array.from(document.querySelectorAll(".session-directory"), (node) => node.textContent);
-      expect(toggle().getAttribute("aria-pressed")).toBe("false");
+      expect(toggle().getAttribute("aria-checked")).toBe("false");
       expect(folders()).toEqual(["~/project/web/src", "~/project/api/src"]);
       fireEvent.click(toggle());
       expect(folders()).toEqual(["web/src", "api/src"]);
@@ -182,15 +266,19 @@ describe("SessionSidebar", () => {
       const { user, filter } = await openFilter();
       await user.type(filter, "project");
       expect(toggle()).toHaveProperty("disabled", true);
+      expect(toggle().title).toBe("Search results always show session details");
       expect(document.querySelector(".session-row[data-compact]")).toBeNull();
       expect(document.querySelectorAll(".session-directory mark")).toHaveLength(2);
+      await user.keyboard("{Escape}");
+      expect(screen.getByRole("searchbox")).toBe(filter);
+      await user.click(filter);
       await user.keyboard("{Escape}");
       expect(folders()).toEqual(["web/src", "api/src"]);
       expect(props.onSelect).not.toHaveBeenCalled();
       expect(props.onConnectHost).not.toHaveBeenCalled();
       cleanup();
       renderHostConnection();
-      expect(toggle().getAttribute("aria-pressed")).toBe("true");
+      expect(toggle().getAttribute("aria-checked")).toBe("true");
       fireEvent.click(toggle());
       expect(localStorage.getItem(preference)).toBeNull();
     });
@@ -250,7 +338,7 @@ describe("SessionSidebar", () => {
       });
       renderHostConnection();
       fireEvent.click(toggle());
-      expect(toggle().getAttribute("aria-pressed")).toBe("true");
+      expect(toggle().getAttribute("aria-checked")).toBe("true");
       expect(document.querySelector(".session-row[data-compact]")).toBeTruthy();
     });
   });
@@ -331,7 +419,7 @@ describe("SessionSidebar", () => {
   });
 
   describe("show active session", () => {
-    const locate = () => screen.getByRole("button", { name: "Show active session" });
+    const locate = (name = "Show active session") => openHeadingActions().getByRole("menuitem", { name });
 
     it("returns from manual scrolling below the sticky heading only on request", () => {
       const props = renderHostConnection(undefined, {
@@ -361,7 +449,7 @@ describe("SessionSidebar", () => {
       fireEvent.click(screen.getByRole("button", { name: "Collapse local" }));
       const { user, filter } = await openFilter();
       await user.type(filter, "local");
-      const reveal = screen.getByRole("button", { name: "Clear filter and show active session" });
+      const reveal = locate("Clear filter and show active session");
       reveal.focus();
       await user.keyboard("{Enter}");
       expect(screen.queryByRole("searchbox")).toBeNull();
@@ -392,7 +480,7 @@ describe("SessionSidebar", () => {
       });
       const { user, filter } = await openFilter();
       await user.type(filter, "first");
-      await user.click(screen.getByRole("button", { name: "Clear filter and show active session" }));
+      await user.click(locate("Clear filter and show active session"));
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dev server — interactive task" }));
       expect(props.onSelectTask).not.toHaveBeenCalled();
       expect(props.onSelect).not.toHaveBeenCalled();
@@ -1698,10 +1786,11 @@ describe("SessionSidebar", () => {
 
     await user.click(openHostActions("build-host").getByRole("menuitem", { name: "Host settings for build-host" }));
     expect(onHostSettings).toHaveBeenCalledWith(remote);
-    await user.click(screen.getByRole("button", { name: "Add or manage sessions" }));
-    await user.click(screen.getByRole("button", { name: "Add host" }));
+    const heading = openHeadingActions();
+    expect(heading.queryByRole("menuitem", { name: "Add host with gateways" })).toBeNull();
+    await user.click(heading.getByRole("menuitem", { name: "Add host" }));
     expect(onAddHost).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("button", { name: "Add host with gateways" })).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   function interactiveTask(): ManagedTask {

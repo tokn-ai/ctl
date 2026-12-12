@@ -13,10 +13,30 @@
   }
 }
 
-.sidebar-header .session-filter-trigger[aria-expanded="true"],
-.sidebar-header .session-density-toggle[aria-pressed="true"] {
+.sidebar-header .session-filter-trigger[aria-expanded="true"] {
   color: var(--text);
   background: var(--selection);
+}
+
+.sidebar-header .session-new-shell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  margin-inline-end: 6px;
+  padding-inline: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sidebar-header .session-new-shell:enabled:hover {
+  background: var(--surface-3);
 }
 
 .session-sidebar .session-filter {

@@ -9,6 +9,7 @@ import { sessionKey, targetKey, targetLabel } from "../../features/targets/targe
 import { hostColor, hostIdColor } from "../../features/workspace/hostColor";
 import { SessionIcon, sessionIconLabel } from "../sessions/SessionIcon";
 import { Icon } from "../ui/Icon";
+import { TabViewport, revealTab } from "./TabViewport";
 import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
 import "../ui/controlPopover.css";
 import "./TerminalTabs.css";
@@ -157,19 +158,6 @@ interface TabActions {
   trigger: HTMLButtonElement;
   left: number;
   top: number;
-}
-
-/** Reveal the full tab, including its close button, without moving focus or the page. */
-function revealTab(tab: HTMLElement | null) {
-  const list = tab?.parentElement;
-  if (!tab || !list || list.dataset.dragging || !list.clientWidth || list.scrollWidth <= list.clientWidth) return;
-  const bounds = list.getBoundingClientRect();
-  const { left, right, width } = tab.getBoundingClientRect();
-  if (left < bounds.left || width > bounds.width) {
-    list.scrollLeft += Math.floor(left - bounds.left);
-  } else if (right > bounds.right) {
-    list.scrollLeft += Math.ceil(right - bounds.right);
-  }
 }
 
 interface TabDrag {
@@ -381,7 +369,6 @@ export function TerminalTabs({
   const { t, locale } = useLocale();
   const [actions, setActions] = useState<TabActions | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  const tab_list = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const pin_trigger = useRef<HTMLButtonElement | null>(null);
   const pending_move = useRef<{ key: string; position: number; focus?: HTMLButtonElement } | null>(null);
@@ -516,40 +503,11 @@ export function TerminalTabs({
     };
   });
   const by_key = new Map([...terminalNodes, ...extraNodes].map((tab) => [tab.tab_key, tab]));
-  const selected_index = activeSessionKey === null ? -1 : ordered_keys.indexOf(activeSessionKey);
   const action_tab = actions && by_key.get(actions.tab_key);
   const move_left = action_tab && tabMovePlacement(ordered_keys, action_tab.tab_key, -1, pinned_tab_keys);
   const move_right = action_tab && tabMovePlacement(ordered_keys, action_tab.tab_key, 1, pinned_tab_keys);
 
-  // A fresh shell observation can rerender the whole strip while the user
-  // is scrolling through background tabs. Follow selection and layout only.
-  useLayoutEffect(() => {
-    const list = tab_list.current;
-    if (!list || selected_index < 0) return;
-    const selected = list.querySelector<HTMLElement>(".terminal-tab.active");
-    if (!selected) return;
-    const follow = !pin_trigger.current && !pending_move.current;
-    if (follow) revealTab(selected);
-    if (typeof ResizeObserver === "undefined") return;
-    let width = list.clientWidth;
-    let followed_offset = follow ? list.scrollLeft : null;
-    const observer = new ResizeObserver(() => {
-      // A title can shrink and then grow during attach. The browser clamps
-      // the offset when the strip shrinks, even without a user scroll.
-      const max_offset = list.scrollWidth - list.clientWidth;
-      if (list.clientWidth === width && (followed_offset === null ||
-          list.scrollLeft !== Math.min(followed_offset, max_offset))) return;
-      width = list.clientWidth;
-      revealTab(selected);
-      followed_offset = list.scrollLeft;
-    });
-    observer.observe(list);
-    for (const tab of list.children) {
-      observer.observe(tab);
-      if (tab === selected) break;
-    }
-    return () => observer.disconnect();
-  }, [activeSessionKey, selected_index]);
+  const shouldFollow = useCallback(() => !pin_trigger.current && !pending_move.current, []);
 
   useLayoutEffect(() => {
     const trigger = pin_trigger.current;
@@ -611,10 +569,10 @@ export function TerminalTabs({
   return (
     <nav className="terminal-tabs" aria-label={t("tabs.workspace_tabs")}>
       {leading_actions}
-      <div
-        ref={tab_list}
-        className="terminal-tab-list"
-        role="tablist"
+      <TabViewport
+        order={ordered_keys}
+        active_key={activeSessionKey}
+        should_follow={shouldFollow}
         data-reorderable={reorderable || undefined}
         data-dragging={Boolean(drag.preview) || undefined}
         onKeyDown={handleTabKeys}
@@ -622,7 +580,7 @@ export function TerminalTabs({
         {...drag.handlers}
       >
         {ordered_keys.map((key) => by_key.get(key)?.node)}
-      </div>
+      </TabViewport>
       <button
         className="terminal-tab-new"
         type="button"

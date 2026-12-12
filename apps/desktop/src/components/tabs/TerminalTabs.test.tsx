@@ -513,14 +513,130 @@ describe("tab reordering", () => {
     expect(list.scrollLeft).toBe(0);
   });
 
-  it("reveals the selected tab after the strip shrinks or becomes visible again", () => {
-    let resized!: () => void;
+  function observeTabResize() {
+    let notify!: () => void;
     const disconnect = vi.fn();
     vi.stubGlobal("ResizeObserver", class {
-      constructor(callback: () => void) { resized = callback; }
+      constructor(callback: () => void) { notify = callback; }
       observe() {}
       disconnect = disconnect;
     });
+    return { resized: () => act(() => notify()), disconnect };
+  }
+
+  it("shows scroll controls outside the tablist only while the strip overflows", () => {
+    const { resized } = observeTabResize();
+    const { list, resize } = renderReorderable();
+    resized();
+    expect(screen.queryByRole("button", { name: /^Scroll tabs/ })).toBeNull();
+
+    resize(180);
+    resized();
+    const left = screen.getByRole<HTMLButtonElement>("button", { name: "Scroll tabs left" });
+    const right = screen.getByRole<HTMLButtonElement>("button", { name: "Scroll tabs right" });
+    expect(list.contains(left)).toBe(false);
+    expect(list.contains(right)).toBe(false);
+    expect(left.disabled).toBe(true);
+    expect(right.disabled).toBe(false);
+
+    list.scrollLeft = 60;
+    fireEvent.scroll(list);
+    expect(left.disabled).toBe(false);
+    expect(right.disabled).toBe(false);
+    list.scrollLeft = 120;
+    fireEvent.scroll(list);
+    expect(left.disabled).toBe(false);
+    expect(right.disabled).toBe(true);
+
+    // The full 300px strip now fits the tabs, but the arrows still take 51px.
+    Object.defineProperty(list.parentElement!, "clientWidth", { value: 300 });
+    resize(249);
+    resized();
+    expect(screen.queryByRole("button", { name: /^Scroll tabs/ })).toBeNull();
+  });
+
+  it("pans across oversized tabs without skipping any part of the strip or getting stuck", () => {
+    const { resized } = observeTabResize();
+    const { list, first_tab, select, browse, reorder } = renderReorderable(40);
+    resized();
+    const left = screen.getByRole<HTMLButtonElement>("button", { name: "Scroll tabs left" });
+    const right = screen.getByRole<HTMLButtonElement>("button", { name: "Scroll tabs right" });
+    const end = list.scrollWidth - list.clientWidth;
+    // A step can stop at a tab edge before scrolling a full viewport.
+    const max_steps = Math.ceil(list.scrollWidth / list.clientWidth) + list.childElementCount;
+    for (const [button, direction, destination] of [[right, 1, end], [left, -1, 0]] as const) {
+      for (let step = 0; step < max_steps && !button.disabled; step++) {
+        const before = list.scrollLeft;
+        fireEvent.click(button);
+        fireEvent.scroll(list);
+        const advance = (list.scrollLeft - before) * direction;
+        expect(advance).toBeGreaterThan(0);
+        expect(advance).toBeLessThanOrEqual(list.clientWidth);
+      }
+      expect(list.scrollLeft).toBe(destination);
+      expect(button.disabled).toBe(true);
+    }
+    expect(screen.getByRole("tab", { selected: true })).toBe(first_tab);
+    expect(select).not.toHaveBeenCalled();
+    expect(browse).not.toHaveBeenCalled();
+    expect(reorder).not.toHaveBeenCalled();
+  });
+
+  it("scrolls to clipped tabs in both directions without selecting, browsing or reordering", () => {
+    const { resized } = observeTabResize();
+    const { list, first_tab, task_tab, last_tab, keys, select, browse, reorder } = renderReorderable(180);
+    resized();
+    const left = screen.getByRole<HTMLButtonElement>("button", { name: "Scroll tabs left" });
+    const right = screen.getByRole<HTMLButtonElement>("button", { name: "Scroll tabs right" });
+    const scroll = (button: HTMLButtonElement) => {
+      fireEvent.click(button);
+      fireEvent.scroll(list);
+    };
+    const bounds = list.getBoundingClientRect();
+    expect(task_tab.parentElement!.getBoundingClientRect().right).toBeGreaterThan(bounds.right);
+    scroll(right);
+    expect(task_tab.parentElement!.getBoundingClientRect().right).toBeLessThanOrEqual(bounds.right);
+    expect(left.disabled).toBe(false);
+    if (!right.disabled) scroll(right);
+    expect(last_tab.parentElement!.getBoundingClientRect().right).toBeLessThanOrEqual(bounds.right);
+    expect(right.disabled).toBe(true);
+    expect(screen.getByRole("tab", { selected: true })).toBe(first_tab);
+
+    scroll(left);
+    expect(right.disabled).toBe(false);
+    if (!left.disabled) scroll(left);
+    expect(list.scrollLeft).toBe(0);
+    expect(left.disabled).toBe(true);
+    expect(keys()).toEqual(order);
+    expect(screen.getByRole("tab", { selected: true })).toBe(first_tab);
+    expect(select).not.toHaveBeenCalled();
+    expect(browse).not.toHaveBeenCalled();
+    expect(reorder).not.toHaveBeenCalled();
+  });
+
+  it("indicates the direction of the active tab only while it is fully hidden", () => {
+    const { resized } = observeTabResize();
+    const { list, show } = renderReorderable(180);
+    resized();
+    const left = screen.getByRole("button", { name: "Scroll tabs left" });
+    const right = screen.getByRole("button", { name: "Scroll tabs right" });
+    list.scrollLeft = 99;
+    fireEvent.scroll(list);
+    expect(left.getAttribute("aria-description")).toBeNull();
+    list.scrollLeft = 100;
+    fireEvent.scroll(list);
+    expect(left.getAttribute("aria-description")).toBe("Active tab is to the left");
+    show(sessionKey(last));
+    expect(left.getAttribute("aria-description")).toBeNull();
+    list.scrollLeft = 0;
+    fireEvent.scroll(list);
+    expect(right.getAttribute("aria-description")).toBe("Active tab is to the right");
+    show(task_key);
+    expect(right.getAttribute("aria-description")).toBeNull();
+  });
+
+  it("reveals the selected tab after the strip shrinks or becomes visible again", () => {
+    const { resized, disconnect } = observeTabResize();
     const { list, show, resize, unmount } = renderReorderable(300);
     show(sessionKey(last));
     resize(175);

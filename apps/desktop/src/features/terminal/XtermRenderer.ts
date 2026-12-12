@@ -8,6 +8,7 @@ import { captureHistoryRow } from "./historyStyle";
 import { terminalHistoryBytes } from "./historyBytes";
 import { translate, type Locale } from "../i18n/messages";
 import { installTerminalLinks } from "./terminalLinks";
+import { AT_LATEST_OUTPUT, LatestOutput, type LatestOutputStatus } from "./latestOutput";
 import { TerminalFind } from "./terminalFind";
 import {
   TerminalPresenter,
@@ -18,6 +19,7 @@ import {
 } from "./TerminalPresenter";
 
 export type { TerminalFindStatus } from "./terminalFind";
+export type { LatestOutputStatus } from "./latestOutput";
 
 const DEFAULT_SCROLLBACK_LINES = 10_000;
 const MAX_TERMINAL_DIMENSION = 65_535;
@@ -26,6 +28,7 @@ interface CachedTerminal {
   identity: symbol;
   container: HTMLElement;
   presenter: TerminalPresenter;
+  latest_output: LatestOutput;
   resume_from: string | null;
   presentation_version: number;
   is_local: boolean;
@@ -72,6 +75,8 @@ export class XtermRenderer {
   private readonly stopDimensionObservers = new Set<() => void>();
   private readonly terminalFind = new TerminalFind();
   private readonly adapters = new WeakMap<HTMLElement, Terminal>();
+  private latest_output_status = AT_LATEST_OUTPUT;
+  private readonly latest_output_listeners = new Set<() => void>();
   private disposed = false;
 
   observeCellDimensions(listener: (cell: { width: number; height: number }) => void): () => void {
@@ -116,6 +121,21 @@ export class XtermRenderer {
   }
   navigateFind(direction: 1 | -1): void { this.terminalFind.navigate(direction); }
   clearFind(): void { this.terminalFind.find(""); }
+  getLatestOutputStatus = (): LatestOutputStatus => this.latest_output_status;
+  subscribeLatestOutput = (listener: () => void): (() => void) => {
+    if (this.disposed) return () => undefined;
+    this.latest_output_listeners.add(listener);
+    return () => this.latest_output_listeners.delete(listener);
+  };
+  jumpToLatestOutput(): void { this.active?.latest_output.jump(); }
+
+  private publishLatestOutput(): void {
+    const status = this.active?.latest_output.getStatus() ?? AT_LATEST_OUTPUT;
+    if (status === this.latest_output_status) return;
+    this.latest_output_status = status;
+    this.latest_output_listeners.forEach((listener) => listener());
+  }
+
   private readonly sessions = new Map<string, CachedTerminal>();
   private active: CachedTerminal | null;
   private selected_key: string | null = null;
@@ -187,7 +207,8 @@ export class XtermRenderer {
       },
       write: (data, sequence, sequence_start) => this.applyToTerminal(terminal(), sequence, (presenter) => presenter.write(data, sequence, sequence_start)),
       restoreCheckpoint: (size, history, payload, prefix, sequence, snapshot_id) =>
-        this.applyToTerminal(terminal(), sequence, (presenter) => presenter.restoreCheckpoint(size, history, payload, prefix, sequence, snapshot_id)),
+        this.applyToTerminal(terminal(), sequence, (presenter, cached) => cached.latest_output.restore(() =>
+          presenter.restoreCheckpoint(size, history, payload, prefix, sequence, snapshot_id))),
       syncHistory: (snapshot) => current()?.presenter.syncHistory(snapshot) ?? Promise.resolve(false),
       pendingHistory: () => current()?.presenter.pendingHistory() ?? null,
       historyBytes: () => current()?.presenter.historyBytes() ?? null,
@@ -260,6 +281,7 @@ export class XtermRenderer {
     this.active = terminal;
     this.terminalFind.setTerminal(this.adapters.get(terminal.container) ?? null);
     terminal.container.hidden = false;
+    this.publishLatestOutput();
     // Cached checkpoints can paint while hidden. Refresh after showing so
     // widths unavailable under display:none are measured with the real font.
     terminal.presenter.refresh();
@@ -288,6 +310,7 @@ export class XtermRenderer {
           this.active = null;
           this.clearFind();
           this.terminalFind.setTerminal(null);
+          this.publishLatestOutput();
         }
         this.disposeTerminal(terminal);
       }
@@ -336,9 +359,8 @@ export class XtermRenderer {
     sequence: string,
     snapshot_id: string | null = null,
   ): Promise<void> {
-    return this.applyPresentation(sequence, (presenter) =>
-      presenter.restoreCheckpoint(terminalSize, historyLines, payload, inputPrefix, sequence, snapshot_id),
-    );
+    return this.applyPresentation(sequence, (presenter, cached) => cached.latest_output.restore(() =>
+      presenter.restoreCheckpoint(terminalSize, historyLines, payload, inputPrefix, sequence, snapshot_id)));
   }
 
   syncHistory(snapshot: HistoryPresentation): Promise<boolean> {
@@ -415,6 +437,8 @@ export class XtermRenderer {
     if (this.disposed) return;
     this.disposed = true;
     this.terminalFind.dispose();
+    this.latest_output_listeners.clear();
+    this.latest_output_status = AT_LATEST_OUTPUT;
     XtermRenderer.renderers.delete(this);
     for (const stop of this.stopDimensionObservers) stop();
     this.viewport = null;
@@ -435,11 +459,15 @@ export class XtermRenderer {
     const container = document.createElement("div");
     container.className = "terminal-session";
     this.container.append(container);
+    const latest_output = new LatestOutput(() => {
+      if (this.active?.container === container) this.publishLatestOutput();
+    });
     return {
       identity: Symbol(),
       container,
+      latest_output,
       presenter: new TerminalPresenter(
-        (size, options) => this.createAdapter(container, size, options),
+        (size, options) => this.createAdapter(container, latest_output, size, options),
         terminalSize,
       ),
       resume_from: null,
@@ -456,7 +484,7 @@ export class XtermRenderer {
 
   private async applyPresentation(
     sequence: string | null,
-    operation: (presenter: TerminalPresenter) => Promise<void>,
+    operation: (presenter: TerminalPresenter, cached: CachedTerminal) => Promise<void>,
   ): Promise<void> {
     // Capture the view before awaiting: activation may change while xterm is
     // parsing bytes. Only a fully applied presentation is safe to resume.
@@ -466,17 +494,18 @@ export class XtermRenderer {
   private async applyToTerminal(
     terminal: CachedTerminal | null,
     sequence: string | null,
-    operation: (presenter: TerminalPresenter) => Promise<void>,
+    operation: (presenter: TerminalPresenter, cached: CachedTerminal) => Promise<void>,
   ): Promise<void> {
     if (!terminal) return;
     const version = ++terminal.presentation_version;
     terminal.resume_from = null;
-    await operation(terminal.presenter);
+    await operation(terminal.presenter, terminal);
     if (terminal.presentation_version === version) terminal.resume_from = sequence;
   }
 
   private createAdapter(
     container: HTMLElement,
+    latest_output: LatestOutput,
     terminalSize: TerminalSize,
     options: TerminalAdapterOptions = {},
   ): TerminalAdapter {
@@ -510,6 +539,7 @@ export class XtermRenderer {
       this.adapters.set(container, terminal);
       if (this.active?.container === container) this.terminalFind.setTerminal(terminal);
       if (scrollback_offset > 0) terminal.scrollToLine(Math.max(0, terminal.buffer.active.baseY - scrollback_offset));
+      latest_output.attach(terminal);
       this.scheduleCellMeasurement();
       if (restore_focus) terminal.focus();
     };
@@ -561,6 +591,9 @@ export class XtermRenderer {
     terminal.onBinary((data) => {
       if (this.active?.container === container && mount.parentElement === container) this.onInput(encodeTerminalBinary(data));
     });
+    const visible = () => this.active?.container === container && mount.parentElement === container &&
+      mount.isConnected && !mount.closest("[hidden], [inert]") &&
+      mount.closest<HTMLElement>(".view-pane")?.style.visibility !== "hidden";
 
     return {
       activate,
@@ -584,18 +617,26 @@ export class XtermRenderer {
         }
         return history_bytes;
       },
-      write: (data, callback) => terminal.write(data, () => {
-        history_dirty = true;
-        this.terminalFind.changed(terminal);
-        callback();
-      }),
+      write: (data, callback, live_output) => {
+        const snapshot = live_output ? latest_output.beforeLiveWrite(terminal, visible) : undefined;
+        terminal.write(data, () => {
+          history_dirty = true;
+          latest_output.afterWrite(terminal, snapshot, snapshot !== undefined && visible());
+          this.terminalFind.changed(terminal);
+          callback();
+        });
+      },
       resize: (columns, rows) => {
         const resized = terminal.cols !== columns || terminal.rows !== rows;
         terminal.resize(columns, rows);
         history_dirty = true;
-        if (resized) this.terminalFind.changed(terminal, true);
+        if (resized) {
+          latest_output.afterWrite(terminal, undefined, false);
+          this.terminalFind.changed(terminal, true);
+        }
       },
       dispose: () => {
+        latest_output.detach(terminal);
         if (this.adapters.get(container) === terminal) {
           this.adapters.delete(container);
           if (this.active?.container === container) this.terminalFind.setTerminal(null);

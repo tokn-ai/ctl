@@ -1,4 +1,5 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { Icon } from "../ui/Icon";
 import "./TerminalFindBar.css";
 
@@ -55,7 +56,7 @@ export function TerminalFindBar({
       <div className="terminal-find-field">
         <Icon name="search" size={14} />
         <input
-          data-local-shortcuts
+          data-local-shortcuts={COMMAND_IDS.latestOutput}
           type="search"
           aria-label={label}
           placeholder={label}

@@ -35,7 +35,7 @@ export interface TerminalAdapter {
   historyBytes?(): number;
   activate?(scrollback_offset?: number): void;
   viewportOffset?(): number;
-  write(data: Uint8Array, callback: () => void): void;
+  write(data: Uint8Array, callback: () => void, live_output?: boolean): void;
   resize(columns: number, rows: number): void;
   dispose(): void;
   focus?(): void;
@@ -125,7 +125,7 @@ export class TerminalPresenter {
 
   write(data: Uint8Array, sequence_end?: string, sequence_start?: string): Promise<void> {
     return this.enqueue(async () => {
-      await this.writeBytes(this.adapter, data);
+      await this.writeBytes(this.adapter, data, true);
       if (data.length) this.has_content = true;
       this.recordReplay(data, sequence_end, sequence_start);
     });
@@ -227,8 +227,8 @@ export class TerminalPresenter {
     return result;
   }
 
-  private writeBytes(adapter: TerminalAdapter, data: Uint8Array): Promise<void> {
-    return data.length ? new Promise((resolve) => adapter.write(data, resolve)) : Promise.resolve();
+  private writeBytes(adapter: TerminalAdapter, data: Uint8Array, live_output?: boolean): Promise<void> {
+    return data.length ? new Promise((resolve) => adapter.write(data, resolve, live_output)) : Promise.resolve();
   }
 
   private recordReplay(data: Uint8Array, sequence_end?: string, sequence_start?: string): void {

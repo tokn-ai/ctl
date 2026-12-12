@@ -16,15 +16,20 @@ import type { AttachmentNotifications } from "../../features/notifications/Attac
 import { publishPaneResizeResult, publishSessionView, registerAttachmentControl } from "../../features/attachment/componentActions";
 
 const mocks = vi.hoisted(() => ({ request: vi.fn(), zoom: vi.fn(), resize: vi.fn(), divider: vi.fn(), mount: vi.fn(), unmount: vi.fn(), connect: vi.fn(), reconnect: vi.fn(), detach: vi.fn(), input: vi.fn(), attachment_state: null as AttachmentViewState | null, mounted_inputs: [] as ((data: Uint8Array) => void)[] }));
-const secondary_find = vi.hoisted(() => {
+const secondary_renderer = vi.hoisted(() => {
   const status = { total: 0, current: 0, searching: false };
+  const latest = { above_latest: false, new_output: false };
   return {
+    latest,
     find: vi.fn(),
     navigateFind: vi.fn(),
     clearFind: vi.fn(),
     focus: vi.fn(),
     getFindStatus: () => status,
     subscribeFind: () => () => {},
+    getLatestOutputStatus: () => latest,
+    subscribeLatestOutput: () => () => {},
+    jumpToLatestOutput: vi.fn(),
   };
 });
 vi.mock("../../lib/tauri", () => ({ sessionView: mocks.request }));
@@ -35,7 +40,7 @@ vi.mock("../../features/attachment/useAttachment", () => ({ useAttachment: () =>
 }) }));
 vi.mock("./TerminalSurface", async () => {
   const { useEffect } = await import("react");
-  const renderer = secondary_find;
+  const renderer = secondary_renderer;
   return { TerminalSurface: ({ onReady, onInput, ended_message, on_dismiss, phase, on_reconnect }: { onReady(renderer: unknown): void; onInput(data: Uint8Array): void; ended_message?: string | null; on_dismiss?(): void; phase: string; on_reconnect?(): Promise<void> | void }) => {
     useEffect(() => {
       mocks.mount();
@@ -92,6 +97,7 @@ afterEach(() => {
   cleanup(); stop_control();
   for (const method of ["setPointerCapture", "hasPointerCapture", "releasePointerCapture"]) Reflect.deleteProperty(HTMLElement.prototype, method);
   vi.unstubAllGlobals(); vi.clearAllMocks(); mocks.attachment_state = null; mocks.mounted_inputs = []; vi.useRealTimers();
+  Object.assign(secondary_renderer.latest, { above_latest: false, new_output: false });
 });
 
 function paneAction(name: string): HTMLButtonElement {
@@ -181,7 +187,7 @@ describe("session compositor", () => {
   it("opens Find in the focused split and clears its search when focus changes panes", async () => {
     mocks.request.mockResolvedValue(split);
     const renderer = {
-      ...secondary_find,
+      ...secondary_renderer,
       setViewport: vi.fn(),
       observeCellDimensions: () => () => {},
       find: vi.fn(),
@@ -199,13 +205,34 @@ describe("session compositor", () => {
     const field = screen.getByRole("searchbox", { name: "Find in terminal" });
     expect(second.closest(".view-pane")?.contains(field)).toBe(true);
     fireEvent.change(field, { target: { value: "match" } });
-    expect(secondary_find.find).toHaveBeenCalledWith("match");
+    expect(secondary_renderer.find).toHaveBeenCalledWith("match");
     expect(renderer.find).not.toHaveBeenCalled();
 
     act(() => first.focus());
     expect(screen.queryByRole("searchbox", { name: "Find in terminal" })).toBeNull();
-    expect(secondary_find.clearFind).toHaveBeenCalledOnce();
-    expect(secondary_find.focus).not.toHaveBeenCalled();
+    expect(secondary_renderer.clearFind).toHaveBeenCalledOnce();
+    expect(secondary_renderer.focus).not.toHaveBeenCalled();
+  });
+
+  it("offers latest output in the focused split and returns focus to that renderer", async () => {
+    Object.assign(secondary_renderer.latest, { above_latest: true, new_output: true });
+    mocks.request.mockResolvedValue(split);
+    const commands = vi.fn<(commands: AppCommand[]) => void>();
+    render(<SessionViewSurface {...props()} on_pane_commands={commands} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [first, second] = screen.getAllByLabelText("Terminal input");
+    expect(screen.queryByRole("button", { name: /Return to latest output/ })).toBeNull();
+    act(() => second.focus());
+    const latest = await screen.findByRole("button", { name: /New output.*Return to latest output/ });
+    expect(second.closest(".view-pane")?.contains(latest)).toBe(true);
+    const jump = commands.mock.lastCall?.[0].find((command) => command.id === COMMAND_IDS.latestOutput);
+    expect(jump?.enabled).toBe(true);
+    fireEvent.click(latest);
+    await waitFor(() => expect(secondary_renderer.focus).toHaveBeenCalledOnce());
+    expect(secondary_renderer.jumpToLatestOutput).toHaveBeenCalledOnce();
+
+    act(() => first.focus());
+    expect(screen.queryByRole("button", { name: /Return to latest output/ })).toBeNull();
   });
 
   it("focuses the exact pane in a different host's existing view without changing shared zoom", async () => {
@@ -823,7 +850,8 @@ describe("session compositor", () => {
     const actions = props();
     const mounted = render(<SessionViewSurface {...actions} on_pane_commands={register} />);
     await waitFor(() => expect(commands.find((command) => command.id === id)?.enabled).toBe(true));
-    expect(searchCommands(commands, "split")).toHaveLength(2);
+    expect(searchCommands(commands, "split").slice(0, 2).map((command) => command.id))
+      .toEqual(["pane.split_right", "pane.split_below"]);
     const second = screen.getAllByLabelText("Terminal input")[1];
     act(() => second.focus());
     // Opening the palette moves DOM focus away; retain the selected pane.
@@ -831,7 +859,7 @@ describe("session compositor", () => {
     await act(async () => { await commands.find((command) => command.id === id)!.run(); });
     expect(mocks.request).toHaveBeenLastCalledWith(session.target, expect.objectContaining({ kind: "split", terminal_id: "b", axis }));
     mounted.rerender(<SessionViewSurface {...actions} phase="disconnected" on_pane_commands={register} />);
-    await waitFor(() => expect(commands.every((command) => !command.enabled)).toBe(true));
+    await waitFor(() => expect(commands.find((command) => command.id === id)?.enabled).toBe(false));
     mounted.unmount();
     expect(commands).toEqual([]);
   });

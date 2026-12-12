@@ -54,6 +54,10 @@ vi.mock("@xterm/xterm", async () => {
           resize: (columns: number, rows: number) => terminal.resize(columns, rows),
           reset: () => terminal.reset(),
           refresh: () => undefined,
+          onScroll: terminal.onScroll,
+          scrollToLine: (line: number) => terminal.scrollToLine(line),
+          scrollToBottom: () => terminal.scrollToBottom(),
+          registerMarker: (offset: number) => terminal.registerMarker(offset),
           dispose,
           open: (container: HTMLElement) => {
             input = document.createElement("textarea");

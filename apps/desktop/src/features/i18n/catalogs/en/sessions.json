@@ -702,5 +702,9 @@
   "terminal.find_previous": "Previous match",
   "terminal.find_result_count": "{current, number} of {total, number}",
   "terminal.find_searching": "Searching…",
-  "terminal.find_total_matches": "{total, plural, one {# match} other {# matches}}"
+  "terminal.find_total_matches": "{total, plural, one {# match} other {# matches}}",
+  "terminal.latest_output": "Latest output",
+  "terminal.new_output": "New output",
+  "terminal.return_to_latest_output": "Return to latest output",
+  "terminal.return_to_new_output": "New output. Return to latest output"
 }

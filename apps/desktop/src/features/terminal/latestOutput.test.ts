@@ -1,0 +1,176 @@
+// @vitest-environment jsdom
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Terminal } from "@xterm/xterm";
+import type { SessionSummary, TerminalSize } from "../../lib/types";
+import { XtermRenderer, type AttachmentRenderer } from "./XtermRenderer";
+
+const original_get_context = vi.hoisted(() => {
+  const original = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
+  return original;
+});
+afterAll(() => { HTMLCanvasElement.prototype.getContext = original_get_context; });
+
+const size: TerminalSize = { columns: 24, rows: 4, pixel_width: null, pixel_height: null };
+const encoder = new TextEncoder();
+const zero = { above_latest: false, new_output: false };
+const reviewing = { above_latest: true, new_output: false };
+const unread = { above_latest: true, new_output: true };
+const history = Array.from({ length: 16 }, (_, index) => `log line ${index}`);
+let terminals: Terminal[];
+let owner: HTMLElement;
+let renderer: XtermRenderer;
+let sequence: number;
+
+beforeEach(() => {
+  terminals = [];
+  sequence = 0;
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("OffscreenCanvas", class {
+    getContext() {
+      return { font: "", measureText: (text: string) => ({ width: text.length * 8, fontBoundingBoxAscent: 11, fontBoundingBoxDescent: 2 }) };
+    }
+  });
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addListener() {}, removeListener() {} }));
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(performance.now()), 0));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+  const open = Terminal.prototype.open;
+  vi.spyOn(Terminal.prototype, "open").mockImplementation(function (this: Terminal, container) {
+    terminals.push(this);
+    return open.call(this, container);
+  });
+  owner = document.createElement("div");
+  document.body.append(owner);
+  renderer = new XtermRenderer(owner, vi.fn(), size);
+});
+
+afterEach(async () => {
+  renderer.dispose();
+  await Promise.resolve();
+  owner.remove();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function activeTerminal(): Terminal {
+  return terminals.find((terminal) => terminal.element?.closest(".terminal-session:not([hidden])") && owner.contains(terminal.element))!;
+}
+
+function topLine(terminal: Terminal): string | undefined {
+  const buffer = terminal.buffer.active;
+  return buffer.getLine(buffer.viewportY)?.translateToString(true);
+}
+
+function write(text: string, target: Pick<AttachmentRenderer, "write"> = renderer): Promise<void> {
+  const data = encoder.encode(text);
+  const start = sequence;
+  sequence += data.length;
+  return target.write(data, String(sequence), String(start));
+}
+
+function session(session_id: string): SessionSummary {
+  return { target: { kind: "local" }, session_id, name: session_id, status: "running", terminal_size: size, next_sequence: "0" };
+}
+
+describe("latest terminal output", () => {
+  it("keeps the reviewed line, flags new text once, and jumps to the bottom", async () => {
+    const change = vi.fn();
+    const stop = renderer.subscribeLatestOutput(change);
+    const blank = renderer.getLatestOutputStatus();
+    expect(blank).toEqual(zero);
+    await write(history.join("\r\n"));
+    expect(renderer.getLatestOutputStatus()).toBe(blank);
+    expect(change).not.toHaveBeenCalled();
+
+    const terminal = activeTerminal();
+    terminal.scrollToLine(2);
+    const reviewed_line = topLine(terminal);
+    expect(renderer.getLatestOutputStatus()).toEqual(reviewing);
+    expect(change).toHaveBeenCalledTimes(1);
+    await write("\x1b[?25l\x1b[31m\x1b[?1h");
+    expect(renderer.getLatestOutputStatus()).toEqual(reviewing);
+    expect(change).toHaveBeenCalledTimes(1);
+    await write("\r\nnew output");
+    expect(topLine(terminal)).toBe(reviewed_line);
+    expect(renderer.getLatestOutputStatus()).toEqual(unread);
+    expect(change).toHaveBeenCalledTimes(2);
+    await write("\r\nmore output");
+    expect(change).toHaveBeenCalledTimes(2);
+
+    renderer.jumpToLatestOutput();
+    expect(terminal.buffer.active.viewportY).toBe(terminal.buffer.active.baseY);
+    expect(renderer.getLatestOutputStatus()).toBe(blank);
+    expect(change).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
+  it("raises unread only when a blank reviewing pane receives printable output", async () => {
+    await write("\r\n".repeat(12));
+    const terminal = activeTerminal();
+    terminal.scrollToTop();
+    expect(renderer.getLatestOutputStatus()).toEqual(zero);
+    await write("new output");
+    expect(renderer.getLatestOutputStatus()).toEqual(unread);
+    terminal.scrollToBottom();
+    expect(renderer.getLatestOutputStatus()).toEqual(zero);
+  });
+
+  it("recognizes retained rows after a scrollback trim and ignores a trailing blank line", async () => {
+    const terminal = activeTerminal();
+    terminal.options.scrollback = 4;
+    await write(history.join("\r\n"));
+    terminal.scrollToLine(1);
+    const reviewed_line = topLine(terminal);
+    expect(renderer.getLatestOutputStatus()).toEqual(reviewing);
+    await write("\r\n");
+    expect(topLine(terminal)).toBe(reviewed_line);
+    expect(renderer.getLatestOutputStatus()).toEqual(reviewing);
+    await write("fresh");
+    expect(renderer.getLatestOutputStatus()).toEqual(unread);
+  });
+
+  it("keeps viewport and unread state separate for each cache and ignores hidden writes", async () => {
+    const first = session("first");
+    const second = session("second");
+    const first_stream = renderer.sessionRenderer(first);
+    renderer.selectSession(first);
+    await write(history.join("\r\n"), first_stream);
+    activeTerminal().scrollToLine(2);
+    const reviewed_line = topLine(activeTerminal());
+    renderer.selectSession(second);
+    expect(renderer.getLatestOutputStatus()).toEqual(zero);
+    await write("\r\nhidden output", first_stream);
+    renderer.selectSession(first);
+    expect(renderer.getLatestOutputStatus()).toEqual(reviewing);
+    expect(topLine(activeTerminal())).toBe(reviewed_line);
+    await write("\r\nvisible output", first_stream);
+    expect(renderer.getLatestOutputStatus()).toEqual(unread);
+    renderer.selectSession(second);
+    expect(renderer.getLatestOutputStatus()).toEqual(zero);
+    renderer.selectSession(first);
+    expect(renderer.getLatestOutputStatus()).toEqual(unread);
+    expect(topLine(activeTerminal())).toBe(reviewed_line);
+  });
+
+  it("preserves a reviewed position through a staged restore without flagging hydrated history", async () => {
+    const payload = encoder.encode("screen");
+    const empty = new Uint8Array();
+    await renderer.restoreCheckpoint(size, history, payload, empty, "0", "snapshot");
+    const previous = activeTerminal();
+    previous.scrollToLine(3);
+    const reviewed_line = topLine(previous);
+    expect(renderer.getLatestOutputStatus()).toEqual(reviewing);
+    expect(await renderer.syncHistory({
+      terminal_size: size,
+      rows: ["earlier line", ...history].map((text) => ({ text, wrapped: false })),
+      payload, input_prefix: empty, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "128",
+    })).toBe(true);
+    expect(activeTerminal()).not.toBe(previous);
+    expect(topLine(activeTerminal())).toBe(reviewed_line);
+    expect(renderer.getLatestOutputStatus()).toEqual(reviewing);
+    await write("\r\nnew text");
+    expect(renderer.getLatestOutputStatus()).toEqual(unread);
+    await renderer.restoreCheckpoint(size, history, payload, empty, String(sequence), "new-snapshot");
+    expect(renderer.getLatestOutputStatus()).toEqual(unread);
+  });
+});

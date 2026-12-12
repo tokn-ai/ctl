@@ -1,6 +1,6 @@
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useAttachment } from "../../features/attachment/useAttachment";
@@ -12,6 +12,7 @@ import { InlineFeedback } from "../feedback/InlineFeedback";
 import { adjacentPane, swapPanes } from "../../features/terminal/viewLayout";
 import type { TerminalLocation } from "../../features/terminal/terminalLocation";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
+import { AT_LATEST_OUTPUT } from "../../features/terminal/latestOutput";
 import { sessionKey } from "../../features/targets/targets";
 import { errorCode, localizedErrorText } from "../../lib/errors";
 import { sessionView } from "../../lib/tauri";
@@ -21,6 +22,7 @@ import { ControlPopover } from "../ui/ControlPopover";
 import { Icon } from "../ui/Icon";
 import { TerminalSurface } from "./TerminalSurface";
 import { TerminalFind } from "./TerminalFind";
+import { LatestOutputButton } from "./LatestOutputButton";
 import { SessionBanner } from "./SessionBanner";
 import { ViewDividers } from "./ViewDividers";
 import "./sessionView.css";
@@ -30,6 +32,13 @@ import type { KeybindingsDocument } from "../../lib/types";
 import { localizeCommand, type AppCommand, type Keybinding, type ShortcutPlatform } from "../../features/commands/types";
 
 type SurfaceProps = ComponentProps<typeof TerminalSurface>;
+const noLatestOutputSubscription = () => () => {};
+const atLatestOutput = () => AT_LATEST_OUTPUT;
+
+function paneKey(session_key: string, terminal_id: string) {
+  return JSON.stringify([session_key, terminal_id]);
+}
+
 interface Props extends SurfaceProps {
   controls_container?: HTMLElement | null;
   session: SessionSummary | null;
@@ -47,13 +56,13 @@ interface Props extends SurfaceProps {
   prefix_settings?: { document: KeybindingsDocument; bindings: ReadonlyMap<string, Keybinding>; platform: ShortcutPlatform };
   shortcuts_enabled?: boolean;
   input_enabled?: boolean;
-  find_enabled?: boolean;
+  pane_visible?: boolean;
   on_command?(id: string): void;
   on_pane_commands?(commands: AppCommand[]): void;
   on_view?(session: SessionSummary, view: SessionView): void;
 }
 
-export function SessionViewSurface({ controls_container, session, selected_session_key, focus_request, open_session_keys, shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input, on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true, find_enabled = true, on_command, on_pane_commands, on_view, ...surface }: Props) {
+export function SessionViewSurface({ controls_container, session, selected_session_key, focus_request, open_session_keys, shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input, on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true, pane_visible = true, on_command, on_pane_commands, on_view, ...surface }: Props) {
   const { t, locale, formatText } = useLocale();
   const key = session ? sessionKey(session) : "";
   const selected_key = selected_session_key === undefined ? key : selected_session_key;
@@ -76,6 +85,16 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
   const primary_element = useRef<HTMLDivElement>(null);
   const handled_focus = useRef<TerminalLocation | null>(null);
   const pane_elements = useRef(new Map<string, HTMLDivElement>());
+  const [pane_renderers, setPaneRenderers] = useState(new Map<string, XtermRenderer>());
+  const registerPaneRenderer = useCallback((pane_key: string, owner: XtermRenderer) => {
+    setPaneRenderers((previous) => new Map(previous).set(pane_key, owner));
+    return () => setPaneRenderers((previous) => {
+      if (previous.get(pane_key) !== owner) return previous;
+      const next = new Map(previous);
+      next.delete(pane_key);
+      return next;
+    });
+  }, []);
   const pane_toggle_inputs = useRef(new Map<string, () => Promise<void>>());
   const pane_inputs = useRef(new Map<string, (data: Uint8Array) => void>());
   const primary_input = useRef({ enabled: input_enabled, on_input: surface.onInput });
@@ -288,7 +307,15 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     : null;
   const active_zoom = panes.some((pane) => pane.terminal_id === current_view?.zoomed_terminal_id) ? current_view!.zoomed_terminal_id : null;
   const focused = active_zoom ?? (panes.some((pane) => pane.terminal_id === focused_id && pane.visible) ? focused_id! : panes.find((pane) => pane.visible)?.terminal_id ?? primary_id);
-  const can_find = find_enabled && !!renderer && !!session && selected_key === key;
+  const active_renderer = focused === primary_id ? renderer : focused ? pane_renderers.get(paneKey(key, focused)) : undefined;
+  const active_renderer_ref = useRef(active_renderer);
+  active_renderer_ref.current = active_renderer;
+  const can_find = pane_visible && !!active_renderer && !!session && selected_key === key;
+  const latest_output = useSyncExternalStore(
+    active_renderer?.subscribeLatestOutput ?? noLatestOutputSubscription,
+    active_renderer?.getLatestOutputStatus ?? atLatestOutput,
+  );
+  const can_jump = can_find && latest_output.above_latest;
   const active_find = can_find && find_location?.session_key === key && find_location.terminal_id === (focused ?? null);
   useEffect(() => {
     if (find_location && !active_find) setFindLocation(null);
@@ -305,7 +332,22 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
       setFindLocation({ session_key: key, terminal_id: focused ?? null });
     }
   };
-  const renderFind = (owner: XtermRenderer) => <TerminalFind renderer={owner} on_dismiss={() => setFindLocation(null)} />;
+  const jump_latest = useRef<() => void>(() => {});
+  jump_latest.current = () => {
+    if (!can_jump || !active_renderer) return;
+    const pane = focused ? pane_elements.current.get(focused) : primary_element.current;
+    setFindLocation(null);
+    active_renderer.clearFind();
+    active_renderer.jumpToLatestOutput();
+    requestAnimationFrame(() => {
+      if (active_renderer_ref.current === active_renderer && pane?.isConnected &&
+          !pane.closest("[hidden], [inert]") && pane.style.visibility !== "hidden") active_renderer.focus();
+    });
+  };
+  const pane_overlays = <>
+    {active_find && active_renderer && <TerminalFind renderer={active_renderer} on_dismiss={() => setFindLocation(null)} />}
+    {can_jump && input_enabled && <LatestOutputButton new_output={latest_output.new_output} on_return={() => jump_latest.current()} />}
+  </>;
   useEffect(() => {
     if (!active_zoom) return;
     setFocusedId(active_zoom);
@@ -429,6 +471,11 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
         keywords: ["search", "scrollback", "output"], enabled: can_find,
         focusTerminalAfterRun: false, run: () => open_find.current(),
       }),
+      localizeCommand(locale, {
+        id: COMMAND_IDS.latestOutput, category, title: message("terminal.return_to_latest_output"),
+        keywords: ["live", "scrollback", "bottom"], enabled: can_jump, focusTerminalAfterRun: false,
+        run: () => jump_latest.current(),
+      }),
       localizeCommand(locale, { id: "terminal.toggle_input", category, title: message("pane.toggle_input"), enabled: can_split, focusTerminalAfterRun: false, run: () => toggle_focused.current() }),
       ...(["left", "right", "up", "down"] as const).map((direction) => localizeCommand(locale, {
         id: `pane.resize_${direction}`, category, title: message(`pane.resize_${direction}`),
@@ -438,7 +485,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
       localizeCommand(locale, { id: "pane.split_right", category, title: message("pane.split_right"), keywords: ["split right", "horizontal"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("horizontal") }),
       localizeCommand(locale, { id: "pane.split_below", category, title: message("pane.split_below"), keywords: ["split below", "vertical"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("vertical") }),
     ]);
-  }, [on_pane_commands, can_find, can_split, can_resize, locale]);
+  }, [on_pane_commands, can_find, can_jump, can_split, can_resize, locale]);
   useEffect(() => () => on_pane_commands?.([]), [on_pane_commands]);
   const prefix_map = resolvePrefix(prefix_settings?.document ?? { schema_version: 1, overrides: [], prefix: { key: null, bindings: [] } }, prefix_settings?.bindings ?? new Map(), prefix_settings?.platform ?? "other");
   const prefix = useTerminalPrefix({
@@ -545,7 +592,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
         paneRef(primary_id)(element);
       }} onFocusCapture={() => setFocusedId(primary_id ?? null)} style={{ ...paneStyle(primary_rect), ...(takeover_id ? { visibility: "hidden" } : {}) }}>
         <TerminalSurface {...surface} file_context={session ? { target: session.target, cwd: shell_state?.cwd ?? null } : undefined} interaction_enabled={input_enabled} onInput={handlePrimaryInput} ended_message={surface.ended_message ?? (surface.phase === "ended" ? t("pane.exited") : surface.phase !== "attached" && ended_ids.has(primary_id ?? "") ? t("pane.missing") : null)} on_dismiss={() => void dismissPane(primary_id)} />
-        {renderer && active_find && focused === primary_id && renderFind(renderer)}
+        {focused === primary_id && pane_overlays}
       </div>
       {[...rendered_views].flatMap(([owner_key, cached]) => {
         const visible = owner_key === key;
@@ -553,7 +600,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
         return cached.view.panes.filter((pane) => pane.terminal_id !== owner_primary && (!visible || pane.terminal_id !== takeover_id)).map((pane) => {
           const terminal = cached.view.terminals.find((candidate) => candidate.terminal_id === pane.terminal_id)!;
           const rect = { terminal_id: pane.terminal_id, left: pane.left, top: pane.top, width: pane.columns, height: pane.rows, visible: true };
-          return <div className="view-pane" hidden={!visible} data-active={visible && focused === pane.terminal_id} key={`${owner_key}:${pane.terminal_id}`} tabIndex={-1} ref={visible ? paneRef(pane.terminal_id) : undefined} onFocusCapture={() => setFocusedId(pane.terminal_id)} style={paneStyle(rect)}>
+          return <div className="view-pane" hidden={!visible} data-active={visible && focused === pane.terminal_id} key={paneKey(owner_key, pane.terminal_id)} tabIndex={-1} ref={visible ? paneRef(pane.terminal_id) : undefined} onFocusCapture={() => setFocusedId(pane.terminal_id)} style={paneStyle(rect)}>
             <AdditionalTerminal
               visible={visible}
               input_enabled={input_enabled && (!active_zoom || active_zoom === pane.terminal_id)}
@@ -564,10 +611,11 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
               detach_registry={pane_detachers}
               input_registry={pane_inputs}
               toggle_registry={pane_toggle_inputs}
-              render_find={visible && active_find && focused === pane.terminal_id ? renderFind : undefined}
+              register_renderer={registerPaneRenderer}
               render_controls={(state, input_control) => visible && focused === pane.terminal_id && controls_host
                 ? createPortal(controls(pane.terminal_id, state, input_control), controls_host) : null}
             />
+            {visible && focused === pane.terminal_id && pane_overlays}
           </div>;
         });
       })}
@@ -594,7 +642,7 @@ function InputLeaseButton({ live, owned = false, request, feedback, on_toggle }:
   </button>{live && feedback ? <InlineFeedback severity="warning">{formatText(feedback)}</InlineFeedback> : null}</>;
 }
 
-function AdditionalTerminal({ visible, input_enabled, on_ended, on_dismiss, confirmed_missing, session, detach_registry, input_registry, toggle_registry, render_find, render_controls }: {
+function AdditionalTerminal({ visible, input_enabled, on_ended, on_dismiss, confirmed_missing, session, detach_registry, input_registry, toggle_registry, register_renderer, render_controls }: {
   session: SessionSummary;
   visible: boolean;
   input_enabled: boolean;
@@ -602,7 +650,7 @@ function AdditionalTerminal({ visible, input_enabled, on_ended, on_dismiss, conf
   on_dismiss(): void;
   confirmed_missing: boolean;
   toggle_registry: { current: Map<string, () => Promise<void>> };
-  render_find?(renderer: XtermRenderer): ReactNode;
+  register_renderer(pane_key: string, renderer: XtermRenderer): () => void;
   render_controls(state: ShellStateSummary | null, input_control: ReactNode): ReactNode;
   detach_registry: { current: Map<string, () => Promise<void>> };
   input_registry: { current: Map<string, (data: Uint8Array) => void> };
@@ -625,7 +673,10 @@ function AdditionalTerminal({ visible, input_enabled, on_ended, on_dismiss, conf
   }, []);
   const session_ref = useRef(session);
   session_ref.current = session;
-  const key = `${sessionKey(session)}:${session.terminal_id}`;
+  const key = paneKey(sessionKey(session), session.terminal_id!);
+  useEffect(() => {
+    if (renderer) return register_renderer(key, renderer);
+  }, [key, register_renderer, renderer]);
   useEffect(() => {
     if (!renderer) return;
     const terminal_id = session_ref.current.terminal_id!;
@@ -656,6 +707,5 @@ function AdditionalTerminal({ visible, input_enabled, on_ended, on_dismiss, conf
       connection_state={attachment.state}
       reconnect_error={attachment.state.message} retry_paused={attachment.state.error_code === "automatic_reconnect_timeout"}
       onInput={handleInput} onReady={setRenderer} />
-    {renderer && render_find?.(renderer)}
   </>;
 }

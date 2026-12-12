@@ -18,6 +18,13 @@ Use `?workbench=find` and search for `cache miss` in either pane. The shell has
 one match and **Build log** has four, including three in retained scrollback.
 To append another result while Find is open, dispatch
 `window.dispatchEvent(new Event("ctmux-preview:append-find-output"))`.
+To preview **Latest output** and **New output**, scroll the Build log away from
+the bottom and append a batch with this event:
+
+```js
+window.dispatchEvent(new CustomEvent("ctmux-preview:append-find-output", { detail: "latest" }));
+```
+
 The VPN preview uses sample connections and simulated status; it never starts a container
 or saves credentials to disk. Add `&vpn=connected` for a saved connection or
 `&vpn=external` for a CLI connection, including when previewing another sidebar

@@ -43,4 +43,31 @@ describe("webview command shortcuts", () => {
     expect(isWebviewKeybinding(nativeCommand, "other")).toBe(true);
     expect(isWebviewKeybinding(command(), "macos")).toBe(true);
   });
+
+  it("allows only the named enabled command from a local control", () => {
+    const execute = vi.fn();
+    const ordinary = command();
+    const latest = command({ id: "terminal.latest_output", keybinding: { code: "End", primary: true, shift: true } });
+    const { rerender } = renderHook(({ enabled }) =>
+      useCommandShortcuts([ordinary, { ...latest, enabled }], "other", execute),
+    { initialProps: { enabled: true } });
+    const input = document.createElement("input");
+    input.dataset.localShortcuts = latest.id;
+    document.body.append(input);
+    try {
+      const press = (code: string, shiftKey = false) => {
+        const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, code, ctrlKey: true, shiftKey });
+        input.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      expect(press("KeyW")).toBe(false);
+      expect(press("End", true)).toBe(true);
+      expect(execute).toHaveBeenCalledExactlyOnceWith(latest);
+      rerender({ enabled: false });
+      expect(press("End", true)).toBe(false);
+      expect(execute).toHaveBeenCalledOnce();
+    } finally {
+      input.remove();
+    }
+  });
 });

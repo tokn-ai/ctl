@@ -276,6 +276,7 @@ mod tests {
         "tab.new_shell_here" => shortcut(id, "KeyT", false),
         "tab.switch" => shortcut(id, "KeyO", true),
         "terminal.find" => shortcut(id, "KeyF", false),
+        "terminal.latest_output" => shortcut(id, "ArrowDown", false),
         _ => binding(id),
       })
       .collect();

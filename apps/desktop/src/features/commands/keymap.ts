@@ -29,6 +29,7 @@ export function defaultKeybindings(
     [COMMAND_IDS.close, { code: "KeyE", primary: true, shift: nativeShift }],
     [COMMAND_IDS.switchTab, { code: "KeyO", primary: true, shift: true }],
     [COMMAND_IDS.findTerminal, { code: "KeyF", primary: true, shift: nativeShift }],
+    [COMMAND_IDS.latestOutput, { code: nativeShift ? "End" : "ArrowDown", primary: true, shift: nativeShift }],
     [COMMAND_IDS.nextTab, { code: "BracketRight", primary: true, shift: true }],
     [
       COMMAND_IDS.previousTab,
@@ -153,7 +154,7 @@ export function resolveKeymap(
     else bindings.delete(override.command_id);
   }
   // These defaults are suggestions when a user has already assigned their keys.
-  for (const id of [COMMAND_IDS.switchTab, COMMAND_IDS.findTerminal]) {
+  for (const id of [COMMAND_IDS.switchTab, COMMAND_IDS.findTerminal, COMMAND_IDS.latestOutput]) {
     const binding = bindings.get(id);
     if (binding && !seen.has(id) && document.overrides.some(({ keybinding }) =>
       keybinding && formatKeybinding(keybinding, "other") === formatKeybinding(binding, "other"))) {

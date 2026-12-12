@@ -256,10 +256,15 @@ function emitSplitCheckpoint(
 }
 
 if (workbench === "find") {
-  window.addEventListener("ctmux-preview:append-find-output", () => {
+  window.addEventListener("ctmux-preview:append-find-output", (event) => {
+    const append_latest = event instanceof CustomEvent && event.detail === "latest";
+    const output = append_latest
+      ? Array.from({ length: previewSplitView.canvas_size.rows }, (_, index) => `Build result ${index + 1}: passed\r\n`).join("") +
+        "\x1b[32mPreview build complete.\x1b[0m\r\n"
+      : "\x1b[33mcache miss\x1b[0m: live rebuild\r\n";
     const build_log_id = previewSplitView.terminals[1].terminal_id;
     for (const [attachment_id, { session }] of attachments) {
-      if (session.terminal_id === build_log_id) emitOutput(attachment_id, "\x1b[33mcache miss\x1b[0m: live rebuild\r\n");
+      if (session.terminal_id === build_log_id) emitOutput(attachment_id, output);
     }
   });
 }

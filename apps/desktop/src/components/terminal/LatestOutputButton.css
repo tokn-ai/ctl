@@ -1,0 +1,52 @@
+.terminal-latest-output {
+  position: absolute;
+  z-index: 4;
+  inset-block-end: 8px;
+  inset-inline-end: 12px;
+  display: inline-flex;
+  max-inline-size: calc(100% - 24px);
+  min-height: 28px;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  color: var(--text);
+  font-size: 12px;
+  border: 1px solid var(--notification-border);
+  border-radius: 5px;
+  background: var(--surface-2);
+  box-shadow: 0 2px 8px #0006;
+  cursor: pointer;
+}
+
+.terminal-latest-output[data-new-output] {
+  color: var(--accent-strong);
+  border-color: var(--accent);
+}
+
+.terminal-latest-output:hover,
+.terminal-latest-output:focus-visible {
+  border-color: var(--accent-strong);
+  background: var(--selection);
+}
+
+.terminal-latest-output svg {
+  flex: none;
+}
+
+.terminal-latest-output span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-latest-output-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

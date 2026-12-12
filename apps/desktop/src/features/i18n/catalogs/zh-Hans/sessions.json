@@ -702,5 +702,9 @@
   "terminal.find_previous": "上一个匹配项",
   "terminal.find_result_count": "第 {current, number} 项，共 {total, number} 项",
   "terminal.find_searching": "正在查找…",
-  "terminal.find_total_matches": "{total, plural, other {# 个匹配项}}"
+  "terminal.find_total_matches": "{total, plural, other {# 个匹配项}}",
+  "terminal.latest_output": "最新输出",
+  "terminal.new_output": "有新输出",
+  "terminal.return_to_latest_output": "返回最新输出",
+  "terminal.return_to_new_output": "有新输出。返回最新输出"
 }

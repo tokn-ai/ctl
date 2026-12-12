@@ -59,11 +59,13 @@
 }
 
 .recent-tab-host {
+  flex: none;
   max-width: 37%;
   color: var(--recent-tab-host-color, var(--text));
 }
 
 .recent-tab-status {
+  flex: none;
   max-width: 40%;
 }
 

@@ -82,7 +82,7 @@ describe("RecentTabSwitcher", () => {
     const previous = dialog.getByRole("option", { name: /Build Staging Saved \/srv\/deploy/, selected: true });
     expect(search.getAttribute("aria-activedescendant")).toBe(previous.id);
     expect(previous.getAttribute("data-tab-key")).toBe(tabs[1].tab_key);
-    const current = dialog.getByRole("option", { name: /Build Local Live/, current: true });
+    const current = dialog.getByRole("option", { name: "Build Local Live ~/src/build", current: true });
     expect(within(current).getByText("Current tab")).toBeTruthy();
 
     await userEvent.setup().keyboard("{Enter}");

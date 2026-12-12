@@ -56,6 +56,7 @@ describe("EmptyWorkspace", () => {
     expect(rows.map((row) => row.getAttribute("type"))).toEqual(["button", "button"]);
     expect(within(rows[0]).getByText("Local")).toBeTruthy();
     expect(within(rows[1]).getByText("Development")).toBeTruthy();
+    expect(within(list).getByRole("button", { name: "build Development ~/app" })).toBe(rows[1]);
     expect(within(rows[1]).getByTitle("~/app").textContent).toBe("~/app");
     expect(list.textContent).not.toContain("/workspace/app");
     fireEvent.click(rows[1]);

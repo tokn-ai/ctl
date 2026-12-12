@@ -55,17 +55,15 @@ export function EmptyWorkspace({ sessions, hosts, connectable_host_keys, shell_s
               return (
                 <li key={session_key}>
                   <button type="button" disabled={!dispatcher.canExecute(COMMAND_IDS.selectSession, args)}
+                    aria-label={[session.name, host_label, directory].filter(Boolean).join(" ")}
                     onClick={() => dispatcher.execute(COMMAND_IDS.selectSession, args)}>
                     <Icon name={target.kind === "local" ? "monitor" : "server"} />
                     <span className="empty-workspace-session">
-                      <strong title={session.name}>{session.name}</strong>
-                      <span className="empty-workspace-session-detail">
+                      <span className="empty-workspace-session-heading">
+                        <strong title={session.name}>{session.name}</strong>
                         <span title={host_label}>{host_label}</span>
-                        {directory && <>
-                          <span aria-hidden="true">·</span>
-                          <DirectoryLabel directory={directory} />
-                        </>}
                       </span>
+                      {directory && <DirectoryLabel directory={directory} />}
                     </span>
                     <Icon name="chevron_right" size={14} />
                   </button>

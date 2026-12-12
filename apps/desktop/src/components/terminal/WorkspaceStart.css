@@ -154,9 +154,11 @@
 
 .empty-workspace-session {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   flex: 1;
   gap: 3px;
+  font-size: 12px;
 }
 
 .empty-workspace-session strong {
@@ -165,15 +167,20 @@
   font-weight: 550;
 }
 
-.empty-workspace-session-detail {
+.empty-workspace-session-heading {
   display: flex;
   align-items: baseline;
-  gap: 5px;
-  font-size: 12px;
+  justify-content: space-between;
+  gap: 8px;
 }
 
-.empty-workspace-session strong,
-.empty-workspace-session-detail > * {
+.empty-workspace-session-heading > span {
+  flex: none;
+  max-width: 50%;
+}
+
+.empty-workspace-session-heading > * {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

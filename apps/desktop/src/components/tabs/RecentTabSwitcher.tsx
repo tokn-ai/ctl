@@ -41,18 +41,14 @@ export function RecentTabSwitcher({ tabs, active_key, unseen_output_keys, on_sel
       on_select={on_select}
       on_dismiss={on_dismiss}
       render_option={(tab, props) => {
-        const { id } = props;
         const current = tab.tab_key === active_key;
-        const has_output = unseen_output_keys?.has(tab.tab_key);
-        const label_ids = [
-          `${id}-title`, `${id}-host`, tab.status && `${id}-status`, tab.directory && `${id}-directory`,
-          has_output && `${id}-activity`,
-        ].filter(Boolean).join(" ");
+        const activity = unseen_output_keys?.has(tab.tab_key) ? t("tabs.unseen_output") : null;
+        const label = [tab.title, tab.host, tab.status, tab.directory, activity].filter(Boolean).join(" ");
         return (
           <button
             key={tab.tab_key}
             {...props}
-            aria-labelledby={label_ids}
+            aria-label={label}
             aria-current={current || undefined}
             data-tab-key={tab.tab_key}
             className={`${props.className} recent-tab-option`}
@@ -60,18 +56,16 @@ export function RecentTabSwitcher({ tabs, active_key, unseen_output_keys, on_sel
             <Icon name={tab.kind === "task" ? "tasks" : "terminal"} class_name="recent-tab-icon" />
             <span className="recent-tab-copy">
               <span className="recent-tab-title-row">
-                <strong id={`${id}-title`} className="recent-tab-title" title={tab.title}>{tab.title}</strong>
-                {has_output && (
-                  <span id={`${id}-activity`} className="recent-tab-activity">{t("tabs.unseen_output")}</span>
-                )}
+                <strong className="recent-tab-title" title={tab.title}>{tab.title}</strong>
+                {activity && <span className="recent-tab-activity">{activity}</span>}
                 {current ? <span className="recent-tab-current">{t("tabs.switcher_active")}</span> : null}
               </span>
               <span className="recent-tab-detail">
-                <span id={`${id}-host`} className="recent-tab-host" style={{ "--recent-tab-host-color": tab.host_color } as CSSProperties} title={tab.host}>{tab.host}</span>
-                {tab.status ? <><span aria-hidden="true">·</span><span id={`${id}-status`} className="recent-tab-status">{tab.status}</span></> : null}
+                <span className="recent-tab-host" style={{ "--recent-tab-host-color": tab.host_color } as CSSProperties} title={tab.host}>{tab.host}</span>
+                {tab.status ? <><span aria-hidden="true">·</span><span className="recent-tab-status">{tab.status}</span></> : null}
                 {tab.directory ? <>
                   <span aria-hidden="true">·</span>
-                  <DirectoryLabel id={`${id}-directory`} directory={tab.directory} />
+                  <DirectoryLabel directory={tab.directory} />
                 </> : null}
               </span>
             </span>

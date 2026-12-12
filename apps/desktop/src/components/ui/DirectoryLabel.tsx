@@ -1,8 +1,8 @@
 import { memo } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { directoryParts, isWindowsDirectory } from "../../lib/directory";
-import { searchFragment } from "../../lib/searchTerms";
-import "./SearchLabel.css";
+import { searchRanges } from "../../lib/searchTerms";
+import { SearchMatches } from "./SearchLabel";
 import "./DirectoryLabel.css";
 
 interface Props {
@@ -22,19 +22,24 @@ function folderRun(parts: string[], ending?: string) {
 export const DirectoryLabel = memo(function DirectoryLabel({ directory, distinct_suffix, keep_start, class_name, query }: Props) {
   const { locale } = useLocale();
   const className = class_name ? `directory-label ${class_name}` : "directory-label";
-  const fragment = query && searchFragment(directory, query, locale);
-  if (fragment) {
-    const separator = fragment.before.match(isWindowsDirectory(directory) ? /[\\/]+$/ : /\/+$/)?.[0] ?? "";
-    const prefix = fragment.before.slice(0, fragment.before.length - separator.length);
-    const suffix = directoryParts(directory, fragment.after);
+  const hits = query ? searchRanges(directory, query, locale) : [];
+  if (hits.length > 1) {
+    return <span className={className} title={directory}><SearchMatches text={directory} ranges={hits} /></span>;
+  }
+  if (hits.length) {
+    const { start, end } = hits[0];
+    const before = directory.slice(0, start);
+    const separator = before.match(isWindowsDirectory(directory) ? /[\\/]+$/ : /\/+$/)?.[0] ?? "";
+    const prefix = before.slice(0, before.length - separator.length);
+    const suffix = directoryParts(directory, directory.slice(end));
     const leaf = suffix.pop();
     return (
       <span className={className} title={directory}>
-        {fragment.before && <span className="directory-label directory-before">
+        {before && <span className="directory-label directory-before">
           {folderRun(directoryParts(directory, prefix), separator)}
         </span>}
-        <mark className="search-match" dir="ltr">{fragment.match}</mark>
-        {fragment.after && <span className="directory-label">{folderRun(suffix, leaf)}</span>}
+        <mark className="search-match" dir="ltr">{directory.slice(start, end)}</mark>
+        {end < directory.length && <span className="directory-label">{folderRun(suffix, leaf)}</span>}
       </span>
     );
   }

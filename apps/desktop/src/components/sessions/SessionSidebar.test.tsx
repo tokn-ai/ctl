@@ -283,7 +283,7 @@ describe("SessionSidebar", () => {
     expect(props.onConnectHost).not.toHaveBeenCalled();
   });
 
-  it("highlights the best match in each visible label with its original spelling", async () => {
+  it("highlights matching terms in each visible label with their original spelling", async () => {
     const name = "Cafe\u0301 logs";
     const remote = { ...session, target: remoteHost, name };
     renderHostConnection(undefined, {
@@ -297,7 +297,8 @@ describe("SessionSidebar", () => {
     expect(host.querySelector(".host-group-name mark")?.textContent).toBe("machine");
     const row = screen.getByRole("button", { name: `${shellState.cwd} — ${shellState.running_command} — ${name}` });
     expect(row.querySelector("strong mark")?.textContent).toBe("Cafe\u0301");
-    expect(row.querySelector(".session-activity mark")?.textContent).toBe("ctmux");
+    expect(Array.from(row.querySelectorAll(".session-activity mark"), (mark) => mark.textContent))
+      .toEqual(["test", "ctmux"]);
     expect(row.title).toBe(`${shellState.cwd} — ${shellState.running_command}`);
 
     await user.clear(filter);

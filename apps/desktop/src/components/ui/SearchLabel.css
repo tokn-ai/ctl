@@ -16,6 +16,17 @@
   display: inline-block;
 }
 
+.search-label[data-multiple] > span {
+  flex: 1 1 1em;
+  max-width: max-content;
+  min-width: 0;
+}
+
+.search-label[data-multiple] > mark {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 .search-match {
   flex: none;
   max-width: 100%;

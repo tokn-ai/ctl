@@ -1,6 +1,6 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { searchFragment } from "../../lib/searchTerms";
-import { SearchMatch } from "../ui/SearchLabel";
+import { searchRanges } from "../../lib/searchTerms";
+import { SearchMatches } from "../ui/SearchLabel";
 import "./TabHostLabel.css";
 
 interface Props {
@@ -12,18 +12,17 @@ interface Props {
 /** Clip the repeated prefix from the left and the rest from the right. */
 export function TabHostLabel({ host, offset, query }: Props) {
   const { locale } = useLocale();
-  const hit = query && searchFragment(host, query, locale);
-  if (!offset) return hit ? <SearchMatch {...hit} /> : host;
-  // Keep the distinguishing suffix visible, unless the match itself spans the split.
-  const start = hit ? hit.before.length : 0;
-  const end = hit ? start + hit.match.length : 0;
-  if (hit && start < offset && end > offset) return <SearchMatch {...hit} />;
+  const hits = query ? searchRanges(host, query, locale) : [];
+  // Keep the distinguishing suffix visible unless a match itself spans the split.
+  if (!offset || hits.some(({ start, end }) => start < offset && end > offset)) {
+    return <SearchMatches text={host} ranges={hits} />;
+  }
+  const prefix = hits.filter(({ end }) => end <= offset);
+  const suffix = hits.slice(prefix.length).map(({ start, end }) => ({ start: start - offset, end: end - offset }));
   return (
     <span className="tab-host-label">
-      <span dir="rtl"><bdi>{hit && end <= offset
-        ? <SearchMatch {...hit} after={host.slice(end, offset)} /> : host.slice(0, offset)}</bdi></span>
-      {offset < host.length && <bdi>{hit && start >= offset
-        ? <SearchMatch {...hit} before={host.slice(offset, start)} /> : host.slice(offset)}</bdi>}
+      <span dir="rtl"><bdi><SearchMatches text={host.slice(0, offset)} ranges={prefix} /></bdi></span>
+      {offset < host.length && <bdi><SearchMatches text={host.slice(offset)} ranges={suffix} /></bdi>}
     </span>
   );
 }

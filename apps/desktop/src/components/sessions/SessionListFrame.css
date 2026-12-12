@@ -194,6 +194,14 @@
   margin-inline-end: 5px;
 }
 
+/* The status and age remain in the row description and tooltip. Reserve the
+   second line for widely separated folder matches in a narrow sidebar. */
+@container sessions (max-width: 240px) {
+  .session-details:has(.session-directory .search-label[data-multiple]) > :not(.session-directory) {
+    display: none;
+  }
+}
+
 /* A long session name can otherwise leave no space for a matching command. */
 .session-title:has(.session-activity .search-match) strong {
   max-width: 50%;

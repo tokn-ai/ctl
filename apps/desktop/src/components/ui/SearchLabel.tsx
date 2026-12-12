@@ -1,25 +1,27 @@
+import { Fragment } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { searchFragment } from "../../lib/searchTerms";
+import { searchRanges, type SearchRange } from "../../lib/searchTerms";
 import "./SearchLabel.css";
 
-interface Props {
-  text: string;
-  query: string;
-}
-
-export function SearchLabel({ text, query }: Props) {
+export function SearchLabel({ text, query }: { text: string; query: string }) {
   const { locale } = useLocale();
-  const fragment = query && searchFragment(text, query, locale);
-  return fragment ? <SearchMatch {...fragment} /> : text;
+  return query ? <SearchMatches text={text} ranges={searchRanges(text, query, locale)} /> : text;
 }
 
-/** Keep the match and its nearest context visible when the label is too long. */
-export function SearchMatch({ before, match, after }: NonNullable<ReturnType<typeof searchFragment>>) {
+/** Clip the gaps between matches before shrinking the highlighted words. */
+export function SearchMatches({ text, ranges }: { text: string; ranges: readonly SearchRange[] }) {
+  const last = ranges[ranges.length - 1];
+  if (!last) return text;
   return (
-    <span className="search-label" dir="ltr">
-      {before && <span dir="rtl"><bdi>{before}</bdi></span>}
-      <mark className="search-match">{match}</mark>
-      {after && <span>{after}</span>}
+    <span className="search-label" dir="ltr" data-multiple={ranges.length > 1 || undefined}>
+      {ranges.map(({ start, end }, index) => {
+        const gap = text.slice(ranges[index - 1]?.end ?? 0, start);
+        return <Fragment key={start}>
+          {gap && <span dir="rtl"><bdi>{gap}</bdi></span>}
+          <mark className="search-match">{text.slice(start, end)}</mark>
+        </Fragment>;
+      })}
+      {last.end < text.length && <span>{text.slice(last.end)}</span>}
     </span>
   );
 }

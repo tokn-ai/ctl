@@ -57,37 +57,46 @@ export function searchWithContext<Field extends string>(query: string, fields: r
 
 let graphemes: Intl.Segmenter | undefined;
 
-/** Focus a matching phrase, or the longest term when the query spans several fields. */
-export function searchFragment(text: string, query: string, locale?: string) {
-  const phrase = foldSearchText(query, locale).trim();
-  if (!phrase) return null;
-  const normalized = foldSearchText(text, locale);
-  let term = normalized.includes(phrase) ? phrase : "";
-  if (!term) {
-    for (const word of phrase.split(/\s+/)) {
-      if (word.length > term.length && normalized.includes(word)) term = word;
-    }
-  }
-  if (!term) return null;
-  const from = normalized.lastIndexOf(term);
-  const to = from + term.length;
-  let start = from;
-  let end = to;
+export interface SearchRange {
+  start: number;
+  end: number;
+}
 
-  // A normalized offset can land inside a ligature or a decomposed character.
-  // Resolve the original boundaries only for non-ASCII matches.
+/** Keep a whole phrase together, otherwise mark each term nearest the end of the label. */
+export function searchRanges(text: string, query: string, locale?: string): SearchRange[] {
+  const phrase = foldSearchText(query, locale).trim();
+  if (!phrase) return [];
+  const normalized = foldSearchText(text, locale);
+  const terms = normalized.includes(phrase) ? [phrase] : new Set(phrase.split(/\s+/));
+  const hits: SearchRange[] = [];
+  for (const term of terms) {
+    const start = normalized.lastIndexOf(term);
+    if (start >= 0) hits.push({ start, end: start + term.length });
+  }
+  if (!hits.length) return [];
+  hits.sort((a, b) => a.start - b.start);
+
+  // A normalized match may start inside a ligature or a joined emoji.
+  // Map folded UTF-16 offsets to the original graphemes once for all hits.
   if (/[^\x00-\x7f]/.test(text)) {
     graphemes ??= new Intl.Segmenter();
-    let offset = 0;
+    const original: SearchRange[] = [];
     for (const { index, segment } of graphemes.segment(text)) {
-      const next = offset + foldSearchText(segment, locale).length;
-      if (offset <= from && from < next) start = index;
-      if (to <= next) {
-        end = index + segment.length;
-        break;
-      }
-      offset = next;
+      const range = { start: index, end: index + segment.length };
+      const length = foldSearchText(segment, locale).length;
+      for (let i = 0; i < length; i++) original.push(range);
+    }
+    for (const hit of hits) {
+      hit.start = original[hit.start].start;
+      hit.end = original[hit.end - 1].end;
     }
   }
-  return { before: text.slice(0, start), match: text.slice(start, end), after: text.slice(end) };
+
+  const ranges: SearchRange[] = [];
+  for (const hit of hits) {
+    const previous = ranges[ranges.length - 1];
+    if (previous && hit.start < previous.end) previous.end = Math.max(previous.end, hit.end);
+    else ranges.push(hit);
+  }
+  return ranges;
 }

@@ -1,5 +1,7 @@
 import type { IBuffer, IBufferLine, IBufferRange, IDisposable, IMarker, Terminal } from "@xterm/xterm";
 
+export const FIND_REVEAL_EVENT = "ctmux-find-reveal";
+
 export interface TerminalFindStatus {
   total: number;
   current: number;
@@ -169,6 +171,7 @@ export class TerminalFind {
   private current = -1;
   private dirty = false;
   private reveal_on_publish = false;
+  private reveal_on_paint = false;
   private selected: { range: IBufferRange; index: SearchIndex; shift: number } | undefined;
 
   getStatus = (): TerminalFindStatus => this.status;
@@ -243,6 +246,8 @@ export class TerminalFind {
     this.discardIndex();
     this.current = -1;
     this.dirty = false;
+    this.reveal_on_publish = false;
+    this.reveal_on_paint = false;
   }
 
   private discardIndex(): void {
@@ -371,6 +376,7 @@ export class TerminalFind {
     this.selected = range ? { range, index, shift } : undefined;
     if (row < buffer.viewportY || row >= buffer.viewportY + terminal.rows)
       terminal.scrollToLine(Math.max(0, row - Math.floor(terminal.rows / 3)));
+    this.reveal_on_paint = true;
   }
 
   private clearSelection(): void {
@@ -393,6 +399,8 @@ export class TerminalFind {
   }
 
   private paint(): void {
+    const reveal = this.reveal_on_paint;
+    this.reveal_on_paint = false;
     this.overlay?.remove();
     this.overlay = null;
     const index = this.index;
@@ -441,6 +449,8 @@ export class TerminalFind {
     if (overlay.childElementCount) {
       screen.append(overlay);
       this.overlay = overlay;
+      // Let the outer pane reveal the first visible segment after xterm has scrolled.
+      if (reveal) overlay.querySelector(".terminal-find-current")?.dispatchEvent(new Event(FIND_REVEAL_EVENT, { bubbles: true }));
     }
   }
 }

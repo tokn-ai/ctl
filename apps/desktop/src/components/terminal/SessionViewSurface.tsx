@@ -22,6 +22,7 @@ import { ControlPopover } from "../ui/ControlPopover";
 import { Icon } from "../ui/Icon";
 import { TerminalSurface } from "./TerminalSurface";
 import { TerminalFind } from "./TerminalFind";
+import { PaneOverlays, revealPaneRect } from "./PaneOverlays";
 import { LatestOutputButton } from "./LatestOutputButton";
 import { SessionBanner } from "./SessionBanner";
 import { ViewDividers } from "./ViewDividers";
@@ -327,7 +328,7 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     if (active_find) {
       requestAnimationFrame(() => {
         const pane = focused ? pane_elements.current.get(focused) : primary_element.current;
-        pane?.querySelector<HTMLInputElement>(".terminal-find-bar input")?.focus();
+        pane?.querySelector<HTMLInputElement>(".terminal-find-bar input")?.focus({ preventScroll: true });
       });
     } else {
       setFindLocation({ session_key: key, terminal_id: focused ?? null });
@@ -339,16 +340,17 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
     const pane = focused ? pane_elements.current.get(focused) : primary_element.current;
     setFindLocation(null);
     active_renderer.clearFind();
-    active_renderer.jumpToLatestOutput();
+    const cursor = active_renderer.jumpToLatestOutput();
+    if (viewport && cursor) revealPaneRect(viewport, cursor);
     requestAnimationFrame(() => {
       if (active_renderer_ref.current === active_renderer && pane?.isConnected &&
           !pane.closest("[hidden], [inert]") && pane.style.visibility !== "hidden") active_renderer.focus();
     });
   };
-  const pane_overlays = <>
+  const pane_overlays = (active_find || (can_jump && input_enabled)) && <PaneOverlays viewport={viewport} finding={active_find}>
     {active_find && active_renderer && <TerminalFind renderer={active_renderer} on_dismiss={() => setFindLocation(null)} />}
     {can_jump && input_enabled && <LatestOutputButton new_output={latest_output.new_output} on_return={() => jump_latest.current()} />}
-  </>;
+  </PaneOverlays>;
   useEffect(() => {
     if (!active_zoom) return;
     setFocusedId(active_zoom);

@@ -97,10 +97,14 @@ describe("latest terminal output", () => {
     await write("\r\nmore output");
     expect(change).toHaveBeenCalledTimes(2);
 
-    renderer.jumpToLatestOutput();
+    const screen = terminal.element!.querySelector(".xterm-screen")!;
+    vi.spyOn(screen, "getBoundingClientRect").mockReturnValue(new DOMRect(200, 50, 240, 80));
+    const cursor = renderer.jumpToLatestOutput();
+    expect(cursor).toMatchObject({ left: 310, top: 110, width: 10, height: 20 });
     expect(terminal.buffer.active.viewportY).toBe(terminal.buffer.active.baseY);
     expect(renderer.getLatestOutputStatus()).toBe(blank);
     expect(change).toHaveBeenCalledTimes(3);
+    expect(renderer.jumpToLatestOutput()).toBeUndefined();
     stop();
   });
 

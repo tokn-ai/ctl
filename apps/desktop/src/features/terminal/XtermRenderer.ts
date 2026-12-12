@@ -127,7 +127,24 @@ export class XtermRenderer {
     this.latest_output_listeners.add(listener);
     return () => this.latest_output_listeners.delete(listener);
   };
-  jumpToLatestOutput(): void { this.active?.latest_output.jump(); }
+  jumpToLatestOutput(): DOMRect | undefined {
+    if (!this.active || !this.latest_output_status.above_latest) return;
+    this.active.latest_output.jump();
+
+    // xterm scrolls its own buffer. A fixed-size shared pane can also extend
+    // beyond the desktop viewport, so report the live cell to the compositor.
+    const terminal = this.adapters.get(this.active.container);
+    const screen = terminal?.element?.querySelector(".xterm-screen")?.getBoundingClientRect();
+    if (!terminal || !screen?.width || !screen.height) return;
+    const width = screen.width / terminal.cols;
+    const height = screen.height / terminal.rows;
+    const { cursorX, cursorY } = terminal.buffer.active;
+    return new DOMRect(
+      screen.left + Math.min(cursorX, terminal.cols - 1) * width,
+      screen.top + cursorY * height,
+      width, height,
+    );
+  }
 
   private publishLatestOutput(): void {
     const status = this.active?.latest_output.getStatus() ?? AT_LATEST_OUTPUT;

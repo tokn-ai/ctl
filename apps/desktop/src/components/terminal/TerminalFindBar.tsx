@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { Icon } from "../ui/Icon";
@@ -23,6 +23,7 @@ export function TerminalFindBar({
 }: TerminalFindBarProps) {
   const { t } = useLocale();
   const input = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => input.current?.focus({ preventScroll: true }), []);
   const { term, case_sensitive } = query;
   const { total, current, searching } = result;
   const label = t("terminal.find_label");
@@ -72,7 +73,6 @@ export function TerminalFindBar({
           placeholder={label}
           value={term}
           onChange={(event) => on_query_change({ ...query, term: event.currentTarget.value })}
-          autoFocus
           autoComplete="off"
           autoCapitalize="off"
           autoCorrect="off"
@@ -86,7 +86,7 @@ export function TerminalFindBar({
           aria-pressed={case_sensitive}
           onClick={(event) => {
             on_query_change({ ...query, case_sensitive: !case_sensitive });
-            if (event.detail > 0) input.current?.focus();
+            if (event.detail > 0) input.current?.focus({ preventScroll: true });
           }}
         >Aa</button>
       </div>

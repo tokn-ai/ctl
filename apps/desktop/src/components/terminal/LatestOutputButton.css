@@ -1,10 +1,10 @@
 .terminal-latest-output {
-  position: absolute;
   z-index: 4;
-  inset-block-end: 8px;
-  inset-inline-end: 12px;
+  pointer-events: auto;
+  margin-block-start: auto;
+  margin-inline-end: 4px;
   display: inline-flex;
-  max-inline-size: calc(100% - 24px);
+  max-inline-size: calc(100% - 4px);
   min-height: 28px;
   align-items: center;
   gap: 6px;

@@ -2,7 +2,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Terminal } from "@xterm/xterm";
 import type { SessionSummary, TerminalSize } from "../../lib/types";
-import { TerminalFind } from "./terminalFind";
+import { FIND_REVEAL_EVENT, TerminalFind } from "./terminalFind";
 import { XtermRenderer } from "./XtermRenderer";
 
 const original_get_context = vi.hoisted(() => {
@@ -102,6 +102,36 @@ describe("terminal scrollback search", () => {
     expect(activeTerminal().getSelection()).toBe("hello world");
     renderer.find("helloworld");
     await matches(0);
+  });
+
+  it("signals one painted segment per reveal and leaves the outer viewport alone on live updates", async () => {
+    const targets: (EventTarget | null)[] = [];
+    owner.addEventListener(FIND_REVEAL_EVENT, (event) => targets.push(event.target));
+    await renderer.resize({ ...size, columns: 6 });
+    const text = encoder.encode("hello world\r\no w");
+    await renderer.write(text, String(text.length));
+    renderer.find("o w");
+    await matches(2);
+    await vi.waitFor(() => expect(targets).toHaveLength(1));
+    expect(owner.querySelectorAll(".terminal-find-current")).toHaveLength(2);
+    expect(targets[0]).toBe(owner.querySelector(".terminal-find-current"));
+
+    renderer.navigateFind(1);
+    await vi.waitFor(() => expect(targets).toHaveLength(2));
+    expect(targets[1]).toBe(owner.querySelector(".terminal-find-current"));
+    const more = encoder.encode("\r\no w\r\no w");
+    await renderer.write(more, String(text.length + more.length));
+    await matches(4);
+    await vi.waitFor(() => expect(owner.querySelectorAll(".terminal-find-highlight")).toHaveLength(4));
+    activeTerminal().scrollToTop();
+    await new Promise(requestAnimationFrame);
+    expect(targets).toHaveLength(2);
+
+    renderer.navigateFind(-1);
+    renderer.clearFind();
+    await new Promise(requestAnimationFrame);
+    expect(targets).toHaveLength(2);
+    expect(owner.querySelector(".terminal-find-overlay")).toBeNull();
   });
 
   it("navigates literal matches, wraps the count, and clears the find decorations", async () => {

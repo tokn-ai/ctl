@@ -241,13 +241,22 @@ describe("session compositor", () => {
     expect(secondary_renderer.find).toHaveBeenLastCalledWith("MatchA", true);
   });
 
-  it("offers latest output in the focused split and returns focus to that renderer", async () => {
+  it("reveals the focused split's offscreen cursor and restores focus on return to latest output", async () => {
     Object.assign(secondary_renderer.latest, { above_latest: true, new_output: true });
     mocks.request.mockResolvedValue(split);
     const commands = vi.fn<(commands: AppCommand[]) => void>();
     render(<SessionViewSurface {...props()} on_pane_commands={commands} />);
     await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
     const [first, second] = screen.getAllByLabelText("Terminal input");
+    const viewport = second.closest<HTMLElement>(".view-viewport")!;
+    const frame = new DOMRect(40, 20, 350, 220);
+    Object.defineProperties(viewport, {
+      clientWidth: { value: frame.width },
+      clientHeight: { value: frame.height },
+    });
+    viewport.getBoundingClientRect = () => frame;
+    const cursor = new DOMRect(650, 410, 8, 16);
+    secondary_renderer.jumpToLatestOutput.mockReturnValueOnce(cursor);
     expect(screen.queryByRole("button", { name: /Return to latest output/ })).toBeNull();
     act(() => second.focus());
     const latest = await screen.findByRole("button", { name: /New output.*Return to latest output/ });
@@ -257,6 +266,10 @@ describe("session compositor", () => {
     fireEvent.click(latest);
     await waitFor(() => expect(secondary_renderer.focus).toHaveBeenCalledOnce());
     expect(secondary_renderer.jumpToLatestOutput).toHaveBeenCalledOnce();
+    expect(cursor.left - viewport.scrollLeft).toBeGreaterThanOrEqual(frame.left);
+    expect(cursor.right - viewport.scrollLeft).toBeLessThanOrEqual(frame.right);
+    expect(cursor.top - viewport.scrollTop).toBeGreaterThanOrEqual(frame.top);
+    expect(cursor.bottom - viewport.scrollTop).toBeLessThanOrEqual(frame.bottom);
 
     act(() => first.focus());
     expect(screen.queryByRole("button", { name: /Return to latest output/ })).toBeNull();

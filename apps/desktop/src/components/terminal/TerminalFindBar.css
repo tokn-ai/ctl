@@ -1,10 +1,9 @@
 .terminal-find-bar {
-  position: absolute;
   z-index: 9;
-  inset-block-start: 8px;
-  inset-inline-end: 8px;
+  pointer-events: auto;
   display: flex;
-  width: min(360px, calc(100% - 16px));
+  width: min(360px, 100%);
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;

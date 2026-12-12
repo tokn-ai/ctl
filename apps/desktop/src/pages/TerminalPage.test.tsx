@@ -668,7 +668,8 @@ describe("workspace-backed terminal page", () => {
       fireEvent.click(await screen.findByRole("button", { name: /^Layout/ }));
       await screen.findByRole("button", { name: "Release resize control" });
       await waitFor(() => expect(screen.getByRole("button", { name: "Release resize control" }).hasAttribute("disabled")).toBe(false));
-      expect(screen.getByLabelText("Resize control status").textContent).toBe("Resize: Owned here");
+      expect(screen.getByLabelText("Resize control status").textContent).toBe("Owned here");
+      expect(screen.getByRole("button", { name: "Fixed size", pressed: true })).toBeTruthy();
       expect(screen.queryByText("OTHER SIZE")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Release resize control" }));
       await waitFor(() => expect(release).toHaveBeenCalledExactlyOnceWith(false));

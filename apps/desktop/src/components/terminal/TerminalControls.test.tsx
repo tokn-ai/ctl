@@ -10,7 +10,7 @@ const session = { target: { kind: "local" as const }, session_id: "session", nam
   terminal_size: { columns: 80, rows: 24, pixel_width: null, pixel_height: null }, next_sequence: "0" };
 function props() {
   return { state: { ...initialAttachmentState(), phase: "attached" as const, session }, resize_control_status: "available" as const,
-    onToggleResizeWithWindow: vi.fn(), onRequestResizeControl: vi.fn(),
+    canvas_size: session.terminal_size, onToggleResizeWithWindow: vi.fn(), onRequestResizeControl: vi.fn(),
   };
 }
 
@@ -87,7 +87,10 @@ describe("terminal toolbar resize controls", () => {
     const actions = props();
     render(<TerminalControls {...actions} />);
     fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
-    expect(screen.getByLabelText("Resize control status").textContent).toBe("Resize: Available");
+    expect(screen.getByLabelText("Resize control status").textContent).toBe("Available");
+    expect(screen.getByText("80 × 24").title).toBe("80 columns by 24 rows");
+    fireEvent.click(screen.getByRole("button", { name: "Fixed size", pressed: true }));
+    expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Take resize control" }));
     expect(actions.onRequestResizeControl).toHaveBeenCalledExactlyOnceWith(true);
     expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
@@ -99,8 +102,9 @@ describe("terminal toolbar resize controls", () => {
     const actions = props();
     render(<TerminalControls {...actions} resize_control_status="owned" />);
     fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
-    expect(screen.getByLabelText("Resize control status").textContent).toBe("Resize: Owned here");
-    expect(screen.getByRole("button", { name: "Resize with window" }).textContent).toContain("Fixed size");
+    expect(screen.getByLabelText("Resize control status").textContent).toBe("Owned here");
+    expect(screen.getByRole("button", { name: "Fixed size", pressed: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Resize with window", pressed: false })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Release resize control" }));
     expect(actions.onRequestResizeControl).toHaveBeenCalledExactlyOnceWith(false);
     expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
@@ -110,17 +114,36 @@ describe("terminal toolbar resize controls", () => {
     const actions = props();
     render(<TerminalControls {...actions} resize_control_status="owned" state={{ ...actions.state, resize_with_window: true }} />);
     fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Use fixed size" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resize with window", pressed: true }));
+    expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Fixed size", pressed: false }));
     expect(actions.onToggleResizeWithWindow).toHaveBeenCalledOnce();
     expect(actions.onRequestResizeControl).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Release resize control" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Release resize control" })).toBeTruthy();
+  });
+
+  it("updates the whole grid while open and clears stale dimensions on disconnect", () => {
+    const actions = props();
+    const state = { ...actions.state, resize_with_window: true };
+    const view = render(<TerminalControls {...actions} state={state} canvas_size={null} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
+    expect(screen.queryByText("80 × 24")).toBeNull();
+    expect(screen.getByLabelText("Resize control status").textContent).toBe("Waiting for control");
+    view.rerender(<TerminalControls {...actions} state={state} resize_control_status="owned"
+      canvas_size={{ ...session.terminal_size, columns: 160 }} />);
+    expect(screen.getByText("160 × 24")).toBeTruthy();
+    view.rerender(<TerminalControls {...actions} state={{ ...state, phase: "disconnected" }} />);
+    expect(screen.queryByText("160 × 24")).toBeNull();
+    expect(screen.queryByText("80 × 24")).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Resize with window" }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Increase Terminal Text Size" }).disabled).toBe(false);
   });
 
   it("allows an ordinary acquire to refresh held state while explaining that the current owner must release", () => {
     const actions = props();
     render(<TerminalControls {...actions} resize_control_status="held_elsewhere" />);
     fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
-    expect(screen.getByLabelText("Resize control status").textContent).toBe("Resize: Held elsewhere");
+    expect(screen.getByLabelText("Resize control status").textContent).toBe("Held elsewhere");
     const take = screen.getByRole("button", { name: "Take resize control" });
     expect(take.hasAttribute("disabled")).toBe(false);
     expect(take.title).toContain("current owner must release");

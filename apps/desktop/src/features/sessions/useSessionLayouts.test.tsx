@@ -55,6 +55,30 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("session layout observations", () => {
+  it("shows the complete grid for the current view without fetching or borrowing a pane size", () => {
+    const owner = session({ terminal_size: { ...size, columns: 40 } });
+    const { result } = setup({ sessions: [owner], attached_session_keys: new Set([sessionKey(owner)]) });
+    expect(result.current.canvasSize(owner)).toBeNull();
+    act(() => result.current.observeView(owner, view(owner)));
+    expect(result.current.canvasSize(owner)).toEqual(size);
+    const resized = { ...size, columns: 120 };
+    act(() => result.current.observeView(owner, { ...view(owner, "2"), canvas_size: resized }));
+    act(() => result.current.observeView(owner, view(owner)));
+    expect(result.current.canvasSize(owner)).toEqual(resized);
+    expect(result.current.canvasSize({ ...owner, view_id: "other" })).toBeNull();
+    expect(result.current.canvasSize({ ...owner, session_id: "other" })).toBeNull();
+    expect(result.current.canvasSize(null)).toBeNull();
+    expect(sessionView).not.toHaveBeenCalled();
+  });
+
+  it("uses live geometry for a single terminal and skips placeholder dimensions", () => {
+    const single = session({ view_id: undefined });
+    const { result } = setup({ sessions: [single] });
+    expect(result.current.canvasSize(single)).toEqual(size);
+    expect(result.current.canvasSize({ ...single, terminal_size_known: false })).toBeNull();
+    expect(result.current.canvasSize({ ...single, terminal_size: { ...size, rows: 0 } })).toBeNull();
+  });
+
   it("does not inspect restored, unreachable, unverified, paused, or unavailable sessions", () => {
     setup({ sessions: [
       session({ status: "unknown", view_id: undefined }),

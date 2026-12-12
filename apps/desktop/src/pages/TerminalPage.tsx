@@ -1587,11 +1587,14 @@ function TerminalWorkbench() {
       },
       toggleResizeWithWindow: () => {
         if (!daemonRestartBlocksInteractions()) {
+          if (paletteOpen) resumeActivePane();
           return attachment.toggleResizeWithWindow();
         }
       },
       requestResizeControl: (acquire) => {
-        if (!daemonRestartBlocksInteractions()) return attachment.requestResizeControl(acquire);
+        if (daemonRestartBlocksInteractions()) return;
+        if (paletteOpen) resumeActivePane();
+        return attachment.requestResizeControl(acquire);
       },
       reconnect: () => {
         if (!daemonRestartBlocksInteractions()) {
@@ -2494,6 +2497,7 @@ function TerminalWorkbench() {
               <div ref={setPaneControlsHost} />
                 <TerminalControls
                   state={resize_display_state}
+                  canvas_size={session_layouts.canvasSize(observed_session)}
                   resize_control_status={resize_control_status}
                   onRequestResizeControl={() => executeCommandById(COMMAND_IDS.toggleResizeControl)}
                   onToggleResizeWithWindow={() =>

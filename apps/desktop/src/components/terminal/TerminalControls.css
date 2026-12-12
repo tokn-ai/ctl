@@ -1,0 +1,75 @@
+.terminal-grid-heading,
+.terminal-grid-owner,
+.terminal-text-size {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 4px;
+}
+
+.terminal-grid-heading {
+  margin-bottom: 3px;
+  font-weight: 500;
+}
+
+.terminal-grid-size {
+  color: var(--accent-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.terminal-grid-modes,
+.terminal-text-size-buttons {
+  display: flex;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.terminal-grid-modes button {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 28px;
+  white-space: normal;
+}
+
+.terminal-grid-modes button[aria-pressed="true"] {
+  background: var(--selection);
+  color: var(--accent-strong);
+  font-weight: 500;
+}
+
+.terminal-grid-owner {
+  flex-wrap: wrap;
+  gap: 2px;
+  color: var(--muted);
+}
+
+.terminal-grid-owner [data-owner="owned"] {
+  color: var(--success);
+}
+
+.terminal-grid-owner [data-owner="held_elsewhere"] {
+  color: var(--warning);
+}
+
+.terminal-grid-owner button {
+  margin-inline-end: -7px;
+  color: var(--accent-strong);
+}
+
+.terminal-text-size {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.terminal-text-size-buttons button {
+  min-height: 26px;
+  color: var(--text);
+}
+
+.terminal-controls button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

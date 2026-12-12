@@ -411,6 +411,7 @@ export function buildTerminalCommands(
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : t("command.attach_first"),
+      focusTerminalAfterRun: false,
       run: actions.toggleResizeWithWindow,
     },
     {

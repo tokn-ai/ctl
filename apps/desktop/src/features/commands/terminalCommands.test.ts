@@ -130,7 +130,7 @@ describe("terminal commands", () => {
       expect(actions.requestResizeControl).toHaveBeenCalledExactlyOnceWith(acquire);
       expect(actions.toggleResizeWithWindow).not.toHaveBeenCalled();
     }
-    expect(findCommand(commands, COMMAND_IDS.toggleResize).enabled).toBe(true);
+    expect(findCommand(commands, COMMAND_IDS.toggleResize)).toMatchObject({ enabled: true, focusTerminalAfterRun: false });
   });
   it.each(["first", null])("offers the host picker when %s is active and an SSH target is available", (activeSessionId) => {
     const { actions, context } = setup(activeSessionId);

@@ -12,6 +12,7 @@ import { TerminalTabs } from "./TerminalTabs";
 interface WorkspaceTabsProps extends Pick<ComponentProps<typeof TerminalTabs>,
   "tabs" | "tab_order" | "host_colors" | "shellStates" | "session_layouts" | "activeSessionKey" | "attachment_states"
   | "on_browse" | "on_reorder" | "pinned_tab_keys" | "on_toggle_pin" | "zoomed_session_keys" | "current_directory" | "can_rename"
+  | "get_recently_closed"
 >, WorkspaceTabActionsProps {
   hosts: readonly WorkspaceHost[];
   task_tabs: readonly TaskTab[];

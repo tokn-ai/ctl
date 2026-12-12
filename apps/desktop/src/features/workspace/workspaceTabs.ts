@@ -5,6 +5,15 @@ import { workspaceTabKey, type WorkspaceView } from "./workspaceModel";
 
 const MAX_CLOSED_WORKSPACE_TABS = 20;
 
+export interface WorkspaceTabSummary {
+  tab_key: string;
+  kind: "local" | "ssh" | "task";
+  name: string;
+  host: string;
+  pinned: boolean;
+  directory?: string | null;
+}
+
 export interface ClosedTabPosition {
   left_key: string | null;
   right_key: string | null;

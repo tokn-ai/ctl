@@ -52,7 +52,8 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
     element.style.top = `clamp(8px, ${top}px, calc(100dvh - ${element.offsetHeight + 8}px))`;
     const items = enabledItems(element);
     const item = items[initial_focus === "last" ? items.length - 1 : 0];
-    (item ?? element).focus({ preventScroll: true });
+    // Opening from ArrowUp can target the last row of a scrollable group.
+    (item ?? element).focus();
 
     const closeOutside = (event: Event) => {
       if (!(event.target instanceof Node) || element.contains(event.target)) return;

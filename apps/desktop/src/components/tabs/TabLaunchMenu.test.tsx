@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { CommandProvider } from "../../features/commands/CommandContext";
@@ -7,6 +7,7 @@ import { CommandDispatcher } from "../../features/commands/CommandDispatcher";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { detectShortcutPlatform, formatKeybinding } from "../../features/commands/keybindings";
 import { translate } from "../../features/i18n/messages";
+import type { WorkspaceTabSummary } from "../../features/workspace/workspaceTabs";
 import { TabLaunchMenu } from "./TabLaunchMenu";
 
 afterEach(cleanup);
@@ -19,19 +20,77 @@ const entries = [
 const shortcut = { code: "KeyJ", primary: true, alt: true };
 const item = (title: string) => screen.getByRole<HTMLButtonElement>("menuitem", { name: new RegExp(title) });
 
-function setup(disabled?: string) {
+function setup(disabled?: string, get_recently_closed?: () => readonly WorkspaceTabSummary[]) {
   const dispatcher = new CommandDispatcher();
   const commands = entries.map((entry) => ({ ...entry, category: "Test", enabled: entry.id !== disabled, run: vi.fn() }));
   dispatcher.update(commands, true, vi.fn());
   const execute = vi.spyOn(dispatcher, "execute");
-  const keybinding = (id: string) => id === COMMAND_IDS.newShell ? shortcut : undefined;
+  const keybinding = (id: string) => id === COMMAND_IDS.newShell || id === COMMAND_IDS.reopenClosedTab ? shortcut : undefined;
   render(<CommandProvider value={{ dispatcher, keybinding }}>
-    <TabLaunchMenu empty />
+    <TabLaunchMenu empty get_recently_closed={get_recently_closed} />
     <button>Outside</button>
   </CommandProvider>);
   const trigger = screen.getByRole("button", { name: "More tab options" });
   return { trigger, user: userEvent.setup(), dispatcher, execute, commands };
 }
+
+const history: readonly WorkspaceTabSummary[] = [
+  { tab_key: "session-a", kind: "ssh", name: "Server", host: "Development", directory: "~/api", pinned: false },
+  { tab_key: "session-b", kind: "ssh", name: "Server", host: "Staging", directory: "~/staging", pinned: true },
+  { tab_key: "task-a", kind: "task", name: "Build", host: "Local", pinned: false },
+];
+
+it("loads the list only on open and assigns the shortcut only to the newest item", async () => {
+  const read = vi.fn(() => history);
+  const { trigger, user, execute } = setup(undefined, read);
+  expect(read).not.toHaveBeenCalled();
+  trigger.focus();
+  await user.keyboard("{ArrowUp}");
+  const group = within(screen.getByRole("group", { name: "Recently closed" }));
+  const [first, middle, last] = group.getAllByRole("menuitem");
+  expect(document.activeElement).toBe(last);
+  expect(last.getAttribute("aria-description")).toMatch(/task/i);
+  expect(middle.getAttribute("aria-description")).toMatch(/Pinned.*~\/staging/);
+  expect(group.getAllByText(formatKeybinding(shortcut, detectShortcutPlatform()))).toHaveLength(1);
+  expect(first.querySelector("kbd")).toBeTruthy();
+  await user.keyboard("{Enter}");
+  expect(execute).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.reopenClosedTab, { tab_key: "task-a" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it("holds row positions while the menu is open and skips a stale target without substituting another", async () => {
+  let choices = history;
+  const { trigger, user, commands, dispatcher, execute } = setup(undefined, () => choices);
+  await user.click(trigger);
+  const stale = item("Server.*Staging");
+  choices = [history[0], history[2]];
+  const [first, second, reopen] = commands;
+  act(() => dispatcher.update([first, second, {
+    ...reopen, isEnabled: ({ tab_key }) => tab_key !== "session-b",
+  }], true, vi.fn()));
+  expect(item("Server.*Staging")).toBe(stale);
+  expect(stale.disabled).toBe(true);
+  await user.click(stale);
+  expect(execute).not.toHaveBeenCalled();
+  await user.keyboard("{End}{ArrowUp}");
+  expect(document.activeElement).toBe(item("Server.*Development"));
+  await user.keyboard("{Escape}");
+  await user.click(trigger);
+  expect(screen.queryByRole("menuitem", { name: /Staging/ })).toBeNull();
+  await user.click(item("Server.*Development"));
+  expect(execute).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.reopenClosedTab, { tab_key: "session-a" });
+});
+
+it("targets the named tab even for a single undo action", async () => {
+  const { trigger, user, execute } = setup(undefined, () => [history[0]]);
+  await user.click(trigger);
+  expect(screen.queryByRole("group")).toBeNull();
+  const undo = item(entries[2].title);
+  expect(undo.textContent).toContain("Server · Development");
+  await user.click(undo);
+  expect(execute).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.reopenClosedTab, { tab_key: "session-a" });
+});
 
 it("chooses a host only with an empty strip and follows the current command availability", async () => {
   const user = userEvent.setup();

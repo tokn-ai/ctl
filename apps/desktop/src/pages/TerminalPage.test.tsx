@@ -4960,6 +4960,64 @@ describe("workspace-backed terminal page", () => {
     expect(api.createSession).not.toHaveBeenCalled();
   });
 
+  it("chooses an older remote by host in tab options while keeping the current shell open", async () => {
+    const { saved } = newTabWorkspace();
+    const [, source, task] = saved.document.tabs;
+    const remembered = snapshot().document.sessions[0];
+    const remote = { kind: "session", host_id: remembered.host_id, session_id: remembered.session_id } as const;
+    const other = { ...remote, host_id: "unused-id" };
+    saved.document.sessions.push(remembered, { ...remembered, host_id: other.host_id });
+    saved.document.tabs = [task, source, remote, other];
+    saved.document.pinned_tabs = [task];
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    render(<TerminalPage />);
+    const active = await screen.findByRole("tab", { name: "source on local", selected: true });
+    for (const name of ["remembered on test", "remembered on unused", "Saved task on Local"]) {
+      closeFromTabMenu(name);
+      await waitFor(() => expect(screen.queryByRole("tab", { name })).toBeNull());
+    }
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [source], active_tab: source,
+    }));
+
+    const saves = api.updateWorkspace.mock.calls.length;
+    const options = screen.getByRole("button", { name: "More tab options" });
+    fireEvent.click(options);
+    const menu = within(screen.getByRole("menu", { name: "More tab options" }));
+    const oldest = menu.getByRole("menuitem", { name: /remembered.*test/i });
+    expect(menu.getAllByRole("menuitem").slice(-3)).toEqual([
+      menu.getByRole("menuitem", { name: /Saved task.*Local/i }),
+      menu.getByRole("menuitem", { name: /remembered.*unused/i }),
+      oldest,
+    ]);
+    fireEvent.keyDown(menu.getAllByRole("menuitem")[0], { key: "End" });
+    expect(document.activeElement).toBe(oldest);
+    fireEvent.keyDown(oldest, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(options);
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    expect(api.updateWorkspace).toHaveBeenCalledTimes(saves);
+    expect(attachment.detach).not.toHaveBeenCalled();
+    expectNoSshActivation();
+
+    fireEvent.click(options);
+    fireEvent.click(screen.getByRole("menuitem", { name: /remembered.*test/i }));
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    expect(screen.queryByRole("menu")).toBeNull();
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [source, remote], active_tab: remote,
+    }));
+    nativeCommand(COMMAND_IDS.reopenClosedTab);
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [task, source, remote], active_tab: task, pinned_tabs: [task],
+    }));
+    expect(screen.getByRole("tab", { name: "source on local", selected: false })).toBeTruthy();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(api.killSession).not.toHaveBeenCalled();
+    expectNoSshActivation();
+  });
+
   it("reopens closed task and shell tabs in reverse order with their original identities", async () => {
     const { source, saved } = newTabWorkspace();
     render(<TerminalPage />);

@@ -15,7 +15,7 @@ import { TabViewport, revealTab } from "./TabViewport";
 import { TabHostLabel } from "./TabHostLabel";
 import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
 import { ActionMenu, type MenuAction } from "../ui/ActionMenu";
-import { TabLaunchMenu } from "./TabLaunchMenu";
+import { TabLaunchMenu, type TabLaunchMenuProps } from "./TabLaunchMenu";
 import "./TerminalTabs.css";
 
 export interface ExtraTab {
@@ -26,7 +26,7 @@ export interface ExtraTab {
   status: TaskRun["state"];
 }
 
-interface TerminalTabsProps {
+interface TerminalTabsProps extends Omit<TabLaunchMenuProps, "empty"> {
   leading_actions?: ReactNode;
   trailing_actions?: ReactNode;
   extra_tabs?: ExtraTab[];
@@ -42,7 +42,6 @@ interface TerminalTabsProps {
   unseen_output_keys?: ReadonlySet<string>;
   pinned_tab_keys?: readonly string[];
   activeSessionKey: string | null;
-  current_directory?: string | null;
   on_browse(tab_key: string): void;
   onSelect(session: SessionSummary): void;
   onClose(session: SessionSummary): void;
@@ -393,6 +392,7 @@ export function TerminalTabs({
   pinned_tab_keys = [],
   activeSessionKey,
   current_directory,
+  get_recently_closed,
   on_browse,
   onSelect,
   onClose,
@@ -645,7 +645,8 @@ export function TerminalTabs({
       >
         {ordered_keys.map((key) => by_key.get(key)?.node)}
       </TabViewport>
-      <TabLaunchMenu empty={ordered_keys.length === 0} current_directory={current_directory} />
+      <TabLaunchMenu empty={ordered_keys.length === 0} current_directory={current_directory}
+        get_recently_closed={get_recently_closed} />
       {trailing_actions}
       {reorderable ? <span className="terminal-tab-announcement" role="status" aria-atomic="true">{announcement}</span> : null}
       {actions && action_tab ? (

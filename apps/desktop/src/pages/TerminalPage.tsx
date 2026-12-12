@@ -2130,7 +2130,9 @@ function TerminalWorkbench() {
       const { name, target } = candidate.session;
       const host = target.kind === "local" ? t("shell.local")
         : workspace.hosts.find((item) => item.host_id === target.host_id)?.name ?? targetLabel(target, locale);
-      return { tab_key, kind: target.kind, pinned, name, host };
+      const shell = displayedSessionShellStates.get(tab_key);
+      const directory = shell && displayWorkingDirectory(shell);
+      return { tab_key, kind: target.kind, pinned, name, host, directory };
     }
     const { tab } = candidate.entry;
     const name = managedTaskFor(taskWorkspace.tasks, tab)?.definition.name ?? t("shell.saved_task");
@@ -2459,6 +2461,7 @@ function TerminalWorkbench() {
                 zoomed_session_keys={session_layouts.zoomed_session_keys}
                 activeSessionKey={activeTabKey}
                 current_directory={currentWorkingDirectoryDisplay}
+                get_recently_closed={() => reopenable.map(describeClosedTab)}
               />}
               <TerminalWorkspaceCanvas
                 canvas_size={canvas_size}

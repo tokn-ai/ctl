@@ -3,6 +3,7 @@ import type { CommandDispatcher } from "../../features/commands/CommandDispatche
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
+import type { WorkspaceTabSummary } from "../../features/workspace/workspaceTabs";
 import { searchTerms } from "../../lib/searchTerms";
 import { displayWorkingDirectory } from "../../lib/shellState";
 import type { SessionSummary, ShellStateSummary, WorkspaceHost } from "../../lib/types";
@@ -12,21 +13,13 @@ import { SearchLabel } from "../ui/SearchLabel";
 import { Icon } from "../ui/Icon";
 import "./WorkspaceStart.css";
 
-interface WorkspaceRow {
-  tab_key: string;
-  kind: "local" | "ssh" | "task";
-  name: string;
-  host: string;
-  pinned: boolean;
-}
-
 interface EmptyWorkspaceProps {
   sessions: readonly SessionSummary[];
   hosts: readonly WorkspaceHost[];
   connectable_host_keys: ReadonlySet<string>;
   shell_states: ReadonlyMap<string, ShellStateSummary>;
   dispatcher: CommandDispatcher;
-  recently_closed?: readonly WorkspaceRow[];
+  recently_closed?: readonly WorkspaceTabSummary[];
   sessions_visible?: boolean;
   reopen_shortcut?: string;
 }
@@ -80,7 +73,7 @@ export function EmptyWorkspace({
 }
 
 type WorkspaceListsProps = Omit<EmptyWorkspaceProps, "connectable_host_keys" | "recently_closed"> & {
-  recently_closed: readonly WorkspaceRow[];
+  recently_closed: readonly WorkspaceTabSummary[];
 };
 
 function WorkspaceLists({
@@ -99,16 +92,15 @@ function WorkspaceLists({
   const filter = recent ? "" : query;
   const matches = searchTerms(filter, locale);
   const hosts_by_id = new Map(hosts.map((host) => [host.host_id, host.name]));
-  const rows: readonly WorkspaceRow[] = recent ? recently_closed : sessions.map((session) => {
+  const rows: readonly WorkspaceTabSummary[] = recent ? recently_closed : sessions.map((session) => {
+    const tab_key = sessionKey(session);
+    const shell = shell_states.get(tab_key);
+    const directory = shell && displayWorkingDirectory(shell);
     const host = session.target.kind === "local" ? t("shell.local")
       : hosts_by_id.get(session.target.host_id ?? "") ?? targetLabel(session.target, locale);
-    return { tab_key: sessionKey(session), name: session.name, host, kind: session.target.kind, pinned: false };
+    return { tab_key, name: session.name, host, kind: session.target.kind, pinned: false, directory };
   });
-  const visible = rows.flatMap((row) => {
-    const shell = row.kind !== "task" && shell_states.get(row.tab_key);
-    const directory = shell ? displayWorkingDirectory(shell) : null;
-    return !matches || matches(row.name, row.host, directory) ? [{ ...row, directory }] : [];
-  });
+  const visible = matches ? rows.filter(({ name, host, directory }) => matches(name, host, directory)) : rows;
   const title = t(recent ? "workspace.recently_closed" : "workspace.remembered_sessions");
   const session_count = matches ? t("workspace.session_count", { count: visible.length, total: sessions.length }) : sessions.length;
   const command = recent ? COMMAND_IDS.reopenClosedTab : COMMAND_IDS.selectSession;

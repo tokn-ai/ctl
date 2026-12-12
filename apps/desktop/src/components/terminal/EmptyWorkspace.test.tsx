@@ -46,7 +46,7 @@ const logs = { ...remote, session_id: "logs", name: "Logs" };
 const localClient = { ...client, target: local.target };
 const remembered = [local, remote, client, logs, localClient];
 const recently_closed = [
-  { kind: "ssh", tab_key: sessionKey(remote), name: remote.name, host: host.name, pinned: false },
+  { kind: "ssh", tab_key: sessionKey(remote), name: remote.name, host: host.name, pinned: false, directory: shell.cwd_display },
   { kind: "task", tab_key: "task:local:tests", name: "Tests", host: "Local", pinned: true },
 ] as const;
 

@@ -38,12 +38,22 @@ describe("RecentTabSwitcher", () => {
     const host = screen.getByTitle("Build west region");
     expect(host.textContent).toBe("Build west region");
     expect(host.querySelector(".tab-host-label > bdi")?.textContent).toBe(" west region");
-    await user.type(screen.getByRole("combobox"), "west");
+    await user.type(screen.getByRole("combobox"), "WEst");
     const selected = screen.getByRole("option", { name: "Build Build west region Saved /srv/deploy" });
     expect(selected.querySelector(".tab-host-label > bdi")?.textContent).toBe(" west region");
+    expect(selected.querySelector(".recent-tab-host mark")?.textContent).toBe("west");
+    const search = screen.getByRole("combobox");
+    await user.clear(search);
+    await user.type(search, "build");
+    expect(host.textContent).toBe("Build west region");
+    expect(host.querySelector("mark")?.textContent).toBe("Build");
+    expect(host.querySelector(".tab-host-label > bdi")?.textContent).toBe(" west region");
+    await user.type(search, " west");
+    expect(host.textContent).toBe("Build west region");
+    expect(host.querySelector("mark")?.textContent).toBe("Build west");
   });
 
-  it("highlights a matching parent folder without changing the tab path or accessible name", async () => {
+  it("highlights matching fields without changing the tab path or accessible name", async () => {
     const directory = "/srv/Projects/client/src";
     const switcher = <RecentTabSwitcher tabs={[{ ...tabs[1], directory }]} active_key={null}
       on_select={vi.fn()} on_dismiss={vi.fn()} />;
@@ -61,9 +71,14 @@ describe("RecentTabSwitcher", () => {
     const user = userEvent.setup();
     render(switcher);
     const search = screen.getByRole("combobox", { name: "Find a tab" });
-    await user.type(search, "Staging PROjects");
+    await user.type(search, "bUI STAg saVED PROjects");
+    const option = screen.getByRole("option", { name: `Build Staging Saved ${directory}` });
+    expect(option.querySelector(".recent-tab-title mark")?.textContent).toBe("Bui");
+    expect(option.querySelector(".recent-tab-host mark")?.textContent).toBe("Stag");
+    expect(option.querySelector(".recent-tab-status mark")?.textContent).toBe("Saved");
     expect(highlighted()).toBe("Projects");
     await user.clear(search);
+    expect(screen.getByRole("option").querySelector("mark")).toBeNull();
     expect(highlighted()).toBeUndefined();
     await user.type(search, "Staging");
     expect(highlighted()).toBeUndefined();

@@ -2,6 +2,7 @@ import { memo } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { directoryParts, isWindowsDirectory } from "../../lib/directory";
 import { searchFragment } from "../../lib/searchTerms";
+import "./SearchLabel.css";
 import "./DirectoryLabel.css";
 
 interface Props {
@@ -32,7 +33,7 @@ export const DirectoryLabel = memo(function DirectoryLabel({ directory, distinct
         {fragment.before && <span className="directory-label directory-before">
           {folderRun(directoryParts(directory, prefix), separator)}
         </span>}
-        <mark dir="ltr">{fragment.match}</mark>
+        <mark className="search-match" dir="ltr">{fragment.match}</mark>
         {fragment.after && <span className="directory-label">{folderRun(suffix, leaf)}</span>}
       </span>
     );

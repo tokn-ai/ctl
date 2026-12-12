@@ -9,6 +9,7 @@ import { displayWorkingDirectory } from "../../lib/shellState";
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, ViewLayout } from "../../lib/types";
 import { Icon } from "../ui/Icon";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
+import { SearchLabel } from "../ui/SearchLabel";
 import { SessionIcon, sessionIconLabel } from "./SessionIcon";
 
 interface SessionRowProps {
@@ -118,10 +119,10 @@ export function SessionRow({
         </span>
         <span className="session-copy">
           <span className="session-title">
-            <strong>{session.name}</strong>
+            <strong><SearchLabel text={session.name} query={query} /></strong>
             {activity ? <span className="session-activity">
               {!activity.arguments_only && <span aria-hidden="true">· </span>}
-              {activity.text}
+              <SearchLabel text={activity.text} query={query} />
             </span> : null}
           </span>
           <small className="session-details" title={details_title}>

@@ -1,0 +1,25 @@
+.search-label {
+  display: flex;
+  min-width: 0;
+  white-space: pre;
+}
+
+.search-label > span,
+.search-match {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Keep a trailing space next to the match when the prefix clips from the left. */
+.search-label > span[dir="rtl"] > bdi::after {
+  content: "";
+  display: inline-block;
+}
+
+.search-match {
+  flex: none;
+  max-width: 100%;
+  border-radius: 2px;
+  background: var(--accent-strong);
+  color: var(--surface-0);
+}

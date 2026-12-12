@@ -283,6 +283,30 @@ describe("SessionSidebar", () => {
     expect(props.onConnectHost).not.toHaveBeenCalled();
   });
 
+  it("highlights the best match in each visible label with its original spelling", async () => {
+    const name = "Cafe\u0301 logs";
+    const remote = { ...session, target: remoteHost, name };
+    renderHostConnection(undefined, {
+      sessions: [remote],
+      interactiveTasks: [interactiveTask()],
+      shellStates: new Map([[sessionKey(remote), shellState]]),
+    });
+    const { user, filter } = await openFilter();
+    await user.type(filter, "maCHine CAFÉ TEST ctmux");
+    const host = screen.getByRole("button", { name: "Collapse Build machine" });
+    expect(host.querySelector(".host-group-name mark")?.textContent).toBe("machine");
+    const row = screen.getByRole("button", { name: `${shellState.cwd} — ${shellState.running_command} — ${name}` });
+    expect(row.querySelector("strong mark")?.textContent).toBe("Cafe\u0301");
+    expect(row.querySelector(".session-activity mark")?.textContent).toBe("ctmux");
+    expect(row.title).toBe(`${shellState.cwd} — ${shellState.running_command}`);
+
+    await user.clear(filter);
+    expect(document.querySelector(".session-list mark")).toBeNull();
+    await user.type(filter, "DEV serVER");
+    const task = screen.getByRole("button", { name: "Dev server — interactive task" });
+    expect(task.querySelector("strong mark")?.textContent).toBe("Dev server");
+  });
+
   it("highlights a matching parent folder without changing the session path or accessible name", async () => {
     const directory = "~/Projects/client/src";
     const props = renderHostConnection(undefined, {

@@ -21,16 +21,6 @@
   direction: ltr;
 }
 
-.directory-label > mark {
-  flex: none;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  border-radius: 2px;
-  background: var(--accent-strong);
-  color: var(--surface-0);
-}
-
 .directory-before {
   flex: 1 0 1.5em;
   max-width: max-content;

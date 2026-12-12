@@ -8,6 +8,7 @@ import { displayWorkingDirectory } from "../../lib/shellState";
 import type { SessionSummary, ShellStateSummary, WorkspaceHost } from "../../lib/types";
 import { handleSessionFilterKeys, SessionFilter } from "../sessions/SessionFilter";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
+import { SearchLabel } from "../ui/SearchLabel";
 import { Icon } from "../ui/Icon";
 import "./WorkspaceStart.css";
 
@@ -106,8 +107,8 @@ function RememberedSessions({ sessions, hosts, shell_states, dispatcher }: Remem
                 <Icon name={local ? "monitor" : "server"} />
                 <span className="empty-workspace-session">
                   <span className="empty-workspace-session-heading">
-                    <strong title={name}>{name}</strong>
-                    <span title={host}>{host}</span>
+                    <strong title={name}><SearchLabel text={name} query={query} /></strong>
+                    <span title={host}><SearchLabel text={host} query={query} /></span>
                   </span>
                   {directory && <DirectoryLabel directory={directory} query={query} />}
                 </span>

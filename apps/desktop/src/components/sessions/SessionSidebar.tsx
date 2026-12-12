@@ -3,6 +3,7 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import { ControlPopover } from "../ui/ControlPopover";
 import { useId, useRef, useState } from "react";
 import { Icon } from "../ui/Icon";
+import { SearchLabel } from "../ui/SearchLabel";
 import { buildSidebarSessions } from "../../features/sessions/sidebarSessions";
 import { SessionListFrame } from "./SessionListFrame";
 import { SessionRow } from "./SessionRow";
@@ -228,7 +229,7 @@ export function SessionSidebar({
                 >
                   <Icon name="tasks" class_name="session-icon" />
                   <span className="session-copy">
-                    <strong>{task.definition.name}</strong>
+                    <strong><SearchLabel text={task.definition.name} query={query} /></strong>
                     <small>{t("sidebar.task_status", { status: t(`tasks.state_${run.state}`) })}</small>
                   </span>
                 </button>
@@ -251,6 +252,7 @@ export function SessionSidebar({
       {sessionGroups.map(({ target, host, sessions: groupSessions }) => {
         const key = targetKey(target);
         const host_id = target.kind === "local" ? "local" : target.host_id ?? key;
+        const host_name = target.kind === "local" ? t("sidebar.local") : targetLabel(target, locale);
         const can_expand = groupSessions.length > 0;
         const expanded = can_expand && !collapsed.has(key);
         const active_child = expanded || !selectedSessionKey ? undefined
@@ -293,7 +295,7 @@ export function SessionSidebar({
               aria-description={details_description}
               data-tone={presentation.tone}
               data-connected={presentation.connected}
-            >{target.kind === "local" ? t("sidebar.local") : targetLabel(target, locale)}</span>
+            ><SearchLabel text={host_name} query={query} /></span>
             {host?.source === "ssh_config" ? <span className="host-config-source" title={t("sidebar.ssh_config_source")}>SSH</span> : null}
             {host?.source === "tailscale" ? <span className="host-config-source" title={t("sidebar.tailscale_source")}>Tailscale</span> : null}
             {unseen_count > 0 && <span className="host-group-unseen" aria-hidden="true">
@@ -316,7 +318,7 @@ export function SessionSidebar({
           >
             <div className="host-group-header" ref={active_child ? active_row : undefined}>
               <HostDetailsCard
-                host_name={target.kind === "local" ? t("sidebar.local") : targetLabel(target, locale)}
+                host_name={host_name}
                 label={presentation.label}
                 tone={presentation.tone}
                 details={presentation.details}
@@ -337,7 +339,7 @@ export function SessionSidebar({
                 {...trigger_props}
                 className="host-group-label"
                 tabIndex={0}
-                aria-label={target.kind === "local" ? t("sidebar.local") : targetLabel(target, locale)}
+                aria-label={host_name}
                 aria-description={details_description}
               >{heading}</div>}</HostDetailsCard>
               <div className="host-color-control">

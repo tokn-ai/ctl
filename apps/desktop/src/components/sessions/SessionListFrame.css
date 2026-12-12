@@ -184,6 +184,7 @@
   grid-area: 1 / 2;
   min-width: 0;
   align-self: end;
+  margin-inline-end: 5px;
   margin-bottom: 2px;
 }
 
@@ -191,6 +192,16 @@
   grid-area: 2 / 2 / 3 / -1;
   align-self: start;
   margin-inline-end: 5px;
+}
+
+/* A long session name can otherwise leave no space for a matching command. */
+.session-title:has(.session-activity .search-match) strong {
+  max-width: 50%;
+}
+
+.session-activity:has(.search-match) {
+  display: flex;
+  gap: 4px;
 }
 
 .session-list .session-actions {

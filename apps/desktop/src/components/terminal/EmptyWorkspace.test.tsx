@@ -66,9 +66,11 @@ describe("EmptyWorkspace", () => {
 
   it("combines session, host and displayed folder terms and opens only the clicked match", async () => {
     const { run, user, search, list } = renderSearch();
-    await user.type(search, "BUILD development PROjects{Enter}");
+    await user.type(search, "BUILD dEVElop PROjects{Enter}");
     expect(list().getAllByRole("button")).toHaveLength(1);
     const row = list().getByRole("button", { name: "Client build Development ~/Projects/client" });
+    expect(within(row).getByTitle("Client build").querySelector("mark")?.textContent).toBe("build");
+    expect(within(row).getByTitle("Development").querySelector("mark")?.textContent).toBe("Develop");
     const folder = within(row).getByTitle("~/Projects/client");
     expect(folder.textContent).toBe("~/Projects/client");
     expect(folder.querySelector("mark")?.textContent).toBe("Projects");
@@ -98,6 +100,7 @@ describe("EmptyWorkspace", () => {
     await user.keyboard("{ArrowDown}{Escape}");
     expect(search.value).toBe("");
     expect(document.activeElement).toBe(search);
+    expect(screen.getByRole("list").querySelector("mark")).toBeNull();
     expect(list().getAllByRole("button")).toHaveLength(remembered.length);
     expect(run).not.toHaveBeenCalled();
   });

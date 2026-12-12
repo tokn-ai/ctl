@@ -266,23 +266,8 @@ svg {
 .host-group-header:focus-within .host-group-actions {
   width: auto;
   overflow: visible;
-}
-
-.host-group-header:hover .host-group-actions,
-.host-group-header:focus-within .host-group-actions,
-.session-row:hover .session-actions,
-.session-row:focus-within .session-actions {
   opacity: 1;
   pointer-events: auto;
-}
-
-.session-row:hover .session-select,
-.session-row:focus-within .session-select {
-  padding-right: 74px;
-}
-
-.session-row.active .session-actions {
-  background: var(--selection);
 }
 
 .session-icon {
@@ -309,19 +294,11 @@ svg {
 .session-status[data-status="error"] { color: var(--danger); }
 
 @media (hover: none) {
-  .host-group-actions,
-  .session-actions {
+  .host-group-actions {
     opacity: 1;
     pointer-events: auto;
-  }
-
-  .host-group-actions {
     width: auto;
     overflow: visible;
-  }
-
-  .session-select {
-    padding-right: 74px;
   }
 }
 
@@ -457,18 +434,6 @@ button:disabled {
 .host-group-children {
   border-radius: 6px;
   background: var(--surface-2);
-}
-
-.session-actions {
-  position: absolute;
-  right: 5px;
-  top: 50%;
-  display: flex;
-  align-items: center;
-  transform: translateY(-50%);
-  opacity: 0;
-  pointer-events: none;
-  background: inherit;
 }
 
 .session-action {

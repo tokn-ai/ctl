@@ -68,3 +68,64 @@
   background: var(--selection);
   box-shadow: inset 2px 0 var(--accent-strong);
 }
+
+/* Share the title line with the row's actual actions. The second line
+   always has the whole width for the status, age and directory. */
+.session-list .session-row {
+  grid-template-columns: 47px minmax(0, 1fr) max-content;
+  grid-template-rows: minmax(24px, auto) minmax(22px, auto);
+}
+
+.session-list .session-select {
+  grid-area: 1 / 1 / -1 / -1;
+  grid-template-columns: subgrid;
+  grid-template-rows: subgrid;
+  gap: 0;
+  padding: 0;
+  align-self: stretch;
+  outline-offset: -2px;
+}
+
+.session-list .session-select > :first-child {
+  grid-area: 1 / 1 / -1 / 2;
+  justify-self: end;
+  margin-inline-end: 8px;
+}
+
+.session-list .session-copy {
+  display: contents;
+}
+
+.session-list .session-copy > :first-child {
+  grid-area: 1 / 2;
+  min-width: 0;
+  align-self: end;
+  margin-bottom: 2px;
+}
+
+.session-list .session-copy > small {
+  grid-area: 2 / 2 / 3 / -1;
+  align-self: start;
+  margin-inline-end: 5px;
+}
+
+.session-list .session-actions {
+  grid-area: 1 / 3;
+  display: flex;
+  align-items: center;
+  padding-inline: 3px;
+}
+
+@media (hover: hover) {
+  .session-row:not(:hover, :focus-within) .session-actions {
+    width: 0;
+    padding: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+.session-list .session-action:focus-visible {
+  outline-offset: -2px;
+}

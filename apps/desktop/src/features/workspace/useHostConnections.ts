@@ -72,7 +72,7 @@ export function hostConnectionTargets(host: WorkspaceHost, options: RouteOptions
 }
 
 function hostConnectionCandidates(host: WorkspaceHost, options: RouteOptions) {
-  const methods: { target: SshConnectionTarget | null; name: DisplayText; error: DisplayText | null }[] = [];
+  const methods: { target: SshConnectionTarget | null; name: DisplayText; error: DisplayText | null; previous?: boolean }[] = [];
   for (const method of host.connection_methods) {
     try {
       const target = hostTarget(host, options.gateways, method.method_id, options.hosts);
@@ -86,7 +86,7 @@ function hostConnectionCandidates(host: WorkspaceHost, options: RouteOptions) {
   for (const target of options.targets) {
     if (target.kind !== "ssh" || target.unavailable || target.host_id !== host.host_id ||
       methods.some((method) => method.target && sameSshEndpoint(method.target, target))) continue;
-    methods.push({ target, name: message("host_observation.previous_connection"), error: null });
+    methods.push({ target, name: message("host_observation.previous_connection"), error: null, previous: true });
   }
   return methods;
 }
@@ -130,6 +130,20 @@ export function useHostConnections(options: Options) {
   const isPaused = useCallback((target: ConnectionTarget) =>
     target.kind === "ssh" && paused.current.has(target.host_id!), []);
 
+  const isConnected = useCallback((target: ConnectionTarget): boolean => {
+    if (target.kind !== "ssh" || !target.host_id || !target.method_id || !target.remote_info?.remote_id ||
+      target.unavailable || isPaused(target) || !mounted.current || !current.current.ready || current.current.closing) return false;
+    const state = model(target.host_id);
+    const { stale, checked_at_ms } = state.observation;
+    if (state.operation.state !== "idle" || state.manually_disconnected || stale || checked_at_ms === null) return false;
+    // A suspended window may resume before the next status poll completes.
+    const age = Date.now() - checked_at_ms;
+    if (age < 0 || age > HOST_STATUS_INTERVAL_MS + HOST_STATUS_TIMEOUT_MS) return false;
+    return state.connected_methods.some((method) =>
+      method.method_id === target.method_id && method.remote_info?.remote_id === target.remote_info?.remote_id &&
+      sameSshEndpoint(method, target));
+  }, [isPaused, model]);
+
   const refresh = useCallback(async (): Promise<void> => {
     const snapshot = current.current;
     if (!snapshot.ready || snapshot.closing || !mounted.current) return;
@@ -149,7 +163,10 @@ export function useHostConnections(options: Options) {
         const methods = hostConnectionCandidates(host, snapshot);
         const observations = await Promise.all(methods.map(async (method) => {
           if (!method.target) return { name: method.name, status: null, error: method.error };
-          try { return { name: method.name, status: await observeSshMaster(method.target), error: null }; }
+          try {
+            const status = await observeSshMaster(method.target);
+            return { name: method.name, status, error: null, saved_target: method.previous ? undefined : method.target };
+          }
           catch (failure) { return { name: method.name, status: null, error: localizedErrorText(failure) }; }
         }));
         if (!isCurrent()) return;
@@ -277,5 +294,5 @@ export function useHostConnections(options: Options) {
   const refreshAll = useCallback(async () => {
     await Promise.all([refresh(), refreshReachability(true)]);
   }, [refresh, refreshReachability]);
-  return { statuses: observedStatuses, refresh: refreshAll, isPaused, connectionChanged, disconnect };
+  return { statuses: observedStatuses, refresh: refreshAll, isPaused, isConnected, connectionChanged, disconnect };
 }

@@ -45,6 +45,10 @@
   margin: 0;
 }
 
+.saved-session-connected {
+  color: var(--success);
+}
+
 .saved-session dd [dir="ltr"] {
   font-family: var(--font-mono, monospace);
 }

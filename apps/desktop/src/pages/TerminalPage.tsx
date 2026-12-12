@@ -1476,6 +1476,10 @@ function TerminalWorkbench() {
   const show_start = workspace.ready && !taskWorkspace.active && attachment.state.phase === "idle" &&
     attachment.state.session === null && !attachment.selected_session_key && !attachment.state.error_code;
   const saved_tab = show_start ? activeTab : null;
+  const saved_target = saved_tab?.target;
+  const saved_host = saved_target?.kind === "ssh"
+    ? workspace.hosts.find((host) => host.host_id === saved_target.host_id)
+    : undefined;
   const show_terminal = !utility_page && !saved_tab && (!taskWorkspace.active ||
     (taskWorkspace.activeTask?.definition.execution_mode === "interactive" && !!taskWorkspace.activeTask.active_run));
   useWindowTitle(
@@ -2029,8 +2033,8 @@ function TerminalWorkbench() {
       tabsRef.current = workspace.viewRef.current.tabs;
       activeTabKeyRef.current = entry.tab_key;
       const target = session.target;
-      const can_attach = candidate.entry.was_attached && !hostConnections.isPaused(target) &&
-        (target.kind === "local" || hostConnections.statuses.get(target.host_id ?? "")?.state === "connected");
+      const can_attach = candidate.entry.was_attached &&
+        (target.kind === "local" || hostConnections.isConnected(target));
       if (can_attach) {
         await attachment.connect(session, { exact_session_id: true });
         return;
@@ -2322,6 +2326,8 @@ function TerminalWorkbench() {
                 start_view={saved_tab ? (
                   <SavedSession
                     session={saved_tab}
+                    host={saved_host}
+                    is_connected={hostConnections.isConnected}
                     connectable_host_keys={connectableHostKeys}
                     directory={activeShellState && displayWorkingDirectory(activeShellState)}
                     dispatcher={dispatcher}

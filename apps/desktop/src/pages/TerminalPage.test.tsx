@@ -3078,6 +3078,67 @@ describe("workspace-backed terminal page", () => {
     }));
   });
 
+  function savedHostWithTwoMethods(active_method: string) {
+    const hosts = hostSnapshot();
+    hosts.document.hosts[0].remote_info = remoteInfo;
+    hosts.document.hosts[0].connection_methods.push({
+      method_id: "backup", name: "Backup", target: { kind: "ssh", destination: "backup.example" },
+    });
+    api.loadHosts.mockResolvedValue(hosts);
+    api.sshConnectionStatus.mockImplementation(async (target: ConnectionTarget) => ({
+      connected: target.kind === "ssh" && target.host_id === "test-id" && target.method_id === active_method,
+      manually_disconnected: false,
+    }));
+  }
+
+  it("opens the exact saved session through its verified SSH method without another probe", async () => {
+    savedHostWithTwoMethods("default");
+    render(<TerminalPage />);
+    const card = within(await screen.findByRole("region", { name: "remembered" }));
+    const connect = await card.findByRole("button", { name: "Connect session" });
+    expect(card.getByText("SSH connected")).toBeTruthy();
+    expectNoSshActivation();
+    fireEvent.click(connect);
+    await waitFor(() => expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        session_id: "known-id",
+        target: expect.objectContaining({ host_id: "test-id", method_id: "default", remote_info: remoteInfo }),
+      }),
+      expect.objectContaining({ exact_session_id: true }),
+    ));
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.inspectKnownSessions).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each(["default", "backup"])("keeps the method picker available when %s is connected", async (method) => {
+    savedHostWithTwoMethods(method);
+    render(<TerminalPage />);
+    await screen.findByRole("status", { name: "Host connection for test: SSH connected" });
+    const card = within(screen.getByRole("region", { name: "remembered" }));
+    expect(!!card.queryByRole("button", { name: "Connect session" })).toBe(method === "default");
+    fireEvent.click(card.getByRole("button", { name: "Choose connection" }));
+    await screen.findByRole("option", { name: /^Backup/ });
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the saved SSH method if the window wakes with a stale Connect session button", async () => {
+    savedHostWithTwoMethods("default");
+    render(<TerminalPage />);
+    const card = within(await screen.findByRole("region", { name: "remembered" }));
+    const connect = await card.findByRole("button", { name: "Connect session" });
+    const time = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    try {
+      fireEvent.click(connect);
+    } finally {
+      time.mockRestore();
+    }
+    await screen.findByRole("option", { name: /^Backup/ });
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+  });
+
   it("shows the saved session and folder before explicitly connecting its host", async () => {
     const known = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
     api.inspectKnownSessions.mockResolvedValueOnce([
@@ -4093,14 +4154,17 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
   });
 
+  function waitForReopen(enabled: boolean) {
+    return waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(
+      expect.arrayContaining([expect.objectContaining({ command_id: COMMAND_IDS.reopenClosedTab, enabled })]),
+      expect.objectContaining({ commands: "Commands" }),
+    ));
+  }
+
   it("reopens closed task and shell tabs in reverse order with their original identities", async () => {
     const { source, saved } = newTabWorkspace();
     render(<TerminalPage />);
     await screen.findByRole("tab", { name: "source on local", selected: true });
-    const waitForReopen = (enabled: boolean) => waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(
-      expect.arrayContaining([expect.objectContaining({ command_id: COMMAND_IDS.reopenClosedTab, enabled })]),
-      expect.objectContaining({ commands: "Commands" }),
-    ));
     await waitForReopen(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Close source tab" }));
@@ -4126,6 +4190,26 @@ describe("workspace-backed terminal page", () => {
     expect(api.createSession).not.toHaveBeenCalled();
     expect(api.killSession).not.toHaveBeenCalled();
     expect(api.taskRequest.mock.calls.every(([request]) => request.type === "list_tasks")).toBe(true);
+  });
+
+  it.each(["default", "backup"])("only reattaches a closed live tab via its original method when %s is connected", async (method) => {
+    savedHostWithTwoMethods(method);
+    const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
+    attachment.states = [{ ...attachment.state, phase: "attached", session } as AttachmentViewState];
+    render(<TerminalPage />);
+    await screen.findByRole("status", { name: "Host connection for test: SSH connected" });
+    fireEvent.click(screen.getByRole("button", { name: "Close remembered tab" }));
+    await waitForReopen(true);
+    attachment.states = [];
+    nativeCommand(COMMAND_IDS.reopenClosedTab);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    if (method === "default") {
+      await waitFor(() => expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ session_id: "known-id" }), { exact_session_id: true },
+      ));
+    } else {
+      expectNoSshActivation();
+    }
   });
 
   it("reopens a saved remote tab without opening an SSH connection", async () => {

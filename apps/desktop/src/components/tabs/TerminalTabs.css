@@ -23,7 +23,6 @@
 }
 
 .terminal-tab-list {
-  container: tab-list / inline-size;
   gap: 3px;
   overflow-x: auto;
   /* The scroll buttons expose overflow. A native overlay scrollbar would
@@ -69,11 +68,13 @@
 
 .terminal-tab {
   --tab-close-width: 25px;
+  container: tab-content / inline-size;
   position: relative;
   display: flex;
+  /* A command changing in one tab must not move the other tabs' close buttons. */
+  flex: 0 1 248px;
   min-width: clamp(104px, 100%, 148px);
   max-width: min(248px, 100%);
-  flex: 0 0 auto;
   align-items: stretch;
   color: var(--muted);
   border: 1px solid transparent;
@@ -231,7 +232,7 @@
   }
 
   .terminal-tab-list[data-overflow] .terminal-tab {
-    flex-basis: 100%;
+    flex: 0 0 100%;
   }
 
   .terminal-tab-select {
@@ -240,9 +241,9 @@
   }
 }
 
-/* A single visible tab can still fit the folder and command. Measure the
-   list here so the scroll buttons only use space when they are present. */
-@container tab-list (width < 204px) {
+/* Keep the name and host readable first. The two 1px tab borders leave
+   202px of content in a 204px tab, enough to add command and folder. */
+@container tab-content (width < 202px) {
   .terminal-tab-status {
     max-width: 68%;
     overflow: hidden;

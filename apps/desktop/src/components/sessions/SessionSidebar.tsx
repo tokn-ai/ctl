@@ -13,7 +13,7 @@ import { attachmentPhaseLabel } from "../../features/attachment/attachmentState"
 import { isObservationTime, lastSeenAge, useLastSeenClock } from "../../features/sessions/lastSeen";
 import { hasKnownTerminalSize } from "../../features/sessions/sessionObservation";
 import type { ErrorDetails } from "../../lib/errors";
-import { formatTerminalTitle } from "../../features/tabs/terminalTitle";
+import { commandBesideName, formatTerminalTitle } from "../../features/tabs/terminalTitle";
 import { displayWorkingDirectory } from "../../lib/shellState";
 import type {
   ConnectionTarget,
@@ -76,7 +76,7 @@ function sidebarTitle(
   session: SessionSummary,
   shellState: ShellStateSummary | null,
   locale: Locale,
-): { fullTitle: string; activity: string | null; directory: string | null } {
+) {
   const title = formatTerminalTitle(session, shellState);
   const directory = shellState ? displayWorkingDirectory(shellState) : null;
   const command = shellState?.prompt_phase === "running" ? shellState.running_command?.trim() : null;
@@ -84,7 +84,7 @@ function sidebarTitle(
   const fullTitle = shellState?.cwd ? title.text : title.command ?? translate(locale, "sidebar.shell");
   return {
     fullTitle: command_is_directory && directory ? directory : fullTitle,
-    activity: command && !command_is_directory && command !== session.name ? command : null,
+    activity: commandBesideName(session.name, command_is_directory ? null : command ?? null),
     directory: directory !== session.name ? directory : null,
   };
 }
@@ -479,9 +479,9 @@ export function SessionSidebar({
                         <span className="session-copy">
                           <span className="session-title">
                             <strong>{session.name}</strong>
-                            {activity ? <span className="session-activity" title={activity}>
-                              <span aria-hidden="true"> · </span>
-                              {activity}
+                            {activity ? <span className="session-activity">
+                              {!activity.arguments_only && <span aria-hidden="true">· </span>}
+                              {activity.text}
                             </span> : null}
                           </span>
                           <small className="session-details" title={details_title}>

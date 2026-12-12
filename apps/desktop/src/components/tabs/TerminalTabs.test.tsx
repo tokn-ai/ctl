@@ -77,6 +77,30 @@ describe("TerminalTabs", () => {
     expect(markup).toContain('aria-label="New tab in current folder"');
   });
 
+  it.each([
+    ["cargo test", "cargo test --workspace", "--workspace"],
+    ["cargo", "cargo-watch", "cargo-watch"],
+  ])("omits only a complete session name %s from the visible command %s", (name, running_command, activity) => {
+    const shell = { ...session("build"), name };
+    const key = sessionKey(shell);
+    render(<TerminalTabs
+      tabs={[shell]}
+      attachment_states={new Map()}
+      shellStates={new Map([[key, { ...shellState(), running_command }]])}
+      activeSessionKey={key}
+      canCreate
+      on_browse={vi.fn()}
+      onSelect={vi.fn()}
+      onClose={vi.fn()}
+      onCreate={vi.fn()}
+    />);
+    const tab = screen.getByRole("tab", { name: `${name} on local` });
+    const title = within(tab.querySelector<HTMLElement>(".terminal-tab-title")!);
+    expect(title.getByText(name)).toBeTruthy();
+    expect(title.getByText(activity)).toBeTruthy();
+    expect(tab.title).toContain(running_command);
+  });
+
   it("shows just the folder name and keeps the full home-relative path in the tab description", () => {
     const first = session("first");
     const markup = renderToStaticMarkup(

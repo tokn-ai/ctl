@@ -523,6 +523,7 @@ button:disabled {
 
 .session-title {
   display: flex;
+  gap: 4px;
 }
 
 .session-title strong {

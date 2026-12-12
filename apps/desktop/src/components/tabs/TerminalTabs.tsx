@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, TaskRun, ViewLayout } from "../../lib/types";
 import { terminalTabStatus } from "../../features/tabs/terminalTabStatus";
 import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
-import { formatTerminalTitle } from "../../features/tabs/terminalTitle";
+import { commandBesideName, formatTerminalTitle } from "../../features/tabs/terminalTitle";
 import { adjacentTabKey, renderedTabOrder, reorderTab, tabMovePlacement, type TabPlacement } from "../../features/tabs/tabState";
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
 import { hostColor, hostIdColor } from "../../features/workspace/hostColor";
@@ -412,8 +412,8 @@ export function TerminalTabs({
     const title = formatTerminalTitle(tab, shell_state ?? null);
     const name = tab.name || title.path;
     const directory = title.path === name ? null : title.path;
-    const command = title.command === name || title.command === directory ? null : title.command;
-    const title_context = [directory, command].filter(Boolean).join(" — ");
+    const command = commandBesideName(name, title.command === directory || title.command === shell_state?.cwd ? null : title.command);
+    const title_context = [directory, command && title.command].filter(Boolean).join(" — ");
     return { tab, key, host_key: targetKey(tab.target), shell_state, name, directory, command, title_context };
   });
   const directories = tabDirectoryLabels(titles);
@@ -462,8 +462,8 @@ export function TerminalTabs({
           <span className="terminal-tab-name"><bdi>{name}</bdi></span>
           {command ? (
             <>
-              <span className="terminal-tab-separator" aria-hidden="true">—</span>
-              <span className="terminal-tab-command">{command}</span>
+              {!command.arguments_only && <span className="terminal-tab-separator" aria-hidden="true">—</span>}
+              <span className="terminal-tab-command">{command.text}</span>
             </>
           ) : null}
         </WorkspaceTab>

@@ -650,6 +650,22 @@ describe("SessionSidebar", () => {
     expect(within(row).getByText("Last seen running")).toBeTruthy();
   });
 
+  it.each([
+    ["cargo test", "cargo test --workspace", "--workspace"],
+    ["cargo", "cargo-watch", "cargo-watch"],
+  ])("omits only a complete session name %s from the visible command %s", (name, running_command, activity) => {
+    const shell = { ...session, name };
+    renderHostConnection(undefined, {
+      sessions: [shell],
+      shellStates: new Map([[sessionKey(shell), { ...shellState, running_command }]]),
+    });
+    const row = screen.getByRole("button", { name: /apps\/desktop/ });
+    const title = within(row.querySelector<HTMLElement>(".session-title")!);
+    expect(title.getByText(name)).toBeTruthy();
+    expect(title.getByText(activity)).toBeTruthy();
+    expect(row.title).toContain(running_command);
+  });
+
   it("shows the directory once when it matches the observed command", () => {
     renderHostConnection(undefined, {
       sessions: [session],

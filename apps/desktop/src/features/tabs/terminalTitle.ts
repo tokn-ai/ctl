@@ -14,6 +14,16 @@ export interface TerminalTitle {
   text: string;
 }
 
+/** Only shorten the visible command beside a name. Search and tooltips keep the full text. */
+export function commandBesideName(name: string, command: string | null) {
+  if (!command || command === name) return null;
+  const suffix = command.slice(name.length);
+  if (name && command.startsWith(name) && /^[ \t]/.test(suffix)) {
+    return { text: suffix.trimStart(), arguments_only: true };
+  }
+  return { text: command, arguments_only: false };
+}
+
 function displayShell(shellState: ShellStateSummary): string | null {
   if (shellState.prompt_phase === "running") {
     const command = shellState.running_command?.trim();

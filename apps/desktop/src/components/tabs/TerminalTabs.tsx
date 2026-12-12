@@ -14,6 +14,7 @@ import { Icon } from "../ui/Icon";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { TabViewport, revealTab } from "./TabViewport";
 import { TabHostLabel } from "./TabHostLabel";
+import { closeOnMiddleClick } from "./closeOnMiddleClick";
 import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
 import { ActionMenu, type MenuAction } from "../ui/ActionMenu";
 import { TabLaunchMenu, type TabLaunchMenuProps } from "./TabLaunchMenu";
@@ -102,16 +103,7 @@ function WorkspaceTab({
       data-unseen-output={unseen_output || undefined}
       data-pinned={pinned || undefined}
       style={{ "--host-color": host_color } as CSSProperties}
-      onMouseDown={(event) => {
-        // Prevent middle-button autoscroll and focus transfer on press. Wait
-        // for a completed click so a release outside the tab cancels it.
-        if (event.button === 1 && on_close) event.preventDefault();
-      }}
-      onAuxClick={(event) => {
-        if (event.button !== 1 || !on_close || dragging) return;
-        event.preventDefault();
-        closeFromTab(event.currentTarget, on_close);
-      }}
+      {...closeOnMiddleClick(on_close && !dragging ? (target) => closeFromTab(target, on_close) : undefined)}
     >
       <button
         className="terminal-tab-select"

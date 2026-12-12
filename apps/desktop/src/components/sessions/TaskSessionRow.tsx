@@ -6,6 +6,7 @@ import { Icon } from "../ui/Icon";
 import { SearchLabel } from "../ui/SearchLabel";
 import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
 import { useSessionRowFocus } from "./useSessionRowFocus";
+import { closeOnMiddleClick } from "../tabs/closeOnMiddleClick";
 
 interface Props {
   task: ManagedTask;
@@ -55,6 +56,7 @@ export function TaskSessionRow({
     >
       <button
         {...menu.context_actions}
+        {...closeOnMiddleClick(tab_open && on_close_tab ? () => on_close_tab(tab_key) : undefined)}
         ref={row_button}
         className="session-select"
         data-search-key={tab_key}

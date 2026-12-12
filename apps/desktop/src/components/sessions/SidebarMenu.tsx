@@ -2,6 +2,7 @@ import { useCallback, useId, useState, type KeyboardEvent, type MouseEvent } fro
 import { createPortal } from "react-dom";
 import { ActionMenu, type MenuAction } from "../ui/ActionMenu";
 import { Icon } from "../ui/Icon";
+import { preventMiddleAutoscroll } from "../tabs/closeOnMiddleClick";
 
 /** Keep the originating control for positioning and for returning keyboard focus. */
 export function useSidebarMenu(disabled = false) {
@@ -46,6 +47,7 @@ export function SidebarMenu({ menu, label, actions }: Props) {
       aria-haspopup="menu"
       aria-controls={trigger ? id : undefined}
       aria-expanded={!!trigger}
+      onMouseDown={preventMiddleAutoscroll}
       onClick={toggle}
       disabled={disabled}
     >

@@ -1649,6 +1649,49 @@ describe("SessionSidebar", () => {
       expect(props.onSelect).toHaveBeenCalledExactlyOnceWith(session);
     });
 
+    it("only closes an available tab on a completed middle click on its row", () => {
+      const key = sessionKey(session);
+      const task_key = "task:local:task-1";
+      const props = renderHostConnection(undefined, {
+        sessions: [session], selectedSessionKey: key, openTabKeys: new Set([key, task_key]),
+        interactiveTasks: [interactiveTask()], onSelectTask: vi.fn(), onCloseTaskTab: vi.fn(), onStopTask: vi.fn(),
+      });
+      const shell = screen.getByRole("button", { name: "Shell — first" });
+      const task = screen.getByRole("button", { name: "Dev server — interactive task" });
+      const aux = (row: HTMLElement, button = 1) =>
+        fireEvent(row, new MouseEvent("auxclick", { button, bubbles: true, cancelable: true }));
+      for (const row of [shell, task]) {
+        expect(fireEvent.mouseDown(row, { button: 1 })).toBe(false);
+        aux(row, 2);
+      }
+      for (const button of [trigger("first"), screen.getByRole("button", { name: "Task actions for Dev server" })]) {
+        expect(fireEvent.mouseDown(button, { button: 1 })).toBe(false);
+        aux(button);
+      }
+      props.update({ disconnectingSessionKey: key, onCloseTaskTab: undefined });
+      aux(shell);
+      aux(task);
+      props.update({ closingSessionKeys: new Set([key]) });
+      aux(shell);
+      props.update({ openTabKeys: new Set() });
+      for (const row of [shell, task]) {
+        expect(fireEvent.mouseDown(row, { button: 1 })).toBe(false);
+        aux(row);
+      }
+      expect(props.onDisconnect).not.toHaveBeenCalled();
+      expect(props.onCloseTaskTab).not.toHaveBeenCalled();
+      props.update({});
+      aux(shell);
+      aux(task);
+      expect(props.onDisconnect).toHaveBeenCalledExactlyOnceWith(session);
+      expect(props.onCloseTaskTab).toHaveBeenCalledExactlyOnceWith(task_key);
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onSelectTask).not.toHaveBeenCalled();
+      expect(props.onStopTask).not.toHaveBeenCalled();
+      expect(props.onRequestClose).not.toHaveBeenCalled();
+      expect(props.onForget).not.toHaveBeenCalled();
+    });
+
     it("offers Close tab for inactive tabs and Open tab for listed sessions", async () => {
       const user = userEvent.setup();
       const props = renderHostConnection(undefined, {

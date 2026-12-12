@@ -13,6 +13,7 @@ import { SearchLabel } from "../ui/SearchLabel";
 import { SessionIcon, sessionIconLabel } from "./SessionIcon";
 import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
 import { useSessionRowFocus } from "./useSessionRowFocus";
+import { closeOnMiddleClick } from "../tabs/closeOnMiddleClick";
 import { matchesMenuShortcut } from "../ui/menuShortcut";
 import type { MenuAction } from "../ui/ActionMenu";
 
@@ -177,6 +178,7 @@ export function SessionRow({
     >
       <button
         {...menu.context_actions}
+        {...closeOnMiddleClick(tab_open && !busy ? () => on_disconnect(session) : undefined)}
         className="session-select"
         ref={row_button}
         data-search-key={session_key}

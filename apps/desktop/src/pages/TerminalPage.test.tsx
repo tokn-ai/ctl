@@ -5298,18 +5298,17 @@ describe("workspace-backed terminal page", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   }
 
-  function middleClickBackgroundTab(name: string) {
+  function middleClickBackgroundTab(target: HTMLElement) {
     const active = screen.getByRole("tab", { selected: true });
-    const target = screen.getByRole("tab", { name, selected: false });
     active.focus();
-    fireEvent.mouseDown(target, { button: 1 });
+    expect(fireEvent.mouseDown(target, { button: 1 })).toBe(false);
     expect(document.activeElement).toBe(active);
     fireEvent(target, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
     expect(document.activeElement).toBe(active);
     expect(screen.queryByRole("menu")).toBeNull();
   }
 
-  it.each(["menu", "middle click"])("closes only the targeted background tab when hosts share a session ID (%s)", async (trigger) => {
+  it.each(["menu", "middle click", "sidebar middle click"])("closes only the targeted background tab when hosts share a session ID (%s)", async (trigger) => {
     const { saved, source } = newTabWorkspace();
     const remote = { kind: "session", host_id: "test-id", session_id: source.session_id } as const;
     const original_tabs = saved.document.tabs;
@@ -5321,7 +5320,9 @@ describe("workspace-backed terminal page", () => {
     const connections = attachment.connect.mock.calls.length;
 
     if (trigger === "menu") closeFromTabMenu("source on test");
-    else middleClickBackgroundTab("source on test");
+    else middleClickBackgroundTab(trigger === "sidebar middle click"
+      ? within(screen.getByRole("region", { name: "test sessions" })).getByRole("button", { name: /— source$/ })
+      : screen.getByRole("tab", { name: "source on test", selected: false }));
     await waitForReopen(true);
     expect(document.activeElement).toBe(active);
     expect(screen.getByRole("tab", { selected: true })).toBe(active);
@@ -5354,7 +5355,7 @@ describe("workspace-backed terminal page", () => {
     const active = await screen.findByRole("tab", { name: "source on local", selected: true });
     const connection_count = attachment.connect.mock.calls.length;
     if (trigger === "menu") closeFromTabMenu("Saved task on Local");
-    else if (trigger === "middle click") middleClickBackgroundTab("Saved task on Local");
+    else if (trigger === "middle click") middleClickBackgroundTab(screen.getByRole("tab", { name: "Saved task on Local", selected: false }));
     else fireEvent.click(screen.getByRole("button", { name: "Close Saved task tab" }));
     await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
       tabs: [first, source, last], pinned_tabs: [first], active_tab: source,
@@ -5633,17 +5634,21 @@ describe("workspace-backed terminal page", () => {
     expectNoSshActivation();
   });
 
-  it("closes a background task tab from the sidebar and reopens its running terminal", async () => {
+  it.each(["menu", "middle click"])("closes a background task tab from the sidebar and reopens its running terminal (%s)", async (method) => {
     const { task_session } = interactiveTaskWorkspace();
     render(<TerminalPage />);
     const name = "Task actions for Build";
     const trigger = await screen.findByRole("button", { name });
     const active = screen.getByRole("tab", { name: "source on local", selected: true });
     const build = screen.getByRole("tab", { name: "Build on Local" });
-    fireEvent.click(trigger);
-    const open = within(screen.getByRole("menu", { name }));
-    expect(open.getByRole("menuitem", { name: "Stop task" })).toBeTruthy();
-    fireEvent.click(open.getByRole("menuitem", { name: "Close tab" }));
+    if (method === "menu") {
+      fireEvent.click(trigger);
+      const open = within(screen.getByRole("menu", { name }));
+      expect(open.getByRole("menuitem", { name: "Stop task" })).toBeTruthy();
+      fireEvent.click(open.getByRole("menuitem", { name: "Close tab" }));
+    } else {
+      middleClickBackgroundTab(screen.getByRole("button", { name: "Build — interactive task" }));
+    }
     await waitFor(() => expect(build.isConnected).toBe(false));
     expect(screen.getByRole("tab", { selected: true })).toBe(active);
     expect(attachment.detach).not.toHaveBeenCalled();

@@ -700,9 +700,10 @@ unavailable until their components are updated. See the
 [file-service proposal](../../docs/proposals/0019-file-service-previews.md).
 
 The workbench keeps a collapsible host/session tree beside compact terminal tabs.
-Middle-click a tab to close it, or choose **Close tab** from its right-click
-menu (**Shift+F10**). Closing a background tab leaves the current terminal
-selected. The underlying session or task keeps running.
+Middle-click a tab or its row in Sessions to close the tab. You can also choose
+**Close tab** from the right-click menu (**Shift+F10**). Closing a background
+tab leaves the current terminal selected. The session or task keeps running
+and stays in the sidebar. Middle-clicking a row without an open tab does nothing.
 Use the menu beside **+** to reopen a closed tab, including its pin and
 position when possible. With several tabs closed, **Recently closed** lists
 them newest first by name and host. Selecting an older one leaves newer

@@ -3,16 +3,20 @@ import { useState } from "react";
 import { QuickInput } from "../commands/QuickInput";
 import { SshHostFlow, type SshHostFlowProps } from "./SshHostFlow";
 import { hostTarget } from "../../features/workspace/workspaceModel";
-import { ConnectionMethodPicker } from "./ConnectionMethodPicker";
+import { ConnectionMethodPicker, type MethodSelection } from "./ConnectionMethodPicker";
 import { errorMessage } from "../../lib/errors";
 import type { ConnectionTarget, WorkspaceHost } from "../../lib/types";
 
-interface ConnectHostFlowProps extends Omit<SshHostFlowProps, "target" | "autoConnect"> {
+interface ConnectHostFlowProps extends Omit<SshHostFlowProps, "target" | "autoConnect" | "retry_method"> {
   target: ConnectionTarget;
   host?: WorkspaceHost;
   /** A method already chosen explicitly, such as Connect in host settings. */
   selected_method_id?: string;
 }
+
+type MethodStep =
+  | { kind: "choose"; previous?: MethodSelection }
+  | { kind: "verify"; choice: MethodSelection };
 
 /** Choose a route only when there is a choice, then enter SSH verification. */
 export function ConnectHostFlow({
@@ -25,9 +29,21 @@ export function ConnectHostFlow({
   const { t, locale } = useLocale();
   // A live refresh must never choose the last remaining route for the user.
   const [initial_host_id] = useState(host?.host_id);
-  const [chosenMethodId, setChosenMethodId] = useState<string | null>(() =>
-    host?.connection_methods.length === 1 ? host.connection_methods[0].method_id : null);
-  const method_id = selected_method_id ?? chosenMethodId;
+  const [only_method_id] = useState(() =>
+    host?.connection_methods.length === 1 ? host.connection_methods[0].method_id : undefined);
+  const [step, setStep] = useState<MethodStep>({ kind: "choose" });
+  const [interruption, setInterruption] = useState<string>();
+  const choice = step.kind === "verify" ? step.choice : undefined;
+  const method_id = selected_method_id ?? only_method_id ?? choice?.method_id;
+  function chooseAgain(previous: MethodSelection) {
+    setInterruption(undefined);
+    setStep({ kind: "choose", previous });
+  }
+  const retry_method = choice && !selected_method_id && !props.updateRequired &&
+    host && host.host_id === initial_host_id && host.source !== "unavailable" &&
+    host.connection_methods.some((method) => method.method_id !== choice.method_id)
+    ? { label: choice.label, onChange: () => chooseAgain(choice) }
+    : undefined;
   let candidate = target;
   let unavailable = target.kind === "ssh" && (!host || props.updateRequired) ? target.unavailable : undefined;
   if (!props.updateRequired && initial_host_id && host?.host_id !== initial_host_id) {
@@ -51,14 +67,20 @@ export function ConnectHostFlow({
     }
   }
 
-  if (unavailable) {
+  // If the route returns during another refresh, remounting SshHostFlow here
+  // would start a second probe without a new user action.
+  if (unavailable && !interruption) setInterruption(unavailable);
+  if (unavailable || interruption) {
     return (
       <QuickInput
         key="unavailable"
         title={t("host_connect.unavailable")}
-        error={unavailable}
-        mode={{ kind: "pick", choices: [{ id: "close", label: t("host_connect.close") }] }}
-        onSubmit={() => props.onClose()}
+        error={unavailable || interruption}
+        mode={{ kind: "pick", choices: [
+          ...(retry_method ? [{ id: "change_method", label: t("host_connect.change_method") }] : []),
+          { id: "close", label: t("host_connect.close") },
+        ] }}
+        onSubmit={(id) => id === "change_method" ? retry_method?.onChange() : props.onClose()}
         onCancel={props.onClose}
       />
     );
@@ -67,9 +89,11 @@ export function ConnectHostFlow({
   if (host && !method_id && !props.updateRequired) {
     return <ConnectionMethodPicker
       key={host.host_id} host={host} gateways={gateways} hosts={props.hosts}
-      onSelect={setChosenMethodId} onCancel={props.onClose}
+      previous={step.kind === "choose" ? step.previous : undefined}
+      onSelect={(choice) => setStep({ kind: "verify", choice })} onCancel={props.onClose}
     />;
   }
 
-  return <SshHostFlow key={method_id ?? "target"} {...props} target={candidate} gateways={gateways} autoConnect />;
+  return <SshHostFlow key={method_id ?? "target"} {...props} target={candidate} gateways={gateways}
+    retry_method={retry_method} autoConnect />;
 }

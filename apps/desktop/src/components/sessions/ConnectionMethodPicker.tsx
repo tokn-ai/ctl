@@ -11,17 +11,24 @@ import { Icon } from "../ui/Icon";
 import { SearchLabel } from "../ui/SearchLabel";
 import "./hostPicker.css";
 
+export interface MethodSelection {
+  method_id: string;
+  query: string;
+  label: string;
+}
+
 interface Props {
   host: WorkspaceHost;
   hosts?: readonly WorkspaceHost[];
   gateways: readonly WorkspaceSshGateway[];
-  onSelect(method_id: string): void;
+  previous?: MethodSelection;
+  onSelect(choice: MethodSelection): void;
   onCancel(): void;
 }
 
-export function ConnectionMethodPicker({ host, hosts, gateways, onSelect, onCancel }: Props) {
+export function ConnectionMethodPicker({ host, hosts, gateways, previous, onSelect, onCancel }: Props) {
   const { locale, t } = useLocale();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(previous?.query ?? "");
   const choices = useMemo(() => {
     const preferred = host.connection_methods.find((method) => method.method_id === host.preferred_method_id);
     const ordered = preferred
@@ -60,7 +67,11 @@ export function ConnectionMethodPicker({ host, hosts, gateways, onSelect, onCanc
     items={results}
     item_key={({ method }) => method.method_id}
     item_disabled={({ unavailable }) => !!unavailable}
-    on_select={onSelect}
+    initial_highlight_key={previous?.method_id}
+    on_select={(method_id) => {
+      const row = results.find(({ method }) => method.method_id === method_id);
+      if (row && !row.unavailable) onSelect({ method_id, query, label: [row.method.name, row.detail].join(" · ") });
+    }}
     on_dismiss={onCancel}
     render_option={({ method, detail, badge, unavailable, terms }, props) => {
       const label = [method.name, detail, badge, unavailable].filter(Boolean).join(" · ");

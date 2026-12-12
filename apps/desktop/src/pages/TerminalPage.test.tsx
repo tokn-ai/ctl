@@ -3157,7 +3157,7 @@ describe("workspace-backed terminal page", () => {
     api.updateHosts.mockRejectedValueOnce(new Error("disk full"));
     fireEvent.click(screen.getByRole("button", { name: "Verify and save" }));
     await screen.findByRole("dialog", { name: "Could not connect" });
-    fireEvent.click(screen.getByRole("option", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("option", { name: "Retry" }));
     await screen.findByRole("dialog", { name: "Host settings · test" });
     const document = api.updateHosts.mock.calls.slice(-1)[0][1] as HostCatalogDocument;
     const host = document.hosts[0];
@@ -3868,7 +3868,7 @@ describe("workspace-backed terminal page", () => {
           authenticated = () => resolve(remoteInfo);
         }),
     );
-    fireEvent.click(screen.getByRole("option", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("option", { name: "Retry" }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel quick input" }));
     await act(async () => authenticated());
     expect(attachment.connect).not.toHaveBeenCalled();

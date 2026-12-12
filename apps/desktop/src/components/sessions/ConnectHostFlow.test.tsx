@@ -286,10 +286,80 @@ describe("connection method selection", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Connection refused");
     expect(screen.queryByRole("option", { name: /Office/ })).toBeNull();
     expect(screen.queryByRole("option", { name: /Update remote components/ })).toBeNull();
-    await user.click(screen.getByRole("option", { name: "Connect" }));
+    await user.click(screen.getByRole("option", { name: "Retry" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(probeSshHost).toHaveBeenCalledTimes(2);
     expect(vi.mocked(probeSshHost).mock.calls.map(([candidate]) => candidate)).toEqual([target, target]);
+  });
+
+  async function failChosenMethod() {
+    vi.mocked(probeSshHost).mockRejectedValueOnce(new Error("Connection refused"));
+    const flow = setup();
+    await flow.user.type(methodFilter(), "DiReCt");
+    await flow.user.click(screen.getByRole("option", { name: /Home/ }));
+    await screen.findByRole("alert");
+    return flow;
+  }
+
+  it("identifies the failed method and restores the search before connecting a different route", async () => {
+    const { user, onConnected, onClose } = await failChosenMethod();
+    const description = screen.getByRole("dialog").querySelector(".quick-input-description");
+    expect(description?.textContent).toContain("Home");
+    expect(description?.textContent).toContain(target.hostname);
+    await user.click(screen.getByRole("option", { name: /Choose another method/ }));
+    const search = methodFilter();
+    expect(document.activeElement).toBe(search);
+    expect(search).toHaveProperty("value", "DiReCt");
+    const selected = screen.getByRole("option", { name: /Home/, selected: true });
+    expect(search.getAttribute("aria-activedescendant")).toBe(selected.id);
+    expect(probeSshHost).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(host.preferred_method_id).toBe("office");
+    await user.keyboard("{ArrowUp}{Enter}");
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    const office = hostTarget(host, [], "office");
+    expect(vi.mocked(probeSshHost).mock.calls.map(([candidate]) => candidate)).toEqual([target, office]);
+    expect(onConnected).toHaveBeenCalledExactlyOnceWith(office);
+    expect(host.preferred_method_id).toBe("office");
+  });
+
+  it.each(["pinned", "automatic"])("does not offer method switching after a failed %s connection", async (choice) => {
+    vi.mocked(probeSshHost).mockRejectedValueOnce(new Error("Connection refused"));
+    const { rerender, props } = setup(choice === "pinned"
+      ? { selected_method_id: "office" }
+      : { host: { ...host, connection_methods: [host.connection_methods[1]] } });
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("option", { name: /Choose another method/ })).toBeNull();
+    rerender(<StrictMode><ConnectHostFlow {...props} host={host} /></StrictMode>);
+    expect(screen.getByRole("option", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /Choose another method/ })).toBeNull();
+    expect(probeSshHost).toHaveBeenCalledOnce();
+  });
+
+  it("requires a new choice when the failed method disappears before returning to the picker", async () => {
+    const { user, rerender, props, onClose } = await failChosenMethod();
+    const remaining = { ...host, connection_methods: [host.connection_methods[1]] };
+    rerender(<StrictMode><ConnectHostFlow {...props} host={remaining} /></StrictMode>);
+    await user.click(screen.getByRole("option", { name: /Choose another method/ }));
+    expect(methodFilter()).toHaveProperty("value", "DiReCt");
+    expect(methodFilter().hasAttribute("aria-activedescendant")).toBe(false);
+    expect(screen.getByRole("option", { name: /Office/, selected: false })).toBeTruthy();
+    await user.keyboard("{Enter}");
+    expect(probeSshHost).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("does not retry when an interrupted route reappears during a refresh", async () => {
+    const { user, rerender, props } = await failChosenMethod();
+    const remaining = { ...host, connection_methods: [host.connection_methods[1]] };
+    rerender(<StrictMode><ConnectHostFlow {...props} host={remaining} /></StrictMode>);
+    expect(screen.getByRole("dialog", { name: "Connection unavailable" })).toBeTruthy();
+    rerender(<StrictMode><ConnectHostFlow {...props} host={host} /></StrictMode>);
+    await act(async () => { await Promise.resolve(); });
+    expect(probeSshHost).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("option", { name: "Choose another method" }));
+    expect(screen.getByRole("option", { name: /Home/, selected: true })).toBeTruthy();
+    expect(probeSshHost).toHaveBeenCalledOnce();
   });
 
   it("preserves the exact running route for an explicit remote component update", async () => {
@@ -335,7 +405,7 @@ describe("connection method selection", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(onConnected).not.toHaveBeenCalled();
     vi.mocked(probeSshHost).mockResolvedValue(remoteInfo);
-    await user.click(screen.getByRole("option", { name: "Connect" }));
+    await user.click(screen.getByRole("option", { name: "Retry" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(onConnected).toHaveBeenCalledExactlyOnceWith(target);
   });

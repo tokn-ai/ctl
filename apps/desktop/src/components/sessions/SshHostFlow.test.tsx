@@ -401,7 +401,7 @@ describe("SSH host quick-input flow", () => {
     expect(openVpnSignIn).toHaveBeenCalledExactlyOnceWith("tailnet");
     expect(probeSshHost).toHaveBeenCalledOnce();
     expect(save).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("option", { name: "Connect" }));
+    await user.click(screen.getByRole("option", { name: "Retry" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith("Development server", expect.objectContaining({ vpn_connection_id: "tailnet" }), remoteInfo));
     expect(vi.mocked(probeSshHost).mock.calls[1][0]).toEqual(vi.mocked(probeSshHost).mock.calls[0][0]);
   });
@@ -650,7 +650,7 @@ describe("SSH host quick-input flow", () => {
     };
     expect(probeSshHost).toHaveBeenNthCalledWith(1, candidate, expect.any(String), expect.any(Function));
     expect(save).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("option", { name: "Connect" }));
+    await user.click(screen.getByRole("option", { name: "Retry" }));
     await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith("Home builder", candidate, remoteInfo));
     expect(probeSshHost).toHaveBeenNthCalledWith(2, candidate, expect.any(String), expect.any(Function));
     expect(close).toHaveBeenCalledOnce();
@@ -718,7 +718,7 @@ describe("SSH host quick-input flow", () => {
     expect(await screen.findByText("SSH unavailable")).toBeTruthy();
     expect(save).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("option", { name: "Connect" }));
+    await user.click(screen.getByRole("option", { name: "Retry" }));
     await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith("Development server", expect.objectContaining({
       destination: "127.0.0.1", user: "ctmux", port: 2222,
     }), remoteInfo));
@@ -1358,7 +1358,7 @@ describe("SSH host quick-input flow", () => {
     render(<SshHostFlow suggestions={[]} warning={null} target={{ kind: "ssh", destination: "final-destination" }}
       autoConnect onClose={vi.fn()} />);
     expect(await screen.findByText(message)).toBeTruthy();
-    expect(screen.getByRole("option", { name: "Connect" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: /Update remote components/ })).toBeNull();
     expect(screen.queryByRole("option", { name: /Force restart/ })).toBeNull();
     expect(updateComponents).not.toHaveBeenCalled();

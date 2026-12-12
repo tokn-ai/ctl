@@ -2550,8 +2550,8 @@ function TerminalWorkbench() {
                 disabled={!keybindings.ready || preview_focused}
                 onClick={() => executeCommandById(COMMAND_IDS.toggleFocusMode)}
               >
-                <Icon name={focus_mode ? "collapse" : "expand"} size={15} />
-                {focus_mode && t(focus_title)}
+                <Icon name={focus_mode ? "collapse" : "expand"} />
+                {focus_mode && <span>{t(focus_title)}</span>}
               </button>
             </div>}
             <div className="status-terminal-controls" hidden={!show_terminal}>

@@ -1,0 +1,261 @@
+.status-bar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  height: var(--workspace-status-height);
+  flex-shrink: 0;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  overflow: visible;
+  border-top: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.status-item {
+  display: flex;
+  flex: 0 0 auto;
+  height: 100%;
+  align-items: center;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+
+.terminal-statistics {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.terminal-statistics-details {
+  position: fixed;
+  z-index: 120;
+  right: 12px;
+  bottom: calc(var(--workspace-status-height) + 6px);
+  width: min(390px, calc(100vw - 24px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-1);
+  color: var(--text);
+  box-shadow: 0 6px 24px #0005;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.terminal-statistics-details dl { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; margin: 8px 0; }
+.terminal-statistics-details dd { margin: 0; text-align: right; }
+.terminal-statistics-details p { color: var(--muted); margin: 8px 0 12px; }
+.terminal-statistics-details p:last-child { margin-bottom: 0; }
+
+.status-tone-warning {
+  color: var(--warning);
+}
+
+.status-tone-danger {
+  color: var(--danger);
+}
+
+.connection-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #858585;
+}
+
+.connection-dot.attached {
+  background: var(--success);
+}
+
+.connection-dot.connecting,
+.connection-dot.reconnecting,
+.connection-dot.retry_wait {
+  background: var(--warning);
+}
+
+.connection-dot.error,
+.connection-dot.ended {
+  background: var(--danger);
+}
+
+.status-terminal-controls,
+.terminal-controls,
+.status-terminal-controls > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.status-terminal-controls {
+  flex: none;
+  gap: 0;
+}
+
+.status-terminal-controls::before,
+.status-bar .notification-bell::before {
+  content: "";
+  flex: none;
+  height: 15px;
+  width: 1px;
+  background: var(--border);
+}
+
+.status-terminal-controls::before {
+  margin-inline: 6px;
+}
+
+.status-bar .notification-bell::before {
+  position: absolute;
+  left: -6px;
+}
+
+.status-bar .notification-bell {
+  position: relative;
+  margin-left: 12px;
+  align-self: center;
+}
+
+.status-bar .pane-input {
+  white-space: nowrap;
+}
+
+.status-bar .pane-input[data-read-only] {
+  color: var(--warning);
+}
+
+.status-alerts {
+  display: flex;
+  flex: 1 0 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Share the remaining width between the host, session and folder.
+   Short labels keep their natural width even beside a long path. */
+.status-session {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, max-content);
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.status-session-location {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  padding-inline-end: 10px;
+  line-height: 1.4;
+}
+
+/* Clip long parent names one character at a time here so the ellipsis
+   stays beside the folder icon when an entire parent would not fit. */
+.directory-label.status-session-folder > bdi > span {
+  display: inline;
+}
+
+.status-session > .control-popover {
+  min-width: 0;
+}
+
+.status-session > .control-popover > button {
+  width: 100%;
+  max-width: 220px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.status-pane-size {
+  flex: none;
+  padding-inline: 10px;
+  border-inline-start: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.status-session button > bdi,
+.status-session-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.status-session-name {
+  min-width: 0;
+  max-width: min(22vw, 280px);
+  padding-inline: 10px;
+  border-inline-start: 1px solid var(--border);
+  color: var(--text);
+}
+
+.status-focus-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.status-bar .exit-focus-mode {
+  margin-inline: 4px;
+  background: var(--selection);
+  color: var(--accent-strong);
+  white-space: nowrap;
+}
+
+.status-bar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 26px;
+  outline-offset: -2px;
+  padding: 3px 7px;
+  color: var(--muted);
+  font: inherit;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.status-bar button[aria-expanded="true"],
+.status-bar button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-3);
+}
+
+.status-bar .control-popover-content > button {
+  justify-content: flex-start;
+  padding: 7px;
+  line-height: 1.5;
+}
+
+.status-bar .control-popover-content {
+  line-height: 1.5;
+}
+
+/* Give the folder and warnings priority. The full size is always available
+   from Session details, and the focus toggle keeps its accessible label. */
+@media (max-width: 900px) {
+  .status-bar:has(.exit-focus-mode, .restore-panes, .status-alerts:not(:empty)) .status-pane-size,
+  .status-bar:has(.restore-panes, .status-alerts:not(:empty)) .exit-focus-mode > span {
+    display: none;
+  }
+
+  .status-session {
+    gap: 4px;
+  }
+
+  .status-session-name {
+    padding-inline: 6px;
+  }
+
+  .status-bar button:not(.control-popover-content button) {
+    padding-inline: 5px;
+  }
+}

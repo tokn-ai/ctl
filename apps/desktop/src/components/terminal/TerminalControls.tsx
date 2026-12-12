@@ -38,7 +38,7 @@ export function TerminalControls({
 
   return (
     <div className="terminal-controls">
-      <ControlPopover label={t("layout.summary", { summary: layout_summary })} trigger_content={<Icon name="monitor" size={14} />}>
+      <ControlPopover label={t("layout.summary", { summary: layout_summary })} trigger_content={<Icon name="monitor" />}>
         <div className="terminal-grid-heading">
           <span>{t("layout.shared_grid")}</span>
           {attached && canvas_size && (

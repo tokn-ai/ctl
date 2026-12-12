@@ -39,7 +39,7 @@ export function TerminalStatistics({ session, inert = false }: { session: Sessio
   return <div className="terminal-statistics">
     <button type="button" ref={trigger} aria-label={t("statistics.label")} aria-expanded={open && !inert} aria-controls={panel_id}
       disabled={inert} onClick={() => setOpen((current) => !current)} title={t("statistics.tooltip")}>
-      <Icon name="activity" size={14} />
+      <Icon name="activity" />
     </button>
     {open && !inert && createPortal(<section ref={panel} id={panel_id} className="terminal-statistics-details" aria-label={t("statistics.section")}>
       <strong>{t("statistics.page_traffic")}</strong>

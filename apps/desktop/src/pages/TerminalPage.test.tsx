@@ -721,7 +721,7 @@ describe("workspace-backed terminal page", () => {
     const footer = within(screen.getByLabelText("Workspace status"));
     expect(footer.getByTitle("~/source").textContent).toBe("~/source");
     fireEvent.click(await screen.findByRole("button", { name: "Exit Focus Mode" }));
-    expect(footer.queryByTitle("~/source")).toBeNull();
+    expect(footer.getByTitle("~/source").textContent).toBe("~/source");
     expect(screen.getByRole("button", { name: "Show sidebar" })).toBeTruthy();
     expect(order()).toEqual(before);
 
@@ -731,6 +731,7 @@ describe("workspace-backed terminal page", () => {
     const picker = within(await screen.findByRole("dialog", { name: "Switch tab" }));
     fireEvent.click(picker.getByRole("option", { name: /^Saved task / }));
     await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    expect(footer.queryByTitle("~/source")).toBeNull();
     expect(screen.getByRole("button", { name: "Show sidebar" })).toBeTruthy();
     expect(order()).toEqual(before);
     nativeCommand(COMMAND_IDS.toggleFocusMode);

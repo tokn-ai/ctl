@@ -81,10 +81,31 @@ it("reports denied and unavailable clipboard access inline", async () => {
   expect(write).toHaveBeenCalledOnce();
 });
 
-it("shows only the focused pane's live folder in Focus Mode and preserves warnings", () => {
+it("follows the live pane's size and never substitutes the main terminal's size", () => {
   const { state, rerender } = setup();
   const status = within(screen.getByLabelText("Workspace status"));
-  expect(status.queryByTitle("~/Release notes")).toBeNull();
+  expect(status.getByText("80×24").title).toContain("80 columns");
+  const secondary = {
+    phase: "attached", history_gap: false, history_loading: false,
+    input_lease: { held: true, owned_by_client: false },
+    size: { columns: 38, rows: 18, pixel_width: null, pixel_height: null },
+  } as const;
+  rerender(<StatusBar state={state} secondary={secondary} />);
+  expect(status.queryByText("80×24")).toBeNull();
+  expect(status.getByText("38×18").title).toContain("18 rows");
+  rerender(<StatusBar state={state} secondary={{ ...secondary, size: null }} />);
+  expect(status.queryByText(/\d+×\d+/)).toBeNull();
+  rerender(<StatusBar state={state} secondary={{ ...secondary, phase: "disconnected" }} />);
+  expect(status.queryByText(/\d+×\d+/)).toBeNull();
+  rerender(<StatusBar state={{ ...state, session: { ...state.session!, terminal_size_known: false } }} />);
+  expect(status.queryByText(/\d+×\d+/)).toBeNull();
+});
+
+it("shows the focused pane's live folder with or without Focus Mode and preserves warnings", () => {
+  const { state, rerender } = setup();
+  const status = within(screen.getByLabelText("Workspace status"));
+  expect(status.getByTitle("~/Release notes").textContent).toBe("~/Release notes");
+  expect(status.queryByText("Build")).toBeNull();
   rerender(<StatusBar state={state} focus_session_name="Build" />);
   expect(status.getByTitle("~/Release notes").textContent).toBe("~/Release notes");
   const secondary = {

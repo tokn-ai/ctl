@@ -729,10 +729,11 @@ function InputLeaseButton({ live, owned = false, request, feedback, on_toggle }:
   const pending = live && request?.status === "pending";
   const denied = live && request?.status === "denied";
   const progress = pending && !request.acquire ? t("pane.release_request") : t("pane.input_request");
-  return <><button disabled={!live || pending} aria-busy={pending} onClick={on_toggle}
+  return <><button className="pane-input" data-read-only={(live && !owned) || undefined}
+    disabled={!live || pending} aria-busy={pending} onClick={on_toggle}
     aria-label={pending ? progress : denied ? t("pane.input_in_use_request") : owned ? t("pane.release_input") : t("pane.take_input")}
     title={pending ? progress : denied ? t("pane.input_occupied_hint") : owned ? t("pane.input_enabled_hint") : t("pane.read_only_hint")}>
-    <Icon name="keyboard" size={14} />{pending ? progress : denied ? t("pane.input_in_use") : !owned && t("pane.read_only")}
+    <Icon name="keyboard" />{pending ? progress : denied ? t("pane.input_in_use") : !owned && t("pane.read_only")}
   </button>{live && feedback ? <InlineFeedback severity="warning">{formatText(feedback)}</InlineFeedback> : null}</>;
 }
 

@@ -12,6 +12,7 @@ interface StatusItem {
 
 export interface StatusGroups {
   current_directory: string | null;
+  current_size: StatusItem | null;
   activity: StatusItem | null;
   alerts: StatusItem[];
   fields: { name: string; value: string; copy_label: string; raw: string | null }[];
@@ -96,9 +97,11 @@ export function createStatusGroups(state: AttachmentViewState, locale: Locale = 
   // Input and geometry belong to each pane. The resize lease is shared by the view.
   if (live) rows.push(inputStatus(pane, t), layoutStatus(state, t));
   const size = secondary ? secondary.size : session?.terminal_size_known === false ? null : session?.terminal_size;
+  let pane_size = null;
   if (size) {
     const { columns, rows: lines } = size;
-    rows.push(item("size", `${columns}×${lines}`, t("status_detail.pty_size", { columns, rows: lines })));
+    pane_size = item("size", `${columns}×${lines}`, t("status_detail.pty_size", { columns, rows: lines }));
+    rows.push(pane_size);
   }
-  return { current_directory: live ? directory : null, activity, alerts, fields, rows };
+  return { current_directory: live ? directory : null, current_size: live ? pane_size : null, activity, alerts, fields, rows };
 }

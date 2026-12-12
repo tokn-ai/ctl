@@ -39,7 +39,7 @@ export function PaneActions({
           {t("pane.restore")}
         </button>
       )}
-      <ControlPopover label={t("pane.action_menu")} trigger_content={<Icon name="more" size={14} />} close_on_select>
+      <ControlPopover label={t("pane.action_menu")} trigger_content={<Icon name="panes" />} close_on_select>
         <span>{label}</span>
         <button type="button" disabled={!can_find} onClick={on_find}>
           <Icon name="search" size={15} />{t("terminal.find_label")}

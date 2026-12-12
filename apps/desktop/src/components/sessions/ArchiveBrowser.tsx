@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { targetKey, targetLabel } from "../../features/targets/targets";
@@ -27,10 +27,14 @@ export function ArchiveBrowser({ targets, on_close }: {
   const [deletion, setDeletion] = useState<Deletion | null>(null);
   const pending = deletion?.pending;
   const selected = selection?.archive;
+  const identity_id = useId();
+  const warning_id = useId();
+  const confirmation_details = `${identity_id} ${warning_id}`;
   const dialog = useRef<HTMLDialogElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
+  const summary = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLElement>(null);
   const restore = useRef<number | "trigger" | null>(null);
 
@@ -46,7 +50,7 @@ export function ArchiveBrowser({ targets, on_close }: {
   }, []);
 
   useLayoutEffect(() => {
-    if (deletion && !deletion.pending) cancel.current?.focus();
+    if (deletion) (deletion.pending ? summary.current : cancel.current)?.focus();
     if (restore.current === "trigger") trigger.current?.focus();
     if (typeof restore.current === "number") {
       const cards = list.current?.querySelectorAll<HTMLButtonElement>(".archive-card-select");
@@ -90,14 +94,21 @@ export function ArchiveBrowser({ targets, on_close }: {
     return target ? targetLabel(target, locale) : archive.host_key;
   }
 
-  return <dialog ref={dialog} className="archive-browser" aria-label={t("archive.title")} onCancel={(event) => {
-    if (!deletion) return on_close();
-    event.preventDefault();
-    dismissConfirmation();
-  }}>
+  return <dialog ref={dialog} className="archive-browser" aria-label={t("archive.title")}
+    closedby={pending ? "none" : "closerequest"} onClose={on_close}
+    onKeyDown={(event) => {
+      if (event.key !== "Escape" || !deletion || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      dismissConfirmation();
+    }}
+    onCancel={(event) => {
+      if (!deletion) return;
+      event.preventDefault();
+      dismissConfirmation();
+    }}>
     <header>
       <div><h2>{t("archive.title")}</h2><p>{t("archive.description")}</p></div>
-      <button type="button" className="archive-action" ref={close} onClick={on_close}>{t("archive.close")}</button>
+      <button type="button" className="archive-action" ref={close} disabled={pending} onClick={on_close}>{t("archive.close")}</button>
     </header>
     {error && <InlineFeedback>{formatText(error)}</InlineFeedback>}
     {!archives && !error && <p role="status">{t("archive.loading")}</p>}
@@ -129,20 +140,26 @@ export function ArchiveBrowser({ targets, on_close }: {
       })}</nav>
       <div className="archive-preview">
         {selection && selected ? <>
-          <div className={deletion ? "archive-confirm" : "archive-summary"} role={deletion ? "group" : undefined}
+          <div ref={summary} tabIndex={pending ? -1 : undefined}
+            className={deletion ? "archive-confirm" : "archive-summary"} role={deletion ? "group" : undefined}
             aria-label={deletion ? t("archive.delete") : undefined}>
-            <div className="archive-identity">
+            <div id={identity_id} className="archive-identity">
               <strong>{selected.name}</strong>
-              <span>{hostLabel(selected)} · {new Date(selected.archived_at_ms).toLocaleString(locale)} · <span className="archive-count">{t("archive.pane_count", { count: selected.terminals.length })}</span></span>
+              <span>
+                {hostLabel(selected)} · <time>{new Date(selected.archived_at_ms).toLocaleString(locale)}</time>
+                {" · "}<span className="archive-count">{t("archive.pane_count", { count: selected.terminals.length })}</span>
+              </span>
             </div>
             {deletion ? <>
-              <p>{t("archive.delete_warning")}</p>
+              <p id={warning_id}>{t("archive.delete_warning")}</p>
               {deletion.error && <InlineFeedback>{formatText(deletion.error)}</InlineFeedback>}
               <div className="archive-actions">
                 <button ref={cancel} type="button" className="archive-action archive-cancel" disabled={pending}
-                  onClick={dismissConfirmation}>{t("archive.cancel")}</button>
+                  aria-describedby={confirmation_details} onClick={dismissConfirmation}>{t("archive.cancel")}</button>
                 <button type="button" className="archive-action archive-delete-confirm" disabled={pending}
-                  onClick={deleteSelected}>{t(pending ? "archive.deleting" : "archive.delete_confirm")}</button>
+                  aria-describedby={confirmation_details} onClick={deleteSelected}>
+                  <span role="status">{t(pending ? "archive.deleting" : "archive.delete_confirm")}</span>
+                </button>
               </div>
             </> : <button ref={trigger} type="button" className="archive-action archive-delete-trigger"
               onClick={() => setDeletion({ pending: false })}>{t("archive.delete")}</button>}

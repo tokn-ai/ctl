@@ -58,7 +58,7 @@ export function ArchivePane({ archive, pane, deleting }: {
   return <>
     {gap && <InlineFeedback severity="warning">{t("archive.partial")}</InlineFeedback>}
     {error && <InlineFeedback>{formatText(error)}</InlineFeedback>}
-    <pre className="archive-terminal" aria-label={t("archive.terminal_output")}>
+    <pre className="archive-terminal" tabIndex={0} aria-label={t("archive.terminal_output")}>
       {has_output ? <ArchiveOutput lines={lines} styles={styles} />
         : reading ? t("archive.loading_output") : next ? t("archive.empty_output") : t("archive.no_output")}
     </pre>

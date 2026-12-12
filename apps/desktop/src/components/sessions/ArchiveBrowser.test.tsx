@@ -32,6 +32,8 @@ async function confirmDeletion(...others: SessionArchive[]) {
   const cancel = screen.getByRole("button", { name: "Cancel" });
   const group = cancel.closest<HTMLElement>('.archive-confirm[role="group"]')!;
   const remove = within(group).getByRole("button", { name: "Delete permanently" });
+  expect(within(group).getAllByRole("button", { description: /retained shell.*removed-host.*2 panes.*cannot be undone/ })).toHaveLength(2);
+  expect(screen.getByLabelText("Archived terminal output").tabIndex).toBe(0);
   await waitFor(() => expect(document.activeElement).toBe(cancel));
   expect(mocks.request).toHaveBeenCalledExactlyOnceWith({ kind: "list" });
   return { archive, group, remove, on_close };
@@ -65,13 +67,19 @@ it("cancels confirmation when another archive is selected", async () => {
 });
 
 it("locks selection during deletion and focuses the neighboring archive without selecting it", async () => {
-  const { remove } = await confirmDeletion(neighbor);
+  const { remove, on_close } = await confirmDeletion(neighbor);
   let finish!: (response: ArchiveResponse) => void;
   mocks.request.mockReturnValueOnce(new Promise<ArchiveResponse>((resolve) => { finish = resolve; }));
   const other = screen.getByRole<HTMLButtonElement>("button", { name: /other shell/ });
   fireEvent.click(remove);
   const deleting = screen.getByRole<HTMLButtonElement>("button", { name: "Deleting…" });
   expect(deleting.disabled).toBe(true);
+  expect(screen.getByRole("status").textContent).toBe("Deleting…");
+  expect(document.activeElement?.matches(".archive-confirm")).toBe(true);
+  expect(fireEvent.keyDown(document.activeElement!, { key: "Escape" })).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  expect(on_close).not.toHaveBeenCalled();
   expect(other.disabled).toBe(true);
   fireEvent.click(other);
   fireEvent.click(deleting);

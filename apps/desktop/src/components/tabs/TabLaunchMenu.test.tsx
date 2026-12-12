@@ -100,7 +100,7 @@ it("chooses a host only with an empty strip and follows the current command avai
   dispatcher.update([shell, tab], true, vi.fn());
   const launch = (empty: boolean, current_directory?: string) => (
     <CommandProvider value={{ dispatcher, keybinding: () => undefined }}>
-      <TabLaunchMenu empty={empty} current_directory={current_directory} />
+      <TabLaunchMenu empty={empty} launch_folder={current_directory ? { kind: "current", display: current_directory } : null} />
     </CommandProvider>
   );
   const { rerender } = render(launch(true));
@@ -125,6 +125,26 @@ it("chooses a host only with an empty strip and follows the current command avai
   expect(plus.title).toContain("~/project");
   await user.click(plus);
   expect(tab.run).toHaveBeenCalledOnce();
+});
+
+it("reviews a saved tab's folder with its exact session key and rechecks availability", async () => {
+  const user = userEvent.setup();
+  const dispatcher = new CommandDispatcher();
+  const folder = { kind: "saved", display: "~/project", session_key: "saved", host: "Development" } as const;
+  const shell = { id: COMMAND_IDS.newShell, title: "New Shell", category: "Test", enabled: true, run: vi.fn() };
+  dispatcher.update([shell], true, vi.fn());
+  render(<CommandProvider value={{ dispatcher, keybinding: () => undefined }}>
+    <TabLaunchMenu empty={false} launch_folder={folder} />
+  </CommandProvider>);
+  const plus = screen.getByRole<HTMLButtonElement>("button", { name: "New shell in saved folder…" });
+  expect(plus.getAttribute("aria-description")).toBe("Development · ~/project");
+  expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
+  await user.click(plus);
+  expect(shell.run).toHaveBeenCalledExactlyOnceWith({ session_key: "saved" });
+  act(() => dispatcher.update([{ ...shell, isEnabled: (args) => !args.session_key }], true, vi.fn()));
+  expect(plus.disabled).toBe(true);
+  await user.click(plus);
+  expect(shell.run).toHaveBeenCalledOnce();
 });
 
 it("uses command titles and shortcuts, skips disabled actions and returns focus on Escape", async () => {

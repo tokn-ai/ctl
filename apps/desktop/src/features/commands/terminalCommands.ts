@@ -132,8 +132,15 @@ export function buildTerminalCommands(
     !daemonRestartInteractionBlocked &&
     !context.closingSessionKeys.has(sessionKey(session)) &&
     context.disconnectingSessionKey !== sessionKey(session);
-  const daemonRestartBlocked =
+  const shellOrRestartBlocked =
     context.creating || context.newShellOpen || daemonRestartInteractionBlocked;
+  function shellFromSession(args: CommandArguments) {
+    if (args.session_key === undefined || args.target_key !== undefined) return null;
+    const session = sessionFor(args);
+    if (!session || !sessionAvailable(session)) return null;
+    const directory = context.sessionDirectory?.(session);
+    return directory ? { target: session.target, directory } : null;
+  }
   const daemonRestartDisabledReason = context.restartingDaemon
     ? t("command.already_restarting")
     : context.daemonRestartConfirmationPending
@@ -205,11 +212,8 @@ export function buildTerminalCommands(
       category: message("command.category_session"),
       title: message("command.new_shell"),
       keywords: ["create", "start"],
-      enabled:
-        !context.creating &&
-        !context.newShellOpen &&
-        !context.daemonRestartConfirmationPending &&
-        !context.restartingDaemon,
+      enabled: !shellOrRestartBlocked,
+      isEnabled: (args) => !shellOrRestartBlocked && (args.session_key === undefined || !!shellFromSession(args)),
       disabledReason: context.restartingDaemon
         ? t("command.daemon_restarting")
         : context.daemonRestartConfirmationPending
@@ -220,10 +224,8 @@ export function buildTerminalCommands(
       focusTerminalAfterRun: false,
       run: (args) => {
         if (args?.session_key !== undefined) {
-          const session = sessionFor(args);
-          if (!session || !sessionAvailable(session) || args.target_key !== undefined) return;
-          const directory = context.sessionDirectory?.(session);
-          if (directory) actions.showNewShell(session.target, directory);
+          const source = shellFromSession(args);
+          if (source) actions.showNewShell(source.target, source.directory);
           return;
         }
         if (args?.target_key) {
@@ -453,7 +455,7 @@ export function buildTerminalCommands(
       detail:
         t("command.restart_daemon_detail"),
       keywords: ["daemon", "restart", "protocol", "version", "recover"],
-      enabled: !daemonRestartBlocked,
+      enabled: !shellOrRestartBlocked,
       disabledReason: daemonRestartDisabledReason,
       keepPaletteOpen: false,
       focusTerminalAfterRun: false,

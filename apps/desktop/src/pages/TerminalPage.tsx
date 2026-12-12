@@ -67,6 +67,7 @@ import { useWorkbenchNotifications } from "../features/notifications/useWorkbenc
 import { useHostConnectionNotifications } from "../features/notifications/useHostConnectionNotifications";
 import { InlineFeedback } from "../components/feedback/InlineFeedback";
 import { WorkspaceTabs } from "../components/tabs/WorkspaceTabs";
+import type { TabLaunchFolder } from "../components/tabs/TabLaunchMenu";
 import { WorkspaceTabActions } from "../components/tabs/WorkspaceTabActions";
 import { Icon } from "../components/ui/Icon";
 import { RecentTabSwitcher } from "../components/tabs/RecentTabSwitcher";
@@ -1540,6 +1541,17 @@ function TerminalWorkbench() {
     return sessionFolder(session, shell, managed_session_ids);
   }
 
+  function tabLaunchFolder(): TabLaunchFolder | null {
+    if (new_tab_source) return { kind: "current", display: new_tab_source.display };
+    // A transient gap while switching live panes must not offer a cached path.
+    if (!saved_tab || utility_page) return null;
+    const folder = folderForSession(saved_tab);
+    return folder && {
+      kind: "saved", display: folder.display, session_key: sessionKey(saved_tab),
+      host: targetLabel(saved_tab.target, locale),
+    };
+  }
+
   function folderActions(session: SessionSummary): MenuAction[] {
     const folder = folderForSession(session);
     if (!folder) return [];
@@ -2489,7 +2501,7 @@ function TerminalWorkbench() {
                 session_layouts={session_layouts.layouts}
                 zoomed_session_keys={session_layouts.zoomed_session_keys}
                 activeSessionKey={activeTabKey}
-                current_directory={currentWorkingDirectoryDisplay}
+                launch_folder={tabLaunchFolder()}
                 get_recently_closed={() => reopenable.map(describeClosedTab)}
               />}
               <TerminalWorkspaceCanvas

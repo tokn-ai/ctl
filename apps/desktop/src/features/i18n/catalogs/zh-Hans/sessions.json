@@ -757,6 +757,7 @@
   "tabs.pin": "固定标签页",
   "tabs.unpin": "取消固定标签页",
   "tabs.more_options": "更多标签页选项",
+  "tabs.new_shell_saved_folder": "在已保存的文件夹中新建 Shell…",
   "tabs.new_tab": "在当前文件夹中新建标签页",
   "tabs.pinned": "已固定的标签页",
   "tabs.select_label": "{host} 上的 {title}",

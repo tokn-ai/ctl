@@ -4705,6 +4705,71 @@ describe("workspace-backed terminal page", () => {
     expect(api.probeSshHost).not.toHaveBeenCalled();
   });
 
+  it("reviews the saved tab's folder from + without a sidebar or an SSH connection", async () => {
+    const user = userEvent.setup();
+    const hosts = hostSnapshot();
+    hosts.document.hosts[0].remote_info = remoteInfo;
+    api.loadHosts.mockResolvedValue(hosts);
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    render(<TerminalPage />);
+    const active = await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+    const plus = screen.getByRole<HTMLButtonElement>("button", { name: "New shell in saved folder…" });
+    expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
+    const hint = [plus.title, plus.getAttribute("aria-description")].join(" ");
+    expect(hint).toContain("test");
+    expect(hint).toContain("~/work");
+    nativeCommand(COMMAND_IDS.newTab);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    plus.focus();
+    await user.keyboard("{Enter}");
+    const dialog = within(screen.getByRole("dialog", { name: "New shell on test" }));
+    const directory = dialog.getByLabelText("Working directory");
+    expect(document.activeElement).toBe(directory);
+    expect(directory).toHaveProperty("value", "/work");
+    await user.keyboard("{End}/draft");
+    expect(directory).toHaveProperty("value", "/work/draft");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(plus));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getAllByRole("tab")).toEqual([active]);
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    expect(screen.getByRole("button", { name: "Show sidebar" })).toBeTruthy();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.inspectKnownSessions).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it.each(["display only", "connecting", "utility page"])("does not launch from an unusable or hidden saved folder (%s)", async (state) => {
+    const hosts = hostSnapshot();
+    const saved = snapshot();
+    hosts.document.hosts[0].remote_info = remoteInfo;
+    if (state === "display only") saved.document.sessions[0].last_known_cwd = null;
+    api.loadWorkspace.mockResolvedValue(saved);
+    api.loadHosts.mockResolvedValue(hosts);
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    const page = render(<TerminalPage />);
+    await screen.findByRole("region", { name: "remembered" });
+    if (state === "connecting") {
+      const session = restoreWorkspace(saved.document, hosts.document).sessions[0];
+      Object.assign(attachment.state, { phase: "connecting", session });
+      page.rerender(<TerminalPage />);
+    } else if (state === "utility page") {
+      nativeCommand(COMMAND_IDS.about);
+      await screen.findByRole("heading", { name: "About ctmux" });
+    }
+    const plus = screen.getByRole<HTMLButtonElement>("button", { name: "New tab in current folder" });
+    expect(plus.disabled).toBe(true);
+    expect(plus.title).not.toContain("~/work");
+    fireEvent.click(plus);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
   it.each(["other host", "other session", "disconnected"])("withholds the previous folder during a tab change (%s)", async (transition) => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     const { source } = newTabWorkspace();

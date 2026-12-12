@@ -550,6 +550,10 @@ terminal shortcuts are:
 - previous tab: `Cmd/Ctrl-Shift-[`
 
 With no tabs open, **+** opens the **New shell** host chooser.
+On a saved session with a known folder, **+** lets you review that folder
+and its host before creating a shell. Escape returns to **+** without
+connecting. The keyboard shortcut for **New Tab in Current Folder** still
+requires a live pane.
 With a live terminal, **+** uses the focused pane’s current folder. It waits
 for that folder during tab switches. The new tab opens immediately after
 its source, including when task tabs follow it. The workspace saves this order.

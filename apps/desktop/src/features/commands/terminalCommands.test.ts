@@ -253,12 +253,33 @@ describe("terminal commands", () => {
     const command = findCommand(buildTerminalCommands({
       ...context, sessionDirectory: (item) => item === sessions[1] ? "/second" : undefined,
     }, actions), COMMAND_IDS.newShell);
+    expect(command.isEnabled?.({ session_key })).toBe(true);
+    expect(command.isEnabled?.({ session_key: "gone" })).toBe(false);
+    expect(command.isEnabled?.({ session_key: sessionKey(sessions[2]) })).toBe(false);
+    expect(command.isEnabled?.({ session_key, target_key: "local" })).toBe(false);
     command.run({ session_key: "gone" });
     command.run({ session_key: sessionKey(sessions[2]) });
     command.run({ session_key, target_key: "local" });
     expect(actions.showNewShell).not.toHaveBeenCalled();
     command.run({ session_key });
     expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith(sessions[1].target, "/second");
+  });
+
+  it("keeps shell creation and session guards when launching from a saved folder", () => {
+    const { actions, context, sessions } = setup();
+    const session_key = sessionKey(sessions[1]);
+    const dispatcher = new CommandDispatcher();
+    for (const blocked of [
+      { creating: true }, { newShellOpen: true }, { restartingDaemon: true },
+      { daemonRestartConfirmationPending: true }, { closingSessionKeys: new Set([session_key]) },
+      { disconnectingSessionKey: session_key },
+    ]) {
+      dispatcher.update(buildTerminalCommands({
+        ...context, sessionDirectory: () => "/second", ...blocked,
+      }, actions), true, vi.fn());
+      expect(dispatcher.execute(COMMAND_IDS.newShell, { session_key })).toBe(false);
+    }
+    expect(actions.showNewShell).not.toHaveBeenCalled();
   });
 
   it("only browses tabs with unseen output when navigation is available", () => {

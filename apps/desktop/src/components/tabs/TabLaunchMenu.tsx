@@ -14,9 +14,13 @@ const actions = [
   [COMMAND_IDS.reopenClosedTab, "undo"],
 ] as const;
 
+export type TabLaunchFolder =
+  | { kind: "current"; display: string }
+  | { kind: "saved"; display: string; session_key: string; host: string };
+
 interface LaunchButtonProps {
   empty: boolean;
-  current_directory?: string | null;
+  launch_folder?: TabLaunchFolder | null;
 }
 
 export interface TabLaunchMenuProps extends LaunchButtonProps {
@@ -106,27 +110,29 @@ function ClosedTabItems({ tabs, shortcut, dispatcher, on_select }: ClosedTabItem
   </>;
 }
 
-function LaunchButton({ empty, current_directory, dispatcher }: LaunchButtonProps & Pick<CommandEnvironment, "dispatcher">) {
+function LaunchButton({ empty, launch_folder, dispatcher }: LaunchButtonProps & Pick<CommandEnvironment, "dispatcher">) {
   const { t } = useLocale();
-  // A saved or connecting tab can have no cwd. It still owns the folder
-  // action, so only an empty strip falls back to choosing a host.
-  const command = empty ? COMMAND_IDS.newShell : COMMAND_IDS.newTab;
-  const enabled = useSyncExternalStore(dispatcher.subscribe, () => dispatcher.canExecute(command), () => false);
-  const label = t(empty ? "sidebar.new_shell" : "tabs.new_tab");
-  const hint = empty ? t("new_shell.pick_host")
-    : current_directory ? `${label} · ${current_directory}` : t("command.working_dir_unknown");
+  const saved = !empty && launch_folder?.kind === "saved" ? launch_folder : null;
+  const opens_dialog = empty || !!saved;
+  const command = opens_dialog ? COMMAND_IDS.newShell : COMMAND_IDS.newTab;
+  const args = saved ? { session_key: saved.session_key } : undefined;
+  const enabled = useSyncExternalStore(dispatcher.subscribe, () => dispatcher.canExecute(command, args), () => false);
+  const label = t(empty ? "sidebar.new_shell" : saved ? "tabs.new_shell_saved_folder" : "tabs.new_tab");
+  const detail = saved ? `${saved.host} · ${saved.display}` : launch_folder?.display;
+  const hint = empty ? t("new_shell.pick_host") : detail ? `${label} · ${detail}` : t("command.working_dir_unknown");
 
   return <button
     className="terminal-tab-new"
     type="button"
     aria-label={label}
-    aria-haspopup={empty ? "dialog" : undefined}
+    aria-description={empty ? undefined : detail}
+    aria-haspopup={opens_dialog ? "dialog" : undefined}
     title={hint}
     disabled={!enabled}
     onClick={(event) => {
       // WebKit does not focus clicked buttons. Preserve the chooser origin.
-      if (empty) event.currentTarget.focus({ preventScroll: true });
-      dispatcher.execute(command);
+      if (opens_dialog) event.currentTarget.focus({ preventScroll: true });
+      dispatcher.execute(command, args);
     }}
   >
     <Icon name="plus" />

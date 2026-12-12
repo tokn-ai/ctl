@@ -151,6 +151,21 @@ describe("session compositor", () => {
     }
   });
 
+  it("focuses the visible terminal input when a cached tab's input precedes it", async () => {
+    mocks.request.mockResolvedValue(initial);
+    const actions = props();
+    const mounted = render(<SessionViewSurface {...actions} />);
+    const visible_input = screen.getByLabelText("Terminal input");
+    const cached = document.createElement("div");
+    cached.hidden = true;
+    cached.append(document.createElement("textarea"));
+    visible_input.before(cached);
+
+    mounted.rerender(<SessionViewSurface {...actions} focus_request={{ session_key: sessionKey(session), terminal_id: null }} />);
+
+    await waitFor(() => expect(document.activeElement).toBe(visible_input));
+  });
+
   it("focuses the exact pane in a different host's existing view without changing shared zoom", async () => {
     const remote: SessionSummary = {
       ...session,

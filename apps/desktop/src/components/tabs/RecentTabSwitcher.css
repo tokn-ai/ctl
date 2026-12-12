@@ -1,0 +1,119 @@
+.command-palette.recent-tab-switcher {
+  width: min(550px, 100%);
+  border-radius: 7px;
+}
+
+.recent-tab-switcher .recent-tab-switcher-heading {
+  justify-content: space-between;
+  padding: 10px 12px 6px;
+}
+
+.recent-tab-switcher-heading h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.recent-tab-switcher .recent-tab-switcher-search {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  padding: 4px 9px;
+  margin: 0 12px 7px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-1);
+}
+
+.recent-tab-switcher .recent-tab-switcher-search:focus-within {
+  border-color: var(--accent);
+}
+
+.recent-tab-switcher .command-palette-results {
+  border-top: 1px solid var(--border);
+}
+
+.recent-tab-switcher .recent-tab-option {
+  gap: 9px;
+  padding: 7px 9px;
+  text-align: start;
+}
+
+.recent-tab-switcher .recent-tab-option.selected {
+  border-color: var(--accent);
+}
+
+.recent-tab-switcher .recent-tab-option:hover:not(.selected) {
+  background: var(--surface-1);
+}
+
+.recent-tab-icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.recent-tab-option.selected .recent-tab-icon {
+  color: var(--accent-strong);
+}
+
+.recent-tab-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.recent-tab-title-row,
+.recent-tab-detail {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.recent-tab-title-row {
+  justify-content: space-between;
+}
+
+.recent-tab-title {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.recent-tab-detail,
+.recent-tab-current {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.recent-tab-host {
+  max-width: 37%;
+  color: var(--recent-tab-host-color, var(--text));
+}
+
+.recent-tab-status {
+  max-width: 40%;
+}
+
+.recent-tab-title,
+.recent-tab-host,
+.recent-tab-status,
+.recent-tab-directory {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-tab-directory {
+  direction: rtl;
+  text-align: left;
+}
+
+.recent-tab-switcher .command-palette-empty {
+  margin: 0;
+}

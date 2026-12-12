@@ -17,6 +17,8 @@ interface WorkspaceTabsProps extends Pick<ComponentProps<typeof TerminalTabs>,
   tasks: readonly ManagedTask[];
   sidebar_visible: boolean;
   palette_shortcut_label: string;
+  switch_tab_shortcut_label: string;
+  can_switch_tab: boolean;
   on_toggle_sidebar(): void;
   on_open_task(tab: TaskTab): void;
   on_close_task(key: string): void;
@@ -29,6 +31,8 @@ export function WorkspaceTabs({
   tasks,
   sidebar_visible,
   palette_shortcut_label,
+  switch_tab_shortcut_label,
+  can_switch_tab,
   on_toggle_sidebar,
   on_open_task,
   on_close_task,
@@ -37,6 +41,7 @@ export function WorkspaceTabs({
 }: WorkspaceTabsProps) {
   const { t } = useLocale();
   const sidebar_label = sidebar_visible ? t("shell.hide_sidebar") : t("shell.show_sidebar");
+  const switch_tab_label = t("tabs.switcher_title");
 
   return <TerminalTabs
     {...terminal_tabs}
@@ -54,7 +59,20 @@ export function WorkspaceTabs({
         <Icon name="panel_left" />
       </button>
     )}
-    trailing_actions={(
+    trailing_actions={<>
+      <button
+        type="button"
+        className="terminal-tab-new"
+        aria-label={switch_tab_label}
+        title={switch_tab_shortcut_label
+          ? t("tabs.switcher_shortcut", { title: switch_tab_label, shortcut: switch_tab_shortcut_label })
+          : switch_tab_label}
+        aria-haspopup="dialog"
+        disabled={!can_switch_tab}
+        onClick={() => execute_command(COMMAND_IDS.switchTab)}
+      >
+        <Icon name="search" />
+      </button>
       <button
         type="button"
         className="terminal-tab-new"
@@ -64,7 +82,7 @@ export function WorkspaceTabs({
       >
         <Icon name="command" />
       </button>
-    )}
+    </>}
     extra_tabs={task_tabs.map((tab) => {
       const task = tasks.find((item) => item.task_id === tab.task_id);
       return {

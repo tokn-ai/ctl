@@ -56,6 +56,7 @@ import { useWorkbenchNotifications } from "../features/notifications/useWorkbenc
 import { useHostConnectionNotifications } from "../features/notifications/useHostConnectionNotifications";
 import { InlineFeedback } from "../components/feedback/InlineFeedback";
 import { WorkspaceTabs } from "../components/tabs/WorkspaceTabs";
+import { RecentTabSwitcher } from "../components/tabs/RecentTabSwitcher";
 import { TerminalWorkspaceCanvas } from "../components/terminal/TerminalWorkspaceCanvas";
 import { TerminalControls } from "../components/terminal/TerminalControls";
 import { useResizeControl, useResizeWithWindow } from "../features/attachment/useResizeControl";
@@ -99,6 +100,7 @@ import {
   closeTerminalTab,
   reconcileTerminalTabs,
 } from "../features/tabs/tabState";
+import { buildRecentTabs, rememberRecentTab } from "../features/tabs/recentTabs";
 import {
   compactTerminalTitleParts,
   formatTerminalTitle,
@@ -274,6 +276,10 @@ function TerminalWorkbench() {
   const [new_shell_target_key, setNewShellTargetKey] = useState<string | undefined>();
   const [component_update_context, setComponentUpdateContext] = useState<ComponentUpdateContext | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [recent_tabs_open, setRecentTabsOpen] = useState(false);
+  const [recent_tab_keys, setRecentTabKeys] = useState<readonly string[]>([]);
+  const quick_navigation_origin = useRef<HTMLElement | null>(null);
+  const quick_navigation_open = paletteOpen || recent_tabs_open;
   const [importOpen, setImportOpen] = useState(false);
   const [pendingForget, setPendingForget] = useState<SessionSummary | null>(
     null,
@@ -314,6 +320,14 @@ function TerminalWorkbench() {
     setUtilityPage(null);
     setPaneFocusRequest((request) => request?.session_key === activeTabKey ? request : null);
   }, [activeTabKey]);
+  useEffect(() => {
+    const open_keys = new Set(workspace.tab_order);
+    setRecentTabKeys((keys) => {
+      const retained = keys.every((key) => open_keys.has(key))
+        ? keys : keys.filter((key) => open_keys.has(key));
+      return rememberRecentTab(retained, activeTabKey && open_keys.has(activeTabKey) ? activeTabKey : null);
+    });
+  }, [activeTabKey, workspace.tab_order]);
   const [pendingCloseSessionKey, setPendingCloseSessionKey] = useState<
     string | null
   >(null);
@@ -1429,7 +1443,10 @@ function TerminalWorkbench() {
       shortcutPlatform,
     },
     {
-      showPalette: () => setPaletteOpen(true),
+      showPalette: () => {
+        rememberQuickNavigationOrigin();
+        setPaletteOpen(true);
+      },
       showAddHost: openAddHost,
       showAddRoutedHost: openAddHost,
       showAddExistingSession: () => setImportOpen(true),
@@ -1544,6 +1561,21 @@ function TerminalWorkbench() {
   const addCommands = (...definitions: LocalizedCommand[]) => {
     commands.push(...definitions.map((definition) => localizeCommand(locale, definition)));
   };
+  const can_switch_tab = workspace.ready && !workspace.closing &&
+    !daemonRestartBlocksInteractions() && tabs.length + workspace.task_tabs.length > 1;
+  addCommands({
+    id: COMMAND_IDS.switchTab,
+    category: message("command.category_view"),
+    title: message("tabs.switcher_title"),
+    keywords: ["tabs", "recent", "search"],
+    enabled: can_switch_tab,
+    keybinding: keybindings.bindings.get(COMMAND_IDS.switchTab),
+    focusTerminalAfterRun: false,
+    run: () => {
+      if (!paletteOpen) rememberQuickNavigationOrigin();
+      setRecentTabsOpen(true);
+    },
+  });
   addCommands({
     id: COMMAND_IDS.updateComponents,
     category: message("command.category_app"),
@@ -1609,9 +1641,7 @@ function TerminalWorkbench() {
     run: (args) => {
       const location = notificationPane(args?.value);
       if (!location || !attachment.selectExisting(location.session_key)) return;
-      activeTabKeyRef.current = location.session_key;
-      setActiveTabKey(location.session_key);
-      setUtilityPage(null);
+      revealTab(location.session_key);
       setPaneFocusRequest({ ...location });
     },
   }, {
@@ -1710,6 +1740,7 @@ function TerminalWorkbench() {
     return binding ? formatKeybinding(binding, shortcutPlatform) : "";
   };
   const paletteShortcutLabel = shortcutLabel(COMMAND_IDS.showPalette);
+  const switch_tab_shortcut_label = shortcutLabel(COMMAND_IDS.switchTab);
   const closeShortcutLabel = shortcutLabel(COMMAND_IDS.close);
   const [archives_open, setArchivesOpen] = useState(false);
   const dialogOpen = component_update_context !== null || archives_open ||
@@ -1725,6 +1756,12 @@ function TerminalWorkbench() {
     addHostOpen || connectHostOpen || methodDraft !== null || hostSettingsId !== null ||
     pendingCloseSessionKey !== null ||
     daemonRestartConfirmationPending;
+  useEffect(() => {
+    if (recent_tabs_open && (dialogOpen || workspace.closing)) {
+      quick_navigation_origin.current = null;
+      setRecentTabsOpen(false);
+    }
+  }, [dialogOpen, recent_tabs_open, workspace.closing]);
 
   useManualReconnectHandler((target, signal) => {
     if (signal.aborted || workspace.isClosing() || !workspace.ready) return Promise.resolve(false);
@@ -1772,7 +1809,7 @@ function TerminalWorkbench() {
             : result;
         },
       })),
-      workspace.ready && !workspace.closing && keybindings.ready && !dialogOpen && !preview_focused,
+      workspace.ready && !workspace.closing && keybindings.ready && !dialogOpen && !recent_tabs_open && !preview_focused,
       (error) => notifyFailure(message("shell.command_failed"), message("command.category_commands"), error),
     );
   });
@@ -1785,17 +1822,69 @@ function TerminalWorkbench() {
 
   const handleTerminalInput = useCallback(
     (data: Uint8Array) => {
-      if (!utility_page && !dialogOpen && !paletteOpen && !daemonRestartBlocksInteractions()) {
+      if (!utility_page && !dialogOpen && !quick_navigation_open && !daemonRestartBlocksInteractions()) {
         attachment.handleInput(data);
       }
     },
-    [attachment, utility_page, daemonRestartBlocksInteractions, dialogOpen, paletteOpen],
+    [attachment, utility_page, daemonRestartBlocksInteractions, dialogOpen, quick_navigation_open],
   );
 
   function dismissPalette() {
     setPaletteOpen(false);
     cancelDaemonRestart();
     if (!utility_page) requestAnimationFrame(() => renderer?.focus());
+  }
+
+  function rememberQuickNavigationOrigin() {
+    const focused = document.activeElement;
+    quick_navigation_origin.current = focused instanceof HTMLElement && focused !== document.body ? focused : null;
+  }
+
+  function dismissRecentTabs() {
+    setRecentTabsOpen(false);
+    const origin = quick_navigation_origin.current;
+    quick_navigation_origin.current = null;
+    requestAnimationFrame(() => {
+      if (origin?.isConnected && !origin.closest("[hidden], [inert]")) {
+        origin.focus({ preventScroll: true });
+        if (document.activeElement === origin) return;
+      }
+      if (!utility_page) renderer?.focus();
+    });
+  }
+
+  function revealTab(key: string) {
+    activeTabKeyRef.current = key;
+    setActiveTabKey(key);
+    setUtilityPage(null);
+  }
+
+  function selectRecentTab(key: string) {
+    if (workspace.isClosing() || daemonRestartBlocksInteractions()) {
+      dismissRecentTabs();
+      return;
+    }
+    const current = workspace.viewRef.current;
+    const shell = current.tabs.find((tab) => sessionKey(tab) === key);
+    if (!shell && !current.task_tabs.some((tab) => workspaceTabKey(tab) === key)) return;
+    if (current.active_tab_key === key && !utility_page) {
+      dismissRecentTabs();
+      return;
+    }
+    quick_navigation_origin.current = null;
+    setRecentTabsOpen(false);
+    revealTab(key);
+    if (shell && attachment.selectExisting(key)) {
+      setPaneFocusRequest({ session_key: key, terminal_id: null });
+      return;
+    }
+    if (shell) {
+      void attachment.detach();
+      renderer?.selectSession(shell);
+    }
+    setPaneFocusRequest(null);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(".terminal-tabs [aria-selected='true']")
+      ?.focus({ preventScroll: true }));
   }
 
   return (
@@ -1812,7 +1901,7 @@ function TerminalWorkbench() {
             hidden={!!workspace.load_error}
             className={`app-shell${sidebar_visible ? "" : " sidebar-collapsed"}`}
             inert={
-              !workspace.ready || workspace.closing || dialogOpen || paletteOpen
+              !workspace.ready || workspace.closing || dialogOpen || quick_navigation_open
             }
           >
             <WorkspaceSidebar
@@ -1937,6 +2026,8 @@ function TerminalWorkbench() {
               <WorkspaceTabs
                 sidebar_visible={sidebar_visible}
                 palette_shortcut_label={paletteShortcutLabel}
+                switch_tab_shortcut_label={switch_tab_shortcut_label}
+                can_switch_tab={can_switch_tab && keybindings.ready && !preview_focused}
                 on_toggle_sidebar={() => setSidebarVisible((visible) => !visible)}
                 execute_command={executeCommandById}
                 tabs={tabs}
@@ -1963,7 +2054,7 @@ function TerminalWorkbench() {
               />
               <TerminalWorkspaceCanvas
                 hidden={utility_page !== null}
-                interactions_blocked={dialogOpen || paletteOpen || workspace.closing}
+                interactions_blocked={dialogOpen || quick_navigation_open || workspace.closing}
                 input_blocked={daemonRestartBlocksInteractions()}
                 shortcuts_ready={keybindings.ready}
                 task_workspace={taskWorkspace}
@@ -2014,7 +2105,7 @@ function TerminalWorkbench() {
               taskWorkspace.activeTask?.definition.execution_mode === "interactive" && !!taskWorkspace.activeTask.active_run
             ))}
             context_label={utility_page === "about" ? t("command.category_about") : utility_page === "credentials" ? t("command.category_credentials") : t("command.category_tasks")}
-            inert={dialogOpen || paletteOpen || workspace.closing}
+            inert={dialogOpen || quick_navigation_open || workspace.closing}
           >
             {workspace.saving ? <span className="status-item" role="status">{t("shell.workspace_saving")}</span> : null}
             {workspace.close_blocked && (creating || restartingDaemon || taskWorkspace.busy) ? <span className="status-item" role="status">{t("shell.wait_before_close")}</span> : null}
@@ -2033,7 +2124,7 @@ function TerminalWorkbench() {
             <NotificationBell store={notifications} />
           </StatusBar>
         </div>
-        <Notifications store={notifications} blocked={dialogOpen || paletteOpen || workspace.closing} />
+        <Notifications store={notifications} blocked={dialogOpen || quick_navigation_open || workspace.closing} />
         {archives_open && <ArchiveBrowser targets={sidebarTargets} on_close={() => setArchivesOpen(false)} />}
         {taskWorkspace.editorId ? (
           <TaskEditor
@@ -2296,6 +2387,17 @@ function TerminalWorkbench() {
           />
         ) : component_update_context ? (
           <UpdateComponentsDialog targets={connectionTargets} context={component_update_context} on_updated={() => { void hostConnections.refresh(); void vpn.refresh(); }} on_close={() => setComponentUpdateContext(null)} />
+        ) : recent_tabs_open ? (
+          <RecentTabSwitcher
+            tabs={buildRecentTabs({
+              tabs, task_tabs: workspace.task_tabs, tasks: taskWorkspace.tasks, hosts: workspace.hosts,
+              shell_states: displayedTabShellStates, attachment_states, tab_order: workspace.tab_order,
+              recent_keys: recent_tab_keys, host_colors: workspace.host_colors, locale,
+            })}
+            active_key={activeTabKey}
+            on_select={selectRecentTab}
+            on_dismiss={dismissRecentTabs}
+          />
         ) : paletteOpen ? (
           <CommandPalette
             commands={commands}

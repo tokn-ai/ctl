@@ -27,6 +27,7 @@ export function defaultKeybindings(
       { code: "KeyW", primary: true, shift: nativeShift },
     ],
     [COMMAND_IDS.close, { code: "KeyE", primary: true, shift: nativeShift }],
+    [COMMAND_IDS.switchTab, { code: "KeyO", primary: true, shift: true }],
     [COMMAND_IDS.nextTab, { code: "BracketRight", primary: true, shift: true }],
     [
       COMMAND_IDS.previousTab,
@@ -149,6 +150,11 @@ export function resolveKeymap(
       throw new LocalizedError("shortcuts.invalid_for_command", { command: override.command_id });
     if (key) bindings.set(override.command_id, key);
     else bindings.delete(override.command_id);
+  }
+  const tab_switch = bindings.get(COMMAND_IDS.switchTab);
+  if (tab_switch && !seen.has(COMMAND_IDS.switchTab) && document.overrides.some(({ keybinding }) =>
+    keybinding && formatKeybinding(keybinding, "other") === formatKeybinding(tab_switch, "other"))) {
+    bindings.delete(COMMAND_IDS.switchTab);
   }
   const occupied = new Map<string, string>();
   for (const [id, binding] of bindings) {

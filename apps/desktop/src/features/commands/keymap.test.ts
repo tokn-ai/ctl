@@ -108,4 +108,13 @@ describe("configurable command keymap", () => {
       false,
     );
   });
+
+  it("gives an existing assignment precedence over the tab switcher's default", () => {
+    const settings = document(COMMAND_IDS.focus, "Primary+Shift+O");
+    const bindings = resolveKeymap(settings, "macos");
+    expect(bindings.get(COMMAND_IDS.focus)).toEqual(parseKeybinding("Primary+Shift+O"));
+    expect(bindings.has(COMMAND_IDS.switchTab)).toBe(false);
+    settings.overrides.push(...document(COMMAND_IDS.switchTab, "Primary+Shift+O").overrides);
+    expect(() => resolveKeymap(settings, "macos")).toThrow(/already assigned/);
+  });
 });

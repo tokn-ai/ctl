@@ -1163,6 +1163,29 @@ describe("workspace-backed terminal page", () => {
     expect(screen.queryByRole("region", { name: "Notification center" })).toBeNull();
   });
 
+  it("uses the tab switcher shortcut to show a saved tab without starting a new connection", async () => {
+    newTabWorkspace();
+    attachment.selectExisting.mockReturnValue(false);
+    render(<TerminalPage />);
+    const switch_button = await screen.findByRole("button", { name: "Switch tab" });
+    await waitFor(() => expect((switch_button as HTMLButtonElement).disabled).toBe(false));
+    const connection_count = attachment.connect.mock.calls.length;
+    const recovery_count = attachment.reconnect.mock.calls.length;
+
+    shortcut("KeyO");
+    const switcher = await screen.findByRole("dialog", { name: "Switch tab" });
+    const query = within(switcher).getByRole("combobox", { name: "Find a tab" });
+    fireEvent.change(query, { target: { value: "last" } });
+    fireEvent.keyDown(query, { key: "Enter", code: "Enter" });
+
+    const tab = screen.getByRole("tab", { name: /last/ });
+    await waitFor(() => expect(document.activeElement).toBe(tab));
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
+    expect(attachment.reconnect).toHaveBeenCalledTimes(recovery_count);
+    expect(screen.queryByRole("dialog", { name: "Switch tab" })).toBeNull();
+  });
+
   it("saves a remapped shortcut through quick input, updates labels, and restores it on restart", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
     const first = render(<TerminalPage />);

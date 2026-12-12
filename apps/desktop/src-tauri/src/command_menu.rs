@@ -274,6 +274,7 @@ mod tests {
       .map(|id| match id.as_str() {
         "view.show_command_palette" => shortcut(id, "KeyP", true),
         "tab.new_shell_here" => shortcut(id, "KeyT", false),
+        "tab.switch" => shortcut(id, "KeyO", true),
         _ => binding(id),
       })
       .collect();

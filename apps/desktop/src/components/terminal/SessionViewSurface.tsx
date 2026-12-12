@@ -309,7 +309,9 @@ export function SessionViewSurface({ controls_container, session, selected_sessi
       }
       setFocusedId(terminal_id ?? null);
       pane.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-      const target = pane.querySelector<HTMLElement>("textarea:not(:disabled)")
+      const input = Array.from(pane.querySelectorAll<HTMLTextAreaElement>("textarea:not(:disabled)"))
+        .find((element) => !element.closest("[hidden], [inert]"));
+      const target = input
         ?? pane.querySelector<HTMLElement>(".session-banner button:not(:disabled)")
         ?? pane;
       target.focus({ preventScroll: true });

@@ -15,6 +15,7 @@
   "session.new_shell",
   "tab.new_shell_here",
   "session.refresh",
+  "tab.switch",
   "tab.next",
   "tab.previous",
   "session.disconnect",

@@ -565,6 +565,7 @@ describe("tab reordering", () => {
     const select = vi.fn();
     const browse = vi.fn();
     const reorder = vi.fn();
+    const close = vi.fn();
 
     function Fixture({ active_key = sessionKey(first) }: { active_key?: string }) {
       const [current, setOrder] = useState(order);
@@ -572,7 +573,7 @@ describe("tab reordering", () => {
         extra_tabs={[{ tab_key: task_key, title: "Build", host: "Local", status: "running" }]}
         attachment_states={new Map()} shellStates={new Map()}
         activeSessionKey={active_key} canCreate
-        on_browse={browse} onSelect={select} on_select_extra={select} onClose={vi.fn()} onCreate={vi.fn()}
+        on_browse={browse} onSelect={select} on_select_extra={select} onClose={close} onCreate={vi.fn()}
         on_reorder={(key, anchor_key, side: TabPlacement["side"]) => {
           reorder(key, anchor_key, side);
           setOrder((previous) => reorderTab(previous, key, { anchor_key, side }, pinned_tab_keys));
@@ -588,7 +589,7 @@ describe("tab reordering", () => {
         new DOMRect([...list.children].indexOf(child) * 100 - list.scrollLeft, 0, 100, 40));
     }
     return {
-      list, browse, select, reorder,
+      list, browse, select, reorder, close,
       show: (active_key: string) => mounted.rerender(<Fixture active_key={active_key} />),
       resize: (width: number) => { viewport_width = width; },
       unmount: mounted.unmount,
@@ -600,6 +601,37 @@ describe("tab reordering", () => {
   }
 
   const pointer = (clientX: number, clientY = 20) => ({ pointerId: 1, pointerType: "mouse", button: 0, clientX, clientY });
+
+  it("only closes on a completed middle click and never starts a reorder", () => {
+    const { first_tab, last_tab, browse, select, close, reorder } = renderReorderable();
+    first_tab.focus();
+    const title = within(last_tab).getByText("last");
+    fireEvent.pointerDown(title, { ...pointer(250), button: 1 });
+    expect(fireEvent.mouseDown(title, { button: 1 })).toBe(false);
+    fireEvent.pointerMove(title, pointer(15));
+    fireEvent.pointerUp(first_tab, { ...pointer(15), button: 1 });
+    expect(reorder).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    const auxiliary = (button: number) =>
+      fireEvent(title, new MouseEvent("auxclick", { bubbles: true, button, cancelable: true }));
+    expect(auxiliary(2)).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.mouseDown(title, { button: 1 });
+    expect(auxiliary(1)).toBe(false);
+    expect(close).toHaveBeenCalledExactlyOnceWith(last);
+    expect(document.activeElement).toBe(first_tab);
+    expect(select).not.toHaveBeenCalled();
+    expect(browse).not.toHaveBeenCalled();
+  });
+
+  it("returns keyboard focus from a closing background tab's × to the selected tab", () => {
+    const { first_tab, close } = renderReorderable();
+    const button = screen.getByRole("button", { name: "Close last tab" });
+    button.focus();
+    fireEvent.click(button);
+    expect(close).toHaveBeenCalledExactlyOnceWith(last);
+    expect(document.activeElement).toBe(first_tab);
+  });
 
   it("reveals the whole selected shell or task and preserves manual scrolling on rerender", () => {
     const { first_tab, list, show, select } = renderReorderable(180);

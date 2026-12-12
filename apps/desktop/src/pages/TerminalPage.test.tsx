@@ -4817,7 +4817,18 @@ describe("workspace-backed terminal page", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   }
 
-  it("closes only the targeted background tab when the active host has the same session ID", async () => {
+  function middleClickBackgroundTab(name: string) {
+    const active = screen.getByRole("tab", { selected: true });
+    const target = screen.getByRole("tab", { name, selected: false });
+    active.focus();
+    fireEvent.mouseDown(target, { button: 1 });
+    expect(document.activeElement).toBe(active);
+    fireEvent(target, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(active);
+    expect(screen.queryByRole("menu")).toBeNull();
+  }
+
+  it.each(["menu", "middle click"])("closes only the targeted background tab when hosts share a session ID (%s)", async (trigger) => {
     const { saved, source } = newTabWorkspace();
     const remote = { kind: "session", host_id: "test-id", session_id: source.session_id } as const;
     const original_tabs = saved.document.tabs;
@@ -4828,7 +4839,8 @@ describe("workspace-backed terminal page", () => {
     const active = await screen.findByRole("tab", { name: "source on local", selected: true });
     const connections = attachment.connect.mock.calls.length;
 
-    closeFromTabMenu("source on test");
+    if (trigger === "menu") closeFromTabMenu("source on test");
+    else middleClickBackgroundTab("source on test");
     await waitForReopen(true);
     expect(document.activeElement).toBe(active);
     expect(screen.getByRole("tab", { selected: true })).toBe(active);
@@ -4851,15 +4863,17 @@ describe("workspace-backed terminal page", () => {
     expect(api.createSession).not.toHaveBeenCalled();
   });
 
-  it.each(["button", "menu"])("restores a task closed via the tab %s to its original pinned slot on undo", async (trigger) => {
+  it.each(["button", "menu", "middle click"])("restores a closed task to its original pinned slot on undo (%s)", async (trigger) => {
     const { saved } = newTabWorkspace();
     const [first, source, task, last] = saved.document.tabs;
     api.loadWorkspace.mockResolvedValue({ ...saved, document: {
       ...saved.document, tabs: [task, first, source, last], pinned_tabs: [task, first],
     } });
     render(<TerminalPage />);
-    await screen.findByRole("tab", { name: "source on local", selected: true });
+    const active = await screen.findByRole("tab", { name: "source on local", selected: true });
+    const connection_count = attachment.connect.mock.calls.length;
     if (trigger === "menu") closeFromTabMenu("Saved task on Local");
+    else if (trigger === "middle click") middleClickBackgroundTab("Saved task on Local");
     else fireEvent.click(screen.getByRole("button", { name: "Close Saved task tab" }));
     await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
       tabs: [first, source, last], pinned_tabs: [first], active_tab: source,
@@ -4867,8 +4881,10 @@ describe("workspace-backed terminal page", () => {
     await waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
       expect.objectContaining({ command_id: COMMAND_IDS.reopenClosedTab, enabled: true }),
     ]), expect.objectContaining({ commands: "Commands" })));
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    if (trigger === "middle click") expect(document.activeElement).toBe(active);
     expect(attachment.detach).not.toHaveBeenCalled();
-    const connection_count = attachment.connect.mock.calls.length;
+    expect(attachment.connect).toHaveBeenCalledTimes(connection_count);
     nativeCommand(COMMAND_IDS.reopenClosedTab);
     const restored = await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
     expect(screen.getAllByRole("tab")[0]).toBe(restored);

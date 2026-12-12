@@ -103,6 +103,16 @@ function WorkspaceTab({
       data-unseen-output={unseen_output || undefined}
       data-pinned={pinned || undefined}
       style={{ "--host-color": host_color } as CSSProperties}
+      onMouseDown={(event) => {
+        // Prevent middle-button autoscroll and focus transfer on press. Wait
+        // for a completed click so a release outside the tab cancels it.
+        if (event.button === 1 && on_close) event.preventDefault();
+      }}
+      onAuxClick={(event) => {
+        if (event.button !== 1 || !on_close || dragging) return;
+        event.preventDefault();
+        closeFromTab(event.currentTarget, on_close);
+      }}
     >
       <button
         className="terminal-tab-select"
@@ -154,7 +164,10 @@ function WorkspaceTab({
         aria-label={close_label}
         title={close_hint}
         disabled={!on_close}
-        onClick={on_close}
+        onMouseDown={(event) => {
+          if (event.button === 0 && !active) event.preventDefault();
+        }}
+        onClick={(event) => { if (on_close) closeFromTab(event.currentTarget, on_close); }}
       >
         <Icon name="close" size={14} />
       </button>
@@ -188,19 +201,20 @@ function buttonTabKey(trigger: HTMLButtonElement): string | undefined {
   return trigger.closest<HTMLElement>(".terminal-tab")?.dataset.tabKey;
 }
 
-/** The workspace handles active-tab changes once the close commits. A
- * background close leaves the selection untouched, so return focus now,
- * before any asynchronous work can race with a new user selection. */
-function focusAfterMenuClose(trigger: HTMLButtonElement) {
-  const list = trigger.closest('[role="tablist"]');
+/** The workspace handles active-tab changes once the close commits. Move
+ * keyboard focus off a disappearing control, but leave a focused pane alone. */
+function closeFromTab(trigger: HTMLElement, close: () => void) {
+  const tab = trigger.closest(".terminal-tab");
+  const list = tab?.closest('[role="tablist"]');
   const selected = list?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
-  if (selected && selected !== trigger) {
+  if (selected && tab?.contains(document.activeElement) && !tab.contains(selected)) {
     selected.focus({ preventScroll: true });
     revealTab(selected.closest(".terminal-tab"));
   } else if (list?.childElementCount === 1) {
     list.closest(".terminal-tabs")?.querySelector<HTMLButtonElement>(".terminal-tab-launch")
       ?.focus({ preventScroll: true });
   }
+  close();
 }
 
 function insideList(bounds: DOMRect, x: number, y: number): boolean {
@@ -557,10 +571,7 @@ export function TerminalTabs({
     if (close) items.push({
       icon: "close", title: t("shell.close_tab"), separator: items.length > 0,
       detail: t(session ? "tabs.close_session_detail" : "tabs.close_task_detail"),
-      run: () => {
-        focusAfterMenuClose(trigger);
-        close();
-      },
+      run: () => closeFromTab(trigger, close),
     });
     return items;
   }

@@ -394,6 +394,7 @@
 }
 
 .terminal-tabs button:focus-visible {
+  outline-color: var(--muted);
   outline-offset: -2px;
 }
 

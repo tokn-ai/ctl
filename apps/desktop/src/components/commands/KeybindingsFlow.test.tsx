@@ -39,14 +39,14 @@ function shortcutSearch() {
   return within(dialog).getByRole<HTMLInputElement>("combobox", { name: "Search shortcuts" });
 }
 
-function renderShortcuts(platform: ShortcutPlatform = "macos") {
+function renderShortcuts(platform: ShortcutPlatform = "macos", settings = document) {
   const save = vi.fn();
   const close = vi.fn();
   const commands = NUMBERED_TAB_COMMAND_IDS.map((id, index) => ({
     id, category: "View", title: `Switch to Tab ${index + 1}`,
     enabled: false, settingsOnly: true, visibleInPalette: false, run: vi.fn(),
   }));
-  render(<KeybindingsFlow commands={commands} document={document} path="/config/keybindings.json"
+  render(<KeybindingsFlow commands={commands} document={settings} path="/config/keybindings.json"
     error={null} platform={platform} onSave={save} onClose={close} />);
   return { user: userEvent.setup(), search: shortcutSearch(), save, close };
 }
@@ -97,4 +97,112 @@ it("ignores Enter with no matching shortcuts and closes on Escape", async () => 
   expect(close).not.toHaveBeenCalled();
   await user.keyboard("{Escape}");
   expect(close).toHaveBeenCalledOnce();
+});
+
+async function editSecondTabShortcut(settings = document) {
+  const picker = renderShortcuts("macos", settings);
+  await picker.user.click(screen.getByRole("option", { name: /Switch to Tab 2/ }));
+  const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Shortcut" });
+  return { ...picker, field };
+}
+
+it("cancels recording with Escape without losing an edited draft or dismissing the dialog", async () => {
+  const { user, field, save, close } = await editSecondTabShortcut();
+  fireEvent.change(field, { target: { value: "Alt+F3" } });
+  await user.click(screen.getByRole("button", { name: "Record shortcut" }));
+  expect(window.document.activeElement).toBe(field);
+  await user.keyboard("{Escape}");
+  expect(screen.getByRole("textbox", { name: "Shortcut" })).toHaveProperty("value", "Alt+F3");
+  expect(screen.getByRole("button", { name: "Record shortcut" })).toBeTruthy();
+  expect(close).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("records Command+Shift+Y as a portable app shortcut and saves only on request", async () => {
+  const { user, field, save } = await editSecondTabShortcut();
+  await user.click(screen.getByRole("button", { name: "Record shortcut" }));
+  expect(window.document.activeElement).toBe(field);
+  fireEvent.keyDown(field, { code: "KeyY", key: "Y", metaKey: true, shiftKey: true });
+  expect(field.value).toBe("Primary+Shift+Y");
+  expect(save).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Save shortcut" }));
+  expect(save).toHaveBeenCalledExactlyOnceWith({
+    ...document,
+    overrides: [...document.overrides, {
+      command_id: NUMBERED_TAB_COMMAND_IDS[1],
+      keybinding: { code: "KeyY", primary: true, shift: true, alt: false },
+    }],
+  });
+});
+
+it("blocks a conflicting manual shortcut before submission and lets the user disable it", async () => {
+  const { user, field, save } = await editSecondTabShortcut();
+  fireEvent.change(field, { target: { value: "Primary+T" } });
+  expect(screen.getByRole("alert").textContent).toContain("already assigned");
+  expect(screen.getByRole("button", { name: "Save shortcut" })).toHaveProperty("disabled", true);
+  fireEvent.keyDown(field, { key: "Enter", code: "Enter" });
+  expect(save).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole("button", { name: "Disable" }));
+  expect(field.value).toBe("");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(save).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Save shortcut" }));
+  expect(save).toHaveBeenCalledExactlyOnceWith({
+    ...document,
+    overrides: [...document.overrides, { command_id: NUMBERED_TAB_COMMAND_IDS[1], keybinding: null }],
+  });
+});
+
+it("previews the default tab shortcut and removes only its override on save", async () => {
+  const { user, field, save } = await editSecondTabShortcut({
+    ...document,
+    overrides: [...document.overrides, {
+      command_id: NUMBERED_TAB_COMMAND_IDS[1], keybinding: { code: "F2", alt: true, primary: false },
+    }],
+  });
+  expect(field.value).toBe("Alt+F2");
+  await user.click(screen.getByRole("button", { name: "Reset to default" }));
+  expect(field.value).toBe("Primary+2");
+  expect(save).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Save shortcut" }));
+  expect(save).toHaveBeenCalledExactlyOnceWith(document);
+});
+
+it("records a literal Ctrl+A terminal prefix on non-macOS platforms", async () => {
+  const { user, save } = renderShortcuts("other");
+  await user.click(screen.getByRole("option", { name: /Terminal prefix/ }));
+  await user.click(screen.getByRole("button", { name: "Record shortcut" }));
+  const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Shortcut" });
+  fireEvent.keyDown(field, { code: "KeyA", key: "a", ctrlKey: true });
+  expect(field.value).toBe("Ctrl+A");
+  expect(save).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Save shortcut" }));
+  expect(save).toHaveBeenCalledExactlyOnceWith({ ...document, prefix: { key: "Ctrl+A", bindings: [] } });
+});
+
+it("ignores modifier presses, composition and held keys, then cancels recording on focus loss", async () => {
+  const { user, field, save, close } = await editSecondTabShortcut();
+  await user.click(screen.getByRole("button", { name: "Record shortcut" }));
+  fireEvent.keyDown(field, { key: "Meta", code: "MetaLeft", metaKey: true });
+  fireEvent.keyDown(field, { key: "y", code: "KeyY", isComposing: true });
+  fireEvent.keyDown(field, { key: "y", code: "KeyY", metaKey: true, repeat: true });
+  expect(field.readOnly).toBe(true);
+  expect(screen.getByRole("button", { name: "Save shortcut" })).toHaveProperty("disabled", true);
+  fireEvent(window, new Event("blur"));
+  expect(field.readOnly).toBe(false);
+  expect(field.value).toBe("Primary+2");
+  expect(save).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+});
+
+it("does not replay a held key into the manual field after recording", async () => {
+  const { user, field, save } = await editSecondTabShortcut();
+  await user.click(screen.getByRole("button", { name: "Record shortcut" }));
+  const chord = { key: "y", code: "KeyY", metaKey: true };
+  fireEvent.keyDown(field, chord);
+  expect(fireEvent.keyDown(field, { ...chord, repeat: true })).toBe(false);
+  fireEvent.keyUp(field, chord);
+  expect(fireEvent.keyDown(field, { ...chord, repeat: true })).toBe(true);
+  expect(save).not.toHaveBeenCalled();
 });

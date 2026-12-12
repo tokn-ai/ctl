@@ -34,6 +34,7 @@ export function TerminalFindBar({
   const next_label = t("terminal.find_next");
   const close_label = t("terminal.find_close");
   const can_navigate = term.length > 0 && !searching && total > 0;
+  const position = can_navigate && current > 0 ? `${current}/${total}` : null;
   let status = "";
   if (term.length > 0) {
     if (searching) status = t("terminal.find_searching");
@@ -98,7 +99,10 @@ export function TerminalFindBar({
         {option("whole_word", t("terminal.find_match_word"))}
       </div>
       <div className="terminal-find-controls">
-        <span className="terminal-find-result" role="status" aria-atomic="true" title={status || undefined}>{status}</span>
+        <span className="terminal-find-result" title={status || undefined}>
+          <span role="status" aria-atomic="true" className={position ? "terminal-find-announcement" : undefined}>{status}</span>
+          {position && <span aria-hidden="true" dir="ltr">{position}</span>}
+        </span>
         <button type="button" aria-label={previous_label} title={previous_label} aria-keyshortcuts="Shift+Enter" disabled={!can_navigate} onClick={on_previous}>
           <Icon name="chevron_down" size={14} class_name="terminal-find-up" />
         </button>

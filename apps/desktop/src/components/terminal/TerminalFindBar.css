@@ -10,6 +10,7 @@
 }
 
 .terminal-find-bar {
+  container: terminal-find / inline-size;
   z-index: 9;
   pointer-events: auto;
   display: flex;
@@ -73,7 +74,7 @@
 }
 
 .terminal-find-result {
-  padding-inline: 4px;
+  padding-inline: 3px;
   overflow: hidden;
   color: var(--muted);
   font-size: 11px;
@@ -82,8 +83,16 @@
   white-space: nowrap;
 }
 
-.terminal-find-result:empty {
+.terminal-find-result:not([title]) {
   padding: 0;
+}
+
+.terminal-find-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .terminal-find-bar button {
@@ -136,6 +145,28 @@
 .terminal-find-controls button:disabled {
   opacity: 0.44;
   cursor: default;
+}
+
+/* Size to the visible split, including when part of a shared canvas is offscreen.
+   At smaller widths flex wrapping gives the query its own row again. */
+@container terminal-find (width < 332px) {
+  .terminal-find-field {
+    flex-basis: 154px;
+    gap: 2px;
+    padding-inline: 5px 1px;
+  }
+
+  .terminal-find-field > svg {
+    display: none;
+  }
+
+  .terminal-find-bar button {
+    width: 24px;
+  }
+
+  .terminal-find-controls {
+    gap: 1px;
+  }
 }
 
 .terminal-find-up {

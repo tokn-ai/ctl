@@ -84,11 +84,16 @@ describe("TerminalFindBar", () => {
 
     mounted.rerender(<TerminalFindBar {...props} />);
     expect(status.textContent).toBe("2 of 4");
+    const counter = screen.getByTitle("2 of 4");
+    expect(within(counter).getByText("2/4").getAttribute("aria-hidden")).toBe("true");
+    expect(within(counter).getByRole("status")).toBe(status);
     expect(previous.disabled).toBe(false);
     expect(next.disabled).toBe(false);
 
     mounted.rerender(<TerminalFindBar {...props} result={{ total: 4, current: 0, searching: false }} />);
     expect(status.textContent).toBe("4 matches");
+    expect(screen.queryByText("2/4")).toBeNull();
+    expect(screen.queryByText("0/4")).toBeNull();
   });
 
   it("navigates the match map by keyboard and refocuses the query after a pointer jump", async () => {

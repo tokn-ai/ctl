@@ -45,6 +45,10 @@ const client = { ...remote, session_id: "client", name: "Client build" };
 const logs = { ...remote, session_id: "logs", name: "Logs" };
 const localClient = { ...client, target: local.target };
 const remembered = [local, remote, client, logs, localClient];
+const recently_closed = [
+  { kind: "ssh", tab_key: sessionKey(remote), name: remote.name, host: host.name, pinned: false },
+  { kind: "task", tab_key: "task:local:tests", name: "Tests", host: "Local", pinned: true },
+] as const;
 
 function renderSearch() {
   const { props, run } = setup(remembered, (_, args) => args.session_key !== sessionKey(remote));
@@ -60,9 +64,47 @@ function renderSearch() {
 }
 
 describe("EmptyWorkspace", () => {
+  it("leads with recent tabs beside the session tree and reopens only the chosen task", async () => {
+    const user = userEvent.setup();
+    const { props, run } = setup(remembered);
+    render(<EmptyWorkspace {...props} sessions_visible recently_closed={recently_closed} reopen_shortcut="Alt+T" />);
+    const recent = within(screen.getByRole("list", { name: "Recently closed" }));
+    const [first, last] = recent.getAllByRole("button");
+    expect(first.getAttribute("aria-label")).toContain("build Development ~/app");
+    expect(first.querySelector("kbd")?.textContent).toBe("Alt+T");
+    expect(last.querySelector("kbd")).toBeNull();
+    expect(last.getAttribute("aria-description")).toMatch(/pinned/i);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    first.focus();
+    await user.keyboard("{End}");
+    expect(document.activeElement).toBe(last);
+    expect(run).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(run).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.reopenClosedTab, { tab_key: recently_closed[1].tab_key });
+  });
+
+  it("leads with remembered sessions when the tree is hidden and keeps the two lists independent", async () => {
+    const user = userEvent.setup();
+    const { props, run } = setup(remembered, (_, args) => args.tab_key !== recently_closed[1].tab_key);
+    render(<EmptyWorkspace {...props} recently_closed={recently_closed} sessions_visible={false} />);
+    await user.type(screen.getByRole("searchbox"), "logs");
+    expect(screen.getByText("1 of 5")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /Recently closed/, pressed: false }));
+    const recent = within(screen.getByRole("list", { name: "Recently closed" }));
+    expect(recent.getAllByRole("button")).toHaveLength(2);
+    const disabled = recent.getByRole<HTMLButtonElement>("button", { name: /Tests/ });
+    expect(disabled.disabled).toBe(true);
+    await user.click(disabled);
+    await user.click(screen.getByRole("button", { name: /Remembered sessions/, pressed: false }));
+    expect(screen.getByRole<HTMLInputElement>("searchbox").value).toBe("logs");
+    await user.click(within(screen.getByRole("list")).getByRole("button", { name: /Logs/ }));
+    expect(run).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.selectSession, { session_key: sessionKey(logs) });
+  });
+
   it("keeps recovery actions in place when a modal temporarily blocks both commands", () => {
     const { props, run } = setup();
-    render(<EmptyWorkspace {...props} reopen={{ name: "Build", host: "Local" }} reopen_shortcut="Alt+F2" />);
+    const tab = { kind: "local" as const, tab_key: sessionKey(local), name: "Build", host: "Local", pinned: true };
+    render(<EmptyWorkspace {...props} recently_closed={[tab]} reopen_shortcut="Alt+F2" />);
     const reopen = screen.getByRole<HTMLButtonElement>("button", { name: /Reopen Closed Tab.*Build.*Local/ });
     const archives = screen.getByRole<HTMLButtonElement>("button", { name: "Archived sessions" });
     expect(reopen.querySelector("kbd")?.textContent).toBe("Alt+F2");
@@ -73,7 +115,7 @@ describe("EmptyWorkspace", () => {
     act(() => props.dispatcher.removeScope(token));
     fireEvent.click(archives);
     fireEvent.click(reopen);
-    expect(run.mock.calls).toEqual([[COMMAND_IDS.showArchives, {}], [COMMAND_IDS.reopenClosedTab, {}]]);
+    expect(run.mock.calls).toEqual([[COMMAND_IDS.showArchives, {}], [COMMAND_IDS.reopenClosedTab, { tab_key: tab.tab_key }]]);
   });
 
   it("keeps four eligible sessions visible without search even when other sessions have ended", () => {
@@ -171,7 +213,7 @@ describe("EmptyWorkspace", () => {
     render(<EmptyWorkspace {...props} />);
     expect(screen.queryByRole("list")).toBeNull();
     expect(run).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "New Shell" }));
+    fireEvent.click(screen.getByRole("button", { name: "New shell" }));
     fireEvent.click(screen.getByRole("button", { name: "Add existing session" }));
     expect(run.mock.calls).toEqual([[COMMAND_IDS.newShell, {}], [COMMAND_IDS.addExistingSession, {}]]);
   });
@@ -204,7 +246,7 @@ describe("EmptyWorkspace", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0].disabled).toBe(false);
     expect(rows[1].disabled).toBe(true);
-    const create = screen.getByRole<HTMLButtonElement>("button", { name: "New Shell" });
+    const create = screen.getByRole<HTMLButtonElement>("button", { name: "New shell" });
     expect(create.disabled).toBe(true);
     fireEvent.click(create);
     fireEvent.click(rows[1]);

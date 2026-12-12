@@ -10,7 +10,10 @@ import { interactiveSessionId, managedTaskFor } from "../features/tasks/taskMode
 import { TaskSidebar } from "../components/tasks/TaskSidebar";
 import { TaskEditor } from "../components/tasks/TaskEditor";
 import { workspaceTabKey } from "../features/workspace/workspaceModel";
-import { captureClosedWorkspaceTab, nextClosedTab, rememberClosedWorkspaceTab, workspaceTabOrder, type ClosedWorkspaceTab } from "../features/workspace/workspaceTabs";
+import {
+  captureClosedWorkspaceTab, nextClosedTab, rememberClosedWorkspaceTab, reopenableTabs,
+  workspaceTabOrder, type ClosedWorkspaceTab, type ReopenableTab,
+} from "../features/workspace/workspaceTabs";
 import "../components/tasks/tasks.css";
 import {
   useCallback,
@@ -1790,18 +1793,21 @@ function TerminalWorkbench() {
       setRecentTabsOpen(true);
     },
   });
-  const reopen_label = describeClosedTab();
+  const reopenable = useMemo(() => reopenableTabs(workspace, closed_tabs),
+    [workspace.tabs, workspace.task_tabs, workspace.sessions, workspace.task_references, closed_tabs]);
+  const reopen_label = reopenable[0] && describeClosedTab(reopenable[0]);
   addCommands({
     id: COMMAND_IDS.reopenClosedTab,
     title: message("command.reopen_closed_tab"),
-    detail: reopen_label && `${reopen_label.name} · ${reopen_label.host}`,
+    detail: reopen_label ? `${reopen_label.name} · ${reopen_label.host}` : undefined,
     category: message("command.category_view"),
     keywords: ["undo", "restore", "tab"],
-    enabled: !!reopen_label,
+    enabled: canChangeWorkspaceTabs() && !!reopen_label,
     keybinding: keybindings.bindings.get(COMMAND_IDS.reopenClosedTab),
     focusTerminalAfterRun: false,
-    isEnabled: () => reopenCandidate() !== null,
-    run: reopenClosedTab,
+    isEnabled: ({ tab_key }) => canChangeWorkspaceTabs() &&
+      reopenable.some(({ entry }) => tab_key === undefined || entry.tab_key === tab_key),
+    run: (args) => reopenClosedTab(args?.tab_key),
   });
   addCommands({
     id: COMMAND_IDS.showArchives,
@@ -2117,28 +2123,25 @@ function TerminalWorkbench() {
       notifyFailure(message("shell.command_failed"), message("command.category_view"), failure));
   }
 
-  function reopenCandidate() {
-    return canChangeWorkspaceTabs() ? nextClosedTab(workspace.viewRef.current, closed_tabs) : null;
-  }
-
-  function describeClosedTab() {
-    const candidate = reopenCandidate();
-    if (!candidate) return undefined;
+  function describeClosedTab(candidate: ReopenableTab) {
+    const { tab_key, position } = candidate.entry;
+    const pinned = !!position.pinned;
     if (candidate.kind === "session") {
       const { name, target } = candidate.session;
       const host = target.kind === "local" ? t("shell.local")
         : workspace.hosts.find((item) => item.host_id === target.host_id)?.name ?? targetLabel(target, locale);
-      return { name, host };
+      return { tab_key, kind: target.kind, pinned, name, host };
     }
     const { tab } = candidate.entry;
     const name = managedTaskFor(taskWorkspace.tasks, tab)?.definition.name ?? t("shell.saved_task");
     const host = tab.host_id === "local" ? t("shell.local")
       : workspace.hosts.find((item) => item.host_id === tab.host_id)?.name ?? tab.host_id;
-    return { name, host };
+    return { tab_key, kind: candidate.kind, pinned, name, host };
   }
 
-  async function reopenClosedTab() {
-    const candidate = reopenCandidate();
+  async function reopenClosedTab(tab_key?: string) {
+    if (!canChangeWorkspaceTabs()) return;
+    const candidate = nextClosedTab(workspace.viewRef.current, closed_tabs, tab_key);
     if (!candidate) return;
     const { entry } = candidate;
     const opened = candidate.kind === "session"
@@ -2470,7 +2473,8 @@ function TerminalWorkbench() {
                   />
                 ) : show_start ? (
                   <EmptyWorkspace
-                    reopen={reopen_label}
+                    recently_closed={reopenable.map(describeClosedTab)}
+                    sessions_visible={show_sidebar && workspace.sidebar_view === "sessions"}
                     reopen_shortcut={shortcutLabel(COMMAND_IDS.reopenClosedTab)}
                     sessions={sessions.filter((session) => !hostConnections.isPaused(session.target))}
                     connectable_host_keys={connectableHostKeys}

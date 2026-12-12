@@ -20,26 +20,44 @@ export type ClosedWorkspaceTab = {
   | { kind: "task"; tab: TaskTab }
 );
 
+export type ReopenableTab =
+  | { kind: "session"; entry: Extract<ClosedWorkspaceTab, { kind: "session" }>; session: SessionSummary }
+  | { kind: "task"; entry: Extract<ClosedWorkspaceTab, { kind: "task" }> };
+
 export function workspaceTabOrder(view: WorkspaceView): string[] {
   return renderedTabOrder(view.tab_order, [...view.tabs.map(sessionKey), ...view.task_tabs.map(workspaceTabKey)], view.pinned_tab_keys);
 }
 
-/** Ignore tabs that have since reopened or lost their underlying session or task. */
-export function nextClosedTab(view: WorkspaceView, history: readonly ClosedWorkspaceTab[]) {
-  if (!history.length) return null;
-  const open = new Set(workspaceTabOrder(view));
+/** Resolve history against the current workspace, in most recently closed order. */
+export function reopenableTabs(
+  view: Pick<WorkspaceView, "tabs" | "task_tabs" | "sessions" | "task_references">,
+  history: readonly ClosedWorkspaceTab[],
+): ReopenableTab[] {
+  if (!history.length) return [];
+  const open = new Set([...view.tabs.map(sessionKey), ...view.task_tabs.map(workspaceTabKey)]);
+  const sessions = new Map(view.sessions.map((session) => [sessionKey(session), session]));
+  const tasks = new Set(view.task_references.map((ref) => workspaceTabKey({ kind: "task", ...ref })));
+  const choices: ReopenableTab[] = [];
   for (const entry of history) {
     if (open.has(entry.tab_key)) continue;
     if (entry.kind === "session") {
-      const session = view.sessions.find((item) => sessionKey(item) === entry.tab_key);
+      const session = sessions.get(entry.tab_key);
       if (session && session.status !== "exited" && session.status !== "missing") {
-        return { kind: "session" as const, entry, session };
+        choices.push({ kind: "session", entry, session });
       }
-    } else if (view.task_references.some((ref) => ref.host_id === entry.tab.host_id && ref.task_id === entry.tab.task_id)) {
-      return { kind: "task" as const, entry };
+    } else if (tasks.has(entry.tab_key)) {
+      choices.push({ kind: "task", entry });
     }
   }
-  return null;
+  return choices;
+}
+
+/** A specific choice may have gone stale. Only untargeted undo can skip to another tab. */
+export function nextClosedTab(
+  view: WorkspaceView, history: readonly ClosedWorkspaceTab[], tab_key?: string,
+): ReopenableTab | null {
+  const choices = reopenableTabs(view, history);
+  return choices.find(({ entry }) => tab_key === undefined || entry.tab_key === tab_key) ?? null;
 }
 
 export function setWorkspaceTabPinned(view: WorkspaceView, key: string, pinned: boolean): WorkspaceView {

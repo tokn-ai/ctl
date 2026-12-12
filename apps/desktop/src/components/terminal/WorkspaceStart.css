@@ -128,8 +128,7 @@
 }
 
 .workspace-start-heading,
-.workspace-archives,
-.workspace-reopen {
+.workspace-archives {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -140,8 +139,7 @@
   flex-wrap: wrap;
 }
 
-.workspace-archives,
-.workspace-reopen {
+.workspace-archives {
   color: var(--muted);
   font-size: 12px;
   padding: 7px;
@@ -151,58 +149,58 @@
   cursor: pointer;
 }
 
-.workspace-archives:hover:enabled,
-.workspace-reopen:hover:enabled {
+.workspace-archives:hover:enabled {
   background: var(--surface-2);
   color: var(--text);
 }
 
-.workspace-reopen {
-  flex: none;
-  text-align: start;
-  margin-top: 8px;
-  color: var(--accent-strong);
+/* Keep the launch actions in place when switching lists or filtering sessions. */
+.empty-workspace .workspace-start-content:has(.session-filter, .workspace-list-switch) {
+  width: min(100%, 480px);
+  margin-block: 0 auto;
 }
 
-.workspace-reopen-target {
+.workspace-list-switch {
   display: flex;
-  flex: 1;
-  min-width: 0;
-  gap: 5px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 16px;
+  margin: 18px 0 8px;
+}
+
+.workspace-list-switch button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.workspace-list-switch button span {
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
 
-.workspace-reopen-target > * {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.workspace-reopen-target > span {
-  flex: none;
-  max-width: 50%;
-}
-
-.workspace-reopen-target > span::before {
-  content: "· ";
-}
-
-.workspace-reopen-target strong {
-  font-weight: 500;
+.workspace-list-switch button:hover,
+.workspace-list-switch [aria-pressed="true"] {
   color: var(--text);
 }
 
+.workspace-list-switch [aria-pressed="true"] {
+  border-bottom-color: currentColor;
+}
+
 .workspace-reopen kbd {
+  flex: none;
   color: var(--muted);
   font: inherit;
   max-width: 28%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.workspace-reopen + .remembered-sessions h3 {
-  margin-top: 14px;
 }
 
 .empty-workspace {
@@ -213,12 +211,6 @@
   .empty-workspace {
     padding-block: 12px;
   }
-}
-
-/* Keep the filter in place as the list shrinks to one or zero matches. */
-.empty-workspace .workspace-start-content:has(.session-filter) {
-  width: min(100%, 480px);
-  margin-block: 0 auto;
 }
 
 .remembered-sessions {
@@ -286,12 +278,12 @@
 
 .empty-workspace-session-heading {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
   gap: 8px;
 }
 
 .empty-workspace-session-heading > span {
+  margin-left: auto;
   flex: none;
   max-width: 50%;
 }

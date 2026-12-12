@@ -690,8 +690,12 @@ The workbench keeps a collapsible host/session tree beside compact terminal tabs
 Middle-click a tab to close it, or choose **Close tab** from its right-click
 menu (**Shift+F10**). Closing a background tab leaves the current terminal
 selected. The underlying session or task keeps running.
-**Reopen Closed Tab** in the menu beside **+**
-restores the tab in its previous position.
+**Reopen Closed Tab** in the menu beside **+** restores the most recently
+closed tab, including its pin and position when possible. With no tabs open,
+choose a specific session or task from **Recently closed**. The start screen
+shows this list first when the Sessions sidebar is visible. Otherwise it
+shows **Remembered sessions** first. The workbench keeps up to 20 closed
+tabs in memory until the window closes.
 Icon buttons in the tab row toggle the sidebar and open the command palette. **Tasks** switches the
 sidebar to definitions, drafts, and managed runs, leaving the active terminal
 unchanged. Selecting a task opens its existing task detail tab. **Ports**

@@ -342,6 +342,7 @@
   "workspace.restore_unavailable": "此主机不可用。请恢复其定义后再连接。",
   "workspace.empty_title": "打开终端",
   "workspace.remembered_sessions": "已记住的会话",
+  "workspace.recently_closed": "最近关闭",
   "workspace.filter_sessions": "按会话、主机或文件夹筛选",
   "workspace.no_matching_sessions": "没有匹配的会话",
   "workspace.session_count": "{count, number} / {total, number}",

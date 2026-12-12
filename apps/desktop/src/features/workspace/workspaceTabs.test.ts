@@ -15,6 +15,7 @@ import {
   openWorkspaceSessionTab,
   openWorkspaceTaskTab,
   rememberClosedWorkspaceTab,
+  reopenableTabs,
   setWorkspaceTabPinned,
   type ClosedWorkspaceTab,
 } from "./workspaceTabs";
@@ -120,9 +121,49 @@ describe("closed workspace tabs", () => {
     view.task_references = view.task_references.slice(1);
     view.sessions = view.sessions.map((item) => item.session_id === "second" ? { ...item, status: "missing" } : item);
     expect(nextClosedTab(view, history)?.entry).toBe(history[3]);
+    expect(reopenableTabs(view, history).map(({ entry }) => entry)).toEqual(history.slice(3));
+    for (const key of [...before.tab_order.slice(0, 3), "unknown", ""]) {
+      expect(nextClosedTab(view, history, key)).toBeNull();
+    }
     view.task_references = [];
     expect(nextClosedTab(view, history)?.entry).toBe(history[4]);
     expect(nextClosedTab(view, history.slice(0, 4))).toBeNull();
+    view.sessions = view.sessions.map((item) => ({ ...item, status: "exited" }));
+    expect(reopenableTabs(view, history)).toEqual([]);
+    expect(nextClosedTab(view, history)).toBeNull();
+  });
+
+  it("reopens the selected host's session or task without consuming newer entries", () => {
+    const before = workspace();
+    const remote: SessionSummary = {
+      ...before.tabs[0], target: { kind: "ssh", host_id: "dev", destination: "dev.example" },
+    };
+    const remote_task = { ...before.task_tabs[0], host_id: "dev" };
+    before.sessions.push(remote);
+    before.tabs.push(remote);
+    before.task_references.push({ ...before.task_references[0], host_id: "dev" });
+    before.task_tabs.push(remote_task);
+    const keys = [sessionKey(remote), workspaceTabKey(remote_task), ...before.tab_order.slice(0, 2)];
+    let history: ClosedWorkspaceTab[] = [];
+    for (const key of keys) {
+      history = rememberClosedWorkspaceTab(history, captureClosedWorkspaceTab(before, key, true)!);
+    }
+    const view = closeWorkspaceTabs(before, keys);
+    const renamed = { ...remote, name: "updated" };
+    view.sessions = view.sessions.map((item) => item === remote ? renamed : item);
+    expect(reopenableTabs(view, history).map(({ entry }) => entry.tab_key)).toEqual([...keys].reverse());
+    expect(nextClosedTab(view, history, sessionKey(remote))).toEqual({
+      kind: "session", entry: history[3], session: renamed,
+    });
+    expect(nextClosedTab(view, history, workspaceTabKey(remote_task))).toEqual({
+      kind: "task", entry: history[2],
+    });
+    view.sessions = view.sessions.filter((item) => item !== renamed);
+    view.task_references = view.task_references.filter((ref) => ref.host_id === "local");
+    expect(nextClosedTab(view, history, sessionKey(remote))).toBeNull();
+    expect(nextClosedTab(view, history, workspaceTabKey(remote_task))).toBeNull();
+    expect(nextClosedTab(view, history)?.entry).toBe(history[0]);
+    expect(reopenableTabs(view, history).map(({ entry }) => entry)).toEqual(history.slice(0, 2));
   });
 
   it("selects a surviving neighbor in strip order across pinned shells and tasks", () => {

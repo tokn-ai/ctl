@@ -4796,6 +4796,28 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.detach).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [/^New shell$/i, "New shell — Choose a host"],
+    [/^Add existing session$/i, "Add existing session — host"],
+  ] as const)("restores the empty workspace action after cancelling %s", async (name, title) => {
+    const saved = snapshot();
+    saved.document.tabs = [];
+    saved.document.active_tab = null;
+    api.loadWorkspace.mockResolvedValue(saved);
+    render(<TerminalPage />);
+    const start = within(await screen.findByRole("region", { name: "Open a terminal" }));
+    const button = start.getByRole("button", { name });
+    // A pointer click in WebKit leaves focus on the previous control.
+    start.getByRole("button", { name: "Archived sessions" }).focus();
+    fireEvent.click(button);
+    const dialog = await screen.findByRole("dialog", { name: title });
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(api.listSessions).not.toHaveBeenCalled();
+    expectNoSshActivation();
+  });
+
   it("opens the host chooser from + after the last tab closes and restores focus on Escape", async () => {
     render(<TerminalPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Close remembered tab" }));
@@ -4987,6 +5009,49 @@ describe("workspace-backed terminal page", () => {
     } else {
       expectNoSshActivation();
     }
+  });
+
+  it("restores an older SSH tab by host and leaves the newest pinned task for the reopen shortcut", async () => {
+    const saved = snapshot();
+    const task = { kind: "task", host_id: "local", task_id: "job" } as const;
+    const remote = { kind: "session", host_id: "test-id", session_id: "known-id" } as const;
+    const other = { ...remote, host_id: "unused-id" };
+    saved.document.sessions.push({ ...saved.document.sessions[0], host_id: other.host_id });
+    saved.document.task_references = [{ host_id: task.host_id, task_id: task.task_id, definition_id: null, applied_revision: null, is_default: false }];
+    saved.document.tabs = [task, remote, other];
+    saved.document.pinned_tabs = [task];
+    saved.document.active_tab = task;
+    api.loadWorkspace.mockResolvedValue(saved);
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    for (const name of ["remembered on test", "remembered on unused"]) {
+      closeFromTabMenu(name);
+      await waitFor(() => expect(screen.queryByRole("tab", { name })).toBeNull());
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Close Saved task tab" }));
+    const start = await screen.findByRole("region", { name: "Open a terminal" });
+    const recent = within(await within(start).findByRole("list", { name: "Recently closed" }));
+    const oldest = recent.getByRole("button", { name: /Reopen.*remembered.*test/i });
+    expect(recent.getAllByRole("button")).toEqual([
+      recent.getByRole("button", { name: /Reopen.*Saved task.*Local/i }),
+      recent.getByRole("button", { name: /Reopen.*remembered.*unused/i }),
+      oldest,
+    ]);
+    expectNoSshActivation();
+    fireEvent.click(oldest);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [remote], active_tab: remote,
+    }));
+    nativeCommand(COMMAND_IDS.reopenClosedTab);
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [task, remote], pinned_tabs: [task], active_tab: task,
+    }));
+    expect(api.taskRequest.mock.calls.every(([request]) => request.type === "list_tasks")).toBe(true);
+    expect(api.killSession).not.toHaveBeenCalled();
+    expectNoSshActivation();
   });
 
   it("offers the last closed remote tab by name and host without opening an SSH connection", async () => {

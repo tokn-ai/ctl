@@ -342,6 +342,7 @@
   "workspace.restore_unavailable": "This host is unavailable. Restore its definition before connecting.",
   "workspace.empty_title": "Open a terminal",
   "workspace.remembered_sessions": "Remembered sessions",
+  "workspace.recently_closed": "Recently closed",
   "workspace.filter_sessions": "Filter by session, host or folder",
   "workspace.no_matching_sessions": "No matching sessions",
   "workspace.session_count": "{count, number} of {total, number}",

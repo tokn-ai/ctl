@@ -20,7 +20,7 @@ function handleListKeys(event: KeyboardEvent<HTMLDivElement>, leave?: () => void
       !(target instanceof HTMLElement) || !list.contains(target)) return;
 
   const heading = target.matches(host_selector);
-  if (key === "Escape" && !event.repeat && leave && (heading || target.closest(".session-row"))) {
+  if (key === "Escape" && !event.repeat && leave && target.closest(".host-group-header, .session-row")) {
     event.preventDefault();
     event.stopPropagation();
     leave();
@@ -32,6 +32,13 @@ function handleListKeys(event: KeyboardEvent<HTMLDivElement>, leave?: () => void
   let next: HTMLElement | null | undefined;
   if (key === "ArrowLeft" && target.matches(".session-select")) {
     next = group.querySelector(host_selector);
+  } else if (key === "ArrowRight" && target.matches(".host-group-label")) {
+    // An empty host has no session row to enter. Keep creation explicit.
+    next = navigableRows(group, ".host-new-shell")[0];
+    if (!next) return;
+  } else if (key === "ArrowLeft" && target.matches(".host-new-shell")) {
+    next = group.querySelector(".host-group-label");
+    if (!next) return;
   } else if (heading && (key === "ArrowLeft" || key === "ArrowRight")) {
     if (!(target instanceof HTMLButtonElement)) return;
     const expanded = target.getAttribute("aria-expanded") === "true";

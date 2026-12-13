@@ -802,12 +802,15 @@ connecting.
 From a session row, press Left to focus its host. Up and Down move between
 hosts, including collapsed and empty hosts. Home and End jump to the first
 or last host. Left collapses a group. Right expands it, then moves into its
-first available session. Expanding or collapsing a host keeps its heading
+first available session. On an empty host, Right focuses **New shell**.
+Press Enter to choose a folder or Left to return to the heading.
+Expanding or collapsing a host keeps its heading
 in view, even partway down a long list. **Page Up** and **Page Down** browse
 one screen of session rows or host headings at a time. The active tab stays
 put until you press Enter on a session to open it.
-Pause on a host name to see its connection details. Escape dismisses visible details
-first, then returns to the terminal when no filter is open.
+Pause on a host name to see its connection details. Escape dismisses open
+details, menus, or the color picker first. From any host control, Escape
+returns to the current pane or saved tab when no filter is open.
 
 One workspace footer shows the selected host and actionable connection/history
 warnings. Its controls open session details, diagnostics, pane actions, and layout

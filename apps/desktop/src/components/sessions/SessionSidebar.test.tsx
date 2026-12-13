@@ -837,9 +837,11 @@ describe("SessionSidebar", () => {
     expect(props.onNewShell).not.toHaveBeenCalled();
   });
 
-  it("includes empty hosts and keeps focus on a host with no available rows", async () => {
+  it("keeps focus on headings when all rows are closing or New shell is disabled", async () => {
     const user = userEvent.setup();
-    const props = renderHostConnection(undefined, { sessions: [session], closingSessionKeys: new Set([sessionKey(session)]) });
+    const props = renderHostConnection(undefined, {
+      sessions: [session], closingSessionKeys: new Set([sessionKey(session)]), creating: true,
+    });
     const local = screen.getByRole("button", { name: "Collapse local" });
     const empty = screen.getByRole("region", { name: "Build machine sessions" }).querySelector(".host-group-label");
     act(() => local.focus());
@@ -851,6 +853,49 @@ describe("SessionSidebar", () => {
     expect(document.activeElement).toBe(local);
     expect(props.onSelect).not.toHaveBeenCalled();
     expect(props.onConnectHost).not.toHaveBeenCalled();
+    expect(props.onNewShell).not.toHaveBeenCalled();
+  });
+
+  it("moves between an empty host and New shell without starting a connection", async () => {
+    const user = userEvent.setup();
+    const props = renderHostConnection(undefined, { sessions: [session] });
+    const group = screen.getByRole("region", { name: "Build machine sessions" });
+    const host = group.querySelector<HTMLElement>(".host-group-label")!;
+    const shell = screen.getByRole("button", { name: "New shell on Build machine" });
+    const local = screen.getByRole("button", { name: "New shell on local" });
+    expect(fireEvent.keyDown(local, { key: "ArrowLeft" })).toBe(true);
+    act(() => host.focus());
+    expect(fireEvent.keyDown(host, { key: "ArrowRight", shiftKey: true })).toBe(true);
+    expect(document.activeElement).toBe(host);
+    await user.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(shell);
+    await user.keyboard("{ArrowLeft}");
+    expect(document.activeElement).toBe(host);
+    expect(props.onNewShell).not.toHaveBeenCalled();
+    await user.keyboard("{ArrowRight}{Enter}");
+    expect(props.onNewShell).toHaveBeenCalledExactlyOnceWith(remoteHost);
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Host actions for Build machine", "menu"],
+    ["Change color for Build machine", "dialog"],
+  ])("dismisses %s before Escape returns to the terminal", async (name, role) => {
+    const user = userEvent.setup();
+    const leave = vi.fn();
+    const props = renderHostConnection(undefined, { on_return_to_tab: leave });
+    const trigger = screen.getByRole("button", { name });
+    await user.click(trigger);
+    expect(screen.getByRole(role)).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole(role)).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(leave).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(leave).toHaveBeenCalledOnce();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+    expect(props.onSelect).not.toHaveBeenCalled();
   });
 
   it("dismisses host details before returning to the terminal and ignores modified navigation", async () => {
@@ -2268,11 +2313,12 @@ describe("SessionSidebar", () => {
     expect(screen.queryByRole("searchbox")).toBeNull();
     expect(leave).not.toHaveBeenCalled();
     const trigger = screen.getByRole("button", { name: "Task actions for Dev server" });
-    for (const target of [row, trigger]) {
+    const new_shell = screen.getByRole("button", { name: "New shell on Build machine" });
+    for (const target of [row, trigger, new_shell]) {
       target.focus();
       expect(fireEvent.keyDown(target, { key: "Escape" })).toBe(false);
     }
-    expect(leave).toHaveBeenCalledTimes(2);
+    expect(leave).toHaveBeenCalledTimes(3);
     expect(props.onSelect).not.toHaveBeenCalled();
     expect(props.onSelectTask).not.toHaveBeenCalled();
     expect(props.onConnectHost).not.toHaveBeenCalled();

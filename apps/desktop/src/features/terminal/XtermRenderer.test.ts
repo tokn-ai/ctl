@@ -128,6 +128,35 @@ function expectNoSelection(terminal: Terminal): void {
 }
 
 describe("retained terminal content", () => {
+  it("scrolls by line, page and boundary without losing a selection or sending input", async () => {
+    await renderer.resize({ ...size, rows: 4 });
+    const lines = Array.from({ length: 12 }, (_, index) => `line ${index}`);
+    await renderer.write(encoder.encode(lines.join("\r\n")), "1", "0");
+    const terminal = activeTerminal();
+    terminal.select(0, 8, 6);
+    expect(terminal.buffer.active.viewportY).toBe(8);
+
+    // A page in xterm keeps one row of context.
+    for (const [key, row] of [
+      ["ArrowUp", 7], ["PageUp", 4], ["Home", 0], ["ArrowUp", 0],
+      ["ArrowDown", 1], ["PageDown", 4], ["End", 8], ["ArrowDown", 8],
+    ] as const) {
+      expect(renderer.scrollRetainedOutput(key)).toBe(true);
+      expect(terminal.buffer.active.viewportY).toBe(row);
+      expect(terminal.getSelection()).toBe("line 8");
+    }
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("declines unrelated keys and scrolling without an active adapter", async () => {
+    await renderer.write(encoder.encode("first\r\nsecond\r\nthird"), "1", "0");
+    expect(renderer.scrollRetainedOutput("Enter")).toBe(false);
+    expect(activeTerminal().buffer.active.viewportY).toBe(1);
+    renderer.dispose();
+    expect(renderer.scrollRetainedOutput("Home")).toBe(false);
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
   it("retains readable content after the safe replay cursor is invalidated", async () => {
     expect(renderer.hasContent()).toBe(false);
     await renderer.resize(size);

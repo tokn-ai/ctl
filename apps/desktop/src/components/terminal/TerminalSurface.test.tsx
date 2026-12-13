@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   open_link: null as null | ((url: string) => void),
   copy_text: null as null | ((text: string) => void),
   copy_selection: vi.fn(() => true),
+  scroll: vi.fn(),
   open_file: null as null | ((file: FileLink) => void),
   preview: vi.fn(),
   open_external_url: vi.fn<(_: string) => Promise<void>>(),
@@ -31,6 +32,7 @@ vi.mock("../../features/terminal/XtermRenderer", () => ({ XtermRenderer: class {
   setLocale() {}
   setFontSize() {}
   copySelection = mocks.copy_selection;
+  scrollRetainedOutput = mocks.scroll;
   dispose = mocks.dispose;
 } }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
@@ -82,7 +84,8 @@ describe("terminal exit acknowledgement", () => {
     const terminal = mounted.container.querySelector(".terminal-container")!;
     expect(screen.queryByText(/code 7/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-    expect(fireEvent.keyDown(terminal, { key: "PageUp", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(terminal, { key: "PageUp", shiftKey: true })).toBe(false);
+    expect(mocks.scroll).toHaveBeenCalledWith("PageUp");
     expect(fireEvent.keyDown(terminal, { key: "Tab" })).toBe(true);
     fireEvent.keyDown(terminal, { key: "Enter", isComposing: true });
     parent.mockClear();
@@ -91,8 +94,44 @@ describe("terminal exit acknowledgement", () => {
     fireEvent.keyDown(terminal, { key: "Enter", shiftKey: true });
     expect(dismiss).not.toHaveBeenCalled();
     fireEvent.keyDown(terminal, { key: "Enter" });
+    fireEvent.keyUp(terminal, { key: "Enter" });
     expect(dismiss).toHaveBeenCalledOnce();
     expect(parent).not.toHaveBeenCalled();
+  });
+
+  it("scrolls locally and keeps Tab and native shortcuts away from xterm after exit", () => {
+    const dismiss = vi.fn();
+    const mounted = render(<TerminalSurface phase="ended" ended_message="Exited" hasSession has_cached_content
+      onInput={vi.fn()} onReady={vi.fn()} on_dismiss={dismiss} />);
+    const terminal = mounted.container.querySelector(".terminal-container")!;
+    const native = vi.fn();
+    terminal.addEventListener("keydown", native);
+    for (const key of ["PageUp", "ArrowUp", "Home", "PageDown", "ArrowDown", "End"]) {
+      expect(fireEvent.keyDown(terminal, { key })).toBe(false);
+      expect(mocks.scroll).toHaveBeenLastCalledWith(key);
+    }
+    expect(fireEvent.keyDown(terminal, { key: "Tab", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(terminal, { key: "c", ctrlKey: true })).toBe(true);
+    expect(native).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  it.each(["keyup", "blur", "new press"])("stops repeats across pane removal until %s", (release) => {
+    const props = { hasSession: true, has_cached_content: true, onInput: vi.fn(), onReady: vi.fn() };
+    const exit = render(<TerminalSurface {...props} phase="ended" ended_message="Exited" on_dismiss={vi.fn()} />);
+    fireEvent.keyDown(exit.container.querySelector(".terminal-container")!, { key: "Enter" });
+    exit.unmount();
+    const live = render(<TerminalSurface {...props} phase="attached" input_owned />);
+    const next = live.container.querySelector(".terminal-container")!;
+    const native = vi.fn();
+    next.addEventListener("keydown", native);
+    expect(fireEvent.keyDown(next, { key: "Enter", repeat: true })).toBe(false);
+    expect(native).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(next, { key: "x" })).toBe(true);
+    if (release === "keyup") fireEvent.keyUp(next, { key: "Enter" });
+    if (release === "blur") fireEvent(window, new Event("blur"));
+    if (release === "new press") expect(fireEvent.keyDown(next, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(next, { key: "Enter", repeat: true })).toBe(true);
   });
   it("does not treat a reconnecting transport as an exited session", () => {
     const dismiss = vi.fn();

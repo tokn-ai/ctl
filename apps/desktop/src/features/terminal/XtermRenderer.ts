@@ -137,6 +137,20 @@ export class XtermRenderer {
   historyBytes(): number | null { return this.active?.presenter.historyBytes() ?? null; }
   hasContent(): boolean { return this.active?.presenter.hasContent() ?? false; }
   isFocused(): boolean { return this.active?.container.contains(document.activeElement) ?? false; }
+  scrollRetainedOutput(key: string): boolean {
+    const terminal = this.active && this.adapters.get(this.active.container);
+    if (!terminal) return false;
+    switch (key) {
+      case "ArrowUp": terminal.scrollLines(-1); break;
+      case "ArrowDown": terminal.scrollLines(1); break;
+      case "PageUp": terminal.scrollPages(-1); break;
+      case "PageDown": terminal.scrollPages(1); break;
+      case "Home": terminal.scrollToTop(); break;
+      case "End": terminal.scrollToBottom(); break;
+      default: return false;
+    }
+    return true;
+  }
   copySelection(): boolean {
     if (!this.active || !this.on_copy_text) return false;
     const text = this.adapters.get(this.active.container)?.getSelection();

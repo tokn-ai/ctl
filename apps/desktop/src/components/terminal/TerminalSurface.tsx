@@ -13,6 +13,7 @@ import { useFilePreview } from "../../features/files/FilePreview";
 import { Icon } from "../ui/Icon";
 import "./TerminalSurface.css";
 import { SessionConnectionBanner } from "./SessionBanner";
+import { suppressDismissEnterRepeats } from "./dismissEnter";
 
 const INITIAL_SIZE: TerminalSize = {
   columns: 80,
@@ -204,11 +205,17 @@ export function TerminalSurface({
         }
       }
       if (ended_message) {
-        if (event.ctrlKey || event.altKey || event.metaKey || (event.key !== "Enter" && event.key.length !== 1)) return;
-        event.preventDefault();
+        // xterm clears selection and scrolls to the prompt on input, even if
+        // the process has exited. Keep native editing and Tab traversal.
         event.stopPropagation();
-        if (event.key === "Enter" && !event.repeat && !event.shiftKey && interaction_enabled && !inactivePane(event.target)) {
-          on_dismiss?.();
+        if (event.ctrlKey || event.altKey || event.metaKey || event.key === "Tab") return;
+        event.preventDefault();
+        if (!interaction_enabled || inactivePane(event.target)) return;
+        if (event.key === "Enter" && !event.repeat && !event.shiftKey && on_dismiss) {
+          suppressDismissEnterRepeats();
+          on_dismiss();
+        } else if (!event.shiftKey || event.key === "PageUp" || event.key === "PageDown") {
+          renderer_ref.current?.scrollRetainedOutput(event.key);
         }
         return;
       }

@@ -824,8 +824,9 @@ Select terminal text and press **⌘C** on macOS or **Ctrl+Shift+C** on
 Linux and Windows. You can copy from read-only panes and keep copying
 after a process exits. **Ctrl+C** still interrupts a running command.
 After exit, a hollow dot and the exit reason identify the focused pane.
-Click its last known folder in the footer to copy the path. Scroll and select
-its final output, then press **Enter** or choose **Close** in the footer.
+Click its last known folder in the footer to copy the path. Read the final
+output with **↑**, **↓**, **Page Up**, **Page Down**, **Home**, and **End**.
+Press **Enter** or choose **Close** in the footer when you're done.
 Pasting into a read-only pane leaves the selection and scroll position intact.
 Click **Read only** to request input control, then paste again. The app
 does not queue a blocked paste. Popovers close on

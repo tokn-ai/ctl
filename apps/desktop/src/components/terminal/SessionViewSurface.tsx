@@ -31,6 +31,7 @@ import { PaneTerminationDialog, type PaneTerminationControl } from "./PaneTermin
 import { Icon } from "../ui/Icon";
 import { focusMovedFrom } from "../ui/controlFocus";
 import { TerminalSurface } from "./TerminalSurface";
+import { suppressDismissEnterRepeats } from "./dismissEnter";
 import { TerminalFind } from "./TerminalFind";
 import { PaneOverlays } from "./PaneOverlays";
 import { observePaneClipping, observePaneResize, revealPaneOutput } from "./paneViewport";
@@ -850,7 +851,12 @@ function PaneExit({ reason, on_dismiss }: { reason: DisplayText; on_dismiss(): v
     <span className="pane-exit-reason" role="status" title={detail} data-success={code === 0 || undefined}>
       {typeof code === "number" ? t("pane.exit_code", { code }) : detail}
     </span>
-    <button type="button" className="pane-exit-close" title={hint} aria-keyshortcuts="Enter" onClick={on_dismiss}>
+    <button type="button" className="pane-exit-close" title={hint} aria-keyshortcuts="Enter" onClick={on_dismiss}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+        if (event.repeat) event.preventDefault();
+        else suppressDismissEnterRepeats();
+      }}>
       {t("session.close")}<span aria-hidden="true">↵</span>
     </button>
   </>;

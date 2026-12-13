@@ -6,7 +6,7 @@ import type { ManagedTask, SavedTaskDefinition } from "../../lib/types";
 import { TaskDetail } from "./TaskDetail";
 
 vi.mock("../../features/tasks/useTaskLogs", () => ({
-  useTaskLogs: () => ({ lines: [], error: null, truncated: false, clear: vi.fn(), retry: vi.fn() }),
+  useTaskLogs: () => ({ lines: [], error: null, cleared: false, finished: false, clear: vi.fn() }),
 }));
 
 afterEach(cleanup);

@@ -21,7 +21,7 @@ afterEach(() => {
   localStorage.removeItem(preference);
 });
 
-function mount() {
+function mountGrid() {
   const stop = vi.fn();
   const observeGridFit = vi.fn<XtermRenderer["observeGridFit"]>(() => stop);
   const renderer = { observeGridFit };
@@ -30,27 +30,76 @@ function mount() {
     useGridFit(renderer, session, { ...grid, columns }, open, resize),
   { wrapper: TerminalAppearanceProvider, initialProps });
   const fit = () => view.result.current!;
-  act(() => fit().toggle());
-  expect(observeGridFit).toHaveBeenCalledExactlyOnceWith({ columns: 80, rows: 24 }, 13, expect.any(Function));
+  expect(observeGridFit).toHaveBeenCalledExactlyOnceWith({ columns: 80, rows: 24 }, fit().size, expect.any(Function));
   const change = observeGridFit.mock.calls[0][2];
-  act(() => change({ size: 10, clipped: false }));
-  expect(fit()).toMatchObject({ enabled: true, size: 10 });
-  expect(localStorage.getItem(preference)).toBeNull();
   return { ...view, fit, change, stop, observeGridFit };
 }
 
+function mount() {
+  const view = mountGrid();
+  const { fit, change } = view;
+  act(() => fit().toggle());
+  act(() => change({ size: 10, clipped: false }));
+  expect(fit()).toMatchObject({ enabled: true, size: 10, can_shrink: true });
+  expect(localStorage.getItem(preference)).toBeNull();
+  return view;
+}
+
 describe("local text fitting", () => {
+  it("offers Fit only when useful and applies the latest measurement without resubscribing", () => {
+    const { fit, change, observeGridFit, stop, unmount } = mountGrid();
+    expect(fit()).toMatchObject({ enabled: false, size: 13, clipped: false, can_shrink: false });
+    act(() => change({ size: 13, clipped: false }));
+    expect(fit().can_shrink).toBe(false);
+    act(() => change({ size: 11, clipped: false }));
+    const offered = fit();
+    expect(offered).toMatchObject({ enabled: false, size: 13, clipped: false, can_shrink: true });
+    act(() => change({ size: 8, clipped: true }));
+    expect(fit()).toBe(offered);
+    act(() => fit().toggle());
+    expect(fit()).toMatchObject({ enabled: true, size: 8, clipped: true, can_shrink: true });
+    act(() => fit().toggle());
+    expect(fit()).toMatchObject({ enabled: false, size: 13, clipped: false, can_shrink: true });
+    act(() => change({ size: 13, clipped: false }));
+    expect(fit().can_shrink).toBe(false);
+    expect(observeGridFit).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
+    unmount();
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("does not offer to shrink an already minimum-size grid that still clips", () => {
+    localStorage.setItem(preference, "8");
+    const { fit, change } = mountGrid();
+    act(() => change({ size: 8, clipped: true }));
+    expect(fit()).toMatchObject({ enabled: false, size: 8, can_shrink: false, clipped: false });
+    act(() => fit().toggle());
+    expect(fit()).toMatchObject({ enabled: true, size: 8, can_shrink: false, clipped: true });
+  });
+
+  it("adjusts from the preferred size while unchecked and ignores the previous measurement", () => {
+    const { fit, change, observeGridFit } = mountGrid();
+    act(() => change({ size: 8, clipped: true }));
+    act(() => fit().adjust("increase"));
+    expect(localStorage.getItem(preference)).toBe("14");
+    expect(observeGridFit).toHaveBeenLastCalledWith({ columns: 80, rows: 24 }, 14, expect.any(Function));
+    act(() => change({ size: 9, clipped: false }));
+    expect(fit()).toMatchObject({ enabled: false, size: 14, can_shrink: false });
+    act(() => observeGridFit.mock.calls[1][2]({ size: 10, clipped: false }));
+    expect(fit()).toMatchObject({ enabled: false, size: 14, can_shrink: true });
+  });
+
   it.each([null, "second"])("remeasures on return after showing %s without fitting the other tab", (session) => {
     const { rerender, fit, change, stop, observeGridFit } = mount();
     rerender({ session });
     expect(stop).toHaveBeenCalledOnce();
-    expect(observeGridFit).toHaveBeenCalledOnce();
+    expect(observeGridFit).toHaveBeenCalledTimes(session ? 2 : 1);
     if (!session) expect(fit()).toBeUndefined();
-    else expect(fit()).toMatchObject({ enabled: false, size: 13 });
+    else expect(fit()).toMatchObject({ enabled: false, size: 13, can_shrink: false });
     rerender({ session: "first" });
-    expect(fit()).toMatchObject({ enabled: true, size: 13, clipped: false });
-    expect(observeGridFit).toHaveBeenCalledTimes(2);
-    act(() => observeGridFit.mock.calls[1][2]({ size: 11, clipped: false }));
+    expect(fit()).toMatchObject({ enabled: true, size: 13, clipped: false, can_shrink: false });
+    expect(observeGridFit).toHaveBeenCalledTimes(session ? 3 : 2);
+    act(() => observeGridFit.mock.lastCall![2]({ size: 11, clipped: false }));
     act(() => change({ size: 8, clipped: true }));
     expect(fit()).toMatchObject({ enabled: true, size: 11, clipped: false });
     expect(localStorage.getItem(preference)).toBeNull();
@@ -66,8 +115,8 @@ describe("local text fitting", () => {
     expect(stop).toHaveBeenCalledOnce();
     expect(observeGridFit).toHaveBeenCalledTimes(2);
     rerender({ session: "first" });
-    expect(fit()).toMatchObject({ enabled: false, size: 13, clipped: false });
-    expect(observeGridFit).toHaveBeenCalledTimes(2);
+    expect(fit()).toMatchObject({ enabled: false, size: 13, clipped: false, can_shrink: false });
+    expect(observeGridFit).toHaveBeenCalledTimes(3);
   });
 
   it("turns off fit only for the grid switched to automatic resize", () => {
@@ -82,20 +131,18 @@ describe("local text fitting", () => {
     expect(fit().enabled).toBe(false);
     rerender({ session: "first" });
     expect(fit().enabled).toBe(true);
-    expect(observeGridFit).toHaveBeenCalledTimes(3);
+    expect(observeGridFit).toHaveBeenCalledTimes(4);
     expect(localStorage.getItem(preference)).toBeNull();
   });
 
-  it("stops listening on toggle and unmount and ignores measurements from an earlier opt-in", () => {
-    const { fit, change, stop, unmount } = mount();
-    act(() => fit().toggle());
+  it("stops observing as soon as the visible session closes and ignores late measurements", () => {
+    const { fit, change, stop, rerender } = mount();
+    rerender({ session: "first", open: new Set(["second"]) });
+    expect(fit()).toBeUndefined();
     expect(stop).toHaveBeenCalledOnce();
-    expect(fit()).toMatchObject({ enabled: false, size: 13 });
-    act(() => fit().toggle());
+    rerender({ session: "first" });
     act(() => change({ size: 8, clipped: true }));
-    expect(fit()).toMatchObject({ enabled: true, size: 13, clipped: false });
-    unmount();
-    expect(stop).toHaveBeenCalledTimes(2);
+    expect(fit()).toMatchObject({ enabled: false, size: 13, clipped: false, can_shrink: false });
   });
 
   it("refits on shared grid changes and applies manual adjustments from the displayed size", () => {

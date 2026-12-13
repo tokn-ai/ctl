@@ -2832,6 +2832,7 @@ function TerminalWorkbench() {
           </main>
           <StatusBar
             on_resume={focus_visible_pane ?? (saved_tab && !utility_page ? focusSelectedTabTitle : undefined)}
+            grid_fit={grid_fit}
             folder_copy_result={folder_copy.result}
             details_ref={session_details}
             details_shortcut={shortcutLabel(COMMAND_IDS.sessionDetails)}

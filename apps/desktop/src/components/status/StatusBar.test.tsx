@@ -39,6 +39,59 @@ function setup(overrides: Partial<AttachmentViewState> = {}) {
   return { user, write, state, rerender, trigger, open };
 }
 
+it("offers fit for an oversized grid and keeps pointer activation in the terminal", async () => {
+  const { state, user, rerender } = setup();
+  const toggle = vi.fn();
+  const fit = { can_shrink: false, size: 13, clipped: false, enabled: false, toggle, adjust: vi.fn() };
+  const action = { name: "Fit text to window" };
+  rerender(<StatusBar state={state} grid_fit={fit} />);
+  expect(screen.queryByRole("button", action)).toBeNull();
+
+  const renderGrid = (enabled: boolean) => rerender(<>
+    <textarea aria-label="Terminal" />
+    <StatusBar state={state} grid_fit={{ ...fit, enabled, can_shrink: true, size: enabled ? 10 : 13 }} />
+  </>);
+  renderGrid(false);
+  const terminal = screen.getByRole("textbox");
+  terminal.focus();
+  const button = screen.getByRole("button", { ...action, pressed: false });
+  expect(button.textContent).toBe("Fit");
+  await user.click(button);
+  expect(toggle).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(terminal);
+  renderGrid(true);
+  expect(screen.getByRole("button", { ...action, pressed: true })).toBe(button);
+  expect(button.textContent).toContain("10 px");
+  expect(button.title).toContain("Use preferred text size");
+  await user.click(button);
+  expect(toggle).toHaveBeenCalledTimes(2);
+  expect(document.activeElement).toBe(terminal);
+  expect(fit.adjust).not.toHaveBeenCalled();
+});
+
+it("retains keyboard focus across fit changes until the user leaves the control", async () => {
+  const { state, user, rerender } = setup();
+  const toggle = vi.fn(), resume = vi.fn();
+  const fit = { can_shrink: true, size: 8, clipped: true, enabled: true, toggle, adjust: vi.fn() };
+  rerender(<StatusBar state={state} grid_fit={fit} on_resume={resume} />);
+  const folder = screen.getByRole("button", { name: "Copy folder path" });
+  const button = screen.getByRole("button", { name: "Fit text to window" });
+  expect(button.getAttribute("aria-description")).toContain("Minimum text size reached");
+  folder.focus();
+  await user.tab();
+  expect(document.activeElement).toBe(button);
+  await user.keyboard("{Enter}");
+  expect(toggle).toHaveBeenCalledOnce();
+  rerender(<StatusBar state={state} on_resume={resume}
+    grid_fit={{ ...fit, enabled: false, clipped: false, can_shrink: false, size: 13 }} />);
+  expect(document.activeElement).toBe(button);
+  await user.keyboard("{Escape}");
+  expect(resume).toHaveBeenCalledOnce();
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(folder);
+  expect(button.isConnected).toBe(false);
+});
+
 it("tabs through visible footer controls in both directions and lets focus leave at the ends", async () => {
   const user = userEvent.setup();
   render(<TerminalStatisticsProvider>

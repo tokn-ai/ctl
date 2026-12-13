@@ -219,6 +219,8 @@
   "layout.summary": "Layout · {summary}",
   "layout.text_size": "Local text size",
   "layout.fit_text": "Fit text to window",
+  "layout.fit_short": "Fit",
+  "layout.stop_fitting": "Use preferred text size",
   "layout.minimum_text_size": "Minimum text size reached. Scroll to see the rest.",
   "layout.dim_inactive_panes": "Dim text in inactive panes",
   "layout.text_size_px": "{size} px",

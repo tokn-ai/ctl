@@ -1050,8 +1050,10 @@ establishes their initial layout. Authoritative geometry changes update the
 active session's size in the sidebar immediately. Inactive rows refresh from
 the daemon when the session list is refreshed.
 
-For a **Fixed size** grid, choose **Layout → Fit text to window** to see
-more of the session in a small window. All panes shrink together down to
+When a **Fixed size** grid is too large, click **Fit** beside the pane size
+in the footer. The button shows the local text size while fit is on.
+Click it again to restore your preferred size. In very narrow windows,
+use **Layout → Fit text to window**. All panes shrink together down to
 8 px and grow back up to your preferred text size as space allows. If the
 grid still overflows, scroll to see the remaining cells. Each open tab remembers
 whether you enabled fit and measures the window again when you return.

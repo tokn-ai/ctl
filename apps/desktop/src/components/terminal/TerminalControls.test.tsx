@@ -83,7 +83,7 @@ describe("terminal toolbar resize controls", () => {
       const fit = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Fit text to window" });
       const layout = (enabled: boolean) => (
         <TerminalAppearanceProvider>
-          <TerminalControls {...actions} grid_fit={{ enabled, size: enabled ? 11 : 15, clipped: false, toggle, adjust }} />
+          <TerminalControls {...actions} grid_fit={{ enabled, can_shrink: true, size: enabled ? 11 : 15, clipped: false, toggle, adjust }} />
         </TerminalAppearanceProvider>
       );
       const view = render(layout(false));
@@ -107,7 +107,7 @@ describe("terminal toolbar resize controls", () => {
 
     it.each([[true, true], [true, false], [false, true], [false, false]])(
       "warns only when fitted text still clips (enabled %s, clipped %s)", (enabled, clipped) => {
-        const actions = { ...props(), grid_fit: { enabled, clipped, size: 8, toggle: vi.fn(), adjust: vi.fn() } };
+        const actions = { ...props(), grid_fit: { enabled, can_shrink: false, clipped, size: 8, toggle: vi.fn(), adjust: vi.fn() } };
         open(actions);
         const warning = screen.queryByText("Minimum text size reached. Scroll to see the rest.");
         expect(Boolean(warning)).toBe(enabled && clipped);

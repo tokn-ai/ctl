@@ -311,6 +311,22 @@
   background: var(--surface-3);
 }
 
+.status-bar .status-fit {
+  flex: none;
+  min-height: 22px;
+  gap: 5px;
+  color: var(--text);
+  background: var(--surface-2);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-fit[aria-pressed="true"] {
+  background: var(--selection);
+}
+
+.status-fit span { color: var(--muted); }
+
 .status-bar .control-popover-content > button {
   justify-content: flex-start;
   padding: 7px;
@@ -328,6 +344,7 @@
 }
 
 @container status-context (max-width: 225px) {
+  .status-bar .status-fit:not(:focus) { display: none; }
   .status-session-name:has(+ .status-session-location) { display: none; }
 }
 

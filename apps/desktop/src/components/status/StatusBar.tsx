@@ -1,7 +1,8 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { PaneStatus } from "../../features/terminal/useFocusedPane";
+import type { GridFitControl } from "../../features/terminal/useGridFit";
 import type { AttachmentViewState } from "../../lib/types";
-import { useEffect, useEffectEvent, useRef, type ReactNode, type Ref } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode, type Ref } from "react";
 import { targetLabel } from "../../features/targets/targets";
 import { ControlPopover, type ControlPopoverHandle } from "../ui/ControlPopover";
 import { tabThroughControls } from "../ui/controlFocus";
@@ -43,6 +44,25 @@ function StatusFolder({ folder }: { folder: StatusField }) {
   );
 }
 
+function FitButton({ fit }: { fit: GridFitControl }) {
+  const { t } = useLocale();
+  // Keep the keyboard target until blur if a resize makes the grid fit.
+  const [focused, setFocused] = useState(false);
+  if (!fit.enabled && !fit.can_shrink && !focused) return null;
+  const label = t("layout.fit_text");
+  const size = fit.enabled ? t("layout.text_size_px", { size: fit.size }) : undefined;
+  const description = [size, fit.clipped && t("layout.minimum_text_size")].filter(Boolean).join(" ");
+  const action = fit.enabled ? t("layout.stop_fitting") : label;
+  return (
+    <button type="button" className="status-fit" aria-label={label} aria-pressed={fit.enabled}
+      aria-description={description || undefined} title={description ? `${action}\n${description}` : action}
+      onMouseDown={(event) => { if (event.button === 0) event.preventDefault(); }}
+      onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onClick={fit.toggle}>
+      {t("layout.fit_short")}{size && <span>{size}</span>}
+    </button>
+  );
+}
+
 const folder_messages = {
   "status.copied": "status.folder_copied",
   "status.copy_failed": "status.folder_copy_failed",
@@ -58,6 +78,7 @@ interface StatusBarProps {
   on_resume?(): void;
   details_shortcut?: string;
   folder_copy_result?: CopyResult;
+  grid_fit?: GridFitControl;
   children?: ReactNode;
   show_terminal?: boolean;
   context_label?: string;
@@ -67,7 +88,7 @@ interface StatusBarProps {
 
 export function StatusBar({
   state, session_state, secondary, focused_terminal_id, details_ref, details_shortcut, on_resume, children, folder_copy_result,
-  show_terminal = true, context_label, focus_session_name, inert,
+  show_terminal = true, context_label, focus_session_name, grid_fit, inert,
 }: StatusBarProps) {
   const { t, locale } = useLocale();
   const groups = show_terminal ? createStatusGroups(state, locale, secondary, session_state) : null;
@@ -121,6 +142,7 @@ export function StatusBar({
             {groups.current_size.label}
           </span>
         )}
+        {groups && grid_fit && <FitButton fit={grid_fit} />}
       </div>
       <span className="status-menu-feedback" aria-live="polite" data-copied={folder_copy_result === "status.copied" || undefined}>
         {folder_copy_result && t(folder_messages[folder_copy_result])}

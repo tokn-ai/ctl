@@ -1,7 +1,8 @@
 import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { SessionListHeader, type SessionListActions } from "./SessionListHeader";
-import { handleSessionFilterKeys, navigableRows, SessionFilter } from "./SessionFilter";
+import { handleSessionFilterKeys, SessionFilter } from "./SessionFilter";
+import { navigableRows, pageRow } from "./sessionListNavigation";
 import { useSessionListScroll } from "./useSessionListScroll";
 import "./SessionListFrame.css";
 
@@ -37,6 +38,8 @@ function handleListKeys(event: KeyboardEvent<HTMLDivElement>, leave?: () => void
     const expand = key === "ArrowRight";
     if (expand !== expanded) target.click();
     else if (expand) next = navigableRows(group, ".session-select")[0];
+  } else if (heading && (key === "PageUp" || key === "PageDown")) {
+    next = pageRow(list, navigableRows(list, host_selector), target, key);
   } else if (heading && ["ArrowUp", "ArrowDown", "Home", "End"].includes(key)) {
     const hosts = navigableRows(list, host_selector);
     const index = hosts.indexOf(target);

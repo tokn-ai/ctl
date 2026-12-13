@@ -22,6 +22,28 @@ it("reads local retained output even without any configured or reachable hosts",
 
 const neighbor = { ...retainedArchive(["other output"]), name: "other shell" };
 
+it("pages through variable-height archive cards without opening them or taking keys from the filter", async () => {
+  const archives = [0, 1, 2, 3].map((index) => ({ ...retainedArchive([]), session_id: String(index) }));
+  mocks.request.mockResolvedValueOnce({ kind: "list", archives });
+  render(<ArchiveBrowser targets={[]} on_close={vi.fn()} />);
+  const filter = await screen.findByRole("searchbox");
+  const user = userEvent.setup();
+  expect(fireEvent.keyDown(filter, { key: "PageDown" })).toBe(true);
+  const list = screen.getByRole("navigation");
+  list.getBoundingClientRect = () => new DOMRect(0, 0, 200, 200);
+  const cards = within(list).getAllByRole("button");
+  const tops = [0, 72, 174, 246];
+  cards.forEach((card, index) => {
+    card.getBoundingClientRect = () => new DOMRect(0, tops[index] - list.scrollTop, 200, 72);
+  });
+  cards[0].focus();
+  await user.keyboard("{PageDown}");
+  expect(document.activeElement).toBe(cards[2]);
+  await user.keyboard("{PageUp}");
+  expect(document.activeElement).toBe(cards[0]);
+  expect(mocks.request).toHaveBeenCalledExactlyOnceWith({ kind: "list" });
+});
+
 async function filterArchives() {
   const release = { ...retainedArchive([]), name: "Release logs", host_key: "host:ci", archived_at_ms: Date.UTC(2025, 4, 8) };
   const others = Array.from({ length: 4 }, (_, index) => ({ ...retainedArchive(["hidden text"]), session_id: String(index) }));

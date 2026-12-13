@@ -1,6 +1,6 @@
 import type { KeyboardEvent, RefObject } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { availableControl } from "../ui/controlFocus";
+import { navigableRows, pageRow } from "./sessionListNavigation";
 import { Icon } from "../ui/Icon";
 import "./SessionFilter.css";
 
@@ -51,11 +51,6 @@ export function SessionFilter({ input_ref, list_id, label, query, auto_focus, di
   );
 }
 
-export function navigableRows(list: HTMLElement, selector: string) {
-  return [...list.querySelectorAll<HTMLElement>(selector)]
-    .filter((entry) => entry.tabIndex >= 0 && entry.getAttribute("aria-disabled") !== "true" && availableControl(entry));
-}
-
 interface Navigation {
   field: HTMLInputElement | null;
   list: HTMLElement | null;
@@ -86,6 +81,12 @@ export function handleSessionFilterKeys(event: KeyboardEvent<HTMLElement>, {
     event.preventDefault();
     event.stopPropagation();
     dismiss();
+    return;
+  }
+  if (row && (event.key === "PageUp" || event.key === "PageDown")) {
+    event.preventDefault();
+    event.stopPropagation();
+    pageRow(list, navigableRows(list, row_selector), target, event.key)?.focus({ preventScroll: prevent_scroll });
     return;
   }
   const boundary = row && (event.key === "Home" || event.key === "End");

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
-import { navigableRows } from "./SessionFilter";
+import { navigableRows } from "./sessionListNavigation";
 
 /** A task can finish or a session can disappear while browsing the list. */
 export function useSessionRowFocus() {

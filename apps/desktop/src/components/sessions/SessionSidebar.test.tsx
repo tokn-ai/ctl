@@ -923,6 +923,72 @@ describe("SessionSidebar", () => {
     expect(props.onSelect).toHaveBeenCalledExactlyOnceWith(session);
   });
 
+  it("pages by visible row positions below the sticky host heading without activating a session", async () => {
+    const user = userEvent.setup();
+    const tops = [34, 64, 110, 156, 186, 232, 278];
+    const sessions = tops.map((_, index) => ({ ...session, session_id: String(index), name: `Build ${index}` }));
+    const props = renderHostConnection(undefined, { sessions, selectedSessionKey: sessionKey(sessions[0]) });
+    const { list, place, pinHostHeader } = listGeometry(150);
+    pinHostHeader(screen.getByRole("region", { name: "local sessions" }), 34);
+    const rows = screen.getAllByRole("button", { name: /^Shell — Build / });
+    rows.forEach((row, index) => {
+      const height = (tops[index + 1] ?? 324) - tops[index];
+      place(row, tops[index], height);
+      place(row.closest(".session-row")!, tops[index], height);
+    });
+    rows[0].focus();
+    const top = rows[0].getBoundingClientRect().top;
+    await user.keyboard("{PageDown}");
+    expect(document.activeElement).toBe(rows[2]);
+    expect(list.scrollTop).toBe(76);
+    expect(rows[2].getBoundingClientRect().top).toBe(top);
+    for (const key of ["PageDown", "PageUp"]) {
+      for (const modifier of ["ctrlKey", "metaKey", "altKey", "shiftKey", "isComposing"]) {
+        expect(fireEvent.keyDown(rows[2], { key, [modifier]: true })).toBe(true);
+      }
+    }
+    expect(document.activeElement).toBe(rows[2]);
+    expect(list.scrollTop).toBe(76);
+    await user.keyboard("{PageUp}");
+    expect(document.activeElement).toBe(rows[0]);
+    expect(list.scrollTop).toBe(0);
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+  });
+
+  it("pages at least one available row past busy sessions and stops at a collapsed host", async () => {
+    const user = userEvent.setup();
+    const props = renderHostConnection(undefined, {
+      sessions: [session, secondSession, listedOnlySession, { ...session, target: remoteHost, name: "hidden" }],
+      interactiveTasks: [interactiveTask()], onSelectTask: vi.fn(),
+      closingSessionKeys: new Set([sessionKey(session)]), closingTabKeys: new Set([sessionKey(secondSession)]),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Build machine" }));
+    const { list, place, pinHostHeader } = listGeometry();
+    pinHostHeader(screen.getByRole("region", { name: "local sessions" }), 32);
+    const task = screen.getByRole("button", { name: "Dev server — interactive task" });
+    place(task.closest(".session-group")!.querySelector("h3")!, 0, 30);
+    const shells = screen.getAllByRole("button", { name: /^Shell — / });
+    [task, ...shells].forEach((row, index) => {
+      const top = [30, 112, 152, 192][index];
+      place(row, top);
+      place(row.closest(".session-row")!, top);
+    });
+    task.focus();
+    await user.keyboard("{PageDown}");
+    expect(document.activeElement).toBe(shells[2]);
+    await user.keyboard("{PageDown}");
+    expect(document.activeElement).toBe(shells[2]);
+    await user.keyboard("{PageUp}");
+    expect(document.activeElement).toBe(task);
+    await user.keyboard("{PageUp}");
+    expect(document.activeElement).toBe(task);
+    expect(list.scrollTop).toBe(0);
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(props.onSelectTask).not.toHaveBeenCalled();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+  });
+
   it("opens search from a row and returns to the same session after filtering it out", async () => {
     const user = userEvent.setup();
     const remote = { ...session, target: remoteHost };

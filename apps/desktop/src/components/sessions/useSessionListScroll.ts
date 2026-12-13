@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
+import { rowViewport } from "./sessionListNavigation";
 
 interface Options {
   query: string;
@@ -9,12 +10,9 @@ interface Options {
 /** Scroll just the list. A hidden viewport needs another attempt when shown. */
 function revealRow(list: HTMLElement, row: HTMLElement | null) {
   if (!row) return true;
-  const bounds = list.getBoundingClientRect();
+  const { bounds, box, start } = rowViewport(list, row);
   if (!bounds.height) return false;
-  const { top, bottom, height } = row.getBoundingClientRect();
-  const heading = row.closest(".session-group")?.firstElementChild;
-  const inset = heading && heading !== row ? heading.getBoundingClientRect().height : 0;
-  const start = bounds.top + (height + inset <= bounds.height ? inset : 0);
+  const { top, bottom, height } = box;
   if (top < start || height > bounds.height) {
     list.scrollTop += Math.floor(top - start);
   } else if (bottom > bounds.bottom) {

@@ -99,7 +99,9 @@ export function useDividerDrag(options: DividerDragOptions) {
   useEffect(() => {
     const blur = () => cancel_ref.current();
     const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || !drag.current) return;
+      // Only an active pointer drag captures Escape globally. While a resize
+      // reply is pending the focused control still owns its Escape key.
+      if (event.key !== "Escape" || drag.current?.pointer_id == null) return;
       event.preventDefault();
       event.stopPropagation();
       cancel_ref.current();

@@ -598,7 +598,10 @@ describe("divider ownership through live attachments", () => {
     fireEvent.pointerDown(handle, { pointerId: 1, button: 0, clientX: 324, clientY: 100 });
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 364, clientY: 100 });
     fireEvent.pointerUp(handle, { pointerId: 1, clientX: 364, clientY: 100 });
-    expect(screen.getByRole("alert").textContent).toBe("Take resize control to resize panes.");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(handle.getAttribute("aria-description")).toBe(held
+      ? "The current owner must release resize control first."
+      : "Layout → Take resize control");
     expect(captured.has(handle)).toBe(false);
     expect(screen.getByTestId("divider-busy").textContent).toBe("false");
     expect(actions.owner!.state).toMatchObject({ phase: "attached", attachment_id: owner_id,

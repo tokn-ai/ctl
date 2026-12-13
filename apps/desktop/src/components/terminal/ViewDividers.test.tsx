@@ -499,6 +499,21 @@ describe("GUI divider dragging", () => {
     expect(resize).not.toHaveBeenCalled();
   });
 
+  it("returns to the terminal before a keyboard resize reply and still applies it once", async () => {
+    render(<Fixture />);
+    const handle = screen.getByRole("separator");
+    handle.focus();
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(resize).toHaveBeenCalledOnce();
+    fireEvent.keyDown(handle, { key: "Escape" });
+    expect(resume).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("busy").textContent).toBe("true");
+    await acknowledge(resized(41));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(resized(41));
+    expect(resume).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("busy").textContent).toBe("false");
+  });
+
   it("supports keyboard adjustment of a focused separator and confirms minimum no-ops", async () => {
     render(<Fixture />);
     const handle = screen.getByRole("separator");

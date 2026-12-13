@@ -805,7 +805,11 @@ the nearer center wins, then the upper or left pane. The spatial pane picker
 uses the same directions. For a single keystroke, assign **Focus pane to the
 left**, **Focus pane to the right**, **Focus pane above**, or **Focus pane
 below** in Keyboard shortcuts. These commands have no default binding and
-work locally in a visible split, even while disconnected.
+work locally in a visible split, even while disconnected. If a process
+exits, use **Ctrl+B** then **Q** to pick a pane or **L** to return to the
+previous one. The picker marks the current pane and highlights the number
+that **Enter** will select. You can keep the final output open while you
+work in another pane. Dismiss the exited pane before changing the layout.
 In **Pane actions**, use Up and Down to move between available actions or
 Home and End to jump to either end. In **Pane actions**, **Session details**,
 **Terminal statistics**, and **Layout**, Escape returns to the active pane after

@@ -5,19 +5,41 @@ import { PanePicker } from "./PanePicker";
 
 afterEach(cleanup);
 
-function picker(count: number) {
+function picker(count: number, exited?: ReadonlySet<string>) {
   const panes = Array.from({ length: count }, (_, index) => ({
     terminal_id: `term-${index + 1}`, left: index * 11, top: 0, width: 10, height: 20, visible: true,
   }));
   const select = vi.fn();
   const cancel = vi.fn();
-  render(<PanePicker panes={panes} names={new Map()} focused="term-2" viewport={null}
+  render(<PanePicker panes={panes} names={new Map()} focused="term-2" viewport={null} exited={exited}
     cell={{ width: 8, height: 16 }} on_select={select} on_cancel={cancel} />);
   const press = (key: string, extra?: KeyboardEventInit) => fireEvent.keyDown(document.activeElement!, { key, ...extra });
   return { select, cancel, press };
 }
 
 describe("numbered pane list", () => {
+  it.each(["1", "Enter"])("keeps held %s out of the selected terminal", (key) => {
+    const { press, select } = picker(2);
+    press(key);
+    expect(select).toHaveBeenCalledOnce();
+    cleanup();
+    const { getByRole } = render(<textarea />);
+    const input = getByRole("textbox");
+    expect(fireEvent.keyDown(input, { key, repeat: true })).toBe(false);
+    fireEvent.keyUp(input, { key });
+    expect(fireEvent.keyDown(input, { key, repeat: true })).toBe(true);
+  });
+
+  it("identifies exited panes independently of the arrow highlight and the current pane", () => {
+    const { press, select } = picker(3, new Set(["term-1"]));
+    const retained = screen.getByRole("button", { name: /Pane 1.*Exited/ });
+    press("ArrowUp");
+    expect(document.activeElement).toBe(retained);
+    expect(screen.getByRole("button", { current: true }).textContent).toContain("Pane 2");
+    press("Enter");
+    expect(select).toHaveBeenCalledExactlyOnceWith("term-1");
+  });
+
   it("keeps the current pane marked as the keyboard highlight moves", () => {
     const { press, select } = picker(3);
     const buttons = screen.getAllByRole("button", { name: /Pane \d/ });

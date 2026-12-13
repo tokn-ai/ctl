@@ -261,6 +261,7 @@
   "pane.select_hint": "按数字键或点击窗格",
   "pane.select_number": "按回车键选择窗格 {number}，或继续输入",
   "pane.current": "当前",
+  "pane.picker_exited": "已退出",
   "pane.number": "窗格 {index}",
   "pane.number_of": "第 {index, number} 个窗格，共 {count, number} 个",
   "pane.close_failed": "无法关闭窗格",

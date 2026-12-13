@@ -705,6 +705,26 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.detach).not.toHaveBeenCalled();
   });
 
+  it("returns to retained output from the footer and selected tab without reconnecting", async () => {
+    const user = userEvent.setup();
+    newTabWorkspace();
+    Object.assign(attachment.state, { phase: "ended", message: "Process exited" });
+    render(<TerminalPage />);
+    const tab = await screen.findByRole("tab", { name: "source on local", selected: true });
+    const pane = screen.getByText("Terminal renderer").closest(".view-pane");
+    const close = within(screen.getByLabelText("Workspace status")).getByRole("button", { name: "Close" });
+    const connections = attachment.connect.mock.calls.length;
+    close.focus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(pane));
+    await user.click(tab);
+    await waitFor(() => expect(document.activeElement).toBe(pane));
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.reconnect).not.toHaveBeenCalled();
+    expect(attachment.detach).not.toHaveBeenCalled();
+    expect(attachment.handleInput).not.toHaveBeenCalled();
+  });
+
   it("opens Session details from Commands without copying and returns Escape to the pane", async () => {
     const user = userEvent.setup();
     const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);

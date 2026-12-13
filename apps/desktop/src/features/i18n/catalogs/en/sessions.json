@@ -261,6 +261,7 @@
   "pane.select_hint": "Press a number or click a pane",
   "pane.select_number": "Press Enter for pane {number} or keep typing",
   "pane.current": "Current",
+  "pane.picker_exited": "Exited",
   "pane.number": "Pane {index}",
   "pane.number_of": "Pane {index, number} of {count, number}",
   "pane.close_failed": "Could not close pane",

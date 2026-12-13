@@ -9,6 +9,8 @@ interface Props {
   mode: PrefixMode;
   keymap: ReturnType<typeof resolvePrefix>;
   multiple: boolean;
+  navigation_only?: boolean;
+  exited?: boolean;
 }
 
 const directions = ["left", "right", "up", "down"];
@@ -23,7 +25,7 @@ function Hint({ stroke, label }: { stroke: string; label: string }) {
   return <span className="prefix-hint"><kbd>{stroke}</kbd> {label}</span>;
 }
 
-export function TerminalPrefixHints({ mode, keymap: { label, bindings }, multiple }: Props) {
+export function TerminalPrefixHints({ mode, keymap: { label, bindings }, multiple, navigation_only, exited }: Props) {
   const { t, locale } = useLocale();
   const moving = mode === "move";
   const compact = mode === "prefix";
@@ -35,7 +37,9 @@ export function TerminalPrefixHints({ mode, keymap: { label, bindings }, multipl
   }));
   const focus_arrows = grouped.some((group) => group.title === "pane.focus_keys");
   const quick_navigation = focus_arrows ? "pane.focus_left" : "pane.select";
-  const quick_actions = new Set(["pane.split_right", "pane.split_below", multiple ? quick_navigation : "tab.new_shell_here"]);
+  const quick_actions = new Set(navigation_only && multiple
+    ? [quick_navigation, "pane.select", "pane.previous"]
+    : ["pane.split_right", "pane.split_below", multiple ? quick_navigation : "tab.new_shell_here"]);
   const shortcuts = PREFIX_ACTIONS.map((action) => {
     const { id } = action;
     const stroke = bindings.get(id);
@@ -56,9 +60,9 @@ export function TerminalPrefixHints({ mode, keymap: { label, bindings }, multipl
     <div className="prefix-hint-keys">{shortcuts}</div>
     {!moving && <div className="prefix-hint-options">
       <Hint stroke="?" label={t(compact ? "pane.all_keys" : "pane.fewer_keys")} />
-      {compact && <Hint stroke="Esc" label={t("dialog.cancel")} />}
+      {(compact || exited) && <Hint stroke="Esc" label={t("dialog.cancel")} />}
     </div>}
-    {!compact && <span className="prefix-hint-end">
+    {!compact && !exited && <span className="prefix-hint-end">
       {moving ? t("pane.move_finished") : t("pane.prefix_hint", { key: label })}
     </span>}
   </div>;

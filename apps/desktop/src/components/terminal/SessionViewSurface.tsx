@@ -31,7 +31,7 @@ import { PaneTerminationDialog, type PaneTerminationControl } from "./PaneTermin
 import { Icon } from "../ui/Icon";
 import { focusMovedFrom } from "../ui/controlFocus";
 import { TerminalSurface } from "./TerminalSurface";
-import { suppressDismissEnterRepeats } from "./dismissEnter";
+import { suppressPaneKeyRepeats } from "./paneKeyRelease";
 import { TerminalFind } from "./TerminalFind";
 import { PaneOverlays } from "./PaneOverlays";
 import { observePaneClipping, observePaneResize, revealPaneOutput } from "./paneViewport";
@@ -469,7 +469,9 @@ export function SessionViewSurface({
       }
     }
   }
-  const focused_ended = ended_ids.has(focused ?? "") || (focused === primary_id && primary_ended.current);
+  const retained_ids = primary_ended.current && primary_id ? new Set(ended_ids).add(primary_id) : ended_ids;
+  const focused_ended = focused ? retained_ids.has(focused) : primary_ended.current;
+  const layout_live = connected && !primary_ended.current && !ended_ids.size;
   // A cached split can still be painted while the selected tab reconnects.
   // Wait for its own layout before using a pane's shell state.
   const layout_ready = view
@@ -481,7 +483,7 @@ export function SessionViewSurface({
   const split_visible = pane_visible && key === selected_key && !active_zoom && !takeover_id && panes.length > 1;
   // Keep numbers stable across resizes. A changed pane order invalidates the
   // choice, even when the server keeps the same view identifier.
-  const can_navigate = split_visible && !!focused && !primary_ended.current && !ended_ids.size;
+  const can_navigate = split_visible && !!focused;
   const neighbors = useMemo(() => focus_directions.map(({ id, direction }) => ({
     id, direction, target: focused && panes.length > 1 ? adjacentPane(panes, focused, direction) : undefined,
   })), [panes, focused]);
@@ -489,7 +491,8 @@ export function SessionViewSurface({
   const can_previous = can_navigate && !!previous_id;
   const pending = pane_termination?.pending;
   const ordered = can_select || pending ? [...panes].sort((a, b) => a.top - b.top || a.left - b.left) : [];
-  const picker_origin = can_select ? JSON.stringify([key, current_view?.view_id, ordered.map((pane) => pane.terminal_id)]) : null;
+  const picker_origin = can_select ? JSON.stringify([key, current_view?.view_id,
+    ordered.map(({ terminal_id }) => [terminal_id, retained_ids.has(terminal_id)])]) : null;
   const open_picker = useRef<() => void>(() => {});
   open_picker.current = () => {
     if (picker_origin && !pane_picker?.origin) pane_picker?.show(picker_origin);
@@ -498,14 +501,14 @@ export function SessionViewSurface({
     if (pane_picker?.origin && pane_picker.origin !== picker_origin) pane_picker.dismiss();
   }, [pane_picker, picker_origin]);
   const picker = pane_picker && picker_origin && pane_picker.origin === picker_origin && current_view && focused &&
-    <PanePicker panes={ordered} focused={focused} viewport={viewport} cell={cell}
+    <PanePicker panes={ordered} focused={focused} viewport={viewport} cell={cell} exited={retained_ids}
       names={new Map(current_view.terminals.map((terminal) => [terminal.terminal_id, terminal.name]))}
       on_cancel={() => pane_picker.dismiss({ session_key: key, active_pane: true })}
       on_select={(terminal_id) => {
         if (view_ref.current !== current_view) { pane_picker.dismiss(); return; }
         pane_picker.dismiss(terminal_id === focused ? { session_key: key, active_pane: true } : { session_key: key, terminal_id });
       }} />;
-  const can_split = connected && Boolean(current_view && focused) && !busy && ended_ids.size === 0 && !primary_ended.current;
+  const can_split = layout_live && Boolean(current_view && focused) && !busy;
   // A cached view can still be visible during a tab change or reconnection.
   // The daemon accepts a terminal ID alone, so never retarget an open prompt.
   const can_terminate = can_split && pane_visible && layout_ready && key === selected_key &&
@@ -558,7 +561,7 @@ export function SessionViewSurface({
     schedulePaneFocus();
     await changeZoom(active_zoom ? null : focused);
   };
-  const can_resize = connected && panes.length > 1 && Boolean(focused) && (!busy || resize_worker.current !== null) && ended_ids.size === 0 && !primary_ended.current;
+  const can_resize = layout_live && panes.length > 1 && Boolean(focused) && (!busy || resize_worker.current !== null);
   const resize_focused = useRef<(direction: ResizeDirection, amount: number) => void>(() => {});
   resize_focused.current = (direction, amount) => {
     if (!can_resize || !focused || !session || busy_ref.current && !resize_worker.current) return;
@@ -597,7 +600,7 @@ export function SessionViewSurface({
     })();
   };
   const split_focus = useSplitFocus(key, view, focused,
-    pane_visible && key === selected_key && input_enabled && connected && !takeover_id && !focused_ended && !ended_ids.size,
+    pane_visible && key === selected_key && input_enabled && layout_live && !takeover_id,
     focus_request);
   const split_focused = useRef<(axis: "horizontal" | "vertical") => Promise<void>>(async () => {});
   split_focused.current = async (axis) => {
@@ -662,12 +665,24 @@ export function SessionViewSurface({
   }, [on_pane_commands, can_find, can_jump, can_split, can_select, can_previous, can_navigate, neighbors, can_resize, owns_layout, control_hint, can_zoom, zoom_hint, zoom_title, locale]);
   useEffect(() => () => on_pane_commands?.([]), [on_pane_commands]);
   const prefix_map = resolvePrefix(prefix_settings?.document ?? { schema_version: 1, overrides: [], prefix: { key: null, bindings: [] } }, prefix_settings?.bindings ?? new Map(), prefix_settings?.platform ?? "other");
+  // Only local actions can target a retained grid. Filter before dispatch so
+  // the key guide and move mode use the same bindings as the interpreter.
+  if (!layout_live) {
+    for (const id of prefix_map.bindings.keys()) {
+      if (!id.startsWith("pane.")) continue;
+      if (id === "pane.select" && can_select || id === "pane.previous" && can_previous ||
+          id.startsWith("pane.focus_") && can_navigate) continue;
+      prefix_map.bindings.delete(id);
+    }
+  }
+  if (focused_ended) prefix_map.bindings.delete("tab.new_shell_here");
   const prefix = useTerminalPrefix({
-    enabled: input_enabled && shortcuts_enabled && Boolean(current_view) && !focused_ended,
+    enabled: input_enabled && shortcuts_enabled && Boolean(current_view) && (!focused_ended || can_navigate),
     context: `${key}:${focused ?? ""}`,
     repeat_context: key,
     keymap: prefix_map,
     on_input: (data) => {
+      if (focused_ended) return;
       if (focused === primary_id) handlePrimaryInput(data);
       else if (focused) pane_inputs.current.get(focused)?.(data);
     },
@@ -675,9 +690,10 @@ export function SessionViewSurface({
       if (!focused || !current_view) return;
       if (action === "pane.select") return open_picker.current();
       if (action === "pane.previous") return focus_previous.current();
-      // Pane focus is local. Mutating the shared layout still needs a live
-      // connection; offline navigation must not issue remote commands.
-      if (!connected && action.startsWith("pane.") && (!action.startsWith("pane.focus_") || active_zoom)) return;
+      if (action.startsWith("pane.focus_") && !active_zoom) {
+        return focus_neighbor.current(action.slice("pane.focus_".length) as ResizeDirection);
+      }
+      if (!layout_live && action.startsWith("pane.")) return;
       if (action.startsWith("pane.resize_")) {
         const direction = action.slice("pane.resize_".length).replace(/_large$/, "") as ResizeDirection;
         resize_focused.current(direction, action.endsWith("_large") ? 5 : 1);
@@ -781,7 +797,8 @@ export function SessionViewSurface({
         void mutate({ kind: "kill_terminal", terminal_id: pending.terminal_id });
       }}
     />}
-    {prefix.mode && <TerminalPrefixHints mode={prefix.mode} keymap={prefix_map} multiple={panes.length > 1} />}
+    {prefix.mode && <TerminalPrefixHints mode={prefix.mode} keymap={prefix_map} multiple={panes.length > 1}
+      navigation_only={!layout_live} exited={focused_ended} />}
     {error && connected ? <SessionBanner severity="error" title={t("pane.refresh_failed")} message={formatText(error)} action={{ label: t("pane.retry_layout"), disabled: busy, on_click: () => setRefreshAttempt((attempt) => attempt + 1) }} /> : null}
     {controls_container ? createPortal(pane_controls, controls_container) : controls_container === undefined ? pane_controls : null}
     <div className="view-viewport" ref={setViewport}>
@@ -790,7 +807,7 @@ export function SessionViewSurface({
       style={current_view ? { width: current_view.canvas_size.columns * cell.width, height: current_view.canvas_size.rows * cell.height } : session ? { width: session.terminal_size.columns * cell.width, height: session.terminal_size.rows * cell.height } : { width: "100%", height: "100%" }}>
       <ViewDividers session={session} view={current_view} cell={cell}
         on_resume={() => schedulePaneFocus()}
-        enabled={connected && !active_zoom && !primary_ended.current && !ended_ids.size && input_enabled}
+        enabled={layout_live && !active_zoom && input_enabled}
         current_view={() => view_ref.current}
         can_begin={() => !busy_ref.current}
         on_busy={(next) => { busy_ref.current = next; setBusy(next); if (next) { ++sequence.current; prefix.cancel(); } }}
@@ -855,7 +872,7 @@ function PaneExit({ reason, on_dismiss }: { reason: DisplayText; on_dismiss(): v
       onKeyDown={(event) => {
         if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
         if (event.repeat) event.preventDefault();
-        else suppressDismissEnterRepeats();
+        else suppressPaneKeyRepeats(event);
       }}>
       {t("session.close")}<span aria-hidden="true">↵</span>
     </button>

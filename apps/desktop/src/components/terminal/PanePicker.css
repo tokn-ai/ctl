@@ -67,10 +67,7 @@
   background: #0e111538;
   border-radius: 0;
 }
-.pane-picker .pane-picker-option:is(:focus, :hover) {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
-  box-shadow: inset 0 0 0 2px var(--accent-strong);
-}
+.pane-picker.is-list .pane-picker-option:is(:focus, :hover) { background: var(--selection); }
 .pane-picker-badge {
   display: flex;
   gap: 12px;
@@ -98,7 +95,18 @@
   background: var(--surface-3);
   font: 600 19px ui-monospace, monospace;
 }
-.pane-picker-option:is(:focus, :hover) kbd { background: var(--accent-strong); color: var(--surface-0); }
+.pane-picker.is-spatial .pane-picker-option:is(:focus, :hover) .pane-picker-badge {
+  background: var(--selection);
+}
+.pane-picker .pane-picker-option:focus kbd {
+  background: var(--text);
+  color: var(--surface-0);
+  border-color: transparent;
+  box-shadow: none;
+}
+@media (forced-colors: active) {
+  .pane-picker-option:focus .pane-picker-badge { outline: 2px solid Highlight; }
+}
 .pane-picker-details { display: grid; min-width: 0; gap: 4px; }
 .pane-picker-details strong, .pane-picker-details small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pane-picker-details strong { font-size: 13px; font-weight: 550; }

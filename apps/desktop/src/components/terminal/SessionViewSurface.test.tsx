@@ -644,6 +644,66 @@ describe("local pane selection", () => {
     expect(mocks.detach).not.toHaveBeenCalled();
   });
 
+  it.each(["primary", "secondary"])("navigates both ways across an exited %s pane without changing the shared layout", async (ended) => {
+    mocks.request.mockResolvedValue(split);
+    const { on_pane_commands, previous } = trackPreviousPane();
+    const command = (id: string) => on_pane_commands.mock.lastCall![0].find((item) => item.id === id)!;
+    const actions = { ...props(), on_pane_commands, on_dismiss: vi.fn(),
+      prefix_settings: { document: { schema_version: 1 as const, overrides: [] }, bindings: new Map(), platform: "other" as const } };
+    const mounted = render(<PickerSurface {...actions} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [first, second] = screen.getAllByLabelText("Terminal input");
+    const [retained, live] = ended === "primary" ? [first, second] : [second, first];
+    const toward = ended === "primary" ? "ArrowLeft" : "ArrowRight";
+    const away = ended === "primary" ? "ArrowRight" : "ArrowLeft";
+    if (ended === "secondary") {
+      mocks.attachment_state = { ...initialAttachmentState(), session: { ...session, terminal_id: "b" }, phase: "ended" };
+    }
+    mounted.rerender(<PickerSurface {...actions} phase={ended === "primary" ? "ended" : "attached"} />);
+    act(() => live.focus());
+    mocks.request.mockClear();
+    const prefix = { key: "b", code: "KeyB", ctrlKey: true };
+    function press(input: HTMLElement, stroke: KeyboardEventInit) {
+      fireEvent.keyDown(input, prefix);
+      fireEvent.keyDown(input, stroke);
+    }
+    function tryLayoutChanges(input: HTMLElement, direction: string) {
+      press(input, { key: "m", code: "KeyM" });
+      fireEvent.keyDown(input, { key: direction, code: direction });
+      fireEvent.keyDown(input, { key: "Escape", code: "Escape" });
+      press(input, { key: "!", code: "Digit1", shiftKey: true });
+      press(input, { key: "z", code: "KeyZ" });
+      press(input, { key: direction, code: direction, ctrlKey: true });
+      press(input, { key: "v", code: "KeyV" });
+    }
+    press(live, { key: toward, code: toward });
+    await waitFor(() => expect(document.activeElement).toBe(retained));
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    expect(previous().enabled).toBe(true);
+    expect(command("pane.zoom").enabled).toBe(false);
+    tryLayoutChanges(retained, away);
+    press(retained, prefix);
+    press(retained, { key: "l", code: "KeyL" });
+    await waitFor(() => expect(document.activeElement).toBe(live));
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    const direct = command(ended === "primary" ? COMMAND_IDS.focusPaneLeft : COMMAND_IDS.focusPaneRight);
+    expect(direct.enabled).toBe(true);
+    act(() => { void direct.run(); });
+    await waitFor(() => expect(document.activeElement).toBe(retained));
+    press(retained, { key: away, code: away });
+    await waitFor(() => expect(document.activeElement).toBe(live));
+
+    // Even the resize owner must not edit the retained layout via prefix shortcuts.
+    tryLayoutChanges(live, toward);
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(mocks.resize).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(actions.onInput).not.toHaveBeenCalled();
+    expect(actions.on_dismiss).not.toHaveBeenCalled();
+    expect(mocks.detach).not.toHaveBeenCalled();
+  });
+
   function mountPicker(view = split) {
     mocks.request.mockResolvedValue(view);
     const actions = { ...props(), on_view: vi.fn() };
@@ -711,11 +771,18 @@ describe("local pane selection", () => {
     const view = change === "zoom" ? { ...split, revision: "2", zoomed_terminal_id: "a" } : { ...initial, revision: "2" };
     act(() => publishSessionView({ session, attachment_id: "primary-owner", view }));
     await waitFor(() => expect(dialog.isConnected).toBe(false));
-    expect(select()?.enabled).toBe(false);
-    const first = screen.getAllByLabelText("Terminal input")[0];
+    expect(select()?.enabled).toBe(change === "removal");
+    const [first, second] = screen.getAllByLabelText("Terminal input");
     act(() => first.focus());
     fireEvent.keyDown(first, { key: "b", code: "KeyB", ctrlKey: true });
     expect(screen.getByText("Ctrl+B", { selector: "strong" })).toBeTruthy();
+    if (change === "removal") {
+      fireEvent.keyDown(first, { key: "q", code: "KeyQ" });
+      const reopened = await screen.findByRole("dialog", { name: "Select pane" });
+      fireEvent.keyDown(reopened, { key: "2", code: "Digit2" });
+      await waitFor(() => expect(document.activeElement).toBe(second));
+      expect(reopened.isConnected).toBe(false);
+    }
     expect(mocks.zoom).not.toHaveBeenCalled();
     expect(mocks.detach).not.toHaveBeenCalled();
   });

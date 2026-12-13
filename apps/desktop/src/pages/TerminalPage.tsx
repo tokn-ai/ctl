@@ -2377,12 +2377,12 @@ function TerminalWorkbench() {
 
   // A task tab and the terminal it owns have different keys. Explicit
   // selection can also reveal the pane underneath About or Credentials.
-  const resume_attached_pane = attachment.state.phase === "attached" &&
+  const resume_current_pane = (attachment.state.phase === "attached" || attachment.state.phase === "ended") &&
     attachedSessionKey && attachedSessionKey === attachment.selected_session_key &&
     (attachedSessionKey === activeTabKey || interactive_task_tab_keys.get(attachedSessionKey) === activeTabKey)
     ? () => setPaneFocusRequest({ session_key: attachedSessionKey, active_pane: true })
     : undefined;
-  const focus_visible_pane = show_terminal ? resume_attached_pane : undefined;
+  const focus_visible_pane = show_terminal ? resume_current_pane : undefined;
 
   function selectShellTab(session: SessionSummary) {
     const key = sessionKey(session);
@@ -2397,9 +2397,9 @@ function TerminalWorkbench() {
       focusSelectedWorkspaceTab();
       return;
     }
-    if (key === activeTabKey && resume_attached_pane && observed_session &&
+    if (key === activeTabKey && resume_current_pane && observed_session &&
       sameSshEndpoint(observed_session.target, session.target)) {
-      return resume_attached_pane();
+      return resume_current_pane();
     }
     return activateTab(session, { exact_session_id: true });
   }
@@ -2413,7 +2413,7 @@ function TerminalWorkbench() {
     if (!canChangeWorkspaceTabs() || isClosingTab(key)) return;
     browsed_task_key.current = null;
     setUtilityPage(null);
-    if (key === activeTabKey) return resume_attached_pane?.();
+    if (key === activeTabKey) return resume_current_pane?.();
     const task = managedTaskFor(taskWorkspace.tasks, tab);
     if (task) taskWorkspace.openTask(task);
     else taskWorkspace.open(tab);

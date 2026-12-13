@@ -13,7 +13,7 @@ import { useFilePreview } from "../../features/files/FilePreview";
 import { Icon } from "../ui/Icon";
 import "./TerminalSurface.css";
 import { SessionConnectionBanner } from "./SessionBanner";
-import { suppressDismissEnterRepeats } from "./dismissEnter";
+import { suppressPaneKeyRepeats } from "./paneKeyRelease";
 
 const INITIAL_SIZE: TerminalSize = {
   columns: 80,
@@ -212,7 +212,7 @@ export function TerminalSurface({
         event.preventDefault();
         if (!interaction_enabled || inactivePane(event.target)) return;
         if (event.key === "Enter" && !event.repeat && !event.shiftKey && on_dismiss) {
-          suppressDismissEnterRepeats();
+          suppressPaneKeyRepeats(event);
           on_dismiss();
         } else if (!event.shiftKey || event.key === "PageUp" || event.key === "PageDown") {
           renderer_ref.current?.scrollRetainedOutput(event.key);

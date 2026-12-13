@@ -7,6 +7,7 @@ import type { PaneFocusRequest } from "../../features/terminal/terminalLocation"
 import { adjacentPane, type PaneRect } from "../../features/terminal/viewLayout";
 import { QuickInputFrame } from "../commands/QuickInputFrame";
 import { Icon } from "../ui/Icon";
+import { suppressPaneKeyRepeats } from "./paneKeyRelease";
 import "./PanePicker.css";
 
 export interface PanePickerControl {
@@ -18,6 +19,7 @@ export interface PanePickerControl {
 interface Props {
   panes: readonly PaneRect[];
   names: ReadonlyMap<string, string>;
+  exited?: ReadonlySet<string>;
   focused: string;
   viewport: HTMLElement | null;
   cell: { width: number; height: number };
@@ -55,7 +57,7 @@ function usePaneBounds(viewport: HTMLElement | null, panes: readonly PaneRect[],
   return boxes.every(({ width, height }) => width >= 136 && height >= 94) ? boxes : null;
 }
 
-export function PanePicker({ panes, names, focused, viewport, cell, on_select, on_cancel }: Props) {
+export function PanePicker({ panes, names, exited, focused, viewport, cell, on_select, on_cancel }: Props) {
   const { t } = useLocale();
   const title = t("pane.select");
   const boxes = usePaneBounds(viewport, panes, cell);
@@ -90,8 +92,13 @@ export function PanePicker({ panes, names, focused, viewport, cell, on_select, o
           if (!number || number > panes.length) return;
           const target = panes[number - 1].terminal_id;
           // For 10+ panes, Enter confirms a number that is also a prefix.
-          if (number * 10 > panes.length) select(target);
-          else { focus(target); setDigits(String(number)); }
+          if (number * 10 > panes.length) {
+            suppressPaneKeyRepeats(event);
+            select(target);
+          } else {
+            focus(target);
+            setDigits(String(number));
+          }
         } else if (key === "Backspace") {
           event.preventDefault();
           const next = digits.slice(0, -1);
@@ -108,6 +115,7 @@ export function PanePicker({ panes, names, focused, viewport, cell, on_select, o
           setDigits("");
         } else if (key === "Enter" && event.target instanceof HTMLElement && !event.target.closest(".pane-picker-close")) {
           event.preventDefault();
+          suppressPaneKeyRepeats(event);
           select(highlight);
         }
       }}>
@@ -135,7 +143,9 @@ export function PanePicker({ panes, names, focused, viewport, cell, on_select, o
               <kbd>{index + 1}</kbd>
               <span className="pane-picker-details">
                 <strong dir="auto">{label}</strong>
-                <small>{current && <span>{t("pane.current")} · </span>}{width} × {height}</small>
+                <small>{exited?.has(terminal_id) ? t("pane.picker_exited") : `${width} × ${height}`}
+                  {current && <span> · {t("pane.current")}</span>}
+                </small>
               </span>
             </span>
           </button>;

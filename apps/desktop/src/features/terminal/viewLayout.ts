@@ -68,19 +68,29 @@ export function viewDividers(layout: ViewLayout, panes: readonly PaneRect[]) {
 }
 
 export function adjacentPane(panes: readonly PaneRect[], terminal_id: string, direction: string): string | undefined {
-  const origin = panes.find((pane) => pane.terminal_id === terminal_id);
+  const origin = panes.find((pane) => pane.terminal_id === terminal_id && pane.visible);
   if (!origin) return;
   const horizontal = direction === "left" || direction === "right";
-  const forward = direction === "right" || direction === "down" ? 1 : -1;
-  const x = origin.left + origin.width / 2;
-  const y = origin.top + origin.height / 2;
-  return panes.filter((pane) => pane.visible && pane.terminal_id !== terminal_id)
-    .map((pane) => {
-      const dx = pane.left + pane.width / 2 - x;
-      const dy = pane.top + pane.height / 2 - y;
-      return { id: pane.terminal_id, distance: (horizontal ? dx : dy) * forward, cross: Math.abs(horizontal ? dy : dx) };
-    }).filter((candidate) => candidate.distance > 0.01)
-    .sort((a, b) => a.cross - b.cross || a.distance - b.distance)[0]?.id;
+  const forward = direction === "right" || direction === "down";
+  const axis = horizontal ? "left" : "top";
+  const size = horizontal ? "width" : "height";
+  const cross = horizontal ? "top" : "left";
+  const span = horizontal ? "height" : "width";
+  const start = origin[cross];
+  const end = start + origin[span];
+
+  // Cross the nearest facing edge. An aligned center can be several panes
+  // away, and panes touching only at a corner are never neighbors.
+  return panes.flatMap((pane) => {
+    if (!pane.visible || pane === origin) return [];
+    const gap = forward ? pane[axis] - (origin[axis] + origin[size]) : origin[axis] - (pane[axis] + pane[size]);
+    if (gap < 0) return [];
+    const from = pane[cross];
+    const to = from + pane[span];
+    const overlap = Math.min(end, to) - Math.max(start, from);
+    if (overlap <= 0) return [];
+    return [{ id: pane.terminal_id, gap, overlap, offset: Math.abs(from + to - start - end), from }];
+  }).sort((a, b) => a.gap - b.gap || b.overlap - a.overlap || a.offset - b.offset || a.from - b.from)[0]?.id;
 }
 
 export function swapPanes(layout: ViewLayout, first: string, second: string): ViewLayout {

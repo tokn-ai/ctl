@@ -4071,6 +4071,9 @@ describe("workspace-backed terminal page", () => {
     fireEvent.click(saved.getByRole("button", { name: "Close tab" }));
     const empty = await screen.findByRole("region", { name: "Open a terminal" });
     expect(within(empty).queryByRole("list", { name: "Remembered sessions" })).toBeNull();
+    expect(api.sessionCache).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "archive", session_id: "known-id", target: undefined,
+    }));
     expectNoSshActivation();
   });
 
@@ -5528,6 +5531,9 @@ describe("workspace-backed terminal page", () => {
     expect(document.activeElement).toBe(active);
     expect(screen.getByRole("tab", { selected: true })).toBe(active);
     expect(screen.queryByRole("tab", { name: "source on test" })).toBeNull();
+    expect(api.sessionCache).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "archive", host_key: "host:test-id", session_id: source.session_id, target: undefined,
+    }));
     await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
       tabs: original_tabs, active_tab: saved.document.active_tab,
       sessions: expect.arrayContaining([expect.objectContaining({ host_id: remote.host_id, session_id: remote.session_id })]),
@@ -5690,6 +5696,21 @@ describe("workspace-backed terminal page", () => {
     expect(api.taskRequest.mock.calls.every(([request]) => request.type === "list_tasks")).toBe(true);
   });
 
+  it.each(["disconnected", "retry_wait", "error"] as const)("archives a %s SSH tab from the local cache only", async (phase) => {
+    const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
+    attachment.states = [{ ...attachment.state, phase, session } as AttachmentViewState];
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: true });
+    render(<TerminalPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Close remembered tab" }));
+    await waitForReopen(true);
+    expect(api.sessionCache).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "archive", host_key: "host:test-id", session_id: session.session_id, target: undefined,
+    }));
+    nativeCommand(COMMAND_IDS.reopenClosedTab);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    expectNoSshActivation();
+  });
+
   it.each(["default", "backup"])("only reattaches a closed live tab via its original method when %s is connected", async (method) => {
     savedHostWithTwoMethods(method);
     const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
@@ -5698,6 +5719,9 @@ describe("workspace-backed terminal page", () => {
     await screen.findByRole("status", { name: "Host connection for test: SSH connected" });
     fireEvent.click(screen.getByRole("button", { name: "Close remembered tab" }));
     await waitForReopen(true);
+    expect(api.sessionCache).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "archive", session_id: "known-id", target: session.target,
+    }));
     attachment.states = [];
     nativeCommand(COMMAND_IDS.reopenClosedTab);
     await screen.findByRole("tab", { name: "remembered on test", selected: true });

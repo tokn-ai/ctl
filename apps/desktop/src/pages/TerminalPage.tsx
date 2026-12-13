@@ -81,6 +81,7 @@ import { SavedSession } from "../components/terminal/SavedSession";
 import { terminalTabStatus } from "../features/tabs/terminalTabStatus";
 import { TerminalControls } from "../components/terminal/TerminalControls";
 import { useResizeControl, useResizeWithWindow } from "../features/attachment/useResizeControl";
+import { tabCloseSource } from "../features/attachment/attachmentState";
 import { useSessionAttachments } from "../features/attachment/useSessionAttachments";
 import { ManualReconnectProvider, useManualReconnectHandler } from "../features/attachment/ManualReconnect";
 import { restartFailurePreservesLocalState } from "../features/daemon/restartFailurePolicy";
@@ -1022,14 +1023,13 @@ function TerminalWorkbench() {
         return;
       }
 
-      const was_attached = remember && [attachment.state, ...attachment.states].some((state) =>
-        state.phase === "attached" && state.session && sessionKey(state.session) === identity);
+      const { target, was_attached } = tabCloseSource(session, [attachment.state, ...attachment.states]);
       const layout = archived_layouts.current.get(identity);
       await attachment.closeSession(session);
       if (!archived) {
         await sessionCache({
           kind: "archive", host_key: targetKey(session.target), session_id: session.session_id,
-          reason: t("shell.tab_closed"), layout, target: session.target,
+          reason: t("shell.tab_closed"), layout, target,
         });
       }
       const recently_closed = remember ? captureClosedWorkspaceTab(workspace.viewRef.current, identity, was_attached) : null;

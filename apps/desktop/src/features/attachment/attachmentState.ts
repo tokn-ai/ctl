@@ -5,6 +5,16 @@ import { sameSession } from "../targets/targets";
 
 export type ConnectionIntent = "attach" | "reconnect";
 
+/** Supplying a target asks the cache service to contact the daemon. A saved
+ * SSH tab must close using its local history without starting a login. */
+export function tabCloseSource(session: SessionSummary, states: readonly AttachmentViewState[]) {
+  const live = states.find((state) => state.phase === "attached" && sameSession(state.session, session));
+  return {
+    was_attached: !!live,
+    target: live?.session?.target ?? (session.target.kind === "local" ? session.target : undefined),
+  };
+}
+
 export type AttachmentTransition =
   | { type: "begin"; intent: ConnectionIntent; session: SessionSummary; resume_from: string | null; resize_with_window: boolean; resize_control_desired?: boolean }
   | { type: "attached"; response: OpenAttachmentResponse; resize_with_window: boolean; layout_request_pending?: boolean; history_loading?: boolean }

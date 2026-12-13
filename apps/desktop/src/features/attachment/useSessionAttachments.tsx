@@ -8,6 +8,7 @@ import { sessionKey, targetKey } from "../targets/targets";
 import { sameSshEndpoint } from "../workspace/remoteRecovery";
 import type { XtermRenderer } from "../terminal/XtermRenderer";
 import { useAttachment, type AttachmentActions, type ConnectOptions } from "./useAttachment";
+import { tabCloseSource } from "./attachmentState";
 import { useAttachmentNotifications } from "../notifications/useAttachmentNotifications";
 import { requestSessionResizeControl, toggleSessionResizeWithWindow } from "./componentActions";
 
@@ -137,10 +138,12 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
 
   const closeAndArchive = useCallback(async (session: SessionSummary, reason: string, remove = false) => {
     try {
+      const state = entries.current.get(sessionKey(session))?.actions?.state;
+      const { target } = tabCloseSource(session, state ? [state] : []);
       await closeSession(session);
       await sessionCache({
         kind: "archive", host_key: targetKey(session.target), session_id: session.session_id, reason,
-        target: session.target, ...(remove ? { mode: "finish" } : {}),
+        target, ...(remove ? { mode: "finish" } : {}),
       });
     } catch (error) {
       setStorageError(localizedErrorText(error));

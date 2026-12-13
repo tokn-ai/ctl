@@ -35,6 +35,7 @@
   "command.confirm_terminate": "Confirm Terminate Session",
   "command.confirmation_session_gone": "The session awaiting confirmation is no longer available.",
   "command.connect_active": "Connect Active Session",
+  "command.show_saved_session": "Show Saved Session",
   "command.connect_host": "Connect Host",
   "command.connect_host_detail": "Choose a saved host or SSH config alias.",
   "command.current_session": "Current session",

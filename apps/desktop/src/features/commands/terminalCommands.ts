@@ -17,6 +17,7 @@ interface TerminalCommandContext {
   targets: readonly ConnectionTarget[];
   /** Host-level availability can include an alternate to the target's method. */
   connectableHostKeys?: ReadonlySet<string>;
+  isHostPaused?(target: ConnectionTarget): boolean;
   sessions: readonly SessionSummary[];
   tab_order: readonly string[];
   unseen_output_keys: ReadonlySet<string>;
@@ -469,7 +470,8 @@ export function buildTerminalCommands(
       focusTerminalAfterRun: false,
       allow_concurrent: true,
       category: message("command.category_session"),
-      title: message("command.connect_active"),
+      title: activeSession && context.isHostPaused?.(activeSession.target)
+        ? message("command.show_saved_session") : message("command.connect_active"),
       enabled: sessionAvailable(activeSession),
       isEnabled: (args) => sessionAvailable(sessionFor(args)),
       run: (args) => {
@@ -562,7 +564,8 @@ export function buildTerminalCommands(
       (context.phase === "connecting" || context.phase === "reconnecting");
     const sessionAttached = matchesAttachment && context.phase === "attached";
     const ended = matchesAttachment && context.phase === "ended";
-    const retryable = selected && !attaching && !sessionAttached && !ended;
+    const paused = context.isHostPaused?.(session.target);
+    const retryable = selected && !paused && !attaching && !sessionAttached && !ended;
     const title = retryable
       ? matchesAttachment
         ? message("command.reconnect_session", { v1: session.name })
@@ -583,11 +586,12 @@ export function buildTerminalCommands(
       allow_concurrent: true,
       category: message("command.category_session"),
       title,
-      detail,
-      keywords: ["attach", session.name],
+      detail: paused ? `${targetLabel(session.target, locale)} · ${t("host_state.manual")}` : detail,
+      keywords: [paused ? "offline" : "attach", session.name],
       enabled: sessionAvailable(session) && (!selected || retryable),
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
+        : paused && selected ? t("host_state.manual_hint")
         : sessionBusy(identity)
           ? t(context.closingTabKeys.has(identity) ? "command.session_changing" : "command.session_closing")
           : attaching

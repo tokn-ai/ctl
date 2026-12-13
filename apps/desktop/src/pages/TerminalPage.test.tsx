@@ -2070,6 +2070,41 @@ describe("workspace-backed terminal page", () => {
     expect(api.renameSession).not.toHaveBeenCalled();
   });
 
+  it.each(["tab", "sidebar", "start screen"])(
+    "shows a manually disconnected SSH session offline when selected from the %s",
+    async (origin) => {
+      api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: true });
+      if (origin === "tab") {
+        sshTabsWithTask();
+      } else {
+        const saved = snapshot();
+        saved.document.tabs = [];
+        saved.document.active_tab = null;
+        api.loadWorkspace.mockResolvedValue(saved);
+      }
+      render(<TerminalPage />);
+      await screen.findByRole("status", { name: "Host connection for test: Disconnected manually" });
+      const entry = origin === "tab" ? screen.getByRole("tab", { name: "remembered on test", selected: false })
+        : origin === "sidebar" ? screen.getByRole("button", { name: "~/work — remembered" })
+        : within(screen.getByRole("list", { name: "Remembered sessions" })).getByRole("button", { name: /remembered.*test/i });
+      fireEvent.click(entry);
+
+      const saved = await screen.findByRole("region", { name: "remembered" });
+      expect(within(saved).getByText("~/work")).toBeTruthy();
+      expect(within(saved).getByText("Disconnected manually")).toBeTruthy();
+      expect(within(saved).getByRole("button", { name: "Connect host" })).toHaveProperty("disabled", false);
+      const tab = screen.getByRole("tab", { name: "remembered on test", selected: true });
+      await waitFor(() => expect(document.activeElement).toBe(tab));
+      expect(api.updateWorkspace.mock.lastCall?.[1].active_tab).toMatchObject({ host_id: "test-id", session_id: "known-id" });
+      const writes = api.updateWorkspace.mock.calls.length;
+      fireEvent.click(tab);
+      expect(api.updateWorkspace).toHaveBeenCalledTimes(writes);
+      expectNoSshActivation();
+      expect(api.listSessions).not.toHaveBeenCalled();
+      expect(api.configurePortForward).not.toHaveBeenCalled();
+    },
+  );
+
   it("disables sidebar rename on a manually disconnected host", async () => {
     api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: true });
     render(<TerminalPage />);

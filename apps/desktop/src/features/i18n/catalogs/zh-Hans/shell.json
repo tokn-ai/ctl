@@ -35,6 +35,7 @@
   "command.confirm_terminate": "确认终止会话",
   "command.confirmation_session_gone": "等待确认的会话已不可用。",
   "command.connect_active": "连接当前会话",
+  "command.show_saved_session": "查看已保存的会话",
   "command.connect_host": "连接主机",
   "command.connect_host_detail": "选择已保存的主机或 SSH 配置别名。",
   "command.current_session": "当前会话",

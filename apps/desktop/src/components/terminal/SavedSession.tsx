@@ -14,6 +14,7 @@ import "./WorkspaceStart.css";
 interface SavedSessionProps {
   session: SessionSummary;
   host?: WorkspaceHost;
+  manually_disconnected?: boolean;
   is_connected(target: ConnectionTarget): boolean;
   connectable_host_keys: ReadonlySet<string>;
   directory: StatusField | null;
@@ -32,7 +33,9 @@ function SavedFolder({ directory }: { directory: StatusField }) {
   </dd>;
 }
 
-export function SavedSession({ session, host, is_connected, connectable_host_keys, directory, dispatcher }: SavedSessionProps) {
+export function SavedSession({
+  session, host, manually_disconnected, is_connected, connectable_host_keys, directory, dispatcher,
+}: SavedSessionProps) {
   const { locale, t } = useLocale();
   useSyncExternalStore(dispatcher.subscribe, dispatcher.snapshot);
   const title_id = useId();
@@ -41,7 +44,7 @@ export function SavedSession({ session, host, is_connected, connectable_host_key
   const ended = sessionHasEnded(session);
   const unavailable = remote && !connectable_host_keys.has(targetKey(target));
   const close = ended || unavailable;
-  const connected = remote && !close && is_connected(target);
+  const connected = remote && !close && !manually_disconnected && is_connected(target);
   const method = connected && host?.connection_methods.find((item) => item.method_id === target.method_id);
   const multiple = (host?.connection_methods.length ?? 0) > 1;
   const session_args = { session_key: sessionKey(session) };
@@ -69,6 +72,10 @@ export function SavedSession({ session, host, is_connected, connectable_host_key
         <dl>
           <dt>{t("command.category_host")}</dt>
           <dd><bdi>{remote ? targetLabel(target, locale) : t("shell.local")}</bdi></dd>
+          {remote && !close && manually_disconnected && <>
+            <dt>{t("host_state.connection")}</dt>
+            <dd>{t("host_state.manual")}</dd>
+          </>}
           {connected && <>
             <dt>{t("host_state.connection")}</dt>
             <dd>

@@ -592,6 +592,21 @@ describe("terminal commands", () => {
     });
   });
 
+  it("describes offline selection instead of offering an attachment retry for a paused host", () => {
+    const { actions, context } = setup();
+    const remote: SessionSummary = {
+      ...session("build"), target: { kind: "ssh", host_id: "remote", destination: "remote.invalid" },
+    };
+    const commands = buildTerminalCommands({
+      ...context, isHostPaused: (target) => target.kind === "ssh",
+      sessions: [remote], activeSessionKey: sessionKey(remote), attachmentSessionKey: null, phase: "idle",
+    }, actions);
+    expect(findCommand(commands, COMMAND_IDS.selectSession)).toMatchObject({ title: "Show Saved Session", enabled: true });
+    expect(findCommand(commands, sessionSwitchCommandId(remote))).toMatchObject({
+      title: "Switch to build", detail: expect.stringContaining("Disconnected manually"), enabled: false,
+    });
+  });
+
   it("keeps a selected tab attachable when no attachment exists", () => {
     const { sessions, commands } = setup(
       "second",

@@ -12,7 +12,7 @@ import { TaskEditor } from "../components/tasks/TaskEditor";
 import { workspaceTabKey } from "../features/workspace/workspaceModel";
 import {
   captureClosedWorkspaceTabs, nextClosedTab, rememberClosedWorkspaceTab, reopenableTabs,
-  workspaceTabOrder, type ClosedWorkspaceTab, type ReopenableTab,
+  workspaceTabOrder, type ClosedTabPosition, type ClosedWorkspaceTab, type ReopenableTab,
 } from "../features/workspace/workspaceTabs";
 import { usePendingTabCloses } from "../features/workspace/usePendingTabCloses";
 import "../components/tasks/tasks.css";
@@ -782,6 +782,13 @@ function TerminalWorkbench() {
     renderer?.selectSession(session);
   }, [attachment, renderer]);
 
+  const openSessionTab = useCallback((session: SessionSummary, position?: string | ClosedTabPosition) => {
+    if (!workspace.openSessionTab(session, position)) return false;
+    tabsRef.current = workspace.viewRef.current.tabs;
+    activeTabKeyRef.current = sessionKey(session);
+    return true;
+  }, [workspace.openSessionTab, workspace.viewRef]);
+
   const activateTab = useCallback(
     async (requestedSession: SessionSummary, options: {
       resize_with_window?: boolean;
@@ -810,9 +817,7 @@ function TerminalWorkbench() {
       const session =
         sessionsRef.current.find((known) => sessionKey(known) === identity) ??
         requestedSession;
-      if (!workspace.openSessionTab(session, options.after_tab_key)) return;
-      tabsRef.current = workspace.viewRef.current.tabs;
-      activeTabKeyRef.current = identity;
+      if (!openSessionTab(session, options.after_tab_key)) return;
 
       // Select the requested tab before asking for a different route. Verification
       // remaps this host's sessions to the chosen method without changing their IDs.
@@ -872,7 +877,7 @@ function TerminalWorkbench() {
       });
     },
     [captureDaemonOperation, attachment, daemonRestartBlocksInteractions, isClosingTab, hostConnections.isPaused,
-      workspace.openSessionTab, workspace.viewRef, connectableHostKeys, connectHostMethod, showSavedShellTab],
+      openSessionTab, connectableHostKeys, connectHostMethod, showSavedShellTab],
   );
 
   const recoverHost = async (
@@ -1499,6 +1504,7 @@ function TerminalWorkbench() {
   const saved_host = saved_target?.kind === "ssh"
     ? workspace.hosts.find((host) => host.host_id === saved_target.host_id)
     : undefined;
+  const saved_connection = saved_host && hostConnections.statuses.get(saved_host.host_id);
   const show_terminal = !utility_page && !saved_tab && (!taskWorkspace.active ||
     (taskWorkspace.activeTask?.definition.execution_mode === "interactive" && !!taskWorkspace.activeTask.active_run));
   const shell_visible = show_terminal && !!activeTab && attachedSessionKey === activeTabKey;
@@ -1577,6 +1583,7 @@ function TerminalWorkbench() {
     {
       targets,
       connectableHostKeys,
+      isHostPaused: hostConnections.isPaused,
       sessions,
       tab_order: workspace.tab_order,
       unseen_output_keys,
@@ -2263,7 +2270,7 @@ function TerminalWorkbench() {
     if (!candidate) return;
     const { entry } = candidate;
     const opened = candidate.kind === "session"
-      ? workspace.openSessionTab(candidate.session, entry.position)
+      ? openSessionTab(candidate.session, entry.position)
       : taskWorkspace.open(candidate.entry.tab, entry.position);
     if (!opened) return;
     setClosedTabs((history) => history.filter((item) => item !== entry));
@@ -2273,8 +2280,6 @@ function TerminalWorkbench() {
 
     if (candidate.kind === "session") {
       const { session } = candidate;
-      tabsRef.current = workspace.viewRef.current.tabs;
-      activeTabKeyRef.current = entry.tab_key;
       const target = session.target;
       const can_attach = candidate.entry.was_attached &&
         (target.kind === "local" || hostConnections.isConnected(target));
@@ -2383,6 +2388,15 @@ function TerminalWorkbench() {
     const key = sessionKey(session);
     if (!canChangeWorkspaceTabs() || isClosingTab(key)) return;
     setUtilityPage(null);
+    // A manual disconnect still allows offline navigation. Only Connect host
+    // should resume SSH for a paused host.
+    if (hostConnections.isPaused(session.target)) {
+      if (key !== activeTabKeyRef.current && !openSessionTab(session)) return;
+      setPaneFocusRequest(null);
+      if (!saved_tab || key !== sessionKey(saved_tab)) showSavedShellTab(session);
+      focusSelectedWorkspaceTab();
+      return;
+    }
     if (key === activeTabKey && resume_attached_pane && observed_session &&
       sameSshEndpoint(observed_session.target, session.target)) {
       return resume_attached_pane();
@@ -2629,6 +2643,7 @@ function TerminalWorkbench() {
                   <SavedSession
                     session={saved_tab}
                     host={saved_host}
+                    manually_disconnected={saved_connection?.manually_disconnected}
                     is_connected={hostConnections.isConnected}
                     connectable_host_keys={connectableHostKeys}
                     directory={directoryField(activeShellState, locale)}
@@ -2639,7 +2654,7 @@ function TerminalWorkbench() {
                     recently_closed={reopenable.map(describeClosedTab)}
                     sessions_visible={show_sidebar && workspace.sidebar_view === "sessions"}
                     reopen_shortcut={shortcutLabel(COMMAND_IDS.reopenClosedTab)}
-                    sessions={sessions.filter((session) => !hostConnections.isPaused(session.target))}
+                    sessions={sessions}
                     connectable_host_keys={connectableHostKeys}
                     hosts={workspace.hosts}
                     shell_states={displayedSessionShellStates}

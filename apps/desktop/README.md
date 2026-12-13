@@ -770,6 +770,9 @@ in Settings. Press **Escape** to return to the active pane or saved tab.
 The **…** menu on a remote host offers
 Connect or Disconnect, Port forwarding, and Host settings. Right-click a host
 name or focus it and press Shift+F10 to open the same menu.
+After disconnecting a host manually, select a saved session from its tab,
+the sidebar, or the start screen to see its last known folder. The session
+stays offline until you choose **Connect host**.
 From a session row, press Left to focus its host. Up and Down move between
 hosts, including collapsed and empty hosts. Home and End jump to the first
 or last host. Left collapses a group. Right expands it, then moves into its

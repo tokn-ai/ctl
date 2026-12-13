@@ -363,8 +363,10 @@ export function SessionViewSurface({
     if (!active_zoom) return;
     setFocusedId(active_zoom);
     const frame = requestAnimationFrame(() => {
-      // A restored or shared zoom can arrive while the user is browsing tabs.
-      if (document.activeElement !== document.body && !canvas_element.current?.contains(document.activeElement)) return;
+      // A restored or shared zoom can arrive while browsing tabs or pane actions.
+      const active = document.activeElement;
+      const canvas = canvas_element.current;
+      if (active !== document.body && active !== canvas && (!canvas?.contains(active) || !active?.closest(".view-pane"))) return;
       focusPaneInput(pane_elements.current.get(active_zoom));
     });
     return () => cancelAnimationFrame(frame);
@@ -672,6 +674,7 @@ export function SessionViewSurface({
       multiple={panes.length > 1} zoomed={!!active_zoom} zoom_hint={zoom_hint}
       can_zoom={can_zoom} can_find={can_find} can_change={can_split}
       on_find={() => open_find.current()}
+      on_resume={() => schedulePaneFocus()}
       on_zoom={() => void toggle_zoom.current()}
       on_split={(axis) => void split_focused.current(axis)}
       on_promote={() => void mutate({ kind: "promote", terminal_id, name: null })}

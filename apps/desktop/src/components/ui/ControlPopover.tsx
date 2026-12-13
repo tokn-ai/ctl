@@ -1,6 +1,6 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Icon } from "./Icon";
-import { tabThroughControls } from "./controlFocus";
+import { availableControl, focusActionByKey, tabThroughControls } from "./controlFocus";
 import "./controlPopover.css";
 
 export interface ControlPopoverHandle {
@@ -14,12 +14,22 @@ interface Props {
   trigger_content?: ReactNode;
   placement?: "above" | "below" | "right";
   close_on_select?: boolean;
+  arrow_navigation?: boolean;
+  on_pointer_escape?(): void;
   children: ReactNode;
 }
 
+function moveToAction(group: HTMLElement, key: string) {
+  const items = [...group.querySelectorAll("button")].filter(availableControl);
+  if (items.length) focusActionByKey(items, key);
+  else group.focus({ preventScroll: true });
+}
+
 /** A nonmodal control group: Escape and outside interaction dismiss it without trapping focus. */
-export function ControlPopover({ ref, label, title, trigger_content, placement = "above", close_on_select = false, children }: Props) {
-  const [open, setOpen] = useState<{ on_escape?: () => void } | null>(null);
+export function ControlPopover({
+  ref, label, title, trigger_content, placement = "above", close_on_select, arrow_navigation, on_pointer_escape, children,
+}: Props) {
+  const [open, setOpen] = useState<{ on_escape?: () => void; initial_key?: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const group = useRef<HTMLDivElement>(null);
@@ -27,15 +37,18 @@ export function ControlPopover({ ref, label, title, trigger_content, placement =
   const id = useId();
   useImperativeHandle(ref, () => ({ open: (on_escape) => setOpen({ on_escape }) }), []);
   useLayoutEffect(() => {
-    // Opening from a command skips the trigger. Start at the group so a
-    // repeated Enter cannot accidentally activate the first action.
-    if (open?.on_escape) group.current?.focus({ preventScroll: true });
+    // WebKit may leave focus on the document after a click. Start on the
+    // group so Escape works and a repeated Enter cannot run the first action.
+    if (!open || !group.current) return;
+    if (open.initial_key) moveToAction(group.current, open.initial_key);
+    else group.current.focus({ preventScroll: true });
   }, [open]);
   useLayoutEffect(() => {
     // A live action can disappear while focused, for example when a command
     // finishes. Keep Escape reachable without stealing focus from elsewhere.
     if (!open) focused.current = null;
-    else if (focused.current && !focused.current.isConnected && document.activeElement === document.body) {
+    else if (focused.current && (!focused.current.isConnected || !availableControl(focused.current)) &&
+        (document.activeElement === document.body || document.activeElement === focused.current)) {
       group.current?.focus({ preventScroll: true });
     }
   });
@@ -53,15 +66,24 @@ export function ControlPopover({ ref, label, title, trigger_content, placement =
   }, [open]);
   return (
     <div className="control-popover" data-placement={placement} ref={root} onKeyDown={(event) => {
+      if (event.defaultPrevented) return;
       if (event.key === "Escape" && open) {
+        event.preventDefault();
         event.stopPropagation();
         setOpen(null);
         if (open.on_escape) open.on_escape();
         else trigger.current?.focus();
+      } else if (arrow_navigation && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+          (event.key === "ArrowDown" || event.key === "ArrowUp" || (open && (event.key === "Home" || event.key === "End")))) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (group.current) moveToAction(group.current, event.key);
+        else setOpen({ initial_key: event.key });
       }
     }}>
       <button ref={trigger} type="button" aria-label={label} title={title ?? label} aria-expanded={!!open}
-        aria-controls={open ? id : undefined} onClick={() => setOpen(open ? null : {})}>
+        aria-controls={open ? id : undefined}
+        onClick={(event) => setOpen(open ? null : { on_escape: event.detail ? on_pointer_escape : undefined })}>
         {trigger_content ?? <>{label}<Icon name="chevron_down" size={12} /></>}
       </button>
       {open && <div ref={group} id={id} tabIndex={-1} className="control-popover-content"

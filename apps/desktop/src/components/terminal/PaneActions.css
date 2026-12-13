@@ -51,6 +51,12 @@
   color: var(--danger);
 }
 
+.view-pane-toolbar .control-popover-content > button:focus-visible {
+  background: var(--surface-3);
+  outline: 1px solid var(--muted);
+  outline-offset: -1px;
+}
+
 .view-pane-toolbar .control-popover-content kbd {
   margin-inline-start: auto;
   font: inherit;

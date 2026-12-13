@@ -21,6 +21,7 @@ interface PaneActionsProps {
   shortcut(action: string): string | undefined;
   can_change: boolean;
   on_find(): void;
+  on_resume(): void;
   on_zoom(): void;
   on_split(axis: "horizontal" | "vertical"): void;
   on_promote(): void;
@@ -45,7 +46,7 @@ function PaneAction({ icon, label, shortcut, hint, disabled, on_click }: {
 
 export function PaneActions({
   shell_state, input_control, multiple, zoomed, zoom_hint, can_zoom, can_find, can_change,
-  on_find, on_select, on_previous, shortcut, on_zoom, on_split, on_promote, on_terminate,
+  on_find, on_resume, on_select, on_previous, shortcut, on_zoom, on_split, on_promote, on_terminate,
 }: PaneActionsProps) {
   const { t, locale } = useLocale();
   const label = terminalPaneTitle(shell_state, locale);
@@ -60,7 +61,8 @@ export function PaneActions({
           {t("pane.restore")}
         </button>
       )}
-      <ControlPopover label={t("pane.action_menu")} trigger_content={<Icon name="panes" />} close_on_select>
+      <ControlPopover label={t("pane.action_menu")} trigger_content={<Icon name="panes" />}
+        arrow_navigation close_on_select on_pointer_escape={on_resume}>
         <span className="pane-action-context" title={label}>
           <bdi>{shellActivity(shell_state) ?? t("session.terminal")}</bdi>
           {directory && <DirectoryLabel directory={directory} />}

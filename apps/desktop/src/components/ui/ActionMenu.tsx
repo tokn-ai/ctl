@@ -2,6 +2,7 @@ import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
 import { DirectoryLabel } from "./DirectoryLabel";
 import { matchesMenuShortcut } from "./menuShortcut";
+import { availableControl, focusActionByKey } from "./controlFocus";
 import "./controlPopover.css";
 import "./ActionMenu.css";
 
@@ -35,7 +36,8 @@ type ActionMenuProps = {
 } & ({ children: ReactNode; actions?: never } | { actions: readonly MenuAction[]; children?: never });
 
 function enabledItems(menu: HTMLElement) {
-  return [...menu.querySelectorAll<HTMLButtonElement>('button:is([role="menuitem"], [role="menuitemcheckbox"]):enabled')];
+  return [...menu.querySelectorAll<HTMLButtonElement>('button:is([role="menuitem"], [role="menuitemcheckbox"])')]
+    .filter(availableControl);
 }
 
 /** Keep menus on screen, including actions for the last visible row. */
@@ -106,12 +108,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
         } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
           event.preventDefault();
           event.stopPropagation();
-          const items = enabledItems(event.currentTarget);
-          if (!items.length) return;
-          const current = items.indexOf(document.activeElement as HTMLButtonElement);
-          const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
-            : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-          items[next].focus();
+          focusActionByKey(enabledItems(event.currentTarget), event.key);
         } else {
           const action = actions?.find((item) => !item.disabled && matchesMenuShortcut(event, item.shortcut));
           if (!action) return;

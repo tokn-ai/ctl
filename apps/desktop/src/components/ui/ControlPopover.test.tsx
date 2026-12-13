@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createRef } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ControlPopover, type ControlPopoverHandle } from "./ControlPopover";
@@ -8,6 +8,92 @@ import { ControlPopover, type ControlPopoverHandle } from "./ControlPopover";
 afterEach(cleanup);
 
 describe("control popover", () => {
+  it("starts on the group after a click, then wraps among available actions without invoking any", async () => {
+    const user = userEvent.setup();
+    const action = vi.fn();
+    render(<ControlPopover label="Actions" arrow_navigation>
+      <button disabled>Not ready</button>
+      <button onClick={action}>First</button>
+      <button hidden>Hidden</button>
+      <div inert><button>Inert</button></div>
+      <button onClick={action}>Last</button>
+    </ControlPopover>);
+    const trigger = screen.getByRole("button", { name: "Actions" });
+    // A pointer click in WebKit can leave focus on the document.
+    fireEvent.click(trigger, { detail: 1 });
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByRole("group"));
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(screen.getByText("Last"));
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByText("First"));
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByText("Last"));
+    await user.keyboard("{Home}");
+    expect(document.activeElement).toBe(screen.getByText("First"));
+    await user.keyboard("{End}");
+    expect(document.activeElement).toBe(screen.getByText("Last"));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(trigger);
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it("opens at either end from the keyboard, ignores modified arrows and returns to the trigger", async () => {
+    const user = userEvent.setup();
+    const resume = vi.fn();
+    render(<ControlPopover label="Actions" arrow_navigation on_pointer_escape={resume}>
+      <button>First</button><button>Last</button>
+    </ControlPopover>);
+    const trigger = screen.getByRole("button", { name: "Actions" });
+    trigger.focus();
+    await user.keyboard("{ArrowDown}");
+    const first = screen.getByText("First");
+    expect(document.activeElement).toBe(first);
+    expect(fireEvent.keyDown(first, { key: "ArrowDown", ctrlKey: true })).toBe(true);
+    expect(document.activeElement).toBe(first);
+    await user.keyboard("{Escape}{ArrowUp}");
+    expect(document.activeElement).toBe(screen.getByText("Last"));
+    await user.keyboard("{Escape}{Enter}{Escape}");
+    expect(document.activeElement).toBe(trigger);
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  it("keeps Escape and arrows reachable when the focused action becomes disabled", async () => {
+    const user = userEvent.setup();
+    const content = (disabled: boolean) => <ControlPopover label="Actions" arrow_navigation>
+      <button disabled={disabled}>Split</button><button>Next</button>
+    </ControlPopover>;
+    const { rerender } = render(content(false));
+    const trigger = screen.getByRole("button", { name: "Actions" });
+    trigger.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByText("Split"));
+    rerender(content(true));
+    expect(document.activeElement).toBe(screen.getByRole("group"));
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByText("Next"));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps native arrow handling in settings and allows Tab to leave", async () => {
+    const user = userEvent.setup();
+    render(<><ControlPopover label="Settings" close_on_select>
+      <select aria-label="Language"><option>English</option></select>
+      <button>More</button>
+    </ControlPopover><button>Outside</button></>);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.tab();
+    const select = screen.getByRole("combobox");
+    expect(document.activeElement).toBe(select);
+    expect(fireEvent.keyDown(select, { key: "ArrowDown" })).toBe(true);
+    expect(document.activeElement).toBe(select);
+    await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByText("Outside"));
+    expect(screen.queryByRole("group")).toBeNull();
+  });
+
   it("closes a navigation menu after invoking a labeled action", async () => {
     const user = userEvent.setup();
     const action = vi.fn();

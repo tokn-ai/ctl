@@ -142,6 +142,24 @@ function PickerSurface(surface: ComponentProps<typeof SessionViewSurface>) {
 }
 
 describe("pane action order and shortcut hints", () => {
+  it("returns from a pointer-opened menu to the same pane without running the highlighted command", async () => {
+    mocks.request.mockResolvedValue(split);
+    render(<PickerSurface {...props()} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    act(() => second.focus());
+    fireEvent.click(screen.getByRole("button", { name: "Pane actions" }), { detail: 1 });
+    const group = screen.getByRole("group", { name: "Pane actions" });
+    expect(document.activeElement).toBe(group);
+    fireEvent.keyDown(group, { key: "ArrowDown" });
+    const right = screen.getByRole("button", { name: "Split right" });
+    expect(document.activeElement).toBe(right);
+    fireEvent.keyDown(right, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(group.isConnected).toBe(false);
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+  });
+
   it("puts both splits first and shows the configured keys without changing button names", async () => {
     mocks.request.mockResolvedValue(split);
     render(<PickerSurface {...props()} prefix_settings={{
@@ -339,7 +357,8 @@ describe("local split focus", () => {
       const publish = (view: SessionView) => act(() => publishSessionView({ session, attachment_id: "primary-owner", view }));
       publish(split);
       const second = screen.getAllByLabelText("Terminal input")[1];
-      expect(document.activeElement).toBe(first);
+      // The menu owned focus until selection. Restore input before the reply.
+      await waitFor(() => expect(document.activeElement).toBe(first));
       if (change === "typing") fireEvent.keyDown(first, { key: "t", code: "KeyT" });
       if (change === "another view") publish({ ...split, revision: "2" });
       if (change === "another tab") rerender(workspace(false));
@@ -1728,6 +1747,8 @@ describe("session compositor", () => {
     const split_button = paneAction(label);
     // The shared view can render before this owner's command settles.
     await waitFor(() => expect(split_button.disabled).toBe(false));
+    await act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+    expect(document.activeElement).toBe(screen.getByRole("group", { name: "Pane actions" }));
     fireEvent.click(split_button);
     await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(3));
     await waitFor(() => expect(document.activeElement).toBe(screen.getAllByLabelText("Terminal input")[2]));

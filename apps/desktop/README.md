@@ -742,6 +742,10 @@ the host tree. Every rail icon has a tooltip and accessible name. The rail's
 **Settings** menu contains labeled entries for credentials, shortcuts, and About.
 **New shell** beside Hosts opens the host chooser. The **+** on an individual
 host goes directly to its folder picker. Escape returns to the same button.
+Choose **New shell in this folder…** on a session row or tab to review or
+edit the path. On the same host, the new tab opens beside the source, after
+any pinned tabs. Switching hosts or starting from a session without an open
+tab puts the new tab at the end.
 The **…** beside Hosts opens session and host commands, including **Add existing
 session**, **Archived sessions**, **Add host**, and **Connect host**. Use the
 same menu to show the active session, refresh sessions, or toggle compact rows.

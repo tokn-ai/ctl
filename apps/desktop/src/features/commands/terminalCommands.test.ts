@@ -253,9 +253,9 @@ describe("terminal commands", () => {
       shift: true,
     });
     command.run();
-    expect(actions.showNewShell).toHaveBeenCalledOnce();
+    expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith({});
     command.run({ target_key: "local" });
-    expect(actions.showNewShell).toHaveBeenLastCalledWith({ kind: "local" });
+    expect(actions.showNewShell).toHaveBeenLastCalledWith({ target: { kind: "local" } });
   });
 
   it("never falls back to a generic shell or the active folder for an invalid session request", () => {
@@ -273,7 +273,9 @@ describe("terminal commands", () => {
     command.run({ session_key, target_key: "local" });
     expect(actions.showNewShell).not.toHaveBeenCalled();
     command.run({ session_key });
-    expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith(sessions[1].target, "/second");
+    expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith({
+      target: sessions[1].target, directory: "/second", after_tab_key: session_key,
+    });
   });
 
   it("keeps shell creation and session guards when launching from a saved folder", () => {

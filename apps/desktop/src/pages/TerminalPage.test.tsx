@@ -2660,7 +2660,29 @@ describe("workspace-backed terminal page", () => {
     expect(api.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       target: { kind: "local" }, working_directory: "/source/docs",
     }));
+    expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual([
+      "first on local", "source on local", "created-shell on local", "Saved task on Local", "last on local",
+    ]);
     expect(api.probeSshHost).not.toHaveBeenCalled();
+  });
+
+  it("opens a reviewed shell next to the background source without first selecting it", async () => {
+    const { saved } = newTabWorkspace();
+    api.createSession.mockResolvedValue(newSession());
+    render(<TerminalPage />);
+    const first = await screen.findByRole("tab", { name: "first on local", selected: false });
+    fireEvent.contextMenu(first);
+    fireEvent.click(screen.getByRole("menuitem", { name: "New shell in this folder…" }));
+    const dialog = within(screen.getByRole("dialog", { name: "New shell on Local" }));
+    expect(dialog.getByLabelText("Working directory")).toHaveProperty("value", "/first");
+    expect(first.getAttribute("aria-selected")).toBe("false");
+    fireEvent.click(dialog.getByRole("button", { name: "Create shell" }));
+    await screen.findByRole("tab", { name: "created-shell on local", selected: true });
+    expect(screen.getAllByRole("tab")[1].getAttribute("aria-label")).toBe("created-shell on local");
+    await waitFor(() => expect(api.updateWorkspace).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      tabs: [saved.document.tabs[0], { kind: "session", host_id: "local", session_id: newSession().session_id },
+        ...saved.document.tabs.slice(1)],
+    })));
   });
 
   it("permits offline copy alone when a remote session has no verified host identity", async () => {

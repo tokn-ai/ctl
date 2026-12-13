@@ -91,6 +91,7 @@ import {
 import {
   buildTerminalCommands,
   COMMAND_IDS,
+  type NewShellRequest,
 } from "../features/commands/terminalCommands";
 import { INTERNAL_COMMAND_IDS } from "../features/commands/commandIds";
 import { localizeCommand, type AppCommand, type CommandArguments, type LocalizedCommand } from "../features/commands/types";
@@ -343,7 +344,7 @@ function TerminalWorkbench() {
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState<DisplayText | null>(null);
   const [creating, setCreating] = useState(false);
-  const [new_shell, setNewShell] = useState<{ target?: ConnectionTarget; directory?: string } | null>(null);
+  const [new_shell, setNewShell] = useState<NewShellRequest | null>(null);
   const newShellOpen = new_shell !== null;
   const [component_update_context, setComponentUpdateContext] = useState<ComponentUpdateContext | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -1644,10 +1645,10 @@ function TerminalWorkbench() {
         setImportOpen(true);
       },
       forgetSession: (session) => requestSessionAction("remove", session),
-      showNewShell: (target, directory) => {
+      showNewShell: (request) => {
         if (!daemonRestartBlocksInteractions()) {
           if (!paletteOpen) rememberQuickNavigationOrigin();
-          setNewShell({ target, directory });
+          setNewShell(request);
         }
       },
       openShellTab: () => {
@@ -2775,7 +2776,11 @@ function TerminalWorkbench() {
             discoveryMessage={discoveryWarning ?? (workspace.discoveryLoading ? t("shell.discovering_tailscale") : null)}
             onVerifyHost={recoverHost}
             onConnectionChange={hostConnections.connectionChanged}
-            onCreate={create}
+            onCreate={(target, directory) => {
+              // Back can switch hosts. Keep the source position only for its original environment.
+              const same_host = new_shell.target && directoryDraftKey(target) === directoryDraftKey(new_shell.target);
+              return create(target, directory, same_host ? new_shell.after_tab_key : undefined);
+            }}
             onClose={(outcome) => {
               setNewShell(null);
               if (outcome === "cancelled") {

@@ -41,6 +41,12 @@ interface TerminalCommandContext {
   shortcutPlatform: ShortcutPlatform;
 }
 
+export interface NewShellRequest {
+  target?: ConnectionTarget;
+  directory?: string;
+  after_tab_key?: string;
+}
+
 interface TerminalCommandActions {
   showPalette(): void;
   showAddHost(): void;
@@ -48,7 +54,7 @@ interface TerminalCommandActions {
   showAddRoutedHost(): void;
   showAddExistingSession(): void;
   forgetSession(session: SessionSummary): void;
-  showNewShell(target?: ConnectionTarget, directory?: string): void;
+  showNewShell(request: NewShellRequest): void;
   openShellTab(): void;
   refreshSessions(): void;
   selectSession(session: SessionSummary): void | Promise<void>;
@@ -140,7 +146,7 @@ export function buildTerminalCommands(
     const session = sessionFor(args);
     if (!session || !sessionAvailable(session)) return null;
     const directory = context.sessionDirectory?.(session);
-    return directory ? { target: session.target, directory } : null;
+    return directory ? { target: session.target, directory, after_tab_key: args.session_key } : null;
   }
   const daemonRestartDisabledReason = context.restartingDaemon
     ? t("command.already_restarting")
@@ -226,14 +232,14 @@ export function buildTerminalCommands(
       run: (args) => {
         if (args?.session_key !== undefined) {
           const source = shellFromSession(args);
-          if (source) actions.showNewShell(source.target, source.directory);
+          if (source) actions.showNewShell(source);
           return;
         }
         if (args?.target_key) {
           const target = targetFor(args);
           if (!target || (target.kind === "ssh" && target.unavailable)) return;
-          actions.showNewShell(target);
-        } else actions.showNewShell();
+          actions.showNewShell({ target });
+        } else actions.showNewShell({});
       },
     },
     {

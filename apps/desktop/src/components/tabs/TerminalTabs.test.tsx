@@ -603,6 +603,7 @@ describe("tab reordering", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   function renderReorderable(viewport_width = 300, pinned_tab_keys: string[] = []) {
+    const resume = vi.fn();
     const select = vi.fn();
     const browse = vi.fn();
     const reorder = vi.fn();
@@ -614,7 +615,7 @@ describe("tab reordering", () => {
         extra_tabs={[{ tab_key: task_key, title: "Build", host: "Local", status: "running" }]}
         attachment_states={new Map()} shellStates={new Map()}
         activeSessionKey={active_key}
-        on_browse={browse} onSelect={select} on_select_extra={select} onClose={close}
+        on_resume={resume} on_browse={browse} onSelect={select} on_select_extra={select} onClose={close}
         on_reorder={(key, anchor_key, side: TabPlacement["side"]) => {
           reorder(key, anchor_key, side);
           setOrder((previous) => reorderTab(previous, key, { anchor_key, side }, pinned_tab_keys));
@@ -630,7 +631,7 @@ describe("tab reordering", () => {
         new DOMRect([...list.children].indexOf(child) * 100 - list.scrollLeft, 0, 100, 40));
     }
     return {
-      list, browse, select, reorder, close,
+      list, browse, select, reorder, close, resume,
       show: (active_key: string) => mounted.rerender(<Fixture active_key={active_key} />),
       resize: (width: number) => { viewport_width = width; },
       unmount: mounted.unmount,
@@ -926,8 +927,26 @@ describe("tab reordering", () => {
     expect(screen.getByRole("status").textContent).toBe("Build moved to tab 1 of 3");
   });
 
+  it("reveals the active tab on plain Escape from a background title or close control", () => {
+    const { list, task_tab, last_tab, resume, browse, select, close } = renderReorderable(130);
+    for (const control of [task_tab, last_tab, screen.getByRole("button", { name: "Close last tab" })]) {
+      control.focus();
+      list.scrollLeft = 170;
+      for (const flag of ["repeat", "isComposing", "shiftKey", "metaKey", "ctrlKey", "altKey"]) {
+        expect(fireEvent.keyDown(control, { key: "Escape", [flag]: true })).toBe(true);
+      }
+      expect(list.scrollLeft).toBe(170);
+      expect(fireEvent.keyDown(control, { key: "Escape" })).toBe(false);
+      expect(list.scrollLeft).toBe(0);
+    }
+    expect(resume).toHaveBeenCalledTimes(3);
+    expect(browse).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it("cancels a drag outside the strip or on Escape and keeps the next regular click", () => {
-    const { first_tab, last_tab, select, reorder, keys } = renderReorderable();
+    const { first_tab, last_tab, select, reorder, keys, resume } = renderReorderable();
     fireEvent.pointerDown(last_tab, pointer(250));
     fireEvent.pointerMove(last_tab, pointer(25));
     fireEvent.pointerUp(last_tab, pointer(25, 80));
@@ -935,6 +954,7 @@ describe("tab reordering", () => {
     fireEvent.pointerDown(last_tab, pointer(250));
     fireEvent.pointerMove(last_tab, pointer(25));
     fireEvent.keyDown(last_tab, { key: "Escape" });
+    expect(resume).not.toHaveBeenCalled();
     fireEvent.pointerUp(last_tab, pointer(25));
     fireEvent.click(last_tab, { detail: 1 });
     expect(keys()).toEqual(order);

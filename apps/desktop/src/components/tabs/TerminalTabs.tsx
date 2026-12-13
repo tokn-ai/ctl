@@ -44,6 +44,7 @@ interface TerminalTabsProps extends Omit<TabLaunchMenuProps, "empty"> {
   unseen_output_keys?: ReadonlySet<string>;
   pinned_tab_keys?: readonly string[];
   activeSessionKey: string | null;
+  on_resume?(): void;
   on_browse(tab_key: string): void;
   onSelect(session: SessionSummary): void;
   onClose(session: SessionSummary): void;
@@ -391,6 +392,7 @@ export function TerminalTabs({
   activeSessionKey,
   launch_folder,
   get_recently_closed,
+  on_resume,
   on_browse,
   onSelect,
   onClose,
@@ -608,8 +610,20 @@ export function TerminalTabs({
     on_reorder(key, placement.anchor_key, placement.side);
   }
 
+  function handleStripKeys(event: KeyboardEvent<HTMLElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.metaKey ||
+        event.ctrlKey || !event.currentTarget.contains(event.target as Node)) return;
+    if (event.key === "Escape" && !event.repeat && !event.shiftKey && on_resume) {
+      event.preventDefault();
+      event.stopPropagation();
+      // A background tab can own keyboard focus without owning the pane.
+      revealTab(event.currentTarget.querySelector(".terminal-tab.active"));
+      on_resume();
+    }
+  }
+
   function handleTabKeys(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented || event.nativeEvent.isComposing) return;
     const trigger = tabButton(event.target);
     const key = trigger && buttonTabKey(trigger);
     if (!key || !trigger) return;
@@ -642,7 +656,7 @@ export function TerminalTabs({
   }
 
   return (
-    <nav className="terminal-tabs" aria-label={t("tabs.workspace_tabs")}>
+    <nav className="terminal-tabs" aria-label={t("tabs.workspace_tabs")} onKeyDown={handleStripKeys}>
       {leading_actions}
       <TabViewport
         order={ordered_keys}

@@ -2539,6 +2539,7 @@ function TerminalWorkbench() {
             />
             <div className="workspace-main">
               {!focus_mode && <WorkspaceTabs
+                on_resume={focus_visible_pane}
                 can_rename={canRenameSession}
                 folder_actions={folderActions}
                 {...tab_actions}

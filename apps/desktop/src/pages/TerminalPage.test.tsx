@@ -1796,6 +1796,27 @@ describe("workspace-backed terminal page", () => {
     );
   });
 
+  it("closes a background tab menu before returning to the live pane without selecting its owner", async () => {
+    const user = userEvent.setup();
+    newTabWorkspace();
+    render(<TerminalPage />);
+    const selected = await screen.findByRole("tab", { name: "source on local", selected: true });
+    const background = screen.getByRole("tab", { name: "Saved task on Local" });
+    const pane = screen.getByText("Terminal renderer").closest(".view-pane");
+    const connections = attachment.connect.mock.calls.length;
+    background.focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    expect(screen.getByRole("menu")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(background);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(pane));
+    expect(screen.getByRole("tab", { selected: true })).toBe(selected);
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.detach).not.toHaveBeenCalled();
+    expect(attachment.handleInput).not.toHaveBeenCalled();
+  });
+
   it("keeps focus on the tab strip while browsing SSH sessions and tasks with arrows, Home and End", async () => {
     const { background_key } = sshTabsWithTask();
     const user = userEvent.setup();
@@ -1819,6 +1840,9 @@ describe("workspace-backed terminal page", () => {
     }
     expect(attachment.selectExisting).toHaveBeenCalledWith(background_key);
     expect(screen.getByRole("button", { name: "Connect host" })).toBeTruthy();
+    expect(fireEvent.keyDown(saved, { key: "Escape" })).toBe(true);
+    expect(document.activeElement).toBe(saved);
+    expectNoSshActivation();
   });
 
   it.each([

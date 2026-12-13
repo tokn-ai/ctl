@@ -711,6 +711,9 @@ Live tabs show the host and the shortest folder suffix that distinguishes
 the session. If there is no useful folder, the tab says **Live**. Saved
 sessions and connection warnings keep their status visible. Hover over a
 tab for the full folder and connection state.
+From the tab strip, press **Escape** to reveal the selected tab and resume
+its live pane. A menu or tab drag closes first. This leaves any other tab
+you were inspecting untouched.
 For a split session, the selected row, tab, and footer follow the focused
 pane. When a secondary pane has no shell information, the row omits the
 command and folder. Changing focus leaves the session's saved folder unchanged.

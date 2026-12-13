@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, type KeyboardEvent } from "react";
+import { useCallback, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 export function focusMovedFrom(source: Element | null) {
   return document.activeElement !== source && document.activeElement !== document.body;
@@ -40,10 +40,13 @@ export function focusActionByKey(items: HTMLButtonElement[], key: string) {
 
 // Some WebKit configurations skip buttons during normal Tab traversal.
 // Dialogs contain focus. Popovers and the footer let Tab leave at both ends.
-export function tabThroughControls(event: KeyboardEvent<HTMLElement>, boundary: "wrap" | "leave") {
-  const root = event.currentTarget;
+export function tabThroughControls(
+  event: ReactKeyboardEvent<HTMLElement> | KeyboardEvent,
+  boundary: "wrap" | "leave",
+  root = event.currentTarget,
+) {
   const active = document.activeElement;
-  if (!active || !root.contains(active)) return;
+  if (!active || !(root instanceof HTMLElement) || !root.contains(active)) return;
   const controls = [...root.querySelectorAll<HTMLElement>("input, button, textarea, select")]
     .filter((element) => element.tabIndex >= 0 && availableControl(element) &&
       element.checkVisibility?.({ visibilityProperty: true }) !== false);

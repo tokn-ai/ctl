@@ -1,7 +1,7 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { PaneStatus } from "../../features/terminal/useFocusedPane";
 import type { AttachmentViewState } from "../../lib/types";
-import type { ReactNode, Ref } from "react";
+import { useEffect, useEffectEvent, useRef, type ReactNode, type Ref } from "react";
 import { targetLabel } from "../../features/targets/targets";
 import { ControlPopover, type ControlPopoverHandle } from "../ui/ControlPopover";
 import { tabThroughControls } from "../ui/controlFocus";
@@ -76,13 +76,29 @@ export function StatusBar({
     ? t("tabs.switcher_shortcut", { title: details_label, shortcut: details_shortcut })
     : details_label;
 
+  const footer = useRef<HTMLElement>(null);
+  const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Tab" && event.key !== "Escape") return;
+    const root = footer.current;
+    if (inert || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+        !(event.target instanceof Element) || !root?.contains(event.target) ||
+        event.target.closest('[role="menu"], [role="dialog"]')) return;
+    if (event.key === "Tab") {
+      tabThroughControls(event, "leave", root);
+    } else if (on_resume && !event.shiftKey && !event.repeat && !root.querySelector('[aria-expanded="true"]')) {
+      event.preventDefault();
+      on_resume();
+    }
+  });
+  useEffect(() => {
+    // Pane buttons are portaled into the footer from the terminal. Listen
+    // after React has given open menus and popovers their own keyboard events.
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
   return (
-    <footer className="status-bar" aria-label={t("status.workspace_status")} inert={inert}
-      onKeyDown={(event) => {
-        if (event.key === "Tab" && !event.defaultPrevented && !event.altKey && !event.metaKey && !event.ctrlKey) {
-          tabThroughControls(event, "leave");
-        }
-      }}>
+    <footer ref={footer} className="status-bar" aria-label={t("status.workspace_status")} inert={inert}>
       <div className="status-context">
         <div className="status-session">
           {groups ? <ControlPopover ref={details_ref} label={details_label} title={`${details_title}\n${host}`}

@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { createPortal } from "react-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { initialAttachmentState } from "../../features/attachment/attachmentState";
 import { TerminalStatisticsProvider } from "../../features/statistics/TerminalStatisticsContext";
 import type { AttachmentViewState, ShellStateSummary } from "../../lib/types";
+import { ControlPopover } from "../ui/ControlPopover";
 import { StatusBar } from "./StatusBar";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -62,6 +65,64 @@ it("tabs through visible footer controls in both directions and lets focus leave
   expect(fireEvent.keyDown(next, { key: "Tab" })).toBe(true);
   expect(fireEvent.keyDown(next, { key: "Tab", shiftKey: true })).toBe(false);
   expect(document.activeElement).toBe(trigger);
+});
+
+it("includes portaled pane actions in footer traversal and gives the popover the first Escape", async () => {
+  const user = userEvent.setup();
+  const resume = vi.fn();
+  function Fixture() {
+    const [host, setHost] = useState<HTMLDivElement | null>(null);
+    return <>
+      <StatusBar state={initialAttachmentState()} on_resume={resume}>
+        <div ref={setHost} />
+        <button>Next</button>
+      </StatusBar>
+      {host && createPortal(<ControlPopover label="Pane actions" on_pointer_escape={resume}>
+        <button>Split</button>
+      </ControlPopover>, host)}
+    </>;
+  }
+  render(<Fixture />);
+  const trigger = screen.getByRole("button", { name: "Pane actions" });
+  trigger.focus();
+  expect(fireEvent.keyDown(trigger, { key: "Tab" })).toBe(false);
+  expect(document.activeElement).toBe(screen.getByText("Next"));
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(trigger);
+  expect(fireEvent.keyDown(trigger, { key: "Tab", shiftKey: true })).toBe(false);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Session details" }));
+  await user.keyboard("{Tab}{Enter}{Escape}");
+  expect(document.activeElement).toBe(trigger);
+  expect(resume).not.toHaveBeenCalled();
+  await user.keyboard("{Escape}");
+  expect(resume).toHaveBeenCalledOnce();
+  await user.click(trigger);
+  await user.keyboard("{Escape}");
+  expect(resume).toHaveBeenCalledTimes(2);
+});
+
+it("resumes only on plain Escape from an available footer control", () => {
+  const { state, rerender } = setup();
+  const resume = vi.fn();
+  const folder = screen.getByRole("button", { name: "Copy folder path" });
+  folder.focus();
+  expect(fireEvent.keyDown(folder, { key: "Escape" })).toBe(true);
+  rerender(<StatusBar state={state} on_resume={resume}>
+    <button onKeyDown={(event) => event.preventDefault()}>Handled</button>
+    <div role="dialog"><button>Inside dialog</button></div>
+  </StatusBar>);
+  for (const keys of [
+    { altKey: true }, { ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { repeat: true }, { isComposing: true },
+  ]) expect(fireEvent.keyDown(folder, { key: "Escape", ...keys })).toBe(true);
+  expect(fireEvent.keyDown(screen.getByText("Inside dialog"), { key: "Escape" })).toBe(true);
+  fireEvent.keyDown(screen.getByText("Handled"), { key: "Escape" });
+  expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(true);
+  rerender(<StatusBar state={state} on_resume={resume} inert />);
+  expect(fireEvent.keyDown(folder, { key: "Escape" })).toBe(true);
+  expect(resume).not.toHaveBeenCalled();
+  rerender(<StatusBar state={state} on_resume={resume} />);
+  expect(fireEvent.keyDown(folder, { key: "Escape" })).toBe(false);
+  expect(resume).toHaveBeenCalledOnce();
 });
 
 it("copies the full folder path from the status bar without moving focus or opening details", async () => {

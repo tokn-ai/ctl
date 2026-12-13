@@ -799,6 +799,8 @@ In **Pane actions**, use Up and Down to move between available actions or
 Home and End to jump to either end. In **Pane actions**, **Session details**,
 **Terminal statistics**, and **Layout**, Escape returns to the active pane after
 a mouse click, or to the footer button if you opened it with the keyboard.
+Press Escape on a footer button to return to the focused pane. Tab and
+Shift+Tab move between footer controls, including the focused pane’s actions.
 **Terminal statistics** shows incoming events, downloads, and uploads across
 all tabs in the window. Rates use the time between samples. Totals reset
 when the window reloads. The session section shows history, timing, and

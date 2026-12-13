@@ -15,6 +15,17 @@ export function revealTab(tab: HTMLElement | null) {
   }
 }
 
+/** Scroll just the strip, keeping the rest of the workspace in place. */
+export function focusTabTitle(button: HTMLButtonElement) {
+  button.focus({ preventScroll: true });
+  revealTab(button.closest(".terminal-tab"));
+}
+
+export function focusSelectedTabTitle() {
+  const selected = document.querySelector<HTMLButtonElement>('.terminal-tabs [role="tab"][aria-selected="true"]');
+  if (selected && !selected.closest("[hidden], [inert]")) focusTabTitle(selected);
+}
+
 type Edges = "fits" | "start" | "middle" | "end";
 
 const min_tab_width = 140;

@@ -18,6 +18,7 @@ interface SavedSessionProps {
   is_connected(target: ConnectionTarget): boolean;
   connectable_host_keys: ReadonlySet<string>;
   directory: StatusField | null;
+  on_return_to_tab(): void;
   dispatcher: CommandDispatcher;
 }
 
@@ -34,7 +35,7 @@ function SavedFolder({ directory }: { directory: StatusField }) {
 }
 
 export function SavedSession({
-  session, host, manually_disconnected, is_connected, connectable_host_keys, directory, dispatcher,
+  session, host, manually_disconnected, is_connected, connectable_host_keys, directory, on_return_to_tab, dispatcher,
 }: SavedSessionProps) {
   const { locale, t } = useLocale();
   useSyncExternalStore(dispatcher.subscribe, dispatcher.snapshot);
@@ -66,7 +67,14 @@ export function SavedSession({
   }
 
   return (
-    <section className="workspace-start saved-session" aria-labelledby={title_id}>
+    <section className="workspace-start saved-session" aria-labelledby={title_id}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing ||
+            event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
+        event.preventDefault();
+        event.stopPropagation();
+        on_return_to_tab();
+      }}>
       <div className="workspace-start-content">
         <h2 id={title_id}><Icon name="terminal" size={25} /><bdi>{session.name}</bdi></h2>
         <dl>

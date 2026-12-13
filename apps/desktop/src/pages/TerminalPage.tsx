@@ -69,6 +69,7 @@ import { useWorkbenchNotifications } from "../features/notifications/useWorkbenc
 import { useHostConnectionNotifications } from "../features/notifications/useHostConnectionNotifications";
 import { InlineFeedback } from "../components/feedback/InlineFeedback";
 import { WorkspaceTabs } from "../components/tabs/WorkspaceTabs";
+import { focusSelectedTabTitle } from "../components/tabs/TabViewport";
 import type { TabLaunchFolder } from "../components/tabs/TabLaunchMenu";
 import { WorkspaceTabActions } from "../components/tabs/WorkspaceTabActions";
 import { Icon } from "../components/ui/Icon";
@@ -2371,8 +2372,7 @@ function TerminalWorkbench() {
   }
 
   function focusSelectedWorkspaceTab() {
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(".terminal-tabs [aria-selected='true']")
-      ?.focus({ preventScroll: true }));
+    deferFocus(focusSelectedTabTitle);
   }
 
   // A task tab and the terminal it owns have different keys. Explicit
@@ -2417,11 +2417,6 @@ function TerminalWorkbench() {
     const task = managedTaskFor(taskWorkspace.tasks, tab);
     if (task) taskWorkspace.openTask(task);
     else taskWorkspace.open(tab);
-  }
-
-  function returnFromSessionList() {
-    if (focus_visible_pane) return focus_visible_pane();
-    document.querySelector<HTMLElement>(".terminal-tabs [aria-selected='true']")?.focus({ preventScroll: true });
   }
 
   // Browsing changes which open tab is visible. Starting or retrying an SSH
@@ -2521,7 +2516,7 @@ function TerminalWorkbench() {
                   session_layouts={session_layouts.layouts}
                   selectedSessionKey={activeTabKey}
                   on_return_to_tab={activeTabKey && !utility_page && !dialogOpen && !quick_navigation_open &&
-                    canChangeWorkspaceTabs() ? returnFromSessionList : undefined}
+                    canChangeWorkspaceTabs() ? focus_visible_pane ?? focusSelectedTabTitle : undefined}
                   unseen_output_keys={unseen_output_keys}
                   openTabKeys={open_tab_keys}
                   loading={loading || !workspace.ready}
@@ -2644,6 +2639,7 @@ function TerminalWorkbench() {
                     session={saved_tab}
                     host={saved_host}
                     manually_disconnected={saved_connection?.manually_disconnected}
+                    on_return_to_tab={focusSelectedTabTitle}
                     is_connected={hostConnections.isConnected}
                     connectable_host_keys={connectableHostKeys}
                     directory={directoryField(activeShellState, locale)}
@@ -2722,7 +2718,7 @@ function TerminalWorkbench() {
             </div>
           </main>
           <StatusBar
-            on_resume={focus_visible_pane}
+            on_resume={focus_visible_pane ?? (saved_tab && !utility_page ? focusSelectedTabTitle : undefined)}
             folder_copy_result={folder_copy.result}
             details_ref={session_details}
             details_shortcut={shortcutLabel(COMMAND_IDS.sessionDetails)}

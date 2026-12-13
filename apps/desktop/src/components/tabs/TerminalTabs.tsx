@@ -14,7 +14,7 @@ import { SessionIcon, sessionIconLabel } from "../sessions/SessionIcon";
 import { matchesMenuShortcut, useMenuShortcut } from "../ui/menuShortcut";
 import { Icon } from "../ui/Icon";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
-import { TabViewport, revealTab } from "./TabViewport";
+import { TabViewport, focusTabTitle, revealTab } from "./TabViewport";
 import { TabHostLabel } from "./TabHostLabel";
 import { closeOnMiddleClick } from "./closeOnMiddleClick";
 import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
@@ -216,8 +216,7 @@ function closeFromTab(trigger: HTMLElement, close: () => void) {
   const list = tab?.closest('[role="tablist"]');
   const selected = list?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
   if (selected && tab?.contains(document.activeElement) && !tab.contains(selected)) {
-    selected.focus({ preventScroll: true });
-    revealTab(selected.closest(".terminal-tab"));
+    focusTabTitle(selected);
   } else if (list?.childElementCount === 1) {
     list.closest(".terminal-tabs")?.querySelector<HTMLButtonElement>(".terminal-tab-launch")
       ?.focus({ preventScroll: true });
@@ -632,18 +631,14 @@ export function TerminalTabs({
     const trigger = pin_trigger.current;
     if (trigger) {
       pin_trigger.current = null;
-      if (trigger.isConnected) {
-        trigger.focus({ preventScroll: true });
-        revealTab(trigger.closest(".terminal-tab"));
-      }
+      if (trigger.isConnected) focusTabTitle(trigger);
     }
     const pending = pending_move.current;
     if (!pending || ordered_keys[pending.position] !== pending.key) return;
     pending_move.current = null;
     const { focus } = pending;
     if (focus?.isConnected && (document.activeElement === focus || document.activeElement === document.body)) {
-      focus.focus({ preventScroll: true });
-      revealTab(focus.closest(".terminal-tab"));
+      focusTabTitle(focus);
     }
     setAnnouncement(t("tabs.moved_position", {
       name: by_key.get(pending.key)?.title ?? "",
@@ -703,8 +698,7 @@ export function TerminalTabs({
     const next = event.currentTarget.children[ordered_keys.indexOf(destination)]?.querySelector<HTMLButtonElement>('[role="tab"]');
     if (!next) return;
     // Arrow navigation previews the tab. Only explicit activation may open SSH.
-    next.focus({ preventScroll: true });
-    revealTab(next.closest(".terminal-tab"));
+    focusTabTitle(next);
     on_browse(destination);
   }
 

@@ -4450,6 +4450,34 @@ describe("workspace-backed terminal page", () => {
     expectNoSshActivation();
   });
 
+  it.each(["sidebar", "Copy folder path", "Connect host", "footer"])(
+    "reveals the whole saved tab after Escape from %s without connecting",
+    async (origin) => {
+      render(<TerminalPage />);
+      const saved = within(await screen.findByRole("region", { name: "remembered" }));
+      const tab = screen.getByRole("tab", { selected: true });
+      const strip = tab.closest<HTMLElement>('[role="tablist"]')!;
+      Object.defineProperties(strip, { clientWidth: { value: 240 }, scrollWidth: { value: 600 } });
+      vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 240, 40));
+      vi.spyOn(tab.closest(".terminal-tab")!, "getBoundingClientRect").mockImplementation(() =>
+        new DOMRect(-strip.scrollLeft, 0, 150, 40));
+      const button = origin === "sidebar" ? screen.getByRole("button", { name: / — remembered$/ })
+        : origin === "footer" ? screen.getByRole("button", { name: "Terminal statistics" })
+        : saved.getByRole("button", { name: origin });
+      button.focus();
+      strip.scrollLeft = 310;
+      for (const ignored of [{ repeat: true }, { ctrlKey: true }, { isComposing: true }]) {
+        fireEvent.keyDown(button, { key: "Escape", ...ignored });
+        expect(document.activeElement).toBe(button);
+        expect(strip.scrollLeft).toBe(310);
+      }
+      fireEvent.keyDown(button, { key: "Escape" });
+      expect(document.activeElement).toBe(tab);
+      expect(strip.scrollLeft).toBe(0);
+      expectNoSshActivation();
+    },
+  );
+
   it("keeps a saved path selectable after a denied copy and allows retry", async () => {
     const user = userEvent.setup();
     const write = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("Denied"))

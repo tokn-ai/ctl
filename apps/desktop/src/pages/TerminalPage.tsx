@@ -71,6 +71,7 @@ import { WorkspaceTabs } from "../components/tabs/WorkspaceTabs";
 import type { TabLaunchFolder } from "../components/tabs/TabLaunchMenu";
 import { WorkspaceTabActions } from "../components/tabs/WorkspaceTabActions";
 import { Icon } from "../components/ui/Icon";
+import { useDeferredFocus } from "../components/ui/controlFocus";
 import { RecentTabSwitcher } from "../components/tabs/RecentTabSwitcher";
 import { TerminalWorkspaceCanvas } from "../components/terminal/TerminalWorkspaceCanvas";
 import type { FocusedPane } from "../features/terminal/useFocusedPane";
@@ -353,6 +354,8 @@ function TerminalWorkbench() {
   const [closed_tabs, setClosedTabs] = useState<ClosedWorkspaceTab[]>([]);
   const [archives_open, setArchivesOpen] = useState(false);
   const quick_navigation_origin = useRef<HTMLElement | null>(null);
+  const { schedule: deferFocus, cancel: cancelDeferredFocus } = useDeferredFocus();
+  const deferTerminalFocus = useCallback(() => deferFocus(() => renderer?.focus()), [deferFocus, renderer]);
   const quick_navigation_open = paletteOpen || recent_tabs_open || pane_picker_origin !== null;
   const [importOpen, setImportOpen] = useState(false);
   const [pending_rename, setPendingRename] = useState<SessionSummary | null>(null);
@@ -1482,8 +1485,8 @@ function TerminalWorkbench() {
       return;
     }
     setDaemonRestartConfirmation(false);
-    requestAnimationFrame(() => renderer?.focus());
-  }, [renderer, setDaemonRestartConfirmation]);
+    deferTerminalFocus();
+  }, [deferTerminalFocus, setDaemonRestartConfirmation]);
 
   const confirmDaemonRestart = useCallback(() => {
     if (!daemonRestartConfirmationRef.current || restartingDaemonRef.current) {
@@ -2133,8 +2136,7 @@ function TerminalWorkbench() {
           let result: ReturnType<AppCommand["run"]>;
           try { result = command.run(args); }
           catch (failure) { onFailure(failure); return; }
-          if (command.focusTerminalAfterRun !== false)
-            requestAnimationFrame(() => renderer?.focus());
+          if (command.focusTerminalAfterRun !== false) deferTerminalFocus();
           return result instanceof Promise
             ? result.catch(onFailure)
             : result;
@@ -2162,7 +2164,7 @@ function TerminalWorkbench() {
 
   function resumeActivePane() {
     if (shell_visible && activeTabKey) setPaneFocusRequest({ session_key: activeTabKey, active_pane: true });
-    else if (!utility_page) requestAnimationFrame(() => renderer?.focus());
+    else if (!utility_page) deferTerminalFocus();
   }
 
   function dismissPalette() {
@@ -2305,6 +2307,7 @@ function TerminalWorkbench() {
   }
 
   function rememberQuickNavigationOrigin() {
+    cancelDeferredFocus();
     const focused = document.activeElement;
     quick_navigation_origin.current = focused instanceof HTMLElement && focused !== document.body ? focused : null;
   }
@@ -2317,7 +2320,7 @@ function TerminalWorkbench() {
   function restoreQuickNavigationOrigin() {
     const origin = quick_navigation_origin.current;
     quick_navigation_origin.current = null;
-    requestAnimationFrame(() => {
+    deferFocus(() => {
       if (origin?.isConnected && !origin.closest("[hidden], [inert]")) {
         origin.focus({ preventScroll: true });
         if (document.activeElement === origin) return;
@@ -2618,7 +2621,7 @@ function TerminalWorkbench() {
             <CredentialsPage
               visible={utility_page === "credentials"}
               targets={credential_targets}
-              on_close={() => { setUtilityPage(null); requestAnimationFrame(() => renderer?.focus()); }}
+              on_close={() => { setUtilityPage(null); deferTerminalFocus(); }}
               on_dialog_change={setCredentialsDialogOpen}
               on_manage_vpn={(connection_id) => {
                 setUtilityPage(null);
@@ -2631,7 +2634,7 @@ function TerminalWorkbench() {
             <AboutPage
               remote_targets={connectionTargets}
               visible={utility_page === "about"}
-              on_close={() => { setUtilityPage(null); requestAnimationFrame(() => renderer?.focus()); }}
+              on_close={() => { setUtilityPage(null); deferTerminalFocus(); }}
               on_dialog_change={setAboutDialogOpen}
               execute_action={executeAboutAction}
               on_restarted={(preflight) => {
@@ -2738,7 +2741,7 @@ function TerminalWorkbench() {
             onSave={keybindings.save}
             onClose={() => {
               setKeybindingsOpen(false);
-              requestAnimationFrame(() => renderer?.focus());
+              deferTerminalFocus();
             }}
           />
         ) : new_shell ? (
@@ -2761,7 +2764,7 @@ function TerminalWorkbench() {
                 return;
               }
               quick_navigation_origin.current = null;
-              requestAnimationFrame(() => renderer?.focus());
+              deferTerminalFocus();
             }}
           />
         ) : importOpen ? (

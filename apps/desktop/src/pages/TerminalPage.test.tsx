@@ -2423,6 +2423,36 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).not.toHaveBeenCalled();
   });
 
+  it("keeps the next session menu focused when opened immediately after canceling", async () => {
+    newTabWorkspace();
+    render(<TerminalPage />);
+    const name = "Session actions for last";
+    const next = await screen.findByRole("button", { name });
+    chooseSessionAction("first", "Terminate session…");
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    fireEvent.click(next);
+    const menu = screen.getByRole("menu", { name });
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(menu.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(document.activeElement).toBe(next);
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it("returns focus to the latest trigger after two cancellations in one frame", async () => {
+    newTabWorkspace();
+    render(<TerminalPage />);
+    const next = await screen.findByRole("button", { name: "Session actions for last" });
+    for (const session of ["first", "last"]) {
+      chooseSessionAction(session, "Remove from workspace…");
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    }
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(document.activeElement).toBe(next);
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
   it("does not route native close into a different confirmation dialog", async () => {
     render(<TerminalPage />);
     await screen.findByRole("button", { name: "Connect host" });

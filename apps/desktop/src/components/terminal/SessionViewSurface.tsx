@@ -27,6 +27,7 @@ import { terminalPaneTitle } from "../../lib/shellState";
 import { PaneActions } from "./PaneActions";
 import { PanePicker, type PanePickerControl } from "./PanePicker";
 import { Icon } from "../ui/Icon";
+import { focusMovedFrom } from "../ui/controlFocus";
 import { TerminalSurface } from "./TerminalSurface";
 import { TerminalFind } from "./TerminalFind";
 import { PaneOverlays, revealPaneRect } from "./PaneOverlays";
@@ -42,10 +43,6 @@ import { localizeCommand, type AppCommand, type Keybinding, type ShortcutPlatfor
 type SurfaceProps = ComponentProps<typeof TerminalSurface>;
 const noLatestOutputSubscription = () => () => {};
 const atLatestOutput = () => AT_LATEST_OUTPUT;
-
-function focusMovedFrom(source: Element | null) {
-  return document.activeElement !== source && document.activeElement !== document.body;
-}
 
 function focusPaneInput(pane: HTMLElement | undefined, { resume = true, reveal = false } = {}) {
   if (!pane?.isConnected || pane.closest("[hidden], [inert]") || pane.style.visibility === "hidden") return;

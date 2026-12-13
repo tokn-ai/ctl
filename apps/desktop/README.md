@@ -737,7 +737,10 @@ name or focus it and press Shift+F10 to open the same menu.
 One workspace footer shows the selected host and actionable connection/history
 warnings. Its controls open session details, diagnostics, pane actions, and layout
 settings on demand. Input control follows the focused pane and remains independent
-of resize ownership. Read-only panes retain a visible label. Popovers close on
+of resize ownership. **Pane actions** starts with **Split right** and **Split below**.
+Use the shortcuts shown beside each action while typing in the terminal. With the
+default prefix, press **Ctrl+B** then **V** for right or **S** for below.
+Read-only panes retain a visible label. Popovers close on
 Escape or outside interaction. Click the focused pane’s folder in the footer to
 copy its full path and keep typing in the terminal. When only the display name
 is available, the folder is plain text. Routine metrics and repeated host labels are kept

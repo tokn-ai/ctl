@@ -1,11 +1,15 @@
 import type { ReactNode } from "react";
+import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { displayWorkingDirectory, shellActivity, terminalPaneTitle } from "../../lib/shellState";
+import type { ShellStateSummary } from "../../lib/types";
 import { ControlPopover } from "../ui/ControlPopover";
-import { Icon } from "../ui/Icon";
+import { DirectoryLabel } from "../ui/DirectoryLabel";
+import { Icon, type IconName } from "../ui/Icon";
 import "./PaneActions.css";
 
 interface PaneActionsProps {
-  label: string;
+  shell_state?: ShellStateSummary | null;
   input_control: ReactNode;
   multiple: boolean;
   zoomed: boolean;
@@ -13,22 +17,39 @@ interface PaneActionsProps {
   can_zoom: boolean;
   can_find: boolean;
   on_select?: () => void;
-  select_shortcut?: string;
   on_previous?: () => void;
-  previous_shortcut?: string;
+  shortcut(action: string): string | undefined;
   can_change: boolean;
   on_find(): void;
   on_zoom(): void;
   on_split(axis: "horizontal" | "vertical"): void;
   on_promote(): void;
-  on_terminate?(): void;
+  on_terminate?(label: string): void;
+}
+
+function PaneAction({ icon, label, shortcut, hint, disabled, on_click }: {
+  icon: IconName;
+  label: string;
+  shortcut?: string;
+  hint?: string;
+  disabled?: boolean;
+  on_click(): void;
+}) {
+  return <button type="button" disabled={disabled} onClick={on_click} title={hint}
+    aria-label={label} aria-description={shortcut}>
+    <Icon name={icon} size={15} />
+    <span>{label}</span>
+    {shortcut && <kbd>{shortcut}</kbd>}
+  </button>;
 }
 
 export function PaneActions({
-  label, input_control, multiple, zoomed, zoom_hint, can_zoom, can_find, can_change,
-  on_find, on_select, select_shortcut, on_previous, previous_shortcut, on_zoom, on_split, on_promote, on_terminate,
+  shell_state, input_control, multiple, zoomed, zoom_hint, can_zoom, can_find, can_change,
+  on_find, on_select, on_previous, shortcut, on_zoom, on_split, on_promote, on_terminate,
 }: PaneActionsProps) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
+  const label = terminalPaneTitle(shell_state, locale);
+  const directory = shell_state && displayWorkingDirectory(shell_state);
   return (
     <div className="view-pane-toolbar">
       {input_control}
@@ -40,40 +61,29 @@ export function PaneActions({
         </button>
       )}
       <ControlPopover label={t("pane.action_menu")} trigger_content={<Icon name="panes" />} close_on_select>
-        <span>{label}</span>
-        <button type="button" disabled={!can_find} onClick={on_find}>
-          <Icon name="search" size={15} />{t("terminal.find_label")}
-        </button>
-        {on_select && (
-          <button type="button" onClick={on_select} aria-label={t("pane.select")} aria-description={select_shortcut}>
-            <Icon name="panes" size={15} />{t("pane.select")}
-            {select_shortcut && <kbd>{select_shortcut}</kbd>}
-          </button>
-        )}
-        {on_previous && (
-          <button type="button" onClick={on_previous} aria-label={t("pane.previous")} aria-description={previous_shortcut}>
-            <Icon name="return_left" size={15} />{t("pane.previous")}
-            {previous_shortcut && <kbd>{previous_shortcut}</kbd>}
-          </button>
-        )}
+        <span className="pane-action-context" title={label}>
+          <bdi>{shellActivity(shell_state) ?? t("session.terminal")}</bdi>
+          {directory && <DirectoryLabel directory={directory} />}
+        </span>
+        <PaneAction icon="split_right" label={t("pane.split_right_button")} shortcut={shortcut("pane.split_right")}
+          hint={t("pane.split_right_hint")} disabled={!can_change} on_click={() => on_split("horizontal")} />
+        <PaneAction icon="split_below" label={t("pane.split_below_button")} shortcut={shortcut("pane.split_below")}
+          hint={t("pane.split_below_hint")} disabled={!can_change} on_click={() => on_split("vertical")} />
+        <div role="separator" />
+        {on_select && <PaneAction icon="panes" label={t("pane.select")} shortcut={shortcut("pane.select")} on_click={on_select} />}
+        {on_previous && <PaneAction icon="return_left" label={t("pane.previous")} shortcut={shortcut("pane.previous")} on_click={on_previous} />}
         {multiple && !zoomed && (
-          <button type="button" disabled={!can_zoom} title={zoom_hint ?? t("pane.zoom_hint")} onClick={on_zoom}>
-            <Icon name="expand" size={15} />{t("pane.zoom")}
-          </button>
+          <PaneAction icon="expand" label={t("pane.zoom")} shortcut={shortcut("pane.zoom")}
+            hint={zoom_hint ?? t("pane.zoom_hint")} disabled={!can_zoom} on_click={on_zoom} />
         )}
         {zoom_hint && <span className="pane-zoom-hint">{zoom_hint}</span>}
-        <button type="button" disabled={!can_change} title={t("pane.split_right_hint")} onClick={() => on_split("horizontal")}>
-          <Icon name="split_right" size={15} />{t("pane.split_right_button")}
-        </button>
-        <button type="button" disabled={!can_change} title={t("pane.split_below_hint")} onClick={() => on_split("vertical")}>
-          <Icon name="split_below" size={15} />{t("pane.split_below_button")}
-        </button>
-        {multiple && (
-          <button type="button" disabled={!can_change} onClick={on_promote}>
-            <Icon name="arrow_right" size={15} />{t("pane.promote")}
-          </button>
-        )}
-        <button type="button" className="terminate-pane" aria-haspopup="dialog" disabled={!on_terminate} onClick={on_terminate}>
+        {multiple && <PaneAction icon="arrow_right" label={t("pane.promote")} shortcut={shortcut("pane.promote")}
+          disabled={!can_change} on_click={on_promote} />}
+        <PaneAction icon="search" label={t("terminal.find_label")} shortcut={shortcut(COMMAND_IDS.findTerminal)}
+          disabled={!can_find} on_click={on_find} />
+        <div role="separator" />
+        <button type="button" className="terminate-pane" aria-haspopup="dialog" disabled={!on_terminate}
+          onClick={() => on_terminate?.(label)}>
           <Icon name="stop" size={15} />{t("pane.terminate_action")}
         </button>
       </ControlPopover>

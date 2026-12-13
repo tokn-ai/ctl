@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render as renderView, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as renderView, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -140,6 +140,47 @@ function PickerSurface(surface: ComponentProps<typeof SessionViewSurface>) {
     pane_termination={{ pending, show: setPending, dismiss: () => setPending(null) }}
     pane_picker={{ origin, show, dismiss(focus) { show(null); setFocusRequest(focus); } }} />;
 }
+
+describe("pane action order and shortcut hints", () => {
+  it("puts both splits first and shows the configured keys without changing button names", async () => {
+    mocks.request.mockResolvedValue(split);
+    render(<PickerSurface {...props()} prefix_settings={{
+      platform: "macos",
+      document: { schema_version: 1, overrides: [], prefix: { key: "Alt+A", bindings: [
+        { command_id: "pane.split_right", key: "%" },
+        { command_id: "pane.split_below", key: null },
+      ] } },
+      bindings: new Map([[COMMAND_IDS.findTerminal, { code: "KeyF", primary: true }]]),
+    }} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const right = paneAction("Split right");
+    const below = paneAction("Split below");
+    const group = within(screen.getByRole("group", { name: "Pane actions" }));
+    const buttons = group.getAllByRole("button");
+    expect(buttons.slice(0, 2)).toEqual([right, below]);
+    expect(right.getAttribute("aria-description")).toBe("Alt+A %");
+    expect(below.querySelector("kbd")).toBeNull();
+    expect(paneAction("Zoom pane").querySelector("kbd")?.textContent).toBe("Alt+A Z");
+    expect(paneAction("Move to new session").querySelector("kbd")?.textContent).toBe("Alt+A !");
+    expect(paneAction("Find in terminal").querySelector("kbd")?.textContent).toBe("⌘F");
+    const last = buttons[buttons.length - 1];
+    expect(last).toBe(paneAction("Terminate pane…"));
+    expect(last.previousElementSibling?.getAttribute("role")).toBe("separator");
+  });
+
+  it("hides disabled prefix hints while retaining direct shortcuts", async () => {
+    mocks.request.mockResolvedValue(initial);
+    render(<PickerSurface {...props()} prefix_settings={{
+      platform: "other",
+      document: { schema_version: 1, overrides: [], prefix: { key: null, bindings: [] } },
+      bindings: new Map([[COMMAND_IDS.findTerminal, { code: "KeyF", primary: true, shift: true }]]),
+    }} />);
+    await waitFor(() => expect(paneAction("Split below").disabled).toBe(false));
+    expect(paneAction("Split right").querySelector("kbd")).toBeNull();
+    expect(paneAction("Split below").querySelector("kbd")).toBeNull();
+    expect(paneAction("Find in terminal").getAttribute("aria-description")).toBe("Ctrl+Shift+F");
+  });
+});
 
 describe("pane termination", () => {
   const terminate = () => fireEvent.click(paneAction("Terminate pane…"));

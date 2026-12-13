@@ -16,17 +16,39 @@
 }
 
 .view-pane-toolbar .control-popover-content {
+  width: min(296px, calc(100vw - 120px));
   gap: 2px;
 }
 
+.view-pane-toolbar .pane-action-context {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: none;
+}
+
+.view-pane-toolbar .pane-action-context > bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.view-pane-toolbar [role="separator"] {
+  flex: none;
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--border);
+}
+
 .view-pane-toolbar .control-popover-content > button {
+  flex: none;
   gap: 9px;
   color: var(--text);
 }
 
 .view-pane-toolbar .control-popover-content > .terminate-pane {
   color: var(--danger);
-  margin-top: 5px;
 }
 
 .view-pane-toolbar .control-popover-content kbd {

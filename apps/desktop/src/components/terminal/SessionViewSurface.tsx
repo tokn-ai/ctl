@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 import { useAttachment } from "../../features/attachment/useAttachment";
 import { useResizeControl } from "../../features/attachment/useResizeControl";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
+import { formatKeybinding } from "../../features/commands/keybindings";
 import { resizeSessionPane, setSessionViewZoom, subscribeSessionViews } from "../../features/attachment/componentActions";
 import { useAttachmentNotifications } from "../../features/notifications/useAttachmentNotifications";
 import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
@@ -23,7 +24,6 @@ import { useFocusedPane, type PaneReporter } from "../../features/terminal/useFo
 import { errorCode, localizedErrorText } from "../../lib/errors";
 import { sessionView } from "../../lib/tauri";
 import type { AttachmentViewState, ResizeDirection, SessionSummary, SessionView, ShellStateSummary, ViewAction } from "../../lib/types";
-import { terminalPaneTitle } from "../../lib/shellState";
 import { PaneActions } from "./PaneActions";
 import { PanePicker, type PanePickerControl } from "./PanePicker";
 import { PaneTerminationDialog, type PaneTerminationControl } from "./PaneTerminationDialog";
@@ -649,18 +649,18 @@ export function SessionViewSurface({
     visibility: rect.visible && (!active_zoom || rect.terminal_id === active_zoom) ? "visible" as const : "hidden" as const,
   } : { inset: 0 };
 
-  function prefixShortcut(action: string) {
+  function paneShortcut(action: string) {
+    const direct = prefix_settings?.bindings.get(action);
+    if (prefix_settings && direct) return formatKeybinding(direct, prefix_settings.platform);
     const shortcut = prefix_map.stroke && prefix_map.bindings.get(action);
     return shortcut ? `${prefix_map.label} ${shortcut}` : undefined;
   }
   function controls(terminal_id: string, state?: ShellStateSummary | null, input_control?: ReactNode) {
-    const label = terminalPaneTitle(state, locale);
     return <PaneActions key={terminal_id}
       on_select={can_select ? () => open_picker.current() : undefined}
-      select_shortcut={prefixShortcut("pane.select")}
+      shortcut={paneShortcut}
       on_previous={can_previous ? () => focus_previous.current() : undefined}
-      previous_shortcut={prefixShortcut("pane.previous")}
-      label={label} input_control={input_control}
+      shell_state={state} input_control={input_control}
       multiple={panes.length > 1} zoomed={!!active_zoom} zoom_hint={zoom_hint}
       can_zoom={can_zoom} can_find={can_find} can_change={can_split}
       on_find={() => open_find.current()}
@@ -668,7 +668,7 @@ export function SessionViewSurface({
       on_split={(axis) => void split_focused.current(axis)}
       on_promote={() => void mutate({ kind: "promote", terminal_id, name: null })}
       on_terminate={pane_termination && !pending && can_terminate && view && input_enabled
-        ? () => pane_termination.show({ session_key: key, view_id: view.view_id, revision: view.revision, terminal_id, label })
+        ? (label) => pane_termination.show({ session_key: key, view_id: view.view_id, revision: view.revision, terminal_id, label })
         : undefined}
     />;
   }

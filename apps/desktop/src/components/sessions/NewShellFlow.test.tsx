@@ -83,6 +83,7 @@ describe("new-shell quick-input flow", () => {
   it("starts at the directory prompt for a host shortcut without creating early", async () => {
     const { create, user } = setup({ initial_target_key: "local" });
     expect(screen.queryByRole("option", { name: "Local" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show session folders" })).toBeNull();
     expect(document.activeElement).toBe(screen.getByLabelText("Working directory"));
     expect(create).not.toHaveBeenCalled();
     await user.type(screen.getByLabelText("Working directory"), "/work");
@@ -144,6 +145,67 @@ describe("new-shell quick-input flow", () => {
     expect(screen.getAllByRole("option")).toHaveLength(2);
     expect(document.activeElement).toBe(field);
     expect(field).toHaveProperty("value", "");
+  });
+
+  it("browses by pointer without replacing the exact chosen path or submitting on Escape", async () => {
+    const original = "/work/Release notes ";
+    const { user, create, close } = setup({
+      initial_target_key: "local", initial_directory: original, folders: recentFolders(),
+    });
+    const field = screen.getByLabelText("Working directory");
+    const toggle = screen.getByRole("button", { name: "Show session folders" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await user.click(toggle);
+    expect(document.activeElement).toBe(field);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-controls")).toBe(screen.getByRole("listbox").id);
+    expect(screen.queryByRole("option", { selected: true })).toBeNull();
+    await user.keyboard("{ArrowDown}{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(field).toHaveProperty("value", original);
+    expect(document.activeElement).toBe(field);
+    expect(close).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(create).toHaveBeenCalledExactlyOnceWith(local, original);
+  });
+
+  it("can browse from an edited remote path with no matches and close the list without contacting SSH", async () => {
+    const { user, create, verify, close } = setup({ initial_target_key: "host:remote-id", folders: recentFolders() });
+    const field = screen.getByLabelText("Working directory");
+    await user.keyboard("/work/unlisted");
+    const show = () => user.click(screen.getByRole("button", { name: "Show session folders" }));
+    await show();
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Hide session folders" }));
+    expect(field).toHaveProperty("value", "/work/unlisted");
+    expect(document.activeElement).toBe(field);
+    await show();
+    await user.click(screen.getByRole("option", { name: /Builder/ }));
+    expect(field).toHaveProperty("value", "/work/Build  files");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await show();
+    await user.keyboard("{Escape}");
+    expect(close).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(close).toHaveBeenCalledExactlyOnceWith("cancelled");
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("makes the Escape button dismiss the alternatives just like its shortcut", async () => {
+    const { user, create, close } = setup({
+      initial_target_key: "local", initial_directory: "/work", folders: recentFolders(),
+    });
+    await user.keyboard("{ArrowDown}");
+    await user.click(screen.getByRole("button", { name: "Cancel quick input" }));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByLabelText("Working directory"));
+    await user.click(screen.getByRole("button", { name: "Cancel quick input" }));
+    expect(close).toHaveBeenCalledExactlyOnceWith("cancelled");
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("keeps an edited initial folder with its host through Change host", async () => {

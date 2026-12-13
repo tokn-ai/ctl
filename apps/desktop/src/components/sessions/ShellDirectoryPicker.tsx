@@ -33,17 +33,18 @@ interface Props {
 export function ShellDirectoryPicker({ target, folders, draft, error, onChange, onSubmit, onBack, onCancel }: Props) {
   const { t, locale } = useLocale();
   const [{ value, from_folder }, setDraft] = useState<DirectoryDraft>(draft ?? { value: "", from_folder: false });
+  const [list_mode, setListMode] = useState<"suggest" | "all" | "closed">(from_folder ? "closed" : "suggest");
   const [selected, setSelected] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const list_id = useId();
   const hint_id = useId();
   const options = useMemo(() => shellFolders(target, folders), [target, folders]);
-  // A chosen folder is the destination. Arrow keys can reopen all alternatives
-  // without making the user erase that path first.
-  const query = from_folder ? "" : value;
+  // Typing filters suggestions. Browsing explicitly leaves the draft untouched.
+  const query = list_mode === "suggest" ? value : "";
   const rows = matchingFolders(options, query, locale);
-  const show_folders = options.length > 0 && (!from_folder || selected !== null);
+  const show_folders = options.length > 0 && list_mode !== "closed";
+  const expanded = show_folders && rows.length > 0;
   const index = rows.findIndex(({ cwd }) => cwd === selected);
   const host = target.kind === "local" ? t("new_shell.local") : targetLabel(target, locale);
   const title = t("new_shell.on_host", { host });
@@ -57,6 +58,7 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
 
   function edit(value: string, from_folder = false) {
     setSelected(null);
+    setListMode(from_folder ? "closed" : "suggest");
     const next = { value, from_folder };
     setDraft(next);
     onChange(next);
@@ -65,6 +67,17 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
   function fill(cwd: string) {
     edit(cwd, true);
     input.current?.focus();
+  }
+
+  function browse(open: boolean) {
+    setSelected(null);
+    setListMode(open ? "all" : "closed");
+    input.current?.focus();
+  }
+
+  function escape() {
+    if (expanded && (selected !== null || list_mode === "all")) browse(false);
+    else onCancel();
   }
 
   function accept() {
@@ -79,14 +92,14 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
 
   const category = t("command.category_dialog");
   const dispatcher = useCommandScope({ commands: [
-    { id: QUICK_INPUT_IDS.cancel, category, title: t("dialog.command_cancel"), enabled: true, run: onCancel },
+    { id: QUICK_INPUT_IDS.cancel, category, title: t("dialog.command_cancel"), enabled: true, run: escape },
     { id: QUICK_INPUT_IDS.back, category, title: t("dialog.command_back"), enabled: true, run: onBack },
     { id: QUICK_INPUT_IDS.accept, category, title: t("dialog.command_accept"), enabled: true, run: accept },
   ] });
-  const cancel = () => dispatcher.execute(QUICK_INPUT_IDS.cancel);
   const clear = t("new_shell.clear_directory");
-  return <QuickInputFrame className="shell-directory-picker" title={title} onDismiss={cancel}>
-    <QuickInputHeading title={title} onCancel={cancel}>
+  const toggle = t(expanded ? "new_shell.hide_folders" : "new_shell.show_folders");
+  return <QuickInputFrame className="shell-directory-picker" title={title} onDismiss={onCancel}>
+    <QuickInputHeading title={title} onCancel={() => dispatcher.execute(QUICK_INPUT_IDS.cancel)}>
       <button type="button" onClick={() => dispatcher.execute(QUICK_INPUT_IDS.back)}>
         {t("new_shell.change_host")}
       </button>
@@ -101,13 +114,18 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
       dispatcher.execute(QUICK_INPUT_IDS.accept);
     }}>
       <div className="shell-directory-field">
-        <Icon name="folder" size={16} />
+        {options.length ? <button type="button" className="shell-folder-toggle icon-button"
+          aria-label={toggle} title={toggle} aria-expanded={expanded}
+          aria-controls={expanded ? list_id : undefined} onClick={() => browse(!expanded)}>
+          <Icon name="folder" size={16} />
+          <Icon name={expanded ? "chevron_up" : "chevron_down"} size={12} />
+        </button> : <Icon name="folder" size={16} />}
         <div className="shell-directory-editor" data-path={value}>
           <textarea ref={input} rows={1} wrap="soft" aria-multiline="false"
             aria-label={t("new_shell.working_directory")} aria-describedby={hint_id}
             aria-autocomplete={options.length ? "list" : undefined}
             aria-haspopup={options.length ? "listbox" : undefined}
-            aria-controls={show_folders && rows.length ? list_id : undefined}
+            aria-controls={expanded ? list_id : undefined}
             aria-activedescendant={index < 0 ? undefined : `${list_id}-${index}`}
             value={value} placeholder={t("new_shell.home_directory")} autoFocus autoComplete="off" spellCheck={false}
             onChange={(event) => edit(event.currentTarget.value.replace(/[\r\n]/g, ""))}
@@ -121,6 +139,7 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
               }
               if (modified || !rows.length || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
               event.preventDefault();
+              if (list_mode === "closed") setListMode("all");
               const move = event.key === "ArrowDown" ? 1 : -1;
               const start = index < 0 && move < 0 ? 0 : index;
               setSelected(rows[(start + move + rows.length) % rows.length].cwd);

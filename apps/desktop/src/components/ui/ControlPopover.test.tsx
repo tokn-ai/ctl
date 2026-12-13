@@ -58,6 +58,18 @@ describe("control popover", () => {
     expect(resume).not.toHaveBeenCalled();
   });
 
+  it("falls back to the trigger when the pane disappears during a pointer visit", async () => {
+    const user = userEvent.setup();
+    const resume = vi.fn();
+    const { rerender } = render(<ControlPopover label="Details" on_pointer_escape={resume}>Live</ControlPopover>);
+    const trigger = screen.getByRole("button", { name: "Details" });
+    await user.click(trigger);
+    rerender(<ControlPopover label="Details">Disconnected</ControlPopover>);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(trigger);
+    expect(resume).not.toHaveBeenCalled();
+  });
+
   it("keeps Escape and arrows reachable when the focused action becomes disabled", async () => {
     const user = userEvent.setup();
     const content = (disabled: boolean) => <ControlPopover label="Actions" arrow_navigation>

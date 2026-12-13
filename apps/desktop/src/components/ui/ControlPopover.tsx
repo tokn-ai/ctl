@@ -29,7 +29,7 @@ function moveToAction(group: HTMLElement, key: string) {
 export function ControlPopover({
   ref, label, title, trigger_content, placement = "above", close_on_select, arrow_navigation, on_pointer_escape, children,
 }: Props) {
-  const [open, setOpen] = useState<{ on_escape?: () => void; initial_key?: string } | null>(null);
+  const [open, setOpen] = useState<{ on_escape?: () => void; pointer?: boolean; initial_key?: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const group = useRef<HTMLDivElement>(null);
@@ -71,7 +71,8 @@ export function ControlPopover({
         event.preventDefault();
         event.stopPropagation();
         setOpen(null);
-        if (open.on_escape) open.on_escape();
+        const resume = open.pointer ? on_pointer_escape : open.on_escape;
+        if (resume) resume();
         else trigger.current?.focus();
       } else if (arrow_navigation && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
           (event.key === "ArrowDown" || event.key === "ArrowUp" || (open && (event.key === "Home" || event.key === "End")))) {
@@ -83,7 +84,7 @@ export function ControlPopover({
     }}>
       <button ref={trigger} type="button" aria-label={label} title={title ?? label} aria-expanded={!!open}
         aria-controls={open ? id : undefined}
-        onClick={(event) => setOpen(open ? null : { on_escape: event.detail ? on_pointer_escape : undefined })}>
+        onClick={(event) => setOpen(open ? null : { pointer: event.detail > 0 })}>
         {trigger_content ?? <>{label}<Icon name="chevron_down" size={12} /></>}
       </button>
       {open && <div ref={group} id={id} tabIndex={-1} className="control-popover-content"

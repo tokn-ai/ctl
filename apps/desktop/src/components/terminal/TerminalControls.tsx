@@ -9,6 +9,7 @@ import { InlineFeedback } from "../feedback/InlineFeedback";
 import "./TerminalControls.css";
 
 interface TerminalControlsProps {
+  on_resume?(): void;
   state: AttachmentViewState;
   canvas_size: TerminalSize | null;
   onToggleResizeWithWindow(): void;
@@ -17,6 +18,7 @@ interface TerminalControlsProps {
 }
 
 export function TerminalControls({
+  on_resume,
   state,
   canvas_size,
   onToggleResizeWithWindow,
@@ -38,7 +40,8 @@ export function TerminalControls({
 
   return (
     <div className="terminal-controls">
-      <ControlPopover label={t("layout.summary", { summary: layout_summary })} trigger_content={<Icon name="monitor" />}>
+      <ControlPopover label={t("layout.summary", { summary: layout_summary })} trigger_content={<Icon name="monitor" />}
+        on_pointer_escape={on_resume}>
         <div className="terminal-grid-heading">
           <span>{t("layout.shared_grid")}</span>
           {attached && canvas_size && (

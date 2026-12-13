@@ -53,6 +53,7 @@ interface StatusBarProps {
   secondary?: PaneStatus;
   focused_terminal_id?: string;
   details_ref?: Ref<ControlPopoverHandle>;
+  on_resume?(): void;
   details_shortcut?: string;
   folder_copy_result?: CopyResult;
   children?: ReactNode;
@@ -63,7 +64,7 @@ interface StatusBarProps {
 }
 
 export function StatusBar({
-  state, secondary, focused_terminal_id, details_ref, details_shortcut, children, folder_copy_result,
+  state, secondary, focused_terminal_id, details_ref, details_shortcut, on_resume, children, folder_copy_result,
   show_terminal = true, context_label, focus_session_name, inert,
 }: StatusBarProps) {
   const { t, locale } = useLocale();
@@ -79,6 +80,7 @@ export function StatusBar({
       <div className="status-context">
         <div className="status-session">
           {groups ? <ControlPopover ref={details_ref} label={details_label} title={`${details_title}\n${host}`}
+            on_pointer_escape={on_resume}
             trigger_content={<>
               <span className={`connection-dot ${secondary?.phase ?? state.phase}`} aria-hidden="true" />
               <bdi>{host}</bdi>

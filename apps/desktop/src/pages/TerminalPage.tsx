@@ -2346,15 +2346,16 @@ function TerminalWorkbench() {
       ?.focus({ preventScroll: true }));
   }
 
+  // A task tab and the terminal it owns have different keys. Only focus an
+  // existing, visible attachment, including when dismissing footer controls.
+  const focus_visible_pane = show_terminal && attachment.state.phase === "attached" &&
+    attachedSessionKey && attachedSessionKey === attachment.selected_session_key &&
+    (attachedSessionKey === activeTabKey || interactive_task_tab_keys.get(attachedSessionKey) === activeTabKey)
+    ? () => setPaneFocusRequest({ session_key: attachedSessionKey, active_pane: true })
+    : undefined;
+
   function returnFromSessionList() {
-    // Task tabs own a terminal session with a different key. Only focus the
-    // visible attachment, never open the row the user was browsing.
-    if (show_terminal && attachment.state.phase === "attached" &&
-        attachedSessionKey && attachedSessionKey === attachment.selected_session_key &&
-        (attachedSessionKey === activeTabKey || interactive_task_tab_keys.get(attachedSessionKey) === activeTabKey)) {
-      setPaneFocusRequest({ session_key: attachedSessionKey, active_pane: true });
-      return;
-    }
+    if (focus_visible_pane) return focus_visible_pane();
     document.querySelector<HTMLElement>(".terminal-tabs [aria-selected='true']")?.focus({ preventScroll: true });
   }
 
@@ -2656,6 +2657,7 @@ function TerminalWorkbench() {
             </div>
           </main>
           <StatusBar
+            on_resume={focus_visible_pane}
             folder_copy_result={folder_copy.result}
             details_ref={session_details}
             details_shortcut={shortcutLabel(COMMAND_IDS.sessionDetails)}
@@ -2689,6 +2691,7 @@ function TerminalWorkbench() {
             <div className="status-terminal-controls" hidden={!show_terminal}>
               <div ref={setPaneControlsHost} />
                 <TerminalControls
+                  on_resume={focus_visible_pane}
                   state={resize_display_state}
                   canvas_size={canvas_size}
                   resize_control_status={resize_control_status}

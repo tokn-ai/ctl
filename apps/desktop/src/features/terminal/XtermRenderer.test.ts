@@ -772,6 +772,47 @@ describe("modified terminal selection", () => {
     expect(on_input).toHaveBeenCalled();
   });
 
+  it.each(["active", "cancelled"])("restores sidebar scrolling after a missed mouseup (%s selection)", async (state) => {
+    await renderer.write(encoder.encode("alpha beta gamma\u001b[?1003h\u001b[?1006h"), "1", "0");
+    const terminal = activeTerminal();
+    const mouse = terminalMouse(terminal);
+    // An earlier release outside the window left xterm listening on the document.
+    mouse("mousedown", 1, 1, { buttons: 1 });
+    window.dispatchEvent(new Event("blur"));
+    on_input.mockClear();
+    mouse("mousedown", 1, 1, { ctrlKey: true, buttons: 1 });
+    mouse("mousemove", 11, 1, { buttons: 1 });
+    expectLocalSelection(terminal);
+    if (state === "cancelled") window.dispatchEvent(new Event("blur"));
+
+    const sidebar = document.createElement("aside");
+    document.body.append(sidebar);
+    const scroll = () => sidebar.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 30 }));
+    try {
+      // A wheel event can omit the held buttons even when the drag continues.
+      expect(scroll()).toBe(false);
+      mouse("mousemove", 12, 1, { buttons: 1 });
+      if (state === "active") expectLocalSelection(terminal);
+      expect(on_input).not.toHaveBeenCalled();
+
+      mouse("mousemove", 13, 1, { buttons: 0 });
+      expectNoSelection(terminal);
+      expect(scroll()).toBe(true);
+      // Some drags get a late mouseup. Others go straight to a new press.
+      if (state === "cancelled") mouse("mouseup", 13);
+      expect(on_input).not.toHaveBeenCalled();
+      expect(on_copy_text).not.toHaveBeenCalled();
+      expect(on_open_link).not.toHaveBeenCalled();
+      mouse("mousemove", 14);
+      expect(on_input).toHaveBeenCalledOnce();
+      mouse("mousedown", 1, 1, { buttons: 1 });
+      mouse("mouseup", 1);
+      expect(on_input).toHaveBeenCalledTimes(3);
+    } finally {
+      sidebar.remove();
+    }
+  });
+
   it("ends cancelled ownership on the next primary press outside the terminal", async () => {
     await renderer.write(encoder.encode("alpha beta gamma\u001b[?1003h\u001b[?1006h"), "1", "0");
     const mouse = terminalMouse(activeTerminal());

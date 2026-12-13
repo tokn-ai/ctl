@@ -926,6 +926,9 @@ its own session in the sidebar with its last known folder, if available.
 With the default prefix, press **Ctrl+B**
 then **!**. The original tab stays open on a remaining pane. If you switch
 tabs or focus another control while waiting, your newer choice wins.
+Hold **⌘** on macOS or **Ctrl** on Linux and Windows while dragging
+to copy terminal text on release. If you release outside the window,
+moving back with the button up cancels the selection and restores scrolling.
 Select terminal text and press **⌘C** on macOS or **Ctrl+Shift+C** on
 Linux and Windows. In read-only panes and after a process exits, use
 **↑**, **↓**, **Page Up**, **Page Down**, **Home**, and **End** to scroll

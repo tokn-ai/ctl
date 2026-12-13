@@ -130,6 +130,12 @@
   color: var(--muted);
 }
 
+.status-bar .pane-exit-close[aria-busy="true"] {
+  color: var(--muted);
+  cursor: progress;
+  opacity: 1;
+}
+
 .status-context {
   container: status-context / inline-size;
   display: flex;

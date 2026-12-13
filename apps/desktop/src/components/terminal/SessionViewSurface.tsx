@@ -46,6 +46,7 @@ import type { KeybindingsDocument } from "../../lib/types";
 import { localizeCommand, type AppCommand, type CommandArguments, type Keybinding, type ShortcutPlatform } from "../../features/commands/types";
 
 type SurfaceProps = ComponentProps<typeof TerminalSurface>;
+type PaneDismissal = { terminal_id?: string };
 const noLatestOutputSubscription = () => () => {};
 const atLatestOutput = () => AT_LATEST_OUTPUT;
 const focus_directions = [
@@ -161,14 +162,18 @@ export function SessionViewSurface({
     const owner = session_ref.current;
     if (owner && next?.session_id === owner.session_id) on_view_ref.current?.(owner, next);
   };
-  const storeView = (next: SessionView | null, report = true) => {
-    const owner = session_ref.current;
-    if (next && (!owner || next.session_id !== owner.session_id)) return;
+  const acceptsView = (next: SessionView) => {
     const previous = view_ref.current;
-    if (next && previous?.view_id === next.view_id && BigInt(next.revision) < BigInt(previous.revision)) return;
+    return next.session_id === session_ref.current?.session_id &&
+      (previous?.view_id !== next.view_id || BigInt(next.revision) >= BigInt(previous.revision));
+  };
+  const storeView = (next: SessionView | null, report = true) => {
+    if (next && !acceptsView(next)) return false;
+    const owner = session_ref.current;
     if (report) reportView(next);
     view_ref.current = next;
     setViewObservation(owner ? { session_key: sessionKey(owner), view: next } : null);
+    return true;
   };
   const [error, setError] = useState<DisplayText | null>(null);
   const [refresh_attempt, setRefreshAttempt] = useState(0);
@@ -207,8 +212,8 @@ export function SessionViewSurface({
     const owner_key = sessionKey(event.session);
     if (session_ref.current && owner_key === sessionKey(session_ref.current)) {
       ++sequence.current;
+      if (!acceptsView(next)) return;
       const previous = view_ref.current;
-      if (previous?.view_id === next.view_id && BigInt(next.revision) < BigInt(previous.revision)) return;
       reportView(next);
       const removed = previous?.terminals.filter((terminal) => !next.terminals.some((candidate) => candidate.terminal_id === terminal.terminal_id)) ?? [];
       if (previous && removed.length) {
@@ -272,28 +277,53 @@ export function SessionViewSurface({
     }).catch(() => { /* The periodic refresh reports connectivity errors. */ });
   }, [primary_size, connected, key]);
 
-  async function dismissPane(id: string | null | undefined) {
-    if (!session) return;
+  // A tab can stay mounted after selection changes. Its pending Close must
+  // never transfer focus or dismiss the newly selected session.
+  const dismissal = useRef<PaneDismissal | null>(null);
+  const [closing, setClosing] = useState<PaneDismissal | null>(null);
+  const remote_id = session?.target.kind === "ssh" ? session.target.remote_info?.remote_id : undefined;
+  useLayoutEffect(() => {
+    setClosing(null);
+    return () => { dismissal.current = null; };
+  }, [key, selected_key, session?.view_id, session?.terminal_id, remote_id, pane_visible, surface.phase]);
+
+  async function dismissPane(id: string | undefined) {
+    if (!session || !pane_visible || key !== selected_key || dismissal.current) return;
     const source = document.activeElement;
     if ((!view_ref.current && surface.phase !== "ended") || view_ref.current?.terminals.every((terminal) => ended_ref.current.has(terminal.terminal_id) || (terminal.terminal_id === session.terminal_id && primary_ended.current))) {
       surface.on_dismiss?.();
       return;
     }
+    const request = { terminal_id: id };
+    dismissal.current = request;
+    setClosing(request);
     try {
       const next = await sessionView(session.target, { kind: "get", session_id: session.session_id });
-      if (!next?.terminals.length) { surface.on_dismiss?.(); return; }
+      if (dismissal.current !== request) return;
+      if (!next?.terminals.length) {
+        if (!next || acceptsView(next)) surface.on_dismiss?.();
+        return;
+      }
+      if (!storeView(next)) return;
       setEndedIds((previous) => new Set([...previous].filter((terminal) => terminal !== id)));
-      storeView(next);
       if (id === session.terminal_id || !next.terminals.some((terminal) => terminal.terminal_id === session.terminal_id)) {
         const first = next.terminals[0];
-        await pane_detachers.current.get(first.terminal_id)?.();
+        await pane_detachers.current.get(paneKey(key, first.terminal_id))?.();
+        if (dismissal.current !== request || view_ref.current?.view_id !== next.view_id ||
+            !view_ref.current.terminals.some((terminal) => terminal.terminal_id === first.terminal_id)) return;
         await select_ref.current({ ...session, ...first, name: session.name, view_id: next.view_id });
       } else if (focused === id && !next.panes.some((pane) => pane.terminal_id === id)) {
         schedulePaneFocus(next.zoomed_terminal_id ?? next.panes[0]?.terminal_id, source);
       }
     } catch (failure) {
+      if (dismissal.current !== request) return;
       if (errorCode(failure) === "session_not_found") surface.on_dismiss?.();
       else notifyActionFailure(localizedErrorText(failure), "pane.close_failed");
+    } finally {
+      if (dismissal.current === request) {
+        dismissal.current = null;
+        setClosing(null);
+      }
     }
   }
 
@@ -614,7 +644,7 @@ export function SessionViewSurface({
   const toggle_focused = useRef<() => void>(() => {});
   toggle_focused.current = () => {
     if (focused === primary_id) on_toggle_input?.();
-    else if (focused) void pane_toggle_inputs.current.get(focused)?.();
+    else if (focused) void pane_toggle_inputs.current.get(paneKey(key, focused))?.();
     schedulePaneFocus();
   };
   useEffect(() => {
@@ -684,7 +714,7 @@ export function SessionViewSurface({
     on_input: (data) => {
       if (focused_ended) return;
       if (focused === primary_id) handlePrimaryInput(data);
-      else if (focused) pane_inputs.current.get(focused)?.(data);
+      else if (focused) pane_inputs.current.get(paneKey(key, focused))?.(data);
     },
     on_action: (action) => {
       if (!focused || !current_view) return;
@@ -769,7 +799,7 @@ export function SessionViewSurface({
     : surface.phase !== "attached" && ended_ids.has(primary_id ?? "") ? t("pane.missing") : null);
   const dismiss_primary = () => void dismissPane(primary_id);
   const primary_control = primary_exit
-    ? <PaneExit reason={primary_exit} on_dismiss={dismiss_primary} />
+    ? <PaneExit reason={primary_exit} pending={closing} terminal_id={primary_id} on_dismiss={dismiss_primary} />
     : <InputLeaseButton live={surface.phase === "attached"} owned={input_owned} request={input_request} feedback={input_feedback} on_toggle={on_toggle_input} />;
   const pane_controls = (
     <div className="view-controls" ref={setControlsHost}>
@@ -839,6 +869,7 @@ export function SessionViewSurface({
               input_enabled={input_enabled && (!active_zoom || active_zoom === pane.terminal_id)}
               on_ended={() => { if (visible) setEndedIds((previous) => new Set([...previous, pane.terminal_id])); }}
               on_dismiss={() => void dismissPane(pane.terminal_id)}
+              closing={closing}
               confirmed_missing={visible && ended_ids.has(pane.terminal_id)}
               session={{ ...cached.session, ...terminal, view_id: cached.view.view_id }}
               on_live_output={on_live_output && (() => on_live_output(owner_key))}
@@ -859,22 +890,29 @@ export function SessionViewSurface({
   </div>;
 }
 
-function PaneExit({ reason, on_dismiss }: { reason: DisplayText; on_dismiss(): void }) {
+function PaneExit({ reason, terminal_id, pending, on_dismiss }: {
+  reason: DisplayText;
+  terminal_id?: string;
+  pending: PaneDismissal | null;
+  on_dismiss(): void;
+}) {
   const { t, formatText } = useLocale();
   const detail = formatText(reason);
   const code = typeof reason === "object" && reason.id === "attachment.exit_code" ? reason.values?.code : null;
-  const hint = t("session.close_ended");
+  const closing = pending !== null && pending.terminal_id === terminal_id;
+  const hint = closing ? t("pane.closing") : t("session.close_ended");
   return <>
     <span className="pane-exit-reason" role="status" title={detail} data-success={code === 0 || undefined}>
       {typeof code === "number" ? t("pane.exit_code", { code }) : detail}
     </span>
     <button type="button" className="pane-exit-close" title={hint} aria-keyshortcuts="Enter" onClick={on_dismiss}
+      disabled={pending !== null} aria-busy={closing}
       onKeyDown={(event) => {
         if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
         if (event.repeat) event.preventDefault();
         else suppressPaneKeyRepeats(event);
       }}>
-      {t("session.close")}<span aria-hidden="true">↵</span>
+      {closing ? hint : <>{t("session.close")}<span aria-hidden="true">↵</span></>}
     </button>
   </>;
 }
@@ -899,7 +937,7 @@ function InputLeaseButton({ live, owned = false, request, feedback, on_toggle }:
 }
 
 function AdditionalTerminal({
-  visible, input_enabled, on_ended, on_dismiss, confirmed_missing, session, on_live_output, on_focused_pane, on_split_ready,
+  visible, input_enabled, on_ended, on_dismiss, closing, confirmed_missing, session, on_live_output, on_focused_pane, on_split_ready,
   detach_registry, input_registry, toggle_registry, register_renderer, render_controls,
 }: {
   session: SessionSummary;
@@ -910,6 +948,7 @@ function AdditionalTerminal({
   input_enabled: boolean;
   on_ended(): void;
   on_dismiss(): void;
+  closing: PaneDismissal | null;
   confirmed_missing: boolean;
   toggle_registry: { current: Map<string, () => Promise<void>> };
   register_renderer(pane_key: string, renderer: XtermRenderer): () => void;
@@ -960,22 +999,22 @@ function AdditionalTerminal({
     if (!renderer) return;
     const terminal_id = session_ref.current.terminal_id!;
     const detach = () => actions.current.detach();
-    detach_registry.current.set(terminal_id, detach);
-    toggle_registry.current.set(terminal_id, () => actions.current.toggleInputLease());
-    input_registry.current.set(terminal_id, handleInput);
+    detach_registry.current.set(key, detach);
+    toggle_registry.current.set(key, () => actions.current.toggleInputLease());
+    input_registry.current.set(key, handleInput);
     // Background and shared splits mount here too. Only a confirmed local
     // split should move focus when its connection finishes.
     void actions.current.connect(session_ref.current, { resize_with_window: false, terminal_id, focus_on_connect: false });
     return () => {
-      if (detach_registry.current.get(terminal_id) === detach) detach_registry.current.delete(terminal_id);
-      input_registry.current.delete(terminal_id);
-      toggle_registry.current.delete(terminal_id);
+      if (detach_registry.current.get(key) === detach) detach_registry.current.delete(key);
+      input_registry.current.delete(key);
+      toggle_registry.current.delete(key);
       void detach();
     };
   }, [renderer, key, detach_registry, input_registry, toggle_registry, handleInput]);
   return <>
     {render_controls(attachment.state.shell_state, ended_message
-      ? <PaneExit reason={ended_message} on_dismiss={on_dismiss} />
+      ? <PaneExit reason={ended_message} pending={closing} terminal_id={session.terminal_id} on_dismiss={on_dismiss} />
       : <InputLeaseButton live={attachment.state.phase === "attached"}
         owned={attachment.state.input_lease.owned_by_client}
         request={attachment.state.input_lease_request}

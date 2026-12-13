@@ -810,6 +810,9 @@ exits, use **Ctrl+B** then **Q** to pick a pane or **L** to return to the
 previous one. The picker marks the current pane and highlights the number
 that **Enter** will select. You can keep the final output open while you
 work in another pane. Dismiss the exited pane before changing the layout.
+While **Closing…** is visible, the app is checking which panes remain.
+You can switch tabs without a late reply pulling you back. If the check
+fails, the output stays available and you can try **Close** again.
 In **Pane actions**, use Up and Down to move between available actions or
 Home and End to jump to either end. In **Pane actions**, **Session details**,
 **Terminal statistics**, and **Layout**, Escape returns to the active pane after

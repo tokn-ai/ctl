@@ -265,6 +265,7 @@
   "pane.number": "Pane {index}",
   "pane.number_of": "Pane {index, number} of {count, number}",
   "pane.close_failed": "Could not close pane",
+  "pane.closing": "Closing…",
   "pane.exit_code": "Exit code {code}",
   "pane.exited": "Terminal exited",
   "pane.input_enabled_hint": "Input enabled · Click to release",

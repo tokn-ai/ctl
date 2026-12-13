@@ -864,6 +864,30 @@ describe("pane focus across open sessions", () => {
     expect(mocks.zoom).not.toHaveBeenCalled();
   });
 
+  it("keeps prefix input in a cached split when a background tab with the same terminal ID closes", async () => {
+    const actions = props();
+    mocks.request.mockImplementation(async (_target, action) => action.session_id === other.session_id ? other_view : split);
+    const surface = (active: SessionSummary, open_session_keys = open_keys) =>
+      <SessionViewSurface {...actions} session={active} open_session_keys={open_session_keys}
+        prefix_settings={{ document: { schema_version: 1, overrides: [] }, bindings: new Map(), platform: "other" }} />;
+    const mounted = render(surface(session));
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledOnce());
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    act(() => second.focus());
+    mounted.rerender(surface(other));
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(2));
+    mounted.rerender(surface(session));
+    mounted.rerender(surface(session, new Set([sessionKey(session)])));
+    await waitFor(() => expect(mocks.detach).toHaveBeenCalledOnce());
+    expect(screen.getAllByLabelText("Terminal input")[1]).toBe(second);
+    act(() => second.focus());
+    const prefix = { key: "b", code: "KeyB", ctrlKey: true };
+    fireEvent.keyDown(second, prefix);
+    fireEvent.keyDown(second, prefix);
+    expect(mocks.input).toHaveBeenCalledExactlyOnceWith(new Uint8Array([2]));
+    expect(actions.onInput).not.toHaveBeenCalled();
+  });
+
   it("marks the remembered split active without taking keyboard focus from the tab strip", async () => {
     const { tab, second, restore } = await switchAway();
     restore();
@@ -2038,7 +2062,7 @@ describe("session compositor", () => {
 
   it("retains the ended pane until dismissed, then transfers the survivor", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    mocks.request.mockResolvedValueOnce(split).mockResolvedValue({ ...initial, layout: { kind: "terminal", terminal_id: "b" }, panes: [{ terminal_id: "b", left: 0, top: 0, columns: 80, rows: 24 }], terminals: [terminal("b")] });
+    mocks.request.mockResolvedValueOnce(split).mockResolvedValue({ ...initial, revision: "2", layout: { kind: "terminal", terminal_id: "b" }, panes: [{ terminal_id: "b", left: 0, top: 0, columns: 80, rows: 24 }], terminals: [terminal("b")] });
     let finish_detach!: () => void;
     mocks.detach.mockImplementationOnce(() => new Promise<void>((resolve) => { finish_detach = resolve; }));
     const actions = props();
@@ -2396,4 +2420,130 @@ describe("session compositor", () => {
     expect(mocks.unmount).not.toHaveBeenCalled();
   });
 
+});
+
+describe("delayed pane dismissal", () => {
+  const survivor: SessionView = {
+    ...initial, revision: "2", layout: { kind: "terminal", terminal_id: "b" },
+    panes: [{ ...initial.panes[0], terminal_id: "b" }], terminals: [terminal("b")],
+  };
+
+  async function endedSplit() {
+    const actions = { ...props(), on_dismiss: vi.fn(), on_view: vi.fn() };
+    mocks.request.mockResolvedValue(split);
+    const mounted = render(<SessionViewSurface {...actions} />);
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledOnce());
+    mounted.rerender(<SessionViewSurface {...actions} phase="ended" />);
+    mocks.request.mockClear();
+    const close = screen.getByRole("button", { name: "Close" });
+
+    async function leave(change: "switch tabs" | "unmount") {
+      if (change === "unmount") {
+        mounted.unmount();
+      } else {
+        // Both sessions have a pane named "b". A stale lookup must not detach the new one.
+        const other = { ...session, session_id: "other", view_id: "other-view" };
+        const other_view = { ...split, session_id: other.session_id, view_id: other.view_id };
+        mocks.request.mockResolvedValue(other_view);
+        mounted.rerender(<SessionViewSurface {...actions} session={other} />);
+        await waitFor(() => expect(actions.on_view).toHaveBeenCalledWith(other, other_view));
+        await waitFor(() => expect(mocks.connect).toHaveBeenCalledWith(
+          expect.objectContaining({ session_id: other.session_id, terminal_id: "b" }), expect.anything(),
+        ));
+      }
+      // Disposing a mounted secondary legitimately detaches its own attachment.
+      mocks.detach.mockClear();
+      actions.on_view.mockClear();
+    }
+    return { actions, close, leave, mounted };
+  }
+
+  it.each(["switch tabs", "unmount"] as const)("ignores a late layout after we %s", async (change) => {
+    const { actions, close, leave } = await endedSplit();
+    let finish!: (view: SessionView) => void;
+    mocks.request.mockReturnValueOnce(new Promise<SessionView>((resolve) => { finish = resolve; }));
+    fireEvent.click(close);
+    expect(mocks.request).toHaveBeenCalledExactlyOnceWith(session.target, { kind: "get", session_id: session.session_id });
+    await leave(change);
+    await act(async () => { finish(survivor); });
+    expect(mocks.detach).not.toHaveBeenCalled();
+    expect(actions.on_view).not.toHaveBeenCalled();
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    expect(actions.on_dismiss).not.toHaveBeenCalled();
+  });
+
+  it("ignores a missing-session response after switching tabs", async () => {
+    const { actions, close, leave } = await endedSplit();
+    let fail!: (failure: unknown) => void;
+    mocks.request.mockReturnValueOnce(new Promise<SessionView>((_, reject) => { fail = reject; }));
+    fireEvent.click(close);
+    await leave("switch tabs");
+    await act(async () => { fail({ code: "session_not_found", message: "Session no longer exists" }); });
+    expect(actions.on_dismiss).not.toHaveBeenCalled();
+    expect(notifications.snapshot().entries).toHaveLength(0);
+  });
+
+  it.each(["switch tabs", "unmount"] as const)("does not select a survivor if we %s during detach", async (change) => {
+    const { actions, close, leave } = await endedSplit();
+    let finish!: () => void;
+    mocks.detach.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    mocks.request.mockResolvedValueOnce(survivor);
+    await act(async () => { fireEvent.click(close); });
+    expect(mocks.detach).toHaveBeenCalled();
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    await leave(change);
+    await act(async () => { finish(); });
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    expect(actions.on_dismiss).not.toHaveBeenCalled();
+  });
+
+  it("keeps the final output available for another try when the layout request fails", async () => {
+    const { actions, close } = await endedSplit();
+    mocks.request.mockRejectedValueOnce(new Error("Connection lost")).mockResolvedValueOnce(survivor);
+    await act(async () => { fireEvent.click(close); });
+    expect(notifications.snapshot().entries).toMatchObject([{ title: { id: "pane.close_failed" } }]);
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    expect(screen.getAllByTestId("terminal-surface")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Close", busy: false })).toBe(close);
+    await act(async () => { fireEvent.click(close); });
+    expect(actions.on_select_terminal).toHaveBeenCalledOnce();
+  });
+
+  it("discards a late reply after leaving and returning to the same mounted tab", async () => {
+    const { actions, close, mounted } = await endedSplit();
+    let finish!: (view: SessionView) => void;
+    mocks.request.mockReturnValueOnce(new Promise<SessionView>((resolve) => { finish = resolve; }));
+    fireEvent.click(close);
+    mounted.rerender(<SessionViewSurface {...actions} phase="ended" selected_session_key="other" />);
+    mounted.rerender(<SessionViewSurface {...actions} phase="ended" />);
+    expect(screen.getByRole("button", { name: "Close", busy: false })).toBe(close);
+    await act(async () => { finish(survivor); });
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    expect(mocks.detach).not.toHaveBeenCalled();
+  });
+
+  it("ignores an older layout when choosing what to detach", async () => {
+    const { actions, close } = await endedSplit();
+    mocks.request.mockResolvedValueOnce({ ...survivor, revision: "0" });
+    await act(async () => { fireEvent.click(close); });
+    expect(mocks.detach).not.toHaveBeenCalled();
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Close", busy: false })).toBe(close);
+  });
+
+  it("requests one layout and transfers the survivor once for repeated Close clicks", async () => {
+    const { actions, close } = await endedSplit();
+    let finish!: (view: SessionView) => void;
+    mocks.request.mockReturnValue(new Promise<SessionView>((resolve) => { finish = resolve; }));
+    fireEvent.click(close);
+    expect(screen.getByRole("button", { name: "Closing…", busy: true })).toBe(close);
+    expect(close.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(close);
+    await act(async () => { finish(survivor); });
+    expect(mocks.request).toHaveBeenCalledOnce();
+    expect(actions.on_select_terminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      session_id: session.session_id, terminal_id: "b",
+    }));
+    expect(actions.on_dismiss).not.toHaveBeenCalled();
+  });
 });

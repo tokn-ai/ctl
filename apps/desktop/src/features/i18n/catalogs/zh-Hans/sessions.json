@@ -265,6 +265,7 @@
   "pane.number": "窗格 {index}",
   "pane.number_of": "第 {index, number} 个窗格，共 {count, number} 个",
   "pane.close_failed": "无法关闭窗格",
+  "pane.closing": "正在关闭…",
   "pane.exit_code": "退出代码 {code}",
   "pane.exited": "终端已退出",
   "pane.input_enabled_hint": "已启用输入 · 点击释放",

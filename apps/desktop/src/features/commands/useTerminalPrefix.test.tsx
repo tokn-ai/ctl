@@ -88,6 +88,21 @@ it("resizes with modified arrows, repeats for 500ms, and leaves later arrows to 
   expect(key("x", "KeyX")).toBe(true);
   expect(fireEvent.keyDown(terminal, { key: "ArrowRight", ctrlKey: true })).toBe(true);
 });
+it("keeps a held resize key when the system repeat delay exceeds the fresh-press window", () => {
+  vi.useFakeTimers();
+  action.mockClear();
+  render(<Fixture />);
+  const terminal = screen.getByLabelText("terminal");
+  const arrow = { key: "ArrowRight", altKey: true };
+  key("b", "KeyB", true);
+  fireEvent.keyDown(terminal, arrow);
+  vi.advanceTimersByTime(800);
+  expect(fireEvent.keyDown(terminal, { ...arrow, repeat: true })).toBe(false);
+  expect(action.mock.calls).toEqual([["pane.resize_right_large"], ["pane.resize_right_large"]]);
+  vi.advanceTimersByTime(800);
+  expect(fireEvent.keyDown(terminal, arrow)).toBe(true);
+});
+
 it("cancels resize repeats on context changes, blur, and Escape", () => {
   action.mockClear(); const mounted = render(<Fixture />);
   key("b", "KeyB", true); fireEvent.keyDown(screen.getByLabelText("terminal"), { key: "ArrowUp", ctrlKey: true });

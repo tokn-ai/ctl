@@ -32,21 +32,26 @@ describe("webview command shortcuts", () => {
     const received = vi.fn();
     input.addEventListener("keydown", received);
     document.body.append(input);
-    const repeat = (keys: KeyboardEventInit) => {
-      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, repeat: true, ...keys });
+    const press = (keys: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...keys });
       input.dispatchEvent(event);
       return event.defaultPrevented;
     };
     try {
       const right = { code: "ArrowRight", altKey: true };
-      expect(repeat(right)).toBe(true);
+      expect(press(right)).toBe(true);
       expect(execute).toHaveBeenCalledExactlyOnceWith(focus);
+      expect(press({ ...right, repeat: true })).toBe(true);
       rerender({ enabled: false });
-      expect(repeat(right)).toBe(true);
+      expect(press({ ...right, repeat: true })).toBe(true);
       expect(received).not.toHaveBeenCalled();
-      expect(repeat({ code: "KeyW", ctrlKey: true })).toBe(false);
-      expect(received).toHaveBeenCalledOnce();
-      expect(execute).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledTimes(2);
+      input.dispatchEvent(new KeyboardEvent("keyup", { ...right, bubbles: true }));
+      expect(press({ ...right, repeat: true })).toBe(false);
+      expect(press({ code: "KeyW", ctrlKey: true })).toBe(true);
+      expect(press({ code: "KeyW", ctrlKey: true, repeat: true })).toBe(false);
+      expect(received).toHaveBeenCalledTimes(2);
+      expect(execute).toHaveBeenCalledTimes(3);
     } finally {
       input.remove();
     }

@@ -1,4 +1,4 @@
-import type { ViewLayout } from "../../lib/types";
+import type { SessionView, ViewLayout } from "../../lib/types";
 
 export interface PaneRect {
   terminal_id: string;
@@ -7,6 +7,10 @@ export interface PaneRect {
   width: number;
   height: number;
   visible: boolean;
+}
+
+export function paneRect({ terminal_id, left, top, columns, rows }: SessionView["panes"][number]): PaneRect {
+  return { terminal_id, left, top, width: columns, height: rows, visible: true };
 }
 
 export interface ViewDivider {

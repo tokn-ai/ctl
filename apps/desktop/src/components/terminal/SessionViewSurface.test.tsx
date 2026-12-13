@@ -564,7 +564,7 @@ describe("local pane selection", () => {
     const binding = { code: "ArrowRight", alt: true, primary: false };
     function BoundSplit() {
       useCommandShortcuts([{ id: COMMAND_IDS.focusPaneRight, title: "Focus right", category: "Pane",
-        keybinding: binding, enabled: true, run: vi.fn() }], "other", execute);
+        keybinding: binding, repeatable: true, enabled: true, run: vi.fn() }], "other", execute);
       return <SessionViewSurface {...props()}
         prefix_settings={{ document: { schema_version: 1, overrides: [] }, bindings: new Map(), platform: "other" }} />;
     }
@@ -576,6 +576,10 @@ describe("local pane selection", () => {
     fireEvent.keyDown(first, { key: "b", code: "KeyB", ctrlKey: true });
     fireEvent.keyDown(first, arrow);
     await waitFor(() => expect(mocks.resize).toHaveBeenCalledWith("a", "right", 5, expect.any(String)));
+    fireEvent.keyDown(first, { ...arrow, repeat: true });
+    expect(execute).not.toHaveBeenCalled();
+    await waitFor(() => expect(mocks.resize).toHaveBeenCalledTimes(2));
+    fireEvent.keyUp(first, arrow);
     expect(execute).not.toHaveBeenCalled();
     fireEvent.keyDown(first, arrow);
     expect(execute).toHaveBeenCalledOnce();
@@ -2118,6 +2122,32 @@ describe("session compositor", () => {
     expect(mocks.zoom).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(second);
     expect(first.closest<HTMLElement>(".view-pane")?.style.visibility).toBe("hidden");
+  });
+
+  it.each(["focus", "move"])("cancels a %s across a divider changed while restoring zoom", async (action) => {
+    mocks.request.mockResolvedValue({ ...split, zoomed_terminal_id: "a" });
+    mocks.zoom.mockImplementation(async () => {
+      publishSessionView({ session, attachment_id: "primary-owner", view: { ...split, revision: "9" } });
+      publishSessionView({ session, attachment_id: "secondary", view: {
+        ...split, revision: "10",
+        layout: { kind: "split", axis: "horizontal", children: ["a", "c", "b"].map((terminal_id) => ({ kind: "terminal", terminal_id })) },
+        panes: [split.panes[0], { ...split.panes[1], terminal_id: "c", columns: 19 }, { ...split.panes[1], left: 61, columns: 19 }],
+        terminals: [...split.terminals, terminal("c")],
+      } });
+    });
+    render(<SessionViewSurface {...props()} prefix_settings={{ document: { schema_version: 1, overrides: [] }, bindings: new Map(), platform: "other" }} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [first] = screen.getAllByLabelText("Terminal input");
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    mocks.request.mockClear();
+    fireEvent.keyDown(first, { key: "b", code: "KeyB", ctrlKey: true });
+    if (action === "move") fireEvent.keyDown(first, { key: "m", code: "KeyM" });
+    fireEvent.keyDown(first, { key: "ArrowRight", code: "ArrowRight" });
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(3));
+    await act(async () => { await new Promise(requestAnimationFrame); });
+    expect(mocks.zoom).toHaveBeenCalledExactlyOnceWith(null);
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(first);
   });
 
   it("keeps a newer shared zoom that overtakes the owner's unzoom acknowledgement", async () => {

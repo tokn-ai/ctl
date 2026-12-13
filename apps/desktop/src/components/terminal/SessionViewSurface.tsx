@@ -12,7 +12,7 @@ import { resizeSessionPane, setSessionViewZoom, subscribeSessionViews } from "..
 import { useAttachmentNotifications } from "../../features/notifications/useAttachmentNotifications";
 import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
 import { InlineFeedback } from "../feedback/InlineFeedback";
-import { adjacentPane, swapPanes } from "../../features/terminal/viewLayout";
+import { adjacentPane, paneRect, swapPanes } from "../../features/terminal/viewLayout";
 import { useSessionViewCache } from "../../features/terminal/useSessionViewCache";
 import { useSplitFocus } from "../../features/terminal/useSplitFocus";
 import { useSessionFind } from "../../features/terminal/useSessionFind";
@@ -316,9 +316,7 @@ export function SessionViewSurface({
   }
 
   const primary_id = session?.terminal_id;
-  const panes = useMemo(() => current_view?.panes.map((pane) => ({
-    terminal_id: pane.terminal_id, left: pane.left, top: pane.top, width: pane.columns, height: pane.rows, visible: true,
-  })) ?? [], [current_view?.panes]);
+  const panes = useMemo(() => current_view?.panes.map(paneRect) ?? [], [current_view?.panes]);
   const primary_rect = panes.find((pane) => pane.terminal_id === primary_id);
   const takeover_id = current_view && primary_id && !primary_rect
     ? current_view.terminals[0]?.terminal_id
@@ -655,7 +653,10 @@ export function SessionViewSurface({
         const source = document.activeElement;
         void (async () => {
           const next = active_zoom ? await changeZoom(null) : current_view;
-          if (!next) return;
+          if (!next || next.view_id !== current_view.view_id) return;
+          // A shared split can overtake the restore. Never jump past it or
+          // swap a different pair using the newer revision.
+          if (active_zoom && adjacentPane(next.panes.map(paneRect), focused, direction) !== neighbor) return;
           if (action.startsWith("pane.move_")) {
             await mutate({ kind: "update", session_id: session!.session_id, expected_revision: next.revision, layout: swapPanes(next.layout, focused, neighbor) });
           } else {
@@ -759,7 +760,7 @@ export function SessionViewSurface({
         const owner_primary = cached.session.terminal_id;
         return cached.view.panes.filter((pane) => pane.terminal_id !== owner_primary && (!visible || pane.terminal_id !== takeover_id)).map((pane) => {
           const terminal = cached.view.terminals.find((candidate) => candidate.terminal_id === pane.terminal_id)!;
-          const rect = { terminal_id: pane.terminal_id, left: pane.left, top: pane.top, width: pane.columns, height: pane.rows, visible: true };
+          const rect = paneRect(pane);
           return <div className="view-pane" hidden={!visible} data-active={visible && focused === pane.terminal_id} key={paneKey(owner_key, pane.terminal_id)} tabIndex={-1} ref={visible ? paneRef(pane.terminal_id) : undefined} onFocusCapture={() => setFocusedId(pane.terminal_id)} style={paneStyle(rect)}>
             <AdditionalTerminal
               visible={visible}

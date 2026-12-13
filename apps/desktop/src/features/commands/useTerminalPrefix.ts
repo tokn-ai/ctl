@@ -35,12 +35,15 @@ export function useTerminalPrefix({ enabled, context, repeat_context = context, 
     if (event.nativeEvent.isComposing || event.nativeEvent.getModifierState?.("AltGraph")) { cancel(); return; }
     if (!(event.target instanceof Element) || !event.target.closest(".terminal-container")) { cancel(); return; }
     const is_prefix = event.code === stroke.code && event.ctrlKey === stroke.ctrlKey && event.altKey === stroke.altKey && !event.metaKey && !event.shiftKey;
-    const repeat = !mode && !is_prefix && Date.now() < repeat_until.current;
+    const token = prefixEventKey(event);
+    // Initial key-repeat delay can exceed the window for separate presses.
+    const held = event.repeat && repeat_action.current && keymap.bindings.get(repeat_action.current);
+    const repeat = !mode && !is_prefix && repeat_until.current > 0 &&
+      (Date.now() < repeat_until.current || (held && prefixActionKey(held) === token));
     if ((mode || repeat) && ["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
       if (mode) { event.preventDefault(); event.stopPropagation(); }
       return;
     }
-    const token = prefixEventKey(event);
     const action_mode = mode === "move" ? "move" : "prefix";
     const action = token === null ? undefined : [...keymap.bindings].find(([id, key]) =>
       prefixActionMode(id) === action_mode && prefixActionKey(key) === token && (!repeat || repeatable(id)),

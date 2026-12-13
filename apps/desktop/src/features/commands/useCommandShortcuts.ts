@@ -23,19 +23,26 @@ export function useCommandShortcuts(
   executeRef.current = onExecute;
 
   useEffect(() => {
+    // A terminal prefix can consume a keystroke and dismiss its hints before
+    // the first repeat. A global shortcut must not take over mid-press.
+    const held = new Map<string, string>();
+    const release = (event: KeyboardEvent) => held.delete(event.code || event.key);
+    const reset = () => held.clear();
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) {
+      const code = event.code || event.key;
+      if (!event.repeat) held.delete(code);
+      if (event.defaultPrevented || event.isComposing || (event.repeat && !held.has(code))) {
         return;
       }
       const local = event.target instanceof Element ? event.target.closest("[data-local-shortcuts]") : null;
       const command = commandsRef.current.find(
         (candidate) =>
-          (!event.repeat || candidate.repeatable) &&
+          (!event.repeat || held.get(code) === candidate.id) &&
           (!local || (candidate.enabled && local.getAttribute("data-local-shortcuts") === candidate.id)) &&
           isWebviewKeybinding(candidate, platform) &&
           matchesKeybinding(
             {
-              code: event.code || event.key,
+              code,
               ctrlKey: event.ctrlKey,
               metaKey: event.metaKey,
               shiftKey: event.shiftKey,
@@ -51,12 +58,19 @@ export function useCommandShortcuts(
 
       event.preventDefault();
       event.stopPropagation();
+      if (command.repeatable) held.set(code, command.id);
       if (command.enabled) {
         executeRef.current(command);
       }
     };
 
     window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("keyup", release, true);
+    window.addEventListener("blur", reset);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("keyup", release, true);
+      window.removeEventListener("blur", reset);
+    };
   }, [platform]);
 }

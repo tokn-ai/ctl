@@ -2,7 +2,7 @@ import type { DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { SessionSummary, SessionView } from "../../lib/types";
 import { useDividerDrag } from "../../features/terminal/useDividerDrag";
-import { balancedDividerPosition, dividerPosition, viewDividers } from "../../features/terminal/viewLayout";
+import { balancedDividerPosition, dividerPosition, paneRect, viewDividers } from "../../features/terminal/viewLayout";
 
 interface Props {
   session: SessionSummary | null;
@@ -22,7 +22,7 @@ export function ViewDividers(props: Props) {
   const { view, cell, enabled } = props;
   const { handlers, preview, owned } = useDividerDrag(props);
   if (!view || view.zoomed_terminal_id) return null;
-  const panes = view.panes.map((pane) => ({ ...pane, width: pane.columns, height: pane.rows, visible: true }));
+  const panes = view.panes.map(paneRect);
   return viewDividers(view.layout, panes).map((divider, index) => {
     const extent = divider.vertical ? view.canvas_size.columns : view.canvas_size.rows;
     const position = dividerPosition(divider);

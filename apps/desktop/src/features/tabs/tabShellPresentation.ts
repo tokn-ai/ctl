@@ -33,11 +33,15 @@ export function tabShellPresentation({
     if (!cached || !hasNewerRevision(cached, shell_state)) displayed_tabs.set(attached_key, shell_state);
   }
 
-  // Revisions from different panes cannot be compared. Only the visible
-  // tab follows focus. The session list and persisted caches keep the primary.
+  // Keep the primary row's last known folder through disconnects. A focused
+  // split has its own revisions and must never inherit the primary folder.
   if (active_pane) {
-    if (active_pane.shell_state) displayed_tabs.set(active_pane.session_key, active_pane.shell_state);
-    else displayed_tabs.delete(active_pane.session_key);
+    const { session_key, shell_state, terminal_id } = active_pane;
+    const displays = terminal_id === session?.terminal_id ? [displayed_tabs] : [displayed_tabs, displayed_sessions];
+    for (const display of displays) {
+      if (shell_state) display.set(session_key, shell_state);
+      else display.delete(session_key);
+    }
   }
   const active_shell_state = active_key ? displayed_tabs.get(active_key) ?? null : null;
   const directory = active_pane && active_pane.shell_state?.cwd ? {

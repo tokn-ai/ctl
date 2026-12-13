@@ -37,17 +37,40 @@ describe("active tab shell information", () => {
     });
     expect(filterRecentTabs(tabs, "cargo /work/build")).toMatchObject([{ title: "Work", directory: "~/build" }]);
     expect(filterRecentTabs(tabs, "vim")).toHaveLength(0);
-    expect(view.displayed_sessions.get(key)).toBe(primary);
+    expect(view.displayed_sessions.get(key)).toBe(secondary);
     expect(source.tab_cache.get(key)).toBe(primary);
     expect(source.session_cache.get(key)).toBe(primary);
-    expect(tabShellPresentation({ ...source, focused_pane: null }).displayed_tabs.get(key)).toBe(primary);
+    const restored = tabShellPresentation({ ...source, focused_pane: null });
+    expect(restored.displayed_tabs.get(key)).toBe(primary);
+    expect(restored.displayed_sessions.get(key)).toBe(primary);
   });
 
-  it("keeps the session name when the selected pane has no shell data", () => {
+  it("limits the focused command and folder to the current session even with identical IDs on another host", () => {
+    const other = sessionKey({ ...session, target: { kind: "ssh", host_id: "other", destination: "route" } });
+    const session_cache = new Map([[key, primary], [other, primary]]);
+    const view = tabShellPresentation({ ...source, session_cache });
+    expect(view.displayed_sessions.get(other)).toBe(primary);
+    expect(view.displayed_sessions.get(key)).toBe(secondary);
+    expect(session_cache.get(key)).toBe(primary);
+  });
+
+  it("keeps the last known primary folder in the sidebar when the live shell is unavailable", () => {
+    const view = tabShellPresentation({
+      ...source, shell_state: null,
+      focused_pane: { ...focused_pane, terminal_id: session.terminal_id, shell_state: null },
+    });
+    expect(view.displayed_sessions.get(key)).toBe(primary);
+    expect(view.displayed_tabs.has(key)).toBe(false);
+    expect(view.directory).toBeNull();
+    expect(view.status_shell).toBeNull();
+  });
+
+  it("keeps the session name when a focused secondary pane has no shell data", () => {
     const view = tabShellPresentation({ ...source, focused_pane: { ...focused_pane, shell_state: null } });
     expect(view.directory).toBeNull();
     expect(view.status_shell).toBeNull();
     expect(view.displayed_tabs.has(key)).toBe(false);
+    expect(view.displayed_sessions.has(key)).toBe(false);
     expect(formatTerminalTitle(session, view.active_shell_state).text).toBe("Work");
   });
 
@@ -70,6 +93,7 @@ describe("active tab shell information", () => {
     const view = tabShellPresentation({ ...source, ...change });
     expect(view.directory).toBeNull();
     expect(view.displayed_tabs.get(key)).toBe(primary);
+    expect(view.displayed_sessions.get(key)).toBe(primary);
   });
 
   it("rejects identical tab keys from a replaced remote", () => {
@@ -82,6 +106,7 @@ describe("active tab shell information", () => {
       focused_pane: { ...focused_pane, session_key: selected_key } });
     expect(view.attached_key).toBeNull();
     expect(view.active_shell_state).toBeNull();
+    expect(view.displayed_sessions.has(selected_key)).toBe(false);
     expect(view.directory).toBeNull();
     expect(view.status_shell).toBeNull();
   });

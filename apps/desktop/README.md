@@ -703,6 +703,9 @@ The workbench keeps a collapsible host/session tree beside compact terminal tabs
 Use the row background alone to mark the current session, task, or collapsed
 host. Keep the left edge clear and reserve outlines for keyboard focus and
 forced colors. Open tabs have brighter icons. A dot indicates unseen output.
+For a split session, the selected row, tab, and footer follow the focused
+pane. When a secondary pane has no shell information, the row omits the
+command and folder. Changing focus leaves the session's saved folder unchanged.
 Middle-click a tab or its row in Sessions to close the tab. You can also choose
 **Close tab** from the right-click menu (**Shift+F10**). Closing a background
 tab leaves the current terminal selected. The session or task keeps running

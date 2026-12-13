@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentViewState, SessionSummary, SessionView } from "../../lib/types";
 import { sessionKey } from "../../features/targets/targets";
 import { SessionViewSurface } from "./SessionViewSurface";
+import type { PaneTermination } from "./PaneTerminationDialog";
 import { TerminalAppearanceProvider } from "../../features/terminal/TerminalAppearanceContext";
 import type { AppCommand } from "../../features/commands/types";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
@@ -132,10 +133,73 @@ function observeLayout() {
 
 function PickerSurface(surface: ComponentProps<typeof SessionViewSurface>) {
   const [origin, show] = useState<string | null>(null);
+  const [pending, setPending] = useState<PaneTermination | null>(null);
   const [focus_request, setFocusRequest] = useState<PaneFocusRequest>();
-  return <SessionViewSurface {...surface} input_enabled={!origin} shortcuts_enabled={!origin} focus_request={focus_request}
+  const enabled = !origin && !pending;
+  return <SessionViewSurface {...surface} input_enabled={enabled} shortcuts_enabled={enabled} focus_request={focus_request}
+    pane_termination={{ pending, show: setPending, dismiss: () => setPending(null) }}
     pane_picker={{ origin, show, dismiss(focus) { show(null); setFocusRequest(focus); } }} />;
 }
+
+describe("pane termination", () => {
+  const terminate = () => fireEvent.click(paneAction("Terminate pane…"));
+  const confirmation = () => screen.getByRole("dialog", { name: "Terminate pane" });
+  const kills = () => mocks.request.mock.calls.filter(([, action]) => action.kind === "kill_terminal");
+
+  it("warns about the only pane, defaults to Cancel and restores input on Escape", async () => {
+    mocks.request.mockResolvedValue(initial);
+    const actions = props();
+    render(<PickerSurface {...actions} />);
+    await waitFor(() => expect(paneAction("Terminate pane…").disabled).toBe(false));
+    terminate();
+    const dialog = confirmation();
+    expect(dialog.textContent).toContain("ends the session for everyone");
+    expect(dialog.textContent).toContain("Root");
+    expect(dialog.textContent).toContain("local");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
+    for (const input of mocks.mounted_inputs) input(new Uint8Array([13]));
+    expect(actions.onInput).not.toHaveBeenCalled();
+    fireEvent.keyDown(dialog, { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Terminal input")));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(kills()).toEqual([]);
+  });
+
+  it("targets only the confirmed zoomed pane and keeps its final screen mounted", async () => {
+    mocks.request.mockResolvedValue({ ...split, zoomed_terminal_id: "b", panes: [...split.panes].reverse() });
+    render(<PickerSurface {...props()} />);
+    await waitFor(() => expect(paneAction("Terminate pane…").disabled).toBe(false));
+    terminate();
+    expect(confirmation().textContent).toContain("Pane 2 of 2");
+    expect(confirmation().textContent).toContain("Other panes keep running");
+    expect(kills()).toEqual([]);
+    const button = screen.getByRole("button", { name: "Terminate pane" });
+    await act(async () => { button.click(); button.click(); });
+    expect(kills()).toEqual([[session.target, { kind: "kill_terminal", terminal_id: "b" }]]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mocks.unmount).not.toHaveBeenCalled();
+  });
+
+  it.each(["layout", "focus", "exit", "disconnect", "tab"] as const)(
+    "discards an open confirmation after a change in %s", async (change) => {
+      mocks.request.mockResolvedValue(split);
+      const actions = props();
+      const { rerender } = render(<PickerSurface {...actions} />);
+      await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+      terminate();
+      const button = screen.getByRole("button", { name: "Terminate pane" });
+      if (change === "tab") rerender(<PickerSurface {...actions} selected_session_key="another-host" />);
+      else if (change === "disconnect") rerender(<PickerSurface {...actions} phase="disconnected" />);
+      else if (change === "focus") act(() => screen.getAllByLabelText("Terminal input")[1].focus());
+      else act(() => publishSessionView({ session, attachment_id: "primary-owner",
+        view: { ...(change === "exit" ? initial : split), revision: "2" },
+      }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      button.click();
+      expect(kills()).toEqual([]);
+    },
+  );
+});
 
 function trackPreviousPane() {
   const on_pane_commands = vi.fn<(commands: AppCommand[]) => void>();

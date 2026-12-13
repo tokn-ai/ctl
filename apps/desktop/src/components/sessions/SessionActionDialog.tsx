@@ -20,7 +20,11 @@ interface Props {
   on_cancel(): void;
 }
 
-export function SessionActionTarget({ session, layout }: { session: SessionSummary; layout?: ViewLayout }) {
+export function SessionActionTarget({ session, layout, pane_number }: {
+  session: SessionSummary;
+  layout?: ViewLayout;
+  pane_number?: number;
+}) {
   const { locale, t } = useLocale();
   const count = layout ? paneCount(layout) : 0;
   return <span className="session-action-target">
@@ -32,7 +36,11 @@ export function SessionActionTarget({ session, layout }: { session: SessionSumma
       <span aria-hidden="true">·</span>
       <bdi>{targetLabel(session.target, locale)}</bdi>
     </span>
-    {count > 1 && <span className="session-action-panes">{t("session.last_seen_panes", { count })}</span>}
+    {count > 1 && <span className="session-action-panes">
+      {pane_number === undefined
+        ? t("session.last_seen_panes", { count })
+        : t("pane.number_of", { index: pane_number, count })}
+    </span>}
   </span>;
 }
 

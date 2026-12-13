@@ -26,6 +26,7 @@ import type { AttachmentViewState, ResizeDirection, SessionSummary, SessionView,
 import { terminalPaneTitle } from "../../lib/shellState";
 import { PaneActions } from "./PaneActions";
 import { PanePicker, type PanePickerControl } from "./PanePicker";
+import { PaneTerminationDialog, type PaneTerminationControl } from "./PaneTerminationDialog";
 import { Icon } from "../ui/Icon";
 import { focusMovedFrom } from "../ui/controlFocus";
 import { TerminalSurface } from "./TerminalSurface";
@@ -61,6 +62,7 @@ interface Props extends SurfaceProps {
   selected_session_key?: string | null;
   focus_request?: PaneFocusRequest | null;
   pane_picker?: PanePickerControl;
+  pane_termination?: PaneTerminationControl;
   open_session_keys?: ReadonlySet<string>;
   shell_state?: ShellStateSummary | null;
   renderer?: XtermRenderer | null;
@@ -82,7 +84,7 @@ interface Props extends SurfaceProps {
 }
 
 export function SessionViewSurface({
-  controls_container, session, selected_session_key, focus_request, pane_picker, open_session_keys,
+  controls_container, session, selected_session_key, focus_request, pane_picker, pane_termination, open_session_keys,
   shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input,
   on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true,
   pane_visible = true, on_command, on_pane_commands, on_live_output, on_focused_pane, on_view, ...surface
@@ -441,7 +443,8 @@ export function SessionViewSurface({
   const can_navigate = split_visible && !!focused && !primary_ended.current && !ended_ids.size;
   const can_select = !!pane_picker && can_navigate;
   const can_previous = can_navigate && !!previous_id;
-  const ordered = can_select ? [...panes].sort((a, b) => a.top - b.top || a.left - b.left) : [];
+  const pending = pane_termination?.pending;
+  const ordered = can_select || pending ? [...panes].sort((a, b) => a.top - b.top || a.left - b.left) : [];
   const picker_origin = can_select ? JSON.stringify([key, current_view?.view_id, ordered.map((pane) => pane.terminal_id)]) : null;
   const open_picker = useRef<() => void>(() => {});
   open_picker.current = () => {
@@ -459,6 +462,15 @@ export function SessionViewSurface({
         pane_picker.dismiss(terminal_id === focused ? { session_key: key, active_pane: true } : { session_key: key, terminal_id });
       }} />;
   const can_split = connected && Boolean(current_view && focused) && !busy && ended_ids.size === 0 && !primary_ended.current;
+  // A cached view can still be visible during a tab change or reconnection.
+  // The daemon accepts a terminal ID alone, so never retarget an open prompt.
+  const can_terminate = can_split && pane_visible && layout_ready && key === selected_key &&
+    !takeover_id && view?.terminals.some((terminal) => terminal.terminal_id === focused);
+  const valid_target = can_terminate && pending && pending.session_key === key &&
+    pending.view_id === view?.view_id && pending.revision === view.revision && pending.terminal_id === focused;
+  useLayoutEffect(() => {
+    if (pending && !valid_target) pane_termination?.dismiss();
+  }, [pending, valid_target, pane_termination]);
   const owns_layout = useResizeControl(session, null) === "owned";
   const zoom_available = pane_visible && can_split && (panes.length > 1 || !!active_zoom);
   const zoom_hint = zoom_available && !owns_layout ? t("pane.zoom_owner_hint") : undefined;
@@ -642,19 +654,22 @@ export function SessionViewSurface({
     return shortcut ? `${prefix_map.label} ${shortcut}` : undefined;
   }
   function controls(terminal_id: string, state?: ShellStateSummary | null, input_control?: ReactNode) {
+    const label = terminalPaneTitle(state, locale);
     return <PaneActions key={terminal_id}
       on_select={can_select ? () => open_picker.current() : undefined}
       select_shortcut={prefixShortcut("pane.select")}
       on_previous={can_previous ? () => focus_previous.current() : undefined}
       previous_shortcut={prefixShortcut("pane.previous")}
-      label={terminalPaneTitle(state, locale)} input_control={input_control}
+      label={label} input_control={input_control}
       multiple={panes.length > 1} zoomed={!!active_zoom} zoom_hint={zoom_hint}
       can_zoom={can_zoom} can_find={can_find} can_change={can_split}
       on_find={() => open_find.current()}
       on_zoom={() => void toggle_zoom.current()}
       on_split={(axis) => void split_focused.current(axis)}
       on_promote={() => void mutate({ kind: "promote", terminal_id, name: null })}
-      on_terminate={() => void mutate({ kind: "kill_terminal", terminal_id })}
+      on_terminate={pane_termination && !pending && can_terminate && view && input_enabled
+        ? () => pane_termination.show({ session_key: key, view_id: view.view_id, revision: view.revision, terminal_id, label })
+        : undefined}
     />;
   }
 
@@ -673,6 +688,17 @@ export function SessionViewSurface({
     if (!(event.relatedTarget instanceof Element) || !event.currentTarget.contains(event.relatedTarget) || !event.relatedTarget.closest(".terminal-container")) prefix.cancel();
   }}>
     {picker}
+    {pane_termination && pending && valid_target && session && view && <PaneTerminationDialog
+      target={pending} session={session} view={view}
+      pane_number={ordered.findIndex((pane) => pane.terminal_id === pending.terminal_id) + 1}
+      on_cancel={() => { pane_termination.dismiss(); schedulePaneFocus(); }}
+      on_confirm={() => {
+        pane_termination.dismiss();
+        if (view_ref.current !== view || primary_ended.current || ended_ref.current.size) return;
+        schedulePaneFocus();
+        void mutate({ kind: "kill_terminal", terminal_id: pending.terminal_id });
+      }}
+    />}
     {prefix.mode && <div className="terminal-prefix-hints" role="status" aria-live="polite">
       <strong>{prefix_map.label}{prefix.mode === "move" ? t("pane.move_mode") : ""}</strong>
       {PREFIX_ACTIONS.filter((action) => prefixActionMode(action.id) === prefix.mode && prefix_map.bindings.has(action.id)).map((action) => <span key={action.id}><kbd>{prefix_map.bindings.get(action.id)}</kbd> {prefixActionTitle(action, locale)}</span>)}

@@ -21,7 +21,7 @@ interface PaneActionsProps {
   on_zoom(): void;
   on_split(axis: "horizontal" | "vertical"): void;
   on_promote(): void;
-  on_terminate(): void;
+  on_terminate?(): void;
 }
 
 export function PaneActions({
@@ -73,8 +73,8 @@ export function PaneActions({
             <Icon name="arrow_right" size={15} />{t("pane.promote")}
           </button>
         )}
-        <button type="button" className="terminate-pane" disabled={!can_change} onClick={on_terminate}>
-          <Icon name="stop" size={15} />{t("pane.terminate")}
+        <button type="button" className="terminate-pane" aria-haspopup="dialog" disabled={!on_terminate} onClick={on_terminate}>
+          <Icon name="stop" size={15} />{t("pane.terminate_action")}
         </button>
       </ControlPopover>
     </div>

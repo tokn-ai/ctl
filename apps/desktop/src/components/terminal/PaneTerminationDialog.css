@@ -1,0 +1,9 @@
+.pane-termination-label {
+  display: block;
+  max-height: 6em;
+  margin-bottom: 12px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-family: ui-monospace, monospace;
+}

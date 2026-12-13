@@ -74,6 +74,7 @@ import { Icon } from "../components/ui/Icon";
 import { useDeferredFocus } from "../components/ui/controlFocus";
 import { RecentTabSwitcher } from "../components/tabs/RecentTabSwitcher";
 import { TerminalWorkspaceCanvas } from "../components/terminal/TerminalWorkspaceCanvas";
+import type { PaneTermination } from "../components/terminal/PaneTerminationDialog";
 import type { FocusedPane } from "../features/terminal/useFocusedPane";
 import { EmptyWorkspace } from "../components/terminal/EmptyWorkspace";
 import { SavedSession } from "../components/terminal/SavedSession";
@@ -350,13 +351,15 @@ function TerminalWorkbench() {
   const session_list = useRef<SessionListHandle>(null);
   const [recent_tabs_open, setRecentTabsOpen] = useState(false);
   const [pane_picker_origin, setPanePickerOrigin] = useState<string | null>(null);
+  const [pane_termination, setPaneTermination] = useState<PaneTermination | null>(null);
   const [recent_tab_keys, setRecentTabKeys] = useState<readonly string[]>([]);
   const [closed_tabs, setClosedTabs] = useState<ClosedWorkspaceTab[]>([]);
   const [archives_open, setArchivesOpen] = useState(false);
   const quick_navigation_origin = useRef<HTMLElement | null>(null);
   const { schedule: deferFocus, cancel: cancelDeferredFocus } = useDeferredFocus();
   const deferTerminalFocus = useCallback(() => deferFocus(() => renderer?.focus()), [deferFocus, renderer]);
-  const quick_navigation_open = paletteOpen || recent_tabs_open || pane_picker_origin !== null;
+  const pane_prompt_open = pane_picker_origin !== null || pane_termination !== null;
+  const quick_navigation_open = paletteOpen || recent_tabs_open || pane_prompt_open;
   const [importOpen, setImportOpen] = useState(false);
   const [pending_rename, setPendingRename] = useState<SessionSummary | null>(null);
   const renaming_ref = useRef(false);
@@ -2094,7 +2097,10 @@ function TerminalWorkbench() {
       quick_navigation_origin.current = null;
       setRecentTabsOpen(false);
     }
-    if (dialogOpen || workspace.closing) setPanePickerOrigin(null);
+    if (dialogOpen || workspace.closing) {
+      setPanePickerOrigin(null);
+      setPaneTermination(null);
+    }
   }, [dialogOpen, recent_tabs_open, workspace.closing]);
 
   useManualReconnectHandler((target, signal) => {
@@ -2142,7 +2148,7 @@ function TerminalWorkbench() {
             : result;
         },
       })),
-      workspace.ready && !workspace.closing && keybindings.ready && !dialogOpen && !recent_tabs_open && !pane_picker_origin && !preview_focused,
+      workspace.ready && !workspace.closing && keybindings.ready && !dialogOpen && !recent_tabs_open && !pane_prompt_open && !preview_focused,
       (error) => notifyFailure(message("shell.command_failed"), message("command.category_commands"), error),
     );
   });
@@ -2596,6 +2602,11 @@ function TerminalWorkbench() {
                 task_workspace={taskWorkspace}
                 selected_session_key={attachment.selected_session_key}
                 focus_request={pane_focus_request}
+                pane_termination={{
+                  pending: pane_termination,
+                  show: setPaneTermination,
+                  dismiss: () => setPaneTermination(null),
+                }}
                 pane_picker={{
                   origin: pane_picker_origin,
                   show: setPanePickerOrigin,

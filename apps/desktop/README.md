@@ -764,6 +764,10 @@ or hyphens. You can rename a saved session without opening a tab or switching pa
 and leaves the shell running. **Terminate session** stops all its panes for everyone.
 Both confirmations show the last known split layout and pane count when available,
 including panes hidden by zoom. Opening the confirmation does not query the host.
+**Pane actions** in the footer has a separate **Terminate pane…** command.
+Check the session, host, and pane before confirming. Terminating the only
+pane ends the session for everyone. Other panes in a split keep running.
+The prompt closes if the target or layout changes. Escape returns to the pane.
 When a session has exited or the host reports it missing, the menu offers
 **Close tab** if it is open and **Remove from workspace** to clear the saved entry.
 A connection failure alone does not mean the session has ended.

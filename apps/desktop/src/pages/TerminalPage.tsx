@@ -149,6 +149,7 @@ import {
 import { useWindowTitle } from "../features/window/useWindowTitle";
 import { errorCode, errorDetails, localizedErrorText, type ErrorDetails } from "../lib/errors";
 import { displayWorkingDirectory } from "../lib/shellState";
+import { readPreference, savePreference } from "../lib/displayPreferences";
 import { directoryField } from "../components/status/statusItems";
 import { useStatusCopy } from "../components/status/useStatusCopy";
 import {
@@ -247,6 +248,8 @@ export function TerminalPage() {
   );
 }
 
+const sidebar_hidden_key = "ctmux.desktop.sidebar_hidden";
+
 function TerminalWorkbench() {
   const { t, locale, formatText } = useLocale();
   const { adjust: adjustTextSize } = useTerminalTextSize();
@@ -271,7 +274,7 @@ function TerminalWorkbench() {
     setShellStates: setSessionShellStates,
     persist: persistWorkspace,
   } = workspace;
-  const [sidebar_visible, setSidebarVisible] = useState(true);
+  const [sidebar_visible, setSidebarVisible] = useState(() => readPreference(sidebar_hidden_key) !== "true");
   const [focus_requested, setFocusRequested] = useState(false);
   const [pane_controls_host, setPaneControlsHost] = useState<HTMLDivElement | null>(null);
   const [renderer, setRenderer] = useState<XtermRenderer | null>(null);
@@ -2470,6 +2473,9 @@ function TerminalWorkbench() {
   function toggleSidebar() {
     setFocusRequested(false);
     setSidebarVisible(!show_sidebar);
+    // Focus Mode and Show active session can change visibility temporarily.
+    // Only a deliberate toggle chooses the layout for the next window.
+    savePreference(sidebar_hidden_key, show_sidebar ? "true" : null);
     // Leave a typing terminal alone. Other controls can disappear when the
     // sidebar, Focus Mode toolbar or start screen changes.
     if (!paletteOpen) {

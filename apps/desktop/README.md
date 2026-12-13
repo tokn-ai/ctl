@@ -786,6 +786,8 @@ tabs in memory until the window closes.
 Icon buttons in the tab row toggle the sidebar and open the command palette.
 Use **Cmd+Shift+S** on macOS or **Ctrl+Shift+S** on Windows and Linux to
 hide or show the sidebar. The current tool and focused pane stay selected.
+The window remembers your choice on this device. Entering Focus Mode or
+using **Show active session** leaves that startup preference unchanged.
 If the sidebar has keyboard focus when you hide it, focus returns to the
 pane or saved tab. **Show sidebar** also leaves Focus Mode.
 **Tasks** shows definitions, drafts, and managed runs in the sidebar.

@@ -600,6 +600,41 @@ describe("workspace-backed terminal page", () => {
     expect(screen.getByRole("navigation", { name: "Workspace tabs" })).toBe(tabs);
   });
 
+  const sidebar_hidden_key = "ctmux.desktop.sidebar_hidden";
+
+  it("restores an explicitly hidden sidebar on relaunch and clears the preference when shown", async () => {
+    const first = render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+    expect(localStorage.getItem(sidebar_hidden_key)).toBe("true");
+    first.unmount();
+
+    const second = render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    expect(screen.queryByRole("complementary", { name: "Workspace navigation" })).toBeNull();
+    shortcut("KeyS");
+    expect(screen.getByRole("complementary", { name: "Workspace navigation" })).toBeTruthy();
+    expect(localStorage.getItem(sidebar_hidden_key)).toBeNull();
+    second.unmount();
+
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    expect(screen.getByRole("complementary", { name: "Workspace navigation" })).toBeTruthy();
+    expectNoSshActivation();
+  });
+
+  it("keeps the sidebar toggle usable when local storage is unavailable", async ({ onTestFinished }) => {
+    vi.stubGlobal("localStorage", undefined);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+    expect(screen.queryByRole("complementary", { name: "Workspace navigation" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show sidebar" }));
+    expect(screen.getByRole("complementary", { name: "Workspace navigation" })).toBeTruthy();
+    expectNoSshActivation();
+  });
+
   it("toggles the sidebar from the keyboard while keeping the selected tool and active pane", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
     newTabWorkspace();
@@ -674,7 +709,9 @@ describe("workspace-backed terminal page", () => {
     nativeCommand(COMMAND_IDS.toggleFocusMode);
     await screen.findByRole("button", { name: "Exit Focus Mode" });
     await waitFor(() => expect(document.activeElement).toBe(pane));
+    expect(localStorage.getItem(sidebar_hidden_key)).toBe(previous === "hidden" ? "true" : null);
     shortcut("KeyS");
+    expect(localStorage.getItem(sidebar_hidden_key)).toBeNull();
     expect(screen.getByRole("button", { name: "Enter Focus Mode" })).toBeTruthy();
     expect(screen.getByRole("complementary", { name: "Workspace navigation" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "source on local", selected: true })).toBeTruthy();
@@ -847,6 +884,7 @@ describe("workspace-backed terminal page", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Search commands" }), { target: { value: "Show active session" } });
     await user.keyboard("{Enter}");
     expect(document.activeElement).toBe(await screen.findByRole("button", { name: / — source$/ }));
+    expect(localStorage.getItem(sidebar_hidden_key)).toBe("true");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(document.activeElement).toBe(pane));
     expect(screen.getByRole("tab", { selected: true })).toBe(tab);

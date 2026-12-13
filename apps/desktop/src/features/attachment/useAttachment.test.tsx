@@ -1932,6 +1932,22 @@ describe("connection evidence and transitions", () => {
     expect(store.snapshot().entries).toEqual([]);
   });
 
+  it("ignores a stale input action after ownership or the attachment changes", async () => {
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const release = result.current.toggleInputLease;
+    const attachment_id = result.current.state.attachment_id!;
+    await emit({ event_type: "lease_status", attachment_id, lease: "input",
+      status: { held: false, owned_by_client: false }, notification: true });
+    await act(async () => { await release(); });
+    expect(api.acquireAttachmentLease).not.toHaveBeenCalled();
+    await act(async () => { await result.current.connect(second); });
+    expect(result.current.state.input_lease.owned_by_client).toBe(true);
+    await act(async () => { await release(); });
+    expect(api.releaseAttachmentLease).not.toHaveBeenCalled();
+    expect(result.current.state.input_lease_request).toBeUndefined();
+  });
+
   it("clears pending input requests on release and attachment replacement", async () => {
     const { result } = renderHook(() => useAttachment(renderer));
     await act(async () => { await result.current.connect(first); });
@@ -2598,6 +2614,24 @@ describe("durable terminal previews", () => {
 });
 
 describe("opened session channels", () => {
+  it("does not redirect an input action when another tab becomes active", async () => {
+    let attachments!: ReturnType<typeof useSessionAttachments>;
+    function TestComponent() {
+      attachments = useSessionAttachments(renderer);
+      return <>{attachments.controllers}</>;
+    }
+    render(<TestComponent />);
+    act(() => { void attachments.connect(first); });
+    await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    const release = attachments.toggleInputLease;
+    act(() => { void attachments.connect(second); });
+    await waitFor(() => expect(attachments.state).toMatchObject({ phase: "attached", session: { session_id: second.session_id } }));
+    await act(async () => { await release(); });
+    expect(api.releaseAttachmentLease).not.toHaveBeenCalled();
+    await act(async () => { await attachments.toggleInputLease(); });
+    expect(api.releaseAttachmentLease).toHaveBeenCalledExactlyOnceWith({ attachment_id: attachments.state.attachment_id, lease: "input" });
+  });
+
   it.each(["unmount", "connection loss"] as const)("tracks the last split after primary exit in the background (%s)", async (change) => {
     let attachments!: ReturnType<typeof useSessionAttachments>;
     function TestComponent() {

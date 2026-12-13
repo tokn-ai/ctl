@@ -1528,15 +1528,20 @@ export function useAttachment(
     }
   }, []);
 
+  // A delayed "Release input" must never turn into a request to take input
+  // or run on a connection that replaced the one shown in the footer.
+  const input_owner = state.input_lease.owned_by_client;
+  const input_attachment = state.attachment_id;
   const toggleInputLease = useCallback(
     async () => {
       const attachmentId = activeAttachmentRef.current;
       const generation = generationRef.current;
       const current = stateRef.current;
-      if (!attachmentId || current.phase !== "attached" || current.input_lease_request?.status === "pending") {
+      if (!attachmentId || attachmentId !== input_attachment || current.phase !== "attached" ||
+        current.input_lease.owned_by_client !== input_owner || current.input_lease_request?.status === "pending") {
         return;
       }
-      const acquire = !current.input_lease.owned_by_client;
+      const acquire = !input_owner;
       const request = { attachment_id: attachmentId, lease: "input" as const };
       setState({ ...current, input_lease_request: { status: "pending", acquire },
         ...(current.message_kind === "input" ? { message: null, message_kind: null } : {}) });
@@ -1555,7 +1560,7 @@ export function useAttachment(
         }
       }
     },
-    [setFailure, setState],
+    [input_attachment, input_owner, setFailure, setState],
   );
 
   const toggleResizeWithWindow = useCallback(async (initial_size?: TerminalSize) => {

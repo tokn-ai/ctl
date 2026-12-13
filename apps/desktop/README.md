@@ -848,8 +848,11 @@ Click its last known folder in the footer to copy the path. Read the final
 output with **↑**, **↓**, **Page Up**, **Page Down**, **Home**, and **End**.
 Press **Enter** or choose **Close** in the footer when you're done.
 Pasting into a read-only pane leaves the selection and scroll position intact.
-Click **Read only** to request input control, then paste again. The app
-does not queue a blocked paste. Popovers close on
+Click **Read only** or choose **Take input** in the command palette. Focus
+returns to that pane immediately. Once control is granted, paste again.
+The app does not queue a blocked paste. To give up control, click the
+keyboard icon or choose **Release input**. These actions work in a live
+pane even after a neighboring process has exited. Popovers close on
 Escape or outside interaction. Click the focused pane’s folder in the footer to
 copy its full path and keep typing in the terminal. When only the display name
 is available, the folder is plain text. Routine metrics and repeated host labels are kept

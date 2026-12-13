@@ -174,8 +174,12 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
 
   const states = useMemo(() => [...entries.current.values()].flatMap((entry) => entry.session_state ? [entry.session_state] : []), [revision]);
   const session_keys = useMemo(() => new Set(entries.current.keys()), [revision]);
-  const active = () => entries.current.get(selected.current ?? "")?.actions;
+  const active = useCallback(() => entries.current.get(selected.current ?? "")?.actions, []);
   const actions = active() ?? idle;
+  const input_action = actions.toggleInputLease;
+  const toggleInputLease = useCallback(async () => {
+    if (active()?.toggleInputLease === input_action) await input_action();
+  }, [active, input_action]);
   return {
     state: actions.state,
     session_state: entries.current.get(selected.current ?? "")?.session_state ?? actions.state,
@@ -216,7 +220,7 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
       notify();
     },
     handleInput: (data) => active()?.handleInput(data),
-    toggleInputLease: () => active()?.toggleInputLease() ?? Promise.resolve(),
+    toggleInputLease,
     toggleResizeWithWindow: () => {
       const current = active()?.state;
       return current?.session ? toggleSessionResizeWithWindow(current.session, current.attachment_id ?? undefined) : Promise.resolve();

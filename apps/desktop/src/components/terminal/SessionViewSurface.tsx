@@ -47,6 +47,12 @@ import { localizeCommand, type AppCommand, type CommandArguments, type Keybindin
 
 type SurfaceProps = ComponentProps<typeof TerminalSurface>;
 type PaneDismissal = { terminal_id?: string };
+type PaneInput = {
+  key: string;
+  owned: boolean;
+  request?: AttachmentViewState["input_lease_request"];
+  toggle(): void;
+};
 const noLatestOutputSubscription = () => () => {};
 const atLatestOutput = () => AT_LATEST_OUTPUT;
 const focus_directions = [
@@ -96,6 +102,7 @@ interface Props extends SurfaceProps {
   prefix_settings?: { document: KeybindingsDocument; bindings: ReadonlyMap<string, Keybinding>; platform: ShortcutPlatform };
   shortcuts_enabled?: boolean;
   input_enabled?: boolean;
+  input_blocked?: boolean;
   pane_visible?: boolean;
   on_command?(id: string, args?: CommandArguments): void;
   on_pane_commands?(commands: AppCommand[]): void;
@@ -108,7 +115,7 @@ export function SessionViewSurface({
   controls_container, session, selected_session_key, focus_request, pane_picker, pane_termination, open_session_keys,
   shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input,
   on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true,
-  pane_visible = true, on_command, on_pane_commands, on_live_output, on_focused_pane, on_view, ...surface
+  input_blocked = false, pane_visible = true, on_command, on_pane_commands, on_live_output, on_focused_pane, on_view, ...surface
 }: Props) {
   const { t, locale, formatText } = useLocale();
   const { dim_inactive } = usePaneDimming();
@@ -141,7 +148,7 @@ export function SessionViewSurface({
       return next;
     });
   }, []);
-  const pane_toggle_inputs = useRef(new Map<string, () => Promise<void>>());
+  const [secondary_input, setSecondaryInput] = useState<PaneInput | null>(null);
   const pane_inputs = useRef(new Map<string, (data: Uint8Array) => void>());
   const primary_input = useRef({ enabled: input_enabled, on_input: surface.onInput });
   primary_input.current.on_input = surface.onInput;
@@ -641,12 +648,23 @@ export function SessionViewSurface({
     const reply = await mutate({ kind: "split", terminal_id: focused, axis, terminal_size: session.terminal_size, working_directory: null });
     resolve(reply);
   };
-  const toggle_focused = useRef<() => void>(() => {});
-  toggle_focused.current = () => {
-    if (focused === primary_id) on_toggle_input?.();
-    else if (focused) void pane_toggle_inputs.current.get(paneKey(key, focused))?.();
+  // Opening the palette suspends typing. A daemon restart also blocks the
+  // command itself. Neither input ownership nor focus requires a live sibling.
+  const primary_focused = focused === primary_id;
+  const input_ready = layout_ready || (!current_view && !!primary_id && primary_focused);
+  const lease = primary_focused
+    ? surface.phase === "attached" ? { owned: input_owned, request: input_request, toggle: on_toggle_input } : null
+    : secondary_input?.key === paneKey(key, focused) ? secondary_input : null;
+  const input_title = lease ? inputActionTitle(lease.owned, lease.request) : "pane.toggle_input";
+  const input_target = pane_visible && key === selected_key && input_ready && !takeover_id && !input_blocked &&
+    !focused_ended && lease?.request?.status !== "pending" ? lease?.toggle : undefined;
+  const toggle_focused = useRef<(target?: PaneInput["toggle"]) => void>(() => {});
+  toggle_focused.current = (target) => {
+    if (!target || target !== input_target) return;
     schedulePaneFocus();
+    target();
   };
+  const toggle_input = input_enabled && input_target ? () => toggle_focused.current(input_target) : undefined;
   useEffect(() => {
     if (!on_pane_commands) return;
     const category = message("pane.category");
@@ -661,7 +679,11 @@ export function SessionViewSurface({
         keywords: ["live", "scrollback", "bottom", "cursor", "prompt"], enabled: can_jump, focusTerminalAfterRun: false,
         run: () => jump_latest.current(),
       }),
-      localizeCommand(locale, { id: "terminal.toggle_input", category, title: message("pane.toggle_input"), enabled: can_split, focusTerminalAfterRun: false, run: () => toggle_focused.current() }),
+      localizeCommand(locale, {
+        id: COMMAND_IDS.toggleInput, category, title: message(input_title),
+        keywords: [t("pane.toggle_input"), "lease", "ownership"], enabled: !!input_target,
+        focusTerminalAfterRun: false, run: () => toggle_focused.current(input_target),
+      }),
       localizeCommand(locale, {
         id: "pane.select", category, title: message("pane.select"),
         keywords: ["switch", "focus", "number", "split"], enabled: can_select,
@@ -692,7 +714,7 @@ export function SessionViewSurface({
       localizeCommand(locale, { id: "pane.split_right", category, title: message("pane.split_right"), keywords: ["split right", "horizontal"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("horizontal") }),
       localizeCommand(locale, { id: "pane.split_below", category, title: message("pane.split_below"), keywords: ["split below", "vertical"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("vertical") }),
     ]);
-  }, [on_pane_commands, can_find, can_jump, can_split, can_select, can_previous, can_navigate, neighbors, can_resize, owns_layout, control_hint, can_zoom, zoom_hint, zoom_title, locale]);
+  }, [on_pane_commands, input_target, input_title, can_find, can_jump, can_split, can_select, can_previous, can_navigate, neighbors, can_resize, owns_layout, control_hint, can_zoom, zoom_hint, zoom_title, locale]);
   useEffect(() => () => on_pane_commands?.([]), [on_pane_commands]);
   const prefix_map = resolvePrefix(prefix_settings?.document ?? { schema_version: 1, overrides: [], prefix: { key: null, bindings: [] } }, prefix_settings?.bindings ?? new Map(), prefix_settings?.platform ?? "other");
   // Only local actions can target a retained grid. Filter before dispatch so
@@ -800,7 +822,7 @@ export function SessionViewSurface({
   const dismiss_primary = () => void dismissPane(primary_id);
   const primary_control = primary_exit
     ? <PaneExit reason={primary_exit} pending={closing} terminal_id={primary_id} on_dismiss={dismiss_primary} />
-    : <InputLeaseButton live={surface.phase === "attached"} owned={input_owned} request={input_request} feedback={input_feedback} on_toggle={on_toggle_input} />;
+    : <InputLeaseButton live={surface.phase === "attached"} owned={input_owned} request={input_request} feedback={input_feedback} on_toggle={toggle_input} />;
   const pane_controls = (
     <div className="view-controls" ref={setControlsHost}>
       {primary_id && focused === primary_id && controls(primary_id, shell_state, primary_control)}
@@ -876,7 +898,8 @@ export function SessionViewSurface({
               on_focused_pane={visible && focused === pane.terminal_id ? report_pane : undefined}
               detach_registry={pane_detachers}
               input_registry={pane_inputs}
-              toggle_registry={pane_toggle_inputs}
+              report_input={visible && focused === pane.terminal_id ? setSecondaryInput : undefined}
+              on_toggle_input={toggle_input}
               register_renderer={registerPaneRenderer}
               render_controls={(state, input_control) => visible && focused === pane.terminal_id && controls_host
                 ? createPortal(controls(pane.terminal_id, state, input_control), controls_host) : null}
@@ -917,6 +940,12 @@ function PaneExit({ reason, terminal_id, pending, on_dismiss }: {
   </>;
 }
 
+function inputActionTitle(owned: boolean | undefined, request: PaneInput["request"]) {
+  if (request?.status === "pending") return request.acquire ? "pane.input_request" : "pane.release_request";
+  if (request?.status === "denied") return "pane.input_in_use_request";
+  return owned ? "pane.release_input" : "pane.take_input";
+}
+
 function InputLeaseButton({ live, owned = false, request, feedback, on_toggle }: {
   live: boolean;
   owned?: boolean;
@@ -927,18 +956,18 @@ function InputLeaseButton({ live, owned = false, request, feedback, on_toggle }:
   const { t, formatText } = useLocale();
   const pending = live && request?.status === "pending";
   const denied = live && request?.status === "denied";
-  const progress = pending && !request.acquire ? t("pane.release_request") : t("pane.input_request");
+  const label = t(inputActionTitle(owned, live ? request : undefined));
   return <><button className="pane-input" data-read-only={(live && !owned) || undefined}
-    disabled={!live || pending} aria-busy={pending} onClick={on_toggle}
-    aria-label={pending ? progress : denied ? t("pane.input_in_use_request") : owned ? t("pane.release_input") : t("pane.take_input")}
-    title={pending ? progress : denied ? t("pane.input_occupied_hint") : owned ? t("pane.input_enabled_hint") : t("pane.read_only_hint")}>
-    <Icon name="keyboard" />{pending ? progress : denied ? t("pane.input_in_use") : !owned && t("pane.read_only")}
+    disabled={!live || pending || !on_toggle} aria-busy={pending} onClick={on_toggle}
+    aria-label={label}
+    title={pending ? label : denied ? t("pane.input_occupied_hint") : owned ? t("pane.input_enabled_hint") : t("pane.read_only_hint")}>
+    <Icon name="keyboard" />{pending ? label : denied ? t("pane.input_in_use") : !owned && t("pane.read_only")}
   </button>{live && feedback ? <InlineFeedback severity="warning">{formatText(feedback)}</InlineFeedback> : null}</>;
 }
 
 function AdditionalTerminal({
   visible, input_enabled, on_ended, on_dismiss, closing, confirmed_missing, session, on_live_output, on_focused_pane, on_split_ready,
-  detach_registry, input_registry, toggle_registry, register_renderer, render_controls,
+  detach_registry, input_registry, report_input, on_toggle_input, register_renderer, render_controls,
 }: {
   session: SessionSummary;
   on_live_output?(): void;
@@ -950,7 +979,8 @@ function AdditionalTerminal({
   on_dismiss(): void;
   closing: PaneDismissal | null;
   confirmed_missing: boolean;
-  toggle_registry: { current: Map<string, () => Promise<void>> };
+  report_input?(input: PaneInput | null): void;
+  on_toggle_input?(): void;
   register_renderer(pane_key: string, renderer: XtermRenderer): () => void;
   render_controls(state: ShellStateSummary | null, input_control: ReactNode): ReactNode;
   detach_registry: { current: Map<string, () => Promise<void>> };
@@ -992,6 +1022,14 @@ function AdditionalTerminal({
   const session_ref = useRef(session);
   session_ref.current = session;
   const key = paneKey(sessionKey(session), session.terminal_id!);
+  const owned = attachment.state.input_lease.owned_by_client;
+  const request = attachment.state.input_lease_request;
+  const toggle = attachment.toggleInputLease;
+  useLayoutEffect(() => {
+    if (!report_input || phase !== "attached") return;
+    report_input({ key, owned, request, toggle });
+    return () => report_input(null);
+  }, [report_input, phase, key, owned, request, toggle]);
   useEffect(() => {
     if (renderer) return register_renderer(key, renderer);
   }, [key, register_renderer, renderer]);
@@ -1000,7 +1038,6 @@ function AdditionalTerminal({
     const terminal_id = session_ref.current.terminal_id!;
     const detach = () => actions.current.detach();
     detach_registry.current.set(key, detach);
-    toggle_registry.current.set(key, () => actions.current.toggleInputLease());
     input_registry.current.set(key, handleInput);
     // Background and shared splits mount here too. Only a confirmed local
     // split should move focus when its connection finishes.
@@ -1008,18 +1045,15 @@ function AdditionalTerminal({
     return () => {
       if (detach_registry.current.get(key) === detach) detach_registry.current.delete(key);
       input_registry.current.delete(key);
-      toggle_registry.current.delete(key);
       void detach();
     };
-  }, [renderer, key, detach_registry, input_registry, toggle_registry, handleInput]);
+  }, [renderer, key, detach_registry, input_registry, handleInput]);
   return <>
     {render_controls(attachment.state.shell_state, ended_message
       ? <PaneExit reason={ended_message} pending={closing} terminal_id={session.terminal_id} on_dismiss={on_dismiss} />
-      : <InputLeaseButton live={attachment.state.phase === "attached"}
-        owned={attachment.state.input_lease.owned_by_client}
-        request={attachment.state.input_lease_request}
+      : <InputLeaseButton live={phase === "attached"} owned={owned} request={request}
         feedback={attachment.state.message_kind === "input" ? attachment.state.message : null}
-        on_toggle={attachment.toggleInputLease} />)}
+        on_toggle={on_toggle_input} />)}
     <TerminalSurface ended_message={ended_message} on_dismiss={on_dismiss} phase={attachment.state.phase} hasSession={true}
       file_context={{ target: session.target, cwd: attachment.state.shell_state?.cwd ?? null }}
       has_cached_content={attachment.has_cached_content} interaction_enabled={input_enabled && visible}

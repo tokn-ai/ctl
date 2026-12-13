@@ -20,7 +20,12 @@ import { NotificationStore } from "../../features/notifications/NotificationStor
 import type { AttachmentNotifications } from "../../features/notifications/AttachmentNotifications";
 import { publishPaneResizeResult, publishSessionView, registerAttachmentControl } from "../../features/attachment/componentActions";
 
-const mocks = vi.hoisted(() => ({ request: vi.fn(), zoom: vi.fn(), resize: vi.fn(), divider: vi.fn(), mount: vi.fn(), unmount: vi.fn(), connect: vi.fn(), reconnect: vi.fn(), detach: vi.fn(), input: vi.fn(), observe_output: vi.fn<(callback?: () => void) => void>(), attachment_state: null as AttachmentViewState | null, mounted_inputs: [] as ((data: Uint8Array) => void)[] }));
+const mocks = vi.hoisted(() => ({
+  request: vi.fn(), zoom: vi.fn(), resize: vi.fn(), divider: vi.fn(), mount: vi.fn(), unmount: vi.fn(),
+  connect: vi.fn(), reconnect: vi.fn(), detach: vi.fn(), input: vi.fn(), toggle_input: vi.fn(),
+  observe_output: vi.fn<(callback?: () => void) => void>(), attachment_state: null as AttachmentViewState | null,
+  mounted_inputs: [] as ((data: Uint8Array) => void)[],
+}));
 const secondary_renderer = vi.hoisted(() => {
   const status = { total: 0, current: 0, searching: false };
   const latest = { above_latest: false, new_output: false };
@@ -46,7 +51,7 @@ vi.mock("../../features/attachment/useAttachment", () => ({
     return {
       state: mocks.attachment_state ?? { phase: "attached", applied_sequence: "0", input_lease: { owned_by_client: true } },
       has_cached_content: true, reconnectOnInteraction: vi.fn(),
-      connect: mocks.connect, reconnect: mocks.reconnect, detach: mocks.detach, handleInput: mocks.input, toggleInputLease: vi.fn(), toggleResizeWithWindow: vi.fn(),
+      connect: mocks.connect, reconnect: mocks.reconnect, detach: mocks.detach, handleInput: mocks.input, toggleInputLease: mocks.toggle_input, toggleResizeWithWindow: vi.fn(),
     };
   },
 }));
@@ -70,7 +75,7 @@ const session: SessionSummary = { target: { kind: "local" }, session_id: "root",
 const terminal = (terminal_id: string) => ({ terminal_id, name: terminal_id, terminal_size: session.terminal_size, next_sequence: "0" });
 const initial: SessionView = { session_id: "root", session_name: "Root", view_id: "view", revision: "0", canvas_size: session.terminal_size, zoomed_terminal_id: null, panes: [{ terminal_id: "a", left: 0, top: 0, columns: 80, rows: 24 }], layout: { kind: "terminal", terminal_id: "a" }, terminals: [terminal("a")] };
 const split: SessionView = { ...initial, revision: "1", panes: [{ terminal_id: "a", left: 0, top: 0, columns: 40, rows: 24 }, { terminal_id: "b", left: 41, top: 0, columns: 39, rows: 24 }], layout: { kind: "split", axis: "horizontal", children: [{ kind: "terminal", terminal_id: "a" }, { kind: "terminal", terminal_id: "b" }] }, terminals: [terminal("a"), terminal("b")] };
-const props = () => ({ session, on_promoted: vi.fn(), on_select_terminal: vi.fn(), phase: "attached" as const, hasSession: true, has_cached_content: true, onInput: vi.fn(), onReady: vi.fn() });
+const props = () => ({ session, on_promoted: vi.fn(), on_select_terminal: vi.fn(), on_toggle_input: vi.fn(), phase: "attached" as const, hasSession: true, has_cached_content: true, onInput: vi.fn(), onReady: vi.fn() });
 let stop_control: () => void;
 let captured: WeakMap<HTMLElement, number>;
 let notifications = new NotificationStore();
@@ -386,6 +391,166 @@ describe("local split focus", () => {
     await waitFor(() => expect(mocks.connect).toHaveBeenCalledOnce());
     expect(mocks.connect.mock.calls[0][1].focus_on_connect).toBe(false);
     expect(document.activeElement).toBe(first);
+  });
+});
+
+describe("focused pane input control", () => {
+  const secondary: AttachmentViewState = {
+    ...initialAttachmentState(), phase: "attached", session: { ...session, terminal_id: "b" },
+    input_lease: { held: true, owned_by_client: true },
+  };
+  const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+  const nextFrame = () => act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+
+  async function mount() {
+    mocks.request.mockResolvedValue(split);
+    mocks.attachment_state = secondary;
+    const on_toggle_input = vi.fn();
+    const on_pane_commands = vi.fn<(commands: AppCommand[]) => void>();
+    const actions = { ...props(), on_toggle_input, on_pane_commands };
+    type Change = Partial<ComponentProps<typeof SessionViewSurface>>;
+    const workspace = (change: Change = {}) => <>
+      <button>Outside</button>
+      <SessionViewSurface {...actions} {...change} />
+    </>;
+    const { rerender } = render(workspace());
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledOnce());
+    const command = () => on_pane_commands.mock.lastCall![0].find((item) => item.id === COMMAND_IDS.toggleInput)!;
+    const update = (change?: Change) => rerender(workspace(change));
+    return { command, update, on_toggle_input, inputs: screen.getAllByLabelText("Terminal input") };
+  }
+
+  it.each([
+    { pane: "primary", title: "Take input", progress: "Requesting input…" },
+    { pane: "secondary", title: "Release input", progress: "Releasing input…" },
+  ])("returns to the $pane while its input request is still pending", async ({ pane, title, progress }) => {
+    const { command, update, on_toggle_input, inputs } = await mount();
+    const primary = pane === "primary";
+    const input = inputs[primary ? 0 : 1];
+    const toggle = primary ? on_toggle_input : mocks.toggle_input;
+    let finish!: () => void;
+    toggle.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    act(() => input.focus());
+    const action = command();
+    expect(action).toMatchObject({ enabled: true, title, focusTerminalAfterRun: false });
+    const control = button(title);
+    act(() => control.focus());
+    fireEvent.click(control);
+    const pending = { status: "pending", acquire: primary } as const;
+    if (!primary) mocks.attachment_state = { ...secondary, input_lease_request: pending };
+    update(primary ? { input_request: pending } : {});
+    const waiting = button(progress);
+    expect(waiting.disabled).toBe(true);
+    expect(waiting.getAttribute("aria-busy")).toBe("true");
+    expect(command()).toMatchObject({ enabled: false, title: progress });
+    await nextFrame();
+    expect(document.activeElement).toBe(input);
+    act(() => { void action.run(); });
+    expect(toggle).toHaveBeenCalledOnce();
+    expect(primary ? mocks.toggle_input : on_toggle_input).not.toHaveBeenCalled();
+
+    const outside = button("Outside");
+    act(() => outside.focus());
+    await act(async () => finish());
+    if (!primary) mocks.attachment_state = { ...secondary, input_lease: { held: false, owned_by_client: false } };
+    update({ input_owned: primary });
+    await nextFrame();
+    expect(document.activeElement).toBe(outside);
+    expect(command()).toMatchObject({ enabled: true, title: primary ? "Release input" : "Take input" });
+  });
+
+  it("can use the live primary before its initial layout arrives", () => {
+    mocks.request.mockReturnValueOnce(new Promise(() => {}));
+    const on_toggle_input = vi.fn();
+    render(<SessionViewSurface {...props()} on_toggle_input={on_toggle_input} />);
+    fireEvent.click(button("Take input"));
+    expect(on_toggle_input).toHaveBeenCalledOnce();
+  });
+
+  it("respects focus moved before the input button's return frame", async () => {
+    const { on_toggle_input } = await mount();
+    const control = button("Take input");
+    const outside = button("Outside");
+    act(() => control.focus());
+    fireEvent.click(control);
+    act(() => outside.focus());
+    await nextFrame();
+    expect(document.activeElement).toBe(outside);
+    expect(on_toggle_input).toHaveBeenCalledOnce();
+  });
+
+  it("allows retry on either pane after input is denied", async () => {
+    const { command, inputs, update } = await mount();
+    const denied = { status: "denied" } as const;
+    mocks.attachment_state = {
+      ...secondary, input_lease: { held: true, owned_by_client: false }, input_lease_request: denied,
+    };
+    update({ input_request: denied });
+    for (const input of inputs) {
+      act(() => input.focus());
+      expect(button("Input in use. Request input").disabled).toBe(false);
+      expect(command().enabled).toBe(true);
+    }
+  });
+
+  it.each(["primary", "secondary"])("keeps the live sibling's palette action after the %s exits", async (ended) => {
+    const { command, update, on_toggle_input, inputs } = await mount();
+    const primary = ended === "primary";
+    const [exited, live] = primary ? inputs : [inputs[1], inputs[0]];
+    if (!primary) mocks.attachment_state = { ...secondary, phase: "ended" };
+    const phase = primary ? "ended" : "attached";
+    update({ phase });
+    act(() => exited.focus());
+    expect(command().enabled).toBe(false);
+    expect(screen.queryByRole("button", { name: /^(Take|Release) input$/ })).toBeNull();
+    expect(button("Close").disabled).toBe(false);
+    act(() => live.focus());
+    act(() => button("Outside").focus());
+    update({ phase, input_enabled: false, shortcuts_enabled: false });
+    expect(command()).toMatchObject({ enabled: true, title: primary ? "Release input" : "Take input" });
+    act(() => { void command().run(); });
+    update({ phase });
+    await nextFrame();
+    expect(document.activeElement).toBe(live);
+    expect(primary ? mocks.toggle_input : on_toggle_input).toHaveBeenCalledOnce();
+    expect(primary ? on_toggle_input : mocks.toggle_input).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { reason: "disconnecting", change: { phase: "disconnected" } },
+    { reason: "replacing the attachment", change: { session: { ...session, terminal_id: "b", view_id: "other" } } },
+  ] as const)("targets the zoomed pane and disables input after $reason", async ({ change }) => {
+    const { command, update, on_toggle_input, inputs } = await mount();
+    act(() => inputs[0].focus());
+    act(() => publishSessionView({ session, attachment_id: "primary-owner",
+      view: { ...split, revision: "2", zoomed_terminal_id: "b" } }));
+    const action = command();
+    expect(action).toMatchObject({ enabled: true, title: "Release input" });
+    act(() => { void action.run(); });
+    expect(mocks.toggle_input).toHaveBeenCalledOnce();
+    mocks.attachment_state = { ...secondary, ...change };
+    update();
+    expect(command().enabled).toBe(false);
+    act(() => { void action.run(); });
+    expect(mocks.toggle_input).toHaveBeenCalledOnce();
+    expect(on_toggle_input).not.toHaveBeenCalled();
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { reason: "blocked", change: { input_blocked: true, input_enabled: false } },
+    { reason: "hidden", change: { pane_visible: false } },
+    { reason: "detached", change: { phase: "idle" } },
+    { reason: "another tab selected", change: { selected_session_key: "other" } },
+  ] as const)("ignores a previously available command when $reason", async ({ change }) => {
+    const { command, update, on_toggle_input } = await mount();
+    const action = command();
+    expect(action.enabled).toBe(true);
+    update(change);
+    expect(command().enabled).toBe(false);
+    act(() => { void action.run(); });
+    expect(on_toggle_input).not.toHaveBeenCalled();
+    expect(mocks.toggle_input).not.toHaveBeenCalled();
   });
 });
 
@@ -1397,30 +1562,6 @@ describe("session compositor", () => {
     await waitFor(() => expect(document.activeElement).toBe(reconnect));
     expect(mocks.reconnect).not.toHaveBeenCalled();
     expect(mocks.zoom).not.toHaveBeenCalled();
-  });
-
-  it("shows input request progress and denial on the focused pane", async () => {
-    mocks.request.mockResolvedValue(split);
-    const active = props();
-    const pending = { status: "pending", acquire: true } as const;
-    const denied = { status: "denied" } as const;
-    const result = render(<SessionViewSurface {...active} input_request={pending} />);
-    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Requesting input…" }).disabled).toBe(true);
-    result.rerender(<SessionViewSurface {...active} input_request={denied} />);
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Input in use. Request input" }).disabled).toBe(false);
-    result.rerender(<SessionViewSurface {...active} phase="ended" />);
-    expect(screen.queryByRole("button", { name: "Take input" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
-
-    const split_state = { ...initialAttachmentState(), phase: "attached" as const };
-    mocks.attachment_state = { ...split_state, input_lease_request: pending };
-    result.rerender(<SessionViewSurface {...active} />);
-    act(() => screen.getAllByLabelText("Terminal input")[1].focus());
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Requesting input…" }).disabled).toBe(true);
-    mocks.attachment_state = { ...split_state, input_lease_request: denied };
-    result.rerender(<SessionViewSurface {...active} />);
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Input in use. Request input" }).disabled).toBe(false);
   });
 
   it("continues a held drag through confirmed views and renderer cell measurement refreshes", async () => {

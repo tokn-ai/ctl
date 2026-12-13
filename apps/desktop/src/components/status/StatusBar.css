@@ -130,7 +130,8 @@
   color: var(--muted);
 }
 
-.status-bar .pane-exit-close[aria-busy="true"] {
+.status-bar .pane-exit-close[aria-busy="true"],
+.status-bar .pane-input[aria-busy="true"] {
   color: var(--muted);
   cursor: progress;
   opacity: 1;

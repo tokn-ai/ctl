@@ -191,8 +191,11 @@ export function useWorkspace() {
     void write.catch(() => undefined);
     return true;
   }, [commitChange]);
-  const openSessionTab = useCallback((session: SessionSummary, position?: string | ClosedTabPosition) =>
-    commitTabChange((view) => openWorkspaceSessionTab(view, session, position)), [commitTabChange]);
+  const openSessionTab = useCallback((
+    session: SessionSummary,
+    position?: string | ClosedTabPosition,
+    selection?: "activate" | "preserve",
+  ) => commitTabChange((view) => openWorkspaceSessionTab(view, session, position, selection)), [commitTabChange]);
   const openTaskTab = useCallback((tab: TaskTab, position?: ClosedTabPosition) =>
     commitTabChange((view) => openWorkspaceTaskTab(view, tab, position)), [commitTabChange]);
   const setTabPinned = useCallback((key: string, pinned: boolean) =>

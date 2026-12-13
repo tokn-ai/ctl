@@ -80,6 +80,15 @@ describe("workspace session tab opening", () => {
     expect(before.active_tab_key).toBe(sessionKey(before.tabs[1]));
   });
 
+  it("selects a delayed shell when the last tab closed before it opened", () => {
+    const before = workspace();
+    const empty = closeWorkspaceTabs(before, before.tab_order);
+    const created = before.sessions[3];
+    const next = openWorkspaceSessionTab(empty, created, sessionKey(before.tabs[1]), "preserve");
+    expect(next.tab_order).toEqual([sessionKey(created)]);
+    expect(next.active_tab_key).toBe(sessionKey(created));
+  });
+
   it("selects and updates an existing tab without moving it or surrounding tasks", () => {
     const before = workspace();
     const updated = { ...before.tabs[0], name: "renamed" };

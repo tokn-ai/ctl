@@ -187,11 +187,12 @@ function insertWorkspaceTab(view: WorkspaceView, tab_key: string, position?: str
   return { tab_order: renderedTabOrder(next, next, pinned_tab_keys), pinned_tab_keys, inserted: true };
 }
 
-/** Open and select a session without separating its terminal and workspace order. */
+/** Insert the tab and commit its selection together so autosave sees one change. */
 export function openWorkspaceSessionTab(
   view: WorkspaceView,
   session: SessionSummary,
   position?: string | ClosedTabPosition,
+  selection: "activate" | "preserve" = "activate",
 ): WorkspaceView {
   const identity = sessionKey(session);
   const { tab_order, pinned_tab_keys, inserted } = insertWorkspaceTab(view, identity, position);
@@ -204,7 +205,8 @@ export function openWorkspaceSessionTab(
       return tab ? [tab] : [];
     });
   }
-  return { ...view, tabs, tab_order, pinned_tab_keys, active_tab_key: identity };
+  const active_tab_key = selection === "preserve" ? view.active_tab_key ?? identity : identity;
+  return { ...view, tabs, tab_order, pinned_tab_keys, active_tab_key };
 }
 
 export function openWorkspaceTaskTab(view: WorkspaceView, tab: TaskTab, position?: ClosedTabPosition): WorkspaceView {

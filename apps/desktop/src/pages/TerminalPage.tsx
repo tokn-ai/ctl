@@ -12,7 +12,7 @@ import { TaskEditor } from "../components/tasks/TaskEditor";
 import { workspaceTabKey } from "../features/workspace/workspaceModel";
 import {
   captureClosedWorkspaceTabs, nextClosedTab, rememberClosedWorkspaceTab, reopenableTabs,
-  workspaceTabOrder, type ClosedTabPosition, type ClosedWorkspaceTab, type ReopenableTab,
+  workspaceTabOrder, type ClosedWorkspaceTab, type ReopenableTab,
 } from "../features/workspace/workspaceTabs";
 import { usePendingTabCloses } from "../features/workspace/usePendingTabCloses";
 import "../components/tasks/tasks.css";
@@ -432,8 +432,11 @@ function TerminalWorkbench() {
   sessionsRef.current = sessions;
   tabsRef.current = tabs;
   activeTabKeyRef.current = activeTabKey;
-  const creatingRef = useRef(false);
-  const creatingTargetRef = useRef<ConnectionTarget | null>(null);
+  const pendingCreation = useRef<{ target: ConnectionTarget; navigated: boolean } | null>(null);
+  useLayoutEffect(() => {
+    // Returning to the source is also a deliberate selection.
+    if (pendingCreation.current) pendingCreation.current.navigated = true;
+  }, [activeTabKey, utility_page]);
   const daemonRestartConfirmationRef = useRef(false);
   const restartingDaemonRef = useRef(false);
   const daemonEpochRef = useRef(0);
@@ -450,7 +453,7 @@ function TerminalWorkbench() {
     return () => target.kind !== "local" || epoch === daemonEpochRef.current;
   }, []);
   workspace.closeBlockedRef.current = () =>
-    creatingRef.current || renaming_ref.current || restartingDaemonRef.current || taskWorkspace.busy || hasPendingTabCloses();
+    !!pendingCreation.current || renaming_ref.current || restartingDaemonRef.current || taskWorkspace.busy || hasPendingTabCloses();
 
   const updatePortForwards = useCallback(
     (
@@ -783,10 +786,10 @@ function TerminalWorkbench() {
     renderer?.selectSession(session);
   }, [attachment, renderer]);
 
-  const openSessionTab = useCallback((session: SessionSummary, position?: string | ClosedTabPosition) => {
-    if (!workspace.openSessionTab(session, position)) return false;
+  const openSessionTab = useCallback((...args: Parameters<typeof workspace.openSessionTab>) => {
+    if (!workspace.openSessionTab(...args)) return false;
     tabsRef.current = workspace.viewRef.current.tabs;
-    activeTabKeyRef.current = sessionKey(session);
+    activeTabKeyRef.current = workspace.viewRef.current.active_tab_key;
     return true;
   }, [workspace.openSessionTab, workspace.viewRef]);
 
@@ -794,6 +797,7 @@ function TerminalWorkbench() {
     async (requestedSession: SessionSummary, options: {
       resize_with_window?: boolean;
       after_tab_key?: string;
+      selection?: "activate" | "preserve";
       exact_session_id?: boolean;
     } = {}) => {
       const isCurrent = captureDaemonOperation(requestedSession.target);
@@ -818,7 +822,8 @@ function TerminalWorkbench() {
       const session =
         sessionsRef.current.find((known) => sessionKey(known) === identity) ??
         requestedSession;
-      if (!openSessionTab(session, options.after_tab_key)) return;
+      if (!openSessionTab(session, options.after_tab_key, options.selection)) return;
+      if (activeTabKeyRef.current !== identity) return;
 
       // Select the requested tab before asking for a different route. Verification
       // remaps this host's sessions to the chosen method without changing their IDs.
@@ -1141,15 +1146,16 @@ function TerminalWorkbench() {
       if (
         !workspace.ready ||
         workspace.isClosing() ||
-        creatingRef.current ||
+        pendingCreation.current ||
         daemonRestartConfirmationRef.current ||
         restartingDaemonRef.current
       ) {
         throw new LocalizedError("shell.creation_unavailable");
       }
       const isCurrent = captureDaemonOperation(target);
-      creatingRef.current = true;
-      creatingTargetRef.current = target;
+      const initial_key = workspace.viewRef.current.active_tab_key;
+      const request = { target, navigated: false };
+      pendingCreation.current = request;
       setCreating(true);
       try {
         const session = await createSession({
@@ -1173,8 +1179,15 @@ function TerminalWorkbench() {
           // Creation succeeded, so retrying the input flow would duplicate it.
           return;
         }
+        if (!isCurrent()) return;
         try {
-          await activateTab(session, { resize_with_window: true, after_tab_key });
+          // A tab close can commit a new selection before React renders it.
+          const moved = request.navigated || workspace.viewRef.current.active_tab_key !== initial_key;
+          await activateTab(session, {
+            resize_with_window: true,
+            after_tab_key,
+            selection: moved ? "preserve" : "activate",
+          });
         } catch (failure) {
           // Creation already succeeded: close the input flow rather than offer
           // a retry that would create a second persistent shell.
@@ -1186,13 +1199,13 @@ function TerminalWorkbench() {
         }
       } finally {
         if (isCurrent()) {
-          creatingRef.current = false;
-          creatingTargetRef.current = null;
+          pendingCreation.current = null;
           setCreating(false);
         }
       }
     },
-    [captureDaemonOperation, activateTab, renderer, workspace.ready, workspace.isClosing, setSessions, persistWorkspace],
+    [captureDaemonOperation, activateTab, renderer, workspace.ready, workspace.isClosing, workspace.viewRef,
+      setSessions, persistWorkspace],
   );
 
   const rememberPromotedSession = useCallback(
@@ -1345,9 +1358,8 @@ function TerminalWorkbench() {
     refreshGuardRef.current.recordMutation();
     const isLocalKey = (key: string | null) => key !== null && targetKeyFromSessionKey(key) === "local";
     closingSessionKeysRef.current = new Set([...closingSessionKeysRef.current].filter((key) => !isLocalKey(key)));
-    if (creatingTargetRef.current?.kind === "local") {
-      creatingRef.current = false;
-      creatingTargetRef.current = null;
+    if (pendingCreation.current?.target.kind === "local") {
+      pendingCreation.current = null;
       setCreating(false);
       setNewShell(null);
     }
@@ -1410,7 +1422,7 @@ function TerminalWorkbench() {
     const execute = () => executeComponentAction(preflight.action_token);
     if (preflight.component === "ctl-taskd" && preflight.location === "local") return taskWorkspace.performComponentAction(execute);
     if (preflight.component !== "ctmuxd" || preflight.location !== "local") return execute();
-    if (restartingDaemonRef.current || creatingRef.current) throw new LocalizedError("shell.wait_local_operation");
+    if (restartingDaemonRef.current || pendingCreation.current) throw new LocalizedError("shell.wait_local_operation");
     restartingDaemonRef.current = true;
     setRestartingDaemon(true);
     const before = daemonEpochRef.current;

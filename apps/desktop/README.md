@@ -560,7 +560,9 @@ If that shell hasn't reported a folder, **+** opens the folder chooser on
 the same host. Enter a path or leave it blank to start in your home folder.
 During tab switches, **+** waits for the selected pane. The new tab opens
 immediately after its source, including when task tabs follow it. The
-workspace saves this order.
+workspace saves this order. If you switch tabs while the shell starts,
+the new tab opens in the background. If you close its source, it opens
+at the end of the strip. Select the new tab to attach to the shell.
 
 To reuse a folder without switching tabs, open a session's **…** menu or
 right-click its tab and choose **New shell in this folder…**. Review the host

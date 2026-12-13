@@ -6366,27 +6366,103 @@ describe("workspace-backed terminal page", () => {
     expect(remaining.getByRole("option", { name: /Unseen output$/ }).textContent).toContain("Build");
   });
 
-  it.each(["switch", "close"])("retains the original new-tab insertion anchor during pending creation (%s)", async (action) => {
+  it.each(["switch", "return", "close", "switch during save"] as const)("opens a pending new tab in the background after navigation (%s)", async (action) => {
     const { saved } = newTabWorkspace();
+    const [first, source, task, last] = saved.document.tabs;
     const created = newSession();
-    let finish!: (session: SessionSummary) => void;
-    api.createSession.mockImplementationOnce(() => new Promise<SessionSummary>((resolve) => { finish = resolve; }));
+    const created_tab = { kind: "session", host_id: "local", session_id: created.session_id };
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    if (action === "switch during save") {
+      saved.document.pinned_tabs = [source, task];
+      api.createSession.mockResolvedValueOnce(created);
+      api.updateWorkspace.mockImplementation(async (_revision: string | null, document: WorkspaceDocument) => {
+        if (document.sessions.some((session) => session.session_id === created.session_id)) await pending;
+        return { revision: crypto.randomUUID(), document };
+      });
+    } else {
+      api.createSession.mockImplementationOnce(async () => { await pending; return created; });
+    }
     render(<TerminalPage />);
     await waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
       expect.objectContaining({ command_id: COMMAND_IDS.newTab, enabled: true }),
     ]), expect.objectContaining({ commands: "Commands" })));
     nativeCommand(COMMAND_IDS.newTab);
     await waitFor(() => expect(api.createSession).toHaveBeenCalledOnce());
-    if (action === "switch") fireEvent.click(screen.getByRole("tab", { name: "first on local" }));
-    else fireEvent.click(screen.getByRole("button", { name: "Close source tab" }));
-    await act(async () => finish(created));
-    const created_tab = { kind: "session", host_id: "local", session_id: created.session_id };
-    const expected_tabs = action === "switch"
-      ? [...saved.document.tabs.slice(0, 2), created_tab, ...saved.document.tabs.slice(2)]
-      : [saved.document.tabs[0], ...saved.document.tabs.slice(2), created_tab];
-    await waitFor(() => expect(api.updateWorkspace.mock.lastCall![1].tabs).toEqual(expected_tabs));
-    expect(screen.getByRole("tab", { name: "created-shell on local" }).getAttribute("aria-selected")).toBe("true");
+    if (action === "switch during save") {
+      await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1].sessions).toContainEqual(
+        expect.objectContaining({ session_id: created.session_id }),
+      ));
+    }
+    if (action === "close") {
+      fireEvent.click(screen.getByRole("button", { name: "Close source tab" }));
+    } else {
+      fireEvent.click(screen.getByRole("tab", { name: "first on local" }));
+      if (action === "return") fireEvent.click(screen.getByRole("tab", { name: "source on local" }));
+    }
+    const selected = await screen.findByRole("tab", {
+      name: action === "close" ? "Saved task on Local" : action === "return" ? "source on local" : "first on local",
+      selected: true,
+    });
+    selected.focus();
+    attachment.connect.mockClear();
+    attachment.selectExisting.mockClear();
+
+    await act(async () => finish());
+    const expected_tabs = {
+      switch: [first, source, created_tab, task, last],
+      return: [first, source, created_tab, task, last],
+      close: [first, task, last, created_tab],
+      "switch during save": [source, task, created_tab, first, last],
+    }[action];
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: expected_tabs, active_tab: action === "close" ? task : action === "return" ? source : first,
+    }));
+    const workspace: WorkspaceDocument = api.updateWorkspace.mock.lastCall![1];
+    expect(workspace.sessions.filter((session) => session.session_id === created.session_id)).toHaveLength(1);
+    if (action === "switch during save") expect(workspace.pinned_tabs).toEqual([source, task]);
+    expect(screen.getByRole("tab", { selected: true })).toBe(selected);
+    expect(document.activeElement).toBe(selected);
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(attachment.selectExisting).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("tab", { name: "created-shell on local", selected: false }));
+    await screen.findByRole("tab", { name: "created-shell on local", selected: true });
+    expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ session_id: created.session_id }), expect.objectContaining({ exact_session_id: true }),
+    );
     expect(api.createSession).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the neighboring task when closing the source and saving the new shell finish together", async () => {
+    const { saved } = newTabWorkspace();
+    const [first, , task, last] = saved.document.tabs;
+    const created = newSession();
+    let finishArchive!: () => void;
+    let finishSave!: () => void;
+    api.sessionCache.mockImplementationOnce(() => new Promise<void>((resolve) => { finishArchive = resolve; }));
+    api.createSession.mockResolvedValueOnce(created);
+    api.updateWorkspace.mockImplementation(async (_revision: string | null, document: WorkspaceDocument) => {
+      if (!finishSave && document.sessions.some((session) => session.session_id === created.session_id)) {
+        await new Promise<void>((resolve) => { finishSave = resolve; });
+      }
+      return { revision: crypto.randomUUID(), document };
+    });
+    render(<TerminalPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "New tab in current folder" }));
+    await waitFor(() => expect(finishSave).toBeTypeOf("function"));
+    fireEvent.click(screen.getByRole("button", { name: "Close source tab" }));
+    await waitFor(() => expect(finishArchive).toBeTypeOf("function"));
+    attachment.connect.mockClear();
+    await act(async () => {
+      finishArchive();
+      finishSave();
+    });
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [first, task, last, { kind: "session", host_id: "local", session_id: created.session_id }],
+      active_tab: task,
+    }));
+    expect(attachment.connect).not.toHaveBeenCalled();
   });
 
   it("does not attach, kill, or duplicate a shell when saving after creation fails", async () => {

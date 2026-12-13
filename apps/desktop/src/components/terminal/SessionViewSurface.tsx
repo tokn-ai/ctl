@@ -50,6 +50,7 @@ import { localizeCommand, type AppCommand, type CommandArguments, type Keybindin
 
 type SurfaceProps = ComponentProps<typeof TerminalSurface>;
 type PaneDismissal = { terminal_id?: string };
+type RegisterPickerShell = (id: string, shell: ShellStateSummary) => () => void;
 type PaneInput = {
   key: string;
   owned: boolean;
@@ -628,8 +629,26 @@ export function SessionViewSurface({
   useLayoutEffect(() => {
     if (pane_picker?.origin && pane_picker.origin !== picker_origin) pane_picker.dismiss();
   }, [pane_picker, picker_origin]);
-  const picker = pane_picker && picker_origin && pane_picker.origin === picker_origin && current_view && focused &&
+  const picker_open = !!picker_origin && pane_picker?.origin === picker_origin;
+  // Subscribe to other panes only while picking. Background output should
+  // never cause the workspace to render just to keep these labels current.
+  const [secondary_shells, setSecondaryShells] = useState(new Map<string, ShellStateSummary>());
+  const registerPickerShell = useCallback<RegisterPickerShell>((id, shell) => {
+    setSecondaryShells((previous) => new Map(previous).set(id, shell));
+    return () => setSecondaryShells((previous) => {
+      if (previous.get(id) !== shell) return previous;
+      const next = new Map(previous);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+  const picker_shells = picker_open && layout_ready ? new Map(secondary_shells) : undefined;
+  if (primary_id && shell_state && surface.phase === "attached" && !retained_ids.has(primary_id)) {
+    picker_shells?.set(primary_id, shell_state);
+  }
+  const picker = pane_picker && picker_open && current_view && focused &&
     <PanePicker panes={ordered} focused={focused} viewport={viewport} cell={cell} exited={retained_ids}
+      shells={picker_shells}
       names={new Map(current_view.terminals.map((terminal) => [terminal.terminal_id, terminal.name]))}
       on_cancel={() => pane_picker.dismiss({ session_key: key, active_pane: true, reveal: "none" })}
       on_select={(terminal_id) => {
@@ -1007,6 +1026,7 @@ export function SessionViewSurface({
               confirmed_missing={visible && ended_ids.has(pane.terminal_id)}
               session={{ ...cached.session, ...terminal, view_id: cached.view.view_id }}
               on_live_output={on_live_output && (() => on_live_output(owner_key))}
+              register_picker_shell={visible && picker_shells ? registerPickerShell : undefined}
               on_focused_pane={visible && focused === pane.terminal_id ? report_pane : undefined}
               detach_registry={pane_detachers}
               input_registry={pane_inputs}
@@ -1079,7 +1099,7 @@ function InputLeaseButton({ live, owned = false, request, feedback, on_toggle }:
 
 function AdditionalTerminal({
   visible, fitted_size, input_enabled, on_ended, on_dismiss, closing, confirmed_missing, session, on_live_output, on_focused_pane, on_split_ready,
-  detach_registry, input_registry, report_input, on_toggle_input, register_renderer, render_controls,
+  detach_registry, input_registry, report_input, on_toggle_input, register_renderer, register_picker_shell, render_controls,
 }: {
   session: SessionSummary;
   on_live_output?(): void;
@@ -1095,6 +1115,7 @@ function AdditionalTerminal({
   report_input?(input: PaneInput | null): void;
   on_toggle_input?(): void;
   register_renderer(pane_key: string, renderer: XtermRenderer): () => void;
+  register_picker_shell?: RegisterPickerShell;
   render_controls(state: ShellStateSummary | null, input_control: ReactNode): ReactNode;
   detach_registry: { current: Map<string, () => Promise<void>> };
   input_registry: { current: Map<string, (data: Uint8Array) => void> };
@@ -1112,6 +1133,12 @@ function AdditionalTerminal({
     owner.session_id === session.session_id && owner.terminal_id === session.terminal_id &&
     owner.view_id === session.view_id && sameShellHost(owner.target, session.target);
   const phase = confirmed_missing || ended_message ? "ended" : matches ? attachment.state.phase : "connecting";
+  const picker_shell = phase === "attached" ? attachment.state.shell_state : null;
+  useLayoutEffect(() => {
+    if (register_picker_shell && picker_shell && session.terminal_id) {
+      return register_picker_shell(session.terminal_id, picker_shell);
+    }
+  }, [register_picker_shell, session.terminal_id, picker_shell]);
   useEffect(() => {
     if (!on_split_ready || !renderer) return;
     if (phase === "connecting" && ["idle", "connecting"].includes(attachment.state.phase)) return;

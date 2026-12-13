@@ -50,6 +50,7 @@
   border-top: 1px solid var(--border);
 }
 .pane-picker .pane-picker-option {
+  container: pane-option / inline-size;
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -69,15 +70,21 @@
 }
 .pane-picker.is-list .pane-picker-option:is(:focus, :hover) { background: var(--selection); }
 .pane-picker-badge {
-  display: flex;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 12px;
   align-items: center;
   min-width: 0;
-  max-width: calc(100% - 12px);
   padding: 8px 10px;
   text-align: start;
+  line-height: 16px;
+  font-size: 12px;
+}
+.pane-picker.is-list .pane-picker-badge {
+  width: 100%;
 }
 .pane-picker.is-spatial .pane-picker-badge {
+  max-width: min(380px, calc(100% - 12px));
   background: var(--surface-2);
   border: 1px solid var(--notification-border);
   border-radius: 10px;
@@ -85,6 +92,7 @@
   padding: 12px 18px 12px 12px;
 }
 .pane-picker-badge kbd {
+  grid-row: 1 / 3;
   display: grid;
   place-items: center;
   min-width: 34px;
@@ -107,8 +115,41 @@
 @media (forced-colors: active) {
   .pane-picker-option:focus .pane-picker-badge { outline: 2px solid Highlight; }
 }
-.pane-picker-details { display: grid; min-width: 0; gap: 4px; }
-.pane-picker-details strong, .pane-picker-details small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pane-picker-details strong { font-size: 13px; font-weight: 550; }
-.pane-picker-details small { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.pane-picker-title,
+.pane-picker-details {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  gap: 6px;
+  color: var(--muted);
+}
+.pane-picker-title > * {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pane-picker-title strong { color: var(--text); font-size: 13px; font-weight: 550; }
+.pane-picker-title bdi { flex: 1 0 42%; max-width: max-content; }
+.pane-picker-title bdi::before { content: "· "; }
+.pane-picker-details { justify-content: space-between; }
+.pane-picker-details small { flex: none; white-space: nowrap; font-size: 11px; font-variant-numeric: tabular-nums; }
 .pane-picker-details small span { color: var(--accent-strong); }
+
+/* Keep the command and the final folder readable down to the smallest
+   spatial target. The second line can use the space below the number. */
+@container pane-option (width < 290px) {
+  .pane-picker.is-spatial .pane-picker-badge { padding: 6px 8px; gap: 1px 8px; }
+  .pane-picker-title,
+  .pane-picker-details {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1px;
+  }
+  .pane-picker-title bdi::before { content: none; }
+}
+
+@container pane-option (width < 196px) {
+  .pane-picker-badge kbd { grid-row: 1; height: 30px; min-width: 28px; padding-inline: 4px; font-size: 16px; }
+  .pane-picker-details { grid-column: 1 / -1; }
+}

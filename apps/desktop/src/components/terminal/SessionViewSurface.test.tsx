@@ -699,6 +699,41 @@ describe("focused pane reporting", () => {
     return { ...mounted, actions, report, focusSecond };
   }
 
+  it("keeps the pane picker labels local to each attached shell without changing focus", async () => {
+    mocks.request.mockResolvedValue({ ...split, terminals: split.terminals.map((item) => ({ ...item, name: "Shell" })) });
+    mocks.attachment_state = secondary;
+    const actions = { ...props(), shell_state: primary, on_focused_pane: vi.fn() };
+    const { rerender } = render(<PickerSurface {...actions} />);
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledOnce());
+    const first_input = screen.getAllByLabelText("Terminal input")[0];
+    act(() => first_input.focus());
+    mocks.request.mockClear();
+    fireEvent.click(paneAction("Select pane"));
+    const dialog = await screen.findByRole("dialog", { name: "Select pane" });
+    const [left, right] = dialog.querySelectorAll<HTMLButtonElement>(".pane-picker-option");
+    expect(left.textContent).toContain("~/source");
+    expect(left.textContent).not.toContain("cargo check");
+    expect(right.textContent).toContain("cargo check");
+    expect(right.textContent).toContain("~/build output");
+    expect(right.textContent).not.toContain("~/source");
+    expect(document.activeElement).toBe(left);
+    fireEvent.keyDown(left, { key: "ArrowRight" });
+    mocks.attachment_state = { ...secondary, shell_state: { ...build, running_command: "cargo test" } };
+    rerender(<PickerSurface {...actions} />);
+    expect(right.textContent).toContain("cargo test");
+    expect(document.activeElement).toBe(right);
+    mocks.attachment_state = { ...secondary, session: { ...secondary.session!, view_id: "other" } };
+    rerender(<PickerSurface {...actions} />);
+    expect(right.textContent).not.toMatch(/cargo|~\//);
+    expect(left.textContent).toContain("~/source");
+    expect(actions.on_focused_pane).toHaveBeenLastCalledWith(first);
+    fireEvent.keyDown(right, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(first_input));
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(mocks.connect).toHaveBeenCalledOnce();
+    expect(mocks.input).not.toHaveBeenCalled();
+  });
+
   it("follows local focus, live directory changes and shared zoom without promoting a pane", async () => {
     const { report, actions, focusSecond, rerender } = await mount();
     expect(report).toHaveBeenLastCalledWith(first);

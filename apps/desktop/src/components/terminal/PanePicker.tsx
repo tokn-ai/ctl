@@ -5,7 +5,10 @@ import { QUICK_INPUT_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { PaneFocusRequest } from "../../features/terminal/terminalLocation";
 import { adjacentPane, type PaneRect } from "../../features/terminal/viewLayout";
+import { displayWorkingDirectory, shellActivity } from "../../lib/shellState";
+import type { ShellStateSummary } from "../../lib/types";
 import { QuickInputFrame } from "../commands/QuickInputFrame";
+import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { Icon } from "../ui/Icon";
 import { suppressPaneKeyRepeats } from "./paneKeyRelease";
 import "./PanePicker.css";
@@ -19,6 +22,7 @@ export interface PanePickerControl {
 interface Props {
   panes: readonly PaneRect[];
   names: ReadonlyMap<string, string>;
+  shells?: ReadonlyMap<string, ShellStateSummary>;
   exited?: ReadonlySet<string>;
   focused: string;
   viewport: HTMLElement | null;
@@ -57,7 +61,7 @@ function usePaneBounds(viewport: HTMLElement | null, panes: readonly PaneRect[],
   return boxes.every(({ width, height }) => width >= 136 && height >= 94) ? boxes : null;
 }
 
-export function PanePicker({ panes, names, exited, focused, viewport, cell, on_select, on_cancel }: Props) {
+export function PanePicker({ panes, names, shells, exited, focused, viewport, cell, on_select, on_cancel }: Props) {
   const { t } = useLocale();
   const title = t("pane.select");
   const boxes = usePaneBounds(viewport, panes, cell);
@@ -131,7 +135,15 @@ export function PanePicker({ panes, names, exited, focused, viewport, cell, on_s
         {panes.map(({ terminal_id, width, height }, index) => {
           const current = terminal_id === focused;
           const label = names.get(terminal_id) || t("pane.number", { index: index + 1 });
+          const ended = exited?.has(terminal_id);
+          const shell = ended ? undefined : shells?.get(terminal_id);
+          const activity = shellActivity(shell);
+          const directory = shell && displayWorkingDirectory(shell);
+          const status = ended ? t("pane.picker_exited") : `${width} × ${height}`;
+          const context = [label, activity !== label && activity, directory !== label && directory,
+            status, current && t("pane.current")].filter(Boolean).join(" · ");
           return <button key={terminal_id} className="pane-picker-option" type="button"
+            aria-label={`${index + 1} ${context}`}
             ref={(button) => {
               if (button) buttons.current.set(terminal_id, button);
               else buttons.current.delete(terminal_id);
@@ -141,9 +153,13 @@ export function PanePicker({ panes, names, exited, focused, viewport, cell, on_s
             onClick={() => select(terminal_id)}>
             <span className="pane-picker-badge">
               <kbd>{index + 1}</kbd>
+              <span className="pane-picker-title">
+                <strong dir="auto" title={label}>{label}</strong>
+                {activity && activity !== label && <bdi title={activity}>{activity}</bdi>}
+              </span>
               <span className="pane-picker-details">
-                <strong dir="auto">{label}</strong>
-                <small>{exited?.has(terminal_id) ? t("pane.picker_exited") : `${width} × ${height}`}
+                {directory && directory !== label && <DirectoryLabel directory={directory} />}
+                <small>{status}
                   {current && <span> · {t("pane.current")}</span>}
                 </small>
               </span>

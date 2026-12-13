@@ -881,7 +881,9 @@ left**, **Focus pane to the right**, **Focus pane above**, or **Focus pane
 below** in Keyboard shortcuts. These commands have no default binding and
 work locally in a visible split, even while disconnected. If a process
 exits, use **Ctrl+B** then **Q** to pick a pane or **L** to return to the
-previous one. The picker marks the current pane and highlights the number
+previous one. Each pane shows its command or shell and folder when available.
+If a pane is offscreen or too small for its label, the same details appear
+in a list. The picker marks the current pane and highlights the number
 that **Enter** will select. Select the current pane again to bring a clipped
 live cursor back into view. **Escape** leaves the grid where you panned it.
 You can keep the final output open while you work in another pane. If

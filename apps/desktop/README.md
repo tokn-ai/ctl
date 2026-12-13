@@ -1000,8 +1000,10 @@ is **Command+Down** on macOS and **Ctrl+Shift+End** elsewhere. This window
 shows the focused pane, or its cursor if the pane is too large, without
 changing the shared layout or taking control.
 Opening the sidebar or narrowing the window also keeps a visible live pane
-or prompt in view. Manual panning, reading history, and Find keep their
-own scroll positions.
+or prompt in view. Each open tab remembers where you panned its grid.
+Switching tabs restores that position, even after visiting a smaller grid.
+Choosing a different pane explicitly brings it into view. Reading history
+and Find keep their own scroll positions.
 Clicking another split brings its full width or height into view where it
 fits. Dragging to select text or double-clicking a word keeps the grid still.
 Zooming or restoring a split keeps its live cursor in view, including

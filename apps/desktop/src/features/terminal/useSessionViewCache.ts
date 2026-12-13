@@ -7,9 +7,18 @@ interface PaneFocus {
   previous_id?: string;
 }
 
+export interface ViewObservation {
+  session_key: string;
+  view: SessionView | null;
+  ended_ids: ReadonlySet<string>;
+}
+
+export const NO_EXITED_PANES: ReadonlySet<string> = new Set();
+
 interface CachedView extends PaneFocus {
   session: SessionSummary;
   view: SessionView;
+  ended_ids: ReadonlySet<string>;
 }
 
 function retainFocus(entry: CachedView | undefined, view: SessionView): PaneFocus {
@@ -23,19 +32,21 @@ function retainFocus(entry: CachedView | undefined, view: SessionView): PaneFocu
 
 /** Local selection has the same lifetime as the open session and its mounted panes. */
 export function useSessionViewCache(
-  key: string, session: SessionSummary | null, view: SessionView | null, open_session_keys?: ReadonlySet<string>,
+  key: string, session: SessionSummary | null, observation: ViewObservation | null, open_session_keys?: ReadonlySet<string>,
 ) {
   const [entries, setEntries] = useState(new Map<string, CachedView>());
   const cached = entries.get(key);
+  const view = observation?.view;
   const current_view = view ?? cached?.view ?? null;
+  const ended_ids = observation?.ended_ids ?? cached?.ended_ids ?? NO_EXITED_PANES;
   const focus = current_view ? retainFocus(cached, current_view) : {};
 
   useEffect(() => {
     if (!session || !view || view.session_id !== session.session_id) return;
     setEntries((previous) => new Map(previous).set(key, {
-      session, view, ...retainFocus(previous.get(key), view),
+      session, view, ended_ids, ...retainFocus(previous.get(key), view),
     }));
-  }, [key, session, view]);
+  }, [key, session, view, ended_ids]);
   useEffect(() => {
     if (!open_session_keys) return;
     setEntries((previous) => {
@@ -54,7 +65,9 @@ export function useSessionViewCache(
       const view = retained?.view ?? next;
       const focus = retainFocus(entry, view);
       if (focus.previous_id && retained?.ended_ids.has(focus.previous_id)) focus.previous_id = undefined;
-      return new Map(previous).set(owner, { session: promotion?.primary ?? entry.session, view, ...focus });
+      return new Map(previous).set(owner, {
+        session: promotion?.primary ?? entry.session, view, ended_ids: retained?.ended_ids ?? NO_EXITED_PANES, ...focus,
+      });
     });
   }, []);
 
@@ -66,12 +79,12 @@ export function useSessionViewCache(
       if (entry?.view.view_id === current_view.view_id && entry.focused_id === id) return previous;
       const { focused_id, previous_id } = retainFocus(entry, current_view);
       return new Map(previous).set(key, {
-        session, view: current_view, focused_id: id, previous_id: id === focused_id ? previous_id : focused_id,
+        session, view: current_view, ended_ids, focused_id: id, previous_id: id === focused_id ? previous_id : focused_id,
       });
     });
   }
 
   const rendered_views = new Map(entries);
-  if (session && current_view) rendered_views.set(key, { session, view: current_view, ...focus });
-  return { current_view, ...focus, setFocusedId, updateBackground, rendered_views };
+  if (session && current_view) rendered_views.set(key, { session, view: current_view, ended_ids, ...focus });
+  return { current_view, ended_ids, ...focus, setFocusedId, updateBackground, rendered_views };
 }

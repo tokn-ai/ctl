@@ -1123,6 +1123,106 @@ describe("pane focus across open sessions", () => {
   const open_keys = new Set([sessionKey(session), sessionKey(other)]);
   const resume = (): PaneFocusRequest => ({ session_key: sessionKey(session), active_pane: true });
 
+  async function pannableTabs() {
+    const actions = { ...props(), on_view: vi.fn() };
+    const surface = (active: SessionSummary, open_session_keys = open_keys, focus_request?: PaneFocusRequest) =>
+      <SessionViewSurface {...actions} session={active} open_session_keys={open_session_keys} focus_request={focus_request} />;
+    mocks.request.mockResolvedValue(split);
+    const mounted = render(surface(session));
+    await waitFor(() => expect(actions.on_view).toHaveBeenCalledWith(session, split));
+    const [first, second] = screen.getAllByLabelText("Terminal input");
+    const viewport = first.closest<HTMLElement>(".view-viewport")!;
+    Object.defineProperties(viewport, {
+      clientWidth: { value: 160 }, clientHeight: { value: 160 },
+      scrollWidth: { value: 640 }, scrollHeight: { value: 384 },
+    });
+    viewport.getBoundingClientRect = () => new DOMRect(0, 0, 160, 160);
+    const pan = (left: number, top: number) => {
+      viewport.scrollLeft = left;
+      viewport.scrollTop = top;
+      fireEvent.scroll(viewport);
+    };
+    const position = () => [viewport.scrollLeft, viewport.scrollTop];
+    const select = async (view: SessionView, target?: string) => {
+      const active = { ...(view.session_id === session.session_id ? session : other), view_id: view.view_id };
+      const session_key = sessionKey(active);
+      mocks.request.mockResolvedValue(view);
+      actions.on_view.mockClear();
+      mounted.rerender(surface(active, open_keys, target ? { session_key, terminal_id: target } : { session_key, active_pane: true }));
+      await waitFor(() => expect(actions.on_view).toHaveBeenCalledWith(active, view));
+      await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    };
+    const closeFirst = () => mounted.rerender(surface(other, new Set([sessionKey(other)])));
+    return { viewport, first, second, pan, position, select, closeFirst };
+  }
+
+  it("restores each oversized tab's own pan across repeated switches and layout refreshes", async () => {
+    const { first, pan, position, select } = await pannableTabs();
+    pan(120, 108);
+    await select(other_view);
+    expect(position()).toEqual([0, 0]);
+    pan(42, 208);
+    // Browser focus must not scroll a partly visible split back into full view.
+    first.closest(".view-pane")!.scrollIntoView = () => pan(0, 0);
+    await select({ ...split, revision: "2" });
+    expect(position()).toEqual([120, 108]);
+    await select(other_view);
+    expect(position()).toEqual([42, 208]);
+    expect(secondary_renderer.jumpToLatestOutput).not.toHaveBeenCalled();
+    expect(mocks.resize).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+  });
+
+  it("keeps the last pan when a smaller grid clamps the shared viewport before the next scroll event", async () => {
+    const { viewport, pan, position, select } = await pannableTabs();
+    pan(120, 108);
+    // A browser can clamp the offsets as soon as the new grid is laid out.
+    // Simulate the old DOM values already being gone when effects run.
+    viewport.scrollLeft = 0;
+    viewport.scrollTop = 0;
+    await select({
+      ...initial, session_id: other.session_id, view_id: other.view_id,
+      canvas_size: { ...session.terminal_size, columns: 16, rows: 8 },
+      panes: [{ ...initial.panes[0], columns: 16, rows: 8 }],
+    });
+    await select(split);
+    expect(position()).toEqual([120, 108]);
+  });
+
+  it.each(["close", "view replacement"])("drops the old grid's pan on %s even when terminal IDs match", async (change) => {
+    const { pan, position, select, closeFirst } = await pannableTabs();
+    pan(120, 108);
+    await select(other_view);
+    pan(42, 208);
+    const next = change === "close" ? split : { ...split, view_id: "replacement" };
+    if (change === "close") closeFirst();
+    else act(() => publishSessionView({ session, attachment_id: "primary-owner", view: next }));
+    await select(next);
+    expect(position()).toEqual([0, 0]);
+    await select(other_view);
+    expect(position()).toEqual([42, 208]);
+  });
+
+  it("reveals an explicit target on return even when the tab was panned to the opposite split", async () => {
+    const { viewport, second, pan, select } = await pannableTabs();
+    pan(32, 16);
+    await select(other_view);
+    const pane = second.closest<HTMLElement>(".view-pane")!;
+    pane.getBoundingClientRect = () => new DOMRect(328 - viewport.scrollLeft, -viewport.scrollTop, 312, 384);
+    const cursor = () => new DOMRect(536 - viewport.scrollLeft, 256 - viewport.scrollTop, 8, 16);
+    secondary_renderer.liveCursorRect.mockImplementation(cursor);
+    try {
+      await select(split, "b");
+      expect(document.activeElement).toBe(second);
+      expect(cursor().left).toBeGreaterThanOrEqual(0);
+      expect(cursor().right).toBeLessThanOrEqual(viewport.clientWidth);
+      expect(cursor().top).toBeGreaterThanOrEqual(0);
+      expect(cursor().bottom).toBeLessThanOrEqual(viewport.clientHeight);
+    } finally {
+      secondary_renderer.liveCursorRect.mockReset();
+    }
+  });
+
   async function switchAway(active_pane: "a" | "b" = "b") {
     const { on_pane_commands, previous } = trackPreviousPane();
     const actions = { ...props(), on_view: vi.fn(), on_pane_commands };
@@ -1176,6 +1276,33 @@ describe("pane focus across open sessions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(second.isConnected).toBe(false));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Terminal input" })));
+  });
+
+  it("keeps the last exited split visible after dismissing its primary and switching tabs", async () => {
+    const actions = { ...props(), on_dismiss: vi.fn(), on_view: vi.fn(), open_session_keys: open_keys };
+    mocks.request.mockResolvedValue(split);
+    const mounted = render(<SessionViewSurface {...actions} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [primary, secondary] = screen.getAllByLabelText("Terminal input");
+    act(() => primary.focus());
+    mocks.attachment_state = { ...initialAttachmentState(), session: { ...session, terminal_id: "b" }, phase: "ended" };
+    mounted.rerender(<SessionViewSurface {...actions} phase="ended" />);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(document.activeElement).toBe(secondary));
+
+    const other_root = { ...initial, session_id: other.session_id, view_id: other.view_id };
+    mocks.request.mockResolvedValue(other_root);
+    mounted.rerender(<SessionViewSurface {...actions} session={other} />);
+    await waitFor(() => expect(actions.on_view).toHaveBeenCalledWith(other, other_root));
+    expect(secondary.closest<HTMLElement>(".view-pane")?.hidden).toBe(true);
+    mocks.request.mockResolvedValue(null);
+    mounted.rerender(<SessionViewSurface {...actions} phase="ended" focus_request={resume()} />);
+    await waitFor(() => expect(document.activeElement).toBe(secondary));
+    expect(screen.getByRole("textbox", { name: "Terminal input" })).toBe(secondary);
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    expect(actions.on_dismiss).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(actions.on_dismiss).toHaveBeenCalledOnce());
   });
 
   it("forgets a previous pane removed and recreated in a background tab", async () => {

@@ -13,7 +13,8 @@ import { useAttachmentNotifications } from "../../features/notifications/useAtta
 import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { adjacentPane, paneRect, swapPanes } from "../../features/terminal/viewLayout";
-import { useSessionViewCache } from "../../features/terminal/useSessionViewCache";
+import { NO_EXITED_PANES, useSessionViewCache, type ViewObservation } from "../../features/terminal/useSessionViewCache";
+import { useViewportPosition } from "../../features/terminal/useViewportPosition";
 import { retainedPanes } from "../../features/terminal/retainedPanes";
 import { useSplitFocus } from "../../features/terminal/useSplitFocus";
 import { useSessionFind } from "../../features/terminal/useSessionFind";
@@ -157,14 +158,18 @@ export function SessionViewSurface({
   const handlePrimaryInput = useCallback((data: Uint8Array) => {
     if (primary_input.current.enabled) primary_input.current.on_input(data);
   }, []);
-  const [ended_ids, setEndedIds] = useState<ReadonlySet<string>>(new Set());
+  const [view_observation, setViewObservation] = useState<ViewObservation | null>(null);
+  const observed_view = view_observation?.session_key === key ? view_observation : null;
+  const { current_view, ended_ids, focused_id, previous_id, setFocusedId, updateBackground, rendered_views } =
+    useSessionViewCache(key, session, observed_view, open_session_keys);
+  // A retained layout cannot be refreshed until its final screens are dismissed.
+  // Its pane identities remain available for status and local navigation.
+  const view = observed_view?.view ?? (ended_ids.size ? current_view : null);
+  const restored_pan = useViewportPosition(
+    viewport, pane_visible ? key : "", current_view?.view_id ?? session?.view_id, open_session_keys,
+  );
   const ended_ref = useRef(ended_ids);
   ended_ref.current = ended_ids;
-  const [view_observation, setViewObservation] = useState<{ session_key: string; view: SessionView | null } | null>(null);
-  const observed_view = view_observation?.session_key === key ? view_observation : null;
-  const view = observed_view?.view ?? null;
-  const { current_view, focused_id, previous_id, setFocusedId, updateBackground, rendered_views } =
-    useSessionViewCache(key, session, view, open_session_keys);
   const view_ref = useRef(current_view);
   view_ref.current = current_view;
   const reportView = (next: SessionView | null) => {
@@ -176,21 +181,25 @@ export function SessionViewSurface({
     return next.session_id === session_ref.current?.session_id &&
       (previous?.view_id !== next.view_id || BigInt(next.revision) >= BigInt(previous.revision));
   };
-  const storeView = (next: SessionView | null, report = true) => {
+  const storeView = (next: SessionView | null, exits = NO_EXITED_PANES) => {
     if (next && !acceptsView(next)) return false;
     const owner = session_ref.current;
-    if (report) reportView(next);
+    if (!exits.size) reportView(next);
     view_ref.current = next;
-    setViewObservation(owner ? { session_key: sessionKey(owner), view: next } : null);
+    ended_ref.current = exits;
+    setViewObservation(owner ? { session_key: sessionKey(owner), view: next, ended_ids: exits } : null);
     return true;
   };
+  function markEnded(ids: string[]) {
+    if (ids.every((id) => ended_ref.current.has(id))) return;
+    storeView(view_ref.current, new Set([...ended_ref.current, ...ids]));
+  }
   function observeView(next: SessionView | null) {
     if (next && !acceptsView(next)) return;
     const retained = retainedPanes(view_ref.current, next);
     if (!retained) return storeView(next);
     reportView(next);
-    setEndedIds((ids) => new Set([...ids, ...retained.ended_ids]));
-    storeView(retained.view, false);
+    storeView(retained.view, retained.ended_ids);
   }
   const [error, setError] = useState<DisplayText | null>(null);
   const [refresh_attempt, setRefreshAttempt] = useState(0);
@@ -219,7 +228,6 @@ export function SessionViewSurface({
 
   useEffect(() => {
     setViewObservation((previous) => previous?.session_key === key ? previous : null);
-    setEndedIds(new Set());
     setError(null);
     busy_ref.current = false;
     setBusy(false);
@@ -260,7 +268,7 @@ export function SessionViewSurface({
       } catch (failure) {
         if (generation.current === current && request_sequence === sequence.current) {
           if (errorCode(failure) === "session_not_found") {
-            setEndedIds((previous) => new Set([...previous, ...(view_ref.current?.terminals.map((terminal) => terminal.terminal_id) ?? [root.terminal_id ?? root.session_id])]));
+            markEnded(view_ref.current?.terminals.map((terminal) => terminal.terminal_id) ?? [root.terminal_id ?? root.session_id]);
           } else setError(localizedErrorText(failure));
         }
       } finally {
@@ -294,15 +302,6 @@ export function SessionViewSurface({
     return () => { dismissal.current = null; };
   }, [key, selected_key, session?.view_id, session?.terminal_id, remote_id, pane_visible, surface.phase]);
 
-  function clearRetainedExit(id: string | undefined) {
-    setEndedIds((ids) => {
-      if (!id || !ids.has(id)) return ids;
-      const next = new Set(ids);
-      next.delete(id);
-      return next;
-    });
-  }
-
   async function dismissPane(id: string | undefined) {
     if (!session || !pane_visible || key !== selected_key || dismissal.current) return;
     const source = document.activeElement;
@@ -310,8 +309,7 @@ export function SessionViewSurface({
       const retained = id && retainedPanes(view_ref.current, next, id);
       if (!retained) return false;
       reportView(next);
-      setEndedIds(retained.ended_ids);
-      storeView(retained.view, false);
+      storeView(retained.view, retained.ended_ids);
       schedulePaneFocus(retained.view.panes[0]?.terminal_id, source);
       return true;
     }
@@ -333,7 +331,6 @@ export function SessionViewSurface({
         return;
       }
       if (!storeView(next)) return;
-      setEndedIds(new Set());
       if (id === session.terminal_id || !next.terminals.some((terminal) => terminal.terminal_id === session.terminal_id)) {
         const first = next.terminals[0];
         await pane_detachers.current.get(paneKey(key, first.terminal_id))?.();
@@ -378,8 +375,6 @@ export function SessionViewSurface({
     const same_owner = session_ref.current && sessionKey(session_ref.current) === key;
     if (same_owner) {
       if (!storeView(remaining)) return;
-      // A removal event is provisionally retained as a process exit.
-      clearRetainedExit(terminal.terminal_id);
     } else updateBackground(key, remaining, { primary: replacement });
 
     if (replacement) {
@@ -553,7 +548,11 @@ export function SessionViewSurface({
         return;
       }
       setFocusedId(terminal_id ?? null);
-      const reveal = resume ? focus_request.reveal ?? "pane" : terminal_id === focused ? "pane" : "cursor";
+      // scrollIntoView would undo a manual pan if the focused pane is only
+      // partly visible. A deliberate pane or cursor selection still wins.
+      const reveal = resume ? focus_request.reveal ?? (restored_pan.current ? "none" : "pane")
+        : terminal_id === focused ? "pane" : "cursor";
+      restored_pan.current = false;
       focusPaneInput(pane, {
         resume, reveal: reveal !== "none",
         renderer: reveal === "cursor" ? paneRenderer(terminal_id) : undefined,
@@ -1001,7 +1000,7 @@ export function SessionViewSurface({
                 if (attached && view_ref.current === current_view) schedulePaneFocus(pane.terminal_id);
               } : undefined}
               input_enabled={input_enabled && (!active_zoom || active_zoom === pane.terminal_id)}
-              on_ended={() => { if (visible) setEndedIds((previous) => new Set([...previous, pane.terminal_id])); }}
+              on_ended={() => { if (visible) markEnded([pane.terminal_id]); }}
               on_dismiss={() => void dismissPane(pane.terminal_id)}
               closing={closing}
               confirmed_missing={visible && ended_ids.has(pane.terminal_id)}

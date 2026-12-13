@@ -2536,6 +2536,42 @@ describe("session compositor", () => {
     expect(mocks.detach).not.toHaveBeenCalled();
   });
 
+  it.each(["live", "scrollback", "tab"])("keeps the prompt visible across shared zoom and restore while respecting %s", async (mode) => {
+    mocks.request.mockResolvedValue(split);
+    render(<><button role="tab">Build</button><SessionViewSurface {...props()} /></>);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [left, right] = screen.getAllByLabelText("Terminal input");
+    const tab = screen.getByRole("tab");
+    const pane = right.closest<HTMLElement>(".view-pane")!;
+    const viewport = right.closest<HTMLElement>(".view-viewport")!;
+    let offset = 180;
+    Object.defineProperties(viewport, {
+      clientWidth: { value: 460 }, clientHeight: { value: 400 },
+      scrollLeft: { get: () => offset, set: (x: number) => { offset = Math.min(180, Math.max(0, x)); } },
+    });
+    viewport.getBoundingClientRect = () => new DOMRect(0, 0, 460, 400);
+    pane.getBoundingClientRect = () => new DOMRect(parseFloat(pane.style.left) - offset, 0, parseFloat(pane.style.width), 384);
+    const update = async (revision: string, zoomed_terminal_id: string | null) => {
+      secondary_renderer.liveCursorRect.mockReturnValueOnce(mode === "scrollback" ? undefined
+        : new DOMRect((zoomed_terminal_id ? 0 : 328) - offset, 80, 8, 16));
+      act(() => publishSessionView({ session, attachment_id: "primary-owner", view: { ...split, revision, zoomed_terminal_id } }));
+      await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+      secondary_renderer.liveCursorRect.mockReset();
+      expect(document.activeElement).toBe(mode === "tab" ? tab : right);
+    };
+    act(() => (mode === "tab" ? tab : left).focus());
+    await update("2", "b");
+    expect(offset).toBe(mode === "live" ? 0 : 180);
+    offset = 100;
+    await update("3", "b");
+    expect(offset).toBe(100);
+    await update("4", null);
+    expect(offset).toBe(mode === "live" ? 180 : 100);
+    expect(secondary_renderer.jumpToLatestOutput).not.toHaveBeenCalled();
+    expect(mocks.resize).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+  });
+
   it("keeps tab focus when restoring a zoomed split until a command requests focus in its visible pane", async () => {
     mocks.request.mockResolvedValue({ ...split, zoomed_terminal_id: "b" });
     const actions = props();

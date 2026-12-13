@@ -434,18 +434,31 @@ export function SessionViewSurface({
       <TerminalFind key={find.pane_key} renderer={active_renderer} draft={find.draft} on_dismiss={find.close} />}
     {show_latest && <LatestOutputButton new_output={latest_output.new_output} on_return={() => jump_latest.current()} />}
   </PaneOverlays>;
+  const previous_zoom = useRef<{ key: string; view_id?: string; terminal_id: string } | null>(null);
   useEffect(() => {
-    if (!active_zoom) return;
-    setFocusedId(active_zoom);
+    const previous = previous_zoom.current;
+    previous_zoom.current = active_zoom ? { key, view_id: current_view?.view_id, terminal_id: active_zoom } : null;
+    const restoring = previous?.key === key && previous.view_id === current_view?.view_id;
+    const terminal_id = active_zoom ?? (restoring ? previous.terminal_id : null);
+    if (!terminal_id) return;
+    if (active_zoom) setFocusedId(active_zoom);
     const frame = requestAnimationFrame(() => {
       // A restored or shared zoom can arrive while browsing tabs or pane actions.
       const active = document.activeElement;
       const canvas = canvas_element.current;
       if (active !== document.body && active !== canvas && (!canvas?.contains(active) || !active?.closest(".view-pane"))) return;
-      focusPaneInput(pane_elements.current.get(active_zoom));
+      const pane = pane_elements.current.get(terminal_id);
+      if (!pane || pane.dataset.active !== "true") return;
+      if (active_zoom) focusPaneInput(pane);
+      // Zoom moves the split to the canvas origin. Restore moves it back.
+      // Only follow a live terminal, without leaving scrollback or Find.
+      if (!pane.querySelector(".terminal-container:focus-within") || pane.querySelector(".terminal-find-bar")) return;
+      const viewport = pane.closest<HTMLElement>(".view-viewport");
+      const cursor = active_renderer_ref.current?.liveCursorRect();
+      if (viewport && cursor) revealPaneOutput(viewport, pane, cursor);
     });
     return () => cancelAnimationFrame(frame);
-  }, [active_zoom, key]);
+  }, [active_zoom, key, current_view?.view_id]);
 
   // A layout refresh can reschedule the frame. Keep the focus origin from the
   // original request so a newer tab or sidebar selection still takes priority.

@@ -4,7 +4,7 @@ import { availableControl, focusActionByKey, tabThroughControls } from "./contro
 import "./controlPopover.css";
 
 export interface ControlPopoverHandle {
-  open(on_escape: () => void): void;
+  open(on_resume: () => void): void;
 }
 
 interface Props {
@@ -16,7 +16,8 @@ interface Props {
   placement?: "above" | "below" | "right";
   close_on_select?: boolean;
   arrow_navigation?: boolean;
-  on_pointer_escape?(): void;
+  /** Resume after Escape or another click on the trigger of a pointer-opened popover. */
+  on_pointer_resume?(): void;
   children: ReactNode;
 }
 
@@ -28,15 +29,15 @@ function moveToAction(group: HTMLElement, key: string) {
 
 /** A nonmodal control group: Escape and outside interaction dismiss it without trapping focus. */
 export function ControlPopover({
-  ref, label, title, trigger_content, disabled, placement = "above", close_on_select, arrow_navigation, on_pointer_escape, children,
+  ref, label, title, trigger_content, disabled, placement = "above", close_on_select, arrow_navigation, on_pointer_resume, children,
 }: Props) {
-  const [open, setOpen] = useState<{ on_escape?: () => void; pointer?: boolean; initial_key?: string } | null>(null);
+  const [open, setOpen] = useState<{ on_resume?: () => void; pointer?: boolean; initial_key?: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const group = useRef<HTMLDivElement>(null);
   const focused = useRef<HTMLElement | null>(null);
   const id = useId();
-  useImperativeHandle(ref, () => ({ open: (on_escape) => setOpen({ on_escape }) }), []);
+  useImperativeHandle(ref, () => ({ open: (on_resume) => setOpen({ on_resume }) }), []);
   useLayoutEffect(() => {
     if (disabled && open) setOpen(null);
   }, [disabled, open]);
@@ -68,16 +69,21 @@ export function ControlPopover({
       document.removeEventListener("focusin", dismiss);
     };
   }, [open]);
+
+  function closeAndResume() {
+    setOpen(null);
+    const resume = open?.pointer ? on_pointer_resume : open?.on_resume;
+    if (resume) resume();
+    else trigger.current?.focus({ preventScroll: true });
+  }
+
   return (
     <div className="control-popover" data-placement={placement} ref={root} onKeyDown={(event) => {
       if (event.defaultPrevented) return;
       if (event.key === "Escape" && open) {
         event.preventDefault();
         event.stopPropagation();
-        setOpen(null);
-        const resume = open.pointer ? on_pointer_escape : open.on_escape;
-        if (resume) resume();
-        else trigger.current?.focus();
+        closeAndResume();
       } else if (arrow_navigation && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
           (event.key === "ArrowDown" || event.key === "ArrowUp" || (open && (event.key === "Home" || event.key === "End")))) {
         event.preventDefault();
@@ -88,7 +94,12 @@ export function ControlPopover({
     }}>
       <button ref={trigger} type="button" aria-label={label} title={title ?? label} aria-expanded={!!open} disabled={disabled}
         aria-controls={open ? id : undefined}
-        onClick={(event) => setOpen(open ? null : { pointer: event.detail > 0 })}>
+        onClick={(event) => {
+          const pointer = event.detail > 0;
+          if (!open) setOpen({ pointer });
+          else if (pointer) closeAndResume();
+          else setOpen(null);
+        }}>
         {trigger_content ?? <>{label}<Icon name="chevron_down" size={12} /></>}
       </button>
       {open && <div ref={group} id={id} tabIndex={-1} className="control-popover-content"

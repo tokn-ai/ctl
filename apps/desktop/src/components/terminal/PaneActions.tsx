@@ -64,7 +64,7 @@ export function PaneActions({
         </button>
       )}
       <ControlPopover label={t("pane.action_menu")} trigger_content={<Icon name="panes" />}
-        arrow_navigation close_on_select on_pointer_escape={on_resume}>
+        arrow_navigation close_on_select on_pointer_resume={on_resume}>
         <span className="pane-action-context" title={label}>
           <bdi>{shellActivity(shell_state) ?? t("session.terminal")}</bdi>
           {directory && <DirectoryLabel directory={directory} />}

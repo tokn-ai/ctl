@@ -102,7 +102,7 @@ export function StatusBar({
       <div className="status-context">
         <div className="status-session">
           {groups ? <ControlPopover ref={details_ref} label={details_label} title={`${details_title}\n${host}`}
-            on_pointer_escape={on_resume}
+            on_pointer_resume={on_resume}
             trigger_content={<>
               <span className={`connection-dot ${secondary?.phase ?? state.phase}`} aria-hidden="true" />
               <bdi>{host}</bdi>

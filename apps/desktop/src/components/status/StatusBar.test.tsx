@@ -77,7 +77,7 @@ it("includes portaled pane actions in footer traversal and gives the popover the
         <div ref={setHost} />
         <button>Next</button>
       </StatusBar>
-      {host && createPortal(<ControlPopover label="Pane actions" on_pointer_escape={resume}>
+      {host && createPortal(<ControlPopover label="Pane actions" on_pointer_resume={resume}>
         <button>Split</button>
       </ControlPopover>, host)}
     </>;
@@ -99,6 +99,16 @@ it("includes portaled pane actions in footer traversal and gives the popover the
   await user.click(trigger);
   await user.keyboard("{Escape}");
   expect(resume).toHaveBeenCalledTimes(2);
+
+  const details = screen.getByRole("button", { name: "Session details" });
+  await user.click(details);
+  await user.click(trigger);
+  expect(details.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(screen.getByRole("group", { name: "Pane actions" }));
+  expect(resume).toHaveBeenCalledTimes(2);
+  await user.click(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(resume).toHaveBeenCalledTimes(3);
 });
 
 it("resumes only on plain Escape from an available footer control", () => {

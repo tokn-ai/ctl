@@ -20,7 +20,7 @@ export function TerminalStatistics({ session, inert, on_resume }: Props) {
   if (!store) return null;
   return <div className="terminal-statistics">
     <ControlPopover label={t("statistics.label")} title={t("statistics.tooltip")} disabled={inert}
-      trigger_content={<Icon name="activity" />} on_pointer_escape={on_resume}>
+      trigger_content={<Icon name="activity" />} on_pointer_resume={on_resume}>
       <StatisticsDetails session={session} />
     </ControlPopover>
   </div>;

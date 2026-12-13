@@ -41,7 +41,7 @@ describe("control popover", () => {
   it("opens at either end from the keyboard, ignores modified arrows and returns to the trigger", async () => {
     const user = userEvent.setup();
     const resume = vi.fn();
-    render(<ControlPopover label="Actions" arrow_navigation on_pointer_escape={resume}>
+    render(<ControlPopover label="Actions" arrow_navigation on_pointer_resume={resume}>
       <button>First</button><button>Last</button>
     </ControlPopover>);
     const trigger = screen.getByRole("button", { name: "Actions" });
@@ -58,10 +58,48 @@ describe("control popover", () => {
     expect(resume).not.toHaveBeenCalled();
   });
 
+  it("uses the opening focus destination when a pointer closes the trigger", async () => {
+    const user = userEvent.setup();
+    const ref = createRef<ControlPopoverHandle>();
+    const pointer = vi.fn();
+    const command = vi.fn();
+    render(<ControlPopover label="Details" ref={ref} on_pointer_resume={pointer}>Live</ControlPopover>);
+    const trigger = screen.getByRole("button", { name: "Details" });
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    await user.click(trigger);
+    expect(document.activeElement).toBe(trigger);
+    expect(pointer).not.toHaveBeenCalled();
+    act(() => ref.current!.open(command));
+    await user.click(trigger);
+    expect(command).toHaveBeenCalledOnce();
+    expect(pointer).not.toHaveBeenCalled();
+    // WebKit can dispatch the second click without focusing the trigger.
+    await user.click(trigger);
+    fireEvent.click(trigger, { detail: 1 });
+    expect(pointer).toHaveBeenCalledOnce();
+    expect(command).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("group")).toBeNull();
+  });
+
+  it("keeps focus on the trigger when the keyboard closes a pointer-opened popover", async () => {
+    const user = userEvent.setup();
+    const resume = vi.fn();
+    render(<ControlPopover label="Layout" on_pointer_resume={resume}>Live</ControlPopover>);
+    const trigger = screen.getByRole("button", { name: "Layout" });
+    await user.click(trigger);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(trigger);
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("group")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(resume).not.toHaveBeenCalled();
+  });
+
   it("falls back to the trigger when the pane disappears during a pointer visit", async () => {
     const user = userEvent.setup();
     const resume = vi.fn();
-    const { rerender } = render(<ControlPopover label="Details" on_pointer_escape={resume}>Live</ControlPopover>);
+    const { rerender } = render(<ControlPopover label="Details" on_pointer_resume={resume}>Live</ControlPopover>);
     const trigger = screen.getByRole("button", { name: "Details" });
     await user.click(trigger);
     rerender(<ControlPopover label="Details">Disconnected</ControlPopover>);
@@ -163,10 +201,17 @@ describe("control popover", () => {
   it("dismisses on outside focus without consuming that interaction", async () => {
     const user = userEvent.setup();
     const action = vi.fn();
-    render(<><ControlPopover label="Layout"><button>Resize</button></ControlPopover><button onClick={action}>Other action</button></>);
+    const resume = vi.fn();
+    render(<>
+      <ControlPopover label="Layout" on_pointer_resume={resume}><button>Resize</button></ControlPopover>
+      <button onClick={action}>Other action</button>
+    </>);
     await user.click(screen.getByRole("button", { name: "Layout" }));
-    await user.click(screen.getByRole("button", { name: "Other action" }));
+    const other = screen.getByRole("button", { name: "Other action" });
+    await user.click(other);
     expect(screen.queryByRole("group", { name: "Layout" })).toBeNull();
+    expect(document.activeElement).toBe(other);
+    expect(resume).not.toHaveBeenCalled();
     expect(action).toHaveBeenCalledOnce();
   });
 });

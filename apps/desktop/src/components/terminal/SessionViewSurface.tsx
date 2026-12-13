@@ -743,6 +743,7 @@ export function SessionViewSurface({
       data-local-shortcuts={prefix.mode ? "" : undefined}
       style={current_view ? { width: current_view.canvas_size.columns * cell.width, height: current_view.canvas_size.rows * cell.height } : session ? { width: session.terminal_size.columns * cell.width, height: session.terminal_size.rows * cell.height } : { width: "100%", height: "100%" }}>
       <ViewDividers session={session} view={current_view} cell={cell}
+        on_resume={() => schedulePaneFocus()}
         enabled={connected && !active_zoom && !primary_ended.current && !ended_ids.size && input_enabled}
         current_view={() => view_ref.current}
         can_begin={() => !busy_ref.current}

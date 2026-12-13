@@ -864,6 +864,10 @@ a pane divider to see the sizes on both sides. If the divider is inactive,
 open **Layout** and choose **Take resize control**. Another client that
 holds control must release it first.
 
+With resize control, focus a divider with **Tab**. Use the arrow keys along
+its resize axis to move one cell, or hold **Alt** to move five. **Enter** or
+a double-click balances the two sides. **Esc** returns to the active pane.
+
 **Resize with window** requests control and keeps the shared terminal grid
 matched to this window. **Fixed size** stops automatic resizing and keeps
 manual control of the dividers and zoom. Choose **Release resize control**

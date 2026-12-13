@@ -5,10 +5,11 @@ import type { DisplayText } from "../i18n/messages";
 import { localizedErrorText } from "../../lib/errors";
 import { resizeSessionDivider, sessionLayoutOwned, suspendSessionViewportResize } from "../attachment/componentActions";
 import { useResizeControl } from "../attachment/useResizeControl";
+import { dividerKeyStep } from "../commands/dividerKeys";
 import { sessionKey } from "../targets/targets";
 import { balancedDividerPosition, dividerPosition, layoutTopology, type ViewDivider } from "./viewLayout";
 
-interface Options {
+export interface DividerDragOptions {
   session: SessionSummary | null;
   view: SessionView | null;
   cell: { width: number; height: number };
@@ -18,6 +19,7 @@ interface Options {
   on_busy(busy: boolean): void;
   on_error(message: DisplayText | null): void;
   on_confirm(view: SessionView): void;
+  on_resume(): void;
 }
 
 interface Drag {
@@ -37,11 +39,11 @@ interface Drag {
   resume_viewport(): void;
 }
 
-function currentView(options: Options): SessionView | null {
+function currentView(options: DividerDragOptions): SessionView | null {
   return options.current_view ? options.current_view() : options.view;
 }
 
-function signature(options: Options): string {
+function signature(options: DividerDragOptions): string {
   const { session, enabled } = options;
   const view = currentView(options);
   return JSON.stringify([session && sessionKey(session), view?.view_id, view && layoutTopology(view.layout),
@@ -49,7 +51,7 @@ function signature(options: Options): string {
 }
 
 /** Capture one divider interaction and send only the latest unsent grid target. */
-export function useDividerDrag(options: Options) {
+export function useDividerDrag(options: DividerDragOptions) {
   const latest = useRef(options);
   latest.current = options;
   const drag = useRef<Drag | null>(null);
@@ -255,20 +257,21 @@ export function useDividerDrag(options: Options) {
         if (drag.current?.pointer_id === event.pointerId) cancel();
       },
       onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
-        if (event.shiftKey || event.metaKey || event.ctrlKey && event.altKey) return;
-        if (event.key === "Enter" && !event.ctrlKey && !event.altKey) {
+        if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+        if ((event.key === "Enter" || event.key === "Escape") && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey) {
           event.preventDefault();
           event.stopPropagation();
-          if (!event.repeat) balance(divider, event.currentTarget);
+          if (event.repeat) return;
+          if (event.key === "Escape") latest.current.on_resume();
+          else balance(divider, event.currentTarget);
           return;
         }
-        const direction = divider.vertical ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
-        const delta = event.key === direction[0] ? -1 : event.key === direction[1] ? 1 : 0;
+        const delta = dividerKeyStep(event, divider.vertical);
         if (!delta) return;
         const worker = drag.current ?? begin(divider, event.currentTarget);
         if (!worker || worker.pointer_id !== null || worker.divider.path !== divider.path) return;
         event.preventDefault();
-        schedule(worker, worker.latest_position + delta * (event.altKey ? 5 : 1));
+        schedule(worker, worker.latest_position + delta);
         if (!worker.running && worker.pending === null) finish(worker);
       },
     };

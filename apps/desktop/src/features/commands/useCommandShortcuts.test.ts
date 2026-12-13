@@ -19,6 +19,77 @@ function command(overrides: Partial<AppCommand> = {}): AppCommand {
 }
 
 describe("webview command shortcuts", () => {
+  it.each([
+    ["vertical", "ArrowLeft", "ArrowUp"],
+    ["vertical", "ArrowRight", "ArrowDown"],
+    ["horizontal", "ArrowUp", "ArrowLeft"],
+    ["horizontal", "ArrowDown", "ArrowRight"],
+  ])("gives the focused %s pane divider priority for %s only along its axis", (orientation, along, across) => {
+    const execute = vi.fn();
+    const shortcut = (code: string, primary: boolean, alt: boolean, shift = false) =>
+      command({ keybinding: { code, primary, alt, shift }, repeatable: true });
+    const commands = [
+      shortcut(along, false, true), shortcut(along, true, false), shortcut(across, false, true),
+      shortcut(along, false, true, true), shortcut(along, true, true), command(),
+    ];
+    renderHook(() => useCommandShortcuts(commands, "other", execute));
+    const divider = document.createElement("div");
+    divider.setAttribute("role", "separator");
+    divider.setAttribute("aria-orientation", orientation);
+    divider.setAttribute("aria-disabled", "false");
+    divider.dataset.dividerPath = "root.0";
+    divider.tabIndex = 0;
+    const received = vi.fn();
+    divider.addEventListener("keydown", received);
+    document.body.append(divider);
+    const press = (key: string, modifiers: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { key, code: key, bubbles: true, cancelable: true, ...modifiers });
+      divider.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    try {
+      divider.focus();
+      expect(press(along, { altKey: true })).toBe(false);
+      expect(press(along, { altKey: true, repeat: true })).toBe(false);
+      expect(press(along, { ctrlKey: true })).toBe(false);
+      expect(received).toHaveBeenCalledTimes(3);
+      expect(execute).not.toHaveBeenCalled();
+      expect(press(across, { altKey: true })).toBe(true);
+      expect(press(along, { altKey: true, shiftKey: true })).toBe(true);
+      expect(press(along, { ctrlKey: true, altKey: true })).toBe(true);
+      expect(press("KeyW", { ctrlKey: true })).toBe(true);
+      divider.setAttribute("aria-disabled", "true");
+      expect(press(along, { altKey: true })).toBe(true);
+      expect(execute).toHaveBeenCalledTimes(5);
+    } finally {
+      divider.remove();
+    }
+  });
+
+  it("keeps the sidebar divider's local scope even for arrows outside its resize axis", () => {
+    const execute = vi.fn();
+    const focus = command({ keybinding: { code: "ArrowDown", alt: true, primary: false } });
+    renderHook(() => useCommandShortcuts([focus], "other", execute));
+    const divider = document.createElement("div");
+    divider.setAttribute("role", "separator");
+    divider.setAttribute("aria-orientation", "vertical");
+    divider.setAttribute("aria-controls", "workspace-sidebar");
+    divider.dataset.localShortcuts = "";
+    divider.tabIndex = 0;
+    document.body.append(divider);
+    try {
+      divider.focus();
+      const down = new KeyboardEvent("keydown", {
+        key: "ArrowDown", code: "ArrowDown", altKey: true, bubbles: true, cancelable: true,
+      });
+      divider.dispatchEvent(down);
+      expect(down.defaultPrevented).toBe(false);
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      divider.remove();
+    }
+  });
+
   it("repeats opted-in commands and consumes the held key at a disabled edge", () => {
     const execute = vi.fn();
     const focus = command({

@@ -458,6 +458,7 @@ function DividerAttachmentFixture({ actions, observer_renderer }: {
     <output data-testid="divider-geometry">{view.panes[0].columns}</output>
     {error && <div role="alert">{formatText("en", error)}</div>}
     <ViewDividers session={owner.state.session} view={view} cell={{ width: 8, height: 16 }}
+      on_resume={() => {}}
       enabled={owner.state.phase === "attached"} can_begin={() => !busy_ref.current}
       on_busy={(next) => { busy_ref.current = next; setBusy(next); }} on_error={setError} on_confirm={setView} />
   </div>;

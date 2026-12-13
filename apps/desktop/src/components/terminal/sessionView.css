@@ -73,6 +73,8 @@
   visibility: hidden;
 }
 .view-divider-hint span { display: block; margin-top: 2px; text-wrap: balance; color: var(--muted); }
+.view-divider-handle:not(:focus) + .view-divider-hint .divider-key-hint,
+.view-divider-handle[aria-disabled="false"]:focus + .view-divider-hint .divider-pointer-hint { display: none; }
 .view-divider-handle:hover + .view-divider-hint { visibility: visible; transition: visibility 0s 450ms; }
 .view-divider-handle:focus + .view-divider-hint { visibility: visible; transition: none; }
 .view-divider-preview { position: absolute; z-index: 4; pointer-events: none; background: var(--muted); }

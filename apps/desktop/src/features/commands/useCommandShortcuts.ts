@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { dividerKeyStep } from "./dividerKeys";
 import { matchesKeybinding } from "./keybindings";
 import type { AppCommand, Keybinding, ShortcutPlatform } from "./types";
 
@@ -10,6 +11,13 @@ export function isWebviewKeybinding(
     command.keybinding &&
       !(platform === "macos" && command.macosNativeKeybinding),
   );
+}
+
+function isPaneResizeKey(event: KeyboardEvent): boolean {
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || target !== document.activeElement ||
+      !target.matches('[role="separator"][data-divider-path][aria-disabled="false"]')) return false;
+  return dividerKeyStep(event, target.getAttribute("aria-orientation") === "vertical") !== 0;
 }
 
 export function useCommandShortcuts(
@@ -35,6 +43,7 @@ export function useCommandShortcuts(
         return;
       }
       const local = event.target instanceof Element ? event.target.closest("[data-local-shortcuts]") : null;
+      if (!local && isPaneResizeKey(event)) return;
       const command = commandsRef.current.find(
         (candidate) =>
           (!event.repeat || held.get(code) === candidate.id) &&

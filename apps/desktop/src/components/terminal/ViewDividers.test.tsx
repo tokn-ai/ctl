@@ -31,6 +31,7 @@ const resized = (position = 45, revision = "2"): SessionView => ({ ...initial, r
 });
 const resize = vi.fn(async (_divider: DividerResize, _request_id: string) => {});
 const confirm = vi.fn();
+const resume = vi.fn();
 const errors = vi.fn();
 const stops: (() => void)[] = [];
 let owned = true;
@@ -57,7 +58,7 @@ function Fixture({ view = initial, cell = { width: 8, height: 16 }, enabled = tr
     <output data-testid="busy">{String(busy)}</output>
     <output data-testid="geometry">{current.panes[0].columns}</output>
     <ViewDividers session={current_session} view={current} current_view={current_view} cell={cell} enabled={enabled} can_begin={() => !busy_ref.current}
-      on_busy={(next) => { busy_ref.current = next; setBusy(next); }} on_error={errors}
+      on_busy={(next) => { busy_ref.current = next; setBusy(next); }} on_error={errors} on_resume={resume}
       on_confirm={(next) => { confirm(next); setCurrent(next); }} />
   </div>;
 }
@@ -116,7 +117,8 @@ describe("equalizing adjacent panes", () => {
     const handle = screen.getByRole("separator");
     expect(handle.getAttribute("aria-valuetext")).toBe("45 and 34 columns");
     expect(handle.getAttribute("aria-keyshortcuts")).toBe("Enter");
-    expect(handle.getAttribute("aria-description")).toContain("Double-click");
+    expect(handle.getAttribute("aria-description")).toContain("Enter to balance");
+    expect(screen.getByText(/Double-click/)).toBeTruthy();
     for (const detail of [1, 2]) {
       down(handle, 364);
       fireEvent.pointerUp(handle, { pointerId: 1, clientX: 364, clientY: 100 });
@@ -152,6 +154,7 @@ describe("equalizing adjacent panes", () => {
     render(<Fixture view={vertical(4, "1")} />);
     const handle = screen.getAllByRole("separator")[1];
     expect(handle.getAttribute("aria-valuetext")).toBe("4 and 13 rows");
+    expect(handle.getAttribute("aria-description")).toContain("Up or Down · Alt for 5 rows");
     for (const modifier of ["shiftKey", "altKey", "ctrlKey", "metaKey"]) {
       fireEvent.keyDown(handle, { key: "Enter", [modifier]: true });
     }
@@ -469,7 +472,7 @@ describe("GUI divider dragging", () => {
     expect(errors).not.toHaveBeenCalled();
     expect(resize).not.toHaveBeenCalled();
     owned = true; await act(async () => publishLayoutOwnerChange());
-    expect(handle.getAttribute("aria-description")).toContain("Double-click");
+    expect(handle.getAttribute("aria-description")).toContain("Enter to balance");
     expect(handle.getAttribute("aria-keyshortcuts")).toBe("Enter");
     expect(handle.tabIndex).toBe(0);
     expect(screen.queryByText(/current owner must release/)).toBeNull();
@@ -481,6 +484,19 @@ describe("GUI divider dragging", () => {
     move(down(), 332);
     await waitFor(() => expect(errors).toHaveBeenLastCalledWith("This server does not support pane resizing."));
     expect(screen.getByTestId("busy").textContent).toBe("false");
+  });
+
+  it("offers the relevant keys and resumes the terminal on plain Escape", () => {
+    render(<Fixture />);
+    const handle = screen.getByRole("separator");
+    handle.focus();
+    expect(handle.getAttribute("aria-description")).toBe("Left or Right · Alt for 5 columns · Esc to resume");
+    fireEvent.keyDown(handle, { key: "Escape", shiftKey: true });
+    fireEvent.keyDown(handle, { key: "Escape", repeat: true });
+    expect(resume).not.toHaveBeenCalled();
+    fireEvent.keyDown(handle, { key: "Escape" });
+    expect(resume).toHaveBeenCalledOnce();
+    expect(resize).not.toHaveBeenCalled();
   });
 
   it("supports keyboard adjustment of a focused separator and confirms minimum no-ops", async () => {

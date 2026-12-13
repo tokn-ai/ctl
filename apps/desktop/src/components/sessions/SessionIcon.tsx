@@ -28,7 +28,7 @@ const shell_glyphs: Record<ShellType, ReactNode> = {
   unknown: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="m7 9 3 3-3 3m6 0h4" /></>,
 };
 
-function paneCount(layout: ViewLayout): number {
+export function paneCount(layout: ViewLayout): number {
   return layout.kind === "terminal"
     ? 1
     : layout.children.reduce((total, child) => total + paneCount(child), 0);

@@ -41,7 +41,7 @@ import { COMPONENT_RESET_EVENT } from "../features/about/useComponentActionEvent
 import { useAttachmentNotifications } from "../features/notifications/useAttachmentNotifications";
 import { useManualReconnect } from "../features/attachment/ManualReconnect";
 import { sessionKey } from "../features/targets/targets";
-import { registerAttachmentControl, requestSessionResizeControl } from "../features/attachment/componentActions";
+import { publishSessionView, registerAttachmentControl, requestSessionResizeControl } from "../features/attachment/componentActions";
 
 const nativeEvents = vi.hoisted(() => ({
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
@@ -2289,6 +2289,45 @@ describe("workspace-backed terminal page", () => {
     expect(
       screen.getByRole("button", { name: "Session actions for remembered" }),
     ).toBeTruthy();
+  });
+
+  it.each(["Remove from workspace", "Terminate session"])("shows all panes in the chosen session before %s, including zoomed splits", async (title) => {
+    const user = userEvent.setup();
+    const saved = snapshot();
+    saved.document.sessions.push({ ...saved.document.sessions[0], host_id: "unused-id" });
+    api.loadWorkspace.mockResolvedValue(saved);
+    render(<TerminalPage />);
+    const group = await screen.findByRole("region", { name: "unused sessions" });
+    const trigger = within(group).getByRole("button", { name: "Session actions for remembered" });
+    const sessions = restoreWorkspace(saved.document, hostSnapshot().document).sessions;
+    const session = sessions.find((item) => item.target.kind === "ssh" && item.target.host_id === "unused-id")!;
+    const leaf = (terminal_id: string) => ({ kind: "terminal", terminal_id } as const);
+    act(() => publishSessionView({
+      session, attachment_id: "preview",
+      view: {
+        session_id: session.session_id, session_name: session.name, view_id: "split", revision: "2",
+        canvas_size: session.terminal_size, zoomed_terminal_id: "left", panes: [], terminals: [],
+        layout: { kind: "split", axis: "horizontal", children: [
+          leaf("left"), { kind: "split", axis: "vertical", children: [leaf("top"), leaf("bottom")] },
+        ] },
+      },
+    }));
+    await user.click(trigger);
+    await user.click(screen.getByRole("menuitem", { name: title + "…" }));
+    const dialog = screen.getByRole("dialog", { name: title, description: /remembered.*unused.*Last seen with 3 panes/ });
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(dialog.textContent).toContain(title === "Terminate session" ? "stops all panes" : "processes will continue");
+    await user.keyboard("{Enter}");
+    expectNoSshActivation();
+    expect(api.killSession).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    const other = within(screen.getByRole("region", { name: "test sessions" }));
+    await user.click(other.getByRole("button", { name: "Session actions for remembered" }));
+    await user.click(screen.getByRole("menuitem", { name: title + "…" }));
+    expect(screen.getByRole("dialog", { name: title }).textContent).not.toContain("Last seen with");
+    await user.keyboard("{Escape}");
+    expectNoSshActivation();
+    expect(api.killSession).not.toHaveBeenCalled();
   });
 
   it.each(["Remove from workspace", "Terminate session"])("identifies the host for %s even with identical names and IDs", async (title) => {

@@ -436,6 +436,7 @@
   "session.shell_sh": "POSIX shell",
   "session.shell_unknown": "Terminal",
   "session.split_icon": "{count, number}-pane session layout",
+  "session.last_seen_panes": "Last seen with {count, number} panes",
   "session.status": "Session status",
   "session.terminal": "Terminal",
   "session.terminal_input": "Terminal input",

@@ -13,23 +13,35 @@
 
 .session-action-target {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 12px;
   margin-block: 2px 10px;
   color: var(--text);
 }
 
-.session-action-target > :is(strong, bdi) {
+.session-action-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.session-action-target > :is(svg, span),
-.session-confirm-shortcut {
+.session-action-identity > span {
+  display: flex;
+  color: var(--muted);
+}
+
+.session-action-panes {
+  margin-inline-start: auto;
+  font-size: 12px;
   color: var(--muted);
 }
 
 .session-confirm-shortcut {
   display: block;
+  color: var(--muted);
   margin-top: 6px;
   font-size: 12px;
 }

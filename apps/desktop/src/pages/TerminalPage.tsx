@@ -2800,6 +2800,7 @@ function TerminalWorkbench() {
           <SessionActionDialog
             action={confirmation.action}
             session={sessions.find((session) => sessionKey(session) === confirmation.session_key)}
+            layout={session_layouts.layouts.get(confirmation.session_key)}
             tab_open={open_tab_keys.has(confirmation.session_key)}
             shortcut={closeShortcutLabel}
             on_cancel={cancelSessionAction}

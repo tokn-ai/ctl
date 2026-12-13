@@ -2,9 +2,10 @@ import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { sessionHasEnded } from "../../features/sessions/sessionObservation";
 import { targetLabel } from "../../features/targets/targets";
-import type { SessionSummary } from "../../lib/types";
+import type { SessionSummary, ViewLayout } from "../../lib/types";
 import { QuickInput } from "../commands/QuickInput";
 import { Icon } from "../ui/Icon";
+import { paneCount, SessionIcon } from "./SessionIcon";
 import "./SessionActionDialog.css";
 
 export type SessionAction = "remove" | "terminate";
@@ -12,23 +13,30 @@ export type SessionAction = "remove" | "terminate";
 interface Props {
   action: SessionAction;
   session?: SessionSummary;
+  layout?: ViewLayout;
   tab_open: boolean;
   shortcut: string;
   on_confirm(session: SessionSummary): void | Promise<void>;
   on_cancel(): void;
 }
 
-export function SessionActionTarget({ session }: { session: SessionSummary }) {
-  const { locale } = useLocale();
+export function SessionActionTarget({ session, layout }: { session: SessionSummary; layout?: ViewLayout }) {
+  const { locale, t } = useLocale();
+  const count = layout ? paneCount(layout) : 0;
   return <span className="session-action-target">
-    <Icon name="terminal" />
-    <strong><bdi>{session.name}</bdi></strong>
-    <span aria-hidden="true">·</span>
-    <bdi>{targetLabel(session.target, locale)}</bdi>
+    <span className="session-action-identity">
+      <span aria-hidden="true">
+        {count > 1 ? <SessionIcon layout={layout} size={19} /> : <Icon name="terminal" />}
+      </span>
+      <strong><bdi>{session.name}</bdi></strong>
+      <span aria-hidden="true">·</span>
+      <bdi>{targetLabel(session.target, locale)}</bdi>
+    </span>
+    {count > 1 && <span className="session-action-panes">{t("session.last_seen_panes", { count })}</span>}
   </span>;
 }
 
-export function SessionActionDialog({ action, session, tab_open, shortcut, on_confirm, on_cancel }: Props) {
+export function SessionActionDialog({ action, session, layout, tab_open, shortcut, on_confirm, on_cancel }: Props) {
   const { t } = useLocale();
   const terminate = action === "terminate";
   const title = t(terminate ? "shell.terminate_session" : "shell.remove_from_workspace");
@@ -43,7 +51,7 @@ export function SessionActionDialog({ action, session, tab_open, shortcut, on_co
   return <QuickInput
     title={title}
     description={session ? <>
-      <SessionActionTarget session={session} />
+      <SessionActionTarget session={session} layout={ended ? undefined : layout} />
       {description()}
       {terminate && !disabled && shortcut && <span className="session-confirm-shortcut">
         {t("shell.confirm_shortcut", { shortcut })}

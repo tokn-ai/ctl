@@ -761,6 +761,8 @@ checks the name as you type. Use 1–64 ASCII letters, digits, dots, underscores
 or hyphens. You can rename a saved session without opening a tab or switching panes.
 **Close tab** keeps the session listed and running. **Remove from workspace** drops the entry
 and leaves the shell running. **Terminate session** stops all its panes for everyone.
+Both confirmations show the last known split layout and pane count when available,
+including panes hidden by zoom. Opening the confirmation does not query the host.
 When a session has exited or the host reports it missing, the menu offers
 **Close tab** if it is open and **Remove from workspace** to clear the saved entry.
 A connection failure alone does not mean the session has ended.

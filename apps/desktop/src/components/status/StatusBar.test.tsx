@@ -265,6 +265,43 @@ it("keeps the last folder copyable after exit without reporting a running comman
   expect(write).toHaveBeenCalledTimes(2);
 });
 
+it.each(["disconnected", "error"] as const)("keeps a missing session's last folder and reason when the transport reports %s", async (phase) => {
+  const { user, write, trigger, open } = setup({ phase, error_code: "session_not_found" });
+  expect(trigger.querySelector(".connection-dot.missing")).toBeTruthy();
+  const last = "Copy last known folder path";
+  await user.click(screen.getByRole("button", { name: last }));
+  expect(write).toHaveBeenCalledExactlyOnceWith(shell.cwd);
+  const details = await open();
+  expect(details.getByText("Session no longer exists")).toBeTruthy();
+  expect(details.getByText("Last known folder")).toBeTruthy();
+  expect(details.getByRole("button", { name: last })).toBeTruthy();
+  expect(details.queryByText("Last known")).toBeNull();
+  expect(details.queryByText(/attachment|process in this pane|cargo test/i)).toBeNull();
+  expect(details.queryByRole("button", { name: "Copy command" })).toBeNull();
+});
+
+it("keeps the missing reason and last folder specific to the focused split", async () => {
+  const { state, user, write, rerender, trigger, open } = setup();
+  const secondary = {
+    phase: "ended", missing: true, history_gap: true, history_loading: false,
+    input_lease: { held: false, owned_by_client: false }, size: null,
+  } as const;
+  const focused = { ...state, shell_state: { ...shell, cwd: "/work/build", cwd_display: "~/build" } };
+  rerender(<StatusBar state={focused} secondary={secondary} />);
+  await user.click(screen.getByRole("button", { name: "Copy last known folder path" }));
+  expect(write).toHaveBeenCalledExactlyOnceWith("/work/build");
+  const details = await open();
+  expect(details.getByText("Terminal no longer exists")).toBeTruthy();
+  expect(details.getByText("Some earlier output is unavailable in this view.")).toBeTruthy();
+  expect(details.queryByText(/Session no longer exists|process in this pane|Release notes/)).toBeNull();
+  rerender(<StatusBar state={{ ...state, shell_state: null }} secondary={secondary} />);
+  expect(screen.queryByRole("button", { name: /folder path/ })).toBeNull();
+  rerender(<StatusBar state={state} />);
+  expect(trigger.querySelector(".connection-dot.attached")).toBeTruthy();
+  expect(details.queryByText("Terminal no longer exists")).toBeNull();
+  expect(details.getByText("~/Release notes")).toBeTruthy();
+});
+
 it("reports denied and unavailable clipboard access inline", async () => {
   const { user, write, open } = setup();
   write.mockRejectedValueOnce(new Error("Denied"));

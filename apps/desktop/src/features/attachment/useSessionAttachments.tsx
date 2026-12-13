@@ -56,9 +56,10 @@ function SessionAttachment({ entry, renderer, onChange, on_live_output }: {
   // The terminal itself still needs the primary's exit message and input state.
   const primary = actions.state;
   const sibling_phase = useSyncExternalStore(subscribeLayoutOwners, () =>
-    primary.phase === "ended" && primary.session ? siblingConnectionPhase(primary.session) : null);
+    primary.session && (primary.phase === "ended" || primary.error_code === "session_not_found")
+      ? siblingConnectionPhase(primary.session) : null);
   const session_state = useMemo<AttachmentViewState>(() => sibling_phase
-    ? { ...primary, phase: sibling_phase, message: null, message_kind: null }
+    ? { ...primary, phase: sibling_phase, error_code: null, message: null, message_kind: null }
     : primary, [primary, sibling_phase]);
   entry.session_state = session_state;
   useEffect(onChange, [session_state, entry, onChange]);

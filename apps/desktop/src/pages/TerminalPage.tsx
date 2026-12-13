@@ -2835,6 +2835,7 @@ function TerminalWorkbench() {
             details_ref={session_details}
             details_shortcut={shortcutLabel(COMMAND_IDS.sessionDetails)}
             state={{ ...resize_display_state, shell_state: status_shell }}
+            session_state={attachment.session_state}
             secondary={secondary}
             focused_terminal_id={focused_pane?.terminal_id}
             show_terminal={show_terminal}

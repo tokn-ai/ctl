@@ -51,6 +51,7 @@ const folder_messages = {
 
 interface StatusBarProps {
   state: AttachmentViewState;
+  session_state?: AttachmentViewState;
   secondary?: PaneStatus;
   focused_terminal_id?: string;
   details_ref?: Ref<ControlPopoverHandle>;
@@ -65,11 +66,11 @@ interface StatusBarProps {
 }
 
 export function StatusBar({
-  state, secondary, focused_terminal_id, details_ref, details_shortcut, on_resume, children, folder_copy_result,
+  state, session_state, secondary, focused_terminal_id, details_ref, details_shortcut, on_resume, children, folder_copy_result,
   show_terminal = true, context_label, focus_session_name, inert,
 }: StatusBarProps) {
   const { t, locale } = useLocale();
-  const groups = show_terminal ? createStatusGroups(state, locale, secondary) : null;
+  const groups = show_terminal ? createStatusGroups(state, locale, secondary, session_state) : null;
   const host = state.session ? targetLabel(state.session.target, locale) : t("status.no_session");
   const details_label = t("status.session_details");
   const details_title = details_shortcut
@@ -104,7 +105,7 @@ export function StatusBar({
           {groups ? <ControlPopover ref={details_ref} label={details_label} title={`${details_title}\n${host}`}
             on_pointer_resume={on_resume}
             trigger_content={<>
-              <span className={`connection-dot ${secondary?.phase ?? state.phase}`} aria-hidden="true" />
+              <span className={`connection-dot ${groups.phase}`} aria-hidden="true" />
               <bdi>{host}</bdi>
               <Icon name="chevron_up" size={10} />
             </>}>

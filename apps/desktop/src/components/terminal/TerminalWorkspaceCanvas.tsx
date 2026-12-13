@@ -1,4 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
+import { missingAttachmentMessage } from "../../features/attachment/attachmentState";
 import type { useSessionAttachments } from "../../features/attachment/useSessionAttachments";
 import type { CommandArguments } from "../../features/commands/types";
 import { useLocale } from "../../features/i18n/LocaleContext";
@@ -25,7 +26,7 @@ interface TerminalWorkspaceCanvasProps {
   pane_picker?: SurfaceProps["pane_picker"];
   pane_termination: SurfaceProps["pane_termination"];
   attachment: Pick<ReturnType<typeof useSessionAttachments>,
-    "state" | "has_cached_content" | "session_keys" | "controllers" | "replacePrimary"
+    "state" | "session_state" | "has_cached_content" | "session_keys" | "controllers" | "replacePrimary"
     | "toggleInputLease" | "reconnect" | "reconnectOnInteraction">;
   renderer: SurfaceProps["renderer"];
   controls_container: SurfaceProps["controls_container"];
@@ -52,9 +53,10 @@ export function TerminalWorkspaceCanvas({
   const { session, phase, error_code, message: attachment_message } = state;
   const pane_hidden = !!start_view || (!!active && !(active_task?.definition.execution_mode === "interactive" && active_task.active_run));
   const interactions_enabled = !hidden && !interactions_blocked && !pane_hidden;
+  const missing = missingAttachmentMessage(state, attachment.session_state);
   const ended_message = phase === "ended"
     ? attachment_message ?? t("shell.session_exited")
-    : error_code === "session_not_found" ? t("shell.session_missing") : null;
+    : missing ? t(missing) : null;
 
   // Utility pages and noninteractive tasks hide the canvas without unmounting its
   // renderer, pane controls portal, or background attachments.

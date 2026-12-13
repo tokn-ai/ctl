@@ -61,6 +61,11 @@
   border: 1px solid var(--muted);
 }
 
+.connection-dot.missing {
+  background: transparent;
+  border: 1px solid var(--warning);
+}
+
 .status-terminal-controls,
 .terminal-controls,
 .status-terminal-controls > div {

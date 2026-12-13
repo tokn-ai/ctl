@@ -1,3 +1,4 @@
+import { missingAttachmentMessage } from "../../features/attachment/attachmentState";
 import { translate, type Locale, type MessageValues } from "../../features/i18n/messages";
 import type { PaneStatus } from "../../features/terminal/useFocusedPane";
 import type { AttachmentViewState, ConnectionPhase, PromptPhase, ShellStateSummary } from "../../lib/types";
@@ -18,6 +19,7 @@ export interface StatusField {
 }
 
 export interface StatusGroups {
+  phase: ConnectionPhase | "missing";
   current_directory: StatusField | null;
   current_size: StatusItem | null;
   activity: StatusItem | null;
@@ -67,33 +69,41 @@ function layoutStatus({ resize_with_window, layout_lease }: AttachmentViewState,
   return item("layout", t("status_detail.layout_fixed"), hint);
 }
 
-export function directoryField(shell: ShellStateSummary | null, locale: Locale, ended = false): StatusField | null {
+export function directoryField(shell: ShellStateSummary | null, locale: Locale, retained = false): StatusField | null {
   const path = shell && (displayWorkingDirectory(shell) || shell.cwd);
   return shell && path ? {
-    name: translate(locale, ended ? "shell.last_known_folder" : "new_shell.working_directory"), value: path,
-    copy_label: translate(locale, ended ? "status.copy_last_folder" : "status.copy_folder"), raw: shell.cwd,
+    name: translate(locale, retained ? "shell.last_known_folder" : "new_shell.working_directory"), value: path,
+    copy_label: translate(locale, retained ? "status.copy_last_folder" : "status.copy_folder"), raw: shell.cwd,
   } : null;
 }
 
-export function createStatusGroups(state: AttachmentViewState, locale: Locale = "en", secondary?: PaneStatus): StatusGroups {
+export function createStatusGroups(
+  state: AttachmentViewState, locale: Locale = "en", secondary?: PaneStatus, session_state = state,
+): StatusGroups {
   const t: Translate = (id, values) => translate(locale, id, values);
   const { shell_state: shell, session } = state;
   const pane = secondary ?? state;
-  const live = pane.phase === "attached";
+  // A missing session retains its last screen. A disconnected session can recover.
+  const missing = secondary ? secondary.missing && "pane.missing" : missingAttachmentMessage(state, session_state);
+  const phase = missing ? "missing" : pane.phase;
+  const live = phase === "attached";
+  const retained = phase === "ended" || phase === "missing";
   const alerts: StatusItem[] = [];
   const rows: StatusItem[] = [];
   const fields: StatusGroups["fields"] = [];
-  const connection = connectionStatus(pane.phase, t);
+  const connection = missing
+    ? item("connection", t("tabs.short_missing"), t(missing), "warning")
+    : connectionStatus(pane.phase, t);
   if (connection) alerts.push(connection);
   if (pane.history_gap && !pane.history_loading) {
     alerts.push(item("history", t("status_detail.history_gap"), t("status_detail.history_gap_hint"), "warning"));
   }
 
   let activity = null;
-  const directory = directoryField(shell, locale, pane.phase === "ended");
+  const directory = directoryField(shell, locale, retained);
   if (shell) {
     if (live) activity = promptStatus(shell.prompt_phase, t);
-    else if (pane.phase !== "ended") {
+    else if (!retained) {
       activity = item("activity", t("status_detail.last_known"), t("status_detail.last_known_hint"), "warning");
     }
     if (directory) fields.push(directory);
@@ -118,6 +128,6 @@ export function createStatusGroups(state: AttachmentViewState, locale: Locale = 
     pane_size = item("size", `${columns}×${lines}`, t("status_detail.pty_size", { columns, rows: lines }));
     rows.push(pane_size);
   }
-  return { current_directory: live || pane.phase === "ended" ? directory : null,
+  return { phase, current_directory: live || retained ? directory : null,
     current_size: live ? pane_size : null, activity, alerts, fields, rows };
 }

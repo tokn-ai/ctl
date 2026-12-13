@@ -1118,6 +1118,7 @@ function AdditionalTerminal({
   }, [on_split_ready, phase, renderer, attachment.state.phase]);
   useFocusedPane(on_focused_pane, session, matches ? attachment.state.shell_state : null, {
     phase,
+    missing: phase === "ended" ? attachment.state.phase !== "ended" : undefined,
     size: matches && owner.terminal_size_known !== false ? owner.terminal_size : null,
     input_lease: attachment.state.input_lease,
     history_gap: !!matches && attachment.state.history_gap,

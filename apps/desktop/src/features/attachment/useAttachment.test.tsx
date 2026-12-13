@@ -2746,7 +2746,9 @@ describe("opened session channels", () => {
     expect(api.releaseAttachmentLease).toHaveBeenCalledExactlyOnceWith({ attachment_id: attachments.state.attachment_id, lease: "input" });
   });
 
-  it.each(["unmount", "connection loss"] as const)("tracks the last split after primary exit in the background (%s)", async (change) => {
+  it.each([
+    ["exit", "unmount"], ["exit", "connection loss"], ["missing", "unmount"], ["missing", "connection loss"],
+  ] as const)("tracks the last split when the primary reports %s in the background (%s)", async (cause, change) => {
     let attachments!: ReturnType<typeof useSessionAttachments>;
     function TestComponent() {
       attachments = useSessionAttachments(renderer);
@@ -2769,12 +2771,17 @@ describe("opened session channels", () => {
     });
     await act(async () => { await split.result.current.connect(sibling, { terminal_id: sibling.terminal_id, resize_with_window: false }); });
     expect(split.result.current.state.phase).toBe("attached");
-    await emit({ event_type: "session_ended", attachment_id, session_id: first.session_id, exit_code: 7 });
-    await emit({ event_type: "attachment_exited", attachment_id, reason: "session_ended", exit_code: 7,
-      next_sequence: "0", received_sequence: "0" });
-    const exited = { phase: "ended", message: { id: "attachment.exit_code", values: { code: 7 } } };
-    const live = { phase: "attached", message: null };
-    expect(attachments.state).toMatchObject(exited);
+    if (cause === "missing") {
+      await emit({ event_type: "attachment_error", attachment_id, code: "session_not_found", message: "Missing" });
+    } else {
+      await emit({ event_type: "session_ended", attachment_id, session_id: first.session_id, exit_code: 7 });
+      await emit({ event_type: "attachment_exited", attachment_id, reason: "session_ended", exit_code: 7,
+        next_sequence: "0", received_sequence: "0" });
+    }
+    const retained = cause === "missing" ? { phase: "error", error_code: "session_not_found" }
+      : { phase: "ended", message: { id: "attachment.exit_code", values: { code: 7 } } };
+    const live = { phase: "attached", message: null, error_code: null };
+    expect(attachments.state).toMatchObject(retained);
     expect(attachments.session_state).toMatchObject(live);
     expect(firstState()).toMatchObject(live);
 
@@ -2784,15 +2791,15 @@ describe("opened session channels", () => {
     if (change === "connection loss") {
       await emit({ event_type: "attachment_exited", attachment_id: split.result.current.state.attachment_id!,
         reason: "connection_closed", exit_code: null, next_sequence: null, received_sequence: "0" });
-      expect(firstState()).toMatchObject({ phase: "reconnecting", message: null });
+      expect(firstState()).toMatchObject({ phase: "reconnecting", message: null, error_code: null });
       expect(attachments.session_state.session?.session_id).toBe(second.session_id);
     }
     split.unmount();
-    await waitFor(() => expect(firstState()).toMatchObject(exited));
+    await waitFor(() => expect(firstState()).toMatchObject(retained));
     expect(attachments.session_state).toMatchObject({ phase: "attached", session: { session_id: second.session_id } });
     act(() => { attachments.selectExisting(sessionKey(first)); });
-    expect(attachments.session_state).toMatchObject(exited);
-    expect(attachments.state).toMatchObject(exited);
+    expect(attachments.session_state).toMatchObject(retained);
+    expect(attachments.state).toMatchObject(retained);
   });
 
   it("waits for the first attachment before moving focus from the previous session", async () => {

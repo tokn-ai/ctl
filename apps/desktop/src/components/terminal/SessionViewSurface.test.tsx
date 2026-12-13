@@ -727,6 +727,26 @@ describe("focused pane reporting", () => {
     expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ terminal_id: "a", shell_state: null, exited_shell: primary }));
   });
 
+  it("distinguishes a missing split from an exit and rejects folders from a previous view", async () => {
+    const { report, actions, focusSecond, rerender } = await mount();
+    focusSecond();
+    mocks.attachment_state = { ...secondary, phase: "error", error_code: "session_not_found" };
+    rerender(<SessionViewSurface {...actions} />);
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({
+      terminal_id: "b", shell_state: null, exited_shell: build,
+      secondary: expect.objectContaining({ phase: "ended", missing: true }),
+    }));
+    mocks.attachment_state = { ...secondary, phase: "ended" };
+    rerender(<SessionViewSurface {...actions} />);
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({
+      secondary: expect.objectContaining({ phase: "ended", missing: false }),
+    }));
+    mocks.attachment_state = { ...secondary, phase: "disconnected", error_code: "session_not_found",
+      session: { ...secondary.session!, view_id: "old" } };
+    rerender(<SessionViewSurface {...actions} />);
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ terminal_id: "b", exited_shell: undefined }));
+  });
+
   it("reports a new command in the same folder and ignores revision-only updates", async () => {
     const { report, actions, focusSecond, rerender } = await mount();
     focusSecond();

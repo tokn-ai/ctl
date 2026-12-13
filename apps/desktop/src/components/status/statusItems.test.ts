@@ -138,6 +138,26 @@ describe("createStatusGroups", () => {
     expect(groups.alerts.find((entry) => entry.key === "connection")?.label).toBe("RECONNECTING");
   });
 
+  it("distinguishes a missing session from transport failures and a live sibling", () => {
+    const failed = state({ phase: "error", error_code: "ssh_host_disconnected",
+      shell_state: { ...state().shell_state!, cwd: "/work/project" } });
+    const error = createStatusGroups(failed);
+    expect(error.current_directory).toBeNull();
+    expect(error.activity?.label).toBe("Last known");
+    expect(labels(error).alerts).toEqual(["ERROR"]);
+    const missing = { ...failed, error_code: "session_not_found" };
+    expect(labels(createStatusGroups(missing)).alerts).toEqual(["Missing"]);
+    const retained = createStatusGroups(missing, "en", undefined, state({ phase: "attached" }));
+    expect(retained.alerts[0].title).toBe("Terminal no longer exists");
+    expect(retained.current_directory?.copy_label).toBe("Copy last known folder path");
+    const sibling = createStatusGroups(missing, "en", {
+      phase: "attached", input_lease: failed.input_lease, size: null, history_gap: false, history_loading: false,
+    });
+    expect(sibling.phase).toBe("attached");
+    expect(sibling.alerts).toEqual([]);
+    expect(sibling.current_directory?.copy_label).toBe("Copy folder path");
+  });
+
   it("reports an actual unavailable-history warning after loading completes", () => {
     const groups = createStatusGroups(state({ history_gap: true, history_loading: false }));
     expect(groups.alerts.find((entry) => entry.key === "history")).toMatchObject({

@@ -30,6 +30,17 @@ const EMPTY_LEASE = { held: false, owned_by_client: false };
 function exitedShell(shell: AttachmentViewState["shell_state"]): AttachmentViewState["shell_state"] {
   return shell && { ...shell, running_command: null, prompt_phase: "unknown", tui_hint: "unknown" };
 }
+
+// A primary terminal can disappear while another pane still owns a stream.
+// Only the session summary knows whether the whole session is missing.
+export function missingAttachmentMessage(
+  primary: Pick<AttachmentViewState, "phase" | "error_code">,
+  session: Pick<AttachmentViewState, "error_code"> = primary,
+) {
+  if (primary.error_code !== "session_not_found" || (primary.phase !== "error" && primary.phase !== "disconnected")) return null;
+  return session.error_code === "session_not_found" ? "shell.session_missing" : "pane.missing";
+}
+
 const RESIZE_CONTROL_HELD = "attachment.resize_held";
 const RESIZE_CONTROL_AVAILABLE = "attachment.resize_available";
 
@@ -101,7 +112,11 @@ export function transitionAttachment(state: AttachmentViewState, event: Attachme
       };
     case "failed":
       if (state.phase === "ended" || state.phase === "idle") return state;
-      return { ...offline, phase: "error", error_code: event.code, message_kind: null, message: event.message, reconnect_sequence: event.resume_from, history_loading: false };
+      return {
+        ...offline, phase: "error", error_code: event.code, message_kind: null, message: event.message,
+        shell_state: event.code === "session_not_found" ? exitedShell(state.shell_state) : state.shell_state,
+        reconnect_sequence: event.resume_from, history_loading: false,
+      };
     case "closed":
       if (state.phase === "ended") return offline;
       if (state.phase !== "attached") return state;

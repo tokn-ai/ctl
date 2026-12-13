@@ -528,12 +528,12 @@ describe("workspace tab group actions", () => {
   const task_key = workspaceTabKey(task);
   const order = [sessionKey(pinned), sessionKey(first), task_key, sessionKey(last)];
 
-  function renderGroup(pins = [sessionKey(pinned)]) {
+  function renderGroup(pins = [sessionKey(pinned)], closing_tab_keys?: ReadonlySet<string>) {
     const close = vi.fn();
     const other_action = vi.fn();
     function strip(extra: SessionSummary[] = []) {
       return <WorkspaceTabs tabs={[pinned, first, last, ...extra]} task_tabs={[task]} hosts={[]} tasks={[]}
-        activeSessionKey={sessionKey(first)} pinned_tab_keys={pins} tab_order={order}
+        activeSessionKey={sessionKey(first)} pinned_tab_keys={pins} tab_order={order} closing_tab_keys={closing_tab_keys}
         attachment_states={new Map()} shellStates={new Map()}
         sidebar_visible on_toggle_sidebar={vi.fn()} palette_shortcut_label="" switch_tab_shortcut_label="" can_switch_tab
         on_close_group={close} on_open_task={other_action} on_close_task={other_action}
@@ -553,7 +553,10 @@ describe("workspace tab group actions", () => {
     await user.keyboard("{ArrowUp}");
     const right = screen.getByRole("menuitem", { name: "Close tabs to the right" });
     expect(document.activeElement).toBe(right);
-    expect(right.getAttribute("aria-description")).toBe("1 tab · Keeps pinned tabs");
+    expect(right.getAttribute("aria-description")).toBe("1 tab");
+    expect(within(right).getByText("1")).toBeTruthy();
+    expect(screen.getAllByText("Keeps pinned tabs")).toHaveLength(1);
+    expect(right.querySelector("svg")).toBeNull();
     await user.keyboard("{Enter}");
     expect(close).toHaveBeenCalledExactlyOnceWith(task_key, "right", [sessionKey(last)]);
     expect(screen.queryByRole("menu")).toBeNull();
@@ -583,6 +586,27 @@ describe("workspace tab group actions", () => {
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     expect(document.activeElement).toBe(trigger);
     expect(close).not.toHaveBeenCalled();
+  });
+
+  it("omits the pin note without pins and skips pending tabs in counts and navigation", () => {
+    const { close, other_action } = renderGroup([], new Set([sessionKey(first), task_key]));
+    const trigger = screen.getByRole("tab", { name: "pinned on local" });
+    for (const name of ["first on local", "Saved task on Local"]) {
+      const busy = screen.getByRole("tab", { name });
+      expect(busy.getAttribute("aria-busy")).toBe("true");
+      fireEvent.click(busy);
+      fireEvent.contextMenu(busy);
+      expect(screen.queryByRole("menu")).toBeNull();
+    }
+    expect(other_action).not.toHaveBeenCalled();
+    fireEvent.keyDown(trigger, { key: "ArrowRight" });
+    expect(other_action).toHaveBeenCalledExactlyOnceWith(sessionKey(last));
+    fireEvent.contextMenu(trigger);
+    const others = screen.getByRole("menuitem", { name: "Close other tabs" });
+    expect(others.getAttribute("aria-description")).toBe("1 tab");
+    expect(screen.queryByText("Keeps pinned tabs")).toBeNull();
+    fireEvent.click(others);
+    expect(close).toHaveBeenCalledExactlyOnceWith(sessionKey(pinned), "others", [sessionKey(last)]);
   });
 });
 

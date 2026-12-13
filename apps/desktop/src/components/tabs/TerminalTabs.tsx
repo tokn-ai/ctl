@@ -39,6 +39,7 @@ interface TerminalTabsProps extends Omit<TabLaunchMenuProps, "empty"> {
   on_select_extra?(key: string): void;
   on_close_extra?(key: string): void;
   on_close_group?(anchor_key: string, scope: TabCloseScope, tab_keys: readonly string[]): void;
+  closing_tab_keys?: ReadonlySet<string>;
   tabs: readonly SessionSummary[];
   attachment_states: ReadonlyMap<string, AttachmentViewState>;
   shellStates: ReadonlyMap<string, ShellStateSummary>;
@@ -60,6 +61,7 @@ interface TerminalTabsProps extends Omit<TabLaunchMenuProps, "empty"> {
 }
 
 interface WorkspaceTabProps {
+  closing: boolean;
   tab_key: string;
   tab_stop: boolean;
   shortcut?: TabShortcut;
@@ -91,7 +93,7 @@ interface WorkspaceTabProps {
 
 function WorkspaceTab({
   tab_key, tab_stop, shortcut, active, title, host, host_label, host_offset, host_color, status_label, pinned, unseen_output, attachment_status, description, directory, title_context,
-  close_label, close_hint, icon, children,
+  close_label, close_hint, icon, children, closing,
   on_select, on_close, on_actions, actions_open, reorderable, dragging, drop_placement,
 }: WorkspaceTabProps) {
   const { t } = useLocale();
@@ -119,6 +121,8 @@ function WorkspaceTab({
         role="tab"
         tabIndex={tab_stop ? 0 : -1}
         aria-selected={active}
+        aria-disabled={closing || undefined}
+        aria-busy={closing || undefined}
         aria-label={t("tabs.select_label", { title, host })}
         aria-description={[description, status_label, pin_status, output_status, title_context].filter(Boolean).join(" · ")}
         aria-haspopup={on_actions ? "menu" : undefined}
@@ -126,7 +130,7 @@ function WorkspaceTab({
         aria-keyshortcuts={shortcuts.filter(Boolean).join(" ") || undefined}
         data-attachment-status={attachment_status}
         title={[tooltip, status_label, title_context, pin_status, output_status].filter(Boolean).join("\n")}
-        onClick={on_select}
+        onClick={closing ? undefined : on_select}
         onContextMenu={on_actions ? (event) => {
           event.preventDefault();
           on_actions(event.currentTarget);
@@ -181,7 +185,7 @@ function WorkspaceTab({
 interface TabActions {
   tab_key: string;
   trigger: HTMLButtonElement;
-  close_groups: { scope: TabCloseScope; tab_keys: readonly string[] }[];
+  close_groups?: Record<TabCloseScope, ReadonlySet<string>>;
 }
 
 interface TabDrag {
@@ -337,7 +341,7 @@ function useTabDrag(on_drop: ((key: string, placement: TabPlacement) => void) | 
         if (!on_drop || event.pointerType === "touch") return;
         const trigger = tabButton(event.target);
         const key = trigger && buttonTabKey(trigger);
-        if (!trigger || !key || event.ctrlKey) return;
+        if (!trigger || !key || event.ctrlKey || trigger.getAttribute("aria-disabled") === "true") return;
         const { pointerId: pointer, clientX: x, clientY: y } = event;
         drag.current = { key, trigger, pointer, list: event.currentTarget, start_x: x, start_y: y, x, y, started: false, frame: null };
         try { trigger.setPointerCapture?.(pointer); }
@@ -390,6 +394,7 @@ export function TerminalTabs({
   on_select_extra,
   on_close_extra,
   on_close_group,
+  closing_tab_keys,
   tabs,
   attachment_states,
   shellStates,
@@ -423,19 +428,17 @@ export function TerminalTabs({
 
   function openActions(tab_key: string, trigger: HTMLButtonElement) {
     // A new tab can arrive while the menu is open. Never add it to this request.
-    const close_groups: TabActions["close_groups"] = [];
-    if (on_close_group) {
-      const others = tabCloseTargets(ordered_keys, tab_key, pinned_tab_keys, "others");
-      const right = tabCloseTargets(ordered_keys, tab_key, pinned_tab_keys, "right");
-      if (others.length) close_groups.push({ scope: "others", tab_keys: others });
-      if (right.length && right.length < others.length) close_groups.push({ scope: "right", tab_keys: right });
-    }
+    const close_groups = on_close_group && {
+      others: new Set(tabCloseTargets(available_keys, tab_key, pinned_tab_keys, "others")),
+      right: new Set(tabCloseTargets(available_keys, tab_key, pinned_tab_keys, "right")),
+    };
     setActions({ tab_key, trigger, close_groups });
   }
 
   function dragProps(key: string) {
     return {
-      reorderable,
+      closing: !!closing_tab_keys?.has(key),
+      reorderable: reorderable && !closing_tab_keys?.has(key),
       dragging: drag.preview?.key === key,
       drop_placement: drag.preview?.placement?.anchor_key === key ? drag.preview.placement.side : undefined,
     };
@@ -459,8 +462,10 @@ export function TerminalTabs({
     ...hosts, ...extra_tabs.map((tab) => tab.host),
   ]), [hosts, extra_tabs]);
   const ordered_keys = renderedTabOrder(tab_order, [...titles.map(({ key }) => key), ...extra_tabs.map((tab) => tab.tab_key)], pinned_tab_keys);
+  const available_keys = closing_tab_keys?.size ? ordered_keys.filter((key) => !closing_tab_keys.has(key)) : ordered_keys;
   // Even while a restored selection is unavailable, keep one entry into the list.
-  const tab_stop = activeSessionKey && ordered_keys.includes(activeSessionKey) ? activeSessionKey : ordered_keys[0];
+  const tab_stop = activeSessionKey && available_keys.includes(activeSessionKey)
+    ? activeSessionKey : available_keys[0] ?? ordered_keys[0];
   const shortcuts = useTabShortcuts(ordered_keys);
   const rename_shortcut = useMenuShortcut("F2");
   const terminalNodes = titles.map(({ tab, key, host_key, shell_state, name, command, title_context, directory }, index) => {
@@ -469,7 +474,7 @@ export function TerminalTabs({
     const layout = session_layouts?.get(key);
     const zoomed = zoomed_session_keys?.has(key);
     const status = terminalTabStatus(tab, attachment_states.get(key));
-    const close = () => onClose(tab);
+    const close = closing_tab_keys?.has(key) ? undefined : () => onClose(tab);
     return {
       tab_key: key,
       title: name,
@@ -508,7 +513,7 @@ export function TerminalTabs({
           )}
           on_select={() => onSelect(tab)}
           on_close={close}
-          on_actions={(trigger) => openActions(key, trigger)}
+          on_actions={closing_tab_keys?.has(key) ? undefined : (trigger) => openActions(key, trigger)}
           actions_open={actions?.tab_key === key}
           {...dragProps(key)}
         >
@@ -524,9 +529,10 @@ export function TerminalTabs({
     };
   });
   const extraNodes = extra_tabs.map((tab) => {
-    const close = on_close_extra && (() => on_close_extra(tab.tab_key));
-    const has_actions = close || on_toggle_pin || reorderable ||
-      (on_close_group && ordered_keys.some((key) => key !== tab.tab_key && !pinned_keys.has(key)));
+    const closing = closing_tab_keys?.has(tab.tab_key);
+    const close = !closing && on_close_extra ? () => on_close_extra(tab.tab_key) : undefined;
+    const has_actions = !closing && (close || on_toggle_pin || reorderable ||
+      (on_close_group && available_keys.some((key) => key !== tab.tab_key && !pinned_keys.has(key))));
     const host_id = tab.host_id ?? (tab.host.toLowerCase() === "local" ? "local" : tab.host);
     return {
       tab_key: tab.tab_key,
@@ -593,11 +599,20 @@ export function TerminalTabs({
     }
     // Keep End followed by Enter bound to the existing single-tab action.
     const close_start = items.length;
-    if (on_close_group) {
-      for (const { scope, tab_keys } of close_groups) {
+    if (on_close_group && close_groups) {
+      let other_count = 0;
+      for (const scope of ["others", "right"] as const) {
+        const tab_keys = tabCloseTargets(available_keys, tab_key, pinned_tab_keys, scope)
+          .filter((key) => close_groups[scope].has(key));
+        const count = tab_keys.length;
+        if (scope === "others") other_count = count;
+        if (!count || (scope === "right" && count === other_count)) continue;
+        const detail = scope === "others" && pinned_tab_keys.some((key) => key !== tab_key)
+          ? t("tabs.keeps_pins") : undefined;
+        const description = [t("tabs.close_group_count", { count }), detail].filter(Boolean).join(" · ");
         items.push({
-          icon: "close", title: t(scope === "others" ? "tabs.close_others" : "tabs.close_right"),
-          detail: t("tabs.close_group_detail", { count: tab_keys.length }),
+          title: t(scope === "others" ? "tabs.close_others" : "tabs.close_right"),
+          count, detail, description,
           run: () => on_close_group(tab_key, scope, tab_keys),
         });
       }
@@ -665,7 +680,7 @@ export function TerminalTabs({
     const trigger = tabButton(event.target);
     const key = trigger && buttonTabKey(trigger);
     if (!key || !trigger) return;
-    if (on_rename && matchesMenuShortcut(event, rename_shortcut)) {
+    if (on_rename && !closing_tab_keys?.has(key) && matchesMenuShortcut(event, rename_shortcut)) {
       const session = by_key.get(key)?.session;
       if (!session || (can_rename && !can_rename(key))) return;
       event.preventDefault();
@@ -675,14 +690,14 @@ export function TerminalTabs({
     }
     const direction = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : null;
     if (event.shiftKey) {
-      if (!reorderable || !direction) return;
+      if (!reorderable || !direction || closing_tab_keys?.has(key)) return;
       event.preventDefault();
       const placement = tabMovePlacement(ordered_keys, key, direction, pinned_tab_keys);
       if (placement) applyMove(key, placement, trigger);
       return;
     }
-    const destination = direction ? adjacentTabKey(ordered_keys, key, direction)
-      : event.key === "Home" ? ordered_keys[0] : event.key === "End" ? ordered_keys[ordered_keys.length - 1] : null;
+    const destination = direction ? adjacentTabKey(ordered_keys, key, direction, closing_tab_keys?.size ? new Set(available_keys) : undefined)
+      : event.key === "Home" ? available_keys[0] : event.key === "End" ? available_keys[available_keys.length - 1] : null;
     if (!destination) return;
     event.preventDefault();
     const next = event.currentTarget.children[ordered_keys.indexOf(destination)]?.querySelector<HTMLButtonElement>('[role="tab"]');

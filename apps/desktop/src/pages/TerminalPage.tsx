@@ -2583,6 +2583,7 @@ function TerminalWorkbench() {
                   ? (key, anchor_key, side) => moveWorkspaceTab(key, { anchor_key, side })
                   : undefined}
                 on_close_group={canChangeWorkspaceTabs() ? closeTabGroup : undefined}
+                closing_tab_keys={new Set([...closingTabKeys, ...closingSessionKeys])}
                 on_open_task={(tab) => {
                   if (isClosingTab(workspaceTabKey(tab))) return;
                   browsed_task_key.current = null;

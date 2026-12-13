@@ -55,11 +55,21 @@
   color: inherit;
 }
 
+.action-list .menu-icon-space {
+  flex: 0 0 15px;
+}
+
+.action-list .menu-count {
+  font-variant-numeric: tabular-nums;
+}
+
 .action-list .menu-check,
+.action-list .menu-count,
 .action-list kbd {
   margin-inline-start: auto;
 }
 
+.action-list .menu-count,
 .action-list kbd {
   flex: none;
   color: var(--muted);

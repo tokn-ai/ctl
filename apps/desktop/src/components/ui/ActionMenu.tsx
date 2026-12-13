@@ -7,7 +7,8 @@ import "./controlPopover.css";
 import "./ActionMenu.css";
 
 export interface MenuAction {
-  icon: IconName;
+  icon?: IconName;
+  count?: number;
   title: string;
   label?: string;
   description?: string;
@@ -127,13 +128,14 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
           title={action.tooltip} disabled={action.disabled} data-danger={action.danger || undefined}
           onClick={() => activate(action)}
         >
-          <Icon name={action.icon} size={15} />
+          {action.icon ? <Icon name={action.icon} size={15} /> : <span className="menu-icon-space" aria-hidden="true" />}
           <span>
             {action.title}
             {action.detail && <small>{action.detail}</small>}
             {action.directory && <small><DirectoryLabel directory={action.directory} /></small>}
           </span>
           {action.shortcut && !action.disabled && <kbd>{action.shortcut}</kbd>}
+          {action.count !== undefined && <span className="menu-count" aria-hidden="true">{action.count}</span>}
           {action.checked && <Icon class_name="menu-check" name="check" size={15} />}
         </button>
       </Fragment>) : children}

@@ -5649,7 +5649,12 @@ describe("workspace-backed terminal page", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Close tabs to the right" }));
     await waitFor(() => expect(finish).toBeTypeOf("function"));
     expect(screen.getByText("Closing 2 tabs…").getAttribute("role")).toBe("status");
-    fireEvent.click(screen.getByRole("button", { name: "Close last tab" }));
+    const duplicate = screen.getByRole("button", { name: "Close last tab" });
+    expect(duplicate.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(duplicate);
+    fireEvent.contextMenu(active);
+    expect(screen.queryByRole("menuitem", { name: "Close tabs to the right" })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await act(async () => finish());
     await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
       tabs: [first, source], active_tab: source,

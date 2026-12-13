@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
@@ -206,6 +207,36 @@ describe("new-shell quick-input flow", () => {
     await user.click(screen.getByRole("button", { name: "Cancel quick input" }));
     expect(close).toHaveBeenCalledExactlyOnceWith("cancelled");
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it("marks one shared current folder, even when matching another session, without selecting it", async () => {
+    const folders = recentFolders();
+    const editor = sessionKey(folders.sessions[0]);
+    folders.shell_states.set(sessionKey(folders.sessions[1]), folders.shell_states.get(editor)!);
+    const { user, create } = setup({ initial_target_key: "local", folders: {
+      ...folders, active_key: editor, current_folder: { target: local, cwd: "/work/Release notes" },
+    } });
+    const row = screen.getByRole("option", { name: /Current · Editor \+1/, selected: false });
+    expect(within(row).getByText("Current")).toBeTruthy();
+    expect(screen.getByLabelText("Working directory")).toHaveProperty("value", "");
+    await user.keyboard("Logs");
+    expect(screen.getByRole("option", { name: /Current · Logs \+1/, selected: false })).toBeTruthy();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("leaves identical paths on different hosts and replacement environments unmarked", () => {
+    const folders = recentFolders();
+    const current_folder = { target: { ...remote, remote_info: remoteInfo }, cwd: "/work/Build  files" };
+    const { view, props } = setup({ initial_target_key: "host:remote-id", folders: { ...folders, current_folder },
+      targets: [current_folder.target] });
+    expect(screen.getByRole("option", { name: /Current/ })).toBeTruthy();
+    for (const target of [{ ...remote, host_id: "other" }, { ...remote, remote_info: { ...remoteInfo, remote_id: "other" } }]) {
+      view.rerender(<StrictMode><NewShellFlow {...props} folders={{ ...folders, current_folder: {
+        target, cwd: current_folder.cwd,
+      } }} /></StrictMode>);
+      expect(screen.getByRole("option", { name: /Builder/ })).toBeTruthy();
+      expect(screen.queryByText("Current")).toBeNull();
+    }
   });
 
   it("keeps an edited initial folder with its host through Change host", async () => {

@@ -123,6 +123,11 @@
 .shell-directory-picker .command-palette-option > .directory-label { flex: 1; }
 .shell-directory-picker .command-palette-option svg { color: var(--muted); }
 .shell-directory-picker .command-palette-option.selected svg { color: var(--accent-strong); }
+.shell-folder-current {
+  flex: none;
+  font-size: 11px;
+  color: var(--success);
+}
 .shell-folder-session, .shell-folder-count { color: var(--muted); font-size: 12px; }
 .shell-folder-session { max-width: 32%; }
 .shell-folder-count { font-size: 11px; font-variant-numeric: tabular-nums; }

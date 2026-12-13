@@ -2586,6 +2586,18 @@ describe("workspace-backed terminal page", () => {
     expect(api.createSession).not.toHaveBeenCalled();
   });
 
+  it.each(["attached", "disconnected"] as const)("only marks the current folder on a live pane (%s)", async (phase) => {
+    newTabWorkspace();
+    attachment.state.phase = phase;
+    render(<TerminalPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "New shell on local" }));
+    const dialog = within(screen.getByRole("dialog", { name: "New shell on Local" }));
+    const row = dialog.getByRole("option", { name: /source/ });
+    expect(row.getAttribute("aria-label")?.includes("Current")).toBe(phase === "attached");
+    expect(dialog.getByLabelText("Working directory")).toHaveProperty("value", "");
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
   it("starts a shell only after reviewing and editing the live folder from the session row", async () => {
     const { saved } = newTabWorkspace();
     saved.document.sessions[1].last_known_cwd = "/stale";

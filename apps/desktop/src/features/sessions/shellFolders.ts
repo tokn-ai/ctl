@@ -9,6 +9,8 @@ export interface ShellFolderSources {
   sessions: readonly SessionSummary[];
   shell_states: ReadonlyMap<string, ShellStateSummary>;
   active_key?: string | null;
+  /** The active tab can be saved or disconnected. Only a live pane supplies this. */
+  current_folder?: { target: ConnectionTarget; cwd: string } | null;
   recent_keys?: readonly string[];
   managed_ids?: ReadonlySet<string>;
 }

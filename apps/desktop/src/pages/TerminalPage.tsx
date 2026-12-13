@@ -2760,6 +2760,8 @@ function TerminalWorkbench() {
             initial_target_key={new_shell.target && targetKey(new_shell.target)}
             initial_directory={new_shell.directory}
             folders={{ sessions, shell_states: displayedSessionShellStates, active_key: activeTabKey,
+              current_folder: activeTab && new_tab_source && (secondary?.phase ?? attachment.state.phase) === "attached"
+                ? { target: activeTab.target, cwd: new_tab_source.cwd } : null,
               recent_keys: recent_tab_keys, managed_ids: managed_session_ids }}
             targets={connectionTargets}
             hosts={workspace.hosts}

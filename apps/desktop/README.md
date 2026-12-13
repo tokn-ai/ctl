@@ -568,7 +568,9 @@ a full path and, for SSH, a verified host identity. Click the folder icon or
 press ↑ or ↓ to browse other session folders on that host without clearing
 the path. Escape dismisses the list first when browsing. Click a folder or
 press Enter on the highlighted row to fill the path. Press Enter again to
-create the shell.
+create the shell. **Current** marks the focused live pane’s folder on that
+host. The label leaves the path field unchanged. A blank field still starts
+the shell in your home directory.
 
 The termination shortcut opens a confirmation with **Cancel** focused.
 Press the same shortcut again (`Cmd-E` on macOS, `Ctrl-Shift-E` on Windows/Linux)

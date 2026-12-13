@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useCommandScope } from "../../features/commands/CommandContext";
 import { QUICK_INPUT_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { matchingFolders, shellFolders, type ShellFolderSources } from "../../features/sessions/shellFolders";
+import { directoryDraftKey, matchingFolders, shellFolders, type ShellFolderSources } from "../../features/sessions/shellFolders";
 import { targetLabel } from "../../features/targets/targets";
 import type { ConnectionTarget } from "../../lib/types";
 import { QuickInputHeading } from "../commands/QuickInput";
@@ -40,6 +40,9 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
   const list_id = useId();
   const hint_id = useId();
   const options = useMemo(() => shellFolders(target, folders), [target, folders]);
+  const current = folders?.current_folder;
+  const current_cwd = current && directoryDraftKey(current.target) === directoryDraftKey(target) ? current.cwd : null;
+  const current_label = t("new_shell.current_folder");
   // Typing filters suggestions. Browsing explicitly leaves the draft untouched.
   const query = list_mode === "suggest" ? value : "";
   const rows = matchingFolders(options, query, locale);
@@ -159,11 +162,13 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
         className="command-palette-results">
         {rows.map(({ cwd, path, name, count }, i) => (
           <button key={cwd} type="button" role="option" tabIndex={-1} aria-selected={index === i}
-            aria-label={`${path} · ${name}${count > 1 ? " +" + (count - 1) : ""}`}
+            aria-label={[path, cwd === current_cwd && current_label, count > 1 ? `${name} +${count - 1}` : name]
+              .filter(Boolean).join(" · ")}
             title={`${cwd} · ${name}`} id={`${list_id}-${i}`}
             className={`command-palette-option${i === index ? " selected" : ""}`} onClick={() => fill(cwd)}>
             <Icon name="folder" size={15} />
             <DirectoryLabel directory={path} query={query} />
+            {cwd === current_cwd && <span className="shell-folder-current">{current_label}</span>}
             <span className="shell-folder-session"><SearchLabel text={name} query={query} /></span>
             {count > 1 && <span className="shell-folder-count">+{count - 1}</span>}
           </button>

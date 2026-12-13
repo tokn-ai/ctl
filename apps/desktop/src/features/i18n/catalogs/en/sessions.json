@@ -239,7 +239,7 @@
   "new_shell.in_progress_hint": "Creation has started and cannot be cancelled. Please wait for the result before trying again.",
   "new_shell.local": "Local",
   "new_shell.local_folders": "Folders on this machine",
-  "new_shell.no_folders": "No matching session folders. You can still enter a different path.",
+  "new_shell.no_folders": "No matches. Press ↑ or ↓ to browse session folders, or Enter to start a shell at this path.",
   "new_shell.on_host": "New shell on {host}",
   "new_shell.pick_host": "New shell — Choose a host",
   "new_shell.pick_host_hint": "Choose a folder next. SSH connects only when you create the shell.",

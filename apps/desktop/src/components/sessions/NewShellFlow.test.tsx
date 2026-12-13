@@ -195,6 +195,54 @@ describe("new-shell quick-input flow", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { key: "ArrowDown", name: /Editor/, path: "/work/Release notes" },
+    { key: "ArrowUp", name: /Logs/, path: "/work/Archive" },
+  ])("uses $key to browse all folders from an unmatched path before accepting a choice", async ({ key, name, path }) => {
+    const { user, create } = setup({ initial_target_key: "local", folders: recentFolders() });
+    const field = screen.getByLabelText("Working directory");
+    await user.keyboard("/work/unlisted");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.getByText(/Press ↑ or ↓ to browse session folders/)).toBeTruthy();
+    await user.keyboard(`{${key}}`);
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(field.getAttribute("aria-activedescendant")).toBe(screen.getByRole("option", { name, selected: true }).id);
+    expect(field).toHaveProperty("value", "/work/unlisted");
+    await user.keyboard("{Enter}");
+    expect(field).toHaveProperty("value", path);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(create).toHaveBeenCalledExactlyOnceWith(local, path);
+  });
+
+  it("keeps the remote draft when escaping from alternatives and leaves modified and composing arrows alone", async () => {
+    const { user, create, verify, close } = setup({ initial_target_key: "host:remote-id", folders: recentFolders() });
+    const field = screen.getByLabelText("Working directory");
+    await user.keyboard("/work/unlisted");
+    expect(fireEvent.keyDown(field, { key: "ArrowUp", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(field, { key: "ArrowDown", isComposing: true })).toBe(true);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("option", { name: /Builder/, selected: true })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(field);
+    expect(field).toHaveProperty("value", "/work/unlisted");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("leaves arrow keys to the editor when the host has no session folders", () => {
+    setup({ initial_target_key: "local" });
+    const field = screen.getByLabelText("Working directory");
+    expect(fireEvent.keyDown(field, { key: "ArrowDown" })).toBe(true);
+    expect(fireEvent.keyDown(field, { key: "ArrowUp" })).toBe(true);
+    expect(field.hasAttribute("aria-activedescendant")).toBe(false);
+  });
+
   it("makes the Escape button dismiss the alternatives just like its shortcut", async () => {
     const { user, create, close } = setup({
       initial_target_key: "local", initial_directory: "/work", folders: recentFolders(),

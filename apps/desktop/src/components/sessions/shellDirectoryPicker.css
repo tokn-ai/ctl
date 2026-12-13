@@ -116,13 +116,19 @@
   white-space: nowrap;
 }
 .shell-folder-heading > span { flex: none; }
-.shell-folder-heading + .command-palette-results { padding-block: 3px 6px; }
-.shell-directory-picker .command-palette-option { gap: 9px; min-height: 36px; font-size: 13px; }
-.shell-directory-picker .command-palette-option:enabled:hover { background: var(--surface-1); }
-.shell-directory-picker .command-palette-option.selected { border-color: var(--muted); }
+.shell-folder-heading + .command-palette-results {
+  --folder-row-height: 36px;
+  /* Let the dialog constrain short windows. Its header is already in view. */
+  max-height: calc(12 * var(--folder-row-height) + 9px);
+  padding-block: 3px 6px;
+}
+.shell-directory-picker .command-palette-option {
+  gap: 9px;
+  min-height: var(--folder-row-height);
+  font-size: 13px;
+}
 .shell-directory-picker .command-palette-option > .directory-label { flex: 1; }
 .shell-directory-picker .command-palette-option svg { color: var(--muted); }
-.shell-directory-picker .command-palette-option.selected svg { color: var(--accent-strong); }
 .shell-folder-current {
   flex: none;
   font-size: 11px;

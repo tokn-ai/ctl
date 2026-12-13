@@ -239,7 +239,7 @@
   "new_shell.in_progress_hint": "已开始创建，无法取消。请等待结果后再重试。",
   "new_shell.local": "本机",
   "new_shell.local_folders": "本机上的文件夹",
-  "new_shell.no_folders": "没有匹配的会话文件夹。你仍然可以输入其他路径。",
+  "new_shell.no_folders": "没有匹配项。按 ↑ 或 ↓ 浏览会话文件夹，或按 Enter 在此路径启动 Shell。",
   "new_shell.on_host": "在{host}上新建 Shell",
   "new_shell.pick_host": "新建 Shell — 选择主机",
   "new_shell.pick_host_hint": "接下来选择工作目录。创建 Shell 时才会连接 SSH。",

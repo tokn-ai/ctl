@@ -85,14 +85,6 @@
   text-align: start;
 }
 
-.search-picker .command-palette-option.selected {
-  border-color: var(--accent);
-}
-
-.search-picker .command-palette-option:enabled:hover:not(.selected) {
-  background: var(--surface-1);
-}
-
 .search-picker .command-palette-empty {
   margin: 0;
 }

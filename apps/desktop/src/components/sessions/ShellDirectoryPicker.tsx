@@ -140,12 +140,14 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
                 if (!modified && !event.repeat) dispatcher.execute(QUICK_INPUT_IDS.accept);
                 return;
               }
-              if (modified || !rows.length || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+              if (modified || !options.length || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
               event.preventDefault();
-              if (list_mode === "closed") setListMode("all");
+              // With no visible matches, browse all folders just like the folder button.
+              const choices = expanded ? rows : options;
+              if (!expanded) setListMode("all");
               const move = event.key === "ArrowDown" ? 1 : -1;
               const start = index < 0 && move < 0 ? 0 : index;
-              setSelected(rows[(start + move + rows.length) % rows.length].cwd);
+              setSelected(choices[(start + move + choices.length) % choices.length].cwd);
             }} />
         </div>
         {value && <button type="button" className="icon-button" aria-label={clear} title={clear}

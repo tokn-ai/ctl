@@ -579,8 +579,9 @@ and edit the path before choosing **Create shell**. Escape returns to the
 original control without connecting. The active terminal uses its focused
 pane's folder. Other sessions use their last known folder. The action needs
 a full path and, for SSH, a verified host identity. Click the folder icon or
-press ↑ or ↓ to browse other session folders on that host without clearing
-the path. Escape dismisses the list first when browsing. Click a folder or
+press ↑ or ↓ to browse session folders on that host. When the typed path
+matches none of them, ↓ starts at the first folder and ↑ at the last.
+Escape closes the list and preserves the path you typed. Click a folder or
 press Enter on the highlighted row to fill the path. Press Enter again to
 create the shell. **Current** marks the focused live pane’s folder on that
 host. The label leaves the path field unchanged. A blank field still starts

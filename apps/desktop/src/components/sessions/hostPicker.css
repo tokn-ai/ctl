@@ -20,7 +20,6 @@
   color: var(--muted);
 }
 
-.host-picker .command-palette-option.selected svg,
 .host-picker .host-picker-match {
   color: var(--accent-strong);
 }

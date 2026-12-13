@@ -718,6 +718,7 @@ export function TerminalTabs({
       <TabViewport
         order={ordered_keys}
         active_key={activeSessionKey}
+        unseen_output_keys={unseen_output_keys}
         should_follow={shouldFollow}
         data-dragging={Boolean(drag.preview) || undefined}
         onKeyDown={handleTabKeys}

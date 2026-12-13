@@ -46,6 +46,7 @@
 }
 
 .terminal-tab-scroll button {
+  position: relative;
   width: 24px;
   height: 30px;
   border-radius: 4px;
@@ -93,15 +94,24 @@
   .terminal-tab.active { border-color: Highlight; }
 }
 
+.terminal-tab-scroll button[data-unseen-output]::before,
 .terminal-tab[data-unseen-output]::before {
   position: absolute;
   z-index: 1;
-  inset-block-start: 8px;
-  inset-inline-end: calc(var(--tab-close-width) - 4px);
   pointer-events: none;
   border: 3px solid var(--accent-strong);
   border-radius: 50%;
   content: "";
+}
+
+.terminal-tab[data-unseen-output]::before {
+  inset-block-start: 8px;
+  inset-inline-end: calc(var(--tab-close-width) - 4px);
+}
+
+.terminal-tab-scroll button[data-unseen-output]::before {
+  inset-block-start: 2px;
+  inset-inline-end: 2px;
 }
 
 .terminal-tab-list[data-dragging] .terminal-tab-select {

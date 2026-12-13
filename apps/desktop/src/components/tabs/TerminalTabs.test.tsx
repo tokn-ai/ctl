@@ -741,12 +741,12 @@ describe("tab reordering", () => {
     const reorder = vi.fn();
     const close = vi.fn();
 
-    function Fixture({ active_key = sessionKey(first) }: { active_key?: string }) {
+    function Fixture({ active_key = sessionKey(first), unseen }: { active_key?: string; unseen?: ReadonlySet<string> }) {
       const [current, setOrder] = useState(order);
       return <TerminalTabs tabs={[first, last]} tab_order={current} pinned_tab_keys={pinned_tab_keys}
         extra_tabs={[{ tab_key: task_key, title: "Build", host: "Local", status: "running" }]}
         attachment_states={new Map()} shellStates={new Map()}
-        activeSessionKey={active_key}
+        activeSessionKey={active_key} unseen_output_keys={unseen}
         on_resume={resume} on_browse={browse} onSelect={select} on_select_extra={select} onClose={close}
         on_reorder={(key, anchor_key, side: TabPlacement["side"]) => {
           reorder(key, anchor_key, side);
@@ -764,7 +764,7 @@ describe("tab reordering", () => {
     }
     return {
       list, browse, select, reorder, close, resume,
-      show: (active_key: string) => mounted.rerender(<Fixture active_key={active_key} />),
+      show: (active_key: string, unseen?: ReadonlySet<string>) => mounted.rerender(<Fixture active_key={active_key} unseen={unseen} />),
       resize: (width: number) => { viewport_width = width; },
       unmount: mounted.unmount,
       first_tab: screen.getByRole("tab", { name: "first on local" }),
@@ -1169,6 +1169,69 @@ describe("tab reordering", () => {
     expect(right.getAttribute("aria-description")).toBe("Active tab is to the right");
     show(task_key);
     expect(right.getAttribute("aria-description")).toBeNull();
+  });
+
+  it("updates unseen counts without following the active tab or moving keyboard focus", () => {
+    const { resized, disconnect } = observeTabResize();
+    const { list, show, browse, select, first_tab } = renderReorderable(100);
+    resized();
+    const left = screen.getByRole("button", { name: "Scroll tabs left" });
+    const right = screen.getByRole("button", { name: "Scroll tabs right" });
+    right.focus();
+    fireEvent.click(right);
+    expect(list.scrollLeft).toBe(100);
+    show(sessionKey(first), new Set([task_key, sessionKey(last)]));
+    expect(list.scrollLeft).toBe(100);
+    expect(document.activeElement).toBe(right);
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(left.hasAttribute("data-unseen-output")).toBe(false);
+    expect(left.getAttribute("aria-description")).toBe("Active tab is to the left");
+    expect(right.hasAttribute("data-unseen-output")).toBe(true);
+    expect(right.hasAttribute("data-active-offscreen")).toBe(false);
+    expect(right.title).toBe("Scroll tabs right · 1 tab with unseen output");
+    expect(right.getAttribute("aria-description")).toBe("1 tab with unseen output");
+
+    fireEvent.click(right);
+    expect(list.scrollLeft).toBe(200);
+    expect(left.hasAttribute("data-unseen-output")).toBe(true);
+    expect(left.hasAttribute("data-active-offscreen")).toBe(true);
+    expect(left.getAttribute("aria-description")).toBe("Active tab is to the left · 1 tab with unseen output");
+    expect(right.hasAttribute("data-unseen-output")).toBe(false);
+    expect(screen.getByRole("tab", { selected: true })).toBe(first_tab);
+    expect(screen.getByRole("status").textContent).toBe("");
+    expect(select).not.toHaveBeenCalled();
+    expect(browse).not.toHaveBeenCalled();
+
+    show(sessionKey(last), new Set([sessionKey(first), task_key]));
+    expect(left.getAttribute("aria-description")).toBe("2 tabs with unseen output");
+    expect(left.hasAttribute("data-active-offscreen")).toBe(false);
+    show(sessionKey(last), new Set());
+    expect(left.hasAttribute("data-unseen-output")).toBe(false);
+    expect(left.getAttribute("aria-description")).toBeNull();
+    expect(left.title).toBe("Scroll tabs left");
+  });
+
+  it("counts fully hidden pinned tasks and shells on both sides, excluding partially visible tabs", () => {
+    const { resized } = observeTabResize();
+    const { list, show, resize } = renderReorderable(100, [task_key]);
+    resized();
+    show(sessionKey(first), new Set([task_key, sessionKey(last)]));
+    const left = screen.getByRole("button", { name: "Scroll tabs left" });
+    const right = screen.getByRole("button", { name: "Scroll tabs right" });
+    expect(list.scrollLeft).toBe(100);
+    expect(left.hasAttribute("data-unseen-output")).toBe(true);
+    expect(right.hasAttribute("data-unseen-output")).toBe(true);
+    list.scrollLeft = 99;
+    fireEvent.scroll(list);
+    expect(left.hasAttribute("data-unseen-output")).toBe(false);
+    expect(right.hasAttribute("data-unseen-output")).toBe(true);
+    list.scrollLeft = 101;
+    fireEvent.scroll(list);
+    expect(left.hasAttribute("data-unseen-output")).toBe(true);
+    expect(right.hasAttribute("data-unseen-output")).toBe(false);
+    resize(300);
+    resized();
+    expect(screen.queryByRole("button", { name: /^Scroll tabs/ })).toBeNull();
   });
 
   it("reveals the selected tab after the strip shrinks or becomes visible again", () => {

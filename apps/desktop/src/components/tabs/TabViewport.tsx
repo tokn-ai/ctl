@@ -39,14 +39,29 @@ function tabCapacity(width: number) {
   return Math.max(2, Math.floor((width + tab_gap) / (min_tab_width + tab_gap)));
 }
 
-function hiddenSelection(list: HTMLElement): -1 | 0 | 1 {
-  const tab = list.querySelector(".terminal-tab.active");
-  if (!tab) return 0;
-  const bounds = list.getBoundingClientRect();
-  const { left, right } = tab.getBoundingClientRect();
-  if (right <= bounds.left) return -1;
-  if (left >= bounds.right) return 1;
-  return 0;
+const no_hidden_tabs = { active: 0, left: 0, right: 0 };
+
+function hiddenTabs(list: HTMLElement, unseen: readonly Element[]) {
+  const { left, right } = list.getBoundingClientRect();
+  const selected = list.querySelector(".terminal-tab.active")?.getBoundingClientRect();
+  const active = !selected ? 0 : selected.right <= left ? -1 : selected.left >= right ? 1 : 0;
+
+  // Marked tabs are in strip order. Find each boundary without measuring
+  // every background tab on each scroll. A partially visible tab still counts as visible.
+  function boundary(past: (tab: DOMRect) => boolean) {
+    let start = 0, end = unseen.length;
+    while (start < end) {
+      const middle = Math.floor((start + end) / 2);
+      if (past(unseen[middle].getBoundingClientRect())) end = middle;
+      else start = middle + 1;
+    }
+    return start;
+  }
+  return {
+    active,
+    left: boundary((tab) => tab.right > left),
+    right: unseen.length - boundary((tab) => tab.left >= right),
+  };
 }
 
 function scrollEdges(list: HTMLElement): Edges {
@@ -107,17 +122,19 @@ function listenForTabWheel(list: HTMLElement) {
 interface Props extends ComponentPropsWithoutRef<"div"> {
   order: readonly string[];
   active_key: string | null;
+  unseen_output_keys?: ReadonlySet<string>;
   should_follow(): boolean;
 }
 
-export function TabViewport({ order, active_key, should_follow, onScroll, ...props }: Props) {
+export function TabViewport({ order, active_key, unseen_output_keys, should_follow, onScroll, ...props }: Props) {
   const { t } = useLocale();
   const tab_list = useRef<HTMLDivElement>(null);
   const scroll_controls = useRef<HTMLDivElement>(null);
   const following = useRef<{ offset: number; prefer_focus: boolean } | null>(null);
   const [edges, setEdges] = useState<Edges>("fits");
   const [capacity, setCapacity] = useState(1);
-  const [hidden, setHidden] = useState(0);
+  const unseen_tabs = useRef<Element[]>([]);
+  const [hidden, setHidden] = useState(no_hidden_tabs);
   const selected_index = active_key === null ? -1 : order.indexOf(active_key);
   const fits = edges === "fits";
 
@@ -133,6 +150,12 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
     following.current = { offset: list.scrollLeft, prefer_focus: !!focused };
   }
 
+  function measureHidden(list: HTMLElement, fits: boolean) {
+    const next = fits ? no_hidden_tabs : hiddenTabs(list, unseen_tabs.current);
+    setHidden((previous) => previous.active === next.active && previous.left === next.left && previous.right === next.right
+      ? previous : next);
+  }
+
   function measure(list: HTMLElement) {
     const next = scrollEdges(list);
     if (next === "fits" && scroll_controls.current?.contains(document.activeElement)) {
@@ -142,8 +165,16 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
     }
     setCapacity(tabCapacity(list.clientWidth));
     setEdges(next);
-    setHidden(next === "fits" ? 0 : hiddenSelection(list));
+    measureHidden(list, next === "fits");
   }
+
+  // New output can change the hints without moving the strip or focus.
+  const tab_keys = JSON.stringify(order);
+  useLayoutEffect(() => {
+    const list = tab_list.current!;
+    unseen_tabs.current = unseen_output_keys?.size ? [...list.querySelectorAll(".terminal-tab[data-unseen-output]")] : [];
+    measureHidden(list, fits);
+  }, [tab_keys, unseen_output_keys, fits]);
 
   // Scroll position and fresh shell observations must not restart following.
   useLayoutEffect(() => {
@@ -154,7 +185,6 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
   }, [active_key, selected_index, should_follow]);
 
   // ResizeObserver needs to follow replacement nodes even when the count is unchanged.
-  const tab_keys = JSON.stringify(order);
   useLayoutEffect(() => {
     const list = tab_list.current!;
     if (!should_follow()) following.current = null;
@@ -193,16 +223,20 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
     // Native disabled drops focus at the edge, taking Escape with it.
     const unavailable = edges === (left ? "start" : "end");
     const label = left ? t("tabs.scroll_left") : t("tabs.scroll_right");
-    const hint = hidden === direction
-      ? left ? t("tabs.active_left") : t("tabs.active_right")
-      : undefined;
+    const active = hidden.active === direction;
+    const count = left ? hidden.left : hidden.right;
+    const hint = [
+      active && (left ? t("tabs.active_left") : t("tabs.active_right")),
+      count > 0 && t("tabs.unseen_count", { count }),
+    ].filter(Boolean).join(" · ") || undefined;
     return (
       <button
         type="button"
         aria-label={label}
         aria-description={hint}
         title={hint ? `${label} · ${hint}` : label}
-        data-active-offscreen={!!hint || undefined}
+        data-active-offscreen={active || undefined}
+        data-unseen-output={count > 0 || undefined}
         aria-disabled={unavailable || undefined}
         tabIndex={unavailable ? -1 : undefined}
         onMouseDown={(event) => event.preventDefault()}

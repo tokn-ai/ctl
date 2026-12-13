@@ -751,8 +751,11 @@ Hover over a tab for the full folder and connection state.
 Left, Right, Home, or End to browse, **Enter** to activate, and **Shift+F10**
 for actions such as **Close tab**. Browsing a saved tab leaves SSH disconnected.
 When tabs overflow, roll the mouse wheel over the titles or use the scroll
-buttons to see more tabs without switching terminals. Scroll down for tabs
-to the right and up for tabs to the left. When the window grows to fit
+buttons to see more tabs without switching terminals. A dot on an arrow
+means tabs out of view on that side have new output. Hover for the count.
+Only hidden tabs count. Each tab keeps its own dot until you select it.
+Scroll down for tabs to the right
+and up for tabs to the left. When the window grows to fit
 every tab, focus moves from the scroll button to the selected title.
 From the tab strip, press **Escape** to reveal the selected tab and resume
 its live pane. A menu or tab drag closes first. This leaves any other tab

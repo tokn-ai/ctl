@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   open_link: null as null | ((url: string) => void),
   copy_text: null as null | ((text: string) => void),
   copy_selection: vi.fn(() => true),
+  select_all_output: vi.fn(),
   scroll: vi.fn(),
   open_file: null as null | ((file: FileLink) => void),
   preview: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock("../../features/terminal/XtermRenderer", () => ({ XtermRenderer: class {
   setLocale() {}
   setFontSize() {}
   copySelection = mocks.copy_selection;
+  selectAllOutput = mocks.select_all_output;
   scrollOutput = mocks.scroll;
   dispose = mocks.dispose;
 } }));
@@ -327,6 +329,44 @@ describe("terminal keyboard navigation and copy shortcuts", () => {
     input.addEventListener("keydown", native);
     return { input, native, dismiss, reconnect, onInput, props, rerender: mounted.rerender };
   }
+
+  it.each([
+    { platform: "Linux", phase: "attached", input_owned: true },
+    { platform: "Win32", phase: "attached", input_owned: false },
+    { platform: "Linux", phase: "disconnected", input_owned: false },
+    { platform: "MacIntel", phase: "attached", input_owned: false },
+    { platform: "MacIntel", phase: "ended", input_owned: false },
+    { platform: "Linux", phase: "ended", input_owned: false },
+  ] as const)("selects only the focused output on $platform in $phase without copying", ({ platform, phase, input_owned }) => {
+    const { input, native, onInput, dismiss, reconnect } = pane(platform, {
+      phase, input_owned, ended_message: phase === "ended" ? "Process exited" : null,
+    });
+    const mac = platform === "MacIntel";
+    const key = { key: "a", code: "KeyA", ctrlKey: !mac, shiftKey: !mac, metaKey: mac };
+    expect(fireEvent.keyDown(input, key)).toBe(false);
+    expect(fireEvent.keyDown(input, { ...key, repeat: true })).toBe(false);
+    expect(mocks.select_all_output).toHaveBeenCalledOnce();
+    expect(mocks.copy_selection).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(reconnect).not.toHaveBeenCalled();
+    expect(onInput).not.toHaveBeenCalled();
+    expect(native).not.toHaveBeenCalled();
+  });
+
+  it("respects Ctrl+A, composition and other modifiers, and ignores hidden or disabled terminals", () => {
+    const { input, props, rerender, native } = pane("Linux", { input_owned: true });
+    const key = { code: "KeyA", key: "A", ctrlKey: true, shiftKey: true };
+    for (const change of [{ shiftKey: false }, { isComposing: true }, { keyCode: 229 }, { altKey: true }]) {
+      expect(fireEvent.keyDown(input, { ...key, ...change })).toBe(true);
+    }
+    expect(native).toHaveBeenCalledTimes(4);
+    input.parentElement!.hidden = true;
+    expect(fireEvent.keyDown(input, key)).toBe(false);
+    input.parentElement!.hidden = false;
+    rerender(<TerminalSurface {...props} interaction_enabled={false} />);
+    expect(fireEvent.keyDown(input, key)).toBe(false);
+    expect(mocks.select_all_output).not.toHaveBeenCalled();
+  });
 
   it("scrolls a read-only terminal locally until the user gains input", () => {
     const { input, native, dismiss, reconnect, onInput, props, rerender } = pane("MacIntel");

@@ -26,6 +26,11 @@ export function detectShortcutPlatform(): ShortcutPlatform {
   return /Mac|iPhone|iPad/.test(navigator.platform) ? "macos" : "other";
 }
 
+/** Keep unshifted Ctrl+A and Ctrl+C available to programs in a terminal. */
+export function terminalEditBinding(code: "KeyA" | "KeyC", platform: ShortcutPlatform): Keybinding {
+  return { code, primary: true, shift: platform !== "macos" };
+}
+
 export function matchesKeybinding(
   event: KeyboardEventLike,
   keybinding: Keybinding,

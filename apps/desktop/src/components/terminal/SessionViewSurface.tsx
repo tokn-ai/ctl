@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { useAttachment } from "../../features/attachment/useAttachment";
 import { resizeControlHint, useResizeControl } from "../../features/attachment/useResizeControl";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
-import { formatKeybinding } from "../../features/commands/keybindings";
+import { formatKeybinding, terminalEditBinding } from "../../features/commands/keybindings";
 import { resizeSessionPane, setSessionViewZoom, subscribeSessionViews } from "../../features/attachment/componentActions";
 import { useAttachmentNotifications } from "../../features/notifications/useAttachmentNotifications";
 import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
@@ -928,6 +928,12 @@ export function SessionViewSurface({
   } : { inset: 0 };
 
   function paneShortcut(action: string) {
+    if (action === "terminal.select_all" && prefix_settings) {
+      const { platform, bindings } = prefix_settings;
+      const label = formatKeybinding(terminalEditBinding("KeyA", platform), platform);
+      // An app command assigned to this key takes priority over pane-local editing.
+      return [...bindings.values()].some((binding) => formatKeybinding(binding, platform) === label) ? undefined : label;
+    }
     const direct = prefix_settings?.bindings.get(action);
     if (prefix_settings && direct) return formatKeybinding(direct, prefix_settings.platform);
     const shortcut = prefix_map.stroke && prefix_map.bindings.get(action);
@@ -946,6 +952,14 @@ export function SessionViewSurface({
       multiple={panes.length > 1} zoomed={!!active_zoom} zoom_hint={zoom_hint}
       can_zoom={can_zoom} can_find={can_find} can_change={can_split}
       on_find={() => open_find.current()}
+      on_select_all={can_find && active_renderer && input_enabled ? () => {
+        if (active_find) {
+          find.close();
+          active_renderer.clearFind();
+        }
+        active_renderer.selectAllOutput();
+        schedulePaneFocus();
+      } : undefined}
       on_latest={can_jump ? () => jump_latest.current() : undefined}
       on_resume={() => schedulePaneFocus()}
       on_take_resize={can_take_resize && key ? () => {

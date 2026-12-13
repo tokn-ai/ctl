@@ -482,6 +482,36 @@ describe("terminal links", () => {
 });
 
 describe("copying a native terminal selection", () => {
+  it("selects the active terminal including scrollback without scrolling, copying or touching a cached tab", async () => {
+    const session: SessionSummary = { target: { kind: "local" }, session_id: "one", name: "one",
+      status: "running", terminal_size: size, next_sequence: "0" };
+    renderer.selectSession(session);
+    await renderer.write(encoder.encode("background"), "1", "0");
+    const cached = activeTerminal();
+    renderer.selectSession({ ...session, session_id: "two", name: "two" });
+    const lines = Array.from({ length: size.rows + 6 }, (_, index) => `line ${index}`);
+    await renderer.write(encoder.encode(lines.join("\r\n")), "1", "0");
+    const current = terminals.find((terminal) => terminal.element && measurable(terminal.element))!;
+    expect(current).not.toBe(cached);
+    current.scrollLines(-2);
+    const position = current.buffer.active.viewportY;
+    expect(position).toBeGreaterThan(0);
+    renderer.selectAllOutput();
+    expect(current.buffer.active.viewportY).toBe(position);
+    expect(current.getSelection()).toBe(lines.join("\n"));
+    expect(cached.hasSelection()).toBe(false);
+    expect(on_copy_text).not.toHaveBeenCalled();
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("selects only the foreground program when it uses the alternate screen", async () => {
+    await renderer.write(encoder.encode("shell\r\n\x1b[?1049h\x1b[Heditor"), "1", "0");
+    renderer.selectAllOutput();
+    expect(activeTerminal().getSelection().trim()).toBe("editor");
+    expect(on_copy_text).not.toHaveBeenCalled();
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
   it("copies multiline text with indentation and keeps the selection", async () => {
     await renderer.write(encoder.encode("  first\r\nsecond line"), "1", "0");
     const terminal = activeTerminal();

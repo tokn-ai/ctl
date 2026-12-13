@@ -170,6 +170,9 @@ export class XtermRenderer {
     if (key === "End" || before !== terminal.buffer.active.viewportY) this.active?.presenter.discardPreviewPosition();
     return true;
   }
+  selectAllOutput(): void {
+    if (this.active) this.adapters.get(this.active.container)?.selectAll();
+  }
   copySelection(): boolean {
     if (!this.active || !this.on_copy_text) return false;
     const text = this.adapters.get(this.active.container)?.getSelection();

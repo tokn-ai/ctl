@@ -34,6 +34,7 @@ const paths = {
   more: <g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></g>,
   stop: <rect x="6" y="6" width="12" height="12" rx="1" />,
   copy: <><path d="M8 5V3h13v13h-3" /><rect x="3" y="8" width="13" height="13" rx="1" /></>,
+  select_all: <><rect x="3" y="3" width="18" height="18" rx="1" strokeDasharray="3 3" /><path d="M7 9h10M7 12h10M7 15h6" /></>,
   settings: <><path d="m9 3-1 3-3 1-2 4 2 2v4l4 2 3-1 3 1 4-2v-4l2-2-2-4-3-1-1-3z" /><circle cx="12" cy="11" r="3" /></>,
   search: <><circle cx="10" cy="10" r="6" /><path d="m15 15 6 6" /></>,
   locate: <><circle cx="12" cy="12" r="7" /><path d="M12 2v4m0 12v4M2 12h4m12 0h4" /><circle cx="12" cy="12" r="2" fill="currentColor" /></>,

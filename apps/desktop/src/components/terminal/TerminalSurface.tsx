@@ -1,5 +1,5 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { detectShortcutPlatform, matchesKeybinding } from "../../features/commands/keybindings";
+import { detectShortcutPlatform, matchesKeybinding, terminalEditBinding } from "../../features/commands/keybindings";
 import { useTerminalTextSize } from "../../features/terminal/TerminalAppearanceContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -194,15 +194,17 @@ export function TerminalSurface({
   return (
     <div className={`terminal-shell${disconnected ? " terminal-disconnected" : ""}`} onKeyDownCapture={(event) => {
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-      if (event.code === "KeyC") {
+      if (event.code === "KeyC" || event.code === "KeyA") {
         const platform = detectShortcutPlatform();
-        const mac = platform === "macos";
-        if (matchesKeybinding(event, { code: "KeyC", primary: true, shift: !mac }, platform)) {
+        if (matchesKeybinding(event, terminalEditBinding(event.code, platform), platform)) {
           // Native Copy needs the retained screen to stay open until the copy event.
-          if (mac || !(event.target instanceof Node) || !containerRef.current?.contains(event.target)) return;
+          if (event.code === "KeyC" && platform === "macos") return;
+          if (!(event.target instanceof Node) || !containerRef.current?.contains(event.target)) return;
           event.preventDefault();
           event.stopPropagation();
-          if (!event.repeat && interaction_enabled && !inactivePane(event.target)) renderer_ref.current?.copySelection();
+          if (event.repeat || !interaction_enabled || inactivePane(event.target)) return;
+          if (event.code === "KeyA") renderer_ref.current?.selectAllOutput();
+          else renderer_ref.current?.copySelection();
           return;
         }
       }

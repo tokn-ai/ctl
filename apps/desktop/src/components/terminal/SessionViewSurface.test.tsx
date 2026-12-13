@@ -33,6 +33,7 @@ const secondary_renderer = vi.hoisted(() => {
   return {
     latest,
     getFindSelection: vi.fn(() => ""),
+    selectAllOutput: vi.fn(),
     find: vi.fn(),
     navigateFind: vi.fn(),
     clearFind: vi.fn(),
@@ -208,6 +209,27 @@ describe("pane action order and shortcut hints", () => {
     await waitFor(() => expect(document.activeElement).toBe(second));
     expect(group.isConnected).toBe(false);
     expect(mocks.request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["macos", "other", "rebound"] as const)("selects the focused split from the footer and respects %s shortcuts", async (mode) => {
+    mocks.request.mockResolvedValue(split);
+    const actions = props();
+    render(<PickerSurface {...actions} prefix_settings={{
+      platform: mode === "macos" ? "macos" : "other",
+      document: { schema_version: 1, overrides: [] },
+      bindings: mode === "rebound" ? new Map([[COMMAND_IDS.newTab, { code: "KeyA", primary: true, shift: true }]]) : new Map(),
+    }} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    act(() => second.focus());
+    const action = paneAction("Select all output");
+    expect(action.getAttribute("aria-description")).toBe(mode === "macos" ? "⌘A" : mode === "other" ? "Ctrl+Shift+A" : null);
+    fireEvent.click(action);
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(secondary_renderer.selectAllOutput).toHaveBeenCalledOnce();
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(actions.onInput).not.toHaveBeenCalled();
+    expect(mocks.request).toHaveBeenCalledOnce();
   });
 
   it("puts both splits first and shows the configured keys without changing button names", async () => {

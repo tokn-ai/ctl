@@ -133,6 +133,28 @@ describe("configurable command keymap", () => {
     }
   });
 
+  it.each(["macos", "other"] as const)("keeps direct pane navigation opt-in and independent of the prefix on %s", (platform) => {
+    const directions = [
+      [COMMAND_IDS.focusPaneLeft, "Left"],
+      [COMMAND_IDS.focusPaneRight, "Right"],
+      [COMMAND_IDS.focusPaneUp, "Up"],
+      [COMMAND_IDS.focusPaneDown, "Down"],
+    ] as const;
+    const settings: KeybindingsDocument = {
+      schema_version: 1,
+      overrides: directions.map(([command_id, key]) => ({ command_id, keybinding: parseKeybinding(`Alt+${key}`) })),
+      prefix: { key: "Ctrl+A", bindings: [{ command_id: COMMAND_IDS.focusPaneLeft, key: "H" }] },
+    };
+    const defaults = defaultKeybindings(platform);
+    const direct = resolveKeymap(settings, platform);
+    const prefix = resolvePrefix(settings, direct, platform);
+    for (const [id, key] of directions) {
+      expect(defaults.has(id)).toBe(false);
+      expect(direct.get(id)).toEqual(parseKeybinding(`Alt+${key}`));
+      expect(prefix.bindings.get(id)).toBe(id === COMMAND_IDS.focusPaneLeft ? "H" : key);
+    }
+  });
+
   it("gives an existing assignment precedence over the tab switcher's default", () => {
     const settings = document(COMMAND_IDS.focus, "Primary+Shift+O");
     const bindings = resolveKeymap(settings, "macos");

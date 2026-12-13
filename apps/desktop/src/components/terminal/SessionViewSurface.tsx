@@ -1,7 +1,7 @@
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { usePaneDimming } from "../../features/terminal/TerminalAppearanceContext";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useAttachment } from "../../features/attachment/useAttachment";
@@ -45,6 +45,12 @@ import { localizeCommand, type AppCommand, type Keybinding, type ShortcutPlatfor
 type SurfaceProps = ComponentProps<typeof TerminalSurface>;
 const noLatestOutputSubscription = () => () => {};
 const atLatestOutput = () => AT_LATEST_OUTPUT;
+const focus_directions = [
+  { id: COMMAND_IDS.focusPaneLeft, direction: "left" },
+  { id: COMMAND_IDS.focusPaneRight, direction: "right" },
+  { id: COMMAND_IDS.focusPaneUp, direction: "up" },
+  { id: COMMAND_IDS.focusPaneDown, direction: "down" },
+] as const;
 
 function focusPaneInput(pane: HTMLElement | undefined, { resume = true, reveal = false } = {}) {
   if (!pane?.isConnected || pane.closest("[hidden], [inert]") || pane.style.visibility === "hidden") return;
@@ -309,7 +315,9 @@ export function SessionViewSurface({
   }
 
   const primary_id = session?.terminal_id;
-  const panes = current_view?.panes.map((pane) => ({ terminal_id: pane.terminal_id, left: pane.left, top: pane.top, width: pane.columns, height: pane.rows, visible: true })) ?? [];
+  const panes = useMemo(() => current_view?.panes.map((pane) => ({
+    terminal_id: pane.terminal_id, left: pane.left, top: pane.top, width: pane.columns, height: pane.rows, visible: true,
+  })) ?? [], [current_view?.panes]);
   const primary_rect = panes.find((pane) => pane.terminal_id === primary_id);
   const takeover_id = current_view && primary_id && !primary_rect
     ? current_view.terminals[0]?.terminal_id
@@ -445,6 +453,9 @@ export function SessionViewSurface({
   // Keep numbers stable across resizes. A changed pane order invalidates the
   // choice, even when the server keeps the same view identifier.
   const can_navigate = split_visible && !!focused && !primary_ended.current && !ended_ids.size;
+  const neighbors = useMemo(() => focus_directions.map(({ id, direction }) => ({
+    id, direction, target: focused && panes.length > 1 ? adjacentPane(panes, focused, direction) : undefined,
+  })), [panes, focused]);
   const can_select = !!pane_picker && can_navigate;
   const can_previous = can_navigate && !!previous_id;
   const pending = pane_termination?.pending;
@@ -485,10 +496,9 @@ export function SessionViewSurface({
     if (focus_frame.current !== null) cancelAnimationFrame(focus_frame.current);
     focus_frame.current = null;
   }, [key]);
-  function schedulePaneFocus(terminal_id = focused) {
+  function schedulePaneFocus(terminal_id = focused, source = document.activeElement) {
     if (!terminal_id) return;
     const pane = pane_elements.current.get(terminal_id);
-    const source = document.activeElement;
     if (focus_frame.current !== null) cancelAnimationFrame(focus_frame.current);
     // Return when the menu closes, independently of server latency. Respect
     // anyone who has already moved to a different control.
@@ -502,6 +512,12 @@ export function SessionViewSurface({
   const focus_previous = useRef<() => void>(() => {});
   focus_previous.current = () => {
     if (can_previous && !pane_picker?.origin) schedulePaneFocus(previous_id);
+  };
+  const focus_neighbor = useRef<(direction: ResizeDirection) => void>(() => {});
+  focus_neighbor.current = (direction) => {
+    if (!can_navigate || pane_picker?.origin) return;
+    const target = neighbors.find((item) => item.direction === direction)?.target;
+    if (target) schedulePaneFocus(target);
   };
   const toggle_zoom = useRef<() => Promise<void>>(async () => {});
   toggle_zoom.current = async () => {
@@ -590,6 +606,12 @@ export function SessionViewSurface({
         keywords: ["last", "switch", "focus", "split", "back"], enabled: can_previous,
         focusTerminalAfterRun: false, run: () => focus_previous.current(),
       }),
+      ...neighbors.map(({ id, direction, target }) => localizeCommand(locale, {
+        id, category, title: message(`pane.focus_${direction}`),
+        keywords: ["switch", "focus", "split", direction], enabled: can_navigate && !!target,
+        settingsOnly: !can_navigate, visibleInPalette: can_navigate && !!target, repeatable: true,
+        focusTerminalAfterRun: false, run: () => focus_neighbor.current(direction),
+      })),
       localizeCommand(locale, {
         id: "pane.zoom", category, title: message(zoom_title),
         keywords: ["zoom", "maximize", "restore"], enabled: can_zoom, disabledReason: zoom_hint,
@@ -603,7 +625,7 @@ export function SessionViewSurface({
       localizeCommand(locale, { id: "pane.split_right", category, title: message("pane.split_right"), keywords: ["split right", "horizontal"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("horizontal") }),
       localizeCommand(locale, { id: "pane.split_below", category, title: message("pane.split_below"), keywords: ["split below", "vertical"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("vertical") }),
     ]);
-  }, [on_pane_commands, can_find, can_jump, can_split, can_select, can_previous, can_resize, can_zoom, zoom_hint, zoom_title, locale]);
+  }, [on_pane_commands, can_find, can_jump, can_split, can_select, can_previous, can_navigate, neighbors, can_resize, can_zoom, zoom_hint, zoom_title, locale]);
   useEffect(() => () => on_pane_commands?.([]), [on_pane_commands]);
   const prefix_map = resolvePrefix(prefix_settings?.document ?? { schema_version: 1, overrides: [], prefix: { key: null, bindings: [] } }, prefix_settings?.bindings ?? new Map(), prefix_settings?.platform ?? "other");
   const prefix = useTerminalPrefix({
@@ -626,16 +648,17 @@ export function SessionViewSurface({
         const direction = action.slice("pane.resize_".length).replace(/_large$/, "") as ResizeDirection;
         resize_focused.current(direction, action.endsWith("_large") ? 5 : 1);
       } else if (action.startsWith("pane.focus_") || action.startsWith("pane.move_")) {
-        const neighbor = adjacentPane(panes, focused, action.slice(action.lastIndexOf("_") + 1));
+        const direction = action.slice(action.lastIndexOf("_") + 1);
+        const neighbor = neighbors.find((item) => item.direction === direction)?.target;
         if (!neighbor) return;
+        const source = document.activeElement;
         void (async () => {
           const next = active_zoom ? await changeZoom(null) : current_view;
           if (!next) return;
           if (action.startsWith("pane.move_")) {
             await mutate({ kind: "update", session_id: session!.session_id, expected_revision: next.revision, layout: swapPanes(next.layout, focused, neighbor) });
           } else {
-            setFocusedId(neighbor);
-            requestAnimationFrame(() => pane_elements.current.get(neighbor)?.querySelector<HTMLTextAreaElement>("textarea")?.focus());
+            schedulePaneFocus(neighbor, source);
           }
         })();
       } else if (action === "pane.zoom") void toggle_zoom.current();
@@ -719,6 +742,7 @@ export function SessionViewSurface({
     {controls_container ? createPortal(pane_controls, controls_container) : controls_container === undefined ? pane_controls : null}
     <div className="view-viewport" ref={setViewport}>
     <div className="view-panes" data-split={split_visible || undefined} data-dim-inactive={dim_inactive && split_visible}
+      data-local-shortcuts={prefix.mode ? "" : undefined}
       style={current_view ? { width: current_view.canvas_size.columns * cell.width, height: current_view.canvas_size.rows * cell.height } : session ? { width: session.terminal_size.columns * cell.width, height: session.terminal_size.rows * cell.height } : { width: "100%", height: "100%" }}>
       <ViewDividers session={session} view={current_view} cell={cell}
         enabled={connected && !active_zoom && !primary_ended.current && !ended_ids.size && input_enabled}

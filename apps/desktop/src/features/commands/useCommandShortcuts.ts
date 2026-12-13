@@ -24,12 +24,13 @@ export function useCommandShortcuts(
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.repeat) {
+      if (event.defaultPrevented || event.isComposing) {
         return;
       }
       const local = event.target instanceof Element ? event.target.closest("[data-local-shortcuts]") : null;
       const command = commandsRef.current.find(
         (candidate) =>
+          (!event.repeat || candidate.repeatable) &&
           (!local || (candidate.enabled && local.getAttribute("data-local-shortcuts") === candidate.id)) &&
           isWebviewKeybinding(candidate, platform) &&
           matchesKeybinding(

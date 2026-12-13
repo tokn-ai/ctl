@@ -765,6 +765,13 @@ settings on demand. Input control follows the focused pane and remains independe
 of resize ownership. **Pane actions** starts with **Split right** and **Split below**.
 Use the shortcuts shown beside each action while typing in the terminal. With the
 default prefix, press **Ctrl+B** then **V** for right or **S** for below.
+Press **Ctrl+B** then an arrow to focus the pane across that divider.
+When two panes share an edge, the longer shared section wins. With a tie,
+the nearer center wins, then the upper or left pane. The spatial pane picker
+uses the same directions. For a single keystroke, assign **Focus pane to the
+left**, **Focus pane to the right**, **Focus pane above**, or **Focus pane
+below** in Keyboard shortcuts. These commands have no default binding and
+work locally in a visible split, even while disconnected.
 In **Pane actions**, use Up and Down to move between available actions or
 Home and End to jump to either end. In **Pane actions**, **Session details**,
 **Terminal statistics**, and **Layout**, Escape returns to the active pane after

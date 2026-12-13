@@ -22,6 +22,8 @@ export interface AppCommand {
   detail?: string;
   keywords?: readonly string[];
   keybinding?: Keybinding;
+  /** Handle repeated keydowns when a webview shortcut is held. */
+  repeatable?: boolean;
   /** The native menu dispatches this shortcut on macOS to avoid duplicate handling. */
   macosNativeKeybinding?: boolean;
   enabled: boolean;

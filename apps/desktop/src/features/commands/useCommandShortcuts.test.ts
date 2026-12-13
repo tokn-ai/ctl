@@ -19,6 +19,39 @@ function command(overrides: Partial<AppCommand> = {}): AppCommand {
 }
 
 describe("webview command shortcuts", () => {
+  it("repeats opted-in commands and consumes the held key at a disabled edge", () => {
+    const execute = vi.fn();
+    const focus = command({
+      id: "pane.focus_right", repeatable: true,
+      keybinding: { code: "ArrowRight", primary: false, alt: true },
+    });
+    const { rerender } = renderHook(({ enabled }) =>
+      useCommandShortcuts([command(), { ...focus, enabled }], "other", execute),
+    { initialProps: { enabled: true } });
+    const input = document.createElement("textarea");
+    const received = vi.fn();
+    input.addEventListener("keydown", received);
+    document.body.append(input);
+    const repeat = (keys: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, repeat: true, ...keys });
+      input.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    try {
+      const right = { code: "ArrowRight", altKey: true };
+      expect(repeat(right)).toBe(true);
+      expect(execute).toHaveBeenCalledExactlyOnceWith(focus);
+      rerender({ enabled: false });
+      expect(repeat(right)).toBe(true);
+      expect(received).not.toHaveBeenCalled();
+      expect(repeat({ code: "KeyW", ctrlKey: true })).toBe(false);
+      expect(received).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledOnce();
+    } finally {
+      input.remove();
+    }
+  });
+
   it("leaves keys in local preview controls out of terminal command dispatch", () => {
     const execute = vi.fn();
     renderHook(() => useCommandShortcuts([command()], "other", execute));

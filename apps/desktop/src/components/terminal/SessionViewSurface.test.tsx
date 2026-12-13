@@ -10,6 +10,7 @@ import type { PaneTermination } from "./PaneTerminationDialog";
 import { TerminalAppearanceProvider } from "../../features/terminal/TerminalAppearanceContext";
 import type { AppCommand } from "../../features/commands/types";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
+import { useCommandShortcuts } from "../../features/commands/useCommandShortcuts";
 import { searchCommands } from "../../features/commands/commandSearch";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import type { PaneFocusRequest } from "../../features/terminal/terminalLocation";
@@ -502,6 +503,84 @@ describe("focused pane reporting", () => {
 });
 
 describe("local pane selection", () => {
+  it("offers only reachable directions and follows the live pane geometry without changing a shared layout", async () => {
+    const acquire = observeLayout();
+    mocks.request.mockResolvedValue(split);
+    const { on_pane_commands, previous } = trackPreviousPane();
+    const actions = { ...props(), on_pane_commands };
+    const commands = () => on_pane_commands.mock.lastCall![0].filter((command) => command.id.startsWith("pane.focus_"));
+    const available = () => searchCommands(commands(), "").map((command) => command.id);
+    const mounted = render(<SessionViewSurface {...actions} />);
+    await waitFor(() => expect(available()).toEqual([COMMAND_IDS.focusPaneRight]));
+    expect(commands()).toHaveLength(4);
+    const [first, second] = screen.getAllByLabelText("Terminal input");
+    const reveal = vi.fn();
+    second.closest(".view-pane")!.scrollIntoView = reveal;
+    const right = commands().find((item) => item.id === COMMAND_IDS.focusPaneRight)!;
+    expect(right).toMatchObject({ enabled: true, repeatable: true, focusTerminalAfterRun: false });
+    act(() => first.focus());
+    mounted.rerender(<SessionViewSurface {...actions} phase="disconnected" />);
+    mocks.request.mockClear();
+    act(() => { void right.run(); });
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(reveal).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    expect(available()).toEqual([COMMAND_IDS.focusPaneLeft]);
+    expect(previous().enabled).toBe(true);
+    act(() => { void previous().run(); });
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    mounted.rerender(<SessionViewSurface {...actions} phase="disconnected" pane_visible={false} />);
+    expect(commands().every((item) => item.settingsOnly && !item.enabled)).toBe(true);
+    expect(available()).toEqual([]);
+    act(() => { void right.run(); });
+    await act(async () => { await new Promise(requestAnimationFrame); });
+    expect(document.activeElement).toBe(first);
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(acquire).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+    expect(mocks.detach).not.toHaveBeenCalled();
+  });
+
+  it("does not steal focus from a newer selection after a prefix arrow", async () => {
+    mocks.request.mockResolvedValue(split);
+    render(<><button>Another control</button><SessionViewSurface {...props()}
+      prefix_settings={{ document: { schema_version: 1, overrides: [] }, bindings: new Map(), platform: "other" }} /></>);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [first] = screen.getAllByLabelText("Terminal input");
+    act(() => first.focus());
+    fireEvent.keyDown(first, { key: "b", code: "KeyB", ctrlKey: true });
+    fireEvent.keyDown(first, { key: "ArrowRight", code: "ArrowRight" });
+    const control = screen.getByRole("button", { name: "Another control" });
+    act(() => control.focus());
+    await act(async () => { await new Promise(requestAnimationFrame); });
+    expect(document.activeElement).toBe(control);
+    expect(first.closest<HTMLElement>(".view-pane")?.dataset.active).toBe("true");
+  });
+
+  it("lets the active prefix consume Alt+Arrow before a matching direct shortcut", async () => {
+    mocks.request.mockResolvedValue(split);
+    const execute = vi.fn();
+    const binding = { code: "ArrowRight", alt: true, primary: false };
+    function BoundSplit() {
+      useCommandShortcuts([{ id: COMMAND_IDS.focusPaneRight, title: "Focus right", category: "Pane",
+        keybinding: binding, enabled: true, run: vi.fn() }], "other", execute);
+      return <SessionViewSurface {...props()}
+        prefix_settings={{ document: { schema_version: 1, overrides: [] }, bindings: new Map(), platform: "other" }} />;
+    }
+    render(<BoundSplit />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [first] = screen.getAllByLabelText("Terminal input");
+    act(() => first.focus());
+    const arrow = { key: "ArrowRight", code: "ArrowRight", altKey: true };
+    fireEvent.keyDown(first, { key: "b", code: "KeyB", ctrlKey: true });
+    fireEvent.keyDown(first, arrow);
+    await waitFor(() => expect(mocks.resize).toHaveBeenCalledWith("a", "right", 5, expect.any(String)));
+    expect(execute).not.toHaveBeenCalled();
+    fireEvent.keyDown(first, arrow);
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
   it("lets an observer toggle the two most recent panes from the menu, prefix and palette even offline", async () => {
     const acquire = observeLayout();
     const three: SessionView = {

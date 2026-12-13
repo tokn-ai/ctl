@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionSummary } from "../../lib/types";
@@ -31,6 +31,8 @@ describe("terminal statistics status", () => {
     expect(document.activeElement).toBe(panel);
     expect(trigger.getAttribute("aria-controls")).toBe(panel.id);
     expect(snapshot).toHaveBeenCalledWith(session);
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "How these are measured" }));
     await user.tab();
     expect(document.activeElement).toBe(next);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
@@ -66,12 +68,30 @@ describe("terminal statistics status", () => {
     expect(resume).toHaveBeenCalledOnce();
   });
 
+  it("shows just the window totals and rates when there is no selected terminal", async () => {
+    const user = userEvent.setup();
+    render(<TerminalStatisticsProvider><TerminalStatistics session={null} /></TerminalStatisticsProvider>);
+    await user.click(screen.getByRole("button", { name: "Terminal statistics" }));
+    expect(screen.getByRole("table", { name: "All tabs" })).toBeTruthy();
+    expect(screen.queryByText("Selected session")).toBeNull();
+    expect(screen.queryByText("Pending events")).toBeNull();
+    expect(screen.queryByText(/retained history/)).toBeNull();
+  });
+
+  it("shows an unavailable retention reading without requiring the user to expand the notes", () => {
+    render(<TerminalStatisticsProvider><TerminalStatistics session={session} /></TerminalStatisticsProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Terminal statistics" }));
+    expect(screen.getByText(/hasn’t reported retained history/).closest("[hidden]")).toBeNull();
+  });
+
   it("keeps complete details accessible and updates history/rates without new terminal events", () => {
     let now = 0;
     const store = new TerminalStatisticsStore(() => now);
     const id = Symbol();
     const source = { session, phase: "attached" as const, attachment_id: "connection", history_bytes: () => 1024 };
     store.update(id, source);
+    store.received({ event_type: "output", attachment_id: "connection", event_id: "1",
+      sequence_start: "0", sequence_end: "1", data_base64: "eA==" });
     store.sample(id, { event_type: "attachment_statistics", attachment_id: "connection", uploaded_bytes: "100", downloaded_bytes: "200",
       round_trip_ms: 12, event_lag_ms: 30, pending_events: 1, history_session_id: "session", history_retained_bytes: "2048" });
     now = 500;
@@ -84,12 +104,23 @@ describe("terminal statistics status", () => {
     expect(screen.getByText("1 KiB / 2 KiB")).toBeTruthy();
     const details = screen.getByRole("region", { name: "Terminal statistics details" });
     expect(document.activeElement?.contains(details)).toBe(true);
-    expect(screen.getByText("Bytes downloaded")).toBeTruthy();
-    expect(screen.getByText(/unread output still waiting upstream/)).toBeTruthy();
+    const table = within(screen.getByRole("table", { name: "All tabs" }));
+    expect(table.getByRole("row", { name: "Download 400 B/s 200 B" })).toBeTruthy();
+    expect(table.getByRole("row", { name: "Upload 200 B/s 100 B" })).toBeTruthy();
+    expect(table.getByRole("row", { name: "Events received 2/s 1" })).toBeTruthy();
+    expect(screen.getByText("shell · local")).toBeTruthy();
+    const notes = screen.getByRole("button", { name: "How these are measured" });
+    const explanation = screen.getByText(/unread output still waiting upstream/);
+    expect(explanation.closest("[hidden]")).toBeTruthy();
+    fireEvent.click(notes);
+    expect(explanation.closest("[hidden]")).toBeNull();
     act(() => { now = 1000; store.tick(); });
-    expect(screen.getAllByText("0 B/s").length).toBeGreaterThan(0);
+    expect(notes.getAttribute("aria-expanded")).toBe("true");
+    expect(table.getByRole("row", { name: "Events received 0/s 1" })).toBeTruthy();
+    expect(table.getByRole("row", { name: "Download 0 B/s 200 B" })).toBeTruthy();
+    fireEvent.click(notes);
     act(() => { store.update(id, { ...source, phase: "disconnected" }); store.tick(); });
-    expect(screen.getByText(/Last observed before disconnect/)).toBeTruthy();
+    expect(screen.getByText(/last measured before disconnect/).closest("[hidden]")).toBeNull();
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(summary.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(summary);

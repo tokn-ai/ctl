@@ -54,6 +54,9 @@ it("tabs through visible footer controls in both directions and lets focus leave
   await user.click(trigger);
   const panel = screen.getByRole("group", { name: "Terminal statistics" });
   expect(fireEvent.keyDown(panel, { key: "Tab" })).toBe(false);
+  const notes = within(panel).getByRole("button", { name: "How these are measured" });
+  expect(document.activeElement).toBe(notes);
+  expect(fireEvent.keyDown(notes, { key: "Tab" })).toBe(false);
   expect(document.activeElement).toBe(next);
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
   expect(fireEvent.keyDown(next, { key: "Tab" })).toBe(true);

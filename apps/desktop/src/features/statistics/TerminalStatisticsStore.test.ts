@@ -30,16 +30,46 @@ describe("page terminal statistics", () => {
     store.sample(hidden, sample("hidden", { uploaded_bytes: "50", downloaded_bytes: "300" }));
     now += 1500;
     store.tick();
-    expect(store.snapshot(session)).toMatchObject({ events_received: 1n, uploaded_bytes: 150n, downloaded_bytes: 500n,
+    expect(store.snapshot(session)).toMatchObject({ events_received: 1n, events_per_second: 1 / 1.5, uploaded_bytes: 150n, downloaded_bytes: 500n,
       upload_bytes_per_second: 100, download_bytes_per_second: 500 / 1.5 });
     now += 500;
     store.tick();
-    expect(store.snapshot(session).download_bytes_per_second).toBe(0);
+    expect(store.snapshot(session)).toMatchObject({ events_per_second: 0, download_bytes_per_second: 0 });
     store.remove(primary);
     store.remove(hidden);
     now += 500;
     store.tick();
     expect(store.snapshot(session)).toMatchObject({ events_received: 1n, downloaded_bytes: 500n, upload_bytes_per_second: 0, round_trip_ms: null });
+  });
+
+  it("counts bursts across panes once and does not replay them after reconnect", () => {
+    let now = 0;
+    const store = new TerminalStatisticsStore(() => now);
+    const first = Symbol(), second = Symbol();
+    store.update(first, source("first"));
+    store.update(second, source("second"));
+    function burst() {
+      for (let i = 0; i < 100; i++) {
+        store.received({ event_type: "output", attachment_id: i % 2 ? "first" : "second", event_id: String(i),
+          sequence_start: "0", sequence_end: "1", data_base64: "eA==" });
+      }
+    }
+    burst();
+    store.tick();
+    expect(store.snapshot(null).events_per_second).toBe(0);
+    now += 250;
+    store.tick();
+    expect(store.snapshot(null)).toMatchObject({ events_received: 100n, events_per_second: 400 });
+    burst();
+    store.remove(first);
+    store.remove(second);
+    now += 500;
+    store.tick();
+    expect(store.snapshot(null)).toMatchObject({ events_received: 200n, events_per_second: 0 });
+    store.update(first, source("reconnected"));
+    now += 500;
+    store.tick();
+    expect(store.snapshot(null)).toMatchObject({ events_received: 200n, events_per_second: 0 });
   });
 
   it("preserves exact cumulative totals across reconnect and lower counter resets", () => {

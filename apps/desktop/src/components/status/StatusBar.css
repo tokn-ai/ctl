@@ -22,26 +22,9 @@
   white-space: nowrap;
 }
 
-.terminal-statistics {
-  flex: none;
-  font-variant-numeric: tabular-nums;
+.status-bar .control-popover-content:focus-visible {
+  outline-color: var(--muted);
 }
-
-.terminal-statistics .control-popover-content {
-  position: fixed;
-  z-index: 120;
-  right: 12px;
-  bottom: calc(var(--workspace-status-height) + 6px);
-  width: min(390px, calc(100vw - 24px));
-  max-height: calc(100vh - 48px);
-  overscroll-behavior: contain;
-  user-select: text;
-}
-
-.terminal-statistics-details dl { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; margin: 8px 0; }
-.terminal-statistics-details dd { margin: 0; text-align: right; }
-.terminal-statistics-details p { color: var(--muted); margin: 8px 0 12px; }
-.terminal-statistics-details p:last-child { margin-bottom: 0; }
 
 .status-tone-warning {
   color: var(--warning);

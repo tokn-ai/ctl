@@ -761,6 +761,11 @@ In **Pane actions**, use Up and Down to move between available actions or
 Home and End to jump to either end. In **Pane actions**, **Session details**,
 **Terminal statistics**, and **Layout**, Escape returns to the active pane after
 a mouse click, or to the footer button if you opened it with the keyboard.
+**Terminal statistics** shows incoming events, downloads, and uploads across
+all tabs in the window. Rates use the time between samples. Totals reset
+when the window reloads. The session section shows history, timing, and
+pending events for the selected session. Expand **How these are measured**
+for details.
 After a split, focus moves to the new pane when it connects. **Previous pane**
 returns to the original. Typing or moving focus while waiting keeps your
 selection. Splits made by another client leave your focus alone.

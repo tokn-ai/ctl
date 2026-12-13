@@ -31,3 +31,33 @@
 .session-banner button { flex: 0 0 auto; margin-left: auto; padding: 5px 10px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface-3); color: var(--text); font: inherit; cursor: pointer; }
 .session-banner button:hover:not(:disabled), .session-banner button:focus-visible { border-color: var(--accent-strong); }
 .session-banner button:disabled { opacity: .55; cursor: default; }
+
+/* Short progress notices leave the prompt and selection gestures accessible. */
+.session-banner[data-compact] {
+  inset: 6px 6px auto auto;
+  width: fit-content;
+  max-width: calc(100% - 12px);
+  max-height: calc(100% - 12px);
+  padding: 3px 8px;
+  gap: 3px 8px;
+  border-color: var(--border);
+  background: var(--surface-2);
+  box-shadow: none;
+  pointer-events: none;
+  user-select: none;
+}
+
+.session-banner[data-compact] .session-banner-content {
+  flex: 0 1 auto;
+}
+
+.session-banner[data-compact] strong {
+  font-weight: 500;
+}
+
+.session-banner[data-compact] button {
+  max-width: 100%;
+  min-height: 24px;
+  padding: 2px 6px;
+  pointer-events: auto;
+}

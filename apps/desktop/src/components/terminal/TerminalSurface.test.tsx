@@ -161,7 +161,7 @@ describe("disconnected terminal recovery", () => {
   }
 
   it.each([
-    ["disconnected", "Disconnected"], ["error", "Disconnected"], ["retry_wait", "Reconnecting…"], ["reconnecting", "Reconnecting…"], ["connecting", "Connecting…"],
+    ["disconnected", "Disconnected"], ["error", "Disconnected"], ["retry_wait", "Waiting to retry…"], ["reconnecting", "Reconnecting…"], ["connecting", "Connecting…"],
   ] as const)("shows %s beside cached output without a blocking overlay", (phase, label) => {
     const { container } = offline({ phase });
     expect(screen.getByRole("status").textContent).toContain(label);
@@ -222,17 +222,31 @@ describe("disconnected terminal recovery", () => {
     expect(input).not.toHaveBeenCalled();
   });
 
-  it("does not retry repeatedly while a key is held or a connection is already opening", () => {
+  it.each(["connecting", "reconnecting"] as const)("leaves no disabled retry target over the output while %s", (phase) => {
     const { terminal_input, interaction, reconnect, props, rerender } = offline();
     expect(fireEvent.keyDown(terminal_input, { key: "a", repeat: true })).toBe(false);
     expect(interaction).not.toHaveBeenCalled();
-    rerender(<TerminalSurface {...props} phase="reconnecting" />);
+    rerender(<TerminalSurface {...props} phase={phase} />);
     const target = document.createElement("textarea");
     document.querySelector(".terminal-container")!.append(target);
     expect(fireEvent.keyDown(target, { key: "a" })).toBe(false);
-    expect((screen.getByRole("button", { name: "Reconnect" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+    expect(screen.getByRole("status", { name: "Session connection" }).hasAttribute("data-compact")).toBe(true);
     expect(interaction).not.toHaveBeenCalled();
     expect(reconnect).not.toHaveBeenCalled();
+  });
+
+  it("retains manual recovery in a short retry wait and expands for a specific diagnostic", () => {
+    const { props, rerender, reconnect } = offline({ phase: "retry_wait", reconnect_error: message("attachment.connection_interrupted") });
+    const notice = screen.getByRole("status", { name: "Session connection" });
+    expect(notice.hasAttribute("data-compact")).toBe(true);
+    expect(within(notice).getByText("Waiting to retry…")).toBeTruthy();
+    fireEvent.click(within(notice).getByRole("button", { name: "Reconnect" }));
+    expect(reconnect).toHaveBeenCalledOnce();
+    rerender(<div><TerminalSurface {...props} reconnect_error="Could not reach the host." /></div>);
+    expect(notice.hasAttribute("data-compact")).toBe(false);
+    expect(within(notice).getByText("Could not reach the host.")).toBeTruthy();
+    expect(within(notice).getByRole("button", { name: "Reconnect" })).toBeTruthy();
   });
 
   it.each([

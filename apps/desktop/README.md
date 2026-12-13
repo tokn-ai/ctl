@@ -604,6 +604,9 @@ If a connected pane drops, its banner shows the automatic retry and the bell
 keeps a single entry with **Show pane**. A failed initial connection, failed
 manual retry, or exhausted recovery still shows an error card. Dismissing an
 interruption in the notification center silences that automatic retry cycle.
+**Waiting to retry…** lets you choose **Reconnect** to try immediately.
+During the attempt a small **Reconnecting…** label leaves the output
+available for selection and copying.
 Retained terminal history loads quietly in the background. Warnings about
 unavailable earlier output hide while recovery is loading and become resolved
 once the history is restored.

@@ -891,6 +891,8 @@ exited panes before changing the layout.
 While another pane remains attached, the tab and sidebar still show a live
 session. A dropped connection on the remaining pane shows its recovery
 status. The footer shows the exit code of the pane you're viewing.
+You can keep using **Fit** and check the shared grid size in **Layout**
+as long as a pane is still attached, even if the original shell exited first.
 If the host reports a missing terminal, the footer and **Session details**
 identify it and keep its last known folder available to copy. While a
 sibling is still connected, the session stays live in the tab and sidebar.

@@ -10,7 +10,7 @@ const session = { target: { kind: "local" as const }, session_id: "session", nam
   terminal_size: { columns: 80, rows: 24, pixel_width: null, pixel_height: null }, next_sequence: "0" };
 function props() {
   return { state: { ...initialAttachmentState(), phase: "attached" as const, session }, resize_control_status: "available" as const,
-    canvas_size: session.terminal_size, onToggleResizeWithWindow: vi.fn(), onRequestResizeControl: vi.fn(),
+    live_grid_size: session.terminal_size, onToggleResizeWithWindow: vi.fn(), onRequestResizeControl: vi.fn(),
   };
 }
 
@@ -197,14 +197,14 @@ describe("terminal toolbar resize controls", () => {
   it("updates the whole grid while open and clears stale dimensions on disconnect", () => {
     const actions = props();
     const state = { ...actions.state, resize_with_window: true };
-    const view = render(<TerminalControls {...actions} state={state} canvas_size={null} />);
+    const view = render(<TerminalControls {...actions} state={state} live_grid_size={null} />);
     fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
     expect(screen.queryByText("80 × 24")).toBeNull();
     expect(screen.getByLabelText("Resize control status").textContent).toBe("Waiting for control");
     view.rerender(<TerminalControls {...actions} state={state} resize_control_status="owned"
-      canvas_size={{ ...session.terminal_size, columns: 160 }} />);
+      live_grid_size={{ ...session.terminal_size, columns: 160 }} />);
     expect(screen.getByText("160 × 24")).toBeTruthy();
-    view.rerender(<TerminalControls {...actions} state={{ ...state, phase: "disconnected" }} />);
+    view.rerender(<TerminalControls {...actions} state={{ ...state, phase: "disconnected" }} live_grid_size={null} />);
     expect(screen.queryByText("160 × 24")).toBeNull();
     expect(screen.queryByText("80 × 24")).toBeNull();
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Resize with window" }).disabled).toBe(true);

@@ -40,6 +40,8 @@ import { NATIVE_COMMAND_EVENT } from "../features/commands/useNativeCommandEvent
 import { COMPONENT_RESET_EVENT } from "../features/about/useComponentActionEvents";
 import { useAttachmentNotifications } from "../features/notifications/useAttachmentNotifications";
 import { useManualReconnect } from "../features/attachment/ManualReconnect";
+import { initialAttachmentState } from "../features/attachment/attachmentState";
+import type { XtermRenderer } from "../features/terminal/XtermRenderer";
 import { sessionKey } from "../features/targets/targets";
 import { publishSessionView, registerAttachmentControl, requestSessionResizeControl } from "../features/attachment/componentActions";
 
@@ -51,6 +53,7 @@ const nativeWindow = vi.hoisted(() => ({
 }));
 const terminalSurface = vi.hoisted(() => ({
   on_input: null as ((data: Uint8Array) => void) | null,
+  on_ready: null as ((renderer: XtermRenderer | null) => void) | null,
 }));
 const manualReconnect = vi.hoisted(() => ({
   request: null as ReturnType<typeof useManualReconnect>,
@@ -130,6 +133,7 @@ const api = vi.hoisted(() => ({
 const attachment = vi.hoisted(() => ({
   on_live_output: undefined as ((session_key: string) => void) | undefined,
   states: [] as AttachmentViewState[],
+  session_state: undefined as AttachmentViewState | undefined,
   session_keys: new Set<string>(),
   selectExisting: vi.fn(),
   state: {
@@ -174,7 +178,7 @@ vi.mock("../features/attachment/useSessionAttachments", () => ({
       ...attachment,
       storage_error: null,
       controllers: null,
-      session_state: attachment.state,
+      session_state: attachment.session_state ?? attachment.state,
       states: attachment.states,
       selected_session_key: attachment.state.session ? sessionKey(attachment.state.session) : null,
       retainSessions: vi.fn(),
@@ -187,9 +191,13 @@ vi.mock("../features/attachment/useSessionAttachments", () => ({
 }));
 vi.mock("../components/terminal/TerminalSurface", async () => {
   const { SessionConnectionBanner } = await import("../components/terminal/SessionBanner");
-  return { TerminalSurface: ({ ended_message, onInput, phase, hasSession, connection_state, reconnect_error, on_reconnect, reconnect_available = true, interaction_enabled = true, retry_paused = false }: ComponentProps<typeof import("../components/terminal/TerminalSurface").TerminalSurface>) => {
+  return { TerminalSurface: ({
+    ended_message, onInput, onReady, fitted_size, phase, hasSession, connection_state, reconnect_error,
+    on_reconnect, reconnect_available = true, interaction_enabled = true, retry_paused = false,
+  }: ComponentProps<typeof import("../components/terminal/TerminalSurface").TerminalSurface>) => {
     terminalSurface.on_input = onInput;
-    return <div>Terminal renderer
+    terminalSurface.on_ready = onReady;
+    return <div data-fitted-size={fitted_size}>Terminal renderer
       {hasSession && !ended_message && ["error", "disconnected", "retry_wait", "reconnecting"].includes(phase) ? <SessionConnectionBanner
         state={{ session: connection_state?.session ?? null, error_code: connection_state?.error_code ?? null, phase, message: reconnect_error ?? null }}
         on_reconnect={() => { void on_reconnect?.(); }} reconnect_available={reconnect_available} interaction_enabled={interaction_enabled} retry_paused={retry_paused} /> : null}
@@ -249,6 +257,7 @@ beforeEach(() => {
   attachment.state.resize_control_desired = false;
   attachment.requestResizeControl.mockReset().mockResolvedValue(undefined);
   attachment.states = [];
+  attachment.session_state = undefined;
   attachment.on_live_output = undefined;
   attachment.session_keys.clear();
   attachment.selectExisting.mockReset().mockImplementation((key: string) => attachment.session_keys.has(key));
@@ -1060,6 +1069,82 @@ describe("workspace-backed terminal page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back to workspace" }));
     expect(screen.getByRole("button", { name: "Enter Focus Mode" })).toBeTruthy();
     expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { phase: "ended", error_code: null },
+    { phase: "disconnected", error_code: "session_not_found" },
+  ])("keeps Fit on both panes while the primary is retained ($phase) and a sibling is live", async (retained) => {
+    const { source } = newTabWorkspace();
+    const session = { ...source, terminal_id: "left", view_id: "split" };
+    const live: AttachmentViewState = { ...initialAttachmentState(), session, phase: "attached" };
+    Object.assign(attachment.state, live, { attachment_id: "primary" });
+    attachment.states = [live];
+    attachment.session_keys.add(sessionKey(session));
+    const page = render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    const stop = vi.fn();
+    const observeGridFit = vi.fn<XtermRenderer["observeGridFit"]>(() => stop);
+    const renderer: Pick<XtermRenderer,
+      "observeGridFit" | "setViewport" | "observeCellDimensions" | "retainSessions" | "liveCursorRect"
+    > = {
+      observeGridFit, setViewport: vi.fn(), observeCellDimensions: () => () => {},
+      retainSessions: vi.fn(), liveCursorRect: () => undefined,
+    };
+    act(() => terminalSurface.on_ready!(renderer as XtermRenderer));
+    const ids = ["left", "right"];
+    function showGrid(columns: number, revision: string) {
+      const terminal_size = { ...session.terminal_size, columns: columns / 2 };
+      act(() => publishSessionView({
+        session: { ...session, terminal_id: "right" }, attachment_id: "sibling",
+        view: {
+          session_id: session.session_id, session_name: session.name, view_id: session.view_id, revision,
+          canvas_size: { ...session.terminal_size, columns }, zoomed_terminal_id: null,
+          panes: ids.map((terminal_id, index) => ({
+            terminal_id, left: terminal_size.columns * index, top: 0, columns: terminal_size.columns, rows: terminal_size.rows,
+          })),
+          terminals: ids.map((terminal_id) => ({ terminal_id, name: terminal_id, next_sequence: "0", terminal_size })),
+          layout: { kind: "split", axis: "horizontal", children: ids.map((terminal_id) => ({ kind: "terminal", terminal_id })) },
+        },
+      }));
+    }
+    showGrid(160, "1");
+    expect(observeGridFit).toHaveBeenCalledWith({ columns: 160, rows: 24 }, expect.any(Number), expect.any(Function));
+    act(() => observeGridFit.mock.lastCall![2]({ size: 10, clipped: false }));
+    const fit = { name: "Fit text to window" };
+    const sizes = () => screen.getAllByText("Terminal renderer").map((pane) => pane.dataset.fittedSize);
+    fireEvent.click(screen.getByRole("button", fit));
+    expect(sizes()).toEqual(["10", "10"]);
+
+    Object.assign(attachment.state, retained, { attachment_id: null });
+    attachment.session_state = live;
+    page.rerender(<TerminalPage />);
+    expect(sizes()).toEqual(["10", "10"]);
+    expect(screen.getByRole("button", { ...fit, pressed: true })).toBeTruthy();
+    expect(stop).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
+    expect(screen.getByTitle("160 columns by 24 rows")).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>("checkbox", fit).checked).toBe(true);
+    for (const name of ["Fixed size", "Resize with window", "Take resize control"]) {
+      expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
+    }
+    showGrid(180, "2");
+    expect(screen.getByTitle("180 columns by 24 rows")).toBeTruthy();
+    expect(document.querySelector(".terminal-grid-indicator")?.textContent).toBe("180 × 24");
+    expect(observeGridFit).toHaveBeenLastCalledWith({ columns: 180, rows: 24 }, expect.any(Number), expect.any(Function));
+    act(() => observeGridFit.mock.lastCall![2]({ size: 9, clipped: false }));
+    expect(sizes()).toEqual(["9", "9"]);
+
+    attachment.session_state = { ...live, phase: "disconnected" };
+    attachment.states = [attachment.session_state];
+    page.rerender(<TerminalPage />);
+    expect(screen.queryByRole("button", fit)).toBeNull();
+    expect(screen.queryByRole("checkbox", fit)).toBeNull();
+    expect(screen.queryByTitle("180 columns by 24 rows")).toBeNull();
+    expect(document.querySelector(".terminal-grid-indicator")).toBeNull();
+    expect(sizes()).toEqual([undefined, undefined]);
+    expect(stop).toHaveBeenCalledTimes(2);
   });
 
   it("shows and releases a verified alias owner in this window instead of reporting another client", async () => {

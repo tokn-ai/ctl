@@ -1510,7 +1510,6 @@ function TerminalWorkbench() {
   ));
   const activeTab = tabs.find((tab) => sessionKey(tab) === activeTabKey) ?? null;
   const { session: observed_session, shell_state: observed_shell } = attachment.state;
-  const canvas_size = session_layouts.canvasSize(observed_session);
   const {
     attached_key: attachedSessionKey,
     directory, status_shell, has_focused_pane, focused_exit, secondary,
@@ -1534,9 +1533,12 @@ function TerminalWorkbench() {
   const show_terminal = !utility_page && !saved_tab && (!taskWorkspace.active ||
     (taskWorkspace.activeTask?.definition.execution_mode === "interactive" && !!taskWorkspace.activeTask.active_run));
   const shell_visible = show_terminal && !!activeTab && attachedSessionKey === activeTabKey;
-  const visible_grid_key = show_terminal && attachment.state.phase === "attached" &&
+  // A retained primary can share a live grid with an attached sibling.
+  // Local text fitting and size readouts follow that grid, independent of resize control.
+  const visible_grid_key = show_terminal && attachment.session_state.phase === "attached" &&
     attachedSessionKey === attachment.selected_session_key ? attachedSessionKey : null;
-  const grid_fit = useGridFit(renderer, visible_grid_key, canvas_size, open_session_keys, resize_with_window);
+  const live_grid_size = visible_grid_key ? session_layouts.canvasSize(observed_session) : null;
+  const grid_fit = useGridFit(renderer, visible_grid_key, live_grid_size, open_session_keys, resize_with_window);
   const shell_tab = !utility_page && !taskWorkspace.active && activeTab && !sessionHasEnded(activeTab) &&
     !(activeTab.target.kind === "local" && managed_session_ids.has(activeTab.session_id))
     ? activeTab : null;
@@ -2749,7 +2751,7 @@ function TerminalWorkbench() {
                 get_recently_closed={() => reopenable.map(describeClosedTab)}
               />}
               <TerminalWorkspaceCanvas
-                canvas_size={canvas_size}
+                live_grid_size={live_grid_size}
                 fitted_size={grid_fit?.enabled ? grid_fit.size : undefined}
                 start_view={saved_tab ? (
                   <SavedSession
@@ -2878,7 +2880,7 @@ function TerminalWorkbench() {
                   on_resume={focus_visible_pane}
                   grid_fit={grid_fit}
                   state={resize_display_state}
-                  canvas_size={canvas_size}
+                  live_grid_size={live_grid_size}
                   resize_control_status={resize_control_status}
                   onRequestResizeControl={(acquire) => executeCommandById(COMMAND_IDS.toggleResizeControl, {
                     session_key: activeTabKey ?? undefined, acquire_resize_control: acquire,

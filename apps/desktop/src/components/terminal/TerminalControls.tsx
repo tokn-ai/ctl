@@ -14,7 +14,7 @@ import "./TerminalControls.css";
 interface TerminalControlsProps {
   on_resume?(): void;
   state: AttachmentViewState;
-  canvas_size: TerminalSize | null;
+  live_grid_size: TerminalSize | null;
   grid_fit?: GridFitControl;
   onToggleResizeWithWindow(): void;
   resize_control_status: ResizeControlStatus;
@@ -24,7 +24,7 @@ interface TerminalControlsProps {
 export function TerminalControls({
   on_resume,
   state,
-  canvas_size,
+  live_grid_size,
   grid_fit,
   onToggleResizeWithWindow,
   resize_control_status,
@@ -51,9 +51,9 @@ export function TerminalControls({
         on_pointer_resume={on_resume}>
         <div className="terminal-grid-heading">
           <span>{t("layout.shared_grid")}</span>
-          {attached && canvas_size && (
-            <span className="terminal-grid-size" title={t("layout.dimensions", { columns: canvas_size.columns, rows: canvas_size.rows })}>
-              {canvas_size.columns} × {canvas_size.rows}
+          {live_grid_size && (
+            <span className="terminal-grid-size" title={t("layout.dimensions", { columns: live_grid_size.columns, rows: live_grid_size.rows })}>
+              {live_grid_size.columns} × {live_grid_size.rows}
             </span>
           )}
         </div>

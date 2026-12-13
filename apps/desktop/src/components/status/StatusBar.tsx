@@ -4,6 +4,7 @@ import type { AttachmentViewState } from "../../lib/types";
 import type { ReactNode, Ref } from "react";
 import { targetLabel } from "../../features/targets/targets";
 import { ControlPopover, type ControlPopoverHandle } from "../ui/ControlPopover";
+import { tabThroughControls } from "../ui/controlFocus";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { Icon } from "../ui/Icon";
 import { TerminalStatistics } from "./TerminalStatistics";
@@ -76,7 +77,12 @@ export function StatusBar({
     : details_label;
 
   return (
-    <footer className="status-bar" aria-label={t("status.workspace_status")} inert={inert}>
+    <footer className="status-bar" aria-label={t("status.workspace_status")} inert={inert}
+      onKeyDown={(event) => {
+        if (event.key === "Tab" && !event.defaultPrevented && !event.altKey && !event.metaKey && !event.ctrlKey) {
+          tabThroughControls(event, "leave");
+        }
+      }}>
       <div className="status-context">
         <div className="status-session">
           {groups ? <ControlPopover ref={details_ref} label={details_label} title={`${details_title}\n${host}`}
@@ -105,7 +111,7 @@ export function StatusBar({
       <div className="status-alerts" role="status">
         {groups?.alerts.map((item) => <span key={item.key} className={`status-item status-tone-${item.tone}`} title={item.title}>{item.label.toLocaleLowerCase(locale)}</span>)}
       </div>
-      <TerminalStatistics session={show_terminal ? state.session : null} inert={inert} />
+      <TerminalStatistics session={show_terminal ? state.session : null} inert={inert} on_resume={on_resume} />
       {children}
     </footer>
   );

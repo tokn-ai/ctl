@@ -759,8 +759,8 @@ Use the shortcuts shown beside each action while typing in the terminal. With th
 default prefix, press **Ctrl+B** then **V** for right or **S** for below.
 In **Pane actions**, use Up and Down to move between available actions or
 Home and End to jump to either end. In **Pane actions**, **Session details**,
-and **Layout**, Escape returns to the active pane after a mouse click, or to
-the footer button if you opened it with the keyboard.
+**Terminal statistics**, and **Layout**, Escape returns to the active pane after
+a mouse click, or to the footer button if you opened it with the keyboard.
 After a split, focus moves to the new pane when it connects. **Previous pane**
 returns to the original. Typing or moving focus while waiting keeps your
 selection. Splits made by another client leave your focus alone.

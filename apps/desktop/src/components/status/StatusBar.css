@@ -27,22 +27,15 @@
   font-variant-numeric: tabular-nums;
 }
 
-.terminal-statistics-details {
+.terminal-statistics .control-popover-content {
   position: fixed;
   z-index: 120;
   right: 12px;
   bottom: calc(var(--workspace-status-height) + 6px);
   width: min(390px, calc(100vw - 24px));
   max-height: calc(100vh - 48px);
-  overflow: auto;
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--surface-1);
-  color: var(--text);
-  box-shadow: 0 6px 24px #0005;
-  font-size: 12px;
-  line-height: 1.5;
+  overscroll-behavior: contain;
+  user-select: text;
 }
 
 .terminal-statistics-details dl { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; margin: 8px 0; }

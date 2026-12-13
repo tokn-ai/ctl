@@ -39,15 +39,19 @@ export function focusActionByKey(items: HTMLButtonElement[], key: string) {
 }
 
 // Some WebKit configurations skip buttons during normal Tab traversal.
-// Dialogs contain focus, while popovers leave both ends to the browser.
+// Dialogs contain focus. Popovers and the footer let Tab leave at both ends.
 export function tabThroughControls(event: KeyboardEvent<HTMLElement>, boundary: "wrap" | "leave") {
   const root = event.currentTarget;
+  const active = document.activeElement;
+  if (!active || !root.contains(active)) return;
   const controls = [...root.querySelectorAll<HTMLElement>("input, button, textarea, select")]
-    .filter((element) => element.tabIndex >= 0 && availableControl(element));
-  const index = controls.indexOf(document.activeElement as HTMLElement);
-  const next = controls[index + (event.shiftKey ? -1 : 1)];
+    .filter((element) => element.tabIndex >= 0 && availableControl(element) &&
+      element.checkVisibility?.({ visibilityProperty: true }) !== false);
+  // Focus can be on a panel between controls, outside the normal tab order.
+  if (event.shiftKey) controls.reverse();
+  const direction = event.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+  const next = controls.find((element) => active.compareDocumentPosition(element) & direction);
   if (!next && boundary === "leave") return;
   event.preventDefault();
-  const wrapped = controls[event.shiftKey ? controls.length - 1 : 0];
-  (next ?? wrapped ?? root).focus();
+  (next ?? controls[0] ?? root).focus();
 }

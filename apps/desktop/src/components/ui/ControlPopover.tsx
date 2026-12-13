@@ -12,6 +12,7 @@ interface Props {
   label: string;
   title?: string;
   trigger_content?: ReactNode;
+  disabled?: boolean;
   placement?: "above" | "below" | "right";
   close_on_select?: boolean;
   arrow_navigation?: boolean;
@@ -27,7 +28,7 @@ function moveToAction(group: HTMLElement, key: string) {
 
 /** A nonmodal control group: Escape and outside interaction dismiss it without trapping focus. */
 export function ControlPopover({
-  ref, label, title, trigger_content, placement = "above", close_on_select, arrow_navigation, on_pointer_escape, children,
+  ref, label, title, trigger_content, disabled, placement = "above", close_on_select, arrow_navigation, on_pointer_escape, children,
 }: Props) {
   const [open, setOpen] = useState<{ on_escape?: () => void; pointer?: boolean; initial_key?: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -36,6 +37,9 @@ export function ControlPopover({
   const focused = useRef<HTMLElement | null>(null);
   const id = useId();
   useImperativeHandle(ref, () => ({ open: (on_escape) => setOpen({ on_escape }) }), []);
+  useLayoutEffect(() => {
+    if (disabled && open) setOpen(null);
+  }, [disabled, open]);
   useLayoutEffect(() => {
     // WebKit may leave focus on the document after a click. Start on the
     // group so Escape works and a repeated Enter cannot run the first action.
@@ -82,7 +86,7 @@ export function ControlPopover({
         else setOpen({ initial_key: event.key });
       }
     }}>
-      <button ref={trigger} type="button" aria-label={label} title={title ?? label} aria-expanded={!!open}
+      <button ref={trigger} type="button" aria-label={label} title={title ?? label} aria-expanded={!!open} disabled={disabled}
         aria-controls={open ? id : undefined}
         onClick={(event) => setOpen(open ? null : { pointer: event.detail > 0 })}>
         {trigger_content ?? <>{label}<Icon name="chevron_down" size={12} /></>}

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { initialAttachmentState } from "../../features/attachment/attachmentState";
+import { TerminalStatisticsProvider } from "../../features/statistics/TerminalStatisticsContext";
 import type { AttachmentViewState, ShellStateSummary } from "../../lib/types";
 import { StatusBar } from "./StatusBar";
 
@@ -34,6 +35,31 @@ function setup(overrides: Partial<AttachmentViewState> = {}) {
   };
   return { user, write, state, rerender, trigger, open };
 }
+
+it("tabs through visible footer controls in both directions and lets focus leave at the ends", async () => {
+  const user = userEvent.setup();
+  render(<TerminalStatisticsProvider>
+    <StatusBar state={{ ...initialAttachmentState(), phase: "attached", shell_state: shell }}>
+      <button hidden>Hidden</button>
+      <button disabled>Unavailable</button>
+      <button>Next</button>
+    </StatusBar>
+  </TerminalStatisticsProvider>);
+  const trigger = screen.getByRole("button", { name: "Terminal statistics" });
+  const next = screen.getByText("Next");
+  const first = screen.getByRole("button", { name: "Session details" });
+  first.focus();
+  expect(fireEvent.keyDown(first, { key: "Tab", shiftKey: true })).toBe(true);
+  expect(fireEvent.keyDown(first, { key: "Tab", ctrlKey: true })).toBe(true);
+  await user.click(trigger);
+  const panel = screen.getByRole("group", { name: "Terminal statistics" });
+  expect(fireEvent.keyDown(panel, { key: "Tab" })).toBe(false);
+  expect(document.activeElement).toBe(next);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(fireEvent.keyDown(next, { key: "Tab" })).toBe(true);
+  expect(fireEvent.keyDown(next, { key: "Tab", shiftKey: true })).toBe(false);
+  expect(document.activeElement).toBe(trigger);
+});
 
 it("copies the full folder path from the status bar without moving focus or opening details", async () => {
   const { user, write, trigger } = setup();

@@ -1,47 +1,38 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { useEffect, useId, useRef, useState } from "react";
+import { ControlPopover } from "../ui/ControlPopover";
 import { Icon } from "../ui/Icon";
-import { createPortal } from "react-dom";
 import type { SessionSummary } from "../../lib/types";
-import { useTerminalStatistics } from "../../features/statistics/TerminalStatisticsContext";
+import { useTerminalStatistics, useTerminalStatisticsStore } from "../../features/statistics/TerminalStatisticsContext";
 import { formatStatisticsBytes, formatStatisticsDuration, formatStatisticsHistory, formatStatisticsRate } from "./statisticsFormat";
 
-export function TerminalStatistics({ session, inert = false }: { session: SessionSummary | null; inert?: boolean }) {
+interface Props {
+  session: SessionSummary | null;
+  inert?: boolean;
+  on_resume?(): void;
+}
+
+export function TerminalStatistics({ session, inert, on_resume }: Props) {
+  const { t } = useLocale();
+  const store = useTerminalStatisticsStore();
+  if (!store) return null;
+  return <div className="terminal-statistics">
+    <ControlPopover label={t("statistics.label")} title={t("statistics.tooltip")} disabled={inert}
+      trigger_content={<Icon name="activity" />} on_pointer_escape={on_resume}>
+      <StatisticsDetails session={session} />
+    </ControlPopover>
+  </div>;
+}
+
+// Subscribe to live samples only while the panel is visible.
+function StatisticsDetails({ session }: Pick<Props, "session">) {
   const { t, locale } = useLocale();
   const statistics = useTerminalStatistics(session);
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLElement>(null);
-  const panel_id = useId();
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-        trigger.current?.focus();
-      }
-    };
-    const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !panel.current?.contains(event.target) && !trigger.current?.contains(event.target)) setOpen(false);
-    };
-    document.addEventListener("keydown", close);
-    document.addEventListener("pointerdown", outside);
-    return () => {
-      document.removeEventListener("keydown", close);
-      document.removeEventListener("pointerdown", outside);
-    };
-  }, [open]);
-  useEffect(() => { if (inert) setOpen(false); }, [inert]);
   if (!statistics) return null;
   const history = formatStatisticsHistory(statistics.history_downloaded_bytes, statistics.history_retained_bytes, locale);
   const history_title = t("statistics.history_description");
   const history_state = statistics.history_stale ? t("statistics.history_stale") : "";
-  return <div className="terminal-statistics">
-    <button type="button" ref={trigger} aria-label={t("statistics.label")} aria-expanded={open && !inert} aria-controls={panel_id}
-      disabled={inert} onClick={() => setOpen((current) => !current)} title={t("statistics.tooltip")}>
-      <Icon name="activity" />
-    </button>
-    {open && !inert && createPortal(<section ref={panel} id={panel_id} className="terminal-statistics-details" aria-label={t("statistics.section")}>
+  return (
+    <section className="terminal-statistics-details" aria-label={t("statistics.section")}>
       <strong>{t("statistics.page_traffic")}</strong>
       <dl>
         <dt>{t("statistics.events_received")}</dt><dd>{statistics.events_received.toLocaleString(locale)}</dd>
@@ -60,6 +51,6 @@ export function TerminalStatistics({ session, inert = false }: { session: Sessio
       </dl>
       <p>{history_title}{history_state} {statistics.history_retained_bytes === null ? t("statistics.history_unavailable") : ""}</p>
       <p>{t("statistics.timing_description")}</p>
-    </section>, document.body)}
-  </div>;
+    </section>
+  );
 }

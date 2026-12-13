@@ -31,13 +31,24 @@ function exitedShell(shell: AttachmentViewState["shell_state"]): AttachmentViewS
   return shell && { ...shell, running_command: null, prompt_phase: "unknown", tui_hint: "unknown" };
 }
 
+type PaneConnection = Pick<AttachmentViewState, "phase" | "error_code">;
+
+function isMissingAttachment(state: PaneConnection) {
+  return state.error_code === "session_not_found" && (state.phase === "error" || state.phase === "disconnected");
+}
+
+/** Selecting a retained screen restores focus without opening another stream. */
+export function isRetainedPane(state: PaneConnection) {
+  return state.phase === "ended" || isMissingAttachment(state);
+}
+
 // A primary terminal can disappear while another pane still owns a stream.
 // Only the session summary knows whether the whole session is missing.
 export function missingAttachmentMessage(
-  primary: Pick<AttachmentViewState, "phase" | "error_code">,
+  primary: PaneConnection,
   session: Pick<AttachmentViewState, "error_code"> = primary,
 ) {
-  if (primary.error_code !== "session_not_found" || (primary.phase !== "error" && primary.phase !== "disconnected")) return null;
+  if (!isMissingAttachment(primary)) return null;
   return session.error_code === "session_not_found" ? "shell.session_missing" : "pane.missing";
 }
 

@@ -747,6 +747,28 @@ describe("focused pane reporting", () => {
     expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ terminal_id: "b", exited_shell: undefined }));
   });
 
+  it.each([
+    { phase: "ended", ended_message: "Process exited" },
+    { phase: "error", ended_message: "Terminal no longer exists" },
+  ] as const)("restores the surviving pane's folder without refreshing a retained primary ($phase)", async (retained) => {
+    const { report, actions, focusSecond, rerender } = await mount();
+    focusSecond();
+    rerender(<SessionViewSurface {...actions} {...retained} />);
+    expect(report).toHaveBeenLastCalledWith(second);
+    rerender(<SessionViewSurface {...actions} session={null} phase="idle" pane_visible={false} />);
+    expect(report).toHaveBeenLastCalledWith(null);
+    mocks.request.mockClear();
+    rerender(<SessionViewSurface {...actions} {...retained} />);
+    expect(report).toHaveBeenLastCalledWith(second);
+    act(() => screen.getAllByLabelText("Terminal input")[0].focus());
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ terminal_id: "a", exited_shell: primary }));
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(mocks.connect).toHaveBeenCalledOnce();
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    rerender(<SessionViewSurface {...actions} {...retained} session={{ ...session, view_id: "replacement" }} />);
+    expect(report).toHaveBeenLastCalledWith(null);
+  });
+
   it("reports a new command in the same folder and ignores revision-only updates", async () => {
     const { report, actions, focusSecond, rerender } = await mount();
     focusSecond();

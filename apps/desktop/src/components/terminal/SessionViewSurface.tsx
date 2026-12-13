@@ -162,9 +162,12 @@ export function SessionViewSurface({
   const observed_view = view_observation?.session_key === key ? view_observation : null;
   const { current_view, ended_ids, focused_id, previous_id, setFocusedId, updateBackground, rendered_views } =
     useSessionViewCache(key, session, observed_view, open_session_keys);
-  // A retained layout cannot be refreshed until its final screens are dismissed.
-  // Its pane identities remain available for status and local navigation.
-  const view = observed_view?.view ?? (ended_ids.size ? current_view : null);
+  const primary_ended = useRef(false);
+  primary_ended.current = surface.phase === "ended" || !!surface.ended_message;
+  const connected = surface.phase === "attached" || primary_ended.current;
+  // The primary can exit without a layout update adding it to ended_ids.
+  // Neither kind of retained layout can refresh when its tab is reselected.
+  const view = observed_view?.view ?? (primary_ended.current || ended_ids.size ? current_view : null);
   const restored_pan = useViewportPosition(
     viewport, pane_visible ? key : "", current_view?.view_id ?? session?.view_id, open_session_keys,
   );
@@ -218,9 +221,6 @@ export function SessionViewSurface({
   const notifyActionFailure = useCallback((detail: DisplayText, id = "pane.operation_failed") => {
     notifications?.notify(`pane_action:${key}:${id}`, { severity: "error", title: message(id), source: session?.name ?? message("session.terminal"), message: detail });
   }, [notifications, key, session?.name]);
-  const connected = surface.phase === "attached" || surface.phase === "ended" || !!surface.ended_message;
-  const primary_ended = useRef(false);
-  primary_ended.current = surface.phase === "ended" || !!surface.ended_message;
   const generation = useRef(0);
   const sequence = useRef(0);
   const select_ref = useRef(on_select_terminal);

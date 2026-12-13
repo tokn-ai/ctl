@@ -8,7 +8,7 @@ import { sessionKey, targetKey } from "../targets/targets";
 import { sameSshEndpoint } from "../workspace/remoteRecovery";
 import type { XtermRenderer } from "../terminal/XtermRenderer";
 import { useAttachment, type AttachmentActions, type ConnectOptions } from "./useAttachment";
-import { tabCloseSource } from "./attachmentState";
+import { isRetainedPane, tabCloseSource } from "./attachmentState";
 import { useAttachmentNotifications } from "../notifications/useAttachmentNotifications";
 import { requestSessionResizeControl, siblingConnectionPhase, subscribeLayoutOwners, toggleSessionResizeWithWindow } from "./componentActions";
 
@@ -56,7 +56,7 @@ function SessionAttachment({ entry, renderer, onChange, on_live_output }: {
   // The terminal itself still needs the primary's exit message and input state.
   const primary = actions.state;
   const sibling_phase = useSyncExternalStore(subscribeLayoutOwners, () =>
-    primary.session && (primary.phase === "ended" || primary.error_code === "session_not_found")
+    primary.session && isRetainedPane(primary)
       ? siblingConnectionPhase(primary.session) : null);
   const session_state = useMemo<AttachmentViewState>(() => sibling_phase
     ? { ...primary, phase: sibling_phase, error_code: null, message: null, message_kind: null }
@@ -139,7 +139,7 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
         entry.options = { ...entry.options, ...options };
         notify();
         await actions.connect(session, entry.options);
-      } else if (current.phase === "disconnected" || current.phase === "error") {
+      } else if (!isRetainedPane(current) && (current.phase === "disconnected" || current.phase === "error")) {
         notify();
         await reconnectEntry(entry, { focus_on_connect });
       } else {
@@ -204,7 +204,7 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
     const current = entry.actions.state;
     if (current.phase !== source.phase || current.attachment_id !== source.attachment_id ||
         current.session?.terminal_id !== source.session.terminal_id ||
-        (source.phase !== "attached" && source.phase !== "ended" && source.error_code !== "session_not_found")) return;
+        (source.phase !== "attached" && !isRetainedPane(source))) return;
 
     entry.primary_generation++;
     entry.session = session;

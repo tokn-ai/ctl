@@ -876,6 +876,9 @@ status. The footer shows the exit code of the pane you're viewing.
 If the host reports a missing terminal, the footer and **Session details**
 identify it and keep its last known folder available to copy. While a
 sibling is still connected, the session stays live in the tab and sidebar.
+Selecting the tab or its sidebar row returns to the same pane, including
+its last screen if it has exited. This leaves the other panes connected
+and skips reconnecting a terminal the host has reported missing.
 While **Closing…** is visible, the app is checking which panes remain.
 You can switch tabs without a late reply pulling you back. If the check
 fails, the output stays available and you can try **Close** again.

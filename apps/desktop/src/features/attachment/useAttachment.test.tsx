@@ -2788,6 +2788,16 @@ describe("opened session channels", () => {
     act(() => { void attachments.connect(second); });
     await waitFor(() => expect(attachments.state).toMatchObject({ phase: "attached", session: { session_id: second.session_id } }));
     expect(firstState()).toMatchObject(live);
+    // Clicking the tab or sidebar row uses connect even when another split
+    // is still attached. Do not replace the retained primary on the way back.
+    const opens = api.openAttachment.mock.calls.length;
+    const sibling_id = split.result.current.state.attachment_id;
+    await act(async () => { await attachments.connect(first, { focus_on_connect: false, exact_session_id: true }); });
+    expect(attachments.state).toMatchObject(retained);
+    expect(attachments.session_state).toMatchObject(live);
+    expect(split.result.current.state.attachment_id).toBe(sibling_id);
+    expect(api.openAttachment).toHaveBeenCalledTimes(opens);
+    act(() => { attachments.selectExisting(sessionKey(second)); });
     if (change === "connection loss") {
       await emit({ event_type: "attachment_exited", attachment_id: split.result.current.state.attachment_id!,
         reason: "connection_closed", exit_code: null, next_sequence: null, received_sequence: "0" });
@@ -2842,6 +2852,38 @@ describe("opened session channels", () => {
     expect(api.openAttachment).toHaveBeenCalledTimes(2);
     expect(focus).toHaveBeenCalledTimes(2);
     expect(document.activeElement).toBe(visibleTerminal().container.querySelector("textarea"));
+  });
+
+  it("leaves a missing SSH tab offline on selection but honors a changed route and explicit reconnect", async () => {
+    const remote: SessionSummary = { ...first, target: { kind: "ssh", host_id: "fixture", destination: "direct" } };
+    const backup: SessionSummary = { ...first, target: { kind: "ssh", host_id: "fixture", destination: "backup" } };
+    const open = api.openAttachment.getMockImplementation()!;
+    api.openAttachment.mockImplementation(async (...args) => {
+      const response = await open(...args);
+      response.attached.session = { ...first, target: args[0].target };
+      return response;
+    });
+    let attachments!: ReturnType<typeof useSessionAttachments>;
+    function TestComponent() {
+      attachments = useSessionAttachments(renderer);
+      return <>{attachments.controllers}</>;
+    }
+    render(<TestComponent />);
+    act(() => { void attachments.connect(remote); });
+    await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    const missing = () => emit({ event_type: "attachment_error", attachment_id: attachments.state.attachment_id!,
+      code: "session_not_found", message: "Missing" });
+    await missing();
+    await act(async () => { await attachments.connect(remote); });
+    expect(api.openAttachment).toHaveBeenCalledOnce();
+    expect(attachments.state.error_code).toBe("session_not_found");
+    await act(async () => { await attachments.connect(backup); });
+    expect(api.openAttachment).toHaveBeenCalledTimes(2);
+    expect(attachments.state).toMatchObject({ phase: "attached", session: backup });
+    await missing();
+    await act(async () => { await attachments.reconnect(); });
+    expect(api.openAttachment).toHaveBeenCalledTimes(3);
+    expect(attachments.state).toMatchObject({ phase: "attached", session: backup });
   });
 
   it("preserves tab focus when browsing an existing channel that needs a retry", async () => {

@@ -83,7 +83,7 @@ import { SavedSession } from "../components/terminal/SavedSession";
 import { terminalTabStatus } from "../features/tabs/terminalTabStatus";
 import { TerminalControls } from "../components/terminal/TerminalControls";
 import { useResizeControl, useResizeWithWindow } from "../features/attachment/useResizeControl";
-import { tabCloseSource } from "../features/attachment/attachmentState";
+import { isRetainedPane, tabCloseSource } from "../features/attachment/attachmentState";
 import { useSessionAttachments } from "../features/attachment/useSessionAttachments";
 import { ManualReconnectProvider, useManualReconnectHandler } from "../features/attachment/ManualReconnect";
 import { restartFailurePreservesLocalState } from "../features/daemon/restartFailurePolicy";
@@ -856,6 +856,7 @@ function TerminalWorkbench() {
       ) {
         if (
           attachment.state.phase === "attached" ||
+          isRetainedPane(attachment.state) ||
           attachment.state.phase === "connecting" ||
           attachment.state.phase === "reconnecting"
         ) {
@@ -2463,7 +2464,7 @@ function TerminalWorkbench() {
 
   // A task tab and the terminal it owns have different keys. Explicit
   // selection can also reveal the pane underneath About or Credentials.
-  const resume_current_pane = (attachment.state.phase === "attached" || attachment.state.phase === "ended") &&
+  const resume_current_pane = (attachment.state.phase === "attached" || isRetainedPane(attachment.state)) &&
     attachedSessionKey && attachedSessionKey === attachment.selected_session_key &&
     (attachedSessionKey === activeTabKey || interactive_task_tab_keys.get(attachedSessionKey) === activeTabKey)
     ? () => setPaneFocusRequest({ session_key: attachedSessionKey, active_pane: true })

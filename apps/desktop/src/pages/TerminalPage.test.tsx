@@ -827,20 +827,29 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.detach).not.toHaveBeenCalled();
   });
 
-  it("returns to retained output from the footer and selected tab without reconnecting", async () => {
+  it.each([
+    { phase: "ended", message: "Process exited" },
+    { phase: "error", error_code: "session_not_found", message: "Terminal missing" },
+    { phase: "disconnected", error_code: "session_not_found", message: "Session missing" },
+  ])("returns to retained output from the footer, sidebar and tab without reconnecting ($phase)", async (state) => {
     const user = userEvent.setup();
     newTabWorkspace();
-    Object.assign(attachment.state, { phase: "ended", message: "Process exited" });
+    Object.assign(attachment.state, state);
     render(<TerminalPage />);
     const tab = await screen.findByRole("tab", { name: "source on local", selected: true });
     const pane = screen.getByText("Terminal renderer").closest(".view-pane");
     const close = within(screen.getByLabelText("Workspace status")).getByRole("button", { name: "Close" });
+    const row = screen.getByRole("button", { name: / — source$/ });
     const connections = attachment.connect.mock.calls.length;
-    close.focus();
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(document.activeElement).toBe(pane));
-    await user.click(tab);
-    await waitFor(() => expect(document.activeElement).toBe(pane));
+    for (const control of [close, row, tab]) {
+      control.focus();
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(pane));
+    }
+    for (const control of [tab, row]) {
+      await user.click(control);
+      await waitFor(() => expect(document.activeElement).toBe(pane));
+    }
     expect(attachment.connect).toHaveBeenCalledTimes(connections);
     expect(attachment.reconnect).not.toHaveBeenCalled();
     expect(attachment.detach).not.toHaveBeenCalled();

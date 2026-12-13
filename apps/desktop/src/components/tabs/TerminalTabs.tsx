@@ -94,6 +94,8 @@ function WorkspaceTab({
   const shortcuts = [shortcut?.aria, on_actions && "Shift+F10", reorderable && "Shift+ArrowLeft Shift+ArrowRight"];
   const pin_status = pinned ? t("tabs.pinned") : null;
   const output_status = unseen_output ? t("tabs.unseen_output") : null;
+  const show_status = attachment_status !== "live" || !directory;
+  const show_folder = directory && (attachment_status === "live" || attachment_status === "saved");
   return (
     <div
       className={`terminal-tab ${active ? "active" : ""}`}
@@ -140,12 +142,14 @@ function WorkspaceTab({
           </span>
           <span className="terminal-tab-detail">
             <span className="terminal-tab-host"><TabHostLabel host={host_label} offset={host_offset} /></span>
-            <span aria-hidden="true">·</span>
-            <span className="terminal-tab-status">{status_label}</span>
-            {directory ? <>
+            {show_status && <>
               <span aria-hidden="true">·</span>
+              <span className="terminal-tab-status">{status_label}</span>
+            </>}
+            {show_folder && <>
+              <span className="terminal-tab-path-separator" aria-hidden="true">·</span>
               {directory}
-            </> : null}
+            </>}
           </span>
         </span>
       </button>

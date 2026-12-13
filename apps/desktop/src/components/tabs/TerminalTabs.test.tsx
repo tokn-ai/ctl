@@ -133,6 +133,39 @@ describe("TerminalTabs", () => {
     expect(tab.getAttribute("aria-description")).toContain("~/projects/client — cargo test");
   });
 
+  it("uses the detail line to distinguish live tabs by folder and keeps Live in accessible descriptions", () => {
+    const tabs = [session("first"), session("second")].map((tab) => ({ ...tab, name: "Build" }));
+    const keys = tabs.map(sessionKey);
+    const folders = ["frontend/src", "backend/src"];
+    render(<TerminalTabs
+      tabs={tabs}
+      attachment_states={new Map(keys.map((key) => [key, { ...initialAttachmentState(), phase: "attached" as const }]))}
+      shellStates={new Map(keys.map((key, index) => [key, homeFolder(folders[index])]))}
+      activeSessionKey={keys[0]}
+      on_browse={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()}
+    />);
+    const buttons = screen.getAllByRole("tab", { name: "Build on local" });
+    expect(buttons).toHaveLength(2);
+    buttons.forEach((button, index) => {
+      expect(button.querySelector(".terminal-tab-detail")?.textContent).toBe(`Local·${folders[index]}`);
+      expect(button.title).toContain("Live");
+      expect(button.getAttribute("aria-description")).toContain(`Live · ~/${folders[index]}`);
+    });
+  });
+
+  it.each([null, "projects/client"])("keeps Live when the folder is missing or repeats the name (%s)", (path) => {
+    const tab = session("client");
+    const key = sessionKey(tab);
+    render(<TerminalTabs
+      tabs={[tab]}
+      attachment_states={new Map([[key, { ...initialAttachmentState(), phase: "attached" }]])}
+      shellStates={path ? new Map([[key, homeFolder(path)]]) : new Map()}
+      activeSessionKey={key}
+      on_browse={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()}
+    />);
+    expect(screen.getByRole("tab").querySelector(".terminal-tab-detail")?.textContent).toBe("Local·Live");
+  });
+
   it("distinguishes matching folders within each host without changing the selected session", () => {
     const build = session("build");
     const test = session("test");
@@ -158,6 +191,7 @@ describe("TerminalTabs", () => {
     const second = screen.getByRole("tab", { name: "test on local" });
     const third = screen.getByRole("tab", { name: "test on Runner" });
     expect(first.querySelector(".terminal-tab-path")?.textContent).toBe("frontend/src");
+    expect(first.querySelector(".terminal-tab-status")?.textContent).toBe("Saved");
     expect(second.querySelector(".terminal-tab-path")?.textContent).toBe("backend/src");
     expect(first.querySelector(".directory-first")?.textContent).toBe("frontend");
     expect(second.querySelector(".directory-first")?.textContent).toBe("backend");
@@ -193,7 +227,7 @@ describe("TerminalTabs", () => {
       <TerminalTabs
         tabs={[tab]}
         attachment_states={new Map([[key, state]])}
-        shellStates={new Map()}
+        shellStates={new Map([[key, homeFolder("projects/client")]])}
         activeSessionKey={key}
         on_browse={vi.fn()}
         onSelect={vi.fn()}
@@ -203,6 +237,8 @@ describe("TerminalTabs", () => {
 
     expect(markup).toContain(`data-attachment-status="${kind}"`);
     expect(markup).toContain(`class="terminal-tab-status">${label}</span>`);
+    expect(markup).not.toContain("terminal-tab-path");
+    expect(markup).toContain("~/projects/client");
   });
 
   it.each([undefined, { local: "#e79acb", "build-server": "#91b7f2" }])("matches terminal and task accents by host ID with preferences %j", (host_colors) => {

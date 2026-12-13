@@ -204,7 +204,7 @@
   "shell.saved_connection_unavailable": "已保存的 SSH 连接不可用。请选择其他连接方式打开此会话。",
   "shell.host_used_as_hop": "{v1} 使用此主机作为路由跳点。请先编辑这些路由，再移除此主机。",
   "shell.inspect_failed": "无法检查会话。",
-  "shell.local": "本地",
+  "shell.local": "本机",
   "shell.last_known_folder": "上次所在目录",
   "shell.maintenance": "组件维护",
   "shell.method_identity_changed": "此连接方式指向不同的账户或远程环境。请为其添加单独的主机。",

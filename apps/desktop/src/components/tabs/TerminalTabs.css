@@ -223,8 +223,13 @@
 }
 
 .terminal-tab-path {
-  flex: 0 0 auto;
-  max-width: 48%;
+  /* Keep both ends readable and give unused space to the longer label. */
+  flex: 1 0 44%;
+  max-width: max-content;
+}
+
+.terminal-tab-status ~ .terminal-tab-path {
+  flex-basis: 32%;
 }
 
 /* Measure the space before the arrows take their share, so showing those
@@ -244,8 +249,8 @@
   }
 }
 
-/* Keep the name and host readable first. The two 1px tab borders leave
-   202px of content in a 204px tab, enough to add command and folder. */
+/* A live tab has room for the folder even when the command no longer fits.
+   Saved tabs need the second line for their host and attachment state. */
 @container tab-content (width < 202px) {
   .terminal-tab-status {
     max-width: 68%;
@@ -256,6 +261,13 @@
   .terminal-tab-name ~ .terminal-tab-separator,
   .terminal-tab-name ~ .terminal-tab-command,
   .terminal-tab-status ~ * {
+    display: none;
+  }
+}
+
+@container tab-content (width < 132px) {
+  .terminal-tab-path-separator,
+  .terminal-tab-path {
     display: none;
   }
 }

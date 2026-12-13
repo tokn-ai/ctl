@@ -703,6 +703,10 @@ The workbench keeps a collapsible host/session tree beside compact terminal tabs
 Use the row background alone to mark the current session, task, or collapsed
 host. Keep the left edge clear and reserve outlines for keyboard focus and
 forced colors. Open tabs have brighter icons. A dot indicates unseen output.
+Live tabs show the host and the shortest folder suffix that distinguishes
+the session. If there is no useful folder, the tab says **Live**. Saved
+sessions and connection warnings keep their status visible. Hover over a
+tab for the full folder and connection state.
 For a split session, the selected row, tab, and footer follow the focused
 pane. When a secondary pane has no shell information, the row omits the
 command and folder. Changing focus leaves the session's saved folder unchanged.

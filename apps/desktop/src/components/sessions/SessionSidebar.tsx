@@ -42,6 +42,7 @@ interface SessionSidebarProps {
   connectableHostKeys?: ReadonlySet<string>;
   targetErrors: ReadonlyMap<string, ErrorDetails>;
   hostConnections?: ReadonlyMap<string, HostConnectionStatus>;
+  isHostPaused?(target: ConnectionTarget): boolean;
   attachmentStates?: ReadonlyMap<string, AttachmentViewState>;
   sessions: SessionSummary[];
   interactiveTasks?: ManagedTask[];
@@ -89,6 +90,7 @@ export function SessionSidebar({
   connectableHostKeys,
   targetErrors,
   hostConnections,
+  isHostPaused,
   attachmentStates,
   sessions,
   interactiveTasks = [],
@@ -255,6 +257,7 @@ export function SessionSidebar({
         const connection = target.kind === "ssh"
           ? hostConnections?.get(target.host_id ?? "")
           : undefined;
+        const host_paused = isHostPaused?.(target) ?? !!connection?.manually_disconnected;
         const host_error = targetErrors.get(key);
         return (
           <section
@@ -307,8 +310,8 @@ export function SessionSidebar({
                     closing={closingSessionKeys.has(identity)}
                     disconnecting={closingTabKeys.has(identity)}
                     tab_open={openTabKeys.has(identity)}
-                    open_offline={!!connection?.manually_disconnected ||
-                      (session.target.kind === "ssh" && !!session.target.unavailable && !connectableHostKeys?.has(key))}
+                    host_paused={host_paused}
+                    host_connectable={!!connectableHostKeys?.has(key)}
                     attachment={attachmentStates?.get(identity)}
                     now_ms={now_ms}
                     on_select={onSelect}

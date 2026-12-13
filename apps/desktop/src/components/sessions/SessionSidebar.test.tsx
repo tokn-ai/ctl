@@ -2080,6 +2080,13 @@ describe("SessionSidebar", () => {
       const open = within(menu("first")).getByRole("menuitem", { name: "Open tab" });
       expect(open.getAttribute("aria-description")).toBe(hint);
       expect(open.textContent).toContain(hint);
+      for (const name of ["Rename session…", "Terminate session…"]) {
+        const action = within(menu("first")).getByRole("menuitem", { name });
+        expect(action).toHaveProperty("disabled", paused || missing);
+        if (paused || missing) expect(action.getAttribute("aria-description")).toBe("Connect host first");
+      }
+      expect(within(menu("first")).getByRole("menuitem", { name: "Remove from workspace…" }))
+        .toHaveProperty("disabled", false);
       fireEvent.click(open);
       expect(props.onSelect).toHaveBeenCalledExactlyOnceWith(remote);
       expect(props.onConnectHost).not.toHaveBeenCalled();

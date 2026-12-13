@@ -3,7 +3,7 @@ import { attachmentPhaseLabel } from "../../features/attachment/attachmentState"
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { translate, type Locale } from "../../features/i18n/messages";
 import { isObservationTime, lastSeenAge } from "../../features/sessions/lastSeen";
-import { hasKnownTerminalSize, sessionHasEnded } from "../../features/sessions/sessionObservation";
+import { hasKnownTerminalSize, sessionHasEnded, sessionNeedsConnection } from "../../features/sessions/sessionObservation";
 import { commandBesideName, formatTerminalTitle } from "../../features/tabs/terminalTitle";
 import type { TabDirectoryLabel } from "../../features/tabs/tabDirectories";
 import { displayWorkingDirectory } from "../../lib/shellState";
@@ -29,7 +29,8 @@ interface SessionRowProps {
   closing: boolean;
   disconnecting: boolean;
   tab_open: boolean;
-  open_offline: boolean;
+  host_paused: boolean;
+  host_connectable: boolean;
   attachment?: AttachmentViewState;
   now_ms: number;
   active_row?: RefObject<HTMLDivElement | null>;
@@ -72,7 +73,8 @@ export function SessionRow({
   closing,
   disconnecting,
   tab_open,
-  open_offline,
+  host_paused,
+  host_connectable,
   attachment,
   now_ms,
   active_row,
@@ -142,6 +144,8 @@ export function SessionRow({
 
   function sessionActions(): MenuAction[] {
     const actions: MenuAction[] = [];
+    const needs_connection = sessionNeedsConnection(session, host_paused);
+    const open_offline = host_paused || (needs_connection && !host_connectable);
     if (tab_open) {
       actions.push({
         icon: "close", title: t("shell.close_tab"), detail: t("tabs.close_session_detail"),
@@ -160,8 +164,9 @@ export function SessionRow({
     }
     if (!ended) {
       actions.push({
-        icon: "edit", title: t("session.rename_menu"), detail: t("sidebar.rename_session_hint"),
-        shortcut: rename_shortcut, disabled: !can_rename(session_key), run: () => on_rename(session),
+        icon: "edit", title: t("session.rename_menu"),
+        detail: t(needs_connection ? "session.connect_host_first" : "sidebar.rename_session_hint"),
+        shortcut: rename_shortcut, disabled: needs_connection || !can_rename(session_key), run: () => on_rename(session),
       }, ...(folder_actions?.(session) ?? []));
     }
     actions.push({
@@ -171,8 +176,9 @@ export function SessionRow({
     });
     if (!ended) {
       actions.push({
-        icon: "stop", title: t("sidebar.terminate_session"), detail: t("sidebar.terminate_session_hint"),
-        danger: true, run: () => on_close(session),
+        icon: "stop", title: t("sidebar.terminate_session"),
+        detail: t(needs_connection ? "session.connect_host_first" : "sidebar.terminate_session_hint"),
+        danger: true, disabled: needs_connection, run: () => on_close(session),
       });
     }
     return actions;

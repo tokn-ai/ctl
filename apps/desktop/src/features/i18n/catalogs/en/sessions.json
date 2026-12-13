@@ -438,6 +438,7 @@
   "session.clipboard_unavailable": "Clipboard access is unavailable.",
   "session.close": "Close",
   "session.close_ended": "Press Enter to close the exited pane",
+  "session.connect_host_first": "Connect host first",
   "session.connecting": "Connecting…",
   "session.connection": "Session connection",
   "session.copy_failed": "Could not copy selection",

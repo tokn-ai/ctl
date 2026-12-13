@@ -1,6 +1,6 @@
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { sessionHasEnded } from "../../features/sessions/sessionObservation";
+import { sessionHasEnded, terminationBlockReason } from "../../features/sessions/sessionObservation";
 import { targetLabel } from "../../features/targets/targets";
 import type { SessionSummary, ViewLayout } from "../../lib/types";
 import { QuickInput } from "../commands/QuickInput";
@@ -13,6 +13,7 @@ export type SessionAction = "remove" | "terminate";
 interface Props {
   action: SessionAction;
   session?: SessionSummary;
+  host_paused?: boolean;
   layout?: ViewLayout;
   tab_open: boolean;
   shortcut: string;
@@ -44,14 +45,15 @@ export function SessionActionTarget({ session, layout, pane_number }: {
   </span>;
 }
 
-export function SessionActionDialog({ action, session, layout, tab_open, shortcut, on_confirm, on_cancel }: Props) {
+export function SessionActionDialog({ action, session, host_paused, layout, tab_open, shortcut, on_confirm, on_cancel }: Props) {
   const { t } = useLocale();
   const terminate = action === "terminate";
   const title = t(terminate ? "shell.terminate_session" : "shell.remove_from_workspace");
   const ended = !!session && sessionHasEnded(session);
-  const disabled = !session || (terminate && ended);
+  const blocked = terminate && session ? terminationBlockReason(session, host_paused) : undefined;
+  const disabled = !session || !!blocked;
   function description() {
-    if (terminate) return t(ended ? "command.session_ended" : "shell.terminate_confirm");
+    if (terminate) return t(blocked ?? "shell.terminate_confirm");
     if (ended) return t(tab_open ? "shell.forget_ended_and_close" : "shell.forget_ended");
     return t(tab_open ? "shell.forget_and_close" : "shell.forget_saved");
   }

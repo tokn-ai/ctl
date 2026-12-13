@@ -6,7 +6,7 @@ import type {
 import { localizeCommand, type AppCommand, type CommandArguments, type LocalizedCommand, type ShortcutPlatform } from "./types";
 import { formatter, message, translate, type Locale, type MessageValues } from "../i18n/messages";
 import { sessionKey, targetKey, targetLabel } from "../targets/targets";
-import { sessionHasEnded } from "../sessions/sessionObservation";
+import { sessionHasEnded, terminationBlockReason } from "../sessions/sessionObservation";
 
 import { COMMAND_IDS, NUMBERED_TAB_COMMAND_IDS } from "./commandIds";
 import { defaultKeybindings } from "./keymap";
@@ -133,8 +133,10 @@ export function buildTerminalCommands(
   const hasConnectableHost = context.targets.some(canConnectHost);
   const sessionAvailable = (session: SessionSummary | null): session is SessionSummary =>
     session !== null && !daemonRestartInteractionBlocked && !sessionBusy(sessionKey(session));
+  const terminateReason = (session: SessionSummary) =>
+    terminationBlockReason(session, context.isHostPaused?.(session.target));
   const canTerminate = (session: SessionSummary | null): session is SessionSummary =>
-    session !== null && !sessionHasEnded(session) && sessionAvailable(session);
+    sessionAvailable(session) && !terminateReason(session);
   const terminationTarget = (args?: CommandArguments) =>
     closeConfirmationPending ? closeSession : sessionFor(args);
   const shellOrRestartBlocked =
@@ -362,7 +364,7 @@ export function buildTerminalCommands(
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : closeSession
-          ? t(sessionHasEnded(closeSession) ? "command.session_ended" : "command.session_changing")
+          ? t(terminateReason(closeSession) ?? "command.session_changing")
           : closeConfirmationPending
             ? t("command.confirmation_session_gone")
             : t("command.no_active_session"),

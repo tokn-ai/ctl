@@ -25,6 +25,28 @@ it("omits single panes and stale layouts when the session ends", () => {
   expect(dialog.textContent).toContain("saved entry");
 });
 
+it("blocks termination if the host is paused with the dialog open", () => {
+  const remote: SessionSummary = {
+    ...session, target: { kind: "ssh", host_id: "remote", destination: "remote.invalid" },
+  };
+  const props = {
+    action: "terminate", session: remote, tab_open: true, shortcut: "Ctrl+Q",
+    on_confirm: vi.fn(), on_cancel: vi.fn(),
+  } as const;
+  const { rerender } = render(<SessionActionDialog {...props} />);
+  const confirm = screen.getByRole("button", { name: "Terminate session" });
+  expect(confirm).toHaveProperty("disabled", false);
+  rerender(<SessionActionDialog {...props} host_paused />);
+  const dialog = screen.getByRole("dialog", { description: /Connect host first/ });
+  expect(dialog.textContent).not.toContain("Ctrl+Q");
+  expect(confirm).toHaveProperty("disabled", true);
+  fireEvent.click(confirm);
+  fireEvent.keyDown(dialog, { key: "Enter" });
+  expect(props.on_confirm).not.toHaveBeenCalled();
+  rerender(<SessionActionDialog {...props} host_paused={false} />);
+  expect(confirm).toHaveProperty("disabled", false);
+});
+
 it.each(["terminate", "remove"] as const)("disables %s if the target disappeared", (action) => {
   const confirm = vi.fn();
   const cancel = vi.fn();

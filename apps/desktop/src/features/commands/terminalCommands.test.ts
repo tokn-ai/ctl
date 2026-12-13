@@ -640,6 +640,26 @@ describe("terminal commands", () => {
     });
   });
 
+  it.each([false, true])("checks host availability before termination with confirmation pending=%s", (pending) => {
+    const { actions, context } = setup();
+    const remote: SessionSummary = {
+      ...session("build"), target: { kind: "ssh", host_id: "remote", destination: "remote.invalid" },
+    };
+    const close = (paused: boolean) => findCommand(buildTerminalCommands({
+      ...context, isHostPaused: () => paused, sessions: [remote], activeSessionKey: sessionKey(remote),
+      pendingCloseSessionKey: pending ? sessionKey(remote) : null,
+    }, actions), COMMAND_IDS.close);
+    const blocked = close(true);
+    expect(blocked).toMatchObject({ enabled: false, disabledReason: "Connect host first" });
+    blocked.run();
+    expect(actions.requestCloseSession).not.toHaveBeenCalled();
+    expect(actions.confirmCloseSession).not.toHaveBeenCalled();
+    const available = close(false);
+    expect(available.enabled).toBe(true);
+    available.run();
+    expect(pending ? actions.confirmCloseSession : actions.requestCloseSession).toHaveBeenCalledExactlyOnceWith(remote);
+  });
+
   it("keeps a selected tab attachable when no attachment exists", () => {
     const { sessions, commands } = setup(
       "second",

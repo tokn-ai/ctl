@@ -438,6 +438,7 @@
   "session.clipboard_unavailable": "无法访问剪贴板。",
   "session.close": "关闭",
   "session.close_ended": "按回车键关闭已退出的窗格",
+  "session.connect_host_first": "请先连接主机",
   "session.connecting": "正在连接…",
   "session.connection": "会话连接",
   "session.copy_failed": "无法复制所选内容",

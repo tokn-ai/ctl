@@ -2148,14 +2148,46 @@ describe("workspace-backed terminal page", () => {
     },
   );
 
-  it("disables sidebar rename on a manually disconnected host", async () => {
+  it("disables rename and termination on a manually disconnected host", async () => {
     api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: true });
     render(<TerminalPage />);
     await screen.findByRole("status", { name: "Host connection for test: Disconnected manually" });
+    await waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
+      expect.objectContaining({ command_id: COMMAND_IDS.close, enabled: false }),
+    ]), expect.anything()));
+    nativeCommand(COMMAND_IDS.close);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
     fireEvent.click(screen.getByRole("button", { name: "Session actions for remembered" }));
-    expect(screen.getByRole("menuitem", { name: "Rename session…" })).toHaveProperty("disabled", true);
+    for (const name of ["Rename session…", "Terminate session…"]) {
+      const action = screen.getByRole("menuitem", { name });
+      expect(action).toHaveProperty("disabled", true);
+      expect(action.getAttribute("aria-description")).toBe("Connect host first");
+    }
     expect(api.renameSession).not.toHaveBeenCalled();
-    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(api.sessionCache).not.toHaveBeenCalled();
+    expectNoSshActivation();
+  });
+
+  it("archives only local history when removing a session from a manually disconnected host", async () => {
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: true });
+    render(<TerminalPage />);
+    await screen.findByRole("status", { name: "Host connection for test: Disconnected manually" });
+    chooseSessionAction("remembered", "Remove from workspace…");
+    const dialog = screen.getByRole("dialog", { name: "Remove from workspace" });
+    expect(api.sessionCache).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove from workspace" }));
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      sessions: [], tabs: [], active_tab: null,
+    }));
+    expect(api.sessionCache).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      kind: "archive", mode: "finish", host_key: "host:test-id", session_id: "known-id",
+    }));
+    expect(api.sessionCache.mock.calls[0][0].target).toBeUndefined();
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(api.listSessions).not.toHaveBeenCalled();
+    expectNoSshActivation();
   });
 
   it("keeps the confirmed session name when an earlier refresh finishes after the rename", async () => {

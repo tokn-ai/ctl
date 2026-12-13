@@ -98,6 +98,6 @@
   background: var(--border);
 }
 
-.action-list > button[data-danger] {
+.action-list > button[data-danger]:enabled {
   color: var(--danger);
 }

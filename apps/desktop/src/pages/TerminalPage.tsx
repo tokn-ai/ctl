@@ -115,7 +115,7 @@ import {
   removeSession,
   updateSessionName,
 } from "../features/sessions/sessionListState";
-import { mergeSessionObservation, sessionHasEnded } from "../features/sessions/sessionObservation";
+import { mergeSessionObservation, sessionHasEnded, sessionNeedsConnection, terminationBlockReason } from "../features/sessions/sessionObservation";
 import { useSessionAttachmentObservations } from "../features/sessions/useSessionAttachmentObservations";
 import { tabShellPresentation } from "../features/tabs/tabShellPresentation";
 import { useSessionLayouts } from "../features/sessions/useSessionLayouts";
@@ -1041,8 +1041,10 @@ function TerminalWorkbench() {
   const archiveSession = useCallback((session: SessionSummary, reason: string, mode: SessionArchiveMode = "finish", try_daemon = true) =>
     sessionCache({
       kind: "archive", host_key: targetKey(session.target), session_id: session.session_id, reason,
-      layout: archived_layouts.current.get(sessionKey(session)), target: try_daemon ? session.target : undefined, mode,
-    }), []);
+      layout: archived_layouts.current.get(sessionKey(session)), mode,
+      target: try_daemon && !sessionNeedsConnection(session, hostConnections.isPaused(session.target))
+        ? session.target : undefined,
+    }), [hostConnections.isPaused]);
 
   const dismissingSessions = useRef(new Set<string>());
   const dismissSession = useCallback(async (session: SessionSummary) => {
@@ -1237,6 +1239,9 @@ function TerminalWorkbench() {
     ],
   );
 
+  const canTerminate = useCallback((session: SessionSummary) =>
+    !terminationBlockReason(session, hostConnections.isPaused(session.target)), [hostConnections.isPaused]);
+
   const close = useCallback(
     async (session: SessionSummary) => {
       const isCurrent = captureDaemonOperation(session.target);
@@ -1257,7 +1262,7 @@ function TerminalWorkbench() {
         attachment.cancelPendingConnection(session);
         const reason = t("shell.session_terminated");
         const snapshot = await archiveSession(session, reason, "before_terminate");
-        if (!isCurrent()) return;
+        if (!isCurrent() || !canTerminate(session)) return;
         try {
           await killSession({
             target: session.target,
@@ -1301,12 +1306,12 @@ function TerminalWorkbench() {
         }
       }
     },
-    [captureDaemonOperation, attachment, archiveSession, closeArchivedTab, isClosingTab, daemonRestartBlocksInteractions],
+    [captureDaemonOperation, attachment, archiveSession, closeArchivedTab, isClosingTab, daemonRestartBlocksInteractions, canTerminate],
   );
 
   function requestSessionAction(action: SessionAction, session: SessionSummary) {
     const key = sessionKey(session);
-    if (action === "terminate" && sessionHasEnded(session)) return;
+    if (action === "terminate" && !canTerminate(session)) return;
     if (daemonRestartBlocksInteractions() || confirmation_ref.current ||
       closingSessionKeysRef.current.has(key) || isClosingTab(key)) return;
     if (!paletteOpen) rememberQuickNavigationOrigin();
@@ -1328,7 +1333,7 @@ function TerminalWorkbench() {
     if (daemonRestartBlocksInteractions() || !confirmation || confirmation_ref.current !== confirmation ||
       confirmation.action !== action || confirmation.session_key !== sessionKey(session)) return;
     const current = sessionsRef.current.find((item) => sessionKey(item) === confirmation.session_key);
-    if (!current || (action === "terminate" && sessionHasEnded(current))) return;
+    if (!current || (action === "terminate" && !canTerminate(current))) return;
     quick_navigation_origin.current = null;
     confirmation_ref.current = null;
     setConfirmation(null);
@@ -2080,6 +2085,9 @@ function TerminalWorkbench() {
   const paletteShortcutLabel = shortcutLabel(COMMAND_IDS.showPalette);
   const switch_tab_shortcut_label = shortcutLabel(COMMAND_IDS.switchTab);
   const closeShortcutLabel = shortcutLabel(COMMAND_IDS.close);
+  const confirmation_session = confirmation
+    ? sessions.find((session) => sessionKey(session) === confirmation.session_key)
+    : undefined;
   const dialogOpen = component_update_context !== null || archives_open ||
     about_dialog_open || credentials_dialog_open ||
     vpn.editor !== null ||
@@ -2326,10 +2334,8 @@ function TerminalWorkbench() {
     const current = workspace.viewRef.current;
     const session = current.tabs.find((item) => sessionKey(item) === key)
       ?? current.sessions.find((item) => sessionKey(item) === key);
-    if (!session || sessionHasEnded(session) ||
-        (session.target.kind === "ssh" && session.target.unavailable) ||
-        (session.target.kind === "local" && managed_session_ids.has(session.session_id)) ||
-        hostConnections.isPaused(session.target)) return null;
+    if (!session || sessionHasEnded(session) || sessionNeedsConnection(session, hostConnections.isPaused(session.target)) ||
+        (session.target.kind === "local" && managed_session_ids.has(session.session_id))) return null;
     return session;
   }
 
@@ -2529,6 +2535,7 @@ function TerminalWorkbench() {
                   }}
                   connectableHostKeys={connectableHostKeys}
                   hostConnections={hostConnections.statuses}
+                  isHostPaused={hostConnections.isPaused}
                   attachmentStates={attachment_states}
                   onDisconnectHost={(target) => {
                     void hostConnections.disconnect(target).catch((failure) => notifyFailure(message("shell.disconnect_host_failed"), message("command.category_hosts"), failure));
@@ -2913,7 +2920,8 @@ function TerminalWorkbench() {
         ) : confirmation ? (
           <SessionActionDialog
             action={confirmation.action}
-            session={sessions.find((session) => sessionKey(session) === confirmation.session_key)}
+            session={confirmation_session}
+            host_paused={confirmation_session && hostConnections.isPaused(confirmation_session.target)}
             layout={session_layouts.layouts.get(confirmation.session_key)}
             tab_open={open_tab_keys.has(confirmation.session_key)}
             shortcut={closeShortcutLabel}

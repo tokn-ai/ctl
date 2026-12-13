@@ -859,9 +859,15 @@ CTMUX_TEST_SSH_FINGERPRINT=SHA256:verified-container-fingerprint \
 cargo test -p ctmux-app ssh_auth::tests -- --ignored
 ```
 
-The GUI never resizes an existing PTY merely because it was selected. **Resize
-with window** explicitly acquires layout ownership and then keeps the PTY grid
-matched to this window; turning it off releases layout ownership. Sessions
+Selecting an existing session leaves its terminal size unchanged. Hover over
+a pane divider to see the sizes on both sides. If the divider is inactive,
+open **Layout** and choose **Take resize control**. Another client that
+holds control must release it first.
+
+**Resize with window** requests control and keeps the shared terminal grid
+matched to this window. **Fixed size** stops automatic resizing and keeps
+manual control of the dividers and zoom. Choose **Release resize control**
+to let another client take over. Sessions
 created by this GUI start in resize-with-window mode because this window
 establishes their initial layout. Authoritative geometry changes update the
 active session's size in the sidebar immediately; inactive rows refresh from

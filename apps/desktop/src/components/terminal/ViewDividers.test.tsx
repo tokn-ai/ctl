@@ -34,6 +34,8 @@ const confirm = vi.fn();
 const errors = vi.fn();
 const stops: (() => void)[] = [];
 let owned = true;
+let held_elsewhere = false;
+const request_control = vi.fn(async () => {});
 let captured: WeakMap<HTMLElement, number>;
 let frames: Map<number, FrameRequestCallback>;
 let next_frame: number;
@@ -79,6 +81,7 @@ async function acknowledge(view: SessionView, index = resize.mock.calls.length -
 
 beforeEach(() => {
   owned = true;
+  held_elsewhere = false;
   captured = new WeakMap();
   frames = new Map();
   next_frame = 0;
@@ -94,7 +97,7 @@ beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, "hasPointerCapture", { configurable: true, value(this: HTMLElement, pointer_id: number) { return captured.get(this) === pointer_id; } });
   Object.defineProperty(HTMLElement.prototype, "releasePointerCapture", { configurable: true, value(this: HTMLElement) { captured.delete(this); } });
   stops.push(registerAttachmentControl({ attachmentId: () => "owner", session: () => session, layoutOwned: () => owned,
-    layoutLease: () => ({ held: owned, owned_by_client: owned }), requestResizeControl: async () => {},
+    layoutLease: () => ({ held: owned || held_elsewhere, owned_by_client: owned }), requestResizeControl: request_control,
     resizeWithWindow: () => false, toggleResizeWithWindow: async () => {},
     suspendViewportResize: () => { viewport_holds++; return () => { viewport_holds--; }; },
     enqueueViewportResize: () => {}, proposeViewportSize: () => null,
@@ -445,16 +448,37 @@ describe("GUI divider dragging", () => {
     expect(resize).toHaveBeenCalledTimes(1);
   });
 
-  it("reports ownership and capability errors without taking a lease", async () => {
+  it("explains inactive dividers without taking control or reporting a failure on click", async () => {
     owned = false;
-    render(<Fixture />);
-    const handle = down();
+    render(<Fixture view={resized(45)} />);
+    const handle = screen.getByRole("separator");
     expect(handle.getAttribute("aria-disabled")).toBe("true");
-    expect(errors).toHaveBeenLastCalledWith({ id: "pane.resize_control_required" });
+    expect(handle.tabIndex).toBe(-1);
+    expect(handle.getAttribute("aria-description")).toContain("Take resize control");
+    expect(screen.getByText("Layout → Take resize control")).toBeTruthy();
+    expect(handle.hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(fireEvent.pointerDown(handle, { button: 0, pointerId: 1 })).toBe(false);
+    move(handle, 380);
+    fireEvent.doubleClick(handle);
+    held_elsewhere = true;
+    act(() => publishLayoutOwnerChange());
+    expect(handle.getAttribute("aria-description")).toContain("current owner must release");
+    expect(screen.queryByText(/Layout →/)).toBeNull();
+    down(handle);
+    expect(request_control).not.toHaveBeenCalled();
+    expect(errors).not.toHaveBeenCalled();
     expect(resize).not.toHaveBeenCalled();
     owned = true; await act(async () => publishLayoutOwnerChange());
+    expect(handle.getAttribute("aria-description")).toContain("Double-click");
+    expect(handle.getAttribute("aria-keyshortcuts")).toBe("Enter");
+    expect(handle.tabIndex).toBe(0);
+    expect(screen.queryByText(/current owner must release/)).toBeNull();
+  });
+
+  it("reports server capability errors for the current owner", async () => {
+    render(<Fixture />);
     resize.mockRejectedValueOnce(new Error("This server does not support pane resizing."));
-    down(handle); move(handle, 332);
+    move(down(), 332);
     await waitFor(() => expect(errors).toHaveBeenLastCalledWith("This server does not support pane resizing."));
     expect(screen.getByTestId("busy").textContent).toBe("false");
   });

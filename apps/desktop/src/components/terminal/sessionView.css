@@ -72,7 +72,7 @@
   text-align: center;
   visibility: hidden;
 }
-.view-divider-hint span { display: block; margin-top: 2px; color: var(--muted); }
+.view-divider-hint span { display: block; margin-top: 2px; text-wrap: balance; color: var(--muted); }
 .view-divider-handle:hover + .view-divider-hint { visibility: visible; transition: visibility 0s 450ms; }
 .view-divider-handle:focus + .view-divider-hint { visibility: visible; transition: none; }
 .view-divider-preview { position: absolute; z-index: 4; pointer-events: none; background: var(--muted); }

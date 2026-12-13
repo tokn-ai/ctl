@@ -1,5 +1,6 @@
 import type { DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { resizeControlHint } from "../../features/attachment/useResizeControl";
 import type { SessionSummary, SessionView } from "../../lib/types";
 import { useDividerDrag } from "../../features/terminal/useDividerDrag";
 import { balancedDividerPosition, dividerPosition, paneRect, viewDividers } from "../../features/terminal/viewLayout";
@@ -20,17 +21,19 @@ interface Props {
 export function ViewDividers(props: Props) {
   const { t } = useLocale();
   const { view, cell, enabled } = props;
-  const { handlers, preview, owned } = useDividerDrag(props);
+  const { handlers, preview, resize_control } = useDividerDrag(props);
   if (!view || view.zoomed_terminal_id) return null;
+  const interactive = enabled && resize_control === "owned";
+  const control_hint = enabled && resizeControlHint(resize_control);
   const panes = view.panes.map(paneRect);
   return viewDividers(view.layout, panes).map((divider, index) => {
     const extent = divider.vertical ? view.canvas_size.columns : view.canvas_size.rows;
     const position = dividerPosition(divider);
     const active = preview?.path === divider.path;
-    const interactive = enabled && owned;
     const sizes = t(divider.vertical ? "session.divider_columns" : "session.divider_rows",
       { before: divider.before, after: divider.after });
-    const hint = interactive && balancedDividerPosition(divider) !== null ? t("session.balance_divider") : undefined;
+    const can_balance = interactive && balancedDividerPosition(divider) !== null;
+    const hint = control_hint ? t(control_hint) : can_balance ? t("session.balance_divider") : undefined;
     const center_x = (divider.left + (divider.vertical ? 0 : divider.length / 2)) * cell.width;
     const center_y = (divider.top + (divider.vertical ? divider.length / 2 : 0)) * cell.height;
     return <div className="view-divider-layer" key={divider.path}>
@@ -38,13 +41,13 @@ export function ViewDividers(props: Props) {
         data-vertical={divider.vertical} data-active={active} role="separator"
         aria-label={t("session.resize_divider", { index: index + 1 })} aria-orientation={divider.vertical ? "vertical" : "horizontal"}
         aria-valuenow={position} aria-valuemin={0} aria-valuemax={extent - 1}
-        aria-valuetext={sizes} aria-description={hint} aria-keyshortcuts={hint ? "Enter" : undefined}
+        aria-valuetext={sizes} aria-description={hint} aria-keyshortcuts={can_balance ? "Enter" : undefined}
         aria-disabled={!interactive} tabIndex={interactive ? 0 : -1}
         style={{ left: divider.left * cell.width - (divider.vertical ? 4 : 0),
           top: divider.top * cell.height - (divider.vertical ? 0 : 4),
           width: divider.vertical ? 8 : divider.length * cell.width,
           height: divider.vertical ? divider.length * cell.height : 8 }} />
-      {interactive && !preview && <div className="view-divider-hint" aria-hidden="true"
+      {(interactive || control_hint) && !preview && <div className="view-divider-hint" aria-hidden="true"
         style={{ left: `clamp(min(126px, 50%), ${center_x}px, 100% - 126px)`,
           top: `clamp(min(38px, 50%), ${center_y - 42}px, 100% - 38px)` }}>
         <strong>{sizes}</strong>

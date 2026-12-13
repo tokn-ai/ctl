@@ -222,6 +222,7 @@
   "layout.dim_inactive_panes": "Dim inactive panes",
   "layout.text_size_px": "{size} px",
   "layout.take": "Take resize control",
+  "layout.take_instruction": "Layout → Take resize control",
   "layout.take_hint": "Take shared view resize control for pane sizing and zoom",
   "layout.unavailable": "Unavailable",
   "layout.waiting": "Waiting for control",

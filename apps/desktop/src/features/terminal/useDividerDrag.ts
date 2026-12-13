@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import type { SessionSummary, SessionView } from "../../lib/types";
-import { message, type DisplayText } from "../i18n/messages";
+import type { DisplayText } from "../i18n/messages";
 import { localizedErrorText } from "../../lib/errors";
-import { resizeSessionDivider, sessionLayoutOwned, subscribeLayoutOwners, suspendSessionViewportResize } from "../attachment/componentActions";
+import { resizeSessionDivider, sessionLayoutOwned, suspendSessionViewportResize } from "../attachment/componentActions";
+import { useResizeControl } from "../attachment/useResizeControl";
 import { sessionKey } from "../targets/targets";
 import { balancedDividerPosition, dividerPosition, layoutTopology, type ViewDivider } from "./viewLayout";
 
@@ -56,7 +57,7 @@ export function useDividerDrag(options: Options) {
   // needs its exact acknowledgement before another gesture can use its view.
   const in_flight = useRef<Drag | null>(null);
   const [preview, setPreview] = useState<{ path: string; position: number } | null>(null);
-  const owned = useSyncExternalStore(subscribeLayoutOwners, () => sessionLayoutOwned(options.session), () => false);
+  const resize_control = useResizeControl(options.session, null);
   const identity = signature(options);
 
   function release(worker: Drag) {
@@ -91,8 +92,8 @@ export function useDividerDrag(options: Options) {
   cancel_ref.current = cancel;
 
   useEffect(() => {
-    if (drag.current && (drag.current.signature !== identity || !owned)) cancel_ref.current();
-  }, [identity, owned]);
+    if (drag.current && (drag.current.signature !== identity || resize_control !== "owned")) cancel_ref.current();
+  }, [identity, resize_control]);
   useEffect(() => {
     const blur = () => cancel_ref.current();
     const escape = (event: globalThis.KeyboardEvent) => {
@@ -154,7 +155,7 @@ export function useDividerDrag(options: Options) {
     // newer synchronous view can guard ACKs, but cannot reinterpret this handle.
     const rendered = latest.current.view;
     if (rendered?.view_id !== view.view_id || rendered.revision !== view.revision) return null;
-    if (!sessionLayoutOwned(session)) { latest.current.on_error(message("pane.resize_control_required")); return null; }
+    if (!sessionLayoutOwned(session)) return null;
     const position = dividerPosition(divider);
     const worker: Drag = {
       divider, baseline: view, session, signature: signature(latest.current), element,
@@ -221,10 +222,11 @@ export function useDividerDrag(options: Options) {
       },
       onPointerDown: (event: PointerEvent<HTMLElement>) => {
         if (event.button !== 0 || event.isPrimary === false) return;
-        const worker = begin(divider, event.currentTarget);
-        if (!worker) return;
+        // An inactive divider must not pull focus away from the shell.
         event.preventDefault();
         event.stopPropagation();
+        const worker = begin(divider, event.currentTarget);
+        if (!worker) return;
         worker.pointer_id = event.pointerId;
         worker.coordinate = divider.vertical ? event.clientX : event.clientY;
         try { event.currentTarget.setPointerCapture(event.pointerId); }
@@ -271,5 +273,5 @@ export function useDividerDrag(options: Options) {
       },
     };
   }
-  return { handlers, preview, owned };
+  return { handlers, preview, resize_control };
 }

@@ -11,6 +11,11 @@ export function useResizeControl(session: SessionSummary | null, fallback: Lease
   }, () => "unavailable");
 }
 
+export function resizeControlHint(status: ResizeControlStatus) {
+  if (status === "available") return "layout.take_instruction";
+  if (status === "held_elsewhere") return "command.resize_held";
+}
+
 export function useResizeWithWindow(session: SessionSummary | null, fallback: boolean): boolean {
   return useSyncExternalStore(subscribeLayoutOwners, () => sessionResizeWithWindow(session) ?? fallback, () => false);
 }

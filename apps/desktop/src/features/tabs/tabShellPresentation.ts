@@ -51,5 +51,5 @@ export function tabShellPresentation({
   } : null;
   const status_shell = active_pane ? active_pane.shell_state ?? active_pane.exited_shell ?? null : attached_key ? shell_state : null;
   return { attached_key, directory, active_shell_state, displayed_sessions, displayed_tabs,
-    status_shell, has_focused_pane: !!active_pane, secondary: active_pane?.secondary };
+    status_shell, has_focused_pane: !!active_pane, focused_exit: !!active_pane?.exited_shell, secondary: active_pane?.secondary };
 }

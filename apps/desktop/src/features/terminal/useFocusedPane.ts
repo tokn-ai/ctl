@@ -12,7 +12,7 @@ export interface FocusedPane {
   terminal_id?: string;
   // A selected pane without shell integration must not borrow a sibling's title.
   shell_state: ShellStateSummary | null;
-  // Display-only. A retained screen cannot supply a live command or launch folder.
+  // The last folder can be reviewed, but never used for immediate creation.
   exited_shell?: ShellStateSummary;
   // Primary status already comes from the workspace attachment.
   secondary?: PaneStatus;

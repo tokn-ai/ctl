@@ -1511,7 +1511,7 @@ function TerminalWorkbench() {
   const canvas_size = session_layouts.canvasSize(observed_session);
   const {
     attached_key: attachedSessionKey,
-    directory, status_shell, has_focused_pane, secondary,
+    directory, status_shell, has_focused_pane, focused_exit, secondary,
     active_shell_state: activeShellState,
     displayed_sessions: displayedSessionShellStates,
     displayed_tabs: displayedTabShellStates,
@@ -1555,7 +1555,7 @@ function TerminalWorkbench() {
   function folderForSession(session: SessionSummary) {
     const key = sessionKey(session);
     const focused = shell_visible && key === activeTabKey;
-    const exited = focused && (secondary?.phase ?? attachment.state.phase) === "ended";
+    const exited = focused && (focused_exit || (secondary?.phase ?? attachment.state.phase) === "ended");
     // A retained split can supply its own last path, never its sibling's.
     if (focused && (!has_focused_pane || (!exited && new_tab_source?.session_key !== key))) return null;
     const shell = focused ? status_shell
@@ -1564,7 +1564,7 @@ function TerminalWorkbench() {
     const folder = sessionFolder(session, shell, managed_session_ids);
     if (!folder) return null;
     const ended = exited || sessionHasEnded(session);
-    return { ...folder, ended, launchable: !ended && canLaunchInFolder(session.target) };
+    return { ...folder, ended, can_review: canLaunchInFolder(session.target) };
   }
 
   function tabLaunchSource(): TabLaunchSource | null {
@@ -1582,7 +1582,8 @@ function TerminalWorkbench() {
     // A transient gap while switching live panes must not offer a cached path.
     if (!saved_tab || utility_page) return null;
     const folder = folderForSession(saved_tab);
-    if (!folder?.launchable) return null;
+    // Ended sessions only offer their path through an explicit review action.
+    if (!folder?.can_review || folder.ended) return null;
     return {
       kind: "saved", display: folder.display, session_key: sessionKey(saved_tab),
       host: targetLabel(saved_tab.target, locale),
@@ -1597,15 +1598,16 @@ function TerminalWorkbench() {
     const session_key = sessionKey(session);
     const actions: MenuAction[] = [];
     const busy = closingSessionKeys.has(session_key) || closingTabKeys.has(session_key);
-    if (folder.launchable) actions.push({
-      title: t("new_shell.in_folder"), icon: "folder", directory: folder.display, tooltip: folder.cwd,
+    if (folder.can_review) actions.push({
+      title: t(folder.ended ? "new_shell.in_last_folder" : "new_shell.in_folder"),
+      icon: "folder", directory: folder.display, tooltip: folder.cwd,
       disabled: creating || busy,
       run: () => executeCommandById(COMMAND_IDS.newShell, { session_key }),
     });
     // Copying a known path never requires an available connection method.
     actions.push({
       title: t(folder.ended ? "status.copy_last_folder" : "status.copy_folder"), icon: "copy", tooltip: folder.cwd,
-      directory: folder.launchable ? undefined : folder.display, disabled: busy,
+      directory: folder.can_review ? undefined : folder.display, disabled: busy,
       description: folder.cwd,
       run: () => void folder_copy.copy({ name: session_key, raw: folder.cwd }),
     });
@@ -1647,7 +1649,7 @@ function TerminalWorkbench() {
       newShellOpen,
       sessionDirectory: (session) => {
         const folder = folderForSession(session);
-        return folder?.launchable ? folder.cwd : undefined;
+        return folder?.can_review ? folder.cwd : undefined;
       },
       pendingCloseSessionKey: confirmation?.action === "terminate" ? confirmation.session_key : null,
       closingSessionKeys,
@@ -2752,6 +2754,7 @@ function TerminalWorkbench() {
                     is_connected={hostConnections.isConnected}
                     connectable_host_keys={connectableHostKeys}
                     directory={directoryField(activeShellState, locale, sessionHasEnded(saved_tab))}
+                    can_review_folder={!!folderForSession(saved_tab)?.can_review}
                     dispatcher={dispatcher}
                   />
                 ) : show_start ? (
@@ -2936,7 +2939,7 @@ function TerminalWorkbench() {
           />
         ) : new_shell ? (
           <NewShellFlow
-            initial_target_key={new_shell.target && targetKey(new_shell.target)}
+            initial_target={new_shell.target}
             initial_directory={new_shell.directory}
             folders={folder_sources}
             targets={connectionTargets}

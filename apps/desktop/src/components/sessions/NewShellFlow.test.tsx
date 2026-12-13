@@ -82,7 +82,7 @@ function setup(overrides: Partial<Parameters<typeof NewShellFlow>[0]> = {}) {
 
 describe("new-shell quick-input flow", () => {
   it("starts at the directory prompt for a host shortcut without creating early", async () => {
-    const { create, user } = setup({ initial_target_key: "local" });
+    const { create, user } = setup({ initial_target: local });
     expect(screen.queryByRole("option", { name: "Local" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Show session folders" })).toBeNull();
     expect(document.activeElement).toBe(screen.getByLabelText("Working directory"));
@@ -93,7 +93,7 @@ describe("new-shell quick-input flow", () => {
   });
 
   it("wraps the directory visually but submits one path with a deliberate Enter", async () => {
-    const { user, create } = setup({ initial_target_key: "local" });
+    const { user, create } = setup({ initial_target: local });
     const field = screen.getByRole("textbox", { name: "Working directory" });
     expect(field.getAttribute("aria-multiline")).toBe("false");
     const path = "/project/" + "folder/".repeat(16) + "release files";
@@ -109,7 +109,7 @@ describe("new-shell quick-input flow", () => {
 
   it("opens a saved remote folder for review and cancels without contacting the host", async () => {
     const { create, verify, close, user } = setup({
-      initial_target_key: "host:remote-id", initial_directory: "/work/Build  files", folders: recentFolders(),
+      initial_target: remote, initial_directory: "/work/Build  files", folders: recentFolders(),
     });
     expect(screen.getByRole("dialog", { name: "New shell on remote" })).toBeTruthy();
     const field = screen.getByLabelText("Working directory");
@@ -125,7 +125,7 @@ describe("new-shell quick-input flow", () => {
   it("shows a chosen path once and reopens alternatives without erasing the draft", async () => {
     const original = "/work/Release notes";
     const { user, create } = setup({
-      initial_target_key: "local", initial_directory: original, folders: recentFolders(),
+      initial_target: local, initial_directory: original, folders: recentFolders(),
     });
     const field = screen.getByRole("textbox", { name: "Working directory" });
     expect(field.hasAttribute("aria-controls")).toBe(false);
@@ -151,7 +151,7 @@ describe("new-shell quick-input flow", () => {
   it("browses by pointer without replacing the exact chosen path or submitting on Escape", async () => {
     const original = "/work/Release notes ";
     const { user, create, close } = setup({
-      initial_target_key: "local", initial_directory: original, folders: recentFolders(),
+      initial_target: local, initial_directory: original, folders: recentFolders(),
     });
     const field = screen.getByLabelText("Working directory");
     const toggle = screen.getByRole("button", { name: "Show session folders" });
@@ -172,7 +172,7 @@ describe("new-shell quick-input flow", () => {
   });
 
   it("can browse from an edited remote path with no matches and close the list without contacting SSH", async () => {
-    const { user, create, verify, close } = setup({ initial_target_key: "host:remote-id", folders: recentFolders() });
+    const { user, create, verify, close } = setup({ initial_target: remote, folders: recentFolders() });
     const field = screen.getByLabelText("Working directory");
     await user.keyboard("/work/unlisted");
     const show = () => user.click(screen.getByRole("button", { name: "Show session folders" }));
@@ -199,7 +199,7 @@ describe("new-shell quick-input flow", () => {
     { key: "ArrowDown", name: /Editor/, path: "/work/Release notes" },
     { key: "ArrowUp", name: /Logs/, path: "/work/Archive" },
   ])("uses $key to browse all folders from an unmatched path before accepting a choice", async ({ key, name, path }) => {
-    const { user, create } = setup({ initial_target_key: "local", folders: recentFolders() });
+    const { user, create } = setup({ initial_target: local, folders: recentFolders() });
     const field = screen.getByLabelText("Working directory");
     await user.keyboard("/work/unlisted");
     expect(screen.queryByRole("listbox")).toBeNull();
@@ -217,7 +217,7 @@ describe("new-shell quick-input flow", () => {
   });
 
   it("keeps the remote draft when escaping from alternatives and leaves modified and composing arrows alone", async () => {
-    const { user, create, verify, close } = setup({ initial_target_key: "host:remote-id", folders: recentFolders() });
+    const { user, create, verify, close } = setup({ initial_target: remote, folders: recentFolders() });
     const field = screen.getByLabelText("Working directory");
     await user.keyboard("/work/unlisted");
     expect(fireEvent.keyDown(field, { key: "ArrowUp", shiftKey: true })).toBe(true);
@@ -236,7 +236,7 @@ describe("new-shell quick-input flow", () => {
   });
 
   it("leaves arrow keys to the editor when the host has no session folders", () => {
-    setup({ initial_target_key: "local" });
+    setup({ initial_target: local });
     const field = screen.getByLabelText("Working directory");
     expect(fireEvent.keyDown(field, { key: "ArrowDown" })).toBe(true);
     expect(fireEvent.keyDown(field, { key: "ArrowUp" })).toBe(true);
@@ -245,7 +245,7 @@ describe("new-shell quick-input flow", () => {
 
   it("makes the Escape button dismiss the alternatives just like its shortcut", async () => {
     const { user, create, close } = setup({
-      initial_target_key: "local", initial_directory: "/work", folders: recentFolders(),
+      initial_target: local, initial_directory: "/work", folders: recentFolders(),
     });
     await user.keyboard("{ArrowDown}");
     await user.click(screen.getByRole("button", { name: "Cancel quick input" }));
@@ -261,7 +261,7 @@ describe("new-shell quick-input flow", () => {
     const folders = recentFolders();
     const editor = sessionKey(folders.sessions[0]);
     folders.shell_states.set(sessionKey(folders.sessions[1]), folders.shell_states.get(editor)!);
-    const { user, create } = setup({ initial_target_key: "local", folders: {
+    const { user, create } = setup({ initial_target: local, folders: {
       ...folders, active_key: editor, current_folder: { target: local, cwd: "/work/Release notes" },
     } });
     const row = screen.getByRole("option", { name: /Current · Editor \+1/, selected: false });
@@ -275,7 +275,7 @@ describe("new-shell quick-input flow", () => {
   it("leaves identical paths on different hosts and replacement environments unmarked", () => {
     const folders = recentFolders();
     const current_folder = { target: { ...remote, remote_info: remoteInfo }, cwd: "/work/Build  files" };
-    const { view, props } = setup({ initial_target_key: "host:remote-id", folders: { ...folders, current_folder },
+    const { view, props } = setup({ initial_target: remote, folders: { ...folders, current_folder },
       targets: [current_folder.target] });
     expect(screen.getByRole("option", { name: /Current/ })).toBeTruthy();
     for (const target of [{ ...remote, host_id: "other" }, { ...remote, remote_info: { ...remoteInfo, remote_id: "other" } }]) {
@@ -289,7 +289,7 @@ describe("new-shell quick-input flow", () => {
 
   it("keeps an edited initial folder with its host through Change host", async () => {
     const { user, create, close } = setup({
-      initial_target_key: "host:remote-id", initial_directory: "/work/Build  files",
+      initial_target: remote, initial_directory: "/work/Build  files",
     });
     const changeHost = () => user.click(screen.getByRole("button", { name: "Change host" }));
     await user.keyboard("{End}/draft");
@@ -306,10 +306,20 @@ describe("new-shell quick-input flow", () => {
     expect(create).toHaveBeenCalledExactlyOnceWith(remote, "/work/Build  files/draft");
   });
 
+  it("does not seed a replacement host if its identity changed before the dialog opened", () => {
+    const { create } = setup({
+      initial_target: { ...remote, remote_info: remoteInfo }, initial_directory: "/work/project",
+      targets: [{ ...remote, remote_info: { ...remoteInfo, remote_id: "replacement" } }],
+    });
+    expect(screen.getByLabelText("Working directory")).toHaveProperty("value", "");
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("never reuses the initial directory for a different environment with the same host ID", () => {
     const original = { ...remote, remote_info: remoteInfo };
     const { create, view, props } = setup({
-      initial_target_key: "host:remote-id", initial_directory: "/work/project", targets: [original],
+      initial_target: original, initial_directory: "/work/project", targets: [original],
     });
     expect(screen.getByLabelText("Working directory")).toHaveProperty("value", "/work/project");
     const replacement = { ...original, remote_info: { ...remoteInfo, remote_id: "replacement" } };
@@ -321,7 +331,7 @@ describe("new-shell quick-input flow", () => {
 
   it("preserves the exact initial folder on submit and offers a correction after failure", async () => {
     const directory = "/work/Release notes ";
-    const { create, user, close } = setup({ initial_target_key: "local", initial_directory: directory });
+    const { create, user, close } = setup({ initial_target: local, initial_directory: directory });
     create.mockRejectedValueOnce({ message: "Directory does not exist" });
     await user.keyboard("{Enter}");
     expect((await screen.findByRole("alert")).textContent).toBe("Directory does not exist");
@@ -334,7 +344,7 @@ describe("new-shell quick-input flow", () => {
   });
 
   it("returns to the shortcut host without probing it until directory submission", async () => {
-    const { create, user } = setup({ initial_target_key: "host:remote-id" });
+    const { create, user } = setup({ initial_target: remote });
     expect(screen.getByRole("dialog", { name: "New shell on remote" })).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByLabelText("Working directory"));
     expect(screen.queryByRole("option", { name: "Local" })).toBeNull();
@@ -362,7 +372,7 @@ describe("new-shell quick-input flow", () => {
   });
 
   it("filters by session and folder, then fills the editable raw path before Enter creates", async () => {
-    const { user, create } = setup({ folders: recentFolders(), initial_target_key: "local" });
+    const { user, create } = setup({ folders: recentFolders(), initial_target: local });
     const field = screen.getByRole("textbox", { name: "Working directory" });
     expect(screen.getAllByRole("option")).toHaveLength(2);
     await user.type(field, "eDit  NoTeS");
@@ -380,7 +390,7 @@ describe("new-shell quick-input flow", () => {
   });
 
   it("fills a remote folder on click and verifies SSH only after Create shell", async () => {
-    const { user, create, verify, close } = setup({ folders: recentFolders(), initial_target_key: "host:remote-id" });
+    const { user, create, verify, close } = setup({ folders: recentFolders(), initial_target: remote });
     const field = screen.getByRole("textbox", { name: "Working directory" });
     await user.click(screen.getByRole("option", { name: /Builder/ }));
     expect(document.activeElement).toBe(field);
@@ -398,7 +408,7 @@ describe("new-shell quick-input flow", () => {
   });
 
   it.each(["", "~/Release"])("submits an unselected draft %j even with matching suggestions", async (draft) => {
-    const { user, create } = setup({ folders: recentFolders(), initial_target_key: "local" });
+    const { user, create } = setup({ folders: recentFolders(), initial_target: local });
     if (draft) await user.keyboard(draft);
     expect(screen.getByRole("option", { name: /Editor/ })).toBeTruthy();
     await user.keyboard("{Enter}");
@@ -406,7 +416,7 @@ describe("new-shell quick-input flow", () => {
   });
 
   it("does not submit the text filter if its highlighted folder disappears", async () => {
-    const { user, create, props, view } = setup({ folders: recentFolders(), initial_target_key: "local" });
+    const { user, create, props, view } = setup({ folders: recentFolders(), initial_target: local });
     await user.keyboard("notes{ArrowDown}");
     view.rerender(<StrictMode><NewShellFlow {...props} folders={{ sessions: [], shell_states: new Map() }} /></StrictMode>);
     await user.keyboard("{Enter}");
@@ -418,14 +428,14 @@ describe("new-shell quick-input flow", () => {
     const folders = recentFolders();
     const shell = folders.shell_states.get(sessionKey(folders.sessions[0]))!;
     shell.cwd = "/work/Release notes ";
-    const { user, create } = setup({ folders, initial_target_key: "local" });
+    const { user, create } = setup({ folders, initial_target: local });
     await user.click(screen.getByRole("option", { name: /Editor/ }));
     await user.keyboard("{Enter}");
     expect(create).toHaveBeenCalledExactlyOnceWith(local, "/work/Release notes ");
   });
 
   it("keeps directory drafts separate when going back and switching hosts", async () => {
-    const { user, create } = setup({ folders: recentFolders(), initial_target_key: "local" });
+    const { user, create } = setup({ folders: recentFolders(), initial_target: local });
     const back = () => user.click(screen.getByRole("button", { name: "Change host" }));
     await user.click(screen.getByRole("option", { name: /Editor/ }));
     await back();
@@ -637,7 +647,7 @@ describe("new-shell quick-input flow", () => {
 
   it("keeps the submitted folder tied to its original environment while choosing a method", async () => {
     const { create, verify, close, view, props, user } = setup({
-      initial_target_key: "host:remote-id", initial_directory: "/work/project",
+      initial_target: { ...remote, remote_info: remoteInfo }, initial_directory: "/work/project",
       targets: [{ ...remote, remote_info: remoteInfo }], hosts: [{ ...host, remote_info: remoteInfo }],
     });
     await user.keyboard("{Enter}");

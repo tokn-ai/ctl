@@ -237,6 +237,7 @@
   "new_shell.hide_folders": "Hide session folders",
   "new_shell.home_directory": "home directory",
   "new_shell.in_folder": "New shell in this folder…",
+  "new_shell.in_last_folder": "New shell in last folder…",
   "new_shell.in_progress": "New shell — creating",
   "new_shell.in_progress_hint": "Creation has started and cannot be cancelled. Please wait for the result before trying again.",
   "new_shell.local": "Local",

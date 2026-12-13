@@ -17,7 +17,7 @@ import type { ConnectionTarget, HostConnectionChange, RemoteIdentity, WorkspaceH
 interface NewShellFlowProps {
   targets: readonly ConnectionTarget[];
   folders?: ShellFolderSources;
-  initial_target_key?: string;
+  initial_target?: ConnectionTarget;
   initial_directory?: string;
   hosts?: readonly WorkspaceHost[];
   gateways?: readonly WorkspaceSshGateway[];
@@ -43,7 +43,7 @@ type ShellStep =
 export function NewShellFlow({
   targets,
   folders,
-  initial_target_key,
+  initial_target,
   initial_directory,
   hosts,
   gateways,
@@ -54,8 +54,8 @@ export function NewShellFlow({
   onClose,
 }: NewShellFlowProps) {
   const { t, locale, formatText } = useLocale();
-  const [step, setStep] = useState<ShellStep>(() => initial_target_key
-    ? { kind: "directory", choice: { target_key: initial_target_key, query: "" } }
+  const [step, setStep] = useState<ShellStep>(() => initial_target
+    ? { kind: "directory", choice: { target_key: targetKey(initial_target), query: "" } }
     : { kind: "host" });
   // Local is always first, regardless of the active tab or stored host order.
   const choices = [
@@ -68,8 +68,9 @@ export function NewShellFlow({
 
   const [drafts, setDrafts] = useState(() => {
     const initial = new Map<string, DirectoryDraft>();
-    if (target && initial_directory) {
-      initial.set(directoryDraftKey(target), { value: initial_directory, from_folder: true });
+    // The host list can change between the menu action and the dialog mounting.
+    if (initial_target && initial_directory) {
+      initial.set(directoryDraftKey(initial_target), { value: initial_directory, from_folder: true });
     }
     return initial;
   });

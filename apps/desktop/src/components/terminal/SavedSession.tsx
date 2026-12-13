@@ -19,6 +19,7 @@ interface SavedSessionProps {
   is_connected(target: ConnectionTarget): boolean;
   connectable_host_keys: ReadonlySet<string>;
   directory: StatusField | null;
+  can_review_folder: boolean;
   on_return_to_tab(): void;
   dispatcher: CommandDispatcher;
 }
@@ -36,7 +37,8 @@ function SavedFolder({ directory }: { directory: StatusField }) {
 }
 
 export function SavedSession({
-  session, host, manually_disconnected, is_connected, connectable_host_keys, directory, on_return_to_tab, dispatcher,
+  session, host, manually_disconnected, is_connected, connectable_host_keys, directory, can_review_folder,
+  on_return_to_tab, dispatcher,
 }: SavedSessionProps) {
   const { locale, t } = useLocale();
   useSyncExternalStore(dispatcher.subscribe, dispatcher.snapshot);
@@ -99,6 +101,10 @@ export function SavedSession({
             onClick={activate}>
             <Icon name={close ? "close" : "plug"} />{primary.label}
           </button>
+          {ended && can_review_folder && <button type="button" disabled={!dispatcher.canExecute(COMMAND_IDS.newShell, session_args)}
+            onClick={() => dispatcher.execute(COMMAND_IDS.newShell, session_args)}>
+            <Icon name="folder" />{t("new_shell.in_last_folder")}
+          </button>}
           {connected && multiple && <button type="button" disabled={!dispatcher.canExecute(connect_host.command, host_args)}
             onClick={() => dispatcher.execute(connect_host.command, host_args)}>
             {connect_host.label}

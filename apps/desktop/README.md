@@ -936,7 +936,10 @@ ends the session for everyone. Other panes in a split keep running.
 The prompt closes if the target or layout changes. Escape returns to the pane.
 When a session exits or the host reports it missing, use **Copy last known
 folder path** on the saved session, sidebar row, or tab to recover its path
-without connecting. The menu also offers **Close tab** if it is open and
+without connecting. Choose **New shell in last folder…** to review the path
+and host before starting a fresh shell in a separate tab. This requires a
+full path and a matching host identity for SSH. It leaves the old entry in
+place and does not replay the last command. The menu also offers **Close tab** if it is open and
 **Remove from workspace** to clear the saved entry. An abbreviated folder
 label alone cannot be copied or used to start a shell.
 A connection failure alone does not mean the session has ended.

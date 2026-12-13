@@ -5361,6 +5361,29 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.reconnect).not.toHaveBeenCalled();
   });
 
+  it("reviews a retained pane's own folder before starting a fresh shell in a separate tab", async () => {
+    const { saved } = newTabWorkspace();
+    saved.document.sessions[1].last_known_cwd = "/old";
+    Object.assign(attachment.state, { phase: "ended", message: "Process exited" });
+    api.createSession.mockResolvedValue(newSession());
+    render(<TerminalPage />);
+    const tab = await screen.findByRole("tab", { name: "source on local", selected: true });
+    fireEvent.contextMenu(tab);
+    fireEvent.click(screen.getByRole("menuitem", { name: "New shell in last folder…" }));
+    const dialog = within(screen.getByRole("dialog", { name: "New shell on Local" }));
+    const directory = dialog.getByLabelText("Working directory");
+    expect(directory).toHaveProperty("value", "/source");
+    expect(api.createSession).not.toHaveBeenCalled();
+    fireEvent.change(directory, { target: { value: "/source/docs" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Create shell" }));
+    await screen.findByRole("tab", { name: "created-shell on local", selected: true });
+    expect(screen.getByRole("tab", { name: "source on local" })).toBeTruthy();
+    expect(api.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      target: { kind: "local" }, working_directory: "/source/docs",
+    }));
+    expect(attachment.reconnect).not.toHaveBeenCalled();
+  });
+
   async function inspectEndedSession(status: "missing" | "exited", cwd: string | null) {
     const hosts = hostSnapshot();
     hosts.document.hosts[0].remote_info = remoteInfo;
@@ -5416,11 +5439,33 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.detach).not.toHaveBeenCalled();
   });
 
+  it.each(["missing", "exited"] as const)("reviews a %s session's folder without connecting or changing the active tab", async (status) => {
+    const user = userEvent.setup();
+    const card = await inspectEndedSession(status, "/work/Release notes");
+    const tab = screen.getByRole("tab", { selected: true });
+    const name = "New shell in last folder…";
+    const review = card.getByRole("button", { name });
+    await user.click(review);
+    expect(screen.getByLabelText("Working directory")).toHaveProperty("value", status === "missing" ? "/work" : "/work/Release notes");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(review));
+    chooseSessionAction("remembered", name);
+    expect(screen.getByLabelText("Working directory")).toHaveProperty("value", status === "missing" ? "/work" : "/work/Release notes");
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("tab", { selected: true })).toBe(tab);
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(attachment.reconnect).not.toHaveBeenCalled();
+  });
+
   it("does not copy a stale path after an exited shell reports only a folder label", async () => {
     const card = await inspectEndedSession("exited", null);
     expect(card.getByText("~/Release notes")).toBeTruthy();
     expect(card.queryByRole("button", { name: /Copy .*folder path/ })).toBeNull();
+    expect(card.queryByRole("button", { name: "New shell in last folder…" })).toBeNull();
     fireEvent.contextMenu(screen.getByRole("tab", { selected: true }));
+    expect(screen.queryByRole("menuitem", { name: "New shell in last folder…" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: /Copy .*folder path/ })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "New shell in this folder…" })).toBeNull();
   });

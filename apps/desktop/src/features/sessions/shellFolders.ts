@@ -31,7 +31,7 @@ export function sameShellHost(left: ConnectionTarget, right: ConnectionTarget) {
   return !left.remote_info || !right.remote_info || left.remote_info.remote_id === right.remote_info.remote_id;
 }
 
-/** The last path can still be copied after exit. Launches also require a usable session. */
+/** A final path can still be copied or reviewed after exit. */
 export function sessionFolder(session: SessionSummary, shell: ShellStateSummary | null | undefined,
   managed_ids?: ReadonlySet<string>) {
   if (session.target.kind === "local" && managed_ids?.has(session.session_id)) return null;

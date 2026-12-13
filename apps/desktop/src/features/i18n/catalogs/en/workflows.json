@@ -164,7 +164,7 @@
   "tasks.optional_name": "Optional: command-folder-random word",
   "tasks.output": "Output",
   "tasks.output_label": "Task output",
-  "tasks.output_retention": "Latest 512K characters in this view · Output resets for each run",
+  "tasks.output_retention": "Last 512K characters · View resets each run",
   "tasks.project": "Project",
   "tasks.project_folder": "Project folder",
   "tasks.project_scope": "Project · {path}",

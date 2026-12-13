@@ -41,6 +41,9 @@ export function TaskOutput({ task }: { task: ManagedTask }) {
       {logs.lines.length ? logs.lines.map((line, index) => <span className={line.stream} key={index}>{line.text}</span>)
         : <span className="task-output-empty">{t(task.active_run || task.last_run ? "tasks.wait_output" : "tasks.start_output_hint")}</span>}
     </pre>
-    <footer className="task-log-footer">stdout <span>·</span> <b>stderr</b> <span>·</span>{t("tasks.output_retention")}</footer>
+    <footer className="task-log-footer">
+      <span className="task-log-streams">stdout · <b>stderr</b></span>
+      <span>{t("tasks.output_retention")}</span>
+    </footer>
   </>;
 }

@@ -363,9 +363,10 @@
   min-height: 0;
   flex: 1;
   flex-direction: column;
+  overflow: auto;
 }
 .task-detail.interactive {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
 }
 .task-detail-header {
   display: flex;
@@ -424,7 +425,8 @@
 }
 .task-log-toolbar {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
   align-items: center;
   font-size: 12px;
   padding: 6px 24px;
@@ -477,13 +479,33 @@
   padding: 20px 24px;
 }
 .task-log-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  justify-content: space-between;
+  text-wrap: pretty;
   border-top: 1px solid var(--border);
   color: var(--muted);
   padding: 8px 24px;
   font-size: 11px;
 }
-.task-log-footer span {
-  margin: 0 8px;
+.task-log-streams {
+  white-space: nowrap;
+}
+.task-detail > .task-confirm {
+  margin-top: 0;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+}
+.task-detail > .task-confirm p {
+  margin: 0 0 8px;
+  text-wrap: balance;
+}
+/* Leave room for the prompt and stream legend while keeping two lines of
+   output visible. Shorter windows can scroll the whole detail panel. */
+.task-confirm ~ .task-log-output {
+  min-height: calc(2lh + 16px);
+  padding-block: 8px;
 }
 .task-terminal-caption {
   font-size: 11px;

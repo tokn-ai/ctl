@@ -164,7 +164,7 @@
   "tasks.optional_name": "可选：命令-文件夹-随机词",
   "tasks.output": "输出",
   "tasks.output_label": "任务输出",
-  "tasks.output_retention": "此视图保留最近 512K 字符 · 每次运行会清空输出",
+  "tasks.output_retention": "最近 512K 个字符 · 每次运行时清空视图",
   "tasks.project": "项目",
   "tasks.project_folder": "项目文件夹",
   "tasks.project_scope": "项目 · {path}",

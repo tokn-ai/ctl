@@ -49,11 +49,13 @@ function TaskRunInfo({ model, task }: { model: TaskWorkspace; task: ManagedTask 
   return <>
     <div className="task-run-meta">
       <span>{time}</span>
-      <button type="button" onClick={() => void model.saveAsDefinition(task)}>{t("tasks.save_as_definition")}</button>
-      {!task.active_run && <button type="button" ref={trigger} disabled={model.busy}
-        aria-expanded={confirming} onClick={() => setConfirming(!confirming)}>
-        {t("tasks.remove_task")}
-      </button>}
+      <div className="task-detail-actions">
+        <button type="button" onClick={() => void model.saveAsDefinition(task)}>{t("tasks.save_as_definition")}</button>
+        {!task.active_run && <button type="button" ref={trigger} disabled={model.busy}
+          aria-expanded={confirming} onClick={() => setConfirming(!confirming)}>
+          {t("tasks.remove_task")}
+        </button>}
+      </div>
     </div>
     {confirming && <div className="task-confirm" role="dialog" aria-label={t("tasks.remove_task_dialog")}
       onKeyDown={(event) => returnOnEscape(event, cancel)}>

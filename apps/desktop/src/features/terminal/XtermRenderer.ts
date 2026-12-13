@@ -137,6 +137,13 @@ export class XtermRenderer {
   historyBytes(): number | null { return this.active?.presenter.historyBytes() ?? null; }
   hasContent(): boolean { return this.active?.presenter.hasContent() ?? false; }
   isFocused(): boolean { return this.active?.container.contains(document.activeElement) ?? false; }
+  copySelection(): boolean {
+    if (!this.active || !this.on_copy_text) return false;
+    const text = this.adapters.get(this.active.container)?.getSelection();
+    if (!text) return false;
+    this.on_copy_text(text);
+    return true;
+  }
   getFindStatus = this.terminalFind.getStatus;
   subscribeFind = this.terminalFind.subscribe;
   getFindSelection(): string {
@@ -210,7 +217,7 @@ export class XtermRenderer {
     private readonly onInput: (data: Uint8Array) => void,
     initialSize: TerminalSize,
     private readonly on_open_link: (url: string) => void = () => {},
-    private readonly on_copy_text: (text: string) => void = () => {},
+    private readonly on_copy_text?: (text: string) => void,
     private readonly on_open_file?: (file: FileLink) => void,
     locale: Locale = "en",
   ) {

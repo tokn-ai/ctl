@@ -820,6 +820,9 @@ for details.
 After a split, focus moves to the new pane when it connects. **Previous pane**
 returns to the original. Typing or moving focus while waiting keeps your
 selection. Splits made by another client leave your focus alone.
+Select terminal text and press **⌘C** on macOS or **Ctrl+Shift+C** on
+Linux and Windows. You can copy from read-only panes and keep copying
+after a process exits. **Ctrl+C** still interrupts a running command.
 Pasting into a read-only pane leaves the selection and scroll position intact.
 Click **Read only** to request input control, then paste again. The app
 does not queue a blocked paste. Popovers close on

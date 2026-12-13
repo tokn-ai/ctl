@@ -1,4 +1,5 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { detectShortcutPlatform, matchesKeybinding } from "../../features/commands/keybindings";
 import { useTerminalTextSize } from "../../features/terminal/TerminalAppearanceContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -19,6 +20,10 @@ const INITIAL_SIZE: TerminalSize = {
   pixel_width: null,
   pixel_height: null,
 };
+
+function inactivePane(target: EventTarget) {
+  return target instanceof Element && target.closest('[hidden], [inert], .view-pane[data-active="false"]');
+}
 
 interface TerminalSurfaceProps {
   phase: ConnectionPhase;
@@ -185,6 +190,19 @@ export function TerminalSurface({
 
   return (
     <div className={`terminal-shell${disconnected ? " terminal-disconnected" : ""}`} onKeyDownCapture={(event) => {
+      if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if (event.code === "KeyC") {
+        const platform = detectShortcutPlatform();
+        const mac = platform === "macos";
+        if (matchesKeybinding(event, { code: "KeyC", primary: true, shift: !mac }, platform)) {
+          // Native Copy needs the retained screen to stay open until the copy event.
+          if (mac || !(event.target instanceof Node) || !containerRef.current?.contains(event.target)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat && interaction_enabled && !inactivePane(event.target)) renderer_ref.current?.copySelection();
+          return;
+        }
+      }
       if (ended_message) {
         if (!on_dismiss || ["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
         event.preventDefault();
@@ -192,8 +210,7 @@ export function TerminalSurface({
         on_dismiss();
         return;
       }
-      if (!disconnected || !interaction_enabled || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey ||
-        event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || !(event.target instanceof Node) ||
+      if (!disconnected || !interaction_enabled || event.metaKey || event.ctrlKey || event.altKey || !(event.target instanceof Node) ||
         !containerRef.current?.contains(event.target)) return;
       const typing = event.key.length === 1;
       const navigation = !event.shiftKey && ["Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(event.key);
@@ -212,8 +229,7 @@ export function TerminalSurface({
           onPasteCapture={(event) => {
             // xterm clears selection and scrolls before it calls onInput.
             // Leave writable paste (including bracketed paste) entirely to xterm.
-            const inactive = event.target instanceof Element &&
-              event.target.closest('[hidden], [inert], .view-pane[data-active="false"]');
+            const inactive = inactivePane(event.target);
             if (live && input_owned && !inactive) return;
             event.preventDefault();
             event.stopPropagation();

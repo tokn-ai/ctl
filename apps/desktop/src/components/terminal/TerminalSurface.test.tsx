@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   input: null as null | ((data: Uint8Array) => void),
   open_link: null as null | ((url: string) => void),
   copy_text: null as null | ((text: string) => void),
+  copy_selection: vi.fn(() => true),
   open_file: null as null | ((file: FileLink) => void),
   preview: vi.fn(),
   open_external_url: vi.fn<(_: string) => Promise<void>>(),
@@ -29,6 +30,7 @@ vi.mock("../../features/terminal/XtermRenderer", () => ({ XtermRenderer: class {
   }
   setLocale() {}
   setFontSize() {}
+  copySelection = mocks.copy_selection;
   dispose = mocks.dispose;
 } }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
@@ -240,6 +242,64 @@ describe("disconnected terminal recovery", () => {
     expect(screen.queryByRole("status")).toBeNull();
     expect(interaction).not.toHaveBeenCalled();
     expect(reconnect).not.toHaveBeenCalled();
+  });
+});
+
+describe("terminal copy shortcuts", () => {
+  const copy = { key: "C", code: "KeyC", ctrlKey: true, shiftKey: true };
+  function pane(platform: string, overrides: Partial<ComponentProps<typeof TerminalSurface>> = {}) {
+    vi.stubGlobal("navigator", { platform });
+    const dismiss = vi.fn(), reconnect = vi.fn(), onInput = vi.fn();
+    const mounted = render(<TerminalSurface phase="attached" hasSession has_cached_content input_owned={false}
+      onReady={vi.fn()} onInput={onInput} on_reconnect_interaction={reconnect} on_dismiss={dismiss} {...overrides} />);
+    const input = document.createElement("textarea");
+    mounted.container.querySelector(".terminal-container")!.append(input);
+    input.focus();
+    const native = vi.fn();
+    input.addEventListener("keydown", native);
+    return { input, native, dismiss, reconnect, onInput };
+  }
+
+  it.each(["Linux", "Win32"])("copies once in a read-only %s pane and leaves Ctrl+C to the shell", (platform) => {
+    const { input, native } = pane(platform);
+    expect(fireEvent.keyDown(input, copy)).toBe(false);
+    fireEvent.keyDown(input, { ...copy, repeat: true });
+    expect(native).not.toHaveBeenCalled();
+    expect(mocks.copy_selection).toHaveBeenCalledOnce();
+    for (const override of [{ shiftKey: false }, { altKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+      expect(fireEvent.keyDown(input, { ...copy, ...override })).toBe(true);
+    }
+    expect(native).toHaveBeenCalledTimes(4);
+    expect(mocks.copy_selection).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { phase: "ended", ended_message: "Process exited" },
+    { phase: "disconnected" },
+  ] as const)("copies retained output without dismissal or reconnect in $phase", (props) => {
+    const { input, dismiss, reconnect, onInput } = pane("Linux", props);
+    expect(fireEvent.keyDown(input, copy)).toBe(false);
+    expect(mocks.copy_selection).toHaveBeenCalledOnce();
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(reconnect).not.toHaveBeenCalled();
+    expect(onInput).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(props.phase === "ended" ? dismiss : reconnect).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the exited screen available to native macOS Copy", () => {
+    const { input, native, dismiss } = pane("MacIntel", { phase: "ended", ended_message: "Process exited" });
+    expect(fireEvent.keyDown(input, { key: "c", code: "KeyC", metaKey: true })).toBe(true);
+    expect(native).toHaveBeenCalledOnce();
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(mocks.copy_selection).not.toHaveBeenCalled();
+  });
+
+  it("ignores a shortcut sent to a hidden terminal", () => {
+    const { input } = pane("Linux");
+    input.parentElement!.hidden = true;
+    expect(fireEvent.keyDown(input, copy)).toBe(false);
+    expect(mocks.copy_selection).not.toHaveBeenCalled();
   });
 });
 

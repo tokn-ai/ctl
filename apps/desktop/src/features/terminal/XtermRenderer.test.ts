@@ -429,6 +429,43 @@ describe("terminal links", () => {
   });
 });
 
+describe("copying a native terminal selection", () => {
+  it("copies multiline text with indentation and keeps the selection", async () => {
+    await renderer.write(encoder.encode("  first\r\nsecond line"), "1", "0");
+    const terminal = activeTerminal();
+    terminal.select(0, 0, terminal.cols + 6);
+
+    expect(renderer.copySelection()).toBe(true);
+    expect(on_copy_text).toHaveBeenCalledExactlyOnceWith("  first\nsecond");
+    expect(terminal.hasSelection()).toBe(true);
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("leaves the clipboard alone when only a background tab has a selection", async () => {
+    const session: SessionSummary = { target: { kind: "local" }, session_id: "one", name: "one",
+      status: "running", terminal_size: size, next_sequence: "0" };
+    renderer.selectSession(session);
+    await renderer.write(encoder.encode("first"), "1", "0");
+    const first = activeTerminal();
+    first.select(0, 0, 5);
+    renderer.selectSession({ ...session, session_id: "two", name: "two" });
+    await renderer.write(encoder.encode("second"), "1", "0");
+
+    expect(first.hasSelection()).toBe(true);
+    expect(renderer.copySelection()).toBe(false);
+    expect(on_copy_text).not.toHaveBeenCalled();
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("reports that copy was unavailable without a clipboard handler", async () => {
+    renderer.dispose();
+    renderer = new XtermRenderer(container, on_input, size);
+    await renderer.write(encoder.encode("selected"), "1", "0");
+    activeTerminal().select(0, 0, 8);
+    expect(renderer.copySelection()).toBe(false);
+  });
+});
+
 describe("modified terminal selection", () => {
   beforeEach(() => {
     // Exercise the Ctrl gesture here; the separate browser-bundle suite covers

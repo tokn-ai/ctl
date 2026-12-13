@@ -18,10 +18,14 @@ export function revealTab(tab: HTMLElement | null) {
 type Edges = "fits" | "start" | "middle" | "end";
 
 const min_tab_width = 140;
+const compact_tab_width = 125;
 const tab_gap = 3;
 
 function tabCapacity(width: number) {
-  return Math.max(1, Math.floor((width + tab_gap) / (min_tab_width + tab_gap)));
+  // A compact pair keeps the neighboring tab directly reachable. Keep the
+  // regular minimum when fitting three or more so folders stay legible.
+  if (width < compact_tab_width * 2 + tab_gap) return 1;
+  return Math.max(2, Math.floor((width + tab_gap) / (min_tab_width + tab_gap)));
 }
 
 function hiddenSelection(list: HTMLElement): -1 | 0 | 1 {
@@ -182,7 +186,7 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
         role="tablist"
         style={{
           ...props.style,
-          "--tab-min-width": `${min_tab_width}px`,
+          "--tab-min-width": `${order.length === 2 ? compact_tab_width : min_tab_width}px`,
           "--tab-gap": `${tab_gap}px`,
           "--tabs-in-view": capacity,
         } as CSSProperties}

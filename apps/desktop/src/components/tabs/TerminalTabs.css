@@ -376,7 +376,9 @@
   font-size: 17px;
 }
 
-@container tab-bar (width < 420px) {
+/* Two regular tabs, their gap, both arrows and the full toolbar need 510px.
+   Trim the four 34px buttons before shortening the neighboring title. */
+@container tab-bar (width < 510px) {
   .terminal-tab-new {
     flex-basis: 28px;
     width: 28px;

@@ -816,15 +816,15 @@ describe("tab reordering", () => {
 
   it("fits whole tabs between arrows and gives the controls back their space at the exact fit", () => {
     const { resized } = observeTabResize();
-    const { list, resize } = renderReorderable(282);
+    const { list, resize } = renderReorderable(252);
     // Three expanded tabs still report a large scroll width when the window grows.
     Object.defineProperty(list, "scrollWidth", { value: 600 });
-    let available = 333;
+    let available = 303;
     Object.defineProperty(list.parentElement!, "clientWidth", { get: () => available });
     resized();
     expect(list.style.getPropertyValue("--tabs-in-view")).toBe("1");
-    available = 334;
-    resize(283);
+    available = 304;
+    resize(253);
     resized();
     expect(list.style.getPropertyValue("--tabs-in-view")).toBe("2");
     available = 425;
@@ -836,6 +836,27 @@ describe("tab reordering", () => {
     resized();
     expect(screen.queryByRole("button", { name: /^Scroll tabs/ })).toBeNull();
     expect(list.hasAttribute("data-overflow")).toBe(false);
+  });
+
+  it("removes the scroll buttons when the last two titles fit as a compact pair", () => {
+    const { resized } = observeTabResize();
+    render(<TerminalTabs tabs={[first, last]} activeSessionKey={sessionKey(first)}
+      attachment_states={new Map()} shellStates={new Map()}
+      on_browse={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()} />);
+    const list = screen.getByRole("tablist");
+    expect(list.style.getPropertyValue("--tab-min-width")).toBe("125px");
+    let available = 252;
+    Object.defineProperty(list.parentElement!, "clientWidth", { get: () => available });
+    Object.defineProperties(list, {
+      clientWidth: { get: () => available - 51 },
+      scrollWidth: { value: 405 },
+    });
+    resized();
+    screen.getByRole("button", { name: "Scroll tabs right" }).focus();
+    available = 253;
+    resized();
+    expect(screen.queryByRole("button", { name: /^Scroll tabs/ })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("tab", { selected: true }));
   });
 
   it("shows the entire next tab in one step when a tab fills the viewport", () => {

@@ -728,6 +728,10 @@ visible. Middle-click a tab or its row in Sessions to close the tab. You can als
 **Close tab** from the right-click menu (**Shift+F10**). Closing a background
 tab leaves the current terminal selected. The session or task keeps running
 and stays in the sidebar. Middle-clicking a row without an open tab does nothing.
+**Close other tabs** keeps the tab you clicked and all pinned tabs.
+**Close tabs to the right** appears when it closes a smaller group.
+Both actions show how many tabs will close. A tab whose history cannot
+be saved stays open for another try.
 Closing a saved or disconnected SSH tab archives the history available on
 this device without starting an SSH login. A connected tab can also request
 the latest history from its daemon.

@@ -241,6 +241,8 @@
   "shell.start_task": "启动任务",
   "shell.stop_task": "停止任务",
   "shell.tab_closed": "标签页已关闭",
+  "shell.closing_tabs": "正在关闭 {count} 个标签页…",
+  "shell.tab_close_failed": "无法关闭 {name}",
   "shell.tab_open_failed": "Shell 已创建，但无法打开标签页",
   "shell.tab_open_failed_detail": "Shell {session} 已创建，但无法打开其标签页。请选择现有会话以重试。{detail}",
   "shell.terminate_confirm": "将关闭此会话的所有窗格并停止其中运行的进程，影响所有客户端。此操作无法撤销。",

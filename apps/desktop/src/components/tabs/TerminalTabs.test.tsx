@@ -434,6 +434,7 @@ describe("WorkspaceTabs session actions", () => {
     screen.getByRole("tab", { name: "shell on Builder" }).focus();
     await user.keyboard("{Shift>}{F10}{/Shift}{End}");
     const close = screen.getByRole("menuitem", { name: "Close tab" });
+    expect(screen.queryByRole("menuitem", { name: "Close other tabs" })).toBeNull();
     expect(close.getAttribute("aria-description")).toBe("Keeps the session in the list");
     expect(document.activeElement).toBe(close);
     expect(close.previousElementSibling?.getAttribute("role")).toBe("separator");
@@ -516,6 +517,72 @@ describe("tab pinning", () => {
     expect(document.activeElement).toBe(background);
     expect(screen.getByRole("tab", { selected: true }).textContent).toContain("shell");
     expect(select).not.toHaveBeenCalled();
+  });
+});
+
+describe("workspace tab group actions", () => {
+  const pinned = session("pinned");
+  const first = session("first");
+  const last = session("last");
+  const task: TaskTab = { kind: "task", host_id: "local", task_id: "build" };
+  const task_key = workspaceTabKey(task);
+  const order = [sessionKey(pinned), sessionKey(first), task_key, sessionKey(last)];
+
+  function renderGroup(pins = [sessionKey(pinned)]) {
+    const close = vi.fn();
+    const other_action = vi.fn();
+    function strip(extra: SessionSummary[] = []) {
+      return <WorkspaceTabs tabs={[pinned, first, last, ...extra]} task_tabs={[task]} hosts={[]} tasks={[]}
+        activeSessionKey={sessionKey(first)} pinned_tab_keys={pins} tab_order={order}
+        attachment_states={new Map()} shellStates={new Map()}
+        sidebar_visible on_toggle_sidebar={vi.fn()} palette_shortcut_label="" switch_tab_shortcut_label="" can_switch_tab
+        on_close_group={close} on_open_task={other_action} on_close_task={other_action}
+        on_browse={other_action} execute_command={other_action} />;
+    }
+    const mounted = render(strip());
+    return { close, other_action, addTab: () => mounted.rerender(strip([session("new")])) };
+  }
+
+  it("scopes a keyboard request to the right of a background task and returns focus to it", async () => {
+    const user = userEvent.setup();
+    const { close, other_action } = renderGroup();
+    const trigger = screen.getByRole("tab", { name: "Saved task on Local" });
+    trigger.focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}{End}");
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Close tab" }));
+    await user.keyboard("{ArrowUp}");
+    const right = screen.getByRole("menuitem", { name: "Close tabs to the right" });
+    expect(document.activeElement).toBe(right);
+    expect(right.getAttribute("aria-description")).toBe("1 tab · Keeps pinned tabs");
+    await user.keyboard("{Enter}");
+    expect(close).toHaveBeenCalledExactlyOnceWith(task_key, "right", [sessionKey(last)]);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(other_action).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original target set when a tab arrives and omits an identical right-side action", () => {
+    const { close, other_action, addTab } = renderGroup();
+    const trigger = screen.getByRole("tab", { name: "first on local" });
+    fireEvent.contextMenu(trigger);
+    addTab();
+    expect(screen.queryByRole("menuitem", { name: "Close tabs to the right" })).toBeNull();
+    const others = screen.getByRole("menuitem", { name: "Close other tabs" });
+    expect(others.getAttribute("aria-description")).toBe("2 tabs · Keeps pinned tabs");
+    fireEvent.click(others);
+    expect(close).toHaveBeenCalledExactlyOnceWith(sessionKey(first), "others", [task_key, sessionKey(last)]);
+    expect(document.activeElement).toBe(trigger);
+    expect(other_action).not.toHaveBeenCalled();
+  });
+
+  it("omits both group actions when all other tabs are pinned", () => {
+    const { close } = renderGroup([sessionKey(pinned), task_key, sessionKey(last)]);
+    const trigger = screen.getByRole("tab", { name: "first on local" });
+    fireEvent.contextMenu(trigger);
+    expect(screen.queryByRole("menuitem", { name: /^Close (other tabs|tabs to the right)$/ })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(document.activeElement).toBe(trigger);
+    expect(close).not.toHaveBeenCalled();
   });
 });
 

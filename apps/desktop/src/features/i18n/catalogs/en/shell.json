@@ -241,6 +241,8 @@
   "shell.start_task": "Start task",
   "shell.stop_task": "Stop task",
   "shell.tab_closed": "Tab closed",
+  "shell.closing_tabs": "Closing {count} tabs…",
+  "shell.tab_close_failed": "Could not close {name}",
   "shell.tab_open_failed": "Shell created; tab could not open",
   "shell.tab_open_failed_detail": "Shell {session} was created, but opening its tab failed. Select the existing session to retry. {detail}",
   "shell.terminate_confirm": "This stops all panes and their running processes for everyone. You can’t undo this action.",

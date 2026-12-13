@@ -10,6 +10,7 @@ import {
 } from "./workspaceModel";
 import {
   captureClosedWorkspaceTab,
+  captureClosedWorkspaceTabs,
   closeWorkspaceTabs,
   nextClosedTab,
   openWorkspaceSessionTab,
@@ -114,6 +115,32 @@ describe("workspace session tab opening", () => {
 });
 
 describe("closed workspace tabs", () => {
+  it("uses the menu tab only when the current selection closes and the menu tab survives", () => {
+    const view = workspace();
+    const [first, build, second, watch, third] = view.tab_order;
+    view.pinned_tab_keys = [first, build];
+    expect(closeWorkspaceTabs(view, [second, watch, third], first).active_tab_key).toBe(first);
+    expect(closeWorkspaceTabs(view, [watch, third], first).active_tab_key).toBe(second);
+    expect(closeWorkspaceTabs(view, [second, third], "gone").active_tab_key).toBe(watch);
+  });
+
+  it("restores a group of tasks and shells in its original order after out-of-order writes", () => {
+    const before = workspace();
+    const [first, build, second, watch, third] = before.tab_order;
+    const closed = new Map([[third, false], [watch, false], [first, true], [build, false]]);
+    const entries = captureClosedWorkspaceTabs(before, closed);
+    expect(entries.map((entry) => entry.tab_key)).toEqual([first, build, watch, third]);
+    expect(entries[0]).toMatchObject({ kind: "session", was_attached: true });
+    let view = closeWorkspaceTabs(before, [...closed.keys()], second);
+    const history = entries.reduce<ClosedWorkspaceTab[]>(rememberClosedWorkspaceTab, []);
+    for (const choice of reopenableTabs(view, history)) {
+      view = choice.kind === "session"
+        ? openWorkspaceSessionTab(view, choice.session, choice.entry.position)
+        : openWorkspaceTaskTab(view, choice.entry.tab, choice.entry.position);
+    }
+    expect(view.tab_order).toEqual(before.tab_order);
+  });
+
   it("skips already reopened tabs, missing sessions and tasks removed from the workspace", () => {
     const before = workspace();
     const history = before.tab_order.map((key) => captureClosedWorkspaceTab(before, key)!);

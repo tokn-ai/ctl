@@ -55,7 +55,7 @@ interface SessionSidebarProps {
   on_retry?(): void;
   creating: boolean;
   closingSessionKeys: ReadonlySet<string>;
-  disconnectingSessionKey: string | null;
+  closingTabKeys: ReadonlySet<string>;
   onRefresh(): void;
   on_archives?(): void;
   onSelect(session: SessionSummary): void;
@@ -102,7 +102,7 @@ export function SessionSidebar({
   on_retry,
   creating,
   closingSessionKeys,
-  disconnectingSessionKey,
+  closingTabKeys,
   onRefresh,
   on_archives,
   onSelect,
@@ -187,7 +187,7 @@ export function SessionSidebar({
       list_ref={list_ref}
       selected_key={selectedSessionKey}
       on_return_to_tab={on_return_to_tab}
-      reveal={selection && selectedSessionKey && selectedSessionKey !== disconnectingSessionKey && !closingSessionKeys.has(selectedSessionKey) ? {
+      reveal={selection && selectedSessionKey && !closingTabKeys.has(selectedSessionKey) && !closingSessionKeys.has(selectedSessionKey) ? {
         clear_filter: selection.filtered_out, expand: expandSelection,
       } : undefined}
       compact={compact}
@@ -224,6 +224,7 @@ export function SessionSidebar({
           </h3>
           {taskSessions.map((task) => {
             const tab_key = sidebarTaskKey(task);
+            const closing = closingTabKeys.has(tab_key);
             // A replacement run must not inherit an open Stop menu.
             return <TaskSessionRow
               key={JSON.stringify([task.task_id, task.active_run?.run_id])}
@@ -234,9 +235,9 @@ export function SessionSidebar({
               unseen={unseen_output_keys?.has(tab_key)}
               query={query}
               active_row={active_row}
-              on_select={onSelectTask}
-              on_close_tab={onCloseTaskTab}
-              on_stop={onStopTask}
+              on_select={closing ? undefined : onSelectTask}
+              on_close_tab={closing ? undefined : onCloseTaskTab}
+              on_stop={closing ? undefined : onStopTask}
             />;
           })}
         </section>
@@ -305,7 +306,7 @@ export function SessionSidebar({
                     selected={identity === selectedSessionKey}
                     unseen_output={unseen_output_keys?.has(identity)}
                     closing={closingSessionKeys.has(identity)}
-                    disconnecting={identity === disconnectingSessionKey}
+                    disconnecting={closingTabKeys.has(identity)}
                     tab_open={openTabKeys.has(identity)}
                     attachment={attachmentStates?.get(identity)}
                     now_ms={now_ms}

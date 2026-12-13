@@ -152,6 +152,7 @@ const attachment = vi.hoisted(() => ({
   connect: vi.fn(),
   reconnect: vi.fn(),
   detach: vi.fn(),
+  closeSession: vi.fn(),
   handleInput: vi.fn(),
   toggleInputLease: vi.fn(),
   toggleResizeWithWindow: vi.fn(),
@@ -175,7 +176,6 @@ vi.mock("../features/attachment/useSessionAttachments", () => ({
       controllers: null,
       states: attachment.states,
       selected_session_key: attachment.state.session ? sessionKey(attachment.state.session) : null,
-      closeSession: vi.fn(),
       retainSessions: vi.fn(),
       disconnectHost: async (host_id: string) => {
         const session = attachment.state.session as SessionSummary | null;
@@ -5590,6 +5590,102 @@ describe("workspace-backed terminal page", () => {
       expect.objectContaining({ commands: "Commands" }),
     ));
   }
+
+  it("closes other tabs around a background shell, keeping pins and undoing in reverse strip order", async () => {
+    const { saved, source } = newTabWorkspace();
+    const [first, , , last] = saved.document.tabs;
+    const remote = snapshot().document.sessions[0];
+    saved.document.sessions.push(remote);
+    saved.document.tabs.push({ kind: "session", host_id: remote.host_id, session_id: remote.session_id });
+    saved.document.pinned_tabs = [first];
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: true });
+    const anchor_key = sessionKey({ ...source, session_id: "last" });
+    attachment.session_keys.add(anchor_key);
+    render(<TerminalPage />);
+    const anchor = await screen.findByRole("tab", { name: "last on local", selected: false });
+    attachment.connect.mockClear();
+    fireEvent.contextMenu(anchor);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close other tabs" }));
+
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [first, last], pinned_tabs: [first], active_tab: last,
+    }));
+    expect(screen.getByRole("tab", { selected: true })).toBe(anchor);
+    expect(attachment.closeSession.mock.calls.map(([session]) => session.session_id)).toEqual([remote.session_id, "source"]);
+    expect(api.sessionCache.mock.calls.map(([action]) => action.session_id)).toEqual([remote.session_id, "source"]);
+    expect(api.sessionCache.mock.calls[0][0].target).toBeUndefined();
+    expect(attachment.selectExisting).toHaveBeenCalledExactlyOnceWith(anchor_key);
+    expect(attachment.detach).not.toHaveBeenCalled();
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(api.taskRequest.mock.calls.every(([request]) => request.type === "list_tasks")).toBe(true);
+
+    await waitForReopen(true);
+    fireEvent.click(screen.getByRole("button", { name: "More tab options" }));
+    const menu = within(screen.getByRole("menu", { name: "More tab options" }));
+    const newest = menu.getByRole("menuitem", { name: /remembered.*test/i });
+    expect(menu.getAllByRole("menuitem").slice(-3)).toEqual([
+      newest, menu.getByRole("menuitem", { name: /Saved task.*Local/i }), menu.getByRole("menuitem", { name: /source.*local/i }),
+    ]);
+    fireEvent.click(newest);
+    await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    expectNoSshActivation();
+    nativeCommand(COMMAND_IDS.reopenClosedTab);
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    nativeCommand(COMMAND_IDS.reopenClosedTab);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1].tabs).toEqual(saved.document.tabs));
+    expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ session_id: "source" }), { exact_session_id: true });
+  });
+
+  it("closes only tabs to the right and ignores a second close while their archive is pending", async () => {
+    const { saved } = newTabWorkspace();
+    const [first, source] = saved.document.tabs;
+    let finish!: () => void;
+    api.sessionCache.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(<TerminalPage />);
+    const active = await screen.findByRole("tab", { name: "source on local", selected: true });
+    const connections = attachment.connect.mock.calls.length;
+    fireEvent.keyDown(active, { key: "F10", shiftKey: true });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close tabs to the right" }));
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(screen.getByText("Closing 2 tabs…").getAttribute("role")).toBe("status");
+    fireEvent.click(screen.getByRole("button", { name: "Close last tab" }));
+    await act(async () => finish());
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [first, source], active_tab: source,
+    }));
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    expect(screen.queryByText("Closing 2 tabs…")).toBeNull();
+    expect(attachment.closeSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ session_id: "last" }));
+    expect(api.sessionCache).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "archive", session_id: "last" }));
+    expect(attachment.selectExisting).not.toHaveBeenCalled();
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it("keeps a shell whose archive failed and retries it without closing successful tabs twice", async () => {
+    const { saved } = newTabWorkspace();
+    const [first, source] = saved.document.tabs;
+    api.sessionCache.mockRejectedValueOnce(new Error("Local disk is full"));
+    render(<TerminalPage />);
+    const active = await screen.findByRole("tab", { name: "source on local", selected: true });
+    const closeOthers = () => {
+      fireEvent.contextMenu(active);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Close other tabs" }));
+    };
+    closeOthers();
+    await screen.findByText("Could not close first");
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [first, source], active_tab: source,
+    }));
+    expect(screen.getByRole("tab", { name: "first on local" })).toBeTruthy();
+    closeOthers();
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [source], active_tab: source,
+    }));
+    expect(api.sessionCache.mock.calls.map(([action]) => action.session_id)).toEqual(["first", "last", "first"]);
+    expect(api.killSession).not.toHaveBeenCalled();
+  });
 
   it("names the last closed shell in the tab options and reopens it without creating a session", async () => {
     newTabWorkspace();

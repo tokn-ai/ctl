@@ -37,7 +37,7 @@ function setup(
   restartingDaemon = false,
   currentWorkingDirectoryDisplay = currentWorkingDirectory,
   closingSessionIds: readonly string[] = [],
-  disconnectingSessionId: string | null = null,
+  closingTabIds: readonly string[] = [],
 ) {
   const sessions = [session("first"), session("second"), session("third")];
   const tabs = sessions.filter((candidate) =>
@@ -93,7 +93,7 @@ function setup(
     closingSessionKeys: new Set(
       closingSessionIds.map((id) => sessionKey(session(id))),
     ),
-    disconnectingSessionKey: identityFor(disconnectingSessionId),
+    closingTabKeys: new Set(closingTabIds.map((id) => sessionKey(session(id)))),
     terminalReady: true,
     currentWorkingDirectory,
     currentWorkingDirectoryDisplay,
@@ -285,7 +285,7 @@ describe("terminal commands", () => {
     for (const blocked of [
       { creating: true }, { newShellOpen: true }, { restartingDaemon: true },
       { daemonRestartConfirmationPending: true }, { closingSessionKeys: new Set([session_key]) },
-      { disconnectingSessionKey: session_key },
+      { closingTabKeys: new Set([session_key]) },
     ]) {
       dispatcher.update(buildTerminalCommands({
         ...context, sessionDirectory: () => "/second", ...blocked,
@@ -439,7 +439,7 @@ describe("terminal commands", () => {
     expect(actions.requestCloseSession).not.toHaveBeenCalled();
   });
 
-  it.each(["closing", "disconnecting", "restart-confirmation", "restarting"])(
+  it.each(["terminating", "closing a tab", "restart-confirmation", "restarting"])(
     "disables confirmation while its target is %s",
     (state) => {
       const { commands } = setup(
@@ -453,12 +453,40 @@ describe("terminal commands", () => {
         state === "restart-confirmation",
         state === "restarting",
         "/work/ctmux",
-        state === "closing" ? ["second"] : [],
-        state === "disconnecting" ? "second" : null,
+        state === "terminating" ? ["second"] : [],
+        state === "closing a tab" ? ["second"] : [],
       );
       expect(findCommand(commands, COMMAND_IDS.close).enabled).toBe(false);
     },
   );
+
+  it.each(["attached", "disconnected"] as const)("guards only the tabs being closed while the active shell is %s", (phase) => {
+    const { context, actions, sessions } = setup();
+    const [first, second, third] = sessions.map(sessionKey);
+    const commands = buildTerminalCommands({
+      ...context, phase, closingTabKeys: new Set([first, second]), sessionDirectory: () => "/work",
+    }, actions);
+    const dispatcher = new CommandDispatcher();
+    dispatcher.update(commands, true, vi.fn());
+    for (const id of [COMMAND_IDS.selectSession, COMMAND_IDS.disconnect, COMMAND_IDS.close,
+      COMMAND_IDS.forgetSession, COMMAND_IDS.newShell]) {
+      expect(dispatcher.execute(id, { session_key: first })).toBe(false);
+      expect(dispatcher.execute(id, { session_key: second })).toBe(false);
+      expect(dispatcher.canExecute(id, { session_key: third })).toBe(true);
+    }
+    for (const id of [COMMAND_IDS.reconnect, COMMAND_IDS.newTab, COMMAND_IDS.toggleInput,
+      COMMAND_IDS.toggleResize, COMMAND_IDS.toggleResizeControl]) {
+      expect(dispatcher.execute(id)).toBe(false);
+    }
+    for (const closing of sessions.slice(0, 2)) {
+      const id = sessionSwitchCommandId(closing);
+      expect(dispatcher.execute(id)).toBe(false);
+      findCommand(commands, id).run();
+    }
+    expect(actions.selectSession).not.toHaveBeenCalled();
+    expect(dispatcher.execute(sessionSwitchCommandId(sessions[2]))).toBe(true);
+    expect(actions.selectSession).toHaveBeenCalledExactlyOnceWith(sessions[2]);
+  });
 
   it("does not let the active tab's in-flight operation disable a different pending close", () => {
     const { commands } = setup(

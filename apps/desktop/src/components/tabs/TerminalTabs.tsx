@@ -5,7 +5,9 @@ import { terminalTabStatus } from "../../features/tabs/terminalTabStatus";
 import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
 import { hostLabelOffsets } from "../../features/tabs/sharedPrefixes";
 import { commandBesideName, formatTerminalTitle } from "../../features/tabs/terminalTitle";
-import { adjacentTabKey, renderedTabOrder, reorderTab, tabMovePlacement, type TabPlacement } from "../../features/tabs/tabState";
+import {
+  adjacentTabKey, renderedTabOrder, reorderTab, tabCloseTargets, tabMovePlacement, type TabCloseScope, type TabPlacement,
+} from "../../features/tabs/tabState";
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
 import { hostColor, hostIdColor } from "../../features/workspace/hostColor";
 import { SessionIcon, sessionIconLabel } from "../sessions/SessionIcon";
@@ -36,6 +38,7 @@ interface TerminalTabsProps extends Omit<TabLaunchMenuProps, "empty"> {
   tab_order?: string[];
   on_select_extra?(key: string): void;
   on_close_extra?(key: string): void;
+  on_close_group?(anchor_key: string, scope: TabCloseScope, tab_keys: readonly string[]): void;
   tabs: readonly SessionSummary[];
   attachment_states: ReadonlyMap<string, AttachmentViewState>;
   shellStates: ReadonlyMap<string, ShellStateSummary>;
@@ -178,6 +181,7 @@ function WorkspaceTab({
 interface TabActions {
   tab_key: string;
   trigger: HTMLButtonElement;
+  close_groups: { scope: TabCloseScope; tab_keys: readonly string[] }[];
 }
 
 interface TabDrag {
@@ -385,6 +389,7 @@ export function TerminalTabs({
   tab_order = [],
   on_select_extra,
   on_close_extra,
+  on_close_group,
   tabs,
   attachment_states,
   shellStates,
@@ -417,7 +422,15 @@ export function TerminalTabs({
   const pinned_keys = new Set(pinned_tab_keys);
 
   function openActions(tab_key: string, trigger: HTMLButtonElement) {
-    setActions({ tab_key, trigger });
+    // A new tab can arrive while the menu is open. Never add it to this request.
+    const close_groups: TabActions["close_groups"] = [];
+    if (on_close_group) {
+      const others = tabCloseTargets(ordered_keys, tab_key, pinned_tab_keys, "others");
+      const right = tabCloseTargets(ordered_keys, tab_key, pinned_tab_keys, "right");
+      if (others.length) close_groups.push({ scope: "others", tab_keys: others });
+      if (right.length && right.length < others.length) close_groups.push({ scope: "right", tab_keys: right });
+    }
+    setActions({ tab_key, trigger, close_groups });
   }
 
   function dragProps(key: string) {
@@ -512,6 +525,8 @@ export function TerminalTabs({
   });
   const extraNodes = extra_tabs.map((tab) => {
     const close = on_close_extra && (() => on_close_extra(tab.tab_key));
+    const has_actions = close || on_toggle_pin || reorderable ||
+      (on_close_group && ordered_keys.some((key) => key !== tab.tab_key && !pinned_keys.has(key)));
     const host_id = tab.host_id ?? (tab.host.toLowerCase() === "local" ? "local" : tab.host);
     return {
       tab_key: tab.tab_key,
@@ -538,7 +553,7 @@ export function TerminalTabs({
           icon={<span className={`task-state-dot ${tab.status}`} aria-hidden="true" />}
           on_select={() => on_select_extra?.(tab.tab_key)}
           on_close={close}
-          on_actions={close || on_toggle_pin || reorderable ? (trigger) => openActions(tab.tab_key, trigger) : undefined}
+          on_actions={has_actions ? (trigger) => openActions(tab.tab_key, trigger) : undefined}
           actions_open={actions?.tab_key === tab.tab_key}
           {...dragProps(tab.tab_key)}
         >
@@ -550,7 +565,7 @@ export function TerminalTabs({
   const by_key = new Map([...terminalNodes, ...extraNodes].map((tab) => [tab.tab_key, tab]));
   const action_tab = actions && by_key.get(actions.tab_key);
 
-  function tabActions({ tab_key, trigger }: TabActions, { session, close }: NonNullable<typeof action_tab>) {
+  function tabActions({ tab_key, trigger, close_groups }: TabActions, { session, close }: NonNullable<typeof action_tab>) {
     const items: MenuAction[] = [];
     if (session && on_rename) items.push({
       icon: "edit", title: t("session.rename_menu"), shortcut: rename_shortcut,
@@ -576,11 +591,23 @@ export function TerminalTabs({
         });
       }
     }
+    // Keep End followed by Enter bound to the existing single-tab action.
+    const close_start = items.length;
+    if (on_close_group) {
+      for (const { scope, tab_keys } of close_groups) {
+        items.push({
+          icon: "close", title: t(scope === "others" ? "tabs.close_others" : "tabs.close_right"),
+          detail: t("tabs.close_group_detail", { count: tab_keys.length }),
+          run: () => on_close_group(tab_key, scope, tab_keys),
+        });
+      }
+    }
     if (close) items.push({
-      icon: "close", title: t("shell.close_tab"), separator: items.length > 0,
+      icon: "close", title: t("shell.close_tab"),
       detail: t(session ? "tabs.close_session_detail" : "tabs.close_task_detail"),
       run: () => closeFromTab(trigger, close),
     });
+    if (close_start > 0 && items[close_start]) items[close_start].separator = true;
     return items;
   }
 

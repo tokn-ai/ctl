@@ -197,8 +197,8 @@ export function useWorkspace() {
     commitTabChange((view) => openWorkspaceTaskTab(view, tab, position)), [commitTabChange]);
   const setTabPinned = useCallback((key: string, pinned: boolean) =>
     commitTabChange((view) => setWorkspaceTabPinned(view, key, pinned)), [commitTabChange]);
-  const closeTabs = useCallback((keys: readonly string[]) =>
-    commitTabChange((view) => closeWorkspaceTabs(view, keys)), [commitTabChange]);
+  const closeTabs = useCallback((keys: readonly string[], anchor_key?: string) =>
+    commitTabChange((view) => closeWorkspaceTabs(view, keys, anchor_key)), [commitTabChange]);
 
   const replaceView = useCallback((replace: (current: WorkspaceView) => WorkspaceView) => {
     if (!writerRef.current || closingRef.current) throw new LocalizedError("workspace.not_available");

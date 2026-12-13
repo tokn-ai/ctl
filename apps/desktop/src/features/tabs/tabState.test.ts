@@ -11,6 +11,7 @@ import {
   renderedTabOrder,
   reorderTab,
   syncTabTerminalSize,
+  tabCloseTargets,
   tabMovePlacement,
 } from "./tabState";
 
@@ -135,6 +136,24 @@ describe("terminal tab state", () => {
 });
 
 describe("workspace tab ordering", () => {
+  it("targets other tabs or the tabs to the right in mixed strip order, keeping pins", () => {
+    const task = "task:local:build";
+    const pinned = ["pinned", "task:local:watch"];
+    const order = [...pinned, "first", task, "last"];
+    expect(tabCloseTargets(order, task, pinned, "others")).toEqual(["first", "last"]);
+    expect(tabCloseTargets(order, task, pinned, "right")).toEqual(["last"]);
+    expect(tabCloseTargets(order, "pinned", pinned, "right")).toEqual(["first", task, "last"]);
+    expect(tabCloseTargets(order, "first", pinned, "others")).toEqual([task, "last"]);
+    expect(tabCloseTargets(order, "last", pinned, "right")).toEqual([]);
+  });
+
+  it.each(["others", "right"] as const)("closes nothing for a missing anchor or all pinned tabs (%s)", (scope) => {
+    const order = ["first", "last"];
+    expect(tabCloseTargets(order, "missing", [], scope)).toEqual([]);
+    expect(tabCloseTargets(order, "first", order, scope)).toEqual([]);
+    expect(tabCloseTargets(["only"], "only", [], scope)).toEqual([]);
+  });
+
   it("moves an open tab before or after a stable anchor without changing other tabs", () => {
     const order = ["first", "second", "third", "fourth"];
     expect(reorderTab(order, "first", { anchor_key: "third", side: "after" }))

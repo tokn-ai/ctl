@@ -6,6 +6,22 @@ export interface TabPlacement {
   side: "before" | "after";
 }
 
+export type TabCloseScope = "others" | "right";
+
+/** Scope a group close to the tab that opened the menu, in visible strip order. */
+export function tabCloseTargets(
+  order: readonly string[],
+  anchor_key: string,
+  pinned_keys: readonly string[],
+  scope: TabCloseScope,
+): string[] {
+  const anchor = order.indexOf(anchor_key);
+  if (anchor < 0) return [];
+  const pinned = new Set(pinned_keys);
+  return order.filter((key, index) =>
+    key !== anchor_key && !pinned.has(key) && (scope === "others" || index > anchor));
+}
+
 /** Match the strip's order for open shell and task keys, including unindexed tabs. */
 export function renderedTabOrder(
   order: string[],

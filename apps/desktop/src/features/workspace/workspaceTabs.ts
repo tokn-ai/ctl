@@ -77,8 +77,10 @@ export function setWorkspaceTabPinned(view: WorkspaceView, key: string, pinned: 
   return { ...view, pinned_tab_keys, tab_order: renderedTabOrder(order, order, pinned_tab_keys) };
 }
 
-/** Select the nearest surviving tab on the right, then the left, even for a host-wide close. */
-export function closeWorkspaceTabs(view: WorkspaceView, keys: readonly string[]): WorkspaceView {
+/** Keep a surviving selection, then prefer the menu tab or the nearest neighbor. */
+export function closeWorkspaceTabs(
+  view: WorkspaceView, keys: readonly string[], anchor_key?: string,
+): WorkspaceView {
   const removed = new Set(keys);
   const order = workspaceTabOrder(view);
   const tab_order = order.filter((key) => !removed.has(key));
@@ -87,7 +89,9 @@ export function closeWorkspaceTabs(view: WorkspaceView, keys: readonly string[])
   let active_tab_key = view.active_tab_key;
   if (active_tab_key !== null && removed.has(active_tab_key)) {
     const index = order.indexOf(active_tab_key);
-    active_tab_key = order.slice(index + 1).find((key) => !removed.has(key)) ?? tab_order[tab_order.length - 1] ?? null;
+    active_tab_key = anchor_key && tab_order.includes(anchor_key)
+      ? anchor_key
+      : order.slice(index + 1).find((key) => !removed.has(key)) ?? tab_order[tab_order.length - 1] ?? null;
   }
   return {
     ...view,
@@ -104,19 +108,33 @@ export function captureClosedWorkspaceTab(
   tab_key: string,
   was_attached = false,
 ): ClosedWorkspaceTab | null {
+  return captureClosedWorkspaceTabs(view, new Map([[tab_key, was_attached]]))[0] ?? null;
+}
+
+/** Capture neighbors once, in strip order, regardless of the order of archive writes. */
+export function captureClosedWorkspaceTabs(
+  view: WorkspaceView, closed: ReadonlyMap<string, boolean>,
+): ClosedWorkspaceTab[] {
   const order = workspaceTabOrder(view);
-  const index = order.indexOf(tab_key);
-  if (index < 0) return null;
-  const position = {
-    left_key: order[index - 1] ?? null, right_key: order[index + 1] ?? null, index,
-    ...(view.pinned_tab_keys.includes(tab_key) && { pinned: true }),
-  };
-  const task = view.task_tabs.find((tab) => workspaceTabKey(tab) === tab_key);
-  if (task) {
-    const { host_id, task_id } = task;
-    return { kind: "task", tab_key, position, tab: { kind: "task", host_id, task_id } };
-  }
-  return { kind: "session", tab_key, position, was_attached };
+  const pinned = new Set(view.pinned_tab_keys);
+  const tasks = new Map(view.task_tabs.map((tab) => [workspaceTabKey(tab), tab]));
+  const entries: ClosedWorkspaceTab[] = [];
+  order.forEach((tab_key, index) => {
+    const was_attached = closed.get(tab_key);
+    if (was_attached === undefined) return;
+    const position = {
+      left_key: order[index - 1] ?? null, right_key: order[index + 1] ?? null, index,
+      ...(pinned.has(tab_key) && { pinned: true }),
+    };
+    const task = tasks.get(tab_key);
+    if (task) {
+      const { host_id, task_id } = task;
+      entries.push({ kind: "task", tab_key, position, tab: { kind: "task", host_id, task_id } });
+    } else {
+      entries.push({ kind: "session", tab_key, position, was_attached });
+    }
+  });
+  return entries;
 }
 
 export function rememberClosedWorkspaceTab(

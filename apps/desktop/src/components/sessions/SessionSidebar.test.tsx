@@ -80,7 +80,7 @@ function renderHostConnection(
     loading: false,
     creating: false,
     closingSessionKeys: new Set<string>(),
-    disconnectingSessionKey: null,
+    closingTabKeys: new Set<string>(),
     onRefresh: vi.fn(),
     onSelect: vi.fn(),
     onNewShell: vi.fn(),
@@ -495,7 +495,7 @@ describe("SessionSidebar", () => {
       expect(locate()).toHaveProperty("disabled", true);
       props.update({ selectedSessionKey: sessionKey(session), closingSessionKeys: new Set([sessionKey(session)]) });
       expect(locate()).toHaveProperty("disabled", true);
-      props.update({ closingSessionKeys: new Set(), disconnectingSessionKey: sessionKey(session) });
+      props.update({ closingSessionKeys: new Set(), closingTabKeys: new Set([sessionKey(session)]) });
       expect(locate()).toHaveProperty("disabled", true);
     });
   });
@@ -678,7 +678,7 @@ describe("SessionSidebar", () => {
     const ready = { ...listedOnlySession, target: remoteHost };
     const props = renderHostConnection(undefined, {
       sessions: [session, busy, ready], selectedSessionKey: sessionKey(session),
-      disconnectingSessionKey: sessionKey(busy),
+      closingTabKeys: new Set([sessionKey(busy)]),
     });
     const local = screen.getByRole("button", { name: "Collapse local" });
     const host = screen.getByRole("button", { name: "Collapse Build machine" });
@@ -1540,7 +1540,7 @@ describe("SessionSidebar", () => {
         loading={false}
         creating={false}
         closingSessionKeys={new Set()}
-        disconnectingSessionKey={null}
+        closingTabKeys={new Set()}
         onRefresh={vi.fn()}
         onSelect={vi.fn()}
         onNewShell={vi.fn()}
@@ -1697,13 +1697,13 @@ describe("SessionSidebar", () => {
 
     it("does not rename busy or ineligible sessions from a focused row", () => {
       const props = renderHostConnection(undefined, {
-        sessions: [session], disconnectingSessionKey: sessionKey(session),
+        sessions: [session], closingTabKeys: new Set([sessionKey(session)]),
       });
       const row = screen.getByRole("button", { name: "Shell — first" });
       row.focus();
       expect(fireEvent.keyDown(row, { key: "F2" })).toBe(true);
       expect(props.can_rename).not.toHaveBeenCalled();
-      props.update({ disconnectingSessionKey: null, can_rename: () => false });
+      props.update({ closingTabKeys: new Set(), can_rename: () => false });
       expect(fireEvent.keyDown(row, { key: "F2" })).toBe(true);
       expect(props.on_rename).not.toHaveBeenCalled();
     });
@@ -1759,7 +1759,7 @@ describe("SessionSidebar", () => {
         expect(row.getAttribute("aria-description")).toContain("Unseen output");
         expect(row.title).toContain("Middle-click to close the tab");
       }
-      props.update({ disconnectingSessionKey: key, onCloseTaskTab: undefined });
+      props.update({ closingTabKeys: new Set([key, task_key]) });
       for (const row of [shell, task]) expect(row.title).not.toContain("Middle-click");
       props.update({ openTabKeys: new Set([sessionKey(secondSession)]), unseen_output_keys: new Set() });
       for (const row of [shell, task]) {
@@ -1789,8 +1789,13 @@ describe("SessionSidebar", () => {
         expect(fireEvent.mouseDown(button, { button: 1 })).toBe(false);
         aux(button);
       }
-      props.update({ disconnectingSessionKey: key, onCloseTaskTab: undefined });
+      props.update({ closingTabKeys: new Set([key, task_key]) });
       aux(shell);
+      aux(task);
+      fireEvent.click(shell);
+      fireEvent.click(task);
+      expect(screen.getByRole("button", { name: "Task actions for Dev server" })).toHaveProperty("disabled", true);
+      props.update({ onCloseTaskTab: undefined });
       aux(task);
       props.update({ closingSessionKeys: new Set([key]) });
       aux(shell);
@@ -1826,7 +1831,7 @@ describe("SessionSidebar", () => {
       expect(props.onDisconnect).toHaveBeenCalledExactlyOnceWith(secondSession);
       const row = screen.getByRole("button", { name: "Shell — second" });
       expect(document.activeElement).toBe(row);
-      props.update({ disconnectingSessionKey: sessionKey(secondSession) });
+      props.update({ closingTabKeys: new Set([sessionKey(secondSession)]) });
       expect(document.activeElement).toBe(row);
       await user.keyboard("{Enter}");
       expect(props.onSelect).not.toHaveBeenCalled();
@@ -1901,9 +1906,9 @@ describe("SessionSidebar", () => {
       expect(screen.queryByRole("menu")).toBeNull();
       fireEvent.contextMenu(screen.getByRole("button", { name: "Shell — first" }));
       expect(menu("first")).toBeTruthy();
-      props.update({ disconnectingSessionKey: sessionKey(session) });
+      props.update({ closingTabKeys: new Set([sessionKey(session)]) });
       expect(screen.queryByRole("menu")).toBeNull();
-      props.update({ disconnectingSessionKey: null });
+      props.update({ closingTabKeys: new Set() });
       fireEvent.click(trigger("first"));
       fireEvent.click(screen.getByRole("button", { name: "Collapse local" }));
       expect(screen.queryByRole("menu")).toBeNull();
@@ -1914,7 +1919,7 @@ describe("SessionSidebar", () => {
       renderHostConnection(undefined, {
         sessions: [session, secondSession],
         openTabKeys: new Set([sessionKey(session), sessionKey(secondSession)]),
-        disconnectingSessionKey: sessionKey(session),
+        closingTabKeys: new Set([sessionKey(session)]),
         closingSessionKeys: new Set([sessionKey(secondSession)]),
       });
       for (const name of ["first", "second"]) {
@@ -1949,7 +1954,7 @@ describe("SessionSidebar", () => {
         loading={false}
         creating={false}
         closingSessionKeys={new Set()}
-        disconnectingSessionKey={null}
+        closingTabKeys={new Set()}
         onRefresh={vi.fn()}
         onSelect={vi.fn()}
         onNewShell={onNewShell}
@@ -2192,7 +2197,7 @@ describe("SessionSidebar", () => {
         loading={false}
         creating={false}
         closingSessionKeys={new Set()}
-        disconnectingSessionKey={null}
+        closingTabKeys={new Set()}
         onRefresh={vi.fn()}
         onSelect={vi.fn()}
         onNewShell={vi.fn()}

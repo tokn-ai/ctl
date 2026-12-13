@@ -11,9 +11,10 @@ import { TaskSidebar } from "../components/tasks/TaskSidebar";
 import { TaskEditor } from "../components/tasks/TaskEditor";
 import { workspaceTabKey } from "../features/workspace/workspaceModel";
 import {
-  captureClosedWorkspaceTab, nextClosedTab, rememberClosedWorkspaceTab, reopenableTabs,
+  captureClosedWorkspaceTabs, nextClosedTab, rememberClosedWorkspaceTab, reopenableTabs,
   workspaceTabOrder, type ClosedWorkspaceTab, type ReopenableTab,
 } from "../features/workspace/workspaceTabs";
+import { usePendingTabCloses } from "../features/workspace/usePendingTabCloses";
 import "../components/tasks/tasks.css";
 import {
   useCallback,
@@ -124,7 +125,9 @@ import {
   adjacentTabKey,
   reconcileTerminalTabs,
   reorderTab,
+  tabCloseTargets,
   tabMovePlacement,
+  type TabCloseScope,
   type TabPlacement,
 } from "../features/tabs/tabState";
 import { buildRecentTabs, rememberRecentTab } from "../features/tabs/recentTabs";
@@ -285,6 +288,8 @@ function TerminalWorkbench() {
     markUnseenOutput(interactive_task_tab_keys_ref.current.get(key) ?? key);
   }, [markUnseenOutput]);
   const attachment = useSessionAttachments(renderer, onTerminalOutput);
+  const attachmentRef = useRef(attachment);
+  attachmentRef.current = attachment;
   const resize_control_status = useResizeControl(attachment.state.session,
     attachment.state.phase === "attached" ? attachment.state.layout_lease : null);
   const resize_with_window = useResizeWithWindow(attachment.state.session, attachment.state.resize_with_window);
@@ -415,9 +420,7 @@ function TerminalWorkbench() {
   const [closingSessionKeys, setClosingSessionKeys] = useState<
     ReadonlySet<string>
   >(new Set());
-  const [disconnectingSessionKey, setDisconnectingSessionKey] = useState<
-    string | null
-  >(null);
+  const { closingTabKeys, isClosingTab, reserveTabs, cancelTabCloses } = usePendingTabCloses();
   const closingSessionKeysRef = useRef(new Set<string>());
   const refreshGuardRef = useRef(new SessionListRefreshGuard());
   const sessionsRef = useRef<SessionSummary[]>([]);
@@ -787,7 +790,7 @@ function TerminalWorkbench() {
       if (daemonRestartBlocksInteractions()) {
         return;
       }
-      if (hostConnections.isPaused(requestedSession.target)) {
+      if (isClosingTab(sessionKey(requestedSession)) || hostConnections.isPaused(requestedSession.target)) {
         return;
       }
       const managed =
@@ -866,7 +869,7 @@ function TerminalWorkbench() {
         ...(options.exact_session_id && { exact_session_id: true }),
       });
     },
-    [captureDaemonOperation, attachment, daemonRestartBlocksInteractions, hostConnections.isPaused,
+    [captureDaemonOperation, attachment, daemonRestartBlocksInteractions, isClosingTab, hostConnections.isPaused,
       workspace.openSessionTab, workspace.viewRef, connectableHostKeys, connectHostMethod, showSavedShellTab],
   );
 
@@ -978,16 +981,24 @@ function TerminalWorkbench() {
     canConnect: (target) => !hostConnections.isPaused(target),
   });
 
-  const finishTabClose = useCallback(async (keys: readonly string[], daemon_epoch = daemonEpochRef.current) => {
+  const finishTabClose = useCallback(async (
+    keys: readonly string[], daemon_epoch = daemonEpochRef.current, anchor_key?: string,
+    history: readonly ClosedWorkspaceTab[] = [],
+  ) => {
     // A close can finish after a drag or a different selection. Use the order
     // and selection at commit time, once the outgoing session has closed.
     const previous_key = workspace.viewRef.current.active_tab_key;
-    if (!workspace.closeTabs(keys)) return;
+    if (!workspace.closeTabs(keys, anchor_key)) return;
+    if (history.length) {
+      setClosedTabs((current) => history.reduce<ClosedWorkspaceTab[]>(rememberClosedWorkspaceTab, current));
+    }
     const current = workspace.viewRef.current;
     tabsRef.current = current.tabs;
+    const remaining = new Set(current.tabs.map(sessionKey));
+    setTabShellStates((cache) => retainShellStates(cache, remaining));
     const key = current.active_tab_key;
     activeTabKeyRef.current = key;
-    if (previous_key === key || daemonRestartBlocksInteractions()) return;
+    if (previous_key === key || daemonRestartBlocksInteractions() || (key && isClosingTab(key))) return;
 
     setPaneFocusRequest(null);
     if (key === null) {
@@ -1009,36 +1020,15 @@ function TerminalWorkbench() {
       showSavedShellTab(shell);
       focusSelectedWorkspaceTab();
     }
-  }, [workspace.closeTabs, workspace.viewRef, attachment, daemonRestartBlocksInteractions, renderer]);
+  }, [workspace.closeTabs, workspace.viewRef, attachment, daemonRestartBlocksInteractions, isClosingTab, showSavedShellTab]);
 
-  const closeTab = useCallback(
-    async (session: SessionSummary, { archived = false, remember = false } = {}) => {
-      const daemonEpoch = daemonEpochRef.current;
-      if (daemonRestartBlocksInteractions()) {
-        return;
-      }
-      const identity = sessionKey(session);
-      const currentTabs = tabsRef.current;
-      if (!currentTabs.some((tab) => sessionKey(tab) === identity)) {
-        return;
-      }
-
-      const { target, was_attached } = tabCloseSource(session, [attachment.state, ...attachment.states]);
-      const layout = archived_layouts.current.get(identity);
-      await attachment.closeSession(session);
-      if (!archived) {
-        await sessionCache({
-          kind: "archive", host_key: targetKey(session.target), session_id: session.session_id,
-          reason: t("shell.tab_closed"), layout, target,
-        });
-      }
-      const recently_closed = remember ? captureClosedWorkspaceTab(workspace.viewRef.current, identity, was_attached) : null;
-      if (recently_closed) setClosedTabs((history) => rememberClosedWorkspaceTab(history, recently_closed));
-      setTabShellStates((current) => forgetShellState(current, identity));
-      await finishTabClose([identity], daemonEpoch);
-    },
-    [attachment, daemonRestartBlocksInteractions, workspace.viewRef, finishTabClose],
-  );
+  const closeArchivedTab = useCallback(async (session: SessionSummary) => {
+    const epoch = daemonEpochRef.current;
+    const key = sessionKey(session);
+    if (daemonRestartBlocksInteractions() || !tabsRef.current.some((tab) => sessionKey(tab) === key)) return;
+    await attachment.closeSession(session);
+    await finishTabClose([key], epoch);
+  }, [attachment, daemonRestartBlocksInteractions, finishTabClose]);
 
   const archiveSession = useCallback((session: SessionSummary, reason: string, mode: SessionArchiveMode = "finish", try_daemon = true) =>
     sessionCache({
@@ -1049,18 +1039,18 @@ function TerminalWorkbench() {
   const dismissingSessions = useRef(new Set<string>());
   const dismissSession = useCallback(async (session: SessionSummary) => {
     const key = sessionKey(session);
-    if (dismissingSessions.current.has(key)) return;
+    if (isClosingTab(key) || dismissingSessions.current.has(key)) return;
     dismissingSessions.current.add(key);
     try {
       await archiveSession(session, formatText(attachment.state.message ?? message("shell.session_missing")));
       refreshGuardRef.current.recordMutation();
       setSessions((current) => removeSession(current, sessionKey(session)));
       setSessionShellStates((current) => forgetShellState(current, sessionKey(session)));
-      await closeTab(session, { archived: true });
+      await closeArchivedTab(session);
       await persistWorkspace();
     } catch (failure) { notifyFailure(message("shell.close_session_failed"), message("command.category_sessions"), failure); }
     finally { dismissingSessions.current.delete(key); }
-  }, [archiveSession, attachment.state.message, closeTab, formatText, notifyFailure, setSessions, setSessionShellStates, persistWorkspace]);
+  }, [archiveSession, attachment.state.message, closeArchivedTab, isClosingTab, formatText, notifyFailure, setSessions, setSessionShellStates, persistWorkspace]);
 
   const removeHost = useCallback(
     async (target: ConnectionTarget) => {
@@ -1112,9 +1102,6 @@ function TerminalWorkbench() {
       await persistWorkspace();
       setSessionShellStates((current) =>
         retainShellStates(current, new Set(nextSessions.map(sessionKey))),
-      );
-      setTabShellStates((current) =>
-        retainShellStates(current, new Set(tabsRef.current.map(sessionKey))),
       );
       setTargetErrors((current) => {
         const next = new Map(current);
@@ -1200,30 +1187,6 @@ function TerminalWorkbench() {
     [captureDaemonOperation, activateTab, renderer, workspace.ready, workspace.isClosing, setSessions, persistWorkspace],
   );
 
-  const disconnect = useCallback(
-    async (session: SessionSummary) => {
-      const isCurrent = captureDaemonOperation(session.target);
-      const identity = sessionKey(session);
-      if (
-        daemonRestartBlocksInteractions() ||
-        !tabsRef.current.some((tab) => sessionKey(tab) === identity)
-      ) {
-        return;
-      }
-      setDisconnectingSessionKey(identity);
-      try {
-        await closeTab(session, { remember: true });
-      } finally {
-        if (isCurrent()) {
-          setDisconnectingSessionKey((current) =>
-            current === identity ? null : current,
-          );
-        }
-      }
-    },
-    [captureDaemonOperation, closeTab, daemonRestartBlocksInteractions],
-  );
-
   const rememberPromotedSession = useCallback(
     async (session: SessionSummary) => {
       if (!workspace.ready || daemonRestartBlocksInteractions()) return;
@@ -1240,11 +1203,11 @@ function TerminalWorkbench() {
 
   const forgetSession = useCallback(
     async (session: SessionSummary) => {
-      if (daemonRestartBlocksInteractions()) return;
+      if (daemonRestartBlocksInteractions() || isClosingTab(sessionKey(session))) return;
       attachment.cancelPendingConnection(session);
       refreshGuardRef.current.recordMutation();
       await archiveSession(session, t("shell.removed_from_client"));
-      await closeTab(session, { archived: true });
+      await closeArchivedTab(session);
       setSessions((current) => removeSession(current, sessionKey(session)));
       setSessionShellStates((current) =>
         forgetShellState(current, sessionKey(session)),
@@ -1254,7 +1217,8 @@ function TerminalWorkbench() {
     [
       attachment,
       archiveSession,
-      closeTab,
+      closeArchivedTab,
+      isClosingTab,
       daemonRestartBlocksInteractions,
       setSessions,
       setSessionShellStates,
@@ -1268,7 +1232,7 @@ function TerminalWorkbench() {
       const identity = sessionKey(session);
       if (
         daemonRestartBlocksInteractions() ||
-        closingSessionKeysRef.current.has(identity)
+        isClosingTab(identity) || closingSessionKeysRef.current.has(identity)
       ) {
         return;
       }
@@ -1310,7 +1274,7 @@ function TerminalWorkbench() {
         });
         setTabShellStates((current) => forgetShellState(current, identity));
         setSessionShellStates((current) => forgetShellState(current, identity));
-        await closeTab(session, { archived: true });
+        await closeArchivedTab(session);
         // The session is hidden after either an accepted kill or a not-found
         // response, which means another actor already achieved the same result.
       } catch (failure) {
@@ -1326,14 +1290,14 @@ function TerminalWorkbench() {
         }
       }
     },
-    [captureDaemonOperation, attachment, archiveSession, closeTab, daemonRestartBlocksInteractions],
+    [captureDaemonOperation, attachment, archiveSession, closeArchivedTab, isClosingTab, daemonRestartBlocksInteractions],
   );
 
   function requestSessionAction(action: SessionAction, session: SessionSummary) {
     const key = sessionKey(session);
     if (action === "terminate" && sessionHasEnded(session)) return;
     if (daemonRestartBlocksInteractions() || confirmation_ref.current ||
-      closingSessionKeysRef.current.has(key) || disconnectingSessionKey === key) return;
+      closingSessionKeysRef.current.has(key) || isClosingTab(key)) return;
     if (!paletteOpen) rememberQuickNavigationOrigin();
     setPaletteOpen(false);
     const pending = { action, session_key: key };
@@ -1395,7 +1359,7 @@ function TerminalWorkbench() {
       setConfirmation(null);
     }
     setClosingSessionKeys(new Set(closingSessionKeysRef.current));
-    setDisconnectingSessionKey((current) => isLocalKey(current) ? null : current);
+    cancelTabCloses(isLocalKey);
     setLoading(false);
     setListError(null);
     setTargetErrors((current) => {
@@ -1403,7 +1367,7 @@ function TerminalWorkbench() {
       next.delete("local");
       return next;
     });
-  }, [attachment, renderer, setSessions, setTabs]);
+  }, [attachment, cancelTabCloses, renderer, setSessions, setTabs]);
 
   const component_event_error = useComponentActionEvents((event, affected) => {
     const affected_keys = new Set(affected.map(sessionKey));
@@ -1419,6 +1383,7 @@ function TerminalWorkbench() {
     if (confirmation_ref.current && affected_keys.has(confirmation_ref.current.session_key)) {
       cancelSessionAction();
     }
+    cancelTabCloses((key) => affected_keys.has(key));
     attachment.forgetRestartedSessions(affected_keys);
     const markMissing = (current: SessionSummary[]) => current.map((session) => affected_keys.has(sessionKey(session)) ? { ...session, status: "missing" as const } : session);
     setSessions(markMissing);
@@ -1574,7 +1539,7 @@ function TerminalWorkbench() {
     if (!folder) return [];
     const session_key = sessionKey(session);
     const actions: MenuAction[] = [];
-    const busy = closingSessionKeys.has(session_key) || disconnectingSessionKey === session_key;
+    const busy = closingSessionKeys.has(session_key) || closingTabKeys.has(session_key);
     const launch = canLaunchInFolder(session.target);
     if (launch) actions.push({
       title: t("new_shell.in_folder"), icon: "folder", directory: folder.display, tooltip: folder.cwd,
@@ -1625,7 +1590,7 @@ function TerminalWorkbench() {
       sessionDirectory: (session) => canLaunchInFolder(session.target) ? folderForSession(session)?.cwd : undefined,
       pendingCloseSessionKey: confirmation?.action === "terminate" ? confirmation.session_key : null,
       closingSessionKeys,
-      disconnectingSessionKey,
+      closingTabKeys,
       terminalReady: renderer !== null,
       currentWorkingDirectory,
       currentWorkingDirectoryDisplay,
@@ -1670,7 +1635,7 @@ function TerminalWorkbench() {
         const key = workspaceTabOrder(workspace.viewRef.current)[index];
         if (key) browseWorkspaceTab(key, "content");
       },
-      disconnectSession: disconnect,
+      disconnectSession: (session) => closeOpenTabs([sessionKey(session)]),
       requestCloseSession: (session) => requestSessionAction("terminate", session),
       confirmCloseSession: (session) => confirmSessionAction("terminate", session),
       toggleInput: () => {
@@ -1724,8 +1689,9 @@ function TerminalWorkbench() {
       const active_task_key = workspaceTabKey(taskWorkspace.active);
       return {
         ...base,
-        enabled: true,
-        isEnabled: (args) => args.session_key === undefined || (base.isEnabled?.(args) ?? base.enabled),
+        enabled: !closingTabKeys.has(active_task_key),
+        isEnabled: (args) => args.session_key === undefined
+          ? !isClosingTab(active_task_key) : (base.isEnabled?.(args) ?? base.enabled),
         run: (args) => args?.session_key === undefined ? closeTaskTab(active_task_key) : base.run(args),
       };
     }
@@ -1857,7 +1823,7 @@ function TerminalWorkbench() {
     category: message("command.category_view"),
     keywords: ["sidebar", "host", "locate", "task"],
     enabled: !utility_page && canChangeWorkspaceTabs() && has_active_row && !!activeTabKey &&
-      !closingSessionKeys.has(activeTabKey) && disconnectingSessionKey !== activeTabKey,
+      !closingSessionKeys.has(activeTabKey) && !closingTabKeys.has(activeTabKey),
     disabledReason: t("command.no_active_session"),
     keybinding: keybindings.bindings.get(COMMAND_IDS.showActiveSession),
     focusTerminalAfterRun: false,
@@ -2186,18 +2152,18 @@ function TerminalWorkbench() {
 
   function tabPinState(key: string | null) {
     const current = workspace.viewRef.current;
-    if (!key || !canChangeWorkspaceTabs() || !workspaceTabOrder(current).includes(key)) return null;
+    if (!key || isClosingTab(key) || !canChangeWorkspaceTabs() || !workspaceTabOrder(current).includes(key)) return null;
     return current.pinned_tab_keys.includes(key);
   }
 
   function workspaceTabMove(key: string | null, direction: -1 | 1) {
-    if (!key || !canChangeWorkspaceTabs()) return null;
+    if (!key || isClosingTab(key) || !canChangeWorkspaceTabs()) return null;
     const current = workspace.viewRef.current;
     return tabMovePlacement(workspaceTabOrder(current), key, direction, current.pinned_tab_keys);
   }
 
   function moveWorkspaceTab(key: string, placement: TabPlacement) {
-    if (!canChangeWorkspaceTabs()) return;
+    if (!canChangeWorkspaceTabs() || isClosingTab(key)) return;
     workspace.update("tab_order", (order) => {
       const current = workspace.viewRef.current;
       const open_order = workspaceTabOrder(current);
@@ -2208,12 +2174,66 @@ function TerminalWorkbench() {
   }
 
   function closeTaskTab(key: string) {
-    if (!canChangeWorkspaceTabs()) return;
-    const entry = captureClosedWorkspaceTab(workspace.viewRef.current, key);
-    if (entry?.kind !== "task") return;
-    setClosedTabs((history) => rememberClosedWorkspaceTab(history, entry));
-    return finishTabClose([key]).catch((failure: unknown) =>
-      notifyFailure(message("shell.command_failed"), message("command.category_view"), failure));
+    if (workspace.viewRef.current.task_tabs.some((tab) => workspaceTabKey(tab) === key)) return closeOpenTabs([key]);
+  }
+
+  function closeTabGroup(anchor_key: string, scope: TabCloseScope, requested: readonly string[]) {
+    const view = workspace.viewRef.current;
+    const shown = new Set(requested);
+    const eligible = tabCloseTargets(workspaceTabOrder(view), anchor_key, view.pinned_tab_keys, scope);
+    return closeOpenTabs(eligible.filter((key) => shown.has(key)), anchor_key);
+  }
+
+  async function closeOpenTabs(keys: readonly string[], anchor_key?: string) {
+    if (!canChangeWorkspaceTabs() || (anchor_key && isClosingTab(anchor_key))) return;
+    const view = workspace.viewRef.current;
+    const shells = new Set(view.tabs.map(sessionKey));
+    const tasks = new Set(view.task_tabs.map(workspaceTabKey));
+    const targets = keys.filter((key) => (tasks.has(key) || shells.has(key)) &&
+      !closingSessionKeysRef.current.has(key) && !dismissingSessions.current.has(key) && !isClosingTab(key));
+    const pending = reserveTabs(targets);
+    if (!pending) return;
+    const epoch = daemonEpochRef.current;
+    const closed = new Map<string, boolean>();
+    try {
+      // Leave the active pane connected until the other archive writes finish,
+      // then publish one selection and one workspace edit.
+      const active = view.active_tab_key;
+      const order = targets.filter((key) => key !== active);
+      if (active && targets.includes(active)) order.push(active);
+      for (const key of order) {
+        if (!pending.owns(key)) continue;
+        if (tasks.has(key)) {
+          closed.set(key, false);
+          continue;
+        }
+        const session = tabsRef.current.find((tab) => sessionKey(tab) === key);
+        if (!session) continue;
+        const { state, states } = attachmentRef.current;
+        const { target, was_attached } = tabCloseSource(session, [state, ...states]);
+        const layout = archived_layouts.current.get(key);
+        try {
+          await attachment.closeSession(session);
+          if (!pending.owns(key)) continue;
+          await sessionCache({
+            kind: "archive", host_key: targetKey(session.target), session_id: session.session_id,
+            reason: t("shell.tab_closed"), layout, target,
+          });
+          closed.set(key, was_attached);
+        } catch (failure) {
+          if (pending.owns(key)) notifyFailure(
+            message("shell.tab_close_failed", { name: session.name }), message("command.category_view"), failure,
+          );
+        }
+      }
+      for (const key of closed.keys()) if (!pending.owns(key)) closed.delete(key);
+      const entries = captureClosedWorkspaceTabs(workspace.viewRef.current, closed);
+      if (entries.length) await finishTabClose(entries.map((entry) => entry.tab_key), epoch, anchor_key, entries);
+    } catch (failure) {
+      notifyFailure(message("shell.command_failed"), message("command.category_view"), failure);
+    } finally {
+      pending.release();
+    }
   }
 
   function describeClosedTab(candidate: ReopenableTab) {
@@ -2363,7 +2383,7 @@ function TerminalWorkbench() {
   // Browsing changes which open tab is visible. Starting or retrying an SSH
   // connection belongs to an explicit activation of the tab or its Connect action.
   function browseWorkspaceTab(key: string, focus: "strip" | "content") {
-    if (!canChangeWorkspaceTabs()) return false;
+    if (!canChangeWorkspaceTabs() || isClosingTab(key)) return false;
     const current = workspace.viewRef.current;
     if (current.active_tab_key === key && !utility_page) return false;
     const shell = current.tabs.find((tab) => sessionKey(tab) === key);
@@ -2465,7 +2485,7 @@ function TerminalWorkbench() {
                   on_retry={() => { void refresh(); }}
                   creating={creating}
                   closingSessionKeys={closingSessionKeys}
-                  disconnectingSessionKey={disconnectingSessionKey}
+                  closingTabKeys={closingTabKeys}
                   onRefresh={() => executeCommandById(COMMAND_IDS.refreshSessions)}
                   onSelect={(session) =>
                     executeCommandById(COMMAND_IDS.selectSession, {
@@ -2562,7 +2582,9 @@ function TerminalWorkbench() {
                 on_reorder={canChangeWorkspaceTabs()
                   ? (key, anchor_key, side) => moveWorkspaceTab(key, { anchor_key, side })
                   : undefined}
+                on_close_group={canChangeWorkspaceTabs() ? closeTabGroup : undefined}
                 on_open_task={(tab) => {
+                  if (isClosingTab(workspaceTabKey(tab))) return;
                   browsed_task_key.current = null;
                   setUtilityPage(null);
                   taskWorkspace.open(tab);
@@ -2673,7 +2695,9 @@ function TerminalWorkbench() {
               : saved_tab ? t(terminalTabStatus(saved_tab).label_id) : t("command.category_tasks")}
             inert={dialogOpen || quick_navigation_open || workspace.closing}
           >
-            {workspace.saving ? <span className="status-item" role="status">{t("shell.workspace_saving")}</span> : null}
+            {closingTabKeys.size > 1
+              ? <span className="status-item" role="status">{t("shell.closing_tabs", { count: closingTabKeys.size })}</span>
+              : workspace.saving && <span className="status-item" role="status">{t("shell.workspace_saving")}</span>}
             {workspace.close_blocked && (creating || renaming_ref.current || restartingDaemon || taskWorkspace.busy) ? <span className="status-item" role="status">{t("shell.wait_before_close")}</span> : null}
             {restartingDaemon || taskWorkspace.daemonStatus === "restarting" ? <span className="status-item" role="status">{restartingDaemon ? t("shell.restarting_daemon") : t("tasks.daemon_restarting")}</span> : null}
             {shell_visible && <div className="status-focus-actions">

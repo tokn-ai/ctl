@@ -4,7 +4,7 @@ import type { NotificationStore } from "../../features/notifications/Notificatio
 import { useCommandEnvironment, useCommandScope, useEffectiveCommands } from "../../features/commands/CommandContext";
 import { QUICK_INPUT_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { onVisibilityChange } from "../../features/window/onVisibilityChange";
+import { onVisibilityChange } from "../../features/window/windowActivity";
 import "./notifications.css";
 
 export function NotificationIcon({ kind }: { kind: string }) {

@@ -1744,6 +1744,20 @@ describe("workspace-backed terminal page", () => {
     expectNoSshActivation();
   });
 
+  it("defers native window focus updates that arrive during a render", async () => {
+    sshTabsWithTask();
+    const workspace = <TerminalPage />;
+    const { rerender } = render(<>{workspace}</>);
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    function ChangeWindowFocus() {
+      window.dispatchEvent(new Event("focus"));
+      return null;
+    }
+    const errors = vi.spyOn(console, "error");
+    await act(async () => { rerender(<>{workspace}<ChangeWindowFocus /></>); });
+    expect(errors.mock.calls.flat().join(" ")).not.toContain("Cannot update a component");
+  });
+
   it("shows the assigned position keys while the matching modifiers are held and clears them on blur", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     sshTabsWithTask();

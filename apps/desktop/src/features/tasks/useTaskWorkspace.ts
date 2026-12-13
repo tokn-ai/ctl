@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { onWindowFocus } from "../window/windowActivity";
 import type {
   ManagedTask,
   SavedTaskDefinition,
@@ -81,8 +82,7 @@ export function useTaskWorkspace(
     if (definitionScopeKey(source) === definitionScopeKey(catalog.scope)) return;
     const refresh = () => { void catalog.load(source).catch(() => undefined); };
     refresh();
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
+    return onWindowFocus(refresh);
   }, [activeReference?.definition_id, definitionScopeKey(activeReference?.definition_scope), definitionScopeKey(catalog.scope), catalog.load]);
 
   const refresh = useCallback(async (background = false) => {

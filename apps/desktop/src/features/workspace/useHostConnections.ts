@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { onWindowFocus } from "../window/windowActivity";
 import { disconnectSshHost, sshConnectionStatus } from "../../lib/tauri";
 import { localizedErrorText } from "../../lib/errors";
 import { LocalizedError, message, type DisplayText } from "../i18n/messages";
@@ -216,9 +217,8 @@ export function useHostConnections(options: Options) {
       statuses: new Map([...models.current].map(([id, item]) => [id, hostConnectionStatus(item)])) });
     void refresh();
     const timer = setInterval(() => { void refresh(); }, HOST_STATUS_INTERVAL_MS);
-    const onFocus = () => { void refresh(); };
-    window.addEventListener("focus", onFocus);
-    return () => { clearInterval(timer); window.removeEventListener("focus", onFocus); };
+    const unsubscribe = onWindowFocus(refresh);
+    return () => { clearInterval(timer); unsubscribe(); };
   }, [configurationKey, refresh]);
 
   const connectionChanged = useCallback<HostConnectionChange>((target, state, diagnostic) => {

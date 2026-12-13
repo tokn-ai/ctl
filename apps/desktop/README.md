@@ -604,9 +604,11 @@ workspace/session recovery rather than inviting duplicate creation.
 Workspace, connection, shortcut, and task notifications appear as cards at the
 bottom right. Use the down chevron to hide a card and keep it for review, or
 the × to dismiss it. The bell in the bottom status bar opens the notification
-center from either Sessions or Tasks; **Show Notifications** is also available
-in the command palette. The center supports dismissing individual entries or
-clearing all, and Escape hides it. Retry actions use the current workspace state.
+center from either Sessions or Tasks. **Show Notifications** is also available
+in the command palette. Click the bell again or press Escape to resume typing
+in the same pane. When you open the bell by keyboard, Escape returns to the
+bell. Click another pane or choose **Show pane** to focus it instead. You can
+dismiss individual entries or clear all. Retry actions use the current workspace state.
 Info and success cards hide automatically after eight seconds, paused while
 hovered or focused; warnings and errors stay visible until hidden, dismissed,
 or their attachment/session inspection confirms recovery. Recovered connection

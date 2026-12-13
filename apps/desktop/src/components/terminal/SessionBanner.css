@@ -15,9 +15,7 @@
   overflow: auto;
   border: 1px solid var(--notification-border);
   border-radius: 4px;
-  background: var(--notification-surface);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  background: var(--surface-2);
   box-shadow: 0 8px 24px #0005;
   font-size: 12px;
   line-height: 1.5;
@@ -41,7 +39,6 @@
   padding: 3px 8px;
   gap: 3px 8px;
   border-color: var(--border);
-  background: var(--surface-2);
   box-shadow: none;
   pointer-events: none;
   user-select: none;

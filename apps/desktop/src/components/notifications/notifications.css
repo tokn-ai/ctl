@@ -37,11 +37,9 @@
   min-width: 0;
   padding: 10px 12px 12px;
   color: var(--text);
-  background: var(--notification-surface);
+  background: var(--surface-2);
   border: 1px solid var(--notification-border);
   border-radius: 4px;
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
   box-shadow: 0 8px 24px #0005;
   pointer-events: auto;
   overflow-wrap: anywhere;
@@ -62,7 +60,14 @@
   background: transparent;
   cursor: pointer;
 }
-.notification-controls button:hover, .notification-center-heading button:hover { color: var(--text); background: #ffffff12; }
+.notification-controls button:hover, .notification-center-heading button:enabled:hover {
+  color: var(--text);
+  background: var(--surface-3);
+}
+.notification-center button:disabled, .notification-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .notification-severity { display: flex; flex: 0 0 auto; color: #91b7e7; }
 .notification-error .notification-severity { color: var(--danger); }
 .notification-warning .notification-severity { color: var(--warning); }
@@ -73,15 +78,13 @@
 .notification-meta time { flex: 0 0 auto; }
 .notification-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 12px; }
 .notification-actions button { padding: 5px 10px; color: white; background: var(--accent); border: 1px solid transparent; border-radius: 2px; font-size: 11px; cursor: pointer; }
-.notification-actions button:hover:not(:disabled) { background: var(--accent-strong); }
+.notification-actions button:enabled:hover { color: var(--surface-0); background: var(--accent-strong); }
 .notification-center {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--notification-border);
   border-radius: 4px;
-  background: var(--notification-surface);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  background: var(--surface-2);
   box-shadow: 0 12px 36px #0007;
   overflow: hidden;
 }
@@ -94,8 +97,6 @@
   border-bottom: 1px solid var(--border);
   border-radius: 0;
   background: transparent;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
   box-shadow: none;
 }
 .notification-history .notification-card:last-child { border-bottom: 0; }

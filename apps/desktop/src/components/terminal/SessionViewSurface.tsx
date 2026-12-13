@@ -476,8 +476,7 @@ export function SessionViewSurface({
     : !current_view && !session?.view_id && !primary_id;
   const report_pane = pane_visible && key === selected_key && connected && layout_ready && !takeover_id
     ? on_focused_pane : undefined;
-  useFocusedPane(focused === primary_id ? report_pane : undefined, session,
-    surface.phase === "attached" && !focused_ended ? shell_state : null);
+  useFocusedPane(focused === primary_id ? report_pane : undefined, session, shell_state, focused_ended ? "ended" : surface.phase);
   const split_visible = pane_visible && key === selected_key && !active_zoom && !takeover_id && panes.length > 1;
   // Keep numbers stable across resizes. A changed pane order invalidates the
   // choice, even when the server keeps the same view identifier.
@@ -913,7 +912,7 @@ function AdditionalTerminal({
     if (phase === "connecting" && ["idle", "connecting"].includes(attachment.state.phase)) return;
     on_split_ready(phase === "attached");
   }, [on_split_ready, phase, renderer, attachment.state.phase]);
-  useFocusedPane(on_focused_pane, session, phase === "attached" ? attachment.state.shell_state : null, {
+  useFocusedPane(on_focused_pane, session, matches ? attachment.state.shell_state : null, {
     phase,
     size: matches && owner.terminal_size_known !== false ? owner.terminal_size : null,
     input_lease: attachment.state.input_lease,

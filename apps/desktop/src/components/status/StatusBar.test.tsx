@@ -240,6 +240,21 @@ it("keeps recovery warnings visible and hides the last command after disconnecti
   expect(details.queryByRole("button", { name: "Copy command" })).toBeNull();
 });
 
+it("keeps the last folder copyable after exit without reporting a running command", async () => {
+  const { user, write, open, trigger } = setup({ phase: "ended" });
+  expect(trigger.querySelector(".connection-dot.ended")).toBeTruthy();
+  const last = "Copy last known folder path";
+  await user.click(screen.getByRole("button", { name: last }));
+  expect(write).toHaveBeenCalledExactlyOnceWith(shell.cwd);
+  const details = await open();
+  expect(details.getByText("Last known folder")).toBeTruthy();
+  expect(details.queryByText("Last known")).toBeNull();
+  expect(details.getByText("The process in this pane has exited.")).toBeTruthy();
+  expect(details.queryByRole("button", { name: "Copy command" })).toBeNull();
+  await user.click(details.getByRole("button", { name: last }));
+  expect(write).toHaveBeenCalledTimes(2);
+});
+
 it("reports denied and unavailable clipboard access inline", async () => {
   const { user, write, open } = setup();
   write.mockRejectedValueOnce(new Error("Denied"));

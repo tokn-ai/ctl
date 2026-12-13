@@ -65,6 +65,16 @@ describe("active tab shell information", () => {
     expect(view.status_shell).toBeNull();
   });
 
+  it("shows the exited split's last folder only in the footer and never offers it for a new shell", () => {
+    const focused = { ...focused_pane, shell_state: null, exited_shell: secondary };
+    const view = tabShellPresentation({ ...source, focused_pane: focused });
+    expect(view.status_shell).toBe(secondary);
+    expect(view.directory).toBeNull();
+    expect(view.displayed_tabs.has(key)).toBe(false);
+    expect(view.displayed_sessions.has(key)).toBe(false);
+    expect(tabShellPresentation({ ...source, focused_pane: { ...focused, view_id: "old" } }).status_shell).toBe(primary);
+  });
+
   it("keeps the session name when a focused secondary pane has no shell data", () => {
     const view = tabShellPresentation({ ...source, focused_pane: { ...focused_pane, shell_state: null } });
     expect(view.directory).toBeNull();

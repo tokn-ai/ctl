@@ -1,5 +1,5 @@
 import { useLayoutEffect } from "react";
-import type { AttachmentViewState, SessionSummary, ShellStateSummary, TerminalSize } from "../../lib/types";
+import type { AttachmentViewState, ConnectionPhase, SessionSummary, ShellStateSummary, TerminalSize } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
 
 export interface PaneStatus extends Pick<AttachmentViewState, "phase" | "input_lease" | "history_gap" | "history_loading"> {
@@ -12,6 +12,8 @@ export interface FocusedPane {
   terminal_id?: string;
   // A selected pane without shell integration must not borrow a sibling's title.
   shell_state: ShellStateSummary | null;
+  // Display-only. A retained screen cannot supply a live command or launch folder.
+  exited_shell?: ShellStateSummary;
   // Primary status already comes from the workspace attachment.
   secondary?: PaneStatus;
 }
@@ -24,8 +26,10 @@ export function useFocusedPane(
   report: PaneReporter | undefined,
   session: SessionSummary | null,
   shell: ShellStateSummary | null | undefined,
-  secondary?: PaneStatus,
+  status: ConnectionPhase | PaneStatus,
 ) {
+  const secondary = typeof status === "string" ? undefined : status;
+  const phase = typeof status === "string" ? status : status.phase;
   const session_key = session && sessionKey(session);
   const view_id = session?.view_id;
   const terminal_id = session?.terminal_id;
@@ -33,10 +37,13 @@ export function useFocusedPane(
   // revision when the visible shell information is unchanged.
   useLayoutEffect(() => {
     if (!report || !session_key) return;
-    report({ session_key, view_id, terminal_id, shell_state: shell ?? null, secondary });
+    report({ session_key, view_id, terminal_id, secondary,
+      shell_state: phase === "attached" ? shell ?? null : null,
+      exited_shell: phase === "ended" ? shell ?? undefined : undefined,
+    });
     return () => report(null);
   }, [report, session_key, view_id, terminal_id, shell?.shell_type, shell?.cwd, shell?.cwd_display,
-    shell?.prompt_phase, shell?.running_command, shell?.tui_hint, secondary?.phase, secondary?.input_lease.held,
+    shell?.prompt_phase, shell?.running_command, shell?.tui_hint, phase, secondary?.input_lease.held,
     secondary?.input_lease.owned_by_client, secondary?.history_gap, secondary?.history_loading,
     secondary?.size?.columns, secondary?.size?.rows]);
 }

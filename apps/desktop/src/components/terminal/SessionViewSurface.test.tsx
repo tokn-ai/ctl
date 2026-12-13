@@ -436,6 +436,20 @@ describe("focused pane reporting", () => {
     expect(mocks.connect).toHaveBeenCalledOnce();
   });
 
+  it("limits the retained folder to an exited pane with matching attachment ownership", async () => {
+    const { report, actions, focusSecond, rerender } = await mount();
+    focusSecond();
+    mocks.attachment_state = { ...secondary, phase: "ended" };
+    rerender(<SessionViewSurface {...actions} />);
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ terminal_id: "b", shell_state: null, exited_shell: build }));
+    mocks.attachment_state = { ...secondary, phase: "ended", session: { ...secondary.session!, view_id: "old" } };
+    rerender(<SessionViewSurface {...actions} />);
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ terminal_id: "b", shell_state: null, exited_shell: undefined }));
+    act(() => screen.getAllByLabelText("Terminal input")[0].focus());
+    rerender(<SessionViewSurface {...actions} phase="ended" />);
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ terminal_id: "a", shell_state: null, exited_shell: primary }));
+  });
+
   it("reports a new command in the same folder and ignores revision-only updates", async () => {
     const { report, actions, focusSecond, rerender } = await mount();
     focusSecond();

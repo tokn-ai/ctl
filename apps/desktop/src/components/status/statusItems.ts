@@ -35,7 +35,8 @@ function item(key: string, label: string, title: string, tone: StatusItem["tone"
 function connectionStatus(phase: ConnectionPhase, t: Translate): StatusItem | null {
   if (phase === "idle" || phase === "attached") return null;
   const key = phase === "retry_wait" ? "waiting" : phase;
-  return item("connection", t(`status_detail.${key}`), t(`status_detail.${key}_hint`), phase === "error" ? "danger" : "warning");
+  const tone = phase === "error" ? "danger" : phase === "ended" ? "normal" : "warning";
+  return item("connection", t(`status_detail.${key}`), t(`status_detail.${key}_hint`), tone);
 }
 
 function promptStatus(phase: PromptPhase, t: Translate): StatusItem | null {
@@ -89,10 +90,15 @@ export function createStatusGroups(state: AttachmentViewState, locale: Locale = 
   }
 
   let activity = null;
-  const directory = directoryField(shell, locale);
+  const folder = directoryField(shell, locale);
+  const directory = folder && pane.phase === "ended"
+    ? { ...folder, name: t("shell.last_known_folder"), copy_label: t("status.copy_last_folder") }
+    : folder;
   if (shell) {
-    activity = live ? promptStatus(shell.prompt_phase, t)
-      : item("activity", t("status_detail.last_known"), t("status_detail.last_known_hint"), "warning");
+    if (live) activity = promptStatus(shell.prompt_phase, t);
+    else if (pane.phase !== "ended") {
+      activity = item("activity", t("status_detail.last_known"), t("status_detail.last_known_hint"), "warning");
+    }
     if (directory) fields.push(directory);
     // A shell may retain its last command while it is editing the next one.
     if (live && shell.prompt_phase === "running" && shell.running_command?.trim()) {
@@ -115,5 +121,6 @@ export function createStatusGroups(state: AttachmentViewState, locale: Locale = 
     pane_size = item("size", `${columns}×${lines}`, t("status_detail.pty_size", { columns, rows: lines }));
     rows.push(pane_size);
   }
-  return { current_directory: live ? directory : null, current_size: live ? pane_size : null, activity, alerts, fields, rows };
+  return { current_directory: live || pane.phase === "ended" ? directory : null,
+    current_size: live ? pane_size : null, activity, alerts, fields, rows };
 }

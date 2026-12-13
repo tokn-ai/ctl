@@ -68,8 +68,8 @@ export function SessionListFrame({
 }: Props) {
   const { t } = useLocale();
   const list_id = useId();
-  const { list, rememberVisibleRow, rememberScroll, revealControl } = useSessionListScroll({
-    selected_key, active_row, query, compact,
+  const { list, rememberRow, rememberVisibleRow, rememberScroll, revealControl } = useSessionListScroll({
+    selected_key, active_row, query,
   });
   const trigger = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -162,6 +162,13 @@ export function SessionListFrame({
         ref={list}
         id={list_id}
         className="session-list"
+        onClick={(event) => {
+          // Left and Right also activate the disclosure button via click().
+          const target = event.target;
+          if (!(target instanceof Element) || !target.closest(".host-group-toggle")) return;
+          const heading = target.closest<HTMLElement>(".host-group-header");
+          if (heading) rememberRow(heading);
+        }}
         onKeyDown={(event) => handleListKeys(event, open ? close : on_return_to_tab)}
         onFocus={(event) => {
           if (event.target.matches(":focus-visible")) revealControl(event.target);

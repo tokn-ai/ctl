@@ -72,7 +72,6 @@
   text-align: left;
   border: 0;
   background: transparent;
-  outline-offset: -2px;
 }
 
 .host-group-toggle { cursor: pointer; }
@@ -176,7 +175,6 @@
 .host-group-actions {
   display: flex;
   grid-area: 1 / 5;
-  background: inherit;
 }
 
 .host-group-actions .host-new-shell {
@@ -212,12 +210,12 @@
   gap: 0;
   padding: 0;
   align-self: stretch;
-  outline-offset: -2px;
   border-radius: inherit;
 }
 
 .session-list :is(.session-select, .host-group-toggle, .host-group-label):focus-visible {
   outline: 2px solid var(--muted);
+  outline-offset: -2px;
 }
 
 .session-list :is(.host-group-toggle, .host-group-label) {

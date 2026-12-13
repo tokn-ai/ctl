@@ -2,7 +2,6 @@ import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
 
 interface Options {
   query: string;
-  compact: boolean;
   selected_key: string | null;
   active_row: RefObject<HTMLDivElement | null>;
 }
@@ -26,12 +25,16 @@ function revealRow(list: HTMLElement, row: HTMLElement | null) {
 
 /** Preserve the browsing position across layout changes. Selection changes
  * can still request a reveal while the sidebar is hidden. */
-export function useSessionListScroll({ selected_key, active_row, query, compact }: Options) {
+export function useSessionListScroll({ selected_key, active_row, query }: Options) {
   const list = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ row: HTMLElement; top: number } | null>(null);
   const saved_scroll = useRef<{ top: number; key: string | null } | null>(null);
   const pending_reveal = useRef(false);
   const previous = useRef<{ row: HTMLElement | null; key: string | null; query: string } | null>(null);
+
+  function rememberRow(row: HTMLElement) {
+    anchor.current = { row, top: row.getBoundingClientRect().top };
+  }
 
   function rememberVisibleRow() {
     const viewport = list.current!;
@@ -49,17 +52,8 @@ export function useSessionListScroll({ selected_key, active_row, query, compact 
     // A stretch of collapsed or empty hosts has no session rows to anchor.
     const row = active && visible(active) ? active
       : viewport.scrollTop > 0 && (firstVisible(".session-row") ?? firstVisible(".host-group-header"));
-    if (row) anchor.current = { row, top: row.getBoundingClientRect().top };
+    if (row) rememberRow(row);
   }
-
-  useLayoutEffect(() => {
-    const saved = anchor.current;
-    anchor.current = null;
-    if (saved && list.current?.contains(saved.row)) {
-      list.current.scrollTop += saved.row.getBoundingClientRect().top - saved.top;
-      revealRow(list.current, saved.row);
-    }
-  }, [compact]);
 
   function rememberScroll(value: string) {
     if (value.trim() && !saved_scroll.current) {
@@ -73,6 +67,8 @@ export function useSessionListScroll({ selected_key, active_row, query, compact 
     const viewport = list.current!;
     const row = active_row.current;
     const last = previous.current;
+    const pinned = anchor.current;
+    anchor.current = null;
     previous.current = { row, key: selected_key, query };
     if (last?.query !== query) pending_reveal.current = false;
     if (saved_scroll.current && !query.trim()) {
@@ -82,6 +78,11 @@ export function useSessionListScroll({ selected_key, active_row, query, compact 
       else pending_reveal.current = !revealRow(viewport, row);
     } else if (query.trim() && last?.query !== query) {
       viewport.scrollTop = 0;
+    } else if (pinned && last?.key === selected_key && viewport.contains(pinned.row)) {
+      // Disclosure can replace the active row without changing selection.
+      // Keep the heading the user operated in place, even if it was sticky.
+      viewport.scrollTop += pinned.row.getBoundingClientRect().top - pinned.top;
+      pending_reveal.current = !revealRow(viewport, pinned.row);
     } else if (last?.key !== selected_key || last?.row !== row) {
       pending_reveal.current = !revealRow(viewport, row);
     }
@@ -106,5 +107,5 @@ export function useSessionListScroll({ selected_key, active_row, query, compact 
     if (list.current) revealRow(list.current, control.closest(".session-row, .host-group-header"));
   }, []);
 
-  return { list, rememberVisibleRow, rememberScroll, revealControl };
+  return { list, rememberRow, rememberVisibleRow, rememberScroll, revealControl };
 }

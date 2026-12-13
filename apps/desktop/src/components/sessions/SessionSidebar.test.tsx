@@ -420,6 +420,73 @@ describe("SessionSidebar", () => {
     expect(props.onSelect).not.toHaveBeenCalled();
   });
 
+  describe("host disclosure while scrolling", () => {
+    function stickyHost(toggle: HTMLElement, top: number) {
+      const { list, place } = listGeometry();
+      const group = toggle.closest(".host-group")!;
+      const heading = toggle.closest(".host-group-header")!;
+      place(group, top, 640);
+      // A collapsed group no longer has rows to hold its sticky heading up.
+      heading.getBoundingClientRect = () => {
+        const natural = group.getBoundingClientRect().top;
+        const expanded = toggle.getAttribute("aria-expanded") === "true";
+        return new DOMRect(10, expanded ? Math.max(natural, list.getBoundingClientRect().top) : natural, 220, 32);
+      };
+      toggle.getBoundingClientRect = heading.getBoundingClientRect;
+      return { list, place };
+    }
+
+    it("keeps a sticky heading visible after a click collapses a host with the selection elsewhere", () => {
+      const active = { ...secondSession, target: remoteHost };
+      const props = renderHostConnection(undefined, {
+        sessions: [session, active], selectedSessionKey: sessionKey(active),
+      });
+      const toggle = screen.getByRole("button", { name: "Collapse local" });
+      const { list, place } = stickyHost(toggle, 0);
+      const selected = screen.getByRole("button", { name: "Shell — second" });
+      place(selected.closest(".session-row")!, 820);
+      list.scrollTop = 280;
+      fireEvent.scroll(list);
+      expect(toggle.getBoundingClientRect().top).toBe(list.getBoundingClientRect().top);
+
+      fireEvent.click(toggle);
+
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(toggle);
+      expect(list.scrollTop).toBe(0);
+      expect(toggle.getBoundingClientRect().top).toBe(list.getBoundingClientRect().top);
+      expect(selected.getAttribute("aria-current")).toBe("true");
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onConnectHost).not.toHaveBeenCalled();
+    });
+
+    it("keeps keyboard focus and scroll on the heading when expanding a host with a distant selection", async () => {
+      const user = userEvent.setup();
+      const active = { ...secondSession, target: remoteHost };
+      const props = renderHostConnection(undefined, {
+        sessions: [session, active], selectedSessionKey: sessionKey(active),
+      });
+      const selected = screen.getByRole("button", { name: "Shell — second" });
+      const toggle = screen.getByRole("button", { name: "Collapse Build machine" });
+      fireEvent.click(toggle);
+      const { list, place } = stickyHost(toggle, 96);
+      place(selected.closest(".session-row")!, 580);
+      list.scrollTop = 64;
+      const top = toggle.getBoundingClientRect().top;
+      expect(document.activeElement).toBe(toggle);
+
+      await user.keyboard("{ArrowRight}");
+
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(toggle);
+      expect(list.scrollTop).toBe(64);
+      expect(toggle.getBoundingClientRect().top).toBe(top);
+      expect(selected.getAttribute("aria-current")).toBe("true");
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onConnectHost).not.toHaveBeenCalled();
+    });
+  });
+
   describe("show active session", () => {
     const locate = (name = "Show active session") => openHeadingActions().getByRole("menuitem", { name });
 

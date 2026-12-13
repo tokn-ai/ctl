@@ -24,6 +24,34 @@ it("captures prefix/actions, cancels with Escape, and sends double prefix exactl
   expect(input).toHaveBeenCalledExactlyOnceWith(new Uint8Array([2]));
   expect(action).toHaveBeenCalledTimes(1);
 });
+it("toggles help within a prefix and lets a listed command run without sending bytes", () => {
+  action.mockClear();
+  input.mockClear();
+  render(<Fixture />);
+  const help = (repeat = false) => fireEvent.keyDown(screen.getByLabelText("terminal"),
+    { key: "?", code: "Slash", shiftKey: true, repeat });
+  expect(help()).toBe(true);
+  key("b", "KeyB", true);
+  expect(help()).toBe(false);
+  expect(help(true)).toBe(false);
+  expect(screen.getByText("help")).toBeTruthy();
+  help();
+  expect(screen.getByText("prefix")).toBeTruthy();
+  help();
+  key("s", "KeyS");
+  expect(action).toHaveBeenCalledExactlyOnceWith("pane.split_below");
+  expect(screen.getByText("idle")).toBeTruthy();
+  key("b", "KeyB", true);
+  help();
+  key("Escape");
+  expect(screen.getByText("idle")).toBeTruthy();
+  expect(input).not.toHaveBeenCalled();
+  key("b", "KeyB", true);
+  help();
+  key("b", "KeyB", true);
+  expect(input).toHaveBeenCalledExactlyOnceWith(new Uint8Array([2]));
+});
+
 it("keeps move mode until Escape and cancels on context changes", () => {
   action.mockClear(); const view = render(<Fixture />);
   key("b", "KeyB", true); key("m", "KeyM"); key("ArrowRight"); key("ArrowDown");

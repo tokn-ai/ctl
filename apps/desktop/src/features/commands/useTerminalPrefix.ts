@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { prefixActionMode, prefixActionKey, prefixEventKey, type resolvePrefix } from "./prefixKeymap";
 
-type Mode = "prefix" | "move" | null;
+export type PrefixMode = "prefix" | "help" | "move";
 interface Options {
   enabled: boolean;
   context: string;
@@ -13,7 +13,7 @@ interface Options {
 }
 
 export function useTerminalPrefix({ enabled, context, repeat_context = context, keymap, on_action, on_input }: Options) {
-  const [mode, setMode] = useState<Mode>(null);
+  const [mode, setMode] = useState<PrefixMode | null>(null);
   const repeat_until = useRef(0);
   const repeat_action = useRef<string | null>(null);
   const repeatable = (action: string | undefined) => action?.startsWith("pane.resize_") || action?.startsWith("pane.focus_");
@@ -41,7 +41,7 @@ export function useTerminalPrefix({ enabled, context, repeat_context = context, 
       return;
     }
     const token = prefixEventKey(event);
-    const action_mode = mode ?? "prefix";
+    const action_mode = mode === "move" ? "move" : "prefix";
     const action = token === null ? undefined : [...keymap.bindings].find(([id, key]) =>
       prefixActionMode(id) === action_mode && prefixActionKey(key) === token && (!repeat || repeatable(id)),
     )?.[0];
@@ -49,6 +49,10 @@ export function useTerminalPrefix({ enabled, context, repeat_context = context, 
     event.preventDefault();
     event.stopPropagation();
     if (event.key === "Escape" || event.key === "Enter" && mode === "move") { cancel(); return; }
+    if (token === "?" && mode !== "move") {
+      if (!event.repeat) setMode(mode === "help" ? "prefix" : "help");
+      return;
+    }
     if (is_prefix) {
       if (event.repeat) return;
       repeat_until.current = 0;

@@ -37,7 +37,8 @@ import { LatestOutputButton } from "./LatestOutputButton";
 import { SessionBanner } from "./SessionBanner";
 import { ViewDividers } from "./ViewDividers";
 import "./sessionView.css";
-import { resolvePrefix, prefixActionMode, prefixActionTitle, PREFIX_ACTIONS } from "../../features/commands/prefixKeymap";
+import { resolvePrefix } from "../../features/commands/prefixKeymap";
+import { TerminalPrefixHints } from "./TerminalPrefixHints";
 import { useTerminalPrefix } from "../../features/commands/useTerminalPrefix";
 import type { KeybindingsDocument } from "../../lib/types";
 import { localizeCommand, type AppCommand, type Keybinding, type ShortcutPlatform } from "../../features/commands/types";
@@ -733,11 +734,7 @@ export function SessionViewSurface({
         void mutate({ kind: "kill_terminal", terminal_id: pending.terminal_id });
       }}
     />}
-    {prefix.mode && <div className="terminal-prefix-hints" role="status" aria-live="polite">
-      <strong>{prefix_map.label}{prefix.mode === "move" ? t("pane.move_mode") : ""}</strong>
-      {PREFIX_ACTIONS.filter((action) => prefixActionMode(action.id) === prefix.mode && prefix_map.bindings.has(action.id)).map((action) => <span key={action.id}><kbd>{prefix_map.bindings.get(action.id)}</kbd> {prefixActionTitle(action, locale)}</span>)}
-      <span>{prefix.mode === "move" ? t("pane.move_finished") : t("pane.prefix_hint", { key: prefix_map.label })}</span>
-    </div>}
+    {prefix.mode && <TerminalPrefixHints mode={prefix.mode} keymap={prefix_map} multiple={panes.length > 1} />}
     {error && connected ? <SessionBanner severity="error" title={t("pane.refresh_failed")} message={formatText(error)} action={{ label: t("pane.retry_layout"), disabled: busy, on_click: () => setRefreshAttempt((attempt) => attempt + 1) }} /> : null}
     {controls_container ? createPortal(pane_controls, controls_container) : controls_container === undefined ? pane_controls : null}
     <div className="view-viewport" ref={setViewport}>

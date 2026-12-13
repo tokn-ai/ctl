@@ -77,6 +77,12 @@ const session: SessionSummary = { target: { kind: "local" }, session_id: "root",
 const terminal = (terminal_id: string) => ({ terminal_id, name: terminal_id, terminal_size: session.terminal_size, next_sequence: "0" });
 const initial: SessionView = { session_id: "root", session_name: "Root", view_id: "view", revision: "0", canvas_size: session.terminal_size, zoomed_terminal_id: null, panes: [{ terminal_id: "a", left: 0, top: 0, columns: 80, rows: 24 }], layout: { kind: "terminal", terminal_id: "a" }, terminals: [terminal("a")] };
 const split: SessionView = { ...initial, revision: "1", panes: [{ terminal_id: "a", left: 0, top: 0, columns: 40, rows: 24 }, { terminal_id: "b", left: 41, top: 0, columns: 39, rows: 24 }], layout: { kind: "split", axis: "horizontal", children: [{ kind: "terminal", terminal_id: "a" }, { kind: "terminal", terminal_id: "b" }] }, terminals: [terminal("a"), terminal("b")] };
+const three: SessionView = {
+  ...split,
+  layout: { kind: "split", axis: "horizontal", children: ["a", "b", "c"].map((terminal_id) => ({ kind: "terminal" as const, terminal_id })) },
+  panes: [split.panes[0], { ...split.panes[1], columns: 19 }, { ...split.panes[1], terminal_id: "c", left: 61, columns: 19 }],
+  terminals: [...split.terminals, terminal("c")],
+};
 const props = () => ({ session, on_promoted: vi.fn(), on_select_terminal: vi.fn(), on_toggle_input: vi.fn(), phase: "attached" as const, hasSession: true, has_cached_content: true, onInput: vi.fn(), onReady: vi.fn() });
 let stop_control: () => void;
 let captured: WeakMap<HTMLElement, number>;
@@ -872,12 +878,6 @@ describe("local pane selection", () => {
 
   it("lets an observer toggle the two most recent panes from the menu, prefix and palette even offline", async () => {
     const acquire = observeLayout();
-    const three: SessionView = {
-      ...split,
-      layout: { kind: "split", axis: "horizontal", children: ["a", "b", "c"].map((terminal_id) => ({ kind: "terminal" as const, terminal_id })) },
-      panes: [split.panes[0], { ...split.panes[1], columns: 19 }, { ...split.panes[1], terminal_id: "c", left: 61, columns: 19 }],
-      terminals: [...split.terminals, terminal("c")],
-    };
     mocks.request.mockResolvedValue(three);
     const { on_pane_commands, previous } = trackPreviousPane();
     const actions = { ...props(), on_pane_commands };
@@ -1160,6 +1160,22 @@ describe("pane focus across open sessions", () => {
     expect(previous().enabled).toBe(true);
     act(() => { void previous().run(); });
     await waitFor(() => expect(document.activeElement).toBe(screen.getAllByLabelText("Terminal input")[0]));
+  });
+
+  it("keeps an exited background split mounted for inspection until its own Close", async () => {
+    const { tab, second, restore } = await switchAway();
+    const surviving = { ...initial, revision: "2" };
+    act(() => publishSessionView({ session, attachment_id: "primary-owner", view: surviving }));
+    expect(document.activeElement).toBe(tab);
+    expect(second.isConnected).toBe(true);
+    expect(mocks.detach).not.toHaveBeenCalled();
+
+    mocks.attachment_state = { ...initialAttachmentState(), session: { ...session, terminal_id: "b" }, phase: "ended" };
+    restore(resume(), surviving);
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(second.isConnected).toBe(false));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Terminal input" })));
   });
 
   it("forgets a previous pane removed and recreated in a background tab", async () => {
@@ -2558,6 +2574,57 @@ describe("session compositor", () => {
     expect(actions.on_select_terminal).not.toHaveBeenCalled();
   });
 
+  it("closes exited splits individually and restores layout actions after the last dismissal", async () => {
+    const surviving = { ...initial, revision: "2" };
+    mocks.request.mockResolvedValueOnce(three).mockResolvedValue(surviving);
+    const commands = vi.fn<(commands: AppCommand[]) => void>();
+    const canSplit = () => commands.mock.lastCall?.[0].find((command) => command.id === "pane.split_right")?.enabled;
+    const actions = { ...props(), on_dismiss: vi.fn(), on_view: vi.fn(), on_pane_commands: commands };
+    render(<SessionViewSurface {...actions} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(3));
+    const [first, middle, last] = screen.getAllByLabelText("Terminal input");
+    act(() => middle.focus());
+    mocks.attachment_state = { ...initialAttachmentState(), phase: "ended" };
+    act(() => publishSessionView({ session, attachment_id: "primary-owner", view: surviving }));
+    expect(canSplit()).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(middle.isConnected).toBe(false));
+    // Keep the original renderer with its final output, even though the daemon now reports only A.
+    const remaining = screen.getAllByRole("textbox", { name: "Terminal input" });
+    expect(remaining).toHaveLength(2);
+    expect(remaining[0]).toBe(first);
+    expect(remaining[1]).toBe(last);
+    expect(actions.on_view).toHaveBeenLastCalledWith(session, surviving);
+    expect(canSplit()).toBe(false);
+    act(() => last.focus());
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.getByLabelText("Terminal input")).toBe(first));
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    expect(canSplit()).toBe(true);
+    expect(actions.on_dismiss).not.toHaveBeenCalled();
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    expect(mocks.input).not.toHaveBeenCalled();
+  });
+
+  it.each(["primary", "secondary"])("keeps the other exited screen after closing the %s and closes the tab only after both", async (first) => {
+    mocks.request.mockResolvedValueOnce(split).mockResolvedValue(null);
+    const actions = { ...props(), on_dismiss: vi.fn() };
+    const mounted = render(<SessionViewSurface {...actions} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [primary, secondary] = screen.getAllByLabelText("Terminal input");
+    const [closing, remaining] = first === "primary" ? [primary, secondary] : [secondary, primary];
+    act(() => closing.focus());
+    mocks.attachment_state = { ...initialAttachmentState(), session: { ...session, terminal_id: "b" }, phase: "ended" };
+    mounted.rerender(<SessionViewSurface {...actions} phase="ended" />);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(document.activeElement).toBe(remaining));
+    expect(screen.getByRole("textbox", { name: "Terminal input" })).toBe(remaining);
+    expect(actions.on_dismiss).not.toHaveBeenCalled();
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(actions.on_dismiss).toHaveBeenCalledOnce());
+  });
+
   it("retains the ended pane until dismissed, then transfers the survivor", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mocks.request.mockResolvedValueOnce(split).mockResolvedValue({ ...initial, revision: "2", layout: { kind: "terminal", terminal_id: "b" }, panes: [{ terminal_id: "b", left: 0, top: 0, columns: 80, rows: 24 }], terminals: [terminal("b")] });
@@ -3056,6 +3123,42 @@ describe("delayed pane dismissal", () => {
     await act(async () => { fail({ code: "session_not_found", message: "Session no longer exists" }); });
     expect(actions.on_dismiss).not.toHaveBeenCalled();
     expect(notifications.snapshot().entries).toHaveLength(0);
+  });
+
+  it("keeps the other final screen when the session disappears during Close", async () => {
+    const { actions, close } = await endedSplit();
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    mocks.request.mockRejectedValueOnce({ code: "session_not_found" });
+    mocks.attachment_state = { ...initialAttachmentState(), phase: "disconnected" };
+    fireEvent.click(close);
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(actions.on_dismiss).not.toHaveBeenCalled();
+    expect(mocks.detach).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(actions.on_dismiss).toHaveBeenCalledOnce();
+    expect(mocks.request).toHaveBeenCalledOnce();
+  });
+
+  it("defers transferring a live sibling until all the exited screens have been dismissed", async () => {
+    mocks.request.mockResolvedValueOnce(three).mockResolvedValue(survivor);
+    const actions = { ...props(), on_dismiss: vi.fn() };
+    const mounted = render(<SessionViewSurface {...actions} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(3));
+    const [, second, third] = screen.getAllByLabelText("Terminal input");
+    mounted.rerender(<SessionViewSurface {...actions} phase="ended" />);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(screen.getAllByRole("textbox", { name: "Terminal input" })).toEqual([second, third]);
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+    expect(mocks.detach).not.toHaveBeenCalled();
+    // The mock shares a connection state. Only C is absent from the daemon's layout.
+    mocks.attachment_state = { ...initialAttachmentState(), phase: "disconnected" };
+    act(() => third.focus());
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(actions.on_select_terminal).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ terminal_id: "b" }),
+    ));
+    expect(actions.on_dismiss).not.toHaveBeenCalled();
   });
 
   it.each(["switch tabs", "unmount"] as const)("does not select a survivor if we %s during detach", async (change) => {

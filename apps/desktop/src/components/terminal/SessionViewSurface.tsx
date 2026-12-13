@@ -14,6 +14,7 @@ import { useNotificationEnvironment } from "../../features/notifications/Notific
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { adjacentPane, paneRect, swapPanes } from "../../features/terminal/viewLayout";
 import { useSessionViewCache } from "../../features/terminal/useSessionViewCache";
+import { retainedPanes } from "../../features/terminal/retainedPanes";
 import { useSplitFocus } from "../../features/terminal/useSplitFocus";
 import { useSessionFind } from "../../features/terminal/useSessionFind";
 import { paneKey, type PaneFocusRequest } from "../../features/terminal/terminalLocation";
@@ -183,6 +184,14 @@ export function SessionViewSurface({
     setViewObservation(owner ? { session_key: sessionKey(owner), view: next } : null);
     return true;
   };
+  function observeView(next: SessionView | null) {
+    if (next && !acceptsView(next)) return;
+    const retained = retainedPanes(view_ref.current, next);
+    if (!retained) return storeView(next);
+    reportView(next);
+    setEndedIds((ids) => new Set([...ids, ...retained.ended_ids]));
+    storeView(retained.view, false);
+  }
   const [error, setError] = useState<DisplayText | null>(null);
   const [refresh_attempt, setRefreshAttempt] = useState(0);
   const notifications = useNotificationEnvironment()?.store;
@@ -222,15 +231,7 @@ export function SessionViewSurface({
     const owner_key = sessionKey(event.session);
     if (session_ref.current && owner_key === sessionKey(session_ref.current)) {
       ++sequence.current;
-      if (!acceptsView(next)) return;
-      const previous = view_ref.current;
-      reportView(next);
-      const removed = previous?.terminals.filter((terminal) => !next.terminals.some((candidate) => candidate.terminal_id === terminal.terminal_id)) ?? [];
-      if (previous && removed.length) {
-        setEndedIds((previous) => new Set([...previous, ...removed.map((terminal) => terminal.terminal_id)]));
-        // Keep exited panes and their final screen until the user dismisses them.
-        storeView({ ...previous, revision: next.revision, zoomed_terminal_id: next.zoomed_terminal_id }, false);
-      } else storeView(next, false);
+      observeView(next);
     } else updateBackground(owner_key, next);
   }), [updateBackground]);
 
@@ -253,11 +254,7 @@ export function SessionViewSurface({
       try {
         const next = await sessionView(root.target, { kind: "get", session_id: root.session_id });
         if (generation.current !== current || request_sequence !== sequence.current) return;
-        const removed = view_ref.current?.terminals.filter((terminal) => !next?.terminals.some((candidate) => candidate.terminal_id === terminal.terminal_id)) ?? [];
-        if (removed.length) {
-          reportView(next);
-          setEndedIds((previous) => new Set([...previous, ...removed.map((terminal) => terminal.terminal_id)]));
-        } else storeView(next);
+        observeView(next);
         setError(null);
 
       } catch (failure) {
@@ -283,7 +280,7 @@ export function SessionViewSurface({
     const current = generation.current;
     const request = ++sequence.current;
     void sessionView(session.target, { kind: "get", session_id: session.session_id }).then((next) => {
-      if (generation.current === current && sequence.current === request) storeView(next);
+      if (generation.current === current && sequence.current === request) observeView(next);
     }).catch(() => { /* The periodic refresh reports connectivity errors. */ });
   }, [primary_size, connected, key]);
 
@@ -309,8 +306,19 @@ export function SessionViewSurface({
   async function dismissPane(id: string | undefined) {
     if (!session || !pane_visible || key !== selected_key || dismissal.current) return;
     const source = document.activeElement;
-    if ((!view_ref.current && surface.phase !== "ended") || view_ref.current?.terminals.every((terminal) => ended_ref.current.has(terminal.terminal_id) || (terminal.terminal_id === session.terminal_id && primary_ended.current))) {
-      surface.on_dismiss?.();
+    function keepOtherExits(next: SessionView | null) {
+      const retained = id && retainedPanes(view_ref.current, next, id);
+      if (!retained) return false;
+      reportView(next);
+      setEndedIds(retained.ended_ids);
+      storeView(retained.view, false);
+      schedulePaneFocus(retained.view.panes[0]?.terminal_id, source);
+      return true;
+    }
+    const display = view_ref.current;
+    if ((!display && surface.phase !== "ended") || display?.terminals.every(({ terminal_id }) =>
+      ended_ref.current.has(terminal_id) || (terminal_id === session.terminal_id && primary_ended.current))) {
+      if (!keepOtherExits(null)) surface.on_dismiss?.();
       return;
     }
     const request = { terminal_id: id };
@@ -318,13 +326,14 @@ export function SessionViewSurface({
     setClosing(request);
     try {
       const next = await sessionView(session.target, { kind: "get", session_id: session.session_id });
-      if (dismissal.current !== request) return;
+      if (dismissal.current !== request || (next && !acceptsView(next))) return;
+      if (keepOtherExits(next)) return;
       if (!next?.terminals.length) {
-        if (!next || acceptsView(next)) surface.on_dismiss?.();
+        surface.on_dismiss?.();
         return;
       }
       if (!storeView(next)) return;
-      clearRetainedExit(id);
+      setEndedIds(new Set());
       if (id === session.terminal_id || !next.terminals.some((terminal) => terminal.terminal_id === session.terminal_id)) {
         const first = next.terminals[0];
         await pane_detachers.current.get(paneKey(key, first.terminal_id))?.();
@@ -336,8 +345,9 @@ export function SessionViewSurface({
       }
     } catch (failure) {
       if (dismissal.current !== request) return;
-      if (errorCode(failure) === "session_not_found") surface.on_dismiss?.();
-      else notifyActionFailure(localizedErrorText(failure), "pane.close_failed");
+      if (errorCode(failure) === "session_not_found") {
+        if (!keepOtherExits(null)) surface.on_dismiss?.();
+      } else notifyActionFailure(localizedErrorText(failure), "pane.close_failed");
     } finally {
       if (dismissal.current === request) {
         dismissal.current = null;
@@ -370,7 +380,7 @@ export function SessionViewSurface({
       if (!storeView(remaining)) return;
       // A removal event is provisionally retained as a process exit.
       clearRetainedExit(terminal.terminal_id);
-    } else updateBackground(key, remaining, replacement);
+    } else updateBackground(key, remaining, { primary: replacement });
 
     if (replacement) {
       await pane_detachers.current.get(paneKey(key, first.terminal_id))?.();
@@ -422,7 +432,10 @@ export function SessionViewSurface({
   const primary_id = session?.terminal_id;
   const panes = useMemo(() => current_view?.panes.map(paneRect) ?? [], [current_view?.panes]);
   const primary_rect = panes.find((pane) => pane.terminal_id === primary_id);
-  const takeover_id = current_view && primary_id && !primary_rect
+  // The primary can be dismissed before its siblings. Keep those secondary
+  // renderers mounted until the final exit is dismissed and takeover is safe.
+  const primary_hidden = !!current_view && !!primary_id && !primary_rect;
+  const takeover_id = primary_hidden && !ended_ids.size
     ? current_view.terminals[0]?.terminal_id
     : null;
   const active_zoom = panes.some((pane) => pane.terminal_id === current_view?.zoomed_terminal_id) ? current_view!.zoomed_terminal_id : null;
@@ -962,10 +975,10 @@ export function SessionViewSurface({
         can_begin={() => !busy_ref.current}
         on_busy={(next) => { busy_ref.current = next; setBusy(next); if (next) { ++sequence.current; prefix.cancel(); } }}
         on_error={(message) => { if (message) notifyActionFailure(message, "pane.resize_failed"); }} on_confirm={(next) => { ++sequence.current; storeView(next); }} />
-      <div className="view-pane" data-active={focused === primary_id} tabIndex={-1} ref={(element) => {
+      <div className="view-pane" hidden={primary_hidden} data-active={focused === primary_id} tabIndex={-1} ref={(element) => {
         primary_element.current = element;
         paneRef(primary_id)(element);
-      }} onFocusCapture={() => setFocusedId(primary_id ?? null)} style={{ ...paneStyle(primary_rect), ...(takeover_id ? { visibility: "hidden" } : {}) }}>
+      }} onFocusCapture={() => setFocusedId(primary_id ?? null)} style={paneStyle(primary_rect)}>
         <TerminalSurface {...surface} file_context={session ? { target: session.target, cwd: shell_state?.cwd ?? null } : undefined}
           interaction_enabled={primary_input.current.enabled} input_owned={input_owned} onInput={handlePrimaryInput}
           ended_message={primary_exit} on_dismiss={dismiss_primary} />

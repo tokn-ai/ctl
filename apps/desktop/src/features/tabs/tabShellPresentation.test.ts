@@ -65,14 +65,17 @@ describe("active tab shell information", () => {
     expect(view.status_shell).toBeNull();
   });
 
-  it("keeps an exited split's last folder available for copying and never offers it for a new shell", () => {
+  it("keeps an exited split's last folder available for review without enabling quick creation", () => {
     const focused = { ...focused_pane, shell_state: null, exited_shell: secondary };
     const view = tabShellPresentation({ ...source, focused_pane: focused });
     expect(view.status_shell).toBe(secondary);
+    expect(view.focused_exit).toBe(true);
     expect(view.directory).toBeNull();
     expect(view.displayed_tabs.has(key)).toBe(false);
     expect(view.displayed_sessions.has(key)).toBe(false);
-    expect(tabShellPresentation({ ...source, focused_pane: { ...focused, view_id: "old" } }).status_shell).toBe(primary);
+    const stale = tabShellPresentation({ ...source, focused_pane: { ...focused, view_id: "old" } });
+    expect(stale.status_shell).toBe(primary);
+    expect(stale.focused_exit).toBe(false);
   });
 
   it("keeps the session name when a focused secondary pane has no shell data", () => {

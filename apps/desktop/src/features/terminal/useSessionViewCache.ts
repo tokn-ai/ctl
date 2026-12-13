@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { SessionSummary, SessionView } from "../../lib/types";
+import { retainedPanes } from "./retainedPanes";
 
 interface PaneFocus {
   focused_id?: string;
@@ -43,13 +44,17 @@ export function useSessionViewCache(
     });
   }, [open_session_keys]);
 
-  const updateBackground = useCallback((owner: string, next: SessionView, primary?: SessionSummary) => {
+  const updateBackground = useCallback((owner: string, next: SessionView, promotion?: { primary?: SessionSummary }) => {
     setEntries((previous) => {
       const entry = previous.get(owner);
       if (!entry || (entry.view.view_id === next.view_id && BigInt(next.revision) < BigInt(entry.view.revision))) return previous;
-      // A promoted primary hands its survivor to the tab's renderer. Drop
-      // that terminal's secondary input even while this tab stays hidden.
-      return new Map(previous).set(owner, { session: primary ?? entry.session, view: next, ...retainFocus(entry, next) });
+      // Explicit moves transfer their renderer. An ordinary exit leaves its
+      // final screen available when the user returns to this tab.
+      const retained = promotion ? null : retainedPanes(entry.view, next);
+      const view = retained?.view ?? next;
+      const focus = retainFocus(entry, view);
+      if (focus.previous_id && retained?.ended_ids.has(focus.previous_id)) focus.previous_id = undefined;
+      return new Map(previous).set(owner, { session: promotion?.primary ?? entry.session, view, ...focus });
     });
   }, []);
 

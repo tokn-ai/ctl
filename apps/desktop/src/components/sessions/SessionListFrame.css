@@ -187,12 +187,11 @@
 .host-group-header:has(.host-group-toggle[aria-current="true"]) {
   border-radius: 6px;
   background: var(--selection);
-  box-shadow: inset 2px 0 var(--text);
 }
 
-/* Forced colors discard the inset shadow used to mark the current row. */
+/* Forced colors can map the selected and unselected backgrounds to the same color. */
 @media (forced-colors: active) {
-  .session-list .session-row.active,
+  .session-row.active,
   .host-group-header:has(.host-group-toggle[aria-current="true"]) {
     outline: 2px solid Highlight;
     outline-offset: -2px;
@@ -204,18 +203,6 @@
 .session-list .session-row {
   grid-template-columns: 47px minmax(0, 1fr) max-content;
   grid-template-rows: minmax(24px, auto) minmax(22px, auto);
-}
-
-/* Echo the selected row's full-height line. Keep the output dot independent. */
-.session-list .session-row[data-tab-open]:not(.active)::after {
-  content: "";
-  position: absolute;
-  inset-inline-start: 0;
-  inset-block-start: calc(50% - 6px);
-  height: 12px;
-  border-inline-start: 2px solid var(--muted);
-  border-radius: 1px;
-  pointer-events: none;
 }
 
 .session-list .session-select {

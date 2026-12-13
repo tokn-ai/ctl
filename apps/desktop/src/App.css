@@ -213,7 +213,7 @@ svg {
   color: var(--muted);
 }
 
-.session-row.active .session-icon {
+.session-row[data-tab-open] .session-icon {
   color: var(--text);
 }
 
@@ -339,7 +339,6 @@ button:disabled {
 
 .session-row.active {
   background: var(--selection);
-  box-shadow: inset 2px 0 var(--text);
 }
 
 .session-select {
@@ -396,10 +395,6 @@ button:disabled {
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.session-row.active .session-copy strong {
-  font-weight: 600;
 }
 
 .session-copy small {

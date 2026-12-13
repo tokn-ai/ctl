@@ -29,6 +29,7 @@ export function defaultKeybindings(
     ],
     [COMMAND_IDS.close, { code: "KeyE", primary: true, shift: nativeShift }],
     [COMMAND_IDS.switchTab, { code: "KeyO", primary: true, shift: true }],
+    [COMMAND_IDS.lastUsedTab, { code: "KeyB", primary: true, shift: true }],
     [COMMAND_IDS.findTerminal, { code: "KeyF", primary: true, shift: nativeShift }],
     [COMMAND_IDS.increaseTextSize, { code: "Equal", primary: true }],
     [COMMAND_IDS.decreaseTextSize, { code: "Minus", primary: true }],
@@ -170,6 +171,7 @@ export function resolveKeymap(
   // These defaults are suggestions when a user has already assigned their keys.
   for (const id of [
     COMMAND_IDS.switchTab,
+    COMMAND_IDS.lastUsedTab,
     COMMAND_IDS.findTerminal,
     COMMAND_IDS.latestOutput,
     COMMAND_IDS.increaseTextSize,

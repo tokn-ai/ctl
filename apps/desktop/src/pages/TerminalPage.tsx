@@ -1893,6 +1893,23 @@ function TerminalWorkbench() {
       setRecentTabsOpen(true);
     },
   });
+  // The switcher fills its list with unvisited tabs. Going back should only
+  // target a tab this window has actually shown, regardless of strip order.
+  const last_used_tab = recent_tab_keys.find((key) =>
+    key !== activeTabKey && open_tab_keys.has(key) && !closingTabKeys.has(key) && !closingSessionKeys.has(key));
+  addCommands({
+    id: COMMAND_IDS.lastUsedTab,
+    category: message("command.category_view"),
+    title: message("command.last_used_tab"),
+    keywords: ["back", "recent", "toggle", "tab"],
+    enabled: can_switch_tab && !!last_used_tab,
+    disabledReason: last_used_tab ? undefined : t("command.no_last_used_tab"),
+    keybinding: keybindings.bindings.get(COMMAND_IDS.lastUsedTab),
+    focusTerminalAfterRun: false,
+    run: () => {
+      if (last_used_tab) browseWorkspaceTab(last_used_tab, "content");
+    },
+  });
   const reopenable = useMemo(() => reopenableTabs(workspace, workspace.closed_tabs),
     [workspace.tabs, workspace.task_tabs, workspace.sessions, workspace.task_references, workspace.closed_tabs]);
   const reopen_label = reopenable[0] && describeClosedTab(reopenable[0]);

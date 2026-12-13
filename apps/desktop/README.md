@@ -548,6 +548,12 @@ terminal shortcuts are:
   Windows/Linux, followed by confirmation
 - next tab: `Cmd/Ctrl-Shift-]`
 - previous tab: `Cmd/Ctrl-Shift-[`
+- last used tab: `Cmd/Ctrl-Shift-B`, or `Ctrl+B` then `B` in a terminal
+
+**Switch to Last Used Tab** alternates between the two tabs you most recently
+visited in this window. It skips closing tabs and works across pins, tasks,
+and split sessions. Returning to a saved SSH tab leaves it offline. The
+command becomes available once you have visited a second tab.
 
 With no tabs open, **+** opens the **New shell** host chooser.
 On a saved session, use the copy button beside **Last known folder** to

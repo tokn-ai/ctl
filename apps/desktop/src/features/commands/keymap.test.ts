@@ -155,6 +155,20 @@ describe("configurable command keymap", () => {
     }
   });
 
+  it.each(["macos", "other"] as const)("keeps the last-used tab shortcuts independent and editable on %s", (platform) => {
+    const direct = resolveKeymap(EMPTY_KEYBINDINGS, platform);
+    expect(editableKeybinding(direct.get(COMMAND_IDS.lastUsedTab))).toBe("Primary+Shift+B");
+    expect(resolvePrefix(EMPTY_KEYBINDINGS, direct, platform).bindings.get(COMMAND_IDS.lastUsedTab)).toBe("B");
+    const settings = document(COMMAND_IDS.focus, "Primary+Shift+B");
+    settings.prefix = { key: "Ctrl+A", bindings: [{ command_id: "pane.split_right", key: "b" }] };
+    const assigned = resolveKeymap(settings, platform);
+    expect(assigned.has(COMMAND_IDS.lastUsedTab)).toBe(false);
+    const prefix = resolvePrefix(settings, assigned, platform);
+    expect(prefix.bindings.has(COMMAND_IDS.lastUsedTab)).toBe(false);
+    expect(prefix.bindings.get("pane.split_right")).toBe("b");
+    expect(prefix.bindings.get("pane.previous")).toBe("L");
+  });
+
   it("gives an existing assignment precedence over the tab switcher's default", () => {
     const settings = document(COMMAND_IDS.focus, "Primary+Shift+O");
     const bindings = resolveKeymap(settings, "macos");

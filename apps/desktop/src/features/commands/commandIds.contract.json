@@ -25,6 +25,7 @@
   "tab.next",
   "tab.next_unseen_output",
   "tab.previous",
+  "tab.last_used",
   "tab.move_left",
   "tab.move_right",
   "tab.pin",

@@ -1884,6 +1884,53 @@ describe("workspace-backed terminal page", () => {
     expectNoSshActivation();
   });
 
+  it("toggles the last two visited tabs across a pinned SSH tab and a task without connecting", async () => {
+    const { background_key } = sshTabsWithTask();
+    render(<TerminalPage />);
+    const task = await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    const saved = screen.getByRole("tab", { name: "remembered on test" });
+    const background = screen.getByRole("tab", { name: "background on unused" });
+    const selected = () => screen.getByRole("tab", { selected: true });
+    shortcut("KeyB");
+    expect(selected()).toBe(task);
+    nativeCommand(NUMBERED_TAB_COMMAND_IDS[0]);
+    await waitFor(() => expect(document.activeElement).toBe(saved));
+    nativeCommand(NUMBERED_TAB_COMMAND_IDS[2]);
+    expect(selected()).toBe(background);
+    shortcut("KeyB");
+    await waitFor(() => expect(document.activeElement).toBe(saved));
+    expect(selected()).toBe(saved);
+    nativeCommand(COMMAND_IDS.lastUsedTab);
+    expect(selected()).toBe(background);
+    expect(attachment.selectExisting).toHaveBeenLastCalledWith(background_key);
+    nativeCommand(NUMBERED_TAB_COMMAND_IDS[1]);
+    nativeCommand(COMMAND_IDS.lastUsedTab);
+    expect(selected()).toBe(background);
+    nativeCommand(COMMAND_IDS.lastUsedTab);
+    await waitFor(() => expect(document.activeElement).toBe(task));
+    expect(selected()).toBe(task);
+    expectNoSshActivation();
+  });
+
+  it("skips the last visited tab while its archive is pending and after it closes", async () => {
+    newTabWorkspace();
+    let finish!: () => void;
+    api.sessionCache.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(<TerminalPage />);
+    const source = await screen.findByRole("tab", { name: "source on local", selected: true });
+    nativeCommand(NUMBERED_TAB_COMMAND_IDS[3]);
+    nativeCommand(NUMBERED_TAB_COMMAND_IDS[0]);
+    const first = screen.getByRole("tab", { name: "first on local", selected: true });
+    fireEvent.click(screen.getByRole("button", { name: "Close last tab" }));
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    nativeCommand(COMMAND_IDS.lastUsedTab);
+    expect(screen.getByRole("tab", { selected: true })).toBe(source);
+    await act(async () => finish());
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "last on local" })).toBeNull());
+    nativeCommand(COMMAND_IDS.lastUsedTab);
+    expect(screen.getByRole("tab", { selected: true })).toBe(first);
+  });
+
   it("browses saved SSH tabs with Previous Tab and Next Tab until Connect host is requested", async () => {
     const { remembered, background_key } = sshTabsWithTask();
     render(<TerminalPage />);

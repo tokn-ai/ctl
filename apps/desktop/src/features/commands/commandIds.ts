@@ -25,6 +25,7 @@ export const COMMAND_IDS = {
   nextTab: "tab.next",
   nextUnseenTab: "tab.next_unseen_output",
   previousTab: "tab.previous",
+  lastUsedTab: "tab.last_used",
   moveTabLeft: "tab.move_left",
   moveTabRight: "tab.move_right",
   pinTab: "tab.pin",

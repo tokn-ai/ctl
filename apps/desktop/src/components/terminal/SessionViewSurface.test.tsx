@@ -2097,11 +2097,13 @@ describe("session compositor", () => {
     await waitFor(() => expect(document.activeElement).toBe(second));
     fireEvent.keyDown(second, { key: "b", code: "KeyB", ctrlKey: true });
     fireEvent.keyDown(second, { key: "v", code: "KeyV" });
-    for (const key of ["n", "p", ":"]) {
+    for (const key of ["n", "p", "b", ":"]) {
       fireEvent.keyDown(second, { key: "b", code: "KeyB", ctrlKey: true });
       fireEvent.keyDown(second, { key });
     }
-    expect(actions.on_command.mock.calls).toEqual([["tab.next"], ["tab.previous"], ["view.show_command_palette"]]);
+    expect(actions.on_command.mock.calls).toEqual([
+      ["tab.next"], ["tab.previous"], ["tab.last_used"], ["view.show_command_palette"],
+    ]);
     expect(mocks.request).not.toHaveBeenCalled();
     expect(mocks.unmount).not.toHaveBeenCalled();
     expect(screen.getAllByLabelText("Terminal input")).toEqual([first, second]);

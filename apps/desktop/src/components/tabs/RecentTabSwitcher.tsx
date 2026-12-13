@@ -12,12 +12,15 @@ import "./RecentTabSwitcher.css";
 interface RecentTabSwitcherProps {
   tabs: readonly RecentTabOption[];
   active_key: string | null;
+  pinned_tab_keys?: ReadonlySet<string>;
   unseen_output_keys?: ReadonlySet<string>;
   on_select(tab_key: string): void;
   on_dismiss(): void;
 }
 
-export function RecentTabSwitcher({ tabs, active_key, unseen_output_keys, on_select, on_dismiss }: RecentTabSwitcherProps) {
+export function RecentTabSwitcher({
+  tabs, active_key, pinned_tab_keys, unseen_output_keys, on_select, on_dismiss,
+}: RecentTabSwitcherProps) {
   const { t, locale } = useLocale();
   const [query, setQuery] = useState("");
   const [unseen_only, setUnseenOnly] = useState(false);
@@ -46,15 +49,20 @@ export function RecentTabSwitcher({ tabs, active_key, unseen_output_keys, on_sel
       on_dismiss={on_dismiss}
       render_option={(tab, props) => {
         const current = tab.tab_key === active_key;
+        const pinned = pinned_tab_keys?.has(tab.tab_key);
         const activity = unseen_output_keys?.has(tab.tab_key) ? t("tabs.unseen_output") : null;
         const matches = tab.matches?.map(({ field, terms }) => ({ field, terms, label: t(`tabs.match_${field}`) }));
         const label = [tab.title, tab.host, tab.status, tab.directory, activity].filter(Boolean).join(" ");
+        const description = [
+          pinned && t("tabs.pinned"),
+          matches?.map(({ label, terms }) => `${label} ${terms}`).join(" · "),
+        ].filter(Boolean).join(" · ");
         return (
           <button
             key={tab.tab_key}
             {...props}
             aria-label={label}
-            aria-description={matches?.map(({ label, terms }) => `${label} ${terms}`).join(" · ")}
+            aria-description={description || undefined}
             aria-current={current || undefined}
             data-tab-key={tab.tab_key}
             className={`${props.className} recent-tab-option`}
@@ -63,6 +71,7 @@ export function RecentTabSwitcher({ tabs, active_key, unseen_output_keys, on_sel
             <span className="recent-tab-copy">
               <span className="recent-tab-title-row">
                 <strong className="recent-tab-title" title={tab.title}><SearchLabel text={tab.title} query={query} /></strong>
+                {pinned && <Icon name="pin" size={13} class_name="recent-tab-pin" />}
                 {activity && <span className="recent-tab-activity">{activity}</span>}
                 {current ? <span className="recent-tab-current">{t("tabs.switcher_active")}</span> : null}
               </span>

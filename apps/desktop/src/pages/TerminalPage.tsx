@@ -3190,6 +3190,7 @@ function TerminalWorkbench() {
           <UpdateComponentsDialog targets={connectionTargets} context={component_update_context} on_updated={() => { void hostConnections.refresh(); void vpn.refresh(); }} on_close={() => setComponentUpdateContext(null)} />
         ) : recent_tabs_open ? (
           <RecentTabSwitcher
+            pinned_tab_keys={pinned_tab_keys}
             unseen_output_keys={unseen_output_keys}
             tabs={buildRecentTabs({
               tabs, task_tabs: workspace.task_tabs, tasks: taskWorkspace.tasks, hosts: workspace.hosts,

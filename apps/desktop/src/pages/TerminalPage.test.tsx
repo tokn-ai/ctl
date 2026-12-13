@@ -1007,7 +1007,8 @@ describe("workspace-backed terminal page", () => {
   });
 
   it("restores a collapsed sidebar after Focus Mode and leaves the mode when switching to a task", async () => {
-    newTabWorkspace();
+    const { saved } = newTabWorkspace();
+    saved.document.pinned_tabs = [saved.document.tabs[2]];
     api.loadKeybindings.mockResolvedValue({
       path: "keybindings.json", revision: null, document: { schema_version: 1, overrides: [
         { command_id: COMMAND_IDS.toggleFocusMode, keybinding: { primary: false, alt: true, code: "F2" } },
@@ -1030,7 +1031,9 @@ describe("workspace-backed terminal page", () => {
     const status = within(screen.getByLabelText("Workspace status"));
     fireEvent.click(status.getByRole("button", { name: "Switch tab" }));
     const picker = within(await screen.findByRole("dialog", { name: "Switch tab" }));
-    fireEvent.click(picker.getByRole("option", { name: /^Saved task / }));
+    const task = picker.getByRole("option", { name: /^Saved task / });
+    expect(task.getAttribute("aria-description")).toBe("Pinned tab");
+    fireEvent.click(task);
     await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
     expect(footer.queryByTitle("~/source")).toBeNull();
     expect(screen.getByRole("button", { name: "Show sidebar" })).toBeTruthy();

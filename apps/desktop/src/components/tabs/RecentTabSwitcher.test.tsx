@@ -29,6 +29,28 @@ function renderSwitcher(unseen_output_keys?: ReadonlySet<string>) {
 }
 
 describe("RecentTabSwitcher", () => {
+  it("marks pinned shells and tasks without changing recent order or the default selection", async () => {
+    const select = vi.fn();
+    const user = userEvent.setup();
+    render(<RecentTabSwitcher
+      tabs={tabs}
+      active_key={tabs[0].tab_key}
+      pinned_tab_keys={new Set([tabs[2].tab_key, tabs[0].tab_key])}
+      unseen_output_keys={new Set([tabs[2].tab_key])}
+      on_select={select}
+      on_dismiss={vi.fn()}
+    />);
+    const options = screen.getAllByRole("option");
+    expect(options.map((item) => item.getAttribute("data-tab-key"))).toEqual(tabs.map((tab) => tab.tab_key));
+    expect(options.map((item) => !!item.querySelector(".recent-tab-pin"))).toEqual([true, false, true]);
+    expect(options[0].getAttribute("aria-current")).toBe("true");
+    expect(options.map((item) => item.getAttribute("aria-description"))).toEqual(["Pinned tab", null, "Pinned tab"]);
+    expect(screen.getByRole("option", { name: /Release Local Running Unseen output/ })).toBe(options[2]);
+    expect(screen.getByRole("option", { selected: true })).toBe(options[1]);
+    await user.keyboard("{Enter}");
+    expect(select).toHaveBeenCalledExactlyOnceWith(tabs[1].tab_key);
+  });
+
   it("keeps the distinguishing host text stable while filtering a group of similar hosts", async () => {
     const options = ["Build west region", "Build east region"].map((host) => ({
       ...tabs[1], tab_key: host, host,

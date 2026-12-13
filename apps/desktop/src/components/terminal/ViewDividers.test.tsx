@@ -334,6 +334,14 @@ describe("GUI divider dragging", () => {
     if (reason !== "unmount") expect(screen.getByTestId("busy").textContent).toBe("false");
   });
 
+  it.each([4.75, 6, 8, 12])("keeps the divider hit area inside the gap at %s px per cell", (width) => {
+    render(<Fixture cell={{ width, height: 14 }} />);
+    const { style } = screen.getByRole("separator");
+    expect(parseFloat(style.left)).toBeGreaterThanOrEqual(40 * width);
+    expect(parseFloat(style.left) + parseFloat(style.width)).toBeLessThanOrEqual(41 * width);
+    expect(parseFloat(style.width)).toBe(Math.min(width, 8));
+  });
+
   it("captures the pointer, snaps without a grab jump, and renders only confirmed geometry", async () => {
     render(<Fixture />);
     const handle = down(undefined, 321);

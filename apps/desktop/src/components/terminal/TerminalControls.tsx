@@ -3,6 +3,7 @@ import { isResizeControlNotice } from "../../features/attachment/attachmentState
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { usePaneDimming, useTerminalTextSize } from "../../features/terminal/TerminalAppearanceContext";
 import { MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../../features/terminal/terminalTextSize";
+import type { GridFitControl } from "../../features/terminal/useGridFit";
 import { ControlPopover } from "../ui/ControlPopover";
 import { Icon } from "../ui/Icon";
 import type { AttachmentViewState, TerminalSize } from "../../lib/types";
@@ -14,6 +15,7 @@ interface TerminalControlsProps {
   on_resume?(): void;
   state: AttachmentViewState;
   canvas_size: TerminalSize | null;
+  grid_fit?: GridFitControl;
   onToggleResizeWithWindow(): void;
   resize_control_status: ResizeControlStatus;
   onRequestResizeControl(acquire: boolean): void;
@@ -23,6 +25,7 @@ export function TerminalControls({
   on_resume,
   state,
   canvas_size,
+  grid_fit,
   onToggleResizeWithWindow,
   resize_control_status,
   onRequestResizeControl,
@@ -78,8 +81,14 @@ export function TerminalControls({
         {held_elsewhere && <span id={held_hint_id} className="terminal-grid-hint">{t("command.resize_held")}</span>}
         {layout_message && !(held_elsewhere && isResizeControlNotice(layout_message)) &&
           <InlineFeedback severity="warning">{formatText(layout_message)}</InlineFeedback>}
-        <TerminalTextSizeControl />
-        <label className="terminal-dim-panes">
+        <TerminalTextSizeControl grid_fit={grid_fit} />
+        {grid_fit && <label className="terminal-display-option">
+          <span>{t("layout.fit_text")}</span>
+          <input type="checkbox" checked={grid_fit.enabled} onChange={grid_fit.toggle} />
+        </label>}
+        {grid_fit?.enabled && grid_fit.clipped &&
+          <span className="terminal-grid-hint" role="status">{t("layout.minimum_text_size")}</span>}
+        <label className="terminal-display-option">
           <span>{t("layout.dim_inactive_panes")}</span>
           <input type="checkbox" checked={dim_inactive} onChange={(event) => setDimInactive(event.target.checked)} />
         </label>
@@ -89,9 +98,10 @@ export function TerminalControls({
   );
 }
 
-function TerminalTextSizeControl() {
+function TerminalTextSizeControl({ grid_fit }: { grid_fit?: GridFitControl }) {
   const { t } = useLocale();
-  const { size, adjust } = useTerminalTextSize();
+  const text = useTerminalTextSize();
+  const { size, adjust } = grid_fit ?? text;
   const decrease = t("command.decrease_text_size");
   const increase = t("command.increase_text_size");
   const reset = t("command.reset_text_size");

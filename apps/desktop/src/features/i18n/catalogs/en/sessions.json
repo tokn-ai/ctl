@@ -218,6 +218,8 @@
   "layout.stop_following_window": "Stop following window size and retain resize control",
   "layout.summary": "Layout · {summary}",
   "layout.text_size": "Local text size",
+  "layout.fit_text": "Fit text to window",
+  "layout.minimum_text_size": "Minimum text size reached. Scroll to see the rest.",
   "layout.dim_inactive_panes": "Dim inactive panes",
   "layout.text_size_px": "{size} px",
   "layout.take": "Take resize control",

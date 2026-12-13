@@ -1,7 +1,7 @@
 .terminal-grid-heading,
 .terminal-grid-owner,
 .terminal-text-size,
-.terminal-dim-panes {
+.terminal-display-option {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -76,12 +76,12 @@
   color: var(--text);
 }
 
-.terminal-dim-panes {
+.terminal-display-option {
   min-height: 28px;
   cursor: pointer;
 }
 
-.terminal-dim-panes input {
+.terminal-display-option input {
   width: 15px;
   height: 15px;
   margin: 0 8px;

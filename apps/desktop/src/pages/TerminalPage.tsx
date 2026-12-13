@@ -62,6 +62,7 @@ import { StatusBar } from "../components/status/StatusBar";
 import type { ControlPopoverHandle } from "../components/ui/ControlPopover";
 import { TerminalStatisticsProvider } from "../features/statistics/TerminalStatisticsContext";
 import { TerminalAppearanceProvider, useTerminalTextSize } from "../features/terminal/TerminalAppearanceContext";
+import { useGridFit } from "../features/terminal/useGridFit";
 import { NotificationBell, Notifications } from "../components/notifications/Notifications";
 import { NotificationStore } from "../features/notifications/NotificationStore";
 import { NotificationProvider, useNotificationEnvironment } from "../features/notifications/NotificationContext";
@@ -1520,6 +1521,8 @@ function TerminalWorkbench() {
   const show_terminal = !utility_page && !saved_tab && (!taskWorkspace.active ||
     (taskWorkspace.activeTask?.definition.execution_mode === "interactive" && !!taskWorkspace.activeTask.active_run));
   const shell_visible = show_terminal && !!activeTab && attachedSessionKey === activeTabKey;
+  const grid_fit = useGridFit(renderer, show_terminal && !resize_with_window && attachment.state.phase === "attached" &&
+    attachedSessionKey === attachment.selected_session_key ? attachedSessionKey : null, canvas_size);
   const shell_tab = shell_visible && !taskWorkspace.active && activeTab && !sessionHasEnded(activeTab) &&
     !(activeTab.target.kind === "local" && managed_session_ids.has(activeTab.session_id))
     ? activeTab : null;
@@ -1826,7 +1829,7 @@ function TerminalWorkbench() {
       keybinding: keybindings.bindings.get(id),
       focusTerminalAfterRun: false,
       run: () => {
-        adjustTextSize(action);
+        (grid_fit?.adjust ?? adjustTextSize)(action);
         resumeActivePane();
       },
     });
@@ -2721,6 +2724,7 @@ function TerminalWorkbench() {
               />}
               <TerminalWorkspaceCanvas
                 canvas_size={canvas_size}
+                fitted_size={grid_fit?.enabled ? grid_fit.size : undefined}
                 start_view={saved_tab ? (
                   <SavedSession
                     session={saved_tab}
@@ -2843,6 +2847,7 @@ function TerminalWorkbench() {
               <div ref={setPaneControlsHost} />
                 <TerminalControls
                   on_resume={focus_visible_pane}
+                  grid_fit={grid_fit}
                   state={resize_display_state}
                   canvas_size={canvas_size}
                   resize_control_status={resize_control_status}

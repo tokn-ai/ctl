@@ -19,6 +19,7 @@ interface TerminalWorkspaceCanvasProps {
   shortcuts_ready: boolean;
   task_workspace: TaskWorkspace;
   canvas_size: TerminalSize | null;
+  fitted_size?: number;
   selected_session_key?: SurfaceProps["selected_session_key"];
   focus_request?: SurfaceProps["focus_request"];
   pane_picker?: SurfaceProps["pane_picker"];
@@ -41,7 +42,7 @@ interface TerminalWorkspaceCanvasProps {
 }
 
 export function TerminalWorkspaceCanvas({
-  start_view, hidden, interactions_blocked, input_blocked, shortcuts_ready, task_workspace, canvas_size,
+  start_view, hidden, interactions_blocked, input_blocked, shortcuts_ready, task_workspace, canvas_size, fitted_size,
   selected_session_key, focus_request, pane_picker, pane_termination, attachment, renderer, controls_container, prefix_settings, on_view, on_pane_commands,
   on_command, on_promoted, on_dismiss, on_input, on_ready, on_live_output, on_focused_pane,
 }: TerminalWorkspaceCanvasProps) {
@@ -68,6 +69,7 @@ export function TerminalWorkspaceCanvas({
     ) : null}
     <div className="terminal-pane" hidden={pane_hidden}>
       <SessionViewSurface
+        fitted_size={fitted_size}
         controls_container={controls_container}
         prefix_settings={prefix_settings}
         shortcuts_enabled={interactions_enabled && shortcuts_ready}

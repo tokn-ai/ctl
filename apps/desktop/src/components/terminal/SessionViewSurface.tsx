@@ -980,6 +980,7 @@ export function SessionViewSurface({
           return <div className="view-pane" hidden={!visible} data-active={visible && focused === pane.terminal_id} key={paneKey(owner_key, pane.terminal_id)} tabIndex={-1} ref={visible ? paneRef(pane.terminal_id) : undefined} onFocusCapture={() => setFocusedId(pane.terminal_id)} style={paneStyle(rect)}>
             <AdditionalTerminal
               visible={visible}
+              fitted_size={visible ? surface.fitted_size : undefined}
               on_split_ready={visible && split_focus.target === pane.terminal_id ? (attached) => {
                 split_focus.clear();
                 // Replace any pending return from the menu. Let the attached
@@ -1064,7 +1065,7 @@ function InputLeaseButton({ live, owned = false, request, feedback, on_toggle }:
 }
 
 function AdditionalTerminal({
-  visible, input_enabled, on_ended, on_dismiss, closing, confirmed_missing, session, on_live_output, on_focused_pane, on_split_ready,
+  visible, fitted_size, input_enabled, on_ended, on_dismiss, closing, confirmed_missing, session, on_live_output, on_focused_pane, on_split_ready,
   detach_registry, input_registry, report_input, on_toggle_input, register_renderer, render_controls,
 }: {
   session: SessionSummary;
@@ -1072,6 +1073,7 @@ function AdditionalTerminal({
   on_focused_pane?: PaneReporter;
   on_split_ready?(attached: boolean): void;
   visible: boolean;
+  fitted_size?: number;
   input_enabled: boolean;
   on_ended(): void;
   on_dismiss(): void;
@@ -1153,6 +1155,7 @@ function AdditionalTerminal({
         feedback={attachment.state.message_kind === "input" ? attachment.state.message : null}
         on_toggle={on_toggle_input} />)}
     <TerminalSurface ended_message={ended_message} on_dismiss={on_dismiss} phase={attachment.state.phase} hasSession={true}
+      fitted_size={fitted_size}
       file_context={{ target: session.target, cwd: attachment.state.shell_state?.cwd ?? null }}
       has_cached_content={attachment.has_cached_content} interaction_enabled={input_enabled && visible}
       input_owned={!!matches && attachment.state.input_lease.owned_by_client}

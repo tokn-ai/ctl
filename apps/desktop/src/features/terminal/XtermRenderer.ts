@@ -11,6 +11,7 @@ import { installTerminalLinks } from "./terminalLinks";
 import { AT_LATEST_OUTPUT, LatestOutput, type LatestOutputStatus } from "./latestOutput";
 import { TerminalFind, type TerminalFindQuery } from "./terminalFind";
 import { DEFAULT_TEXT_SIZE, validTextSize } from "./terminalTextSize";
+import { gridTextFit, type GridTextFit } from "./gridTextFit";
 import {
   TerminalPresenter,
   type ProposedDimensions,
@@ -29,23 +30,36 @@ const MAX_TERMINAL_DIMENSION = 65_535;
 // then derived from that rounded canvas, so it depends on the old grid.
 // As in addon-fit, isolate the private renderer lookup here. Keep using
 // measured bounds if the renderer changes or a DPI update is in flight.
-function fitViewport(viewport: HTMLElement, terminal: Terminal | undefined, cell: { width: number; height: number }) {
+function measureCell(terminal: Terminal | undefined, cell: { width: number; height: number }) {
   type RendererMetrics = {
     _core?: { _renderService?: { dimensions?: { device?: { cell?: { width: number; height: number } } } } };
   };
   const device = (terminal as RendererMetrics | undefined)?._core?._renderService?.dimensions?.device?.cell;
   const ratio = window.devicePixelRatio;
-  function fit(available: number, measured: number, pixels?: number, count?: number) {
+  function axis(measured: number, pixels?: number, count?: number) {
     if (!pixels || !count || !ratio || Math.round(pixels * count / ratio) !== Math.round(measured * count)) {
-      return Math.floor(available / measured);
+      return { measured };
     }
+    return { measured, pixels, ratio };
+  }
+  return {
+    width: axis(cell.width, device?.width, terminal?.cols),
+    height: axis(cell.height, device?.height, terminal?.rows),
+  };
+}
+
+type CellMetrics = ReturnType<typeof measureCell>;
+
+function fitViewport(viewport: HTMLElement, cell: CellMetrics) {
+  function fit(available: number, { measured, pixels, ratio }: CellMetrics["width"]) {
+    if (!pixels || !ratio) return Math.floor(available / measured);
     const whole = Math.floor(available * ratio / pixels);
     // A fractional last cell fits if its painted edge rounds inside the viewport.
     return Math.round(pixels * (whole + 1) / ratio) <= available ? whole + 1 : whole;
   }
   return {
-    columns: fit(viewport.clientWidth, cell.width, device?.width, terminal?.cols),
-    rows: fit(viewport.clientHeight, cell.height, device?.height, terminal?.rows),
+    columns: fit(viewport.clientWidth, cell.width),
+    rows: fit(viewport.clientHeight, cell.height),
   };
 }
 
@@ -233,6 +247,8 @@ export class XtermRenderer {
   private selected_key: string | null = null;
   private locale: Locale;
   private font_size = DEFAULT_TEXT_SIZE;
+  // A temporary local font must never change the geometry proposed to the daemon.
+  private preferred_cell: CellMetrics | null | undefined;
 
   constructor(
     private readonly container: HTMLElement,
@@ -248,8 +264,20 @@ export class XtermRenderer {
     XtermRenderer.renderers.add(this);
   }
 
-  setFontSize(size: number): void {
-    if (this.disposed || size === this.font_size || !validTextSize(size)) return;
+  private measuredCell() {
+    const cell = this.cellDimensions();
+    const terminal = this.active ? this.adapters.get(this.active.container) : undefined;
+    return cell && measureCell(terminal, cell);
+  }
+
+  setFontSize(preferred: number, fitted_size?: number): void {
+    if (this.disposed || !validTextSize(preferred)) return;
+    const size = fitted_size && validTextSize(fitted_size) ? Math.min(preferred, fitted_size) : preferred;
+    if (size === preferred) this.preferred_cell = undefined;
+    else if (this.preferred_cell === undefined) {
+      this.preferred_cell = this.font_size === preferred ? this.measuredCell() : null;
+    }
+    if (size === this.font_size) return;
     this.font_size = size;
     // Cached tabs refresh after becoming visible in showTerminal.
     this.active?.presenter.refresh();
@@ -486,12 +514,12 @@ export class XtermRenderer {
 
   proposeDimensions(): ProposedDimensions | null {
     if (this.viewport) {
-      const cell = this.cellDimensions();
+      const cell = this.preferred_cell === undefined ? this.measuredCell() : this.preferred_cell;
       if (!cell) return null;
-      const terminal = this.active ? this.adapters.get(this.active.container) : undefined;
-      const dimensions = fitViewport(this.viewport, terminal, cell);
+      const dimensions = fitViewport(this.viewport, cell);
       return validDimensions(dimensions) ? dimensions : null;
     }
+    if (this.preferred_cell !== undefined) return null;
     const dimensions = this.active?.presenter.proposeDimensions() ?? null;
     return validDimensions(dimensions) ? dimensions : null;
   }
@@ -499,14 +527,32 @@ export class XtermRenderer {
   observeDimensions(
     onDimensions: (dimensions: ProposedDimensions) => void,
   ): () => void {
+    return this.observeViewport(() => {
+      const dimensions = this.proposeDimensions();
+      if (dimensions) onDimensions(dimensions);
+    });
+  }
+
+  observeGridFit(grid: ProposedDimensions, preferred: number, change: (fit: GridTextFit) => void) {
+    const measured = new Map<number, { width: number; height: number }>();
+    return this.observeViewport(() => {
+      const viewport = this.viewport;
+      const cell = this.cellDimensions();
+      if (!viewport?.clientWidth || !viewport.clientHeight || !cell) return;
+      measured.set(this.font_size, cell);
+      const natural = this.preferred_cell;
+      if (natural) measured.set(preferred, { width: natural.width.measured, height: natural.height.measured });
+      const fit = gridTextFit(grid, viewport.clientWidth, viewport.clientHeight, preferred, measured);
+      if (fit) change(fit);
+    });
+  }
+
+  private observeViewport(change: () => void): () => void {
     if (this.disposed) return () => undefined;
     let animationFrame: number | null = null;
     const publish = () => {
       animationFrame = null;
-      const dimensions = this.proposeDimensions();
-      if (dimensions) {
-        onDimensions(dimensions);
-      }
+      change();
     };
     const schedule = () => {
       if (animationFrame !== null) {

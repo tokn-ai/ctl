@@ -24,6 +24,8 @@ export function ViewDividers(props: DividerDragOptions) {
     const finish = t(can_balance ? "session.balance_or_resume" : "session.resume_divider");
     const center_x = (divider.left + (divider.vertical ? 0 : divider.length / 2)) * cell.width;
     const center_y = (divider.top + (divider.vertical ? divider.length / 2 : 0)) * cell.height;
+    // A fixed 8px target can intercept selection in the next pane at small fonts.
+    const thickness = Math.min(8, divider.vertical ? cell.width : cell.height);
     return <div className="view-divider-layer" key={divider.path}>
       <div {...handlers(divider)} className="view-divider-handle resize-handle" data-divider-path={divider.path}
         data-vertical={divider.vertical} data-active={active} role="separator"
@@ -32,10 +34,10 @@ export function ViewDividers(props: DividerDragOptions) {
         aria-valuetext={sizes} aria-description={interactive ? `${keys} · ${finish}` : hint}
         aria-keyshortcuts={can_balance ? "Enter" : undefined}
         aria-disabled={!interactive} tabIndex={interactive ? 0 : -1}
-        style={{ left: divider.left * cell.width - (divider.vertical ? 4 : 0),
-          top: divider.top * cell.height - (divider.vertical ? 0 : 4),
-          width: divider.vertical ? 8 : divider.length * cell.width,
-          height: divider.vertical ? divider.length * cell.height : 8 }} />
+        style={{ left: divider.left * cell.width - (divider.vertical ? thickness / 2 : 0),
+          top: divider.top * cell.height - (divider.vertical ? 0 : thickness / 2),
+          width: divider.vertical ? thickness : divider.length * cell.width,
+          height: divider.vertical ? divider.length * cell.height : thickness }} />
       {(interactive || control_hint) && !preview && <div className="view-divider-hint" aria-hidden="true"
         style={{ left: `clamp(min(126px, 50%), ${center_x}px, 100% - 126px)`,
           top: `clamp(min(38px, 50%), ${center_y - 42}px, 100% - 38px)` }}>

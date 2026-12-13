@@ -61,6 +61,7 @@ describe("terminal toolbar resize controls", () => {
     it("persists the local preference without taking resize control or closing Layout", () => {
       const actions = props();
       const view = open(actions);
+      expect(screen.queryByRole("checkbox", { name: "Fit text to window" })).toBeNull();
       fireEvent.click(button("Increase Terminal Text Size"));
       expect(screen.getByText("14 px")).toBeTruthy();
       expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
@@ -73,6 +74,45 @@ describe("terminal toolbar resize controls", () => {
       expect(screen.getByText("13 px")).toBeTruthy();
       expect(localStorage.getItem(size_key)).toBeNull();
     });
+
+    it("fits the fixed grid locally and routes text size changes through the fitted size", () => {
+      localStorage.setItem(size_key, "15");
+      const actions = props();
+      const toggle = vi.fn();
+      const adjust = vi.fn();
+      const fit = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Fit text to window" });
+      const layout = (enabled: boolean) => (
+        <TerminalAppearanceProvider>
+          <TerminalControls {...actions} grid_fit={{ enabled, size: enabled ? 11 : 15, clipped: false, toggle, adjust }} />
+        </TerminalAppearanceProvider>
+      );
+      const view = render(layout(false));
+      fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
+      expect(fit().checked).toBe(false);
+      fireEvent.click(fit());
+      expect(toggle).toHaveBeenCalledOnce();
+      view.rerender(layout(true));
+      expect(fit().checked).toBe(true);
+      expect(button("Reset Terminal Text Size").textContent).toBe("11 px");
+      fireEvent.click(button("Increase Terminal Text Size"));
+      fireEvent.click(button("Decrease Terminal Text Size"));
+      fireEvent.click(button("Reset Terminal Text Size"));
+      expect(adjust.mock.calls).toEqual([["increase"], ["decrease"], ["reset"]]);
+      expect(localStorage.getItem(size_key)).toBe("15");
+      fireEvent.click(fit());
+      expect(toggle).toHaveBeenCalledTimes(2);
+      expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
+      expect(actions.onRequestResizeControl).not.toHaveBeenCalled();
+    });
+
+    it.each([[true, true], [true, false], [false, true], [false, false]])(
+      "warns only when fitted text still clips (enabled %s, clipped %s)", (enabled, clipped) => {
+        const actions = { ...props(), grid_fit: { enabled, clipped, size: 8, toggle: vi.fn(), adjust: vi.fn() } };
+        open(actions);
+        const warning = screen.queryByText("Minimum text size reached. Scroll to see the rest.");
+        expect(Boolean(warning)).toBe(enabled && clipped);
+      },
+    );
 
     it.each(["7", "33", "14.5", "NaN"])("ignores an invalid size of %s", (stored) => {
       localStorage.setItem(size_key, stored);

@@ -1036,21 +1036,33 @@ describe("resizing with history", () => {
 });
 
 describe("terminal font measurement", () => {
-  it.each([1, 1.25, 2])("fits the same viewport from full and split grids at pixel ratio %s", async (ratio) => {
+  async function measuredViewport(ratio: number) {
     vi.stubGlobal("devicePixelRatio", ratio);
     vi.stubGlobal("OffscreenCanvas", class {
       getContext() {
-        return { font: "", measureText: () => ({ width: 752 / 96, fontBoundingBoxAscent: 14, fontBoundingBoxDescent: 3 }) };
+        return {
+          font: "",
+          measureText() {
+            return this.font.startsWith("10px ")
+              ? { width: 6, fontBoundingBoxAscent: 11, fontBoundingBoxDescent: 2 }
+              : { width: 752 / 96, fontBoundingBoxAscent: 14, fontBoundingBoxDescent: 3 };
+          },
+        };
       }
     });
     const viewport = document.createElement("div");
     const width = vi.spyOn(viewport, "clientWidth", "get").mockReturnValue(752);
-    vi.spyOn(viewport, "clientHeight", "get").mockReturnValue(618);
+    const height = vi.spyOn(viewport, "clientHeight", "get").mockReturnValue(618);
     await renderer.recreate(size);
     renderer.setViewport(viewport);
     const screen = container.querySelector<HTMLElement>(".xterm-screen")!;
     vi.spyOn(screen, "getBoundingClientRect").mockImplementation(() =>
       new DOMRect(0, 0, parseFloat(screen.style.width), parseFloat(screen.style.height)));
+    return { screen, width, height };
+  }
+
+  it.each([1, 1.25, 2])("fits the same viewport from full and split grids at pixel ratio %s", async (ratio) => {
+    const { screen, width } = await measuredViewport(ratio);
     for (const [columns, pixels] of [[128, 1003], [95, 744], [96, 752], [39, 306]]) {
       await renderer.resize({ ...size, columns, rows: 30 });
       expect(screen.style.width).toBe(`${pixels}px`);
@@ -1060,6 +1072,33 @@ describe("terminal font measurement", () => {
     expect(renderer.proposeDimensions()).toEqual({ columns: 95, rows: 30 });
     width.mockReturnValue(0);
     expect(renderer.proposeDimensions()).toBeNull();
+  });
+
+  it("fits a split locally while proposing the shared grid at the preferred font size", async () => {
+    const { screen, width, height } = await measuredViewport(1.25);
+    await renderer.resize({ ...size, columns: 39, rows: 30 });
+    const terminal = activeTerminal();
+    renderer.focus();
+    const textarea = container.querySelector("textarea")!;
+    expect(screen.style.width).toBe("306px");
+    expect(renderer.proposeDimensions()).toEqual({ columns: 96, rows: 30 });
+
+    renderer.setFontSize(13, 10);
+    expect(terminal.options.fontSize).toBe(10);
+    expect(screen.style.width).toBe("234px");
+    expect(renderer.cellDimensions()?.width).toBe(6);
+    expect(renderer.proposeDimensions()).toEqual({ columns: 96, rows: 30 });
+    width.mockReturnValue(751);
+    height.mockReturnValue(480);
+    expect(renderer.proposeDimensions()).toEqual({ columns: 95, rows: 24 });
+    expect([terminal.cols, terminal.rows]).toEqual([39, 30]);
+    expect(document.activeElement).toBe(textarea);
+
+    renderer.setFontSize(13);
+    expect(terminal.options.fontSize).toBe(13);
+    expect(screen.style.width).toBe("306px");
+    expect(renderer.proposeDimensions()).toEqual({ columns: 95, rows: 24 });
+    expect(document.activeElement).toBe(textarea);
   });
 
   it("uses measured bounds when the painted cells disagree with the renderer metrics", () => {

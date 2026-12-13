@@ -28,6 +28,7 @@ function inactivePane(target: EventTarget) {
 
 interface TerminalSurfaceProps {
   phase: ConnectionPhase;
+  fitted_size?: number;
   ended_message?: DisplayText | null;
   on_dismiss?(): void;
   on_reconnect?(): Promise<void> | void;
@@ -47,6 +48,7 @@ interface TerminalSurfaceProps {
 
 export function TerminalSurface({
   phase,
+  fitted_size,
   ended_message,
   on_dismiss,
   on_reconnect,
@@ -187,7 +189,7 @@ export function TerminalSurface({
   }, [link_notification_key, copy_notification_key]);
 
   useEffect(() => { renderer_ref.current?.setLocale(locale); }, [locale]);
-  useEffect(() => { renderer_ref.current?.setFontSize(text_size); }, [text_size]);
+  useEffect(() => { renderer_ref.current?.setFontSize(text_size, fitted_size); }, [text_size, fitted_size]);
 
   return (
     <div className={`terminal-shell${disconnected ? " terminal-disconnected" : ""}`} onKeyDownCapture={(event) => {

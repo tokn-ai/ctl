@@ -5326,6 +5326,62 @@ describe("workspace-backed terminal page", () => {
     expect(api.probeSshHost).not.toHaveBeenCalled();
   });
 
+  it.each(["Local", "test"])("offers a blank folder from + on a live %s shell without a reported path", async (host) => {
+    const user = userEvent.setup();
+    if (host === "Local") {
+      newTabWorkspace();
+      attachment.state.shell_state = null;
+    } else {
+      const hosts = hostSnapshot();
+      hosts.document.hosts[0].remote_info = remoteInfo;
+      api.loadHosts.mockResolvedValue(hosts);
+      const [session] = restoreWorkspace(snapshot().document, hosts.document).sessions;
+      Object.assign(attachment.state, { phase: "attached", session });
+    }
+    render(<TerminalPage />);
+    const plus = await screen.findByRole<HTMLButtonElement>("button", { name: `New shell on ${host}…` });
+    const current = screen.getByRole("tab", { selected: true });
+    const connections = attachment.connect.mock.calls.length;
+    expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(plus.title).not.toMatch(/\/(source|work)/);
+    nativeCommand(COMMAND_IDS.newTab);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(plus);
+    const dialog = within(screen.getByRole("dialog", { name: `New shell on ${host}` }));
+    const directory = dialog.getByLabelText("Working directory");
+    expect(document.activeElement).toBe(directory);
+    expect(directory).toHaveProperty("value", "");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(plus));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("tab", { selected: true })).toBe(current);
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+  });
+
+  it("creates a shell in the home folder beside its source only after confirming the blank path", async () => {
+    const { saved } = newTabWorkspace();
+    attachment.state.shell_state = null;
+    const created = newSession();
+    api.createSession.mockResolvedValue(created);
+    render(<TerminalPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "New shell on Local…" }));
+    const dialog = within(screen.getByRole("dialog", { name: "New shell on Local" }));
+    expect(dialog.getByLabelText("Working directory")).toHaveProperty("value", "");
+    expect(api.createSession).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "Create shell" }));
+    const tab = await screen.findByRole("tab", { name: "created-shell on local", selected: true });
+    expect(api.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      target: { kind: "local" }, working_directory: null,
+    }));
+    expect(screen.getAllByRole("tab")[2]).toBe(tab);
+    await waitFor(() => expect(api.updateWorkspace).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      tabs: [...saved.document.tabs.slice(0, 2), { kind: "session", host_id: "local", session_id: created.session_id },
+        ...saved.document.tabs.slice(2)],
+    })));
+  });
+
   it("reviews the saved tab's folder from + without a sidebar or an SSH connection", async () => {
     const user = userEvent.setup();
     const hosts = hostSnapshot();
@@ -5405,6 +5461,7 @@ describe("workspace-backed terminal page", () => {
     });
     page.rerender(<TerminalPage />);
     expect(add.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: /^New shell on .+…$/ })).toBeNull();
     expect(add.title).not.toContain("/source");
     await waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
       expect.objectContaining({ command_id: COMMAND_IDS.newTab, enabled: false }),

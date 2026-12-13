@@ -14,13 +14,14 @@ const actions = [
   [COMMAND_IDS.reopenClosedTab, "undo"],
 ] as const;
 
-export type TabLaunchFolder =
+export type TabLaunchSource =
   | { kind: "current"; display: string }
+  | { kind: "host"; tab_key: string; host: string }
   | { kind: "saved"; display: string; session_key: string; host: string };
 
 interface LaunchButtonProps {
   empty: boolean;
-  launch_folder?: TabLaunchFolder | null;
+  launch_source?: TabLaunchSource | null;
 }
 
 export interface TabLaunchMenuProps extends LaunchButtonProps {
@@ -110,24 +111,41 @@ function ClosedTabItems({ tabs, shortcut, dispatcher, on_select }: ClosedTabItem
   </>;
 }
 
-function LaunchButton({ empty, launch_folder, dispatcher }: LaunchButtonProps & Pick<CommandEnvironment, "dispatcher">) {
+function useLaunchAction({ empty, launch_source }: LaunchButtonProps) {
   const { t } = useLocale();
-  const saved = !empty && launch_folder?.kind === "saved" ? launch_folder : null;
-  const opens_dialog = empty || !!saved;
-  const command = opens_dialog ? COMMAND_IDS.newShell : COMMAND_IDS.newTab;
-  const args = saved ? { session_key: saved.session_key } : undefined;
+  if (empty) return {
+    command: COMMAND_IDS.newShell, label: t("sidebar.new_shell"), hint: t("new_shell.pick_host"),
+  };
+  switch (launch_source?.kind) {
+    case "host":
+      return {
+        command: COMMAND_IDS.newShell, args: { tab_key: launch_source.tab_key },
+        label: t("tabs.new_shell_on_host", { host: launch_source.host }),
+      };
+    case "saved":
+      return {
+        command: COMMAND_IDS.newShell, args: { session_key: launch_source.session_key },
+        label: t("tabs.new_shell_saved_folder"), detail: `${launch_source.host} · ${launch_source.display}`,
+      };
+    case "current":
+      return { command: COMMAND_IDS.newTab, label: t("tabs.new_tab"), detail: launch_source.display };
+    default:
+      return { command: COMMAND_IDS.newTab, label: t("tabs.new_tab"), hint: t("command.working_dir_unknown") };
+  }
+}
+
+function LaunchButton({ dispatcher, ...props }: LaunchButtonProps & Pick<CommandEnvironment, "dispatcher">) {
+  const { command, args, label, detail, hint } = useLaunchAction(props);
+  const opens_dialog = command === COMMAND_IDS.newShell;
   const enabled = useSyncExternalStore(dispatcher.subscribe, () => dispatcher.canExecute(command, args), () => false);
-  const label = t(empty ? "sidebar.new_shell" : saved ? "tabs.new_shell_saved_folder" : "tabs.new_tab");
-  const detail = saved ? `${saved.host} · ${saved.display}` : launch_folder?.display;
-  const hint = empty ? t("new_shell.pick_host") : detail ? `${label} · ${detail}` : t("command.working_dir_unknown");
 
   return <button
     className="terminal-tab-new"
     type="button"
     aria-label={label}
-    aria-description={empty ? undefined : detail}
+    aria-description={detail}
     aria-haspopup={opens_dialog ? "dialog" : undefined}
-    title={hint}
+    title={hint ?? (detail ? `${label} · ${detail}` : label)}
     disabled={!enabled}
     onClick={(event) => {
       // WebKit does not focus clicked buttons. Preserve the chooser origin.

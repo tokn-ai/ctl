@@ -70,7 +70,7 @@ import { useHostConnectionNotifications } from "../features/notifications/useHos
 import { InlineFeedback } from "../components/feedback/InlineFeedback";
 import { WorkspaceTabs } from "../components/tabs/WorkspaceTabs";
 import { focusSelectedTabTitle } from "../components/tabs/TabViewport";
-import type { TabLaunchFolder } from "../components/tabs/TabLaunchMenu";
+import type { TabLaunchSource } from "../components/tabs/TabLaunchMenu";
 import { WorkspaceTabActions } from "../components/tabs/WorkspaceTabActions";
 import { Icon } from "../components/ui/Icon";
 import { useDeferredFocus } from "../components/ui/controlFocus";
@@ -1488,7 +1488,7 @@ function TerminalWorkbench() {
   const canvas_size = session_layouts.canvasSize(observed_session);
   const {
     attached_key: attachedSessionKey,
-    directory, status_shell, secondary,
+    directory, status_shell, has_focused_pane, secondary,
     active_shell_state: activeShellState,
     displayed_sessions: displayedSessionShellStates,
     displayed_tabs: displayedTabShellStates,
@@ -1509,9 +1509,10 @@ function TerminalWorkbench() {
   const show_terminal = !utility_page && !saved_tab && (!taskWorkspace.active ||
     (taskWorkspace.activeTask?.definition.execution_mode === "interactive" && !!taskWorkspace.activeTask.active_run));
   const shell_visible = show_terminal && !!activeTab && attachedSessionKey === activeTabKey;
-  const new_tab_source = shell_visible && !taskWorkspace.active && activeTab &&
+  const shell_tab = shell_visible && !taskWorkspace.active && activeTab &&
     !(activeTab.target.kind === "local" && managed_session_ids.has(activeTab.session_id))
-    ? directory : null;
+    ? activeTab : null;
+  const new_tab_source = shell_tab ? directory : null;
   const currentWorkingDirectory = new_tab_source?.cwd ?? null;
   const currentWorkingDirectoryDisplay = new_tab_source?.display ?? null;
 
@@ -1532,8 +1533,17 @@ function TerminalWorkbench() {
     return sessionFolder(session, shell, managed_session_ids);
   }
 
-  function tabLaunchFolder(): TabLaunchFolder | null {
+  function tabLaunchSource(): TabLaunchSource | null {
     if (new_tab_source) return { kind: "current", display: new_tab_source.display };
+    // Wait for the selected pane before offering a host when its shell
+    // integration doesn't supply a folder.
+    if (shell_tab && observed_session && has_focused_pane &&
+        (secondary?.phase ?? attachment.state.phase) === "attached" &&
+        directoryDraftKey(shell_tab.target) === directoryDraftKey(observed_session.target) &&
+        canLaunchInFolder(shell_tab.target)) {
+      const host = shell_tab.target.kind === "local" ? t("new_shell.local") : targetLabel(shell_tab.target, locale);
+      return { kind: "host", tab_key: sessionKey(shell_tab), host };
+    }
     // A transient gap while switching live panes must not offer a cached path.
     if (!saved_tab || utility_page || !canLaunchInFolder(saved_tab.target)) return null;
     const folder = folderForSession(saved_tab);
@@ -1542,6 +1552,8 @@ function TerminalWorkbench() {
       host: targetLabel(saved_tab.target, locale),
     };
   }
+
+  const launch_source = tabLaunchSource();
 
   function folderActions(session: SessionSummary): MenuAction[] {
     const folder = folderForSession(session);
@@ -1605,6 +1617,7 @@ function TerminalWorkbench() {
       terminalReady: renderer !== null,
       currentWorkingDirectory,
       currentWorkingDirectoryDisplay,
+      canChooseTabFolder: launch_source?.kind === "host",
       daemonRestartConfirmationPending,
       restartingDaemon,
       shortcutPlatform,
@@ -2630,7 +2643,7 @@ function TerminalWorkbench() {
                 session_layouts={session_layouts.layouts}
                 zoomed_session_keys={session_layouts.zoomed_session_keys}
                 activeSessionKey={activeTabKey}
-                launch_folder={tabLaunchFolder()}
+                launch_source={launch_source}
                 get_recently_closed={() => reopenable.map(describeClosedTab)}
               />}
               <TerminalWorkspaceCanvas

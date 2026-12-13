@@ -267,6 +267,21 @@ describe("terminal commands", () => {
     expect(actions.showNewShell).toHaveBeenLastCalledWith({ target: { kind: "local" } });
   });
 
+  it("rechecks the source tab before opening its host without a directory", () => {
+    const { actions, context, sessions } = setup("first", "other", null);
+    const tab_key = sessionKey(sessions[0]);
+    const command = findCommand(buildTerminalCommands({
+      ...context, canChooseTabFolder: true, sessionDirectory: () => "/stale",
+    }, actions), COMMAND_IDS.newShell);
+    for (const args of [{ tab_key: sessionKey(sessions[1]) }, { tab_key, session_key: tab_key }, { tab_key, target_key: "local" }]) {
+      expect(command.isEnabled?.(args)).toBe(false);
+      command.run(args);
+    }
+    expect(command.isEnabled?.({ tab_key })).toBe(true);
+    command.run({ tab_key });
+    expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith({ target: sessions[0].target, after_tab_key: tab_key });
+  });
+
   it("never falls back to a generic shell or the active folder for an invalid session request", () => {
     const { actions, context, sessions } = setup();
     const session_key = sessionKey(sessions[1]);

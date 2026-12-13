@@ -100,7 +100,7 @@ it("chooses a host only with an empty strip and follows the current command avai
   dispatcher.update([shell, tab], true, vi.fn());
   const launch = (empty: boolean, current_directory?: string) => (
     <CommandProvider value={{ dispatcher, keybinding: () => undefined }}>
-      <TabLaunchMenu empty={empty} launch_folder={current_directory ? { kind: "current", display: current_directory } : null} />
+      <TabLaunchMenu empty={empty} launch_source={current_directory ? { kind: "current", display: current_directory } : null} />
     </CommandProvider>
   );
   const { rerender } = render(launch(true));
@@ -127,6 +127,23 @@ it("chooses a host only with an empty strip and follows the current command avai
   expect(tab.run).toHaveBeenCalledOnce();
 });
 
+it("targets the live tab's host with no implied folder and preserves the button as the dialog origin", async () => {
+  const user = userEvent.setup();
+  const dispatcher = new CommandDispatcher();
+  const shell = { id: COMMAND_IDS.newShell, title: "New Shell", category: "Test", enabled: true, run: vi.fn() };
+  dispatcher.update([shell], true, vi.fn());
+  render(<CommandProvider value={{ dispatcher, keybinding: () => undefined }}>
+    <TabLaunchMenu empty={false} launch_source={{ kind: "host", tab_key: "build", host: "Development" }} />
+  </CommandProvider>);
+  const plus = screen.getByRole<HTMLButtonElement>("button", { name: "New shell on Development…" });
+  expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
+  expect(plus.title).toBe("New shell on Development…");
+  plus.focus();
+  await user.keyboard("{Enter}");
+  expect(shell.run).toHaveBeenCalledExactlyOnceWith({ tab_key: "build" });
+  expect(document.activeElement).toBe(plus);
+});
+
 it("reviews a saved tab's folder with its exact session key and rechecks availability", async () => {
   const user = userEvent.setup();
   const dispatcher = new CommandDispatcher();
@@ -134,7 +151,7 @@ it("reviews a saved tab's folder with its exact session key and rechecks availab
   const shell = { id: COMMAND_IDS.newShell, title: "New Shell", category: "Test", enabled: true, run: vi.fn() };
   dispatcher.update([shell], true, vi.fn());
   render(<CommandProvider value={{ dispatcher, keybinding: () => undefined }}>
-    <TabLaunchMenu empty={false} launch_folder={folder} />
+    <TabLaunchMenu empty={false} launch_source={folder} />
   </CommandProvider>);
   const plus = screen.getByRole<HTMLButtonElement>("button", { name: "New shell in saved folder…" });
   expect(plus.getAttribute("aria-description")).toBe("Development · ~/project");

@@ -403,7 +403,7 @@ export function TerminalTabs({
   unseen_output_keys,
   pinned_tab_keys = [],
   activeSessionKey,
-  launch_folder,
+  launch_source,
   get_recently_closed,
   on_resume,
   on_browse,
@@ -716,7 +716,7 @@ export function TerminalTabs({
       >
         {ordered_keys.map((key) => by_key.get(key)?.node)}
       </TabViewport>
-      <TabLaunchMenu empty={ordered_keys.length === 0} launch_folder={launch_folder}
+      <TabLaunchMenu empty={ordered_keys.length === 0} launch_source={launch_source}
         get_recently_closed={get_recently_closed} />
       {trailing_actions}
       {reorderable ? <span className="terminal-tab-announcement" role="status" aria-atomic="true">{announcement}</span> : null}

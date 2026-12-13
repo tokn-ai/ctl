@@ -37,6 +37,7 @@ interface TerminalCommandContext {
   terminalReady: boolean;
   currentWorkingDirectory: string | null;
   currentWorkingDirectoryDisplay: string | null;
+  canChooseTabFolder?: boolean;
   sessionDirectory?(session: SessionSummary): string | undefined;
   daemonRestartConfirmationPending: boolean;
   restartingDaemon: boolean;
@@ -138,12 +139,23 @@ export function buildTerminalCommands(
     closeConfirmationPending ? closeSession : sessionFor(args);
   const shellOrRestartBlocked =
     context.creating || context.newShellOpen || daemonRestartInteractionBlocked;
-  function shellFromSession(args: CommandArguments) {
-    if (args.session_key === undefined || args.target_key !== undefined) return null;
-    const session = sessionFor(args);
-    if (!sessionAvailable(session)) return null;
-    const directory = context.sessionDirectory?.(session);
-    return directory ? { target: session.target, directory, after_tab_key: args.session_key } : null;
+  function shellRequest(args: CommandArguments = {}): NewShellRequest | null {
+    if (shellOrRestartBlocked) return null;
+    if (args.tab_key !== undefined) {
+      if (args.session_key !== undefined || args.target_key !== undefined ||
+          !context.canChooseTabFolder || args.tab_key !== context.activeSessionKey ||
+          !activeAttachmentMatchesTab || !activeSession) return null;
+      return { target: activeSession.target, after_tab_key: args.tab_key };
+    }
+    if (args.session_key !== undefined) {
+      const session = sessionFor(args);
+      if (args.target_key !== undefined || !sessionAvailable(session)) return null;
+      const directory = context.sessionDirectory?.(session);
+      return directory ? { target: session.target, directory, after_tab_key: args.session_key } : null;
+    }
+    if (args.target_key === undefined) return {};
+    const target = targetFor(args);
+    return target && !(target.kind === "ssh" && target.unavailable) ? { target } : null;
   }
   const daemonRestartDisabledReason = context.restartingDaemon
     ? t("command.already_restarting")
@@ -213,7 +225,7 @@ export function buildTerminalCommands(
       title: message("command.new_shell"),
       keywords: ["create", "start"],
       enabled: !shellOrRestartBlocked,
-      isEnabled: (args) => !shellOrRestartBlocked && (args.session_key === undefined || !!shellFromSession(args)),
+      isEnabled: (args) => !!shellRequest(args),
       disabledReason: context.restartingDaemon
         ? t("command.daemon_restarting")
         : context.daemonRestartConfirmationPending
@@ -223,16 +235,8 @@ export function buildTerminalCommands(
             : t("command.new_shell_open"),
       focusTerminalAfterRun: false,
       run: (args) => {
-        if (args?.session_key !== undefined) {
-          const source = shellFromSession(args);
-          if (source) actions.showNewShell(source);
-          return;
-        }
-        if (args?.target_key) {
-          const target = targetFor(args);
-          if (!target || (target.kind === "ssh" && target.unavailable)) return;
-          actions.showNewShell({ target });
-        } else actions.showNewShell({});
+        const request = shellRequest(args);
+        if (request) actions.showNewShell(request);
       },
     },
     {

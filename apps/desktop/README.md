@@ -555,9 +555,12 @@ copy the full path without connecting. **+** lets you review that folder
 and its host before creating a shell. Escape returns to **+** without
 connecting. The keyboard shortcut for **New Tab in Current Folder** still
 requires a live pane.
-With a live terminal, **+** uses the focused pane’s current folder. It waits
-for that folder during tab switches. The new tab opens immediately after
-its source, including when task tabs follow it. The workspace saves this order.
+With a live terminal, **+** opens a tab in the focused pane’s current folder.
+If that shell hasn't reported a folder, **+** opens the folder chooser on
+the same host. Enter a path or leave it blank to start in your home folder.
+During tab switches, **+** waits for the selected pane. The new tab opens
+immediately after its source, including when task tabs follow it. The
+workspace saves this order.
 
 To reuse a folder without switching tabs, open a session's **…** menu or
 right-click its tab and choose **New shell in this folder…**. Review the host

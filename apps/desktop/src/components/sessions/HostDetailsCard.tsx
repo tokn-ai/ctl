@@ -5,8 +5,11 @@ import {
 import { createPortal } from "react-dom";
 import "./hostDetailsCard.css";
 
+const keyboard_delay_ms = 400;
+
 export interface HostDetailsTriggerProps {
   ref: RefCallback<HTMLElement>;
+  onPointerDown: PointerEventHandler<HTMLElement>;
   onPointerEnter: PointerEventHandler<HTMLElement>;
   onPointerLeave: PointerEventHandler<HTMLElement>;
   onFocus: FocusEventHandler<HTMLElement>;
@@ -141,9 +144,18 @@ export function HostDetailsCard({ host_name, suppressed, label, tone, descriptio
     };
   }, [open, close]);
 
-  const leave = () => {
+  function openAfter(delay: number) {
     clearTimers();
+    if (open || dismissed.current) return;
+    open_timer.current = setTimeout(() => {
+      open_timer.current = null;
+      if (trigger.current?.isConnected && !dismissed.current) setOpen(true);
+    }, delay);
+  }
+
+  const leave = () => {
     if (focused.current || trigger_hovered.current || card_hovered.current) return;
+    clearTimers();
     // Bridge the small pointer gap between the name and the portaled card.
     close_timer.current = setTimeout(() => close(), 150);
   };
@@ -151,27 +163,27 @@ export function HostDetailsCard({ host_name, suppressed, label, tone, descriptio
   const trigger_props: HostDetailsTriggerProps = {
     ref: triggerRef,
     "aria-describedby": open ? id : undefined,
+    onPointerDown: () => {
+      // Clicking an already focused host does not fire another focus event.
+      focused.current = false;
+    },
     onPointerEnter: (event) => {
       if (suppressed || event.pointerType === "touch") return;
       trigger_hovered.current = true;
-      clearTimers();
-      if (dismissed.current) return;
-      open_timer.current = setTimeout(() => {
-        open_timer.current = null;
-        if (trigger.current?.isConnected && !dismissed.current) setOpen(true);
-      }, 250);
+      openAfter(250);
     },
     onPointerLeave: () => {
       trigger_hovered.current = false;
       dismissed.current = false;
       leave();
     },
-    onFocus: () => {
-      focused.current = true;
-      if (suppressed) return;
+    onFocus: (event) => {
+      // A click can focus the toggle too. In that case the hover timer owns
+      // the card so it goes away when the pointer leaves the heading.
+      focused.current = event.currentTarget.matches(":focus-visible");
+      if (suppressed || !focused.current) return;
       dismissed.current = false;
-      clearTimers();
-      setOpen(true);
+      openAfter(keyboard_delay_ms);
     },
     onBlur: (event) => {
       if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
@@ -182,9 +194,17 @@ export function HostDetailsCard({ host_name, suppressed, label, tone, descriptio
       close(true);
     },
     onKeyDown: (event) => {
-      if (event.key !== "Escape" || (!open && open_timer.current === null)) return;
-      event.preventDefault();
-      event.stopPropagation();
+      if (!open && open_timer.current === null) return;
+      if (event.key !== "Escape") {
+        // Expanding or collapsing a group can leave focus on the same host.
+        if (focused.current && !open) openAfter(keyboard_delay_ms);
+        return;
+      }
+      // A pending card is invisible. Let the same Escape leave the sidebar.
+      if (open) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
       close(true);
     },
   };

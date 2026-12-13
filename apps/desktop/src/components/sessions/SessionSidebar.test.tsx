@@ -738,7 +738,7 @@ describe("SessionSidebar", () => {
     }
     expect(host.getAttribute("aria-expanded")).toBe("true");
     expect(document.activeElement).toBe(host);
-    expect(screen.getByRole("tooltip")).toBeTruthy();
+    expect(await screen.findByRole("tooltip")).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(leave).not.toHaveBeenCalled();
@@ -1014,7 +1014,7 @@ describe("SessionSidebar", () => {
     place(heading.closest(".host-group-header")!, 0, 32);
     const connect = () => screen.getByRole("menuitem", { name: "Connect to Build machine" });
     act(() => heading.focus());
-    expect(screen.getByRole("tooltip")).toBeTruthy();
+    expect(await screen.findByRole("tooltip")).toBeTruthy();
     await user.keyboard("{Shift>}{F10}{/Shift}");
     expect(document.activeElement).toBe(connect());
     expect(screen.queryByRole("tooltip")).toBeNull();
@@ -1111,6 +1111,7 @@ describe("SessionSidebar", () => {
   });
 
   it("describes the active session and unseen output separately from the collapsed host total", () => {
+    vi.useFakeTimers();
     const active = { ...secondSession, target: remoteHost, name: "Release logs" };
     const background = { ...session, target: remoteHost };
     renderHostConnection({ state: "connected", method_names: ["Office"], message: null }, {
@@ -1130,7 +1131,8 @@ describe("SessionSidebar", () => {
     const { place } = listGeometry();
     place(trigger, 0, 38);
     place(trigger.closest(".host-group-header")!, 0, 38);
-    fireEvent.focus(trigger);
+    act(() => trigger.focus());
+    act(() => vi.advanceTimersByTime(400));
     const card = screen.getByRole("tooltip");
     expect(trigger.getAttribute("aria-describedby")).toBe(card.id);
     expect(card.textContent).toContain("Office");
@@ -1140,6 +1142,7 @@ describe("SessionSidebar", () => {
   });
 
   it.each([false, true])("opens host details on keyboard focus with sessions present=%s", (has_sessions) => {
+    vi.useFakeTimers();
     renderHostConnection({ state: "connected", method_names: ["Office"], message: null }, {
       sessions: has_sessions ? [{ ...session, target: remoteHost }] : [],
     });
@@ -1149,7 +1152,8 @@ describe("SessionSidebar", () => {
     Object.defineProperty(group.querySelector(".host-group-header"), "getBoundingClientRect", { value: () => new DOMRect(10, 20, 220, 30) });
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(within(group).getByText("SSH connected")).toBeTruthy();
-    fireEvent.focus(trigger);
+    act(() => trigger.focus());
+    act(() => vi.advanceTimersByTime(400));
     const card = screen.getByRole("tooltip");
     expect(card.textContent).toContain("SSH connected");
     expect(card.textContent).toContain("Office");

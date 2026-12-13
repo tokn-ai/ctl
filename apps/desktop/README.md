@@ -775,9 +775,9 @@ and position when possible. Other recently closed tabs remain available.
 Selecting a session requests a connection unless the host was manually
 disconnected. The menu beside **+** reopens a tab that was offline when
 you closed it without connecting. With several tabs closed, **Recently closed** lists
-them newest first by name and host. Reopen tabs from a group in any order.
-Each tab returns beside the closest remaining neighbor from its original
-position when possible. Selecting an older one leaves newer
+them newest first by name and host. You can reopen neighboring tabs in
+either order, even if you closed them one at a time. Each tab returns
+beside its closest remaining neighbor when possible. Selecting an older one leaves newer
 entries available for the **Reopen Closed Tab** shortcut. With no tabs open,
 you can also choose a session or task on the start screen. The start screen
 shows this list first when the Sessions sidebar is visible. Otherwise it

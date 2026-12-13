@@ -58,6 +58,11 @@ function workspace(): WorkspaceView {
   };
 }
 
+function closeWithHistory(view: WorkspaceView, ...keys: string[]): WorkspaceView {
+  const entries = captureClosedWorkspaceTabs(view, new Map(keys.map((key) => [key, false])));
+  return closeWorkspaceTabs(view, keys, undefined, entries);
+}
+
 describe("workspace session tab opening", () => {
   it("inserts after the source across interleaved tasks and persists that order", () => {
     const before = workspace();
@@ -131,6 +136,88 @@ describe("closed workspace tabs", () => {
     expect(closeWorkspaceTabs(view, [second, watch, third], first).active_tab_key).toBe(first);
     expect(closeWorkspaceTabs(view, [watch, third], first).active_tab_key).toBe(second);
     expect(closeWorkspaceTabs(view, [second, third], "gone").active_tab_key).toBe(watch);
+  });
+
+  it("restores adjacent tabs picked from the sidebar in the same order they closed", () => {
+    const before = workspace();
+    const [first, build, second, watch, third] = before.tab_order;
+    const one = closeWithHistory(before, build);
+    const both = closeWithHistory(one, second);
+    expect(both.closed_tabs.map((entry) => entry.tab_key)).toEqual([second, build]);
+    expect(one.closed_tabs).toEqual([captureClosedWorkspaceTab(before, build)]);
+
+    const task = openWorkspaceTaskTab(both, before.task_tabs[0]);
+    expect(task.tab_order).toEqual([first, build, watch, third]);
+    const restored = openWorkspaceSessionTab(task, before.tabs[1]);
+    expect(restored.tab_order).toEqual(before.tab_order);
+    expect(restored.closed_tabs).toEqual([]);
+  });
+
+  it("restores individual and group closes in any order from an empty strip", () => {
+    const before = workspace();
+    const [first, build, second, watch, third] = before.tab_order;
+    let empty = closeWithHistory(before, second);
+    empty = closeWithHistory(empty, first, build);
+    empty = closeWithHistory(empty, watch);
+    empty = closeWithHistory(empty, third);
+    expect(empty.tab_order).toEqual([]);
+    for (const keys of [
+      [third, watch, build, first, second],
+      [second, first, build, watch, third],
+      [watch, first, third, second, build],
+    ]) {
+      let view = empty;
+      const visible = new Set<string>();
+      for (const key of keys) {
+        const choice = nextClosedTab(view, view.closed_tabs, key)!;
+        view = choice.kind === "session"
+          ? openWorkspaceSessionTab(view, choice.session, choice.entry.position)
+          : openWorkspaceTaskTab(view, choice.entry.tab, choice.entry.position);
+        visible.add(key);
+        expect(view.tab_order).toEqual(before.tab_order.filter((item) => visible.has(item)));
+      }
+      expect(view.tabs).toEqual(before.tabs);
+      expect(view.closed_tabs).toEqual([]);
+    }
+  });
+
+  it("keeps a manual move and a new pin when another pinned tab closes", () => {
+    const before = workspace();
+    const [first, build, second, watch, third] = before.tab_order;
+    before.pinned_tab_keys = [first, build];
+    const one = closeWithHistory(before, build);
+    const pinned = setWorkspaceTabPinned(one, second, true);
+    const moved = { ...pinned, tab_order: [second, first, third, watch] };
+    const both = closeWithHistory(moved, first);
+
+    const task = openWorkspaceTaskTab(both, before.task_tabs[0]);
+    expect(task.tab_order).toEqual([second, build, third, watch]);
+    const restored = openWorkspaceSessionTab(task, before.tabs[0]);
+    expect(restored.tab_order).toEqual([second, first, build, third, watch]);
+    expect(workspaceDocument(restored).pinned_tabs?.map(workspaceTabKey)).toEqual([second, first, build]);
+  });
+
+  it("ignores stale sessions and removed tasks when combining close positions", () => {
+    const before = workspace();
+    const [first, build, second, watch, third] = before.tab_order;
+    const one = closeWithHistory(before, first, build);
+    one.sessions = one.sessions.slice(1);
+    one.task_references = one.task_references.slice(1);
+    const closed = closeWithHistory(one, second, watch);
+    expect(reopenableTabs(closed, closed.closed_tabs).map(({ entry }) => entry.tab_key)).toEqual([watch, second]);
+    expect(closed.closed_tabs[0].position.group_order).toEqual([second, watch, third]);
+  });
+
+  it("drops evicted tabs from the shared order across individual closes", () => {
+    const tabs = Array.from({ length: 22 }, (_, i) => session(String(i)));
+    const keys = tabs.map(sessionKey);
+    let view: WorkspaceView = { ...emptyWorkspaceView(), tabs, sessions: tabs, tab_order: keys };
+    for (const key of keys) view = closeWithHistory(view, key);
+    const retained = keys.slice(2);
+    expect(view.closed_tabs.map((entry) => entry.tab_key)).toEqual([...retained].reverse());
+    expect(view.closed_tabs[0].position.group_order).toEqual(retained);
+    for (const tab of tabs.slice(2)) view = openWorkspaceSessionTab(view, tab);
+    expect(view.tab_order).toEqual(retained);
   });
 
   it("restores a group of tasks and shells in its original order after out-of-order writes", () => {

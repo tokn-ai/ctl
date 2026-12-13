@@ -20,7 +20,7 @@ export interface ClosedTabPosition {
   right_key: string | null;
   index: number;
   pinned?: boolean;
-  /** Shared by entries closed together, so any one can be reopened first. */
+  /** Shared strip order for tabs that may be reopened in any order. */
   group_order?: readonly string[];
 }
 
@@ -101,7 +101,7 @@ export function closeWorkspaceTabs(
     tabs: view.tabs.filter((tab) => !removed.has(sessionKey(tab))),
     task_tabs: view.task_tabs.filter((tab) => !removed.has(workspaceTabKey(tab))),
     pinned_tab_keys: view.pinned_tab_keys.filter((key) => !removed.has(key)),
-    closed_tabs: history.reduce<readonly ClosedWorkspaceTab[]>(rememberClosedWorkspaceTab, view.closed_tabs),
+    closed_tabs: historyAfterClose(view, order, history),
     tab_order,
     active_tab_key,
   };
@@ -113,6 +113,10 @@ export function captureClosedWorkspaceTab(
   was_attached = false,
 ): ClosedWorkspaceTab | null {
   return captureClosedWorkspaceTabs(view, new Map([[tab_key, was_attached]]))[0] ?? null;
+}
+
+function tabNeighbors(order: readonly string[], index: number) {
+  return { left_key: order[index - 1] ?? null, right_key: order[index + 1] ?? null, index };
 }
 
 /** Capture neighbors once, in strip order, regardless of the order of archive writes. */
@@ -127,7 +131,7 @@ export function captureClosedWorkspaceTabs(
     const was_attached = closed.get(tab_key);
     if (was_attached === undefined) return;
     const position = {
-      left_key: order[index - 1] ?? null, right_key: order[index + 1] ?? null, index,
+      ...tabNeighbors(order, index),
       ...(pinned.has(tab_key) && { pinned: true }),
     };
     const task = tasks.get(tab_key);
@@ -170,6 +174,36 @@ function restoredTabIndex(order: readonly string[], position: ClosedTabPosition)
     }
   }
   return Math.min(position.index, order.length);
+}
+
+function historyAfterClose(
+  view: WorkspaceView, order: readonly string[], entries: readonly ClosedWorkspaceTab[],
+): readonly ClosedWorkspaceTab[] {
+  if (!entries.length) return view.closed_tabs;
+  const history = entries.reduce<readonly ClosedWorkspaceTab[]>(rememberClosedWorkspaceTab, view.closed_tabs);
+  if (!view.closed_tabs.length) return history;
+
+  // The new entries are still visible here. Put earlier closes back in undo
+  // order on a copy, keeping any moves or pin changes made since they closed.
+  const previous = reopenableTabs(view, history);
+  if (!previous.length) return history;
+  const group_order = order.slice();
+  const pinned = new Set(view.pinned_tab_keys);
+  let pinned_count = order.filter((key) => pinned.has(key)).length;
+  for (const { entry } of previous) {
+    const index = restoredTabIndex(group_order, entry.position);
+    const slot = entry.position.pinned ? Math.min(index, pinned_count) : Math.max(index, pinned_count);
+    group_order.splice(slot, 0, entry.tab_key);
+    if (entry.position.pinned) pinned_count++;
+  }
+  // Both old and new entries need the same neighbors. For example, closing
+  // B then C in A B C D must remember B as C's left neighbor even if B reopens first.
+  const indices = new Map(group_order.map((key, index) => [key, index]));
+  return history.map((entry) => {
+    const index = indices.get(entry.tab_key);
+    if (index === undefined) return entry;
+    return { ...entry, position: { ...entry.position, ...tabNeighbors(group_order, index), group_order } };
+  });
 }
 
 function insertWorkspaceTab(view: WorkspaceView, tab_key: string, position?: string | ClosedTabPosition) {

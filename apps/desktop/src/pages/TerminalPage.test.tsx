@@ -6500,6 +6500,30 @@ describe("workspace-backed terminal page", () => {
     expectNoSshActivation();
   });
 
+  it("restores adjacent shell and task positions when picking the earlier close first", async () => {
+    const { saved } = newTabWorkspace();
+    const original = saved.document.tabs;
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    fireEvent.click(screen.getByRole("button", { name: "Close source tab" }));
+    await waitForReopen(true);
+    fireEvent.click(screen.getByRole("button", { name: "Close Saved task tab" }));
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "More tab options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /source.*local/i }));
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    nativeCommand(COMMAND_IDS.reopenClosedTab);
+    await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual([
+      "first on local", "source on local", "Saved task on Local", "last on local",
+    ]);
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: original, active_tab: original[2],
+    }));
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(api.killSession).not.toHaveBeenCalled();
+  });
+
   it("reopens closed task and shell tabs in reverse order with their original identities", async () => {
     const { source, saved } = newTabWorkspace();
     render(<TerminalPage />);

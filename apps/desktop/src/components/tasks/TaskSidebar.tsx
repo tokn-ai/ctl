@@ -3,6 +3,7 @@ import type { TaskWorkspace } from "../../features/tasks/useTaskWorkspace";
 import type { SavedTaskDefinition, TaskReference, TaskTab, WorkspaceHost } from "../../lib/types";
 import { definitionScopeKey, definitionScopeLabel, GLOBAL_DEFINITION_SCOPE } from "../../features/tasks/useTaskDefinitions";
 import { TaskDefinitionSource } from "./TaskDefinitionSource";
+import { TaskStateIcon } from "./TaskStateIcon";
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { managedTaskFor, taskState } from "../../features/tasks/taskModel";
 import { Icon } from "../ui/Icon";
@@ -37,7 +38,7 @@ export function TaskSidebar({
         aria-current={selected || undefined}
         onClick={() => on_select({ kind: "task", host_id: reference.host_id, task_id: reference.task_id })}
       >
-        <span className="task-state-dot unknown" />
+        <TaskStateIcon state="unknown" />
         <span>
           {name}
           <small className="task-reference-description" title={description}>{description}</small>
@@ -181,7 +182,7 @@ export function TaskSidebar({
                 key={task.task_id}
                 onClick={() => on_select({ kind: "task", host_id: "local", task_id: task.task_id })}
               >
-                <span className={`task-state-dot ${state}`} />
+                <TaskStateIcon state={state} />
                 <span>
                   {task.definition.name}
                   <small>{label}</small>

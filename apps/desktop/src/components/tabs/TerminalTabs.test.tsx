@@ -271,7 +271,40 @@ describe("TerminalTabs", () => {
     expect(markup).toContain('title="remote-shell · Build\nSaved"');
     expect(markup).toContain('aria-label="Compile on Build"');
     expect(markup).toContain('title="Compile · Build\nrunning"');
-    expect(markup).toContain('class="task-state-dot running"');
+    expect(markup).toContain('class="task-state-icon running"');
+  });
+
+  it("replaces the running dot with a completion check in the same selected task tab", () => {
+    const task: TaskTab = { kind: "task", host_id: "local", task_id: "build" };
+    const run = { run_id: "build-run", started_at_ms: 1 };
+    function strip(state: "running" | "completed") {
+      return <WorkspaceTabs
+        tabs={[]} task_tabs={[task]} hosts={[]} activeSessionKey={workspaceTabKey(task)}
+        tasks={[{
+          task_id: task.task_id,
+          definition: { name: "Build", program: "cargo", arguments: ["build"], working_directory: null, execution_mode: "background" },
+          desired_state: state === "running" ? "running" : "stopped",
+          active_run: state === "running" ? { ...run, state, ended_at_ms: null, exit_code: null } : null,
+          last_run: state === "completed" ? { ...run, state, ended_at_ms: 2, exit_code: 0 } : null,
+        }]}
+        attachment_states={new Map()} shellStates={new Map()} sidebar_visible can_switch_tab={false}
+        palette_shortcut_label="" switch_tab_shortcut_label=""
+        on_open_task={vi.fn()} on_close_task={vi.fn()} on_browse={vi.fn()} on_toggle_sidebar={vi.fn()} execute_command={vi.fn()}
+      />;
+    }
+
+    const mounted = render(strip("running"));
+    const tab = screen.getByRole("tab", { name: "Build on Local", selected: true });
+    expect(within(tab).getByText("running")).toBeTruthy();
+    expect(tab.querySelector(".task-state-icon.running")).not.toBeNull();
+    expect(tab.querySelector(".task-state-icon svg")).toBeNull();
+
+    mounted.rerender(strip("completed"));
+    expect(screen.getByRole("tab", { name: "Build on Local", selected: true })).toBe(tab);
+    expect(within(tab).getByText("completed")).toBeTruthy();
+    expect(tab.getAttribute("aria-description")).toBe("completed");
+    expect(tab.querySelector(".task-state-icon.running")).toBeNull();
+    expect(tab.querySelector('.task-state-icon.completed[aria-hidden="true"] svg')).not.toBeNull();
   });
 
   it("retains complete host labels when similar names belong to a task and a shell", () => {
@@ -512,7 +545,7 @@ describe("tab pinning", () => {
     expect(screen.getAllByRole("tab")[0]).toBe(background);
     expect(background.parentElement?.getAttribute("data-pinned")).toBe("true");
     expect(background.getAttribute("aria-description")).toContain("Pinned tab · Unseen output");
-    expect(background.querySelector(".task-state-dot.running")).not.toBeNull();
+    expect(background.querySelector(".task-state-icon.running")).not.toBeNull();
     expect(background.querySelector(".terminal-tab-pin")).not.toBeNull();
     expect(document.activeElement).toBe(background);
     expect(screen.getByRole("tab", { selected: true }).textContent).toContain("shell");
@@ -654,7 +687,7 @@ it("marks unseen output on the exact shell and task tabs without announcing it l
   expect(remote_tab.getAttribute("title")).toContain("Unseen output");
   expect(task_tab.parentElement?.hasAttribute("data-unseen-output")).toBe(true);
   expect(task_tab.getAttribute("aria-description")).toContain("Unseen output");
-  expect(task_tab.querySelector(".task-state-dot")).not.toBeNull();
+  expect(task_tab.querySelector(".task-state-icon")).not.toBeNull();
   expect(screen.getByRole("status").textContent).toBe("");
 
   mounted.rerender(strip(new Set([workspaceTabKey(task)])));

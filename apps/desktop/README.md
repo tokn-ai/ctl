@@ -772,11 +772,11 @@ shows **Remembered sessions** first. The workbench keeps up to 20 closed
 tabs in memory until the window closes.
 Icon buttons in the tab row toggle the sidebar and open the command palette.
 Clicking the sidebar toggle while typing keeps input in the same terminal.
-**Tasks** switches the
-sidebar to definitions, drafts, and managed runs, leaving the active terminal
-unchanged. Selecting a task opens its existing task detail tab. **Ports**
-and **VPN** in the left icon rail open connection tools; **Sessions** returns to
-the host tree. Every rail icon has a tooltip and accessible name. The rail's
+**Tasks** shows definitions, drafts, and managed runs in the sidebar.
+In the sidebar and tabs, a solid green dot marks a running task, a check
+marks a completed run, and a red cross marks a failure. Selecting a task
+opens its detail tab. **Ports** and **VPN** open connection tools.
+**Sessions** returns to the host tree. The
 **Settings** menu contains labeled entries for credentials, shortcuts, and About.
 **New shell** beside Hosts opens the host chooser. The **+** on an individual
 host goes directly to its folder picker. Escape returns to the same button.

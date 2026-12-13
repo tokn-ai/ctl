@@ -11,6 +11,7 @@ import {
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
 import { hostColor, hostIdColor } from "../../features/workspace/hostColor";
 import { SessionIcon, sessionIconLabel } from "../sessions/SessionIcon";
+import { TaskStateIcon } from "../tasks/TaskStateIcon";
 import { matchesMenuShortcut, useMenuShortcut } from "../ui/menuShortcut";
 import { Icon } from "../ui/Icon";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
@@ -555,7 +556,7 @@ export function TerminalTabs({
           unseen_output={unseen_output_keys?.has(tab.tab_key)}
           close_label={t("tabs.close", { name: tab.title })}
           close_hint={t("tabs.close_task_hint")}
-          icon={<span className={`task-state-dot ${tab.status}`} aria-hidden="true" />}
+          icon={<TaskStateIcon state={tab.status} />}
           on_select={() => on_select_extra?.(tab.tab_key)}
           on_close={close}
           on_actions={has_actions ? (trigger) => openActions(tab.tab_key, trigger) : undefined}

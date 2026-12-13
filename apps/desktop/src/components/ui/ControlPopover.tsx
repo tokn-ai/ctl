@@ -11,6 +11,7 @@ interface Props {
   ref?: Ref<ControlPopoverHandle>;
   label: string;
   title?: string;
+  description?: string;
   trigger_content?: ReactNode;
   disabled?: boolean;
   placement?: "above" | "below" | "right";
@@ -29,7 +30,7 @@ function moveToAction(group: HTMLElement, key: string) {
 
 /** A nonmodal control group: Escape and outside interaction dismiss it without trapping focus. */
 export function ControlPopover({
-  ref, label, title, trigger_content, disabled, placement = "above", close_on_select, arrow_navigation, on_pointer_resume, children,
+  ref, label, title, description, trigger_content, disabled, placement = "above", close_on_select, arrow_navigation, on_pointer_resume, children,
 }: Props) {
   const [open, setOpen] = useState<{ on_resume?: () => void; pointer?: boolean; initial_key?: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -92,7 +93,8 @@ export function ControlPopover({
         else setOpen({ initial_key: event.key });
       }
     }}>
-      <button ref={trigger} type="button" aria-label={label} title={title ?? label} aria-expanded={!!open} disabled={disabled}
+      <button ref={trigger} type="button" aria-label={label} aria-description={description}
+        title={title ?? (description ? `${label} · ${description}` : label)} aria-expanded={!!open} disabled={disabled}
         aria-controls={open ? id : undefined}
         onClick={(event) => {
           const pointer = event.detail > 0;

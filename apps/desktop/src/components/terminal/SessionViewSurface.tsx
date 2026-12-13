@@ -531,7 +531,7 @@ export function SessionViewSurface({
   const can_select = !!pane_picker && can_navigate;
   const can_previous = can_navigate && !!previous_id;
   const pending = pane_termination?.pending;
-  const ordered = can_select || pending ? [...panes].sort((a, b) => a.top - b.top || a.left - b.left) : [];
+  const ordered = useMemo(() => [...panes].sort((a, b) => a.top - b.top || a.left - b.left), [panes]);
   const picker_origin = can_select ? JSON.stringify([key, current_view?.view_id,
     ordered.map(({ terminal_id }) => [terminal_id, retained_ids.has(terminal_id)])]) : null;
   const open_picker = useRef<() => void>(() => {});
@@ -798,7 +798,10 @@ export function SessionViewSurface({
     return shortcut ? `${prefix_map.label} ${shortcut}` : undefined;
   }
   function controls(terminal_id: string, state?: ShellStateSummary | null, input_control?: ReactNode) {
+    const index = ordered.findIndex((pane) => pane.terminal_id === terminal_id);
     return <PaneActions key={terminal_id}
+      position={view && layout_ready && ordered.length > 1 && index >= 0
+        ? { layout: view.layout, terminal_id, index: index + 1, count: ordered.length } : undefined}
       on_select={can_select ? () => open_picker.current() : undefined}
       shortcut={paneShortcut}
       on_previous={can_previous ? () => focus_previous.current() : undefined}

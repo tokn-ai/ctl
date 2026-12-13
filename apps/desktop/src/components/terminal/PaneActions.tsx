@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { displayWorkingDirectory, shellActivity, terminalPaneTitle } from "../../lib/shellState";
-import type { ShellStateSummary } from "../../lib/types";
+import type { ShellStateSummary, ViewLayout } from "../../lib/types";
+import { SessionIcon } from "../sessions/SessionIcon";
 import { ControlPopover } from "../ui/ControlPopover";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { Icon, type IconName } from "../ui/Icon";
@@ -12,6 +13,7 @@ interface PaneActionsProps {
   shell_state?: ShellStateSummary | null;
   input_control: ReactNode;
   multiple: boolean;
+  position?: { layout: ViewLayout; terminal_id: string; index: number; count: number };
   zoomed: boolean;
   zoom_hint?: string;
   can_zoom: boolean;
@@ -47,7 +49,7 @@ function PaneAction({ icon, label, shortcut, hint, disabled, on_click }: {
 }
 
 export function PaneActions({
-  shell_state, input_control, multiple, zoomed, zoom_hint, can_zoom, can_find, can_change,
+  shell_state, input_control, multiple, position, zoomed, zoom_hint, can_zoom, can_find, can_change,
   on_find, on_latest, on_resume, on_select, on_previous, shortcut, on_take_resize, on_zoom, on_split, on_promote, on_terminate,
 }: PaneActionsProps) {
   const { t, locale } = useLocale();
@@ -63,7 +65,11 @@ export function PaneActions({
           {t("pane.restore")}
         </button>
       )}
-      <ControlPopover label={t("pane.action_menu")} trigger_content={<Icon name="panes" />}
+      <ControlPopover label={t("pane.action_menu")}
+        description={position && t("pane.number_of", { index: position.index, count: position.count })}
+        trigger_content={position
+          ? <SessionIcon layout={position.layout} focused_terminal_id={position.terminal_id} decorative />
+          : <Icon name="panes" />}
         arrow_navigation close_on_select on_pointer_resume={on_resume}>
         <span className="pane-action-context" title={label}>
           <bdi>{shellActivity(shell_state) ?? t("session.terminal")}</bdi>

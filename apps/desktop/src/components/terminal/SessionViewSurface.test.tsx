@@ -149,6 +149,40 @@ function PickerSurface(surface: ComponentProps<typeof SessionViewSurface>) {
 }
 
 describe("pane action order and shortcut hints", () => {
+  it("tracks the focused pane in visual order on the footer button, including while zoomed", async () => {
+    const reversed = { ...split, panes: [...split.panes].reverse() };
+    mocks.request.mockResolvedValue(reversed);
+    render(<SessionViewSurface {...props()} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [left, right] = screen.getAllByLabelText("Terminal input");
+    const position = (index: number) => {
+      const button = screen.getByRole("button", { name: "Pane actions" });
+      expect(button.getAttribute("aria-description")).toBe(`Pane ${index} of 2`);
+      expect(button.title).toBe(`Pane actions · Pane ${index} of 2`);
+      expect(button.querySelector('svg[aria-hidden="true"] rect[fill="currentColor"]')?.getAttribute("x"))
+        .toBe(index === 1 ? "3" : "12");
+      expect(button.querySelector("title")).toBeNull();
+    };
+    act(() => left.focus());
+    position(1);
+    act(() => right.focus());
+    position(2);
+    act(() => publishSessionView({ session, attachment_id: "primary-owner",
+      view: { ...reversed, revision: "2", zoomed_terminal_id: "a" } }));
+    position(1);
+    expect(mocks.request).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the plain Pane actions button for a single shell", async () => {
+    mocks.request.mockResolvedValue(initial);
+    render(<SessionViewSurface {...props()} />);
+    await waitFor(() => expect(mocks.request).toHaveBeenCalledOnce());
+    const button = screen.getByRole("button", { name: "Pane actions" });
+    expect(button.title).toBe("Pane actions");
+    expect(button.hasAttribute("aria-description")).toBe(false);
+    expect(button.querySelector('rect[fill="currentColor"]')).toBeNull();
+  });
+
   it("returns from a pointer-opened menu to the same pane without running the highlighted command", async () => {
     mocks.request.mockResolvedValue(split);
     render(<PickerSurface {...props()} />);

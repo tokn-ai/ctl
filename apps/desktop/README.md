@@ -826,10 +826,13 @@ status. The footer shows the exit code of the pane you're viewing.
 While **Closing…** is visible, the app is checking which panes remain.
 You can switch tabs without a late reply pulling you back. If the check
 fails, the output stays available and you can try **Close** again.
-In **Pane actions**, use Up and Down to move between available actions or
-Home and End to jump to either end. In **Pane actions**, **Session details**,
-**Terminal statistics**, and **Layout**, Escape returns to the active pane after
-a mouse click, or to the footer button if you opened it with the keyboard.
+In a split session, the **Pane actions** icon shows the whole layout with
+the focused pane filled in, even while zoomed. Hover to see its number.
+Use Up and Down in the menu to move between available actions or Home and
+End to jump to either end. In **Pane actions**, **Session details**,
+**Terminal statistics**, and **Layout**, click the same button again or press
+**Escape** to close a popover opened by mouse and resume typing. A
+keyboard-opened popover returns focus to its button on **Escape**.
 Press Escape on a footer button to return to the focused pane. Tab and
 Shift+Tab move between footer controls, including the focused pane’s actions.
 **Terminal statistics** shows incoming events, downloads, and uploads across
@@ -852,10 +855,7 @@ Click **Read only** or choose **Take input** in the command palette. Focus
 returns to that pane immediately. Once control is granted, paste again.
 The app does not queue a blocked paste. To give up control, click the
 keyboard icon or choose **Release input**. These actions work in a live
-pane even after a neighboring process has exited. Click a footer button
-again or press **Escape** to close a popover opened by mouse and resume
-typing in the same pane. A keyboard-opened popover returns focus to its
-button on **Escape**. Click the focused pane’s folder in the footer to
+pane even after a neighboring process has exited. Click the focused pane’s folder in the footer to
 copy its full path and keep typing in the terminal. When only the display name
 is available, the folder is plain text. Routine metrics and repeated host labels are kept
 out of the terminal and tab strip. The native window title is the only title bar.

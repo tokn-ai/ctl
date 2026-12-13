@@ -851,7 +851,9 @@ below** in Keyboard shortcuts. These commands have no default binding and
 work locally in a visible split, even while disconnected. If a process
 exits, use **Ctrl+B** then **Q** to pick a pane or **L** to return to the
 previous one. The picker marks the current pane and highlights the number
-that **Enter** will select. You can keep the final output open while you
+that **Enter** will select. Select the current pane again to bring a clipped
+live cursor back into view. **Escape** leaves the grid where you panned it.
+You can keep the final output open while you
 work in another pane. Dismiss the exited pane before changing the layout.
 While another pane remains attached, the tab and sidebar still show a live
 session. A dropped connection on the remaining pane shows its recovery

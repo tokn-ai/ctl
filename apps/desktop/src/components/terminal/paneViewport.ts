@@ -13,16 +13,23 @@ export function observePaneClipping(viewport: HTMLElement, pane: HTMLElement, ch
   return () => observer.disconnect();
 }
 
-export function revealPaneRect(viewport: HTMLElement, target: DOMRect) {
+// Center an offscreen cell, stopping at the pane edge so a neighboring
+// split doesn't take up space that could show the active command.
+function revealOffset(start: number, size: number, available: number, edge?: number, extent?: number) {
+  if (start >= 0 && start + size <= available) return 0;
+  const center = start - Math.max(0, (available - size) / 2);
+  if (edge === undefined || !extent || extent <= available) return center;
+  return Math.max(edge, Math.min(center, edge + extent - available));
+}
+
+export function revealPaneRect(viewport: HTMLElement, target: DOMRect, pane?: DOMRect) {
   const frame = viewport.getBoundingClientRect();
-  const width = viewport.clientWidth;
-  const height = viewport.clientHeight;
-  const x = target.left - frame.left;
-  const y = target.top - frame.top;
-  if (x < 0 || x + target.width > width)
-    viewport.scrollLeft += x - Math.max(0, (width - target.width) / 2);
-  if (y < 0 || y + target.height > height)
-    viewport.scrollTop += y - Math.max(0, (height - target.height) / 2);
+  const dx = revealOffset(target.left - frame.left, target.width, viewport.clientWidth,
+    pane && pane.left - frame.left, pane?.width);
+  const dy = revealOffset(target.top - frame.top, target.height, viewport.clientHeight,
+    pane && pane.top - frame.top, pane?.height);
+  if (dx) viewport.scrollLeft += dx;
+  if (dy) viewport.scrollTop += dy;
 }
 
 /** Reveal the entire split on axes where it fits. On a larger shared grid
@@ -35,7 +42,7 @@ export function revealPaneOutput(viewport: HTMLElement, pane: HTMLElement, curso
   }
   const x = cursor && box.width > viewport.clientWidth ? cursor : box;
   const y = cursor && box.height > viewport.clientHeight ? cursor : box;
-  revealPaneRect(viewport, new DOMRect(x.left, y.top, x.width, y.height));
+  revealPaneRect(viewport, new DOMRect(x.left, y.top, x.width, y.height), box);
 }
 
 // A click should keep the clicked cell visible, even on a shared grid larger

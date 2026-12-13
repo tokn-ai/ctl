@@ -1017,6 +1017,56 @@ describe("local pane selection", () => {
     expect(mocks.unmount).not.toHaveBeenCalled();
   });
 
+  it.each(["Enter", "Escape"])("reveals the current split's clipped cursor only on explicit selection (picker %s)", async (key) => {
+    const acquire = observeLayout();
+    mountPicker();
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    act(() => second.focus());
+    const pane = second.closest<HTMLElement>(".view-pane")!;
+    const viewport = second.closest<HTMLElement>(".view-viewport")!;
+    const frame = new DOMRect(0, 0, 160, 160);
+    Object.defineProperties(viewport, {
+      clientWidth: { value: frame.width }, clientHeight: { value: frame.height },
+      scrollWidth: { value: 640 }, scrollHeight: { value: 384 },
+    });
+    viewport.getBoundingClientRect = () => frame;
+    // The pane spans both edges on each axis, so revealing the pane alone leaves the cursor hidden.
+    viewport.scrollLeft = 360;
+    viewport.scrollTop = 48;
+    pane.getBoundingClientRect = () => new DOMRect(328 - viewport.scrollLeft, -viewport.scrollTop, 312, 384);
+    const cursor = () => new DOMRect(536 - viewport.scrollLeft, 256 - viewport.scrollTop, 8, 16);
+    fireEvent.keyDown(second, { key: "b", code: "KeyB", ctrlKey: true });
+    fireEvent.keyDown(second, { key: "q", code: "KeyQ" });
+    const dialog = await screen.findByRole("dialog", { name: "Select pane" });
+    const current = within(dialog).getByRole("button", { current: true });
+    secondary_renderer.liveCursorRect.mockImplementation(cursor);
+    try {
+      fireEvent.keyDown(current, { key, code: key });
+      await waitFor(() => expect(document.activeElement).toBe(second));
+      fireEvent.keyUp(second, { key, code: key });
+    } finally {
+      secondary_renderer.liveCursorRect.mockReset();
+    }
+    expect(dialog.isConnected).toBe(false);
+    if (key === "Escape") {
+      expect(viewport.scrollLeft).toBe(360);
+      expect(viewport.scrollTop).toBe(48);
+    } else {
+      expect(cursor().left).toBeGreaterThanOrEqual(frame.left);
+      expect(cursor().right).toBeLessThanOrEqual(frame.right);
+      expect(cursor().top).toBeGreaterThanOrEqual(frame.top);
+      expect(cursor().bottom).toBeLessThanOrEqual(frame.bottom);
+    }
+    expect(secondary_renderer.jumpToLatestOutput).not.toHaveBeenCalled();
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(mocks.request).toHaveBeenCalledOnce();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+    expect(mocks.resize).not.toHaveBeenCalled();
+    expect(mocks.divider).not.toHaveBeenCalled();
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
   it("returns to the original split on Escape after opening from Pane actions", async () => {
     mountPicker();
     await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));

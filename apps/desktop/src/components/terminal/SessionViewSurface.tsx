@@ -540,7 +540,11 @@ export function SessionViewSurface({
         return;
       }
       setFocusedId(terminal_id ?? null);
-      focusPaneInput(pane, { resume, reveal: true, renderer: terminal_id === focused ? undefined : paneRenderer(terminal_id) });
+      const reveal = resume ? focus_request.reveal ?? "pane" : terminal_id === focused ? "pane" : "cursor";
+      focusPaneInput(pane, {
+        resume, reveal: reveal !== "none",
+        renderer: reveal === "cursor" ? paneRenderer(terminal_id) : undefined,
+      });
     });
     return () => cancelAnimationFrame(frame);
   }, [active_zoom, connected, current_view, focus_request, focused, input_enabled, key, observed_view, primary_id, selected_key, takeover_id]);
@@ -614,10 +618,12 @@ export function SessionViewSurface({
   const picker = pane_picker && picker_origin && pane_picker.origin === picker_origin && current_view && focused &&
     <PanePicker panes={ordered} focused={focused} viewport={viewport} cell={cell} exited={retained_ids}
       names={new Map(current_view.terminals.map((terminal) => [terminal.terminal_id, terminal.name]))}
-      on_cancel={() => pane_picker.dismiss({ session_key: key, active_pane: true })}
+      on_cancel={() => pane_picker.dismiss({ session_key: key, active_pane: true, reveal: "none" })}
       on_select={(terminal_id) => {
         if (view_ref.current !== current_view) { pane_picker.dismiss(); return; }
-        pane_picker.dismiss(terminal_id === focused ? { session_key: key, active_pane: true } : { session_key: key, terminal_id });
+        pane_picker.dismiss(terminal_id === focused
+          ? { session_key: key, active_pane: true, reveal: "cursor" }
+          : { session_key: key, terminal_id });
       }} />;
   const can_split = layout_live && Boolean(current_view && focused) && !busy;
   function moveToNewSession() {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { observePaneResize } from "./paneViewport";
+import { observePaneResize, revealPaneOutput } from "./paneViewport";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -36,8 +36,20 @@ function watchPane(width = 320, height = 240) {
     notify();
   };
   const offsets = () => [viewport.scrollLeft, viewport.scrollTop];
-  return { viewport, cursor, resize, offsets, stop, disconnect };
+  return { viewport, pane, rect, cursor, resize, offsets, stop, disconnect };
 }
+
+describe("revealing a cursor inside an oversized split", () => {
+  it("uses the available space inside each edge of the selected pane", () => {
+    const { viewport, pane, rect, offsets } = watchPane(900, 600);
+    revealPaneOutput(viewport, pane, rect(1170, 742, 10, 18));
+    expect(offsets()).toEqual([580, 360]);
+    revealPaneOutput(viewport, pane, rect(280, 160, 10, 18));
+    expect(offsets()).toEqual([280, 160]);
+    revealPaneOutput(viewport, pane, rect(300, 240, 10, 18));
+    expect(offsets()).toEqual([280, 160]);
+  });
+});
 
 describe("resizing a shared terminal viewport", () => {
   it("keeps a visible split in view by just the newly clipped amount on each axis", () => {

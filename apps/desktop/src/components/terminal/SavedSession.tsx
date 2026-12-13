@@ -86,7 +86,7 @@ export function SavedSession({
               {method && <> · <bdi>{method.name}</bdi></>}
             </dd>
           </>}
-          {!ended && directory && <>
+          {directory && <>
             <dt>{t("shell.last_known_folder")}</dt>
             <SavedFolder key={session_args.session_key} directory={directory} />
           </>}

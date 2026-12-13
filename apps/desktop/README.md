@@ -919,8 +919,11 @@ including panes hidden by zoom. Opening the confirmation does not query the host
 Check the session, host, and pane before confirming. Terminating the only
 pane ends the session for everyone. Other panes in a split keep running.
 The prompt closes if the target or layout changes. Escape returns to the pane.
-When a session has exited or the host reports it missing, the menu offers
-**Close tab** if it is open and **Remove from workspace** to clear the saved entry.
+When a session exits or the host reports it missing, use **Copy last known
+folder path** on the saved session, sidebar row, or tab to recover its path
+without connecting. The menu also offers **Close tab** if it is open and
+**Remove from workspace** to clear the saved entry. An abbreviated folder
+label alone cannot be copied or used to start a shell.
 A connection failure alone does not mean the session has ended.
 
 For a browser preview with sample data, run `pnpm desktop:preview`

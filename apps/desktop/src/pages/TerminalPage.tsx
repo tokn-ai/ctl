@@ -1520,7 +1520,7 @@ function TerminalWorkbench() {
   const show_terminal = !utility_page && !saved_tab && (!taskWorkspace.active ||
     (taskWorkspace.activeTask?.definition.execution_mode === "interactive" && !!taskWorkspace.activeTask.active_run));
   const shell_visible = show_terminal && !!activeTab && attachedSessionKey === activeTabKey;
-  const shell_tab = shell_visible && !taskWorkspace.active && activeTab &&
+  const shell_tab = shell_visible && !taskWorkspace.active && activeTab && !sessionHasEnded(activeTab) &&
     !(activeTab.target.kind === "local" && managed_session_ids.has(activeTab.session_id))
     ? activeTab : null;
   const new_tab_source = shell_tab ? directory : null;
@@ -1540,12 +1540,17 @@ function TerminalWorkbench() {
 
   function folderForSession(session: SessionSummary) {
     const key = sessionKey(session);
-    // An active split can be in a different folder than its primary shell.
-    // Wait for its focused pane instead of falling back to a saved path.
-    const shell = shell_visible && key === activeTabKey
-      ? (new_tab_source?.session_key === key ? status_shell : null)
+    const focused = shell_visible && key === activeTabKey;
+    const exited = focused && (secondary?.phase ?? attachment.state.phase) === "ended";
+    // A retained split can supply its own last path, never its sibling's.
+    if (focused && (!has_focused_pane || (!exited && new_tab_source?.session_key !== key))) return null;
+    const shell = focused ? status_shell
+      : saved_tab && key === activeTabKey ? activeShellState
       : displayedSessionShellStates.get(key);
-    return sessionFolder(session, shell, managed_session_ids);
+    const folder = sessionFolder(session, shell, managed_session_ids);
+    if (!folder) return null;
+    const ended = exited || sessionHasEnded(session);
+    return { ...folder, ended, launchable: !ended && canLaunchInFolder(session.target) };
   }
 
   function tabLaunchSource(): TabLaunchSource | null {
@@ -1561,9 +1566,10 @@ function TerminalWorkbench() {
       return { kind: "host", tab_key: sessionKey(shell_tab), host };
     }
     // A transient gap while switching live panes must not offer a cached path.
-    if (!saved_tab || utility_page || !canLaunchInFolder(saved_tab.target)) return null;
+    if (!saved_tab || utility_page) return null;
     const folder = folderForSession(saved_tab);
-    return folder && {
+    if (!folder?.launchable) return null;
+    return {
       kind: "saved", display: folder.display, session_key: sessionKey(saved_tab),
       host: targetLabel(saved_tab.target, locale),
     };
@@ -1577,16 +1583,15 @@ function TerminalWorkbench() {
     const session_key = sessionKey(session);
     const actions: MenuAction[] = [];
     const busy = closingSessionKeys.has(session_key) || closingTabKeys.has(session_key);
-    const launch = canLaunchInFolder(session.target);
-    if (launch) actions.push({
+    if (folder.launchable) actions.push({
       title: t("new_shell.in_folder"), icon: "folder", directory: folder.display, tooltip: folder.cwd,
       disabled: creating || busy,
       run: () => executeCommandById(COMMAND_IDS.newShell, { session_key }),
     });
     // Copying a known path never requires an available connection method.
     actions.push({
-      title: t("status.copy_folder"), icon: "copy", tooltip: folder.cwd,
-      directory: launch ? undefined : folder.display, disabled: busy,
+      title: t(folder.ended ? "status.copy_last_folder" : "status.copy_folder"), icon: "copy", tooltip: folder.cwd,
+      directory: folder.launchable ? undefined : folder.display, disabled: busy,
       description: folder.cwd,
       run: () => void folder_copy.copy({ name: session_key, raw: folder.cwd }),
     });
@@ -1626,7 +1631,10 @@ function TerminalWorkbench() {
       listLoading: loading,
       creating,
       newShellOpen,
-      sessionDirectory: (session) => canLaunchInFolder(session.target) ? folderForSession(session)?.cwd : undefined,
+      sessionDirectory: (session) => {
+        const folder = folderForSession(session);
+        return folder?.launchable ? folder.cwd : undefined;
+      },
       pendingCloseSessionKey: confirmation?.action === "terminate" ? confirmation.session_key : null,
       closingSessionKeys,
       closingTabKeys,
@@ -2693,7 +2701,7 @@ function TerminalWorkbench() {
                     on_return_to_tab={focusSelectedTabTitle}
                     is_connected={hostConnections.isConnected}
                     connectable_host_keys={connectableHostKeys}
-                    directory={directoryField(activeShellState, locale)}
+                    directory={directoryField(activeShellState, locale, sessionHasEnded(saved_tab))}
                     dispatcher={dispatcher}
                   />
                 ) : show_start ? (

@@ -65,7 +65,7 @@ describe("active tab shell information", () => {
     expect(view.status_shell).toBeNull();
   });
 
-  it("shows the exited split's last folder only in the footer and never offers it for a new shell", () => {
+  it("keeps an exited split's last folder available for copying and never offers it for a new shell", () => {
     const focused = { ...focused_pane, shell_state: null, exited_shell: secondary };
     const view = tabShellPresentation({ ...source, focused_pane: focused });
     expect(view.status_shell).toBe(secondary);

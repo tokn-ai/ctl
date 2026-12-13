@@ -167,8 +167,9 @@ export function SessionRow({
         icon: "edit", title: t("session.rename_menu"),
         detail: t(needs_connection ? "session.connect_host_first" : "sidebar.rename_session_hint"),
         shortcut: rename_shortcut, disabled: needs_connection || !can_rename(session_key), run: () => on_rename(session),
-      }, ...(folder_actions?.(session) ?? []));
+      });
     }
+    actions.push(...(folder_actions?.(session) ?? []));
     actions.push({
       icon: "minus", title: t("sidebar.remove_session"),
       detail: t(ended ? "sidebar.remove_ended_hint" : "sidebar.remove_session_hint"),

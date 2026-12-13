@@ -5121,8 +5121,8 @@ describe("workspace-backed terminal page", () => {
     expect(screen.getByRole("tab", { name: /on test$/ }).getAttribute("data-attachment-status")).toBe("missing");
     const missing = within(screen.getByRole("region", { name: "remembered" }));
     expect(missing.getByText("Session no longer exists")).toBeTruthy();
-    expect(missing.queryByText("Last known folder")).toBeNull();
-    expect(missing.queryByText("~/work")).toBeNull();
+    expect(missing.getByText("Last known folder")).toBeTruthy();
+    expect(missing.getByText("~/work")).toBeTruthy();
     expect(missing.queryByRole("button", { name: "Connect host" })).toBeNull();
     expect(screen.getByLabelText("Workspace status").textContent).toContain("Session missing");
     fireEvent.click(remembered);
@@ -5136,6 +5136,85 @@ describe("workspace-backed terminal page", () => {
     expect(api.killSession).not.toHaveBeenCalled();
     expect(api.listSessions).not.toHaveBeenCalled();
     expect(attachment.connect).not.toHaveBeenCalled();
+  });
+
+  it("copies the retained pane's own path without falling back to the workspace folder", async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const { saved } = newTabWorkspace();
+    saved.document.sessions[1].last_known_cwd = "/old";
+    Object.assign(attachment.state, { phase: "ended", message: "Process exited" });
+    render(<TerminalPage />);
+    const tab = await screen.findByRole("tab", { name: "source on local", selected: true });
+    fireEvent.contextMenu(tab);
+    expect(screen.queryByRole("menuitem", { name: "New shell in this folder…" })).toBeNull();
+    await user.click(screen.getByRole("menuitem", { name: "Copy last known folder path" }));
+    expect(write).toHaveBeenCalledExactlyOnceWith("/source");
+    expect(attachment.reconnect).not.toHaveBeenCalled();
+  });
+
+  async function inspectEndedSession(status: "missing" | "exited", cwd: string | null) {
+    const hosts = hostSnapshot();
+    hosts.document.hosts[0].remote_info = remoteInfo;
+    api.loadHosts.mockResolvedValue(hosts);
+    const session = restoreWorkspace(snapshot().document, hosts.document).sessions[0];
+    api.inspectKnownSessions.mockResolvedValueOnce([status === "missing" ? {
+      session_id: session.session_id, session: null, shell_state: null,
+      error: { code: "session_not_found", message: "gone" },
+    } : {
+      session_id: session.session_id, session: { ...session, status }, error: null,
+      shell_state: {
+        ...discoveredSessions(session.target).shell_states["known-id"],
+        cwd, cwd_display: "~/Release notes",
+      },
+    }]);
+    render(<TerminalPage />);
+    const card = within(await screen.findByRole("region", { name: "remembered" }));
+    fireEvent.click(sidebarAction("Refresh sessions"));
+    await card.findByText(status === "missing" ? "Session no longer exists" : "Session exited");
+    return card;
+  }
+
+  it.each([
+    { status: "missing", cwd: "/work", display: "~/work" },
+    { status: "exited", cwd: "/work/Release notes", display: "~/Release notes" },
+  ] as const)("copies the last known folder of a $status session from its card, sidebar and tab without reconnecting", async ({ status, cwd, display }) => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const card = await inspectEndedSession(status, cwd);
+    const tab = screen.getByRole("tab", { selected: true });
+    const name = "Copy last known folder path";
+    expect(card.getByText(display).title).toBe(cwd);
+    await user.click(card.getByRole("button", { name }));
+    expect(await card.findByText("Copied")).toBeTruthy();
+
+    for (const trigger of [screen.getByRole("button", { name: "Session actions for remembered" }), tab]) {
+      if (trigger === tab) fireEvent.contextMenu(trigger);
+      else fireEvent.click(trigger);
+      const menu = within(screen.getByRole("menu"));
+      expect(menu.queryByRole("menuitem", { name: "New shell in this folder…" })).toBeNull();
+      await user.click(menu.getByRole("menuitem", { name }));
+    }
+    expect(write.mock.calls).toEqual([[cwd], [cwd], [cwd]]);
+    expect(screen.getByRole("tab", { selected: true })).toBe(tab);
+    expect(screen.getByRole("button", { name: "New tab in current folder" })).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.inspectKnownSessions).toHaveBeenCalledOnce();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(attachment.reconnect).not.toHaveBeenCalled();
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it("does not copy a stale path after an exited shell reports only a folder label", async () => {
+    const card = await inspectEndedSession("exited", null);
+    expect(card.getByText("~/Release notes")).toBeTruthy();
+    expect(card.queryByRole("button", { name: /Copy .*folder path/ })).toBeNull();
+    fireEvent.contextMenu(screen.getByRole("tab", { selected: true }));
+    expect(screen.queryByRole("menuitem", { name: /Copy .*folder path/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "New shell in this folder…" })).toBeNull();
   });
 
   it("retires a remote timeout only after session inspection recovers, despite a live SSH master", async () => {

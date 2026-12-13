@@ -31,11 +31,10 @@ export function sameShellHost(left: ConnectionTarget, right: ConnectionTarget) {
   return !left.remote_info || !right.remote_info || left.remote_info.remote_id === right.remote_info.remote_id;
 }
 
-/** Only a raw working directory that survives the single-line editor can be reused. */
+/** The last path can still be copied after exit. Launches also require a usable session. */
 export function sessionFolder(session: SessionSummary, shell: ShellStateSummary | null | undefined,
   managed_ids?: ReadonlySet<string>) {
-  if (sessionHasEnded(session) ||
-    (session.target.kind === "local" && managed_ids?.has(session.session_id))) return null;
+  if (session.target.kind === "local" && managed_ids?.has(session.session_id)) return null;
   if (!shell?.cwd?.trim() || /[\r\n\0]/.test(shell.cwd)) return null;
   return { cwd: shell.cwd, display: displayWorkingDirectory(shell) || shell.cwd };
 }
@@ -47,7 +46,7 @@ export function shellFolders(target: ConnectionTarget, source?: ShellFolderSourc
   const rank = new Map(recent_keys.map((key, i) => [key, i]));
   if (active_key) rank.set(active_key, -1);
   const candidates = sessions.flatMap((session) => {
-    if (!sameShellHost(target, session.target)) return [];
+    if (sessionHasEnded(session) || !sameShellHost(target, session.target)) return [];
     const key = sessionKey(session);
     const folder = sessionFolder(session, shell_states.get(key), managed_ids);
     if (!folder) return [];

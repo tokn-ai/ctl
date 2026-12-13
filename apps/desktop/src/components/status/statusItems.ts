@@ -67,11 +67,11 @@ function layoutStatus({ resize_with_window, layout_lease }: AttachmentViewState,
   return item("layout", t("status_detail.layout_fixed"), hint);
 }
 
-export function directoryField(shell: ShellStateSummary | null, locale: Locale): StatusField | null {
+export function directoryField(shell: ShellStateSummary | null, locale: Locale, ended = false): StatusField | null {
   const path = shell && (displayWorkingDirectory(shell) || shell.cwd);
   return shell && path ? {
-    name: translate(locale, "new_shell.working_directory"), value: path,
-    copy_label: translate(locale, "status.copy_folder"), raw: shell.cwd,
+    name: translate(locale, ended ? "shell.last_known_folder" : "new_shell.working_directory"), value: path,
+    copy_label: translate(locale, ended ? "status.copy_last_folder" : "status.copy_folder"), raw: shell.cwd,
   } : null;
 }
 
@@ -90,10 +90,7 @@ export function createStatusGroups(state: AttachmentViewState, locale: Locale = 
   }
 
   let activity = null;
-  const folder = directoryField(shell, locale);
-  const directory = folder && pane.phase === "ended"
-    ? { ...folder, name: t("shell.last_known_folder"), copy_label: t("status.copy_last_folder") }
-    : folder;
+  const directory = directoryField(shell, locale, pane.phase === "ended");
   if (shell) {
     if (live) activity = promptStatus(shell.prompt_phase, t);
     else if (pane.phase !== "ended") {

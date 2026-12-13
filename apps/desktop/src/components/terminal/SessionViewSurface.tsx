@@ -33,7 +33,7 @@ import { focusMovedFrom } from "../ui/controlFocus";
 import { TerminalSurface } from "./TerminalSurface";
 import { TerminalFind } from "./TerminalFind";
 import { PaneOverlays } from "./PaneOverlays";
-import { observePaneClipping, revealPaneOutput } from "./paneViewport";
+import { observePaneClipping, observePaneResize, revealPaneOutput } from "./paneViewport";
 import { LatestOutputButton } from "./LatestOutputButton";
 import { SessionBanner } from "./SessionBanner";
 import { ViewDividers } from "./ViewDividers";
@@ -345,6 +345,11 @@ export function SessionViewSurface({
     session_key: key, session_view_id: session?.view_id, terminal_id: focused, open_session_keys, views: rendered_views,
   });
   const active_find = can_find && !!find.draft;
+  useLayoutEffect(() => {
+    if (!can_find || !active_renderer || !viewport || active_find || latest_output.above_latest) return;
+    const pane = focused ? pane_elements.current.get(focused) : primary_element.current;
+    if (pane) return observePaneResize(viewport, pane, () => active_renderer.liveCursorRect());
+  }, [can_find, active_renderer, viewport, focused, key, active_find, latest_output.above_latest]);
   const open_find = useRef<() => void>(() => {});
   open_find.current = () => {
     if (!can_find) return;

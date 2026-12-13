@@ -902,6 +902,9 @@ choose **Return to latest output** in **Pane actions**. The default shortcut
 is **Command+Down** on macOS and **Ctrl+Shift+End** elsewhere. This window
 shows the focused pane, or its cursor if the pane is too large, without
 changing the shared layout or taking control.
+Opening the sidebar or narrowing the window also keeps a visible live pane
+or prompt in view. Manual panning, reading history, and Find keep their
+own scroll positions.
 
 With resize control, focus a divider with **Tab**. Use the arrow keys along
 its resize axis to move one cell, or hold **Alt** to move five. **Enter** or

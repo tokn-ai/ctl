@@ -37,3 +37,43 @@ export function revealPaneOutput(viewport: HTMLElement, pane: HTMLElement, curso
   const y = cursor && box.height > viewport.clientHeight ? cursor : box;
   revealPaneRect(viewport, new DOMRect(x.left, y.top, x.width, y.height));
 }
+
+// Measure in local viewport coordinates so opening the sidebar can move the
+// entire viewport without being mistaken for a pan inside it.
+function panOnShrink(before: number, after: number, start: number, end: number, cursor_start: number, cursor_end: number) {
+  if (after >= before) return 0;
+  if (end - start > after) {
+    start = cursor_start;
+    end = cursor_end;
+  }
+  // Ignore subpixel rounding at a grid edge and leave a manual pan alone.
+  if (Math.round(start) < 0 || Math.round(end) > before) return 0;
+  return Math.max(0, Math.round(end) - after);
+}
+
+export function observePaneResize(viewport: HTMLElement, pane: HTMLElement, cursorRect: () => DOMRect | undefined) {
+  if (typeof ResizeObserver === "undefined") return;
+  let width = viewport.clientWidth;
+  let height = viewport.clientHeight;
+  const observer = new ResizeObserver(() => {
+    const previous_width = width;
+    const previous_height = height;
+    width = viewport.clientWidth;
+    height = viewport.clientHeight;
+    if (!width || !height || !previous_width || !previous_height ||
+        (width >= previous_width && height >= previous_height)) return;
+
+    const cursor = cursorRect();
+    if (!cursor) return;
+    const frame = viewport.getBoundingClientRect();
+    const box = pane.getBoundingClientRect();
+    const dx = panOnShrink(previous_width, width, box.left - frame.left, box.right - frame.left,
+      cursor.left - frame.left, cursor.right - frame.left);
+    const dy = panOnShrink(previous_height, height, box.top - frame.top, box.bottom - frame.top,
+      cursor.top - frame.top, cursor.bottom - frame.top);
+    if (dx) viewport.scrollLeft += dx;
+    if (dy) viewport.scrollTop += dy;
+  });
+  observer.observe(viewport);
+  return () => observer.disconnect();
+}

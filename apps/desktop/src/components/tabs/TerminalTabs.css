@@ -19,11 +19,11 @@
 }
 
 .terminal-tab-viewport {
-  container: tab-viewport / inline-size;
+  container-type: inline-size;
 }
 
 .terminal-tab-list {
-  gap: 3px;
+  gap: var(--tab-gap);
   overflow-x: auto;
   /* The scroll buttons expose overflow. A native overlay scrollbar would
      intercept clicks on the lower line of each tab just after scrolling. */
@@ -34,14 +34,9 @@
   display: none;
 }
 
-.terminal-tab-list[data-overflow] {
-  --fade-left: 16px;
-  --fade-right: 16px;
-  mask-image: linear-gradient(to right, transparent, black var(--fade-left), black calc(100% - var(--fade-right)), transparent);
+.terminal-tab-list[data-overflow]:not([data-dragging]) {
+  scroll-snap-type: x mandatory;
 }
-
-.terminal-tab-list[data-overflow="start"] { --fade-left: 0px; }
-.terminal-tab-list[data-overflow="end"] { --fade-right: 0px; }
 
 .terminal-tab-scroll {
   display: flex;
@@ -73,7 +68,7 @@
   display: flex;
   /* A command changing in one tab must not move the other tabs' close buttons. */
   flex: 0 1 248px;
-  min-width: clamp(104px, 100%, 140px);
+  min-width: min(100%, var(--tab-min-width));
   max-width: min(248px, 100%);
   align-items: stretch;
   color: var(--muted);
@@ -232,16 +227,13 @@
   flex-basis: 32%;
 }
 
-/* Measure before the arrows take their share. Two 140px tabs and a 3px gap
-   fit at 283px, so arrow visibility cannot change this threshold. */
-@container tab-viewport (width < 283px) {
-  .terminal-tab-list[data-overflow] {
-    mask-image: none;
-  }
-
-  .terminal-tab-list[data-overflow] .terminal-tab {
-    flex: 0 0 100%;
-  }
+/* Use the space left by scroll controls for whole tabs. Include the final
+   gutter in the division, then take it off each tab. */
+.terminal-tab-list[data-overflow] .terminal-tab {
+  flex: 0 0 calc((100% + var(--tab-gap)) / var(--tabs-in-view) - var(--tab-gap));
+  min-width: 0;
+  max-width: none;
+  scroll-snap-align: start;
 }
 
 /* Reclaim 8px of spacing while keeping the label and close target intact.

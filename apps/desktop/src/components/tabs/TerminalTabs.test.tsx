@@ -776,6 +776,30 @@ describe("tab reordering", () => {
     expect(screen.queryByRole("button", { name: /^Scroll tabs/ })).toBeNull();
   });
 
+  it("fits whole tabs between arrows and gives the controls back their space at the exact fit", () => {
+    const { resized } = observeTabResize();
+    const { list, resize } = renderReorderable(282);
+    // Three expanded tabs still report a large scroll width when the window grows.
+    Object.defineProperty(list, "scrollWidth", { value: 600 });
+    let available = 333;
+    Object.defineProperty(list.parentElement!, "clientWidth", { get: () => available });
+    resized();
+    expect(list.style.getPropertyValue("--tabs-in-view")).toBe("1");
+    available = 334;
+    resize(283);
+    resized();
+    expect(list.style.getPropertyValue("--tabs-in-view")).toBe("2");
+    available = 425;
+    resize(374);
+    resized();
+    expect(screen.getAllByRole("button", { name: /^Scroll tabs/ })).toHaveLength(2);
+    available = 426;
+    resize(375);
+    resized();
+    expect(screen.queryByRole("button", { name: /^Scroll tabs/ })).toBeNull();
+    expect(list.hasAttribute("data-overflow")).toBe(false);
+  });
+
   it("shows the entire next tab in one step when a tab fills the viewport", () => {
     const { resized } = observeTabResize();
     const { list, first_tab, task_tab, select, browse } = renderReorderable(100);

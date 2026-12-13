@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { Icon } from "../ui/Icon";
 
@@ -17,6 +17,13 @@ export function revealTab(tab: HTMLElement | null) {
 
 type Edges = "fits" | "start" | "middle" | "end";
 
+const min_tab_width = 140;
+const tab_gap = 3;
+
+function tabCapacity(width: number) {
+  return Math.max(1, Math.floor((width + tab_gap) / (min_tab_width + tab_gap)));
+}
+
 function hiddenSelection(list: HTMLElement): -1 | 0 | 1 {
   const tab = list.querySelector(".terminal-tab.active");
   if (!tab) return 0;
@@ -28,10 +35,10 @@ function hiddenSelection(list: HTMLElement): -1 | 0 | 1 {
 }
 
 function scrollEdges(list: HTMLElement): Edges {
-  // Count the space taken by the controls as available when checking for a fit.
-  // Otherwise their own width keeps them visible after the window grows.
+  // Check the minimum widths before reserving space for arrows. Expanded
+  // tabs must not keep the arrows around once all titles fit again.
   const available = list.parentElement?.clientWidth || list.clientWidth;
-  if (!list.clientWidth || list.scrollWidth <= available) return "fits";
+  if (!list.clientWidth || list.scrollWidth <= available || tabCapacity(available) >= list.childElementCount) return "fits";
   if (list.scrollLeft <= 0) return "start";
   if (list.scrollLeft + list.clientWidth >= list.scrollWidth - 0.5) return "end";
   return "middle";
@@ -67,16 +74,19 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
   const tab_list = useRef<HTMLDivElement>(null);
   const followed_offset = useRef<number | null>(null);
   const [edges, setEdges] = useState<Edges>("fits");
+  const [capacity, setCapacity] = useState(1);
   const [hidden, setHidden] = useState(0);
   const selected_index = active_key === null ? -1 : order.indexOf(active_key);
+  const fits = edges === "fits";
 
   function measure(list: HTMLElement) {
     const next = scrollEdges(list);
+    setCapacity(tabCapacity(list.clientWidth));
     setEdges(next);
     setHidden(next === "fits" ? 0 : hiddenSelection(list));
   }
 
-  // Fresh shell observations should never pull a manually scrolled strip back.
+  // Scroll position and fresh shell observations must not restart following.
   useLayoutEffect(() => {
     const list = tab_list.current!;
     const follow = selected_index >= 0 && should_follow();
@@ -89,6 +99,7 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
   const tab_keys = JSON.stringify(order);
   useLayoutEffect(() => {
     const list = tab_list.current!;
+    if (!should_follow()) followed_offset.current = null;
     measure(list);
     if (typeof ResizeObserver === "undefined") return;
     let width = list.clientWidth;
@@ -107,7 +118,17 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
     observer.observe(list);
     for (const tab of list.children) observer.observe(tab);
     return () => observer.disconnect();
-  }, [tab_keys]);
+  }, [tab_keys, should_follow]);
+
+  // Recheck the selected tab once the new widths are applied. A pin or move
+  // owns the scroll position until the next selection or viewport resize.
+  useLayoutEffect(() => {
+    const list = tab_list.current!;
+    if (followed_offset.current === null) return;
+    revealTab(list.querySelector(".terminal-tab.active"));
+    followed_offset.current = list.scrollLeft;
+    measure(list);
+  }, [capacity, fits]);
 
   function scrollButton(direction: -1 | 1) {
     const left = direction === -1;
@@ -142,13 +163,19 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
         ref={tab_list}
         className="terminal-tab-list"
         role="tablist"
-        data-overflow={edges === "fits" ? undefined : edges}
+        style={{
+          ...props.style,
+          "--tab-min-width": `${min_tab_width}px`,
+          "--tab-gap": `${tab_gap}px`,
+          "--tabs-in-view": capacity,
+        } as CSSProperties}
+        data-overflow={fits ? undefined : edges}
         onScroll={(event) => {
           measure(event.currentTarget);
           onScroll?.(event);
         }}
       />
-      {edges !== "fits" && (
+      {!fits && (
         <div className="terminal-tab-scroll">
           {scrollButton(-1)}
           {scrollButton(1)}

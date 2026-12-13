@@ -1082,6 +1082,74 @@ describe("tab reordering", () => {
     expect(reorder).not.toHaveBeenCalled();
   });
 
+  it("rolls through whole tabs without moving focus or activating a saved tab", () => {
+    const { resized } = observeTabResize();
+    const { list, first_tab, task_tab, last_tab, keys, select, browse, reorder } = renderReorderable(100);
+    resized();
+    first_tab.focus();
+    expect(fireEvent.wheel(first_tab, { deltaY: 120 })).toBe(false);
+    expect(list.scrollLeft).toBe(100);
+    fireEvent.scroll(list);
+    expect(screen.getByRole("button", { name: "Scroll tabs left" }).getAttribute("aria-description"))
+      .toBe("Active tab is to the left");
+    fireEvent.wheel(task_tab, { deltaMode: WheelEvent.DOM_DELTA_LINE, deltaY: 3 });
+    expect(list.scrollLeft).toBe(200);
+    fireEvent.wheel(last_tab, { deltaY: 120 });
+    expect(list.scrollLeft).toBe(200);
+    fireEvent.wheel(last_tab, { deltaMode: WheelEvent.DOM_DELTA_PAGE, deltaY: -1 });
+    expect(list.scrollLeft).toBe(100);
+    fireEvent.wheel(task_tab, { deltaY: -120 });
+    expect(list.scrollLeft).toBe(0);
+    expect(document.activeElement).toBe(first_tab);
+    expect(screen.getByRole("tab", { selected: true })).toBe(first_tab);
+    expect(keys()).toEqual(order);
+    expect(select).not.toHaveBeenCalled();
+    expect(browse).not.toHaveBeenCalled();
+    expect(reorder).not.toHaveBeenCalled();
+  });
+
+  it("accumulates small vertical gestures and resets on pauses and reversals", () => {
+    const { resized } = observeTabResize();
+    const { list } = renderReorderable(100);
+    resized();
+    const move = (time: number, deltaY: number) => {
+      const event = new WheelEvent("wheel", { deltaX: 2, deltaY, bubbles: true, cancelable: true });
+      Object.defineProperty(event, "timeStamp", { value: time });
+      fireEvent(list, event);
+      expect(event.defaultPrevented).toBe(true);
+    };
+    move(10, 25);
+    move(500, 20);
+    expect(list.scrollLeft).toBe(0);
+    move(530, 20);
+    expect(list.scrollLeft).toBe(100);
+    move(540, 20);
+    move(550, -25);
+    expect(list.scrollLeft).toBe(100);
+    move(560, -15);
+    expect(list.scrollLeft).toBe(0);
+  });
+
+  it("leaves horizontal and modified wheels, reordering and fitting strips alone", () => {
+    const { resized } = observeTabResize();
+    const { list, first_tab, resize } = renderReorderable(100);
+    resized();
+    for (const gesture of [{ deltaX: 120 }, { deltaX: -130 }, { ctrlKey: true }, { metaKey: true },
+      { shiftKey: true }, { altKey: true }]) {
+      expect(fireEvent.wheel(first_tab, { deltaY: 120, ...gesture })).toBe(true);
+    }
+    fireEvent.pointerDown(first_tab, pointer(30));
+    fireEvent.pointerMove(first_tab, pointer(55));
+    expect(list.dataset.dragging).toBe("true");
+    expect(fireEvent.wheel(first_tab, { deltaY: 120 })).toBe(true);
+    fireEvent.pointerCancel(first_tab, pointer(55));
+    expect(list.scrollLeft).toBe(0);
+    resize(300);
+    resized();
+    expect(fireEvent.wheel(first_tab, { deltaY: 120 })).toBe(true);
+    expect(list.scrollLeft).toBe(0);
+  });
+
   it("indicates the direction of the active tab only while it is fully hidden", () => {
     const { resized } = observeTabResize();
     const { list, show } = renderReorderable(180);

@@ -78,6 +78,32 @@ function scrollTabs(list: HTMLElement, direction: -1 | 1) {
   list.scrollLeft = Math.max(0, Math.min(max, list.scrollLeft + direction * distance));
 }
 
+// The strip snaps to whole tabs. Applying each tiny trackpad delta directly
+// would either snap back to the same tab or skip through the entire strip.
+function listenForTabWheel(list: HTMLElement) {
+  let pixels = 0;
+  let last = 0;
+  function wheel(event: WheelEvent) {
+    const { deltaMode, deltaX, deltaY } = event;
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+      list.dataset.dragging || Math.abs(deltaX) >= Math.abs(deltaY)) {
+      pixels = 0;
+      return;
+    }
+    event.preventDefault();
+    if (deltaMode === WheelEvent.DOM_DELTA_PIXEL) {
+      if (event.timeStamp - last > 160 || pixels * deltaY < 0) pixels = 0;
+      last = event.timeStamp;
+      pixels += deltaY;
+      if (Math.abs(pixels) < 40) return;
+    }
+    pixels = 0;
+    scrollTabs(list, deltaY < 0 ? -1 : 1);
+  }
+  list.addEventListener("wheel", wheel, { passive: false });
+  return () => list.removeEventListener("wheel", wheel);
+}
+
 interface Props extends ComponentPropsWithoutRef<"div"> {
   order: readonly string[];
   active_key: string | null;
@@ -94,6 +120,10 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
   const [hidden, setHidden] = useState(0);
   const selected_index = active_key === null ? -1 : order.indexOf(active_key);
   const fits = edges === "fits";
+
+  useLayoutEffect(() => {
+    if (!fits) return listenForTabWheel(tab_list.current!);
+  }, [fits]);
 
   function followTab(list: HTMLElement, prefer_focus: boolean) {
     // Resize keeps a moved or pinned title in view. An explicit selection

@@ -700,6 +700,8 @@
   "status.copy_command": "复制命令",
   "status.copy_failed": "复制失败",
   "status.copy_folder": "复制文件夹路径",
+  "status.folder_copied": "已复制文件夹路径",
+  "status.folder_copy_failed": "无法复制文件夹路径",
   "status.row_input": "输入",
   "status.row_layout": "调整大小",
   "status.row_shell": "Shell",

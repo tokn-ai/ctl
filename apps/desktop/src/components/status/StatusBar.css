@@ -195,7 +195,17 @@
   clip-path: inset(50%);
 }
 
-.status-folder-feedback:not([data-copied]):not(:empty) {
+/* A result from a tab or row menu must not move the active pane's path or controls. */
+.status-menu-feedback {
+  position: fixed;
+  inset-inline-start: 10px;
+  bottom: calc(var(--workspace-status-height) + 6px);
+  z-index: 12;
+  pointer-events: none;
+}
+
+.status-folder-feedback:not([data-copied]):not(:empty),
+.status-menu-feedback:not(:empty) {
   width: max-content;
   max-width: min(220px, 60vw);
   padding: 6px 9px;
@@ -205,6 +215,10 @@
   border-radius: 5px;
   color: var(--warning);
   background: var(--surface-2);
+}
+
+.status-menu-feedback[data-copied] {
+  color: var(--success);
 }
 
 /* Clip long parent names one character at a time here so the ellipsis

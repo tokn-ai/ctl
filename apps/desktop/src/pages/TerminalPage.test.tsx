@@ -2428,7 +2428,7 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).not.toHaveBeenCalled();
   });
 
-  it.each(["sidebar", "background tab"])("reviews the saved folder from the %s without activating a same-ID remote session", async (origin) => {
+  async function renderBackgroundFolder(origin: string) {
     const { saved, source } = newTabWorkspace();
     const hosts = hostSnapshot();
     const remote = { kind: "session", host_id: "test-id", session_id: source.session_id } as const;
@@ -2448,6 +2448,11 @@ describe("workspace-backed terminal page", () => {
     const trigger = origin === "sidebar"
       ? within(screen.getByRole("region", { name: "test sessions" })).getByRole("button", { name: "Session actions for source" })
       : screen.getByRole("tab", { name: "source on test", selected: false });
+    return { trigger, active, tabs, connections, inspections };
+  }
+
+  it.each(["sidebar", "background tab"])("reviews the saved folder from the %s without activating a same-ID remote session", async (origin) => {
+    const { trigger, active, tabs, connections, inspections } = await renderBackgroundFolder(origin);
     if (origin === "sidebar") fireEvent.click(trigger);
     else fireEvent.contextMenu(trigger);
     fireEvent.click(screen.getByRole("menuitem", { name: "New shell in this folder…" }));
@@ -2466,6 +2471,50 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).toHaveBeenCalledTimes(connections);
     expect(attachment.selectExisting).not.toHaveBeenCalled();
     expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it.each(["sidebar", "background tab"])("copies the exact saved path from the %s without activating its same-ID SSH session", async (origin) => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const { trigger, active, tabs, connections, inspections } = await renderBackgroundFolder(origin);
+    trigger.focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    const copy = screen.getByRole("menuitem", { name: "Copy folder path" });
+    expect(copy.title).toBe("/work/Build files");
+    expect(copy.getAttribute("aria-description")).toBe("/work/Build files");
+    expect(write).not.toHaveBeenCalled();
+    copy.focus();
+    await user.keyboard("{Enter}");
+    const status = within(screen.getByLabelText("Workspace status"));
+    expect(await status.findByText("Folder path copied")).toBeTruthy();
+    expect(write).toHaveBeenCalledExactlyOnceWith("/work/Build files");
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.getAllByRole("tab")).toEqual(tabs);
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.inspectKnownSessions).toHaveBeenCalledTimes(inspections);
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.selectExisting).not.toHaveBeenCalled();
+    expect(attachment.handleInput).not.toHaveBeenCalled();
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it("copies the live path instead of its saved value and lets the user retry a denied write", async () => {
+    userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("Denied"))
+      .mockResolvedValue(undefined);
+    const { saved } = newTabWorkspace();
+    saved.document.sessions[1].last_known_cwd = "/stale";
+    render(<TerminalPage />);
+    await screen.findByRole("button", { name: "Session actions for source" });
+    chooseSessionAction("source", "Copy folder path");
+    await screen.findByText("Could not copy folder path");
+    chooseSessionAction("source", "Copy folder path");
+    await screen.findByText("Folder path copied");
+    expect(screen.queryByText("Could not copy folder path")).toBeNull();
+    expect(write.mock.calls).toEqual([["/source"], ["/source"]]);
+    expect(api.createSession).not.toHaveBeenCalled();
   });
 
   it("starts a shell only after reviewing and editing the live folder from the session row", async () => {
@@ -2489,7 +2538,9 @@ describe("workspace-backed terminal page", () => {
     expect(api.probeSshHost).not.toHaveBeenCalled();
   });
 
-  it("omits the saved folder shortcut when a remote session has no verified host identity", async () => {
+  it("permits offline copy alone when a remote session has no verified host identity", async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     const { saved } = newTabWorkspace();
     const remote = { kind: "session", host_id: "test-id", session_id: "other" } as const;
     saved.document.sessions.push({ ...saved.document.sessions[0], ...remote, name: "other" });
@@ -2498,6 +2549,8 @@ describe("workspace-backed terminal page", () => {
     render(<TerminalPage />);
     fireEvent.contextMenu(await screen.findByRole("tab", { name: "other on test", selected: false }));
     expect(screen.queryByRole("menuitem", { name: "New shell in this folder…" })).toBeNull();
+    await user.click(screen.getByRole("menuitem", { name: "Copy folder path" }));
+    expect(write).toHaveBeenCalledExactlyOnceWith("/first");
     expect(api.probeSshHost).not.toHaveBeenCalled();
   });
 
@@ -2508,6 +2561,7 @@ describe("workspace-backed terminal page", () => {
     fireEvent.contextMenu(await screen.findByRole("tab", { name: "first on local", selected: false }));
     const menu = within(screen.getByRole("menu"));
     expect(menu.queryByRole("menuitem", { name: "New shell in this folder…" })).toBeNull();
+    expect(menu.queryByRole("menuitem", { name: "Copy folder path" })).toBeNull();
     expect(menu.getByRole("menuitem", { name: "Close tab" })).toBeTruthy();
     expect(api.createSession).not.toHaveBeenCalled();
   });

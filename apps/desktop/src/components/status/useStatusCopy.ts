@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { StatusField } from "./statusItems";
 
-type CopyResult = "status.copied" | "status.copy_failed" | "session.clipboard_unavailable";
+export type CopyResult = "status.copied" | "status.copy_failed" | "session.clipboard_unavailable";
+type CopyField = { name: string; raw: string | null };
 
 /** Copy exactly what the shell reported. Display labels may be abbreviated. */
 export function useStatusCopy() {
-  const [feedback, setFeedback] = useState<{ field: StatusField; result: CopyResult } | null>(null);
+  const [feedback, setFeedback] = useState<{ field: CopyField; result: CopyResult } | null>(null);
   const request = useRef(0);
   useEffect(() => {
     if (!feedback) return;
@@ -13,7 +13,7 @@ export function useStatusCopy() {
     return () => window.clearTimeout(timer);
   }, [feedback]);
 
-  async function copy(field: StatusField) {
+  async function copy(field: CopyField) {
     if (!field.raw) return;
     const generation = ++request.current;
     setFeedback(null);
@@ -29,9 +29,9 @@ export function useStatusCopy() {
     if (request.current === generation) setFeedback({ field, result });
   }
 
-  function resultFor(field: StatusField) {
+  function resultFor(field: CopyField) {
     return feedback?.field.name === field.name && feedback.field.raw === field.raw ? feedback.result : null;
   }
 
-  return { copy, resultFor };
+  return { copy, resultFor, result: feedback?.result };
 }

@@ -9,6 +9,7 @@ export interface MenuAction {
   icon: IconName;
   title: string;
   label?: string;
+  description?: string;
   detail?: string;
   directory?: string;
   tooltip?: string;
@@ -124,7 +125,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
         {(action.separator || action.danger) && <div role="separator" />}
         <button type="button" role={action.checked === undefined ? "menuitem" : "menuitemcheckbox"} tabIndex={-1}
           aria-checked={action.checked} aria-controls={action.controls}
-          aria-label={action.label ?? action.title} aria-description={action.detail ?? action.directory}
+          aria-label={action.label ?? action.title} aria-description={action.description ?? action.detail ?? action.directory}
           aria-keyshortcuts={action.disabled ? undefined : action.shortcut}
           title={action.tooltip} disabled={action.disabled} data-danger={action.danger || undefined}
           onClick={() => activate(action)}

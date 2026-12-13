@@ -142,6 +142,7 @@ import { useWindowTitle } from "../features/window/useWindowTitle";
 import { errorCode, errorDetails, localizedErrorText, type ErrorDetails } from "../lib/errors";
 import { displayWorkingDirectory } from "../lib/shellState";
 import { directoryField } from "../components/status/statusItems";
+import { useStatusCopy } from "../components/status/useStatusCopy";
 import {
   sessionCache,
   createSession,
@@ -1533,11 +1534,15 @@ function TerminalWorkbench() {
   const currentWorkingDirectory = new_tab_source?.cwd ?? null;
   const currentWorkingDirectoryDisplay = new_tab_source?.display ?? null;
 
+  const folder_copy = useStatusCopy();
+
+  function canLaunchInFolder(target: ConnectionTarget) {
+    return target.kind === "local" || (!!target.remote_info?.remote_id && connectableHostKeys.has(targetKey(target)) &&
+      connectionTargets.some((host) => directoryDraftKey(host) === directoryDraftKey(target)));
+  }
+
   function folderForSession(session: SessionSummary) {
     const key = sessionKey(session);
-    const { target } = session;
-    if (target.kind === "ssh" && (!target.remote_info?.remote_id || !connectableHostKeys.has(targetKey(target)) ||
-      !connectionTargets.some((host) => directoryDraftKey(host) === directoryDraftKey(target)))) return null;
     // An active split can be in a different folder than its primary shell.
     // Wait for its focused pane instead of falling back to a saved path.
     const shell = shell_visible && key === activeTabKey
@@ -1549,7 +1554,7 @@ function TerminalWorkbench() {
   function tabLaunchFolder(): TabLaunchFolder | null {
     if (new_tab_source) return { kind: "current", display: new_tab_source.display };
     // A transient gap while switching live panes must not offer a cached path.
-    if (!saved_tab || utility_page) return null;
+    if (!saved_tab || utility_page || !canLaunchInFolder(saved_tab.target)) return null;
     const folder = folderForSession(saved_tab);
     return folder && {
       kind: "saved", display: folder.display, session_key: sessionKey(saved_tab),
@@ -1561,11 +1566,22 @@ function TerminalWorkbench() {
     const folder = folderForSession(session);
     if (!folder) return [];
     const session_key = sessionKey(session);
-    return [{
+    const actions: MenuAction[] = [];
+    const busy = closingSessionKeys.has(session_key) || disconnectingSessionKey === session_key;
+    const launch = canLaunchInFolder(session.target);
+    if (launch) actions.push({
       title: t("new_shell.in_folder"), icon: "folder", directory: folder.display, tooltip: folder.cwd,
-      disabled: creating || closingSessionKeys.has(session_key) || disconnectingSessionKey === session_key,
+      disabled: creating || busy,
       run: () => executeCommandById(COMMAND_IDS.newShell, { session_key }),
-    }];
+    });
+    // Copying a known path never requires an available connection method.
+    actions.push({
+      title: t("status.copy_folder"), icon: "copy", tooltip: folder.cwd,
+      directory: launch ? undefined : folder.display, disabled: busy,
+      description: folder.cwd,
+      run: () => void folder_copy.copy({ name: session_key, raw: folder.cwd }),
+    });
+    return actions;
   }
 
   const focus_mode = focus_requested && shell_visible;
@@ -1599,7 +1615,7 @@ function TerminalWorkbench() {
       listLoading: loading,
       creating,
       newShellOpen,
-      sessionDirectory: (session) => folderForSession(session)?.cwd,
+      sessionDirectory: (session) => canLaunchInFolder(session.target) ? folderForSession(session)?.cwd : undefined,
       pendingCloseSessionKey: confirmation?.action === "terminate" ? confirmation.session_key : null,
       closingSessionKeys,
       disconnectingSessionKey,
@@ -2626,6 +2642,7 @@ function TerminalWorkbench() {
             </div>
           </main>
           <StatusBar
+            folder_copy_result={folder_copy.result}
             details_ref={session_details}
             details_shortcut={shortcutLabel(COMMAND_IDS.sessionDetails)}
             state={{ ...resize_display_state, shell_state: status_shell }}

@@ -84,6 +84,24 @@ it("keeps copy confirmation in the pane that requested it even when the next pan
   expect(write).toHaveBeenCalledExactlyOnceWith(shell.cwd);
 });
 
+it("announces a menu copy without claiming the active pane was copied", () => {
+  const { state, rerender } = setup();
+  const folder = screen.getByRole("button", { name: "Copy folder path" });
+  const status = within(screen.getByLabelText("Workspace status"));
+  for (const [result, message] of [
+    ["status.copied", "Folder path copied"],
+    ["status.copy_failed", "Could not copy folder path"],
+    ["session.clipboard_unavailable", "Clipboard access is unavailable."],
+  ] as const) {
+    rerender(<StatusBar state={state} folder_copy_result={result} />);
+    expect(status.getByText(message).getAttribute("aria-live")).toBe("polite");
+    expect(screen.getByRole("button", { name: "Copy folder path" })).toBe(folder);
+    expect(folder.textContent).toBe("~/Release notes");
+  }
+  rerender(<StatusBar state={state} />);
+  expect(status.queryByText(/unavailable/)).toBeNull();
+});
+
 it("reports clipboard failures directly in the status bar", async () => {
   const { user, write } = setup();
   const folder = screen.getByRole("button", { name: /Copy folder path/ });

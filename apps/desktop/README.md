@@ -751,6 +751,10 @@ to the previous one at the end of the list. Press **Escape** on a row to
 return to your terminal or saved tab without opening the highlighted session.
 An open menu or filter closes first.
 Press **F2** on a focused session row or tab to rename that session.
+Choose **Copy folder path** from the same row or tab menu to copy the full
+path without switching tabs or connecting to the host. The active session uses
+the focused pane's folder. Other sessions use the last known folder. The action
+is hidden when only a display label is available.
 The terminal keeps its own F2 input, and custom shortcuts take precedence.
 **Rename session…** changes the name for everyone using the session. The dialog
 checks the name as you type. Use 1–64 ASCII letters, digits, dots, underscores

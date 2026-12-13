@@ -700,6 +700,8 @@
   "status.copy_command": "Copy command",
   "status.copy_failed": "Could not copy",
   "status.copy_folder": "Copy folder path",
+  "status.folder_copied": "Folder path copied",
+  "status.folder_copy_failed": "Could not copy folder path",
   "status.row_input": "Input",
   "status.row_layout": "Resize",
   "status.row_shell": "Shell",

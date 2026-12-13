@@ -9,7 +9,7 @@ import { Icon } from "../ui/Icon";
 import { TerminalStatistics } from "./TerminalStatistics";
 import { SessionDetails } from "./SessionDetails";
 import { createStatusGroups, type StatusField } from "./statusItems";
-import { useStatusCopy } from "./useStatusCopy";
+import { useStatusCopy, type CopyResult } from "./useStatusCopy";
 import "./StatusBar.css";
 
 function StatusFolder({ folder }: { folder: StatusField }) {
@@ -42,12 +42,19 @@ function StatusFolder({ folder }: { folder: StatusField }) {
   );
 }
 
+const folder_messages = {
+  "status.copied": "status.folder_copied",
+  "status.copy_failed": "status.folder_copy_failed",
+  "session.clipboard_unavailable": "session.clipboard_unavailable",
+} as const;
+
 interface StatusBarProps {
   state: AttachmentViewState;
   secondary?: PaneStatus;
   focused_terminal_id?: string;
   details_ref?: Ref<ControlPopoverHandle>;
   details_shortcut?: string;
+  folder_copy_result?: CopyResult;
   children?: ReactNode;
   show_terminal?: boolean;
   context_label?: string;
@@ -56,7 +63,7 @@ interface StatusBarProps {
 }
 
 export function StatusBar({
-  state, secondary, focused_terminal_id, details_ref, details_shortcut, children,
+  state, secondary, focused_terminal_id, details_ref, details_shortcut, children, folder_copy_result,
   show_terminal = true, context_label, focus_session_name, inert,
 }: StatusBarProps) {
   const { t, locale } = useLocale();
@@ -90,6 +97,9 @@ export function StatusBar({
           </span>
         )}
       </div>
+      <span className="status-menu-feedback" aria-live="polite" data-copied={folder_copy_result === "status.copied" || undefined}>
+        {folder_copy_result && t(folder_messages[folder_copy_result])}
+      </span>
       <div className="status-alerts" role="status">
         {groups?.alerts.map((item) => <span key={item.key} className={`status-item status-tone-${item.tone}`} title={item.title}>{item.label.toLocaleLowerCase(locale)}</span>)}
       </div>

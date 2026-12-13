@@ -748,7 +748,9 @@ you can also choose a session or task on the start screen. The start screen
 shows this list first when the Sessions sidebar is visible. Otherwise it
 shows **Remembered sessions** first. The workbench keeps up to 20 closed
 tabs in memory until the window closes.
-Icon buttons in the tab row toggle the sidebar and open the command palette. **Tasks** switches the
+Icon buttons in the tab row toggle the sidebar and open the command palette.
+Clicking the sidebar toggle while typing keeps input in the same terminal.
+**Tasks** switches the
 sidebar to definitions, drafts, and managed runs, leaving the active terminal
 unchanged. Selecting a task opens its existing task detail tab. **Ports**
 and **VPN** in the left icon rail open connection tools; **Sessions** returns to

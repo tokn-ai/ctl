@@ -1,11 +1,47 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { workspaceTabKey } from "../../features/workspace/workspaceModel";
 import type { ManagedTask, TaskTab } from "../../lib/types";
 import { WorkspaceTabs } from "./WorkspaceTabs";
 
 afterEach(cleanup);
+
+it("keeps typing in the same pane through pointer toggles and retains keyboard focus on the toggle", async () => {
+  const user = userEvent.setup();
+  function Workspace() {
+    const [visible, setVisible] = useState(true);
+    return <>
+      <WorkspaceTabs tabs={[]} task_tabs={[]} tasks={[]} hosts={[]} activeSessionKey={null}
+        attachment_states={new Map()} shellStates={new Map()}
+        sidebar_visible={visible} on_toggle_sidebar={() => setVisible(!visible)}
+        can_switch_tab={false} palette_shortcut_label="" switch_tab_shortcut_label=""
+        on_open_task={vi.fn()} on_close_task={vi.fn()} on_browse={vi.fn()} execute_command={vi.fn()} />
+      <div className="terminal-container"><textarea aria-label="Split input" /></div>
+      <input aria-label="Other control" />
+    </>;
+  }
+  render(<Workspace />);
+  const input = screen.getByLabelText("Split input");
+  const toggle = screen.getByRole("button", { name: "Hide sidebar" });
+  input.focus();
+  await user.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(input);
+  await user.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  await user.keyboard("a");
+  expect(input).toHaveProperty("value", "a");
+
+  screen.getByLabelText("Other control").focus();
+  await user.click(toggle);
+  expect(document.activeElement).toBe(toggle);
+  await user.keyboard("{Enter}");
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(toggle);
+});
 
 it("keeps the local task name and run state off a saved remote tab with the same task ID", () => {
   const local: TaskTab = { kind: "task", host_id: "local", task_id: "checks" };

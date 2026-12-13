@@ -63,6 +63,10 @@ export function WorkspaceTabs({
         title={sidebar_label}
         aria-expanded={sidebar_visible}
         aria-controls="workspace-sidebar"
+        onMouseDown={(event) => {
+          // Keep the current xterm input and selection intact on pointer clicks.
+          if (event.button === 0 && document.activeElement?.closest(".terminal-container")) event.preventDefault();
+        }}
         onClick={on_toggle_sidebar}
       >
         <Icon name="panel_left" />

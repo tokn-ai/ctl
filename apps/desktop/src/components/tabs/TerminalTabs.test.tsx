@@ -644,6 +644,43 @@ describe("tab reordering", () => {
 
   const pointer = (clientX: number, clientY = 20) => ({ pointerId: 1, pointerType: "mouse", button: 0, clientX, clientY });
 
+  it("keeps one Tab stop for the selected session or task and falls back to the first pinned tab", () => {
+    const { first_tab, last_tab, task_tab, list, show } = renderReorderable(300, [task_key]);
+    const stops = () => [...list.querySelectorAll("button")].filter((button) => button.tabIndex === 0);
+    expect(stops()).toEqual([first_tab]);
+    show(sessionKey(last));
+    expect(stops()).toEqual([last_tab]);
+    show(task_key);
+    expect(stops()).toEqual([task_tab]);
+    show("missing");
+    expect(stops()).toEqual([task_tab]);
+    expect(list.querySelector('[aria-selected="true"]')).toBeNull();
+  });
+
+  it("enters the selected title in either direction and skips background tabs and close buttons", () => {
+    const browse = vi.fn();
+    const select = vi.fn();
+    const close = vi.fn();
+    render(<TerminalTabs tabs={[first, last]} activeSessionKey={sessionKey(last)}
+      leading_actions={<button>Before</button>} trailing_actions={<button>After</button>}
+      attachment_states={new Map()} shellStates={new Map()}
+      on_browse={browse} onSelect={select} onClose={close} />);
+    const before = screen.getByText("Before");
+    const after = screen.getByText("After");
+    const active = screen.getByRole("tab", { selected: true });
+    before.focus();
+    const press = (shiftKey = false) => fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey });
+    expect(press(true)).toBe(true);
+    expect(fireEvent.keyDown(before, { key: "Tab", ctrlKey: true })).toBe(true);
+    for (const [shift, expected] of [[false, active], [false, after], [true, active], [true, before]] as const) {
+      expect(press(shift)).toBe(false);
+      expect(document.activeElement).toBe(expected);
+    }
+    expect(browse).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it("only closes on a completed middle click and never starts a reorder", () => {
     const { first_tab, last_tab, browse, select, close, reorder } = renderReorderable();
     first_tab.focus();

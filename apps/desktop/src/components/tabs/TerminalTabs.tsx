@@ -17,6 +17,7 @@ import { TabHostLabel } from "./TabHostLabel";
 import { closeOnMiddleClick } from "./closeOnMiddleClick";
 import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
 import { ActionMenu, type MenuAction } from "../ui/ActionMenu";
+import { tabThroughControls } from "../ui/controlFocus";
 import { TabLaunchMenu, type TabLaunchMenuProps } from "./TabLaunchMenu";
 import "./TerminalTabs.css";
 
@@ -57,6 +58,7 @@ interface TerminalTabsProps extends Omit<TabLaunchMenuProps, "empty"> {
 
 interface WorkspaceTabProps {
   tab_key: string;
+  tab_stop: boolean;
   shortcut?: TabShortcut;
   active: boolean;
   title: string;
@@ -85,7 +87,7 @@ interface WorkspaceTabProps {
 }
 
 function WorkspaceTab({
-  tab_key, shortcut, active, title, host, host_label, host_offset, host_color, status_label, pinned, unseen_output, attachment_status, description, directory, title_context,
+  tab_key, tab_stop, shortcut, active, title, host, host_label, host_offset, host_color, status_label, pinned, unseen_output, attachment_status, description, directory, title_context,
   close_label, close_hint, icon, children,
   on_select, on_close, on_actions, actions_open, reorderable, dragging, drop_placement,
 }: WorkspaceTabProps) {
@@ -112,6 +114,7 @@ function WorkspaceTab({
         className="terminal-tab-select"
         type="button"
         role="tab"
+        tabIndex={tab_stop ? 0 : -1}
         aria-selected={active}
         aria-label={t("tabs.select_label", { title, host })}
         aria-description={[description, status_label, pin_status, output_status, title_context].filter(Boolean).join(" · ")}
@@ -157,6 +160,7 @@ function WorkspaceTab({
       <button
         className="terminal-tab-close"
         type="button"
+        tabIndex={-1}
         aria-label={close_label}
         title={close_hint}
         disabled={!on_close}
@@ -442,6 +446,8 @@ export function TerminalTabs({
     ...hosts, ...extra_tabs.map((tab) => tab.host),
   ]), [hosts, extra_tabs]);
   const ordered_keys = renderedTabOrder(tab_order, [...titles.map(({ key }) => key), ...extra_tabs.map((tab) => tab.tab_key)], pinned_tab_keys);
+  // Even while a restored selection is unavailable, keep one entry into the list.
+  const tab_stop = activeSessionKey && ordered_keys.includes(activeSessionKey) ? activeSessionKey : ordered_keys[0];
   const shortcuts = useTabShortcuts(ordered_keys);
   const rename_shortcut = useMenuShortcut("F2");
   const terminalNodes = titles.map(({ tab, key, host_key, shell_state, name, command, title_context, directory }, index) => {
@@ -462,6 +468,7 @@ export function TerminalTabs({
           tab_key={key}
           shortcut={shortcuts.get(key)}
           active={key === activeSessionKey}
+          tab_stop={key === tab_stop}
           title={name}
           host={targetLabel(tab.target, locale)}
           host_label={hosts[index]}
@@ -517,6 +524,7 @@ export function TerminalTabs({
           tab_key={tab.tab_key}
           shortcut={shortcuts.get(tab.tab_key)}
           active={tab.tab_key === activeSessionKey}
+          tab_stop={tab.tab_key === tab_stop}
           title={tab.title}
           host={tab.host}
           host_label={tab.host}
@@ -613,7 +621,10 @@ export function TerminalTabs({
   function handleStripKeys(event: KeyboardEvent<HTMLElement>) {
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.metaKey ||
         event.ctrlKey || !event.currentTarget.contains(event.target as Node)) return;
-    if (event.key === "Escape" && !event.repeat && !event.shiftKey && on_resume) {
+    if (event.key === "Tab") {
+      tabThroughControls(event, "leave");
+      if (event.defaultPrevented) revealTab(tabButton(document.activeElement)?.closest(".terminal-tab") ?? null);
+    } else if (event.key === "Escape" && !event.repeat && !event.shiftKey && on_resume) {
       event.preventDefault();
       event.stopPropagation();
       // A background tab can own keyboard focus without owning the pane.

@@ -711,6 +711,9 @@ Live tabs show the host and the shortest folder suffix that distinguishes
 the session. If there is no useful folder, the tab says **Live**. Saved
 sessions and connection warnings keep their status visible. Hover over a
 tab for the full folder and connection state.
+**Tab** and **Shift+Tab** enter the tab list at the selected title. Use
+Left, Right, Home, or End to browse, **Enter** to activate, and **Shift+F10**
+for actions such as **Close tab**. Browsing a saved tab leaves SSH disconnected.
 From the tab strip, press **Escape** to reveal the selected tab and resume
 its live pane. A menu or tab drag closes first. This leaves any other tab
 you were inspecting untouched.

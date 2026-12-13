@@ -43,11 +43,13 @@ export function useSessionViewCache(
     });
   }, [open_session_keys]);
 
-  const updateBackground = useCallback((owner: string, next: SessionView) => {
+  const updateBackground = useCallback((owner: string, next: SessionView, primary?: SessionSummary) => {
     setEntries((previous) => {
       const entry = previous.get(owner);
       if (!entry || (entry.view.view_id === next.view_id && BigInt(next.revision) < BigInt(entry.view.revision))) return previous;
-      return new Map(previous).set(owner, { session: entry.session, view: next, ...retainFocus(entry, next) });
+      // A promoted primary hands its survivor to the tab's renderer. Drop
+      // that terminal's secondary input even while this tab stays hidden.
+      return new Map(previous).set(owner, { session: primary ?? entry.session, view: next, ...retainFocus(entry, next) });
     });
   }, []);
 

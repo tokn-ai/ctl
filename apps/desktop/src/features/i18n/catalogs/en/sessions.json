@@ -289,6 +289,7 @@
   "pane.resize_large_keys": "Resize by 5 cells",
   "pane.promote": "Move to new session",
   "pane.promote_failed": "Could not move pane to a session",
+  "pane.promote_save_failed": "Pane moved, but the new session could not be saved to the workspace",
   "pane.read_only": "Read only",
   "pane.read_only_hint": "Read only · Click to request input",
   "pane.paste_blocked": "Paste blocked. Request input control, then paste again.",

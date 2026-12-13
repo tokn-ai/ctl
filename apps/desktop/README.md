@@ -860,6 +860,11 @@ for details.
 After a split, focus moves to the new pane when it connects. **Previous pane**
 returns to the original. Typing or moving focus while waiting keeps your
 selection. Splits made by another client leave your focus alone.
+**Move to new session** in **Pane actions** moves the focused pane into
+its own session in the sidebar with its last known folder, if available.
+With the default prefix, press **Ctrl+B**
+then **!**. The original tab stays open on a remaining pane. If you switch
+tabs or focus another control while waiting, your newer choice wins.
 Select terminal text and press **⌘C** on macOS or **Ctrl+Shift+C** on
 Linux and Windows. You can copy from read-only panes and keep copying
 after a process exits. **Ctrl+C** still interrupts a running command.

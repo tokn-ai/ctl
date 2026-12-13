@@ -2614,6 +2614,120 @@ describe("durable terminal previews", () => {
 });
 
 describe("opened session channels", () => {
+  describe("replacing the primary pane", () => {
+    let attachments: ReturnType<typeof useSessionAttachments>;
+    let unmount: () => void;
+
+    beforeEach(async () => {
+      const open = api.openAttachment.getMockImplementation()!;
+      api.openAttachment.mockImplementation(async (...args) => {
+        const response = await open(...args);
+        if (args[0].session === sibling.terminal_id) response.attached.session = sibling;
+        return response;
+      });
+      function TestComponent() {
+        attachments = useSessionAttachments(renderer);
+        return <><button type="button" role="tab">Workspace</button>{attachments.controllers}</>;
+      }
+      unmount = render(<TestComponent />).unmount;
+      act(() => { void attachments.connect(first, { resize_with_window: false }); });
+      await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    });
+
+    it.each([true, false])("rebinds the original tab after the moved pane reports its new owner (focus=%s)", async (focus) => {
+      const replace = attachments.replacePrimary;
+      const attachment_id = attachments.state.attachment_id!;
+      await emit({ event_type: "view_changed", attachment_id, view: {
+        session_id: "moved", session_name: "Moved", view_id: "moved-view", revision: "0",
+        canvas_size: size, zoomed_terminal_id: null, panes: [], terminals: [],
+        layout: { kind: "terminal", terminal_id: first.terminal_id! },
+      } });
+      expect(attachments.state.session?.session_id).toBe("moved");
+      const tab = screen.getByRole("tab");
+      tab.focus();
+      await act(async () => replace(sibling, focus));
+      expect(api.detachAttachment).toHaveBeenCalledExactlyOnceWith({ attachment_id });
+      expect(api.openAttachment.mock.lastCall?.[0].session).toBe(sibling.terminal_id);
+      expect(attachments.selected_session_key).toBe(sessionKey(first));
+      expect(attachments.state).toMatchObject({ phase: "attached", session: sibling, resize_with_window: true });
+      expect(document.activeElement).toBe(focus ? visibleTerminal().container.querySelector("textarea") : tab);
+    });
+
+    it("transfers an exited primary after its attachment has closed", async () => {
+      const attachment_id = attachments.state.attachment_id!;
+      await emit({ event_type: "session_ended", attachment_id, session_id: first.session_id, exit_code: 0 });
+      await emit({ event_type: "attachment_exited", attachment_id, reason: "session_ended", exit_code: 0,
+        next_sequence: "0", received_sequence: "0" });
+      expect(attachments.state).toMatchObject({ phase: "ended", attachment_id: null });
+      await act(async () => attachments.replacePrimary(sibling));
+      expect(attachments.state).toMatchObject({ phase: "attached", session: sibling });
+      expect(document.activeElement).toBe(visibleTerminal().container.querySelector("textarea"));
+    });
+
+    it("rebinds a background tab without selecting it or moving keyboard focus", async () => {
+      const replace = attachments.replacePrimary;
+      act(() => { void attachments.connect(second); });
+      await waitFor(() => expect(attachments.state).toMatchObject({ phase: "attached", session: second }));
+      const foreground = visibleTerminal();
+      const selected = vi.spyOn(renderer, "selectSession");
+      const focus = vi.spyOn(renderer, "focus");
+      const tab = screen.getByRole("tab");
+      tab.focus();
+      await act(async () => replace(sibling));
+      const survivor = attachments.states.find((state) => state.session?.terminal_id === sibling.terminal_id)!;
+      expect(survivor.phase).toBe("attached");
+      await emit(checkpoint(survivor.attachment_id!, "surviving shell"));
+      expect(attachments.selected_session_key).toBe(sessionKey(second));
+      expect(attachments.state.session).toMatchObject(second);
+      expect(selected).not.toHaveBeenCalled();
+      expect(focus).not.toHaveBeenCalled();
+      expect(visibleTerminal() === foreground).toBe(true);
+      expect(document.activeElement).toBe(tab);
+
+      await act(async () => attachments.connect(first, { terminal_id: sibling.terminal_id }));
+      expect(api.openAttachment).toHaveBeenCalledTimes(3);
+      expect(line(visibleTerminal().terminal)).toBe("surviving shell");
+    });
+
+    it.each(["unmount", "close", "reopen", "replace", "reconnect", "automatic recovery"])("ignores a stale handoff after %s", async (change) => {
+      const replace = attachments.replacePrimary;
+      if (change === "unmount") unmount();
+      if (change === "close" || change === "reopen") await act(async () => attachments.closeSession(first));
+      if (change === "reopen") {
+        act(() => { void attachments.connect(first); });
+        await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+      }
+      if (change === "replace") await act(async () => attachments.replacePrimary(sibling));
+      if (change === "reconnect") await act(async () => attachments.reconnect());
+      if (change === "automatic recovery") {
+        await emit({ event_type: "attachment_exited", attachment_id: attachments.state.attachment_id!,
+          reason: "connection_closed", exit_code: null, next_sequence: "0", received_sequence: "0" });
+        await waitFor(() => expect(attachments.state).toMatchObject({ phase: "attached", attachment_id: "attachment-1" }));
+      }
+      const current = attachments.state.attachment_id;
+      api.openAttachment.mockClear();
+      api.detachAttachment.mockClear();
+      await act(async () => replace(sibling));
+      expect(api.openAttachment).not.toHaveBeenCalled();
+      expect(api.detachAttachment).not.toHaveBeenCalled();
+      expect(attachments.state.attachment_id).toBe(current);
+    });
+
+    it("rejects an old handoff while reconnect is still detaching the original stream", async () => {
+      const replace = attachments.replacePrimary;
+      const attachment_id = attachments.state.attachment_id;
+      let finish!: () => void;
+      api.detachAttachment.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+      let reconnecting!: Promise<void>;
+      await act(async () => { reconnecting = attachments.reconnect(); });
+      expect(attachments.state.attachment_id).toBe(attachment_id);
+      await act(async () => replace(sibling));
+      await act(async () => { finish(); await reconnecting; });
+      expect(api.openAttachment).toHaveBeenCalledTimes(2);
+      expect(attachments.state).toMatchObject({ phase: "attached", session: first });
+    });
+  });
+
   it("does not redirect an input action when another tab becomes active", async () => {
     let attachments!: ReturnType<typeof useSessionAttachments>;
     function TestComponent() {

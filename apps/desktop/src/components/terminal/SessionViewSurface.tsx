@@ -97,7 +97,7 @@ interface Props extends SurfaceProps {
   input_request?: AttachmentViewState["input_lease_request"];
   input_feedback?: DisplayText | null;
   on_toggle_input?(): void;
-  on_select_terminal(session: SessionSummary): Promise<void>;
+  on_select_terminal(session: SessionSummary, focus_on_connect?: boolean): Promise<void>;
   on_promoted(session: SessionSummary): Promise<void>;
   prefix_settings?: { document: KeybindingsDocument; bindings: ReadonlyMap<string, Keybinding>; platform: ShortcutPlatform };
   shortcuts_enabled?: boolean;
@@ -194,6 +194,8 @@ export function SessionViewSurface({
   const pane_detachers = useRef(new Map<string, () => Promise<void>>());
   const session_ref = useRef(session);
   session_ref.current = session;
+  const open_keys = useRef(open_session_keys);
+  open_keys.current = open_session_keys;
   const notifyActionFailure = useCallback((detail: DisplayText, id = "pane.operation_failed") => {
     notifications?.notify(`pane_action:${key}:${id}`, { severity: "error", title: message(id), source: session?.name ?? message("session.terminal"), message: detail });
   }, [notifications, key, session?.name]);
@@ -294,6 +296,15 @@ export function SessionViewSurface({
     return () => { dismissal.current = null; };
   }, [key, selected_key, session?.view_id, session?.terminal_id, remote_id, pane_visible, surface.phase]);
 
+  function clearRetainedExit(id: string | undefined) {
+    setEndedIds((ids) => {
+      if (!id || !ids.has(id)) return ids;
+      const next = new Set(ids);
+      next.delete(id);
+      return next;
+    });
+  }
+
   async function dismissPane(id: string | undefined) {
     if (!session || !pane_visible || key !== selected_key || dismissal.current) return;
     const source = document.activeElement;
@@ -312,7 +323,7 @@ export function SessionViewSurface({
         return;
       }
       if (!storeView(next)) return;
-      setEndedIds((previous) => new Set([...previous].filter((terminal) => terminal !== id)));
+      clearRetainedExit(id);
       if (id === session.terminal_id || !next.terminals.some((terminal) => terminal.terminal_id === session.terminal_id)) {
         const first = next.terminals[0];
         await pane_detachers.current.get(paneKey(key, first.terminal_id))?.();
@@ -334,8 +345,43 @@ export function SessionViewSurface({
     }
   }
 
+  async function finishMove(owner: SessionSummary, moved: SessionView, source: Element | null) {
+    const terminal = moved.terminals[0];
+    try {
+      await on_promoted({ ...owner, ...terminal, name: moved.session_name, session_id: moved.session_id, view_id: moved.view_id });
+    } catch (failure) {
+      // The move already happened. The original tab still needs its survivor.
+      notifyActionFailure(localizedErrorText(failure), "pane.promote_save_failed");
+    }
+    const still_open = () => canvas_element.current && (!open_keys.current || open_keys.current.has(key));
+    if (!still_open()) return;
+    const remaining = await sessionView(owner.target, { kind: "get", session_id: owner.session_id });
+    if (!still_open() || !remaining || remaining.session_id !== owner.session_id || remaining.view_id !== current_view?.view_id ||
+        !remaining.terminals.length || remaining.terminals.some((item) => item.terminal_id === terminal.terminal_id)) return;
+
+    // A view event can put the moved terminal in its new session before
+    // the command returns. Keep this operation bound to the original tab.
+    const first = remaining.terminals[0];
+    const replacement = owner.terminal_id === terminal.terminal_id
+      ? { ...owner, ...first, name: remaining.session_name, view_id: remaining.view_id } : undefined;
+    const same_owner = session_ref.current && sessionKey(session_ref.current) === key;
+    if (same_owner) {
+      if (!storeView(remaining)) return;
+      // A removal event is provisionally retained as a process exit.
+      clearRetainedExit(terminal.terminal_id);
+    } else updateBackground(key, remaining, replacement);
+
+    if (replacement) {
+      await pane_detachers.current.get(paneKey(key, first.terminal_id))?.();
+      await on_select_terminal(replacement, !focusMovedFrom(source));
+    } else if (same_owner) {
+      schedulePaneFocus(remaining.zoomed_terminal_id ?? remaining.panes[0]?.terminal_id, source);
+    }
+  }
+
   async function mutate(action: ViewAction) {
     if (!session || busy_ref.current) return;
+    const source = document.activeElement;
     busy_ref.current = true;
     const current = generation.current;
     ++sequence.current;
@@ -344,9 +390,13 @@ export function SessionViewSurface({
       const next = await sessionView(session.target, action);
       // The exit event retains the final pane until the user dismisses it.
       if (action.kind === "kill_terminal") return;
-      if (next && action.kind === "promote") {
-        const terminal = next.terminals[0];
-        await on_promoted({ ...session, ...terminal, name: next.session_name, session_id: next.session_id, view_id: next.view_id });
+      if (action.kind === "promote" && next) {
+        try {
+          await finishMove(session, next, source);
+        } catch (failure) {
+          notifyActionFailure(localizedErrorText(failure), "pane.refresh_failed");
+        }
+        return;
       }
       if (current === generation.current) {
         ++sequence.current;
@@ -358,6 +408,7 @@ export function SessionViewSurface({
         if (current === generation.current) storeView(refreshed);
       }
     } catch (failure) {
+      if (action.kind === "promote" && current === generation.current) schedulePaneFocus(action.terminal_id, source);
       notifyActionFailure(localizedErrorText(failure), action.kind === "kill_terminal" ? "pane.terminate_failed" : action.kind === "promote" ? "pane.promote_failed" : action.kind === "split" ? "pane.split_failed" : "pane.layout_failed");
     } finally {
       if (current === generation.current) {
@@ -563,6 +614,9 @@ export function SessionViewSurface({
         pane_picker.dismiss(terminal_id === focused ? { session_key: key, active_pane: true } : { session_key: key, terminal_id });
       }} />;
   const can_split = layout_live && Boolean(current_view && focused) && !busy;
+  function moveToNewSession() {
+    if (can_split && focused && panes.length > 1) void mutate({ kind: "promote", terminal_id: focused, name: null });
+  }
   // A cached view can still be visible during a tab change or reconnection.
   // The daemon accepts a terminal ID alone, so never retarget an open prompt.
   const can_terminate = can_split && pane_visible && layout_ready && key === selected_key &&
@@ -787,7 +841,7 @@ export function SessionViewSurface({
       } else if (action === "pane.zoom") void toggle_zoom.current();
       else if (action === "pane.split_right" || action === "pane.split_below") {
         void split_focused.current(action === "pane.split_right" ? "horizontal" : "vertical");
-      } else if (action === "pane.promote") void mutate({ kind: "promote", terminal_id: focused, name: null });
+      } else if (action === "pane.promote") moveToNewSession();
       else on_command?.(action);
     },
   });
@@ -831,7 +885,7 @@ export function SessionViewSurface({
       } : undefined}
       on_zoom={() => void toggle_zoom.current()}
       on_split={(axis) => void split_focused.current(axis)}
-      on_promote={() => void mutate({ kind: "promote", terminal_id, name: null })}
+      on_promote={moveToNewSession}
       on_terminate={pane_termination && !pending && can_terminate && view && input_enabled
         ? (label) => pane_termination.show({ session_key: key, view_id: view.view_id, revision: view.revision, terminal_id, label })
         : undefined}

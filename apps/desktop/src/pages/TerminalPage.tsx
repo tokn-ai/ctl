@@ -1209,9 +1209,13 @@ function TerminalWorkbench() {
   const rememberPromotedSession = useCallback(
     async (session: SessionSummary) => {
       if (!workspace.ready || daemonRestartBlocksInteractions()) return;
-      await rememberSession(session);
+      // The callback captured at move time still has the pane's folder,
+      // even if the new owner was already announced on the attachment.
+      const shell = focused_pane && focused_pane.session_key === attachment.selected_session_key &&
+        focused_pane.terminal_id === session.terminal_id ? focused_pane.shell_state : null;
+      await rememberSession(session, shell?.cwd, shell?.cwd_display ?? undefined);
     },
-    [workspace.ready, daemonRestartBlocksInteractions, rememberSession],
+    [workspace.ready, daemonRestartBlocksInteractions, rememberSession, focused_pane, attachment.selected_session_key],
   );
 
   const forgetSession = useCallback(

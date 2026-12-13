@@ -289,6 +289,7 @@
   "pane.resize_large_keys": "调整 5 格",
   "pane.promote": "移至新会话",
   "pane.promote_failed": "无法将窗格移至会话",
+  "pane.promote_save_failed": "窗格已移动，但无法将新会话保存到工作区",
   "pane.read_only": "只读",
   "pane.read_only_hint": "只读 · 点击请求输入控制权",
   "pane.paste_blocked": "当前窗格只读，请先获取输入控制权，再重新粘贴。",

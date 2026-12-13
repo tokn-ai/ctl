@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render as renderView, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState, type ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -2213,15 +2214,147 @@ describe("session compositor", () => {
     expect(mocks.request).toHaveBeenLastCalledWith(session.target, expect.objectContaining({ kind: "split", terminal_id: "a", axis: "horizontal" }));
   });
 
-  it("remembers the new root after promoting a pane", async () => {
-    const promoted: SessionView = { ...initial, session_id: "new-root", session_name: "New root", view_id: "new-view", layout: { kind: "terminal", terminal_id: "b" }, panes: [{ terminal_id: "b", left: 0, top: 0, columns: 80, rows: 24 }], terminals: [terminal("b")] };
-    mocks.request.mockResolvedValueOnce(split).mockResolvedValueOnce(promoted).mockResolvedValueOnce(initial);
-    const actions = props();
-    render(<SessionViewSurface {...actions} />);
-    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
-    act(() => screen.getAllByLabelText("Terminal input")[1].focus());
-    fireEvent.click(paneAction("Move to new session"));
-    await waitFor(() => expect(actions.on_promoted).toHaveBeenCalledWith(expect.objectContaining({ session_id: "new-root", terminal_id: "b", name: "New root" })));
+  describe("moving a pane to a new session", () => {
+    const prefix_settings = { document: { schema_version: 1 as const, overrides: [] }, bindings: new Map(), platform: "other" as const };
+    const promoted: SessionView = {
+      ...initial, session_id: "new-root", session_name: "New root", view_id: "new-view",
+      layout: { kind: "terminal", terminal_id: "b" },
+      panes: [{ ...initial.panes[0], terminal_id: "b" }], terminals: [terminal("b")],
+    };
+
+    async function startMove() {
+      const user = userEvent.setup();
+      let finish!: (view: SessionView) => void;
+      let fail!: (error: Error) => void;
+      const reply = new Promise<SessionView>((resolve, reject) => { finish = resolve; fail = reject; });
+      mocks.request.mockResolvedValueOnce(split).mockReturnValueOnce(reply).mockResolvedValue({ ...initial, revision: "2" });
+      const actions = props();
+      render(<><button>Outside</button><SessionViewSurface {...actions} /></>);
+      await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+      const [first, second] = screen.getAllByLabelText("Terminal input");
+      act(() => second.focus());
+      act(() => screen.getByRole("button", { name: "Pane actions" }).focus());
+      await user.keyboard("{Enter}");
+      const menu = screen.getByRole("group", { name: "Pane actions" });
+      expect(document.activeElement).toBe(menu);
+      act(() => within(menu).getByRole("button", { name: "Move to new session" }).focus());
+      await user.keyboard("{Enter}");
+      expect(menu.isConnected).toBe(false);
+      expect(mocks.request).toHaveBeenLastCalledWith(session.target, expect.objectContaining({ kind: "promote", terminal_id: "b" }));
+      // Let any focus work from closing the menu run before the host replies.
+      await act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+      return { actions, first, second, finish, fail };
+    }
+
+    it("remembers the new session and returns typing to the surviving pane after the layout refresh", async () => {
+      const { actions, first, finish } = await startMove();
+      await act(async () => finish(promoted));
+      expect(actions.on_promoted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        session_id: "new-root", terminal_id: "b", name: "New root",
+      }));
+      expect(screen.getByLabelText("Terminal input")).toBe(first);
+      await waitFor(() => expect(document.activeElement).toBe(first));
+    });
+
+    it("returns typing to the original pane when the move fails", async () => {
+      const { actions, second, fail } = await startMove();
+      await act(async () => fail(new Error("Could not move pane")));
+      expect(actions.on_promoted).not.toHaveBeenCalled();
+      expect(notifications.snapshot().entries).toMatchObject([{ title: { id: "pane.promote_failed" } }]);
+      await waitFor(() => expect(document.activeElement).toBe(second));
+    });
+
+    it("keeps the survivor usable when the source event beats the reply and the workspace save fails", async () => {
+      const { actions, first, finish } = await startMove();
+      actions.on_promoted.mockRejectedValueOnce(new Error("Could not write workspace"));
+      act(() => publishSessionView({ session, attachment_id: "primary-owner", view: { ...initial, revision: "2" } }));
+      await act(async () => finish(promoted));
+      await waitFor(() => expect(document.activeElement).toBe(first));
+      expect(screen.getAllByLabelText("Terminal input")).toHaveLength(1);
+      expect(paneAction("Split right").disabled).toBe(false);
+      expect(notifications.snapshot().entries).toMatchObject([{ title: { id: "pane.promote_save_failed" } }]);
+    });
+
+    it.each([false, true])("replaces the primary with the surviving pane when ownership changes before the reply=%s", async (early) => {
+      const moved = { ...initial, session_id: "new-root", session_name: "New root", view_id: "new-view" };
+      const survivor = { ...promoted, session_id: "root", session_name: "Root", view_id: "view", revision: "2" };
+      let finish!: (view: SessionView) => void;
+      const reply = new Promise<SessionView>((resolve) => { finish = resolve; });
+      mocks.request.mockResolvedValueOnce(split).mockReturnValueOnce(reply)
+        .mockImplementation(async (_, action) => action.session_id === "root" ? survivor : moved);
+      const actions = props();
+      const surface = (owner: SessionSummary) =>
+        <SessionViewSurface {...actions} prefix_settings={prefix_settings} selected_session_key={sessionKey(session)} session={owner} />;
+      const mounted = render(surface(session));
+      await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+      const input = screen.getAllByLabelText("Terminal input")[0];
+      act(() => input.focus());
+      fireEvent.keyDown(input, { key: "b", code: "KeyB", ctrlKey: true });
+      fireEvent.keyDown(input, { key: "!", code: "Digit1", shiftKey: true });
+      expect(mocks.request).toHaveBeenLastCalledWith(session.target, { kind: "promote", terminal_id: "a", name: null });
+      if (early) mounted.rerender(surface({ ...session, session_id: moved.session_id, view_id: moved.view_id }));
+      await act(async () => finish(moved));
+      expect(actions.on_promoted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ session_id: "new-root", terminal_id: "a" }));
+      expect(actions.on_select_terminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        session_id: "root", terminal_id: "b", name: "Root", view_id: "view",
+      }), true);
+      expect(actions.onInput).not.toHaveBeenCalled();
+    });
+
+    it("hands off a background survivor without keeping a second hidden input for it", async () => {
+      const other = { ...session, session_id: "other", view_id: "other-view" };
+      const keys = new Set([sessionKey(session), sessionKey(other)]);
+      let finish!: (view: SessionView) => void;
+      const reply = new Promise<SessionView>((resolve) => { finish = resolve; });
+      mocks.request.mockResolvedValueOnce(split).mockReturnValueOnce(reply)
+        .mockResolvedValueOnce({ ...initial, session_id: other.session_id, view_id: other.view_id })
+        .mockResolvedValue({ ...promoted, session_id: "root", session_name: "Root", view_id: "view", revision: "2" });
+      const actions = props();
+      const surface = (owner: SessionSummary) =>
+        <SessionViewSurface {...actions} session={owner} open_session_keys={keys} />;
+      const mounted = render(surface(session));
+      await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+      const [primary, survivor] = screen.getAllByLabelText("Terminal input");
+      act(() => primary.focus());
+      fireEvent.click(paneAction("Move to new session"));
+      mounted.rerender(surface(other));
+      expect(survivor.closest(".view-pane")?.hasAttribute("hidden")).toBe(true);
+      // The new tab's primary shares the root input in this renderer mock.
+      act(() => primary.focus());
+      await act(async () => finish({ ...initial, session_id: "new-root", session_name: "New root", view_id: "new-view" }));
+      expect(actions.on_select_terminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        session_id: "root", terminal_id: "b",
+      }), false);
+      expect(survivor.isConnected).toBe(false);
+      expect(screen.getByLabelText("Terminal input")).toBe(primary);
+      expect(document.activeElement).toBe(primary);
+    });
+
+    it("keeps the move shortcut idle when there is only one pane", async () => {
+      const actions = props();
+      mocks.request.mockResolvedValue(initial);
+      render(<SessionViewSurface {...actions} prefix_settings={prefix_settings} />);
+      await waitFor(() => expect(mocks.request).toHaveBeenCalledOnce());
+      const input = screen.getByLabelText("Terminal input");
+      act(() => input.focus());
+      fireEvent.keyDown(input, { key: "b", code: "KeyB", ctrlKey: true });
+      fireEvent.keyDown(input, { key: "!", code: "Digit1", shiftKey: true });
+      expect(mocks.request).toHaveBeenCalledOnce();
+      expect(actions.onInput).not.toHaveBeenCalled();
+    });
+
+    it.each(["success", "failure"])("preserves focus moved outside while waiting for a reply (%s)", async (result) => {
+      const { first, finish, fail } = await startMove();
+      const outside = screen.getByRole("button", { name: "Outside" });
+      act(() => outside.focus());
+      await act(async () => {
+        if (result === "success") finish(promoted);
+        else fail(new Error("Could not move pane"));
+      });
+      if (result === "success") expect(screen.getByLabelText("Terminal input")).toBe(first);
+      await act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+      expect(document.activeElement).toBe(outside);
+    });
   });
 
   it.each([

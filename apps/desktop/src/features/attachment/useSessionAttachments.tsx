@@ -15,6 +15,7 @@ import { requestSessionResizeControl, siblingConnectionPhase, subscribeLayoutOwn
 interface Entry {
   session: SessionSummary;
   options: ConnectOptions;
+  primary_generation: number;
   actions?: AttachmentActions;
   session_state?: AttachmentViewState;
   ready: Promise<void>;
@@ -24,7 +25,15 @@ interface Entry {
 function createEntry(session: SessionSummary, options: ConnectOptions): Entry {
   let publish!: () => void;
   const ready = new Promise<void>((resolve) => { publish = resolve; });
-  return { session, options, ready, publish };
+  return { session, options, primary_generation: 0, ready, publish };
+}
+
+// A retry can await detachment while the previous attachment still appears
+// live. Invalidate pending pane transfers before starting that wait.
+function reconnectEntry(entry: Entry | undefined, options?: Pick<ConnectOptions, "focus_on_connect">) {
+  if (!entry?.actions) return Promise.resolve();
+  entry.primary_generation++;
+  return entry.actions.reconnect(options);
 }
 
 function SessionAttachment({ entry, renderer, onChange, on_live_output }: {
@@ -55,7 +64,10 @@ function SessionAttachment({ entry, renderer, onChange, on_live_output }: {
   useEffect(onChange, [session_state, entry, onChange]);
   useEffect(() => {
     if (scoped) void actions_ref.current.connect(entry.session, entry.options).finally(entry.publish);
-    return entry.publish;
+    return () => {
+      entry.primary_generation++;
+      entry.publish();
+    };
   }, [entry, scoped]);
   return null;
 }
@@ -70,6 +82,7 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
   session_keys: ReadonlySet<string>;
   selected_session_key: string | null;
   selectExisting(key: string): boolean;
+  replacePrimary(session: SessionSummary, focus_on_connect?: boolean): Promise<void>;
   closeSession(session: SessionSummary): Promise<void>;
   retainSessions(keys: ReadonlySet<string>): void;
   disconnectHost(host_id: string, archive_reason?: string): Promise<void>;
@@ -120,13 +133,14 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
       const actions = entry.actions;
       const current = actions.state;
       if (!sameSshEndpoint(entry.session.target, session.target) || (options.terminal_id !== undefined && entry.options.terminal_id !== options.terminal_id) || current.phase === "idle") {
+        entry.primary_generation++;
         entry.session = session;
         entry.options = { ...entry.options, ...options };
         notify();
         await actions.connect(session, entry.options);
       } else if (current.phase === "disconnected" || current.phase === "error") {
         notify();
-        await actions.reconnect({ focus_on_connect });
+        await reconnectEntry(entry, { focus_on_connect });
       } else {
         notify();
       }
@@ -174,15 +188,40 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
 
   const states = useMemo(() => [...entries.current.values()].flatMap((entry) => entry.session_state ? [entry.session_state] : []), [revision]);
   const session_keys = useMemo(() => new Set(entries.current.keys()), [revision]);
-  const active = useCallback(() => entries.current.get(selected.current ?? "")?.actions, []);
-  const actions = active() ?? idle;
+  const activeEntry = useCallback(() => entries.current.get(selected.current ?? ""), []);
+  const entry = activeEntry();
+  const actions = entry?.actions ?? idle;
+  const primary_generation = entry?.primary_generation;
+  const source = actions.state;
+
+  // Capture the tab and stream before the move. The moved terminal can report
+  // its new session ID before the reply, while the tab still owns the old root.
+  async function replacePrimary(session: SessionSummary, focus_on_connect = true) {
+    const key = sessionKey(session);
+    if (!entry?.actions || entries.current.get(key) !== entry || entry.primary_generation !== primary_generation ||
+        !session.terminal_id || !source.session || !sameSshEndpoint(entry.session.target, session.target)) return;
+    const current = entry.actions.state;
+    if (current.phase !== source.phase || current.attachment_id !== source.attachment_id ||
+        current.session?.terminal_id !== source.session.terminal_id ||
+        (source.phase !== "attached" && source.phase !== "ended" && source.error_code !== "session_not_found")) return;
+
+    entry.primary_generation++;
+    entry.session = session;
+    entry.options = {
+      ...entry.options, terminal_id: session.terminal_id, resize_with_window: true,
+      focus_on_connect: focus_on_connect && selected.current === key,
+    };
+    notify();
+    await entry.actions.connect(session, entry.options);
+  }
+
   const input_action = actions.toggleInputLease;
   const toggleInputLease = useCallback(async () => {
-    if (active()?.toggleInputLease === input_action) await input_action();
-  }, [active, input_action]);
+    if (activeEntry()?.actions?.toggleInputLease === input_action) await input_action();
+  }, [activeEntry, input_action]);
   return {
     state: actions.state,
-    session_state: entries.current.get(selected.current ?? "")?.session_state ?? actions.state,
+    session_state: entry?.session_state ?? actions.state,
     has_cached_content: actions.has_cached_content,
     connection_attempt: actions.connection_attempt,
     storage_error,
@@ -190,9 +229,10 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
     session_keys,
     selected_session_key: selected.current,
     selectExisting,
+    replacePrimary,
     connect,
-    reconnect: (options) => active()?.reconnect(options) ?? Promise.resolve(),
-    reconnectOnInteraction: () => active()?.reconnectOnInteraction() ?? Promise.resolve(),
+    reconnect: (options) => reconnectEntry(activeEntry(), options),
+    reconnectOnInteraction: () => activeEntry()?.actions?.reconnectOnInteraction() ?? Promise.resolve(),
     cancelPendingConnection: (session) => {
       const entry = entries.current.get(sessionKey(session));
       entry?.actions?.cancelPendingConnection(session);
@@ -219,14 +259,14 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
       }
       notify();
     },
-    handleInput: (data) => active()?.handleInput(data),
+    handleInput: (data) => activeEntry()?.actions?.handleInput(data),
     toggleInputLease,
     toggleResizeWithWindow: () => {
-      const current = active()?.state;
+      const current = activeEntry()?.actions?.state;
       return current?.session ? toggleSessionResizeWithWindow(current.session, current.attachment_id ?? undefined) : Promise.resolve();
     },
     requestResizeControl: (acquire) => {
-      const current = active()?.state;
+      const current = activeEntry()?.actions?.state;
       return current?.session ? requestSessionResizeControl(current.session, acquire, current.attachment_id ?? undefined) : Promise.resolve();
     },
     closeSession,

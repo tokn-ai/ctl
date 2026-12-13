@@ -24,7 +24,7 @@ interface TerminalWorkspaceCanvasProps {
   pane_picker?: SurfaceProps["pane_picker"];
   pane_termination: SurfaceProps["pane_termination"];
   attachment: Pick<ReturnType<typeof useSessionAttachments>,
-    "state" | "has_cached_content" | "session_keys" | "controllers" | "connect"
+    "state" | "has_cached_content" | "session_keys" | "controllers" | "replacePrimary"
     | "toggleInputLease" | "reconnect" | "reconnectOnInteraction">;
   renderer: SurfaceProps["renderer"];
   controls_container: SurfaceProps["controls_container"];
@@ -92,7 +92,7 @@ export function TerminalWorkspaceCanvas({
         input_feedback={state.message_kind === "input" ? attachment_message : null}
         on_toggle_input={attachment.toggleInputLease}
         on_promoted={on_promoted}
-        on_select_terminal={(pane) => attachment.connect(pane, { resize_with_window: true, terminal_id: pane.terminal_id })}
+        on_select_terminal={attachment.replacePrimary}
         ended_message={ended_message}
         on_dismiss={() => { if (session) void on_dismiss(session); }}
         phase={phase}

@@ -38,6 +38,72 @@ export function revealPaneOutput(viewport: HTMLElement, pane: HTMLElement, curso
   revealPaneRect(viewport, new DOMRect(x.left, y.top, x.width, y.height));
 }
 
+// A click should keep the clicked cell visible, even on a shared grid larger
+// than the local window. Only move an axis if the whole split fits on it.
+function clickPan(start: number, size: number, available: number) {
+  if (size > available) return 0;
+  return Math.round(start < 0 ? start : Math.max(0, start + size - available));
+}
+
+function plainClick(event: MouseEvent) {
+  return event.button === 0 && event.detail === 1 &&
+    !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+}
+
+/** xterm takes focus on mousedown, before we know whether this is a click,
+ * a drag or the first press of a word selection. Only watch a pane switch. */
+export function observePaneClicks(viewport: HTMLElement, can_reveal: () => boolean) {
+  let cancel: (() => void) | undefined;
+  const press = (down: MouseEvent) => {
+    if (!plainClick(down) || !(down.target instanceof Element)) return;
+    const container = down.target.closest(".terminal-container");
+    const pane = container?.closest<HTMLElement>('.view-pane[data-active="false"]');
+    if (!container || !pane || (viewport.scrollWidth <= viewport.clientWidth && viewport.scrollHeight <= viewport.clientHeight)) return;
+
+    const controller = new AbortController();
+    const options = { signal: controller.signal, capture: true };
+    let timer: number | undefined;
+    const stop = () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      cancel = undefined;
+    };
+    cancel = stop;
+    const reveal = () => {
+      stop();
+      if (pane.dataset.active !== "true" || !container.contains(document.activeElement) ||
+        pane.querySelector(".terminal-find-bar") || !can_reveal()) return;
+      const frame = viewport.getBoundingClientRect();
+      const box = pane.getBoundingClientRect();
+      const dx = clickPan(box.left - frame.left, box.width, viewport.clientWidth);
+      const dy = clickPan(box.top - frame.top, box.height, viewport.clientHeight);
+      if (dx) viewport.scrollLeft += dx;
+      if (dy) viewport.scrollTop += dy;
+    };
+    const move = (event: MouseEvent) => {
+      if (Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) >= 4) stop();
+    };
+    window.addEventListener("mousemove", move, options);
+    window.addEventListener("mousedown", stop, options);
+    window.addEventListener("blur", stop, { signal: controller.signal });
+    viewport.addEventListener("wheel", stop, { ...options, passive: true });
+    viewport.addEventListener("scroll", stop, options);
+    window.addEventListener("click", (event) => {
+      window.removeEventListener("mousemove", move, true);
+      if (!plainClick(event) || !(event.target instanceof Node) || !container.contains(event.target)) return stop();
+      // A second press cancels the pan before the word under the mouse moves.
+      timer = window.setTimeout(reveal, 400);
+      // Resolve before the first keystroke, including shell history and paste.
+      window.addEventListener("keydown", reveal, options);
+    }, { ...options, once: true });
+  };
+  viewport.addEventListener("mousedown", press, true);
+  return () => {
+    cancel?.();
+    viewport.removeEventListener("mousedown", press, true);
+  };
+}
+
 // Measure in local viewport coordinates so opening the sidebar can move the
 // entire viewport without being mistaken for a pan inside it.
 function panOnShrink(before: number, after: number, start: number, end: number, cursor_start: number, cursor_end: number) {

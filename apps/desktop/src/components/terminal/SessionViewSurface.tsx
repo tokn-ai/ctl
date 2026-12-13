@@ -34,7 +34,7 @@ import { TerminalSurface } from "./TerminalSurface";
 import { suppressPaneKeyRepeats } from "./paneKeyRelease";
 import { TerminalFind } from "./TerminalFind";
 import { PaneOverlays } from "./PaneOverlays";
-import { observePaneClipping, observePaneResize, revealPaneOutput } from "./paneViewport";
+import { observePaneClicks, observePaneClipping, observePaneResize, revealPaneOutput } from "./paneViewport";
 import { LatestOutputButton } from "./LatestOutputButton";
 import { SessionBanner } from "./SessionBanner";
 import { ViewDividers } from "./ViewDividers";
@@ -518,6 +518,10 @@ export function SessionViewSurface({
     ? on_focused_pane : undefined;
   useFocusedPane(focused === primary_id ? report_pane : undefined, session, shell_state, focused_ended ? "ended" : surface.phase);
   const split_visible = pane_visible && key === selected_key && !active_zoom && !takeover_id && panes.length > 1;
+  useLayoutEffect(() => {
+    if (!split_visible || !viewport || !input_enabled) return;
+    return observePaneClicks(viewport, () => !!active_renderer_ref.current?.canRevealOnClick());
+  }, [viewport, split_visible, input_enabled, key, current_view?.view_id, current_view?.revision]);
   // Keep numbers stable across resizes. A changed pane order invalidates the
   // choice, even when the server keeps the same view identifier.
   const can_navigate = split_visible && !!focused;

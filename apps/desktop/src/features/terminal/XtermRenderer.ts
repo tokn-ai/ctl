@@ -194,6 +194,14 @@ export class XtermRenderer {
     return this.liveCursorRect();
   }
 
+  /** Leave history, selection and application-owned mouse gestures alone. */
+  canRevealOnClick(): boolean {
+    const terminal = this.active && this.adapters.get(this.active.container);
+    if (!terminal || terminal.hasSelection() || terminal.modes.mouseTrackingMode !== "none") return false;
+    const buffer = terminal.buffer.active;
+    return buffer.type === "normal" && buffer.viewportY === buffer.baseY;
+  }
+
   /** Locate the live cell for local panning without moving xterm's scrollback. */
   liveCursorRect(): DOMRect | undefined {
     const terminal = this.active && this.adapters.get(this.active.container);

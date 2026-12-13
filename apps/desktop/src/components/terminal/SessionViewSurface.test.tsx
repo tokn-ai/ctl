@@ -42,6 +42,7 @@ const secondary_renderer = vi.hoisted(() => {
     subscribeLatestOutput: () => () => {},
     jumpToLatestOutput: vi.fn(),
     liveCursorRect: vi.fn(),
+    canRevealOnClick: vi.fn(() => true),
   };
 });
 vi.mock("../../lib/tauri", () => ({ sessionView: mocks.request }));
@@ -1363,6 +1364,73 @@ describe("session compositor", () => {
       expect(screen.queryByRole("searchbox")).toBeNull();
     } finally {
       tab.remove();
+    }
+  });
+
+  const gestures = ["single click", "typing", "refresh", "layout change", "double click", "drag", "manual pan", "lost focus", "modifier"] as const;
+  it.each(gestures)("respects local panning when switching splits by %s", async (gesture) => {
+    mocks.request.mockResolvedValue(split);
+    const renderer = { ...secondary_renderer, setViewport: vi.fn(), observeCellDimensions: () => () => {} } as unknown as XtermRenderer;
+    render(<SessionViewSurface {...props()} renderer={renderer} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [first, second] = screen.getAllByLabelText("Terminal input");
+    const viewport = first.closest<HTMLElement>(".view-viewport")!;
+    Object.defineProperties(viewport, {
+      clientWidth: { value: 500 }, clientHeight: { value: 400 },
+      scrollWidth: { value: 640 }, scrollHeight: { value: 500 },
+    });
+    viewport.getBoundingClientRect = () => new DOMRect(80, 20, 500, 400);
+    const pane = second.closest<HTMLElement>(".view-pane")!;
+    pane.getBoundingClientRect = () => new DOMRect(408 - viewport.scrollLeft, 20 - viewport.scrollTop, 312, 500);
+    const point = { button: 0, clientX: 450, clientY: 130, detail: 1 };
+    const click = { ...point, ctrlKey: gesture === "modifier" };
+    const press = (input: HTMLElement) => {
+      fireEvent.mouseDown(input, click);
+      act(() => input.focus());
+    };
+    const release = (input: HTMLElement) => {
+      fireEvent.mouseUp(input, click);
+      fireEvent.click(input, click);
+    };
+    vi.useFakeTimers();
+    try {
+      viewport.scrollTop = 50;
+      press(second);
+      expect(viewport.scrollLeft).toBe(0);
+      if (gesture === "drag") fireEvent.mouseMove(second, { ...point, clientX: 480 });
+      release(second);
+      expect(viewport.scrollLeft).toBe(0);
+      if (gesture === "double click") fireEvent.mouseDown(second, { ...point, detail: 2 });
+      if (gesture === "refresh" || gesture === "layout change") {
+        const revision = gesture === "refresh" ? split.revision : "2";
+        act(() => publishSessionView({ session, attachment_id: "primary-owner", view: { ...split, revision } }));
+      }
+      if (gesture === "manual pan") {
+        viewport.scrollLeft = 40;
+        fireEvent.scroll(viewport);
+      }
+      if (gesture === "lost focus") act(() => first.focus());
+      if (gesture === "typing") {
+        fireEvent.keyDown(second, { key: "Shift", shiftKey: true });
+        fireEvent.keyDown(second, { key: "A", shiftKey: true });
+        expect(viewport.scrollLeft).toBe(140);
+      }
+      act(() => vi.advanceTimersByTime(600));
+      const reveal = gesture === "single click" || gesture === "typing" || gesture === "refresh";
+      expect(viewport.scrollLeft).toBe(reveal ? 140 : gesture === "manual pan" ? 40 : 0);
+      expect(viewport.scrollTop).toBe(50);
+      expect(document.activeElement).toBe(gesture === "lost focus" ? first : second);
+      expect(secondary_renderer.jumpToLatestOutput).not.toHaveBeenCalled();
+      expect(mocks.resize).not.toHaveBeenCalled();
+
+      if (!reveal) return;
+      viewport.scrollLeft = 0;
+      press(second);
+      release(second);
+      act(() => vi.advanceTimersByTime(600));
+      expect(viewport.scrollLeft).toBe(0);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

@@ -73,6 +73,24 @@ function session(session_id: string): SessionSummary {
 }
 
 describe("latest terminal output", () => {
+  it("leaves selection, scrollback and application mouse handling in place on a pane click", async () => {
+    await write(history.join("\r\n"));
+    const terminal = activeTerminal();
+    expect(renderer.canRevealOnClick()).toBe(true);
+    terminal.select(0, terminal.buffer.active.baseY, 3);
+    expect(renderer.canRevealOnClick()).toBe(false);
+    terminal.clearSelection();
+    terminal.scrollToTop();
+    expect(renderer.canRevealOnClick()).toBe(false);
+    terminal.scrollToBottom();
+    await write("\x1b[?1000h");
+    expect(renderer.canRevealOnClick()).toBe(false);
+    await write("\x1b[?1000l\x1b[?1049h");
+    expect(renderer.canRevealOnClick()).toBe(false);
+    await write("\x1b[?1049l");
+    expect(renderer.canRevealOnClick()).toBe(true);
+  });
+
   it("locates the live cursor at the final cell while wrap is pending", async () => {
     await write("x".repeat(size.columns));
     const terminal = activeTerminal();

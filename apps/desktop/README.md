@@ -939,6 +939,8 @@ changing the shared layout or taking control.
 Opening the sidebar or narrowing the window also keeps a visible live pane
 or prompt in view. Manual panning, reading history, and Find keep their
 own scroll positions.
+Clicking another split brings its full width or height into view where it
+fits. Dragging to select text or double-clicking a word keeps the grid still.
 
 With resize control, focus a divider with **Tab**. Use the arrow keys along
 its resize axis to move one cell, or hold **Alt** to move five. **Enter** or

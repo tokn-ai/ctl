@@ -141,6 +141,39 @@ describe("closed workspace tabs", () => {
     expect(view.tab_order).toEqual(before.tab_order);
   });
 
+  it("restores a middle task before the surviving shell when both neighbors are still closed", () => {
+    const before = workspace();
+    const [first, build, second, watch, third] = before.tab_order;
+    const keys = [first, build, second, watch];
+    const entries = captureClosedWorkspaceTabs(before, new Map(keys.map((key) => [key, false])));
+    expect(entries[0].position.group_order).toEqual(before.tab_order);
+    for (const entry of entries) expect(entry.position.group_order).toBe(entries[0].position.group_order);
+    const history = entries.reduce<ClosedWorkspaceTab[]>(rememberClosedWorkspaceTab, []);
+    let view = closeWorkspaceTabs(before, keys, third);
+    const visible = new Set([third]);
+    for (const key of [build, watch, second, first]) {
+      const choice = nextClosedTab(view, history, key)!;
+      view = choice.kind === "session"
+        ? openWorkspaceSessionTab(view, choice.session, choice.entry.position)
+        : openWorkspaceTaskTab(view, choice.entry.tab, choice.entry.position);
+      visible.add(key);
+      expect(view.tab_order).toEqual(before.tab_order.filter((item) => visible.has(item)));
+    }
+    expect(restoreWorkspace(workspaceDocument(view)).tab_order).toEqual(before.tab_order);
+  });
+
+  it("reopens a shell next to the surviving left tab ahead of a newly opened tab", () => {
+    const before = workspace();
+    const [first, ...keys] = before.tab_order;
+    const entries = captureClosedWorkspaceTabs(before, new Map(keys.map((key) => [key, false])));
+    const created = before.sessions[3];
+    const view = openWorkspaceSessionTab(closeWorkspaceTabs(before, keys, first), created);
+    const second = before.tabs[1];
+    const position = entries.find((entry) => entry.tab_key === sessionKey(second))!.position;
+    expect(openWorkspaceSessionTab(view, second, position).tab_order)
+      .toEqual([first, sessionKey(second), sessionKey(created)]);
+  });
+
   it("skips already reopened tabs, missing sessions and tasks removed from the workspace", () => {
     const before = workspace();
     const history = before.tab_order.map((key) => captureClosedWorkspaceTab(before, key)!);

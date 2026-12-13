@@ -5668,6 +5668,29 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.detach).not.toHaveBeenCalled();
   });
 
+  it("protects a pending group archive from a native window close and saves the reduced strip on retry", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const { saved } = newTabWorkspace();
+    const [first, source] = saved.document.tabs;
+    let finish!: () => void;
+    api.sessionCache.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(<TerminalPage />);
+    const active = await screen.findByRole("tab", { name: "source on local", selected: true });
+    fireEvent.contextMenu(active);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close tabs to the right" }));
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    const closeWindow = () => nativeWindow.onCloseRequested.mock.calls[0][0]({ preventDefault: vi.fn() });
+    await act(closeWindow);
+    const warning = "Wait for ongoing operations before closing the window.";
+    expect(screen.getByText(warning)).toBeTruthy();
+    expect(api.closeAttachmentWindow).not.toHaveBeenCalled();
+    await act(async () => finish());
+    await waitFor(() => expect(screen.queryByText(warning)).toBeNull());
+    await act(closeWindow);
+    expect(api.closeAttachmentWindow).toHaveBeenCalledOnce();
+    expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({ tabs: [first, source], active_tab: source });
+  });
+
   it("keeps a shell whose archive failed and retries it without closing successful tabs twice", async () => {
     const { saved } = newTabWorkspace();
     const [first, source] = saved.document.tabs;

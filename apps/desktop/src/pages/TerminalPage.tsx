@@ -420,7 +420,7 @@ function TerminalWorkbench() {
   const [closingSessionKeys, setClosingSessionKeys] = useState<
     ReadonlySet<string>
   >(new Set());
-  const { closingTabKeys, isClosingTab, reserveTabs, cancelTabCloses } = usePendingTabCloses();
+  const { closingTabKeys, isClosingTab, hasPendingTabCloses, reserveTabs, cancelTabCloses } = usePendingTabCloses();
   const closingSessionKeysRef = useRef(new Set<string>());
   const refreshGuardRef = useRef(new SessionListRefreshGuard());
   const sessionsRef = useRef<SessionSummary[]>([]);
@@ -447,7 +447,7 @@ function TerminalWorkbench() {
     return () => target.kind !== "local" || epoch === daemonEpochRef.current;
   }, []);
   workspace.closeBlockedRef.current = () =>
-    creatingRef.current || renaming_ref.current || restartingDaemonRef.current || taskWorkspace.busy;
+    creatingRef.current || renaming_ref.current || restartingDaemonRef.current || taskWorkspace.busy || hasPendingTabCloses();
 
   const updatePortForwards = useCallback(
     (
@@ -2227,13 +2227,14 @@ function TerminalWorkbench() {
         }
       }
       for (const key of closed.keys()) if (!pending.owns(key)) closed.delete(key);
-      const entries = captureClosedWorkspaceTabs(workspace.viewRef.current, closed);
-      if (entries.length) await finishTabClose(entries.map((entry) => entry.tab_key), epoch, anchor_key, entries);
-    } catch (failure) {
-      notifyFailure(message("shell.command_failed"), message("command.category_view"), failure);
     } finally {
       pending.release();
     }
+    // Commit immediately, without holding the closed keys during a slow
+    // connection to the surviving tab. The window now waits on the writer.
+    const entries = captureClosedWorkspaceTabs(workspace.viewRef.current, closed);
+    if (entries.length) return finishTabClose(entries.map((entry) => entry.tab_key), epoch, anchor_key, entries)
+      .catch((failure) => notifyFailure(message("shell.command_failed"), message("command.category_view"), failure));
   }
 
   function describeClosedTab(candidate: ReopenableTab) {
@@ -2696,10 +2697,11 @@ function TerminalWorkbench() {
               : saved_tab ? t(terminalTabStatus(saved_tab).label_id) : t("command.category_tasks")}
             inert={dialogOpen || quick_navigation_open || workspace.closing}
           >
-            {closingTabKeys.size > 1
-              ? <span className="status-item" role="status">{t("shell.closing_tabs", { count: closingTabKeys.size })}</span>
-              : workspace.saving && <span className="status-item" role="status">{t("shell.workspace_saving")}</span>}
-            {workspace.close_blocked && (creating || renaming_ref.current || restartingDaemon || taskWorkspace.busy) ? <span className="status-item" role="status">{t("shell.wait_before_close")}</span> : null}
+            {workspace.close_blocked && workspace.closeBlockedRef.current()
+              ? <span className="status-item" role="status">{t("shell.wait_before_close")}</span>
+              : closingTabKeys.size > 1
+                ? <span className="status-item" role="status">{t("shell.closing_tabs", { count: closingTabKeys.size })}</span>
+                : workspace.saving && <span className="status-item" role="status">{t("shell.workspace_saving")}</span>}
             {restartingDaemon || taskWorkspace.daemonStatus === "restarting" ? <span className="status-item" role="status">{restartingDaemon ? t("shell.restarting_daemon") : t("tasks.daemon_restarting")}</span> : null}
             {shell_visible && <div className="status-focus-actions">
               {focus_mode && <WorkspaceTabActions {...tab_actions} />}

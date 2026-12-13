@@ -5,6 +5,7 @@ export function usePendingTabCloses() {
   const owners = useRef(new Map<string, symbol>());
   const [closingTabKeys, setKeys] = useState<ReadonlySet<string>>(() => new Set());
   const isClosingTab = useCallback((key: string) => owners.current.has(key), []);
+  const hasPendingTabCloses = useCallback(() => owners.current.size > 0, []);
 
   const reserveTabs = useCallback((keys: readonly string[]) => {
     if (!keys.length || keys.some(isClosingTab)) return null;
@@ -26,5 +27,5 @@ export function usePendingTabCloses() {
     for (const key of owners.current.keys()) if (matches(key)) owners.current.delete(key);
     setKeys(new Set(owners.current.keys()));
   }, []);
-  return { closingTabKeys, isClosingTab, reserveTabs, cancelTabCloses };
+  return { closingTabKeys, isClosingTab, hasPendingTabCloses, reserveTabs, cancelTabCloses };
 }

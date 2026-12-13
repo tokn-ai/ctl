@@ -20,6 +20,8 @@ export interface ClosedTabPosition {
   right_key: string | null;
   index: number;
   pinned?: boolean;
+  /** Shared by entries closed together, so any one can be reopened first. */
+  group_order?: readonly string[];
 }
 
 export type ClosedWorkspaceTab = {
@@ -134,6 +136,10 @@ export function captureClosedWorkspaceTabs(
       entries.push({ kind: "session", tab_key, position, was_attached });
     }
   });
+  if (entries.length > 1) {
+    const group_order = order.slice();
+    for (const { position } of entries) position.group_order = group_order;
+  }
   return entries;
 }
 
@@ -149,6 +155,18 @@ function restoredTabIndex(order: readonly string[], position: ClosedTabPosition)
   if (left >= 0) return left + 1;
   const right = position.right_key === null ? -1 : order.indexOf(position.right_key);
   if (right >= 0) return right;
+  // Both neighbors may still be closed. Find the closest surviving tab in
+  // the original strip, preferring the left neighbor for equal distances.
+  const { group_order, index } = position;
+  if (group_order) {
+    const current = new Map(order.map((key, i) => [key, i]));
+    for (let distance = 2; index - distance >= 0 || index + distance < group_order.length; distance++) {
+      const before = index >= distance ? current.get(group_order[index - distance]) : undefined;
+      if (before !== undefined) return before + 1;
+      const after = index + distance < group_order.length ? current.get(group_order[index + distance]) : undefined;
+      if (after !== undefined) return after;
+    }
+  }
   return Math.min(position.index, order.length);
 }
 

@@ -1,3 +1,5 @@
+import { useId } from "react";
+import { isResizeControlNotice } from "../../features/attachment/attachmentState";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { usePaneDimming, useTerminalTextSize } from "../../features/terminal/TerminalAppearanceContext";
 import { MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../../features/terminal/terminalTextSize";
@@ -30,12 +32,14 @@ export function TerminalControls({
   const attached = state.phase === "attached";
   const owner = attached ? resize_control_status : "unavailable";
   const resizeOwned = owner === "owned";
+  const held_hint_id = useId();
+  const held_elsewhere = owner === "held_elsewhere";
   const waiting = state.resize_with_window && owner === "available";
   const layout_message = state.message_kind === "layout" ? state.message : null;
   const resizeLabel = resizeOwned ? t("layout.owned_here") : waiting ? t("layout.waiting")
     : owner === "available" ? t("layout.available")
-    : owner === "held_elsewhere" ? t("layout.held_elsewhere") : t("layout.unavailable");
-  const layout_summary = waiting || owner === "unavailable" || owner === "held_elsewhere"
+    : held_elsewhere ? t("layout.held_elsewhere") : t("layout.unavailable");
+  const layout_summary = waiting || owner === "unavailable" || held_elsewhere
     ? resizeLabel : state.resize_with_window ? t("layout.auto_resize") : t("layout.fixed_size");
 
   return (
@@ -65,12 +69,15 @@ export function TerminalControls({
         <div className="terminal-grid-owner">
           <span aria-label={t("layout.resize_status_label")} data-owner={owner}>{resizeLabel}</span>
           <button type="button" disabled={owner === "unavailable"} onClick={() => onRequestResizeControl(!resizeOwned)}
+            aria-describedby={held_elsewhere ? held_hint_id : undefined}
             title={resizeOwned ? t("layout.release_hint") : owner === "available" ? t("layout.take_hint")
-              : owner === "held_elsewhere" ? t("layout.request_hint") : t("layout.attach_hint")}>
+              : held_elsewhere ? undefined : t("layout.attach_hint")}>
             {resizeOwned ? t("layout.release") : t("layout.take")}
           </button>
         </div>
-        {layout_message ? <InlineFeedback severity="warning">{formatText(layout_message)}</InlineFeedback> : null}
+        {held_elsewhere && <span id={held_hint_id} className="terminal-grid-hint">{t("command.resize_held")}</span>}
+        {layout_message && !(held_elsewhere && isResizeControlNotice(layout_message)) &&
+          <InlineFeedback severity="warning">{formatText(layout_message)}</InlineFeedback>}
         <TerminalTextSizeControl />
         <label className="terminal-dim-panes">
           <span>{t("layout.dim_inactive_panes")}</span>

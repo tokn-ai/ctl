@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { initialAttachmentState } from "../../features/attachment/attachmentState";
+import { initialAttachmentState, resizeControlNotice } from "../../features/attachment/attachmentState";
 import { TerminalAppearanceProvider } from "../../features/terminal/TerminalAppearanceContext";
 import { TerminalControls } from "./TerminalControls";
 
@@ -173,13 +173,30 @@ describe("terminal toolbar resize controls", () => {
 
   it("allows an ordinary acquire to refresh held state while explaining that the current owner must release", () => {
     const actions = props();
-    render(<TerminalControls {...actions} resize_control_status="held_elsewhere" />);
+    const view = render(<TerminalControls {...actions} resize_control_status="held_elsewhere" />);
     fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
     expect(screen.getByLabelText("Resize control status").textContent).toBe("Held elsewhere");
-    const take = screen.getByRole("button", { name: "Take resize control" });
+    const take = screen.getByRole("button", { name: "Take resize control", description: /current owner must release/ });
     expect(take.hasAttribute("disabled")).toBe(false);
-    expect(take.title).toContain("current owner must release");
+    expect(screen.getByText(/current owner must release/).id).toBe(take.getAttribute("aria-describedby"));
+    expect(actions.onRequestResizeControl).not.toHaveBeenCalled();
     fireEvent.click(take);
     expect(actions.onRequestResizeControl).toHaveBeenCalledExactlyOnceWith(true);
+    view.rerender(<TerminalControls {...actions} resize_control_status="available" />);
+    expect(screen.queryByText(/current owner must release/)).toBeNull();
+    expect(take.hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("shows one ownership explanation and preserves unrelated layout errors", () => {
+    const actions = props();
+    const state = { ...actions.state, message_kind: "layout" as const, message: resizeControlNotice(true) };
+    const view = render(<TerminalControls {...actions} resize_control_status="held_elsewhere" state={state} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
+    expect(screen.getByText(/current owner must release/)).toBeTruthy();
+    expect(screen.queryByText(/Another attachment holds/)).toBeNull();
+    expect(screen.getByText("Layout needs attention")).toBeTruthy();
+    view.rerender(<TerminalControls {...actions} resize_control_status="held_elsewhere"
+      state={{ ...state, message: "Could not update the grid." }} />);
+    expect(screen.getByText("Could not update the grid.")).toBeTruthy();
   });
 });

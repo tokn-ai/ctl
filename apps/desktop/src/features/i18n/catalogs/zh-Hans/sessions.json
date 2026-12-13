@@ -211,7 +211,6 @@
   "layout.owned_here": "由此窗口控制",
   "layout.release": "释放大小调整控制权",
   "layout.release_hint": "释放共享视图的大小调整控制权",
-  "layout.request_hint": "请求大小调整控制权，当前持有者必须先释放它",
   "layout.shared_grid": "共享网格",
   "layout.dimensions": "{columns} 列，{rows} 行",
   "layout.resize_status_label": "大小调整控制状态",

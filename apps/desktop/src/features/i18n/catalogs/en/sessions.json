@@ -211,7 +211,6 @@
   "layout.owned_here": "Owned here",
   "layout.release": "Release resize control",
   "layout.release_hint": "Release shared view resize control",
-  "layout.request_hint": "Request resize control; the current owner must release it first",
   "layout.shared_grid": "Shared grid",
   "layout.dimensions": "{columns} columns by {rows} rows",
   "layout.resize_status_label": "Resize control status",

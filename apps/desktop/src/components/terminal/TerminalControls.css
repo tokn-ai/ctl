@@ -60,6 +60,12 @@
   color: var(--accent-strong);
 }
 
+.terminal-controls .control-popover-content > .terminal-grid-hint {
+  padding: 0 4px 3px;
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+
 .terminal-text-size {
   padding-top: 10px;
   border-top: 1px solid var(--border);

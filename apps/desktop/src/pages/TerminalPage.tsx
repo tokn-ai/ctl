@@ -288,6 +288,7 @@ function TerminalWorkbench() {
   const open_tab_keys = useMemo(() => new Set([
     ...tabs.map(sessionKey), ...workspace.task_tabs.map(workspaceTabKey),
   ]), [tabs, workspace.task_tabs]);
+  const pinned_tab_keys = useMemo(() => new Set(workspace.pinned_tab_keys), [workspace.pinned_tab_keys]);
   const { unseen_output_keys: unseen_tabs, markUnseenOutput } = useUnseenTabOutput(open_tab_keys, utility_page ? null : activeTabKey);
   const interactive_task_tab_keys_ref = useRef<ReadonlyMap<string, string>>(new Map());
   const onTerminalOutput = useCallback((key: string) => {
@@ -2629,6 +2630,10 @@ function TerminalWorkbench() {
                   on_return_to_tab={return_from_sidebar}
                   unseen_output_keys={unseen_output_keys}
                   openTabKeys={open_tab_keys}
+                  pinned_tab_keys={pinned_tab_keys}
+                  on_set_tab_pinned={canChangeWorkspaceTabs() ? (key, pinned) =>
+                    executeCommandById(pinned ? COMMAND_IDS.pinTab : COMMAND_IDS.unpinTab, { session_key: key })
+                    : undefined}
                   loading={loading || !workspace.ready}
                   list_error={listError === null ? null : formatText(listError)}
                   on_retry={() => { void refresh(); }}

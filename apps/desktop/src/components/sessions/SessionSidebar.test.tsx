@@ -424,6 +424,8 @@ describe("SessionSidebar", () => {
         ]),
         attachmentStates: new Map([[sessionKey(session), { ...initialAttachmentState(), phase: "attached" }]]),
         unseen_output_keys: new Set([sessionKey(saved)]),
+        openTabKeys: new Set([sessionKey(session), sessionKey(saved)]),
+        pinned_tab_keys: new Set([sessionKey(saved)]),
         selectedSessionKey: sessionKey(session),
       });
       const folders = () => Array.from(document.querySelectorAll(".session-directory"), (node) => node.textContent);
@@ -433,7 +435,10 @@ describe("SessionSidebar", () => {
       expect(folders()).toEqual(["web/src", "api/src"]);
       expect(document.querySelector('.session-row[data-compact="attached"] [aria-current="true"]')).toBeTruthy();
       const saved_row = document.querySelector('.session-row[data-compact="observed"][data-unseen-output]')!;
+      expect(saved_row.querySelector(".session-pin")).toBeTruthy();
+      expect(saved_row.querySelector(".session-unseen")).toBeTruthy();
       expect(saved_row.querySelector("small")?.title).toContain("~/project/api/src");
+      expect(saved_row.querySelector("small")?.title).toContain("Pinned tab");
       expect(saved_row.querySelector(".session-select")?.getAttribute("aria-description")).toContain("Saved");
       const { user, filter } = await openFilter();
       await user.type(filter, "project");
@@ -2249,6 +2254,90 @@ describe("SessionSidebar", () => {
         expect(row.getAttribute("aria-description") ?? "").not.toContain("Tab is open");
         expect(row.title).not.toContain("Middle-click");
       }
+    });
+
+    it("pins a background saved tab by host and session without opening a connection", async () => {
+      const user = userEvent.setup();
+      const remote: SessionSummary = { ...session, target: remoteHost, status: "unknown" };
+      const key = sessionKey(remote);
+      const props = renderHostConnection(undefined, {
+        sessions: [session, remote], selectedSessionKey: sessionKey(session),
+        openTabKeys: new Set([sessionKey(session), key]), on_set_tab_pinned: vi.fn(),
+      });
+      const group = within(screen.getByRole("region", { name: "Build machine sessions" }));
+      const row = group.getByRole("button", { name: "Shell — first" });
+      row.focus();
+      await user.keyboard("{Shift>}{F10}{/Shift}");
+      await user.click(within(menu("first")).getByRole("menuitem", { name: "Pin tab" }));
+      expect(props.on_set_tab_pinned).toHaveBeenCalledExactlyOnceWith(key, true);
+      expect(document.activeElement).toBe(row);
+      props.update({ pinned_tab_keys: new Set([key]) });
+      expect(row.getAttribute("aria-description")).toContain("Pinned tab");
+      expect(row.title).toContain("Pinned tab");
+      expect(row.querySelector(".session-pin")?.getAttribute("aria-hidden")).toBe("true");
+      expect(document.querySelectorAll(".session-pin")).toHaveLength(1);
+      const more = group.getByRole("button", { name: "Session actions for first" });
+      await user.click(more);
+      await user.click(within(menu("first")).getByRole("menuitem", { name: "Unpin tab" }));
+      expect(props.on_set_tab_pinned).toHaveBeenLastCalledWith(key, false);
+      expect(document.activeElement).toBe(more);
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onConnectHost).not.toHaveBeenCalled();
+      expect(props.onDisconnect).not.toHaveBeenCalled();
+    });
+
+    it("uses the task tab key and keeps a tab action ahead of Stop task", async () => {
+      const user = userEvent.setup();
+      const key = "task:local:task-1";
+      const props = renderHostConnection(undefined, {
+        interactiveTasks: [interactiveTask()], openTabKeys: new Set([key]),
+        pinned_tab_keys: new Set([key]), unseen_output_keys: new Set([key]),
+        onSelectTask: vi.fn(), onCloseTaskTab: vi.fn(), onStopTask: vi.fn(), on_set_tab_pinned: vi.fn(),
+      });
+      const row = screen.getByRole("button", { name: "Dev server — interactive task" });
+      expect(row.getAttribute("aria-description")).toContain("Pinned tab");
+      expect(row.getAttribute("aria-description")).toContain("Unseen output");
+      expect(row.querySelector(".session-pin")).toBeTruthy();
+      expect(row.querySelector(".session-unseen")).toBeTruthy();
+      fireEvent.contextMenu(row);
+      expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Close tab" }));
+      await user.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Unpin tab" }));
+      await user.keyboard("{Enter}");
+      expect(props.on_set_tab_pinned).toHaveBeenCalledExactlyOnceWith(key, false);
+      expect(document.activeElement).toBe(row);
+      props.update({ pinned_tab_keys: new Set(), onCloseTaskTab: undefined });
+      fireEvent.contextMenu(row);
+      expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Pin tab" }));
+      await user.keyboard("{Enter}");
+      expect(props.on_set_tab_pinned).toHaveBeenLastCalledWith(key, true);
+      expect(props.onStopTask).not.toHaveBeenCalled();
+      expect(props.onSelectTask).not.toHaveBeenCalled();
+      expect(props.onCloseTaskTab).not.toHaveBeenCalled();
+    });
+
+    it("drops stale pins on closed tabs and dismisses the menu when closing starts", () => {
+      const keys = new Set([sessionKey(session), "task:local:task-1"]);
+      const props = renderHostConnection(undefined, {
+        sessions: [session], interactiveTasks: [interactiveTask()], pinned_tab_keys: keys,
+        onSelectTask: vi.fn(), onCloseTaskTab: vi.fn(), on_set_tab_pinned: vi.fn(),
+      });
+      for (const name of ["Shell — first", "Dev server — interactive task"]) {
+        props.update({});
+        const row = screen.getByRole("button", { name });
+        expect(row.querySelector(".session-pin")).toBeNull();
+        expect(row.getAttribute("aria-description") ?? "").not.toContain("Pinned tab");
+        fireEvent.contextMenu(row);
+        expect(screen.getByRole("menuitem", { name: "Open tab" })).toBeTruthy();
+        expect(screen.queryByRole("menuitem", { name: /pin tab/i })).toBeNull();
+        fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+        props.update({ openTabKeys: keys });
+        fireEvent.contextMenu(row);
+        expect(screen.getByRole("menuitem", { name: "Unpin tab" })).toBeTruthy();
+        props.update({ openTabKeys: keys, closingTabKeys: keys });
+        expect(screen.queryByRole("menu")).toBeNull();
+      }
+      expect(props.on_set_tab_pinned).not.toHaveBeenCalled();
     });
 
     it("only closes an available tab on a completed middle click on its row", () => {

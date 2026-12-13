@@ -8,6 +8,7 @@ import { readPreference, savePreference } from "../../lib/displayPreferences";
 import { displayWorkingDirectory } from "../../lib/shellState";
 import { SessionListFrame, type SessionListHandle } from "./SessionListFrame";
 import { SessionRow } from "./SessionRow";
+import type { SessionTabProps } from "./SessionTabMarkers";
 import { useMenuShortcut } from "../ui/menuShortcut";
 import type { MenuAction } from "../ui/ActionMenu";
 import { HostHeader } from "./HostHeader";
@@ -52,6 +53,8 @@ interface SessionSidebarProps {
   selectedSessionKey: string | null;
   unseen_output_keys?: ReadonlySet<string>;
   openTabKeys: ReadonlySet<string>;
+  pinned_tab_keys?: ReadonlySet<string>;
+  on_set_tab_pinned?(tab_key: string, pinned: boolean): void;
   loading: boolean;
   list_error?: string | null;
   on_retry?(): void;
@@ -100,6 +103,8 @@ export function SessionSidebar({
   selectedSessionKey,
   unseen_output_keys,
   openTabKeys,
+  pinned_tab_keys,
+  on_set_tab_pinned,
   loading,
   list_error,
   on_retry,
@@ -174,6 +179,20 @@ export function SessionSidebar({
     setCollapsed((current) => withHostDisclosure(current, [key], false));
   }
 
+  function tabProps(key: string): SessionTabProps {
+    if (!openTabKeys.has(key)) return { tab_open: false };
+    const pinned = pinned_tab_keys?.has(key) ?? false;
+    const busy = closingTabKeys.has(key) || closingSessionKeys.has(key);
+    return {
+      tab_open: true,
+      pin_status: pinned ? t("tabs.pinned") : undefined,
+      pin_action: on_set_tab_pinned && !busy ? {
+        icon: "pin", title: t(pinned ? "tabs.unpin" : "tabs.pin"),
+        run: () => on_set_tab_pinned(key, !pinned),
+      } : undefined,
+    };
+  }
+
   return (
     <SessionListFrame
       list_ref={list_ref}
@@ -225,7 +244,7 @@ export function SessionSidebar({
               task={task}
               tab_key={tab_key}
               closing={closing}
-              tab_open={openTabKeys.has(tab_key)}
+              {...tabProps(tab_key)}
               selected={selectedSessionKey === tab_key}
               unseen={unseen_output_keys?.has(tab_key)}
               query={query}
@@ -303,7 +322,7 @@ export function SessionSidebar({
                     unseen_output={unseen_output_keys?.has(identity)}
                     closing={closingSessionKeys.has(identity)}
                     disconnecting={closingTabKeys.has(identity)}
-                    tab_open={openTabKeys.has(identity)}
+                    {...tabProps(identity)}
                     host_paused={host_paused}
                     host_connectable={!!connectableHostKeys?.has(key)}
                     attachment={attachmentStates?.get(identity)}

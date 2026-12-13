@@ -6081,6 +6081,39 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.detach).not.toHaveBeenCalled();
   });
 
+  it("pins and unpins a same-ID remote tab from Sessions without leaving the local shell or connecting", async () => {
+    const { saved, source } = newTabWorkspace();
+    const remote = { kind: "session", host_id: "test-id", session_id: source.session_id } as const;
+    const tab_order = [...saved.document.tabs];
+    saved.document.sessions.push({ ...saved.document.sessions[1], host_id: remote.host_id });
+    saved.document.tabs.push(remote);
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    render(<TerminalPage />);
+    const active = await screen.findByRole("tab", { name: "source on local", selected: true });
+    const background = screen.getByRole("tab", { name: "source on test", selected: false });
+    const connections = attachment.connect.mock.calls.length;
+    const group = within(screen.getByRole("region", { name: "test sessions" }));
+    const trigger = group.getByRole("button", { name: "Session actions for source" });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Pin tab" }));
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [remote, ...tab_order], pinned_tabs: [remote], active_tab: saved.document.active_tab,
+    }));
+    expect(screen.getAllByRole("tab")[0]).toBe(background);
+    expect(background.parentElement?.getAttribute("data-pinned")).toBe("true");
+    expect(active.parentElement?.hasAttribute("data-pinned")).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unpin tab" }));
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1].pinned_tabs).toBeUndefined());
+    expect(background.parentElement?.hasAttribute("data-pinned")).toBe(false);
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
   it("follows the visible pinned order from a shell to a task and then to the next local shell", async () => {
     const { saved } = newTabWorkspace();
     const [first, source, task, last] = saved.document.tabs;

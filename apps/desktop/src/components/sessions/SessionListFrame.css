@@ -155,18 +155,34 @@
   font-variant-numeric: tabular-nums;
 }
 
-.host-group-unseen::before,
-.session-list .session-row[data-unseen-output]::before {
+.host-group-unseen::before {
   content: "";
+}
+
+.host-group-unseen::before,
+.session-unseen {
   border: 3px solid var(--accent-strong);
   border-radius: 50%;
   pointer-events: none;
 }
 
-.session-list .session-row[data-unseen-output]::before {
+/* Keep both markers in the gutter before the shell or task icon. */
+.session-tab-markers {
   position: absolute;
-  inset-inline-start: 8px;
-  inset-block-start: calc(50% - 3px);
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.session-row[data-compact] .session-tab-markers {
+  width: 16px;
 }
 
 .host-group-name[data-tone="muted"] { color: var(--muted); }

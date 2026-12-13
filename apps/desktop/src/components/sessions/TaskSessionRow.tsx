@@ -4,14 +4,14 @@ import type { ManagedTask } from "../../lib/types";
 import type { MenuAction } from "../ui/ActionMenu";
 import { Icon } from "../ui/Icon";
 import { SearchLabel } from "../ui/SearchLabel";
+import { SessionTabMarkers, type SessionTabProps } from "./SessionTabMarkers";
 import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
 import { useSessionRowFocus } from "./useSessionRowFocus";
 import { closeOnMiddleClick } from "../tabs/closeOnMiddleClick";
 
-interface Props {
+interface Props extends SessionTabProps {
   task: ManagedTask;
   tab_key: string;
-  tab_open: boolean;
   closing: boolean;
   selected: boolean;
   unseen?: boolean;
@@ -23,12 +23,13 @@ interface Props {
 }
 
 export function TaskSessionRow({
-  task, tab_key, tab_open, closing, selected, unseen, query, active_row, on_select, on_close_tab, on_stop,
+  task, tab_key, tab_open, pin_status, pin_action, closing, selected, unseen, query, active_row,
+  on_select, on_close_tab, on_stop,
 }: Props) {
   const { t } = useLocale();
   const row_button = useSessionRowFocus();
   // The initial menu selection must be a tab action, never Stop task.
-  const menu = useSidebarMenu(tab_open ? !on_close_tab : !on_select);
+  const menu = useSidebarMenu(tab_open ? !on_close_tab && !pin_action : !on_select);
   const run = task.active_run;
   if (!run) return null;
   const { name } = task.definition;
@@ -40,10 +41,11 @@ export function TaskSessionRow({
     return [
       tab_open ? {
         icon: "close", title: t("shell.close_tab"), detail: t("tabs.close_task_detail"),
-        run: () => on_close_tab?.(tab_key),
+        disabled: !on_close_tab, run: () => on_close_tab?.(tab_key),
       } : {
         icon: "tasks", title: t("sidebar.open_tab"), run: () => on_select?.(task),
       },
+      ...(pin_action ? [pin_action] : []),
       {
         icon: "stop", title: t("shell.stop_task"), detail: t("sidebar.stop_task_hint"),
         danger: true, disabled: !on_stop, run: () => on_stop?.(task),
@@ -71,14 +73,15 @@ export function TaskSessionRow({
         aria-busy={closing || undefined}
         aria-current={selected ? "true" : undefined}
         aria-label={t("sidebar.interactive_task", { name })}
-        aria-description={[tab_status, output_hint].filter(Boolean).join(" · ") || undefined}
-        title={[name, output_hint, tab_status, close_hint].filter(Boolean).join("\n")}
+        aria-description={[tab_status, pin_status, output_hint].filter(Boolean).join(" · ") || undefined}
+        title={[name, output_hint, tab_status, pin_status, close_hint].filter(Boolean).join("\n")}
       >
         <Icon name="tasks" class_name="session-icon" />
         <span className="session-copy">
           <strong><SearchLabel text={name} query={query} /></strong>
           <small>{closing ? tab_status : t("sidebar.task_status", { status: t(`tasks.state_${run.state}`) })}</small>
         </span>
+        <SessionTabMarkers pinned={!!pin_status} unseen={unseen} />
       </button>
       <div className="session-actions">
         <SidebarMenu menu={menu} label={t("sidebar.task_actions", { name })} actions={actions} />

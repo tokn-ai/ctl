@@ -11,13 +11,14 @@ import type { AttachmentViewState, SessionSummary, ShellStateSummary, ViewLayout
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { SearchLabel } from "../ui/SearchLabel";
 import { SessionIcon, sessionIconLabel } from "./SessionIcon";
+import { SessionTabMarkers, type SessionTabProps } from "./SessionTabMarkers";
 import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
 import { useSessionRowFocus } from "./useSessionRowFocus";
 import { closeOnMiddleClick } from "../tabs/closeOnMiddleClick";
 import { matchesMenuShortcut } from "../ui/menuShortcut";
 import type { MenuAction } from "../ui/ActionMenu";
 
-interface SessionRowProps {
+interface SessionRowProps extends SessionTabProps {
   session: SessionSummary;
   session_key: string;
   summary?: { folder: TabDirectoryLabel | null };
@@ -28,7 +29,6 @@ interface SessionRowProps {
   unseen_output?: boolean;
   closing: boolean;
   disconnecting: boolean;
-  tab_open: boolean;
   host_paused: boolean;
   host_connectable: boolean;
   attachment?: AttachmentViewState;
@@ -73,6 +73,8 @@ export function SessionRow({
   closing,
   disconnecting,
   tab_open,
+  pin_status,
+  pin_action,
   host_paused,
   host_connectable,
   attachment,
@@ -137,10 +139,12 @@ export function SessionRow({
     observation_title,
     output_hint,
     tab_status,
+    pin_status,
     close_hint,
   ].filter(Boolean).join("\n");
   const description = [
-    sessionIconLabel(shell_state?.shell_type, layout, locale), status, tab_status, output_hint, saved_hint, observation_title,
+    sessionIconLabel(shell_state?.shell_type, layout, locale), status, tab_status, pin_status,
+    output_hint, saved_hint, observation_title,
   ].filter(Boolean).join(" · ");
 
   function sessionActions(): MenuAction[] {
@@ -156,6 +160,7 @@ export function SessionRow({
           on_disconnect(session);
         },
       });
+      if (pin_action) actions.push(pin_action);
     } else if (!ended) {
       actions.push({
         icon: "terminal", title: t("sidebar.open_tab"),
@@ -219,7 +224,7 @@ export function SessionRow({
         aria-current={selected ? "true" : undefined}
         aria-label={t("sidebar.session_label", { title: full_title, name: session.name })}
         aria-description={description}
-        title={[full_title, output_hint, busy ? status : tab_status, close_hint].filter(Boolean).join("\n")}
+        title={[full_title, output_hint, busy ? status : tab_status, pin_status, close_hint].filter(Boolean).join("\n")}
       >
         <span aria-label={status} title={details_title}>
           <SessionIcon shell_type={shell_state?.shell_type} layout={layout} class_name="session-icon" />
@@ -243,6 +248,7 @@ export function SessionRow({
             </span> : null}
           </small>
         </span>
+        <SessionTabMarkers pinned={!!pin_status} unseen={unseen_output} />
       </button>
       <div className="session-actions">
         <SidebarMenu menu={menu} label={menu_label} actions={sessionActions} />

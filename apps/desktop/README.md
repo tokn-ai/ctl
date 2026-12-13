@@ -772,6 +772,10 @@ visible. Middle-click a tab or its row in Sessions to close the tab. You can als
 **Close tab** from the right-click menu (**Shift+F10**). Closing a background
 tab leaves the current terminal selected. The session or task keeps running
 and stays in the sidebar. Middle-clicking a row without an open tab does nothing.
+To keep an open shell or interactive task at the front of the tab strip,
+choose **Pin tab** from its tab or Sessions row menu. A pin appears in both
+places. **Unpin tab** returns it to the regular group. Pinning a background
+tab keeps the active pane, sidebar order, and connection state unchanged.
 While a tab is closing, the tab switcher and next, previous, and unseen tab
 shortcuts skip it. Numbered shortcuts keep their positions until it closes.
 If the close fails, the tab and its unseen output marker are available again.

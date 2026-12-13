@@ -57,7 +57,7 @@ import { ArchiveBrowser } from "../components/sessions/ArchiveBrowser";
 import { SessionSidebar } from "../components/sessions/SessionSidebar";
 import type { SessionListHandle } from "../components/sessions/SessionListFrame";
 import type { MenuAction } from "../components/ui/ActionMenu";
-import { directoryDraftKey, sessionFolder } from "../features/sessions/shellFolders";
+import { directoryDraftKey, sessionFolder, shellFolders } from "../features/sessions/shellFolders";
 import { StatusBar } from "../components/status/StatusBar";
 import type { ControlPopoverHandle } from "../components/ui/ControlPopover";
 import { TerminalStatisticsProvider } from "../features/statistics/TerminalStatisticsContext";
@@ -112,7 +112,6 @@ import {
 } from "../features/shell/shellStateCache";
 import {
   SessionListRefreshGuard,
-  prependSession,
   removeSession,
   updateSessionName,
 } from "../features/sessions/sessionListState";
@@ -1137,11 +1136,17 @@ function TerminalWorkbench() {
     ],
   );
 
+  const rememberSession = useCallback((session: SessionSummary, cwd?: string | null, display?: string) => {
+    refreshGuardRef.current.recordMutation();
+    const save = workspace.rememberSession(session, cwd, display);
+    sessionsRef.current = workspace.viewRef.current.sessions;
+    return save;
+  }, [workspace.rememberSession, workspace.viewRef]);
+
   const create = useCallback(
     async (
       target: ConnectionTarget,
-      workingDirectory: string | null,
-      after_tab_key?: string,
+      { cwd, display, after_tab_key }: { cwd: string | null; display?: string; after_tab_key?: string },
     ): Promise<void> => {
       if (
         !workspace.ready ||
@@ -1160,20 +1165,16 @@ function TerminalWorkbench() {
       try {
         const session = await createSession({
           target,
-          working_directory: workingDirectory,
+          working_directory: cwd,
           terminal_size: measuredSize(renderer),
         });
         if (!isCurrent()) {
           return;
         }
-        refreshGuardRef.current.recordMutation();
-        setSessions((current) => {
-          const next = prependSession(current, session);
-          sessionsRef.current = next;
-          return next;
-        });
         try {
-          await persistWorkspace();
+          const save = rememberSession(session, cwd, display);
+          if (!save) return;
+          await save;
         } catch {
           // Workspace persistence owns its notification-center error and retry.
           // Creation succeeded, so retrying the input flow would duplicate it.
@@ -1204,22 +1205,15 @@ function TerminalWorkbench() {
         }
       }
     },
-    [captureDaemonOperation, activateTab, renderer, workspace.ready, workspace.isClosing, workspace.viewRef,
-      setSessions, persistWorkspace],
+    [captureDaemonOperation, activateTab, renderer, workspace.ready, workspace.isClosing, workspace.viewRef, rememberSession],
   );
 
   const rememberPromotedSession = useCallback(
     async (session: SessionSummary) => {
       if (!workspace.ready || daemonRestartBlocksInteractions()) return;
-      refreshGuardRef.current.recordMutation();
-      setSessions((current) => {
-        const next = prependSession(current, session);
-        sessionsRef.current = next;
-        return next;
-      });
-      await persistWorkspace();
+      await rememberSession(session);
     },
-    [workspace.ready, daemonRestartBlocksInteractions, setSessions, persistWorkspace],
+    [workspace.ready, daemonRestartBlocksInteractions, rememberSession],
   );
 
   const forgetSession = useCallback(
@@ -1527,6 +1521,12 @@ function TerminalWorkbench() {
   const new_tab_source = shell_tab ? directory : null;
   const currentWorkingDirectory = new_tab_source?.cwd ?? null;
   const currentWorkingDirectoryDisplay = new_tab_source?.display ?? null;
+  const folder_sources = {
+    sessions, shell_states: displayedSessionShellStates, active_key: activeTabKey,
+    current_folder: activeTab && new_tab_source && (secondary?.phase ?? attachment.state.phase) === "attached"
+      ? { target: activeTab.target, cwd: new_tab_source.cwd } : null,
+    recent_keys: recent_tab_keys, managed_ids: managed_session_ids,
+  };
 
   const folder_copy = useStatusCopy();
 
@@ -1654,7 +1654,9 @@ function TerminalWorkbench() {
       },
       openShellTab: () => {
         if (new_tab_source && activeTab && activeTabKeyRef.current === new_tab_source.session_key) {
-          void create(activeTab.target, new_tab_source.cwd, new_tab_source.session_key).catch(
+          void create(activeTab.target, {
+            cwd: new_tab_source.cwd, display: new_tab_source.display, after_tab_key: new_tab_source.session_key,
+          }).catch(
             (failure) => notifyFailure(message("shell.create_failed"), message("command.category_sessions"), failure),
           );
         }
@@ -2854,10 +2856,7 @@ function TerminalWorkbench() {
           <NewShellFlow
             initial_target_key={new_shell.target && targetKey(new_shell.target)}
             initial_directory={new_shell.directory}
-            folders={{ sessions, shell_states: displayedSessionShellStates, active_key: activeTabKey,
-              current_folder: activeTab && new_tab_source && (secondary?.phase ?? attachment.state.phase) === "attached"
-                ? { target: activeTab.target, cwd: new_tab_source.cwd } : null,
-              recent_keys: recent_tab_keys, managed_ids: managed_session_ids }}
+            folders={folder_sources}
             targets={connectionTargets}
             hosts={workspace.hosts}
             gateways={workspace.ssh_gateways}
@@ -2867,7 +2866,11 @@ function TerminalWorkbench() {
             onCreate={(target, directory) => {
               // Back can switch hosts. Keep the source position only for its original environment.
               const same_host = new_shell.target && directoryDraftKey(target) === directoryDraftKey(new_shell.target);
-              return create(target, directory, same_host ? new_shell.after_tab_key : undefined);
+              const folder = directory ? shellFolders(target, folder_sources).find((entry) => entry.cwd === directory) : null;
+              return create(target, {
+                cwd: directory, display: folder?.display,
+                after_tab_key: same_host ? new_shell.after_tab_key : undefined,
+              });
             }}
             onClose={(outcome) => {
               setNewShell(null);

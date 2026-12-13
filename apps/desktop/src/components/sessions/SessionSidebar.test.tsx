@@ -1759,10 +1759,13 @@ describe("SessionSidebar", () => {
     expect(markup).not.toContain("<form");
   });
 
-  it("pairs the last known folder with its age and keeps saved state in the row description", () => {
+  it.each([
+    ["unknown", "Saved"],
+    ["running", "Last seen running"],
+  ] as const)("pairs the %s session’s folder with its age and keeps status in the description", (status, label) => {
     vi.useFakeTimers();
     vi.setSystemTime("2026-10-01T12:00:00.000Z");
-    const known: SessionSummary = { ...session, status: "unknown", last_seen_at_ms: Date.parse("2026-10-01T10:00:00.000Z") };
+    const known: SessionSummary = { ...session, status, last_seen_at_ms: Date.parse("2026-10-01T10:00:00.000Z") };
     renderHostConnection(undefined, {
       sessions: [known],
       shellStates: new Map([[sessionKey(known), { ...shellState, cwd_display: "~/projects/web" }]]),
@@ -1770,9 +1773,9 @@ describe("SessionSidebar", () => {
     const row = screen.getByRole("button", { name: /projects\/web.*first/ });
     expect(row.querySelector("small")?.firstElementChild?.textContent).toBe("~/projects/web");
     expect(within(row).getByText("2h ago").tagName).toBe("TIME");
-    expect(within(row).queryByText("Saved")).toBeNull();
-    expect(row.getAttribute("aria-description")).toContain("Saved");
-    expect(row.querySelector("small")?.title).toContain("Saved");
+    expect(within(row).queryByText(label)).toBeNull();
+    expect(row.getAttribute("aria-description")).toContain(label);
+    expect(row.querySelector("small")?.title).toContain(label);
   });
 
   it("distinguishes a saved session from the SSH connection and keeps its full display path", () => {
@@ -1808,7 +1811,9 @@ describe("SessionSidebar", () => {
     expect(row.querySelector("strong")?.textContent).toBe("first");
     expect(within(row).getByText("cargo test -p ctmux-app")).toBeTruthy();
     expect(row.querySelector(".session-directory")?.textContent).toContain("/apps/desktop");
-    expect(within(row).getByText("Last seen running")).toBeTruthy();
+    expect(row.querySelector("small")?.firstElementChild).toBe(row.querySelector(".session-directory"));
+    expect(row.querySelector(".session-status")).toBeNull();
+    expect(row.getAttribute("aria-description")).toContain("Last seen running");
   });
 
   it.each([

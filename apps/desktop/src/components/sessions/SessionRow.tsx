@@ -92,8 +92,9 @@ export function SessionRow({
   const { full_title, activity, directory } = sidebarTitle(session, shell_state, locale);
   const saved = session.status === "unknown" && (!attachment || attachment.phase === "idle");
   const attached = attachment?.phase === "attached";
+  const last_running = !attachment && session.status === "running";
   const compact = !!summary && !attachment?.message && !closing && !disconnecting &&
-    (attached || saved || (!attachment && session.status === "running"));
+    (attached || saved || last_running);
   const saved_hint = saved ? t("sidebar.saved_hint") : null;
   const observed_status = t(`sidebar.observed_${session.status}`);
   const reconnect_failed = attachment?.phase === "error" && attachment.error_code === "automatic_reconnect_timeout";
@@ -109,8 +110,9 @@ export function SessionRow({
     <DirectoryLabel class_name="session-directory" directory={directory} query={query}
       distinct_suffix={label?.suffix} keep_start={label?.keep_start} />
   );
-  const folder_first = !!folder && (saved || attached);
-  const show_status = compact ? !folder && age === null : !folder || !saved || age === null;
+  const folder_first = !!folder && (saved || attached || last_running);
+  const status_in_description = folder && (last_running || (saved && age !== null));
+  const show_status = compact ? !folder && age === null : !status_in_description;
   const observed_at = age !== null && isObservationTime(session.last_seen_at_ms)
     ? new Date(session.last_seen_at_ms).toISOString() : null;
   const observation_title = observed_at ? t("sidebar.observed_at", { time: observed_at }) : undefined;

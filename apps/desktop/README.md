@@ -563,6 +563,9 @@ immediately after its source, including when task tabs follow it. The
 workspace saves this order. If you switch tabs while the shell starts,
 the new tab opens in the background. If you close its source, it opens
 at the end of the strip. Select the new tab to attach to the shell.
+For a shell started with a full path, the sidebar and saved tab show
+the starting folder before the first connection. Once attached, the
+focused pane supplies its own working directory.
 
 To reuse a folder without switching tabs, open a session's **…** menu or
 right-click its tab and choose **New shell in this folder…**. Review the host

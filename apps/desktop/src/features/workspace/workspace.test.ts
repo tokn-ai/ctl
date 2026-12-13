@@ -4,11 +4,13 @@ import {
   emptyWorkspaceView,
   hostCatalogDocument,
   restoreWorkspace,
+  withCreatedSession,
   withHostId,
   workspaceDocument,
   workspaceTabKey,
 } from "./workspaceModel";
 import { sessionKey, targetKey } from "../targets/targets";
+import { rememberShellState } from "../shell/shellStateCache";
 import type { LegacyWorkspaceDocument, TaskTab, WorkspaceDocument, WorkspaceSnapshot } from "../../lib/types";
 
 export function savedWorkspace(): WorkspaceSnapshot & { document: LegacyWorkspaceDocument } {
@@ -48,6 +50,41 @@ export function savedWorkspace(): WorkspaceSnapshot & { document: LegacyWorkspac
 }
 
 describe("workspace model", () => {
+  it.each(["/project folder ", "D:\\work tree", "\\\\server\\share\\work", "/" + "文".repeat(1365)])(
+    "remembers an explicit starting folder without copying activity", (cwd) => {
+      const session = restoreWorkspace(savedWorkspace().document).sessions[1];
+      const view = withCreatedSession(emptyWorkspaceView(), session, cwd, "~/project");
+      const key = sessionKey(session);
+      const hint = view.shell_states.get(key)!;
+      expect(hint).toMatchObject({
+        cwd, cwd_display: "~/project", revision: "0", running_command: null, prompt_phase: "unknown", shell_type: "unknown",
+      });
+      expect(restoreWorkspace(workspaceDocument(view)).shell_states.get(key)).toEqual(hint);
+      const live = { ...hint, cwd: "/actual", cwd_display: null, revision: "1" };
+      const shell_states = rememberShellState(view.shell_states, key, live);
+      expect(withCreatedSession({ ...view, shell_states }, session, cwd).shell_states.get(key)).toBe(live);
+    },
+  );
+
+  it.each([null, "", "~", "work", "C:work", "/a\tb", "/a\u0085b", "/x" + "文".repeat(1365)])(
+    "saves the shell even when its starting folder is unresolved or invalid", (cwd) => {
+      const session = restoreWorkspace(savedWorkspace().document).sessions[1];
+      const view = withCreatedSession(emptyWorkspaceView(), session, cwd, "~/project");
+      expect(view.shell_states.size).toBe(0);
+      expect(workspaceDocument(view).sessions[0]).toMatchObject({
+        session_id: session.session_id, last_known_cwd: null, last_known_cwd_display: null,
+      });
+    },
+  );
+
+  it("keeps a usable starting folder if only its display label is invalid", () => {
+    const session = restoreWorkspace(savedWorkspace().document).sessions[1];
+    const view = withCreatedSession(emptyWorkspaceView(), session, "/project", "~\nproject");
+    expect(workspaceDocument(view).sessions[0]).toMatchObject({
+      last_known_cwd: "/project", last_known_cwd_display: null,
+    });
+  });
+
   it("roundtrips observed dimensions and time without restoring live status", () => {
     const document = savedWorkspace().document;
     document.sessions[0].last_known_terminal_size = { columns: 140, rows: 38, pixel_width: null, pixel_height: null };

@@ -2813,6 +2813,9 @@ describe("workspace-backed terminal page", () => {
     expect(api.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       target: { kind: "local" }, working_directory: "/source/docs",
     }));
+    expect(api.updateWorkspace.mock.lastCall?.[1].sessions).toContainEqual(expect.objectContaining({
+      session_id: newSession().session_id, last_known_cwd: "/source/docs", last_known_cwd_display: null,
+    }));
     expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual([
       "first on local", "source on local", "created-shell on local", "Saved task on Local", "last on local",
     ]);
@@ -2933,6 +2936,9 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(created, {
       resize_with_window: true,
     });
+    expect(api.updateWorkspace.mock.lastCall?.[1].sessions).toContainEqual(expect.objectContaining({
+      session_id: created.session_id, last_known_cwd: "/remote/work",
+    }));
     expect(api.listSessions).not.toHaveBeenCalled();
     expect(api.probeSshHost).toHaveBeenCalledExactlyOnceWith(target, expect.any(String), expect.any(Function));
     expect(api.inspectKnownSessions).not.toHaveBeenCalled();
@@ -5504,11 +5510,15 @@ describe("workspace-backed terminal page", () => {
     ]);
     expect(screen.getByRole("tab", { name: "created-shell on local" }).getAttribute("aria-selected")).toBe("true");
     expect(disk.document.active_tab).toEqual({ kind: "session", host_id: "local", session_id: created.session_id });
+    expect(disk.document.sessions).toContainEqual(expect.objectContaining({
+      session_id: created.session_id, last_known_cwd: "/source", last_known_cwd_display: "~/source",
+    }));
 
     rendered.unmount();
     api.loadWorkspace.mockResolvedValue(disk);
     render(<TerminalPage />);
-    await screen.findByRole("tab", { name: "created-shell on local" });
+    const restored = await screen.findByRole("tab", { name: "created-shell on local" });
+    expect(restored.getAttribute("aria-description")).toContain("~/source");
     expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual([
       "first on local", "source on local", "created-shell on local", "Saved task on Local", "last on local",
     ]);
@@ -6426,7 +6436,9 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).not.toHaveBeenCalled();
     expect(attachment.selectExisting).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("tab", { name: "created-shell on local", selected: false }));
+    const background = screen.getByRole("tab", { name: "created-shell on local", selected: false });
+    expect(background.getAttribute("aria-description")).toContain("~/source");
+    fireEvent.click(background);
     await screen.findByRole("tab", { name: "created-shell on local", selected: true });
     expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ session_id: created.session_id }), expect.objectContaining({ exact_session_id: true }),

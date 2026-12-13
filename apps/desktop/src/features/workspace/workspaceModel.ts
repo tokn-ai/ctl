@@ -25,6 +25,8 @@ import type {
 } from "../../lib/types";
 import { LOCAL_TARGET, sessionKey, targetKey } from "../targets/targets";
 import { renderedTabOrder } from "../tabs/tabState";
+import { rememberShellState } from "../shell/shellStateCache";
+import { prependSession } from "../sessions/sessionListState";
 import { expandSshRoute, hasVpnRoute, isHostRouteStep } from "./sshRoute";
 import { hasKnownTerminalSize, knownTerminalSize, observedAt } from "../sessions/sessionObservation";
 import { normalizeHostColor } from "./hostColor";
@@ -445,15 +447,47 @@ export function updateHostSettings(view: WorkspaceView, host: WorkspaceHost): Wo
   };
 }
 
+// Match the workspace writer's byte limit and control character check.
+function validWorkspaceText(value: string): boolean {
+  return !!value && !/[\u0000-\u001f\u007f-\u009f]/.test(value) && new TextEncoder().encode(value).length <= 4096;
+}
+
 /** Appearance does not claim a discovered host or rewrite its connection settings. */
 export function updateHostColor(view: WorkspaceView, host_id: string, color: string | undefined): WorkspaceView {
-  if (!host_id || host_id.length > 4096 || /[\u0000-\u001f\u007f-\u009f]/.test(host_id))
-    throw new LocalizedError("workspace.invalid_identity");
+  if (!validWorkspaceText(host_id)) throw new LocalizedError("workspace.invalid_identity");
   const normalized = normalizeHostColor(color);
   if (color !== undefined && !normalized) throw new LocalizedError("workspace.invalid_color");
   const host_colors = normalized ? { ...view.host_colors, [host_id]: normalized } : { ...view.host_colors };
   if (!normalized) delete host_colors[host_id];
   return { ...view, host_colors };
+}
+
+/** Folder metadata alone says nothing about the current prompt or command. */
+function folderState(cwd: string, cwd_display: string | null): ShellStateSummary {
+  return {
+    shell_type: "unknown",
+    cwd,
+    cwd_display,
+    running_command: null,
+    prompt_phase: "unknown",
+    tui_hint: "unknown",
+    revision: "0",
+    observed_sequence: "0",
+  };
+}
+
+export function withCreatedSession(
+  view: WorkspaceView,
+  session: SessionSummary,
+  cwd: string | null = null,
+  display?: string,
+): WorkspaceView {
+  const sessions = prependSession(view.sessions, session);
+  // Only the host can resolve a relative path or the default home directory.
+  const absolute = cwd && (cwd.startsWith("/") || /^[A-Za-z]:[\\/]/.test(cwd) || /^\\\\[^\\]+\\[^\\]+/.test(cwd));
+  if (!absolute || !validWorkspaceText(cwd)) return { ...view, sessions };
+  const folder = folderState(cwd, display && display !== cwd && validWorkspaceText(display) ? display : null);
+  return { ...view, sessions, shell_states: rememberShellState(view.shell_states, sessionKey(session), folder) };
 }
 
 export function resolveSshGateways(
@@ -522,16 +556,7 @@ export function restoreWorkspace(
       ...(observedAt(saved) !== null ? { last_seen_at_ms: observedAt(saved) } : {}),
     };
     if (saved.last_known_cwd) {
-      shell_states.set(sessionKey(session), {
-        shell_type: "unknown",
-        cwd: saved.last_known_cwd,
-        cwd_display: saved.last_known_cwd_display,
-        running_command: null,
-        prompt_phase: "unknown",
-        tui_hint: "unknown",
-        revision: "0",
-        observed_sequence: "0",
-      });
+      shell_states.set(sessionKey(session), folderState(saved.last_known_cwd, saved.last_known_cwd_display));
     }
     return session;
   });

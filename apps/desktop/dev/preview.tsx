@@ -598,7 +598,10 @@ mockIPC((command, payload) => {
     }
     case "create_session": {
       const { target, terminal_size } = request<CreateSessionRequest>(payload);
-      const session: SessionSummary = { target, terminal_size, session_id: `sample-shell-${++revision}`, name: "zsh", status: "running", next_sequence: "0" };
+      const session: SessionSummary = {
+        target, terminal_size, session_id: `sample-shell-${++revision}`, name: "zsh",
+        status: "running", next_sequence: "0", last_seen_at_ms: Date.now(),
+      };
       sessions.push(session);
       return session;
     }

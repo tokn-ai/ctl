@@ -22,6 +22,7 @@ import { sameSshEndpoint } from "./remoteRecovery";
 import {
   emptyWorkspaceView,
   restoreWorkspace,
+  withCreatedSession,
   withHostId,
   hostFromTarget,
   hostCatalogDocument,
@@ -184,6 +185,9 @@ export function useWorkspace() {
 
   const importSessions = useCallback((entries: readonly SessionImport[]) =>
     commitChange((view) => addWorkspaceSessions(view, entries)), [commitChange]);
+
+  const rememberSession = useCallback((session: SessionSummary, cwd?: string | null, display?: string) =>
+    commitChange((view) => withCreatedSession(view, session, cwd, display)), [commitChange]);
 
   const commitTabChange = useCallback((change: (view: WorkspaceView) => WorkspaceView): boolean => {
     const write = commitChange(change);
@@ -385,6 +389,7 @@ export function useWorkspace() {
     ...view,
     viewRef,
     importSessions,
+    rememberSession,
     openSessionTab,
     openTaskTab,
     setTabPinned,

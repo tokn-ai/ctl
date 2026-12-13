@@ -17,6 +17,20 @@ const response: OpenAttachmentResponse = {
 };
 
 describe("attachment lifecycle", () => {
+  it("keeps the last folder but clears command activity on either exit event", () => {
+    const live = { ...opened, shell_state: {
+      ...response.shell_state!, cwd: "/work", prompt_phase: "running" as const,
+      running_command: "cargo test", tui_hint: "alternate_screen" as const,
+    } };
+    for (const next of [
+      transitionAttachment(live, { type: "ended", exit_code: 0 }),
+      transitionAttachment(live, { type: "closed", reason: "session_ended", next_sequence: null }),
+    ]) {
+      expect(next.shell_state).toMatchObject({ cwd: "/work", running_command: null, prompt_phase: "unknown", tui_hint: "unknown" });
+    }
+    expect(transitionAttachment(live, { type: "closed", reason: "connection_closed", next_sequence: null }).shell_state).toBe(live.shell_state);
+  });
+
   it("begins history loading without claiming a gap", () => {
     expect(initialAttachmentState()).toMatchObject({ history_loading: false, history_gap: false });
     const beginning = transitionAttachment(initialAttachmentState(), { type: "begin", intent: "attach", session,

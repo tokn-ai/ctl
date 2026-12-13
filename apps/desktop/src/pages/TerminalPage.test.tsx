@@ -174,6 +174,7 @@ vi.mock("../features/attachment/useSessionAttachments", () => ({
       ...attachment,
       storage_error: null,
       controllers: null,
+      session_state: attachment.state,
       states: attachment.states,
       selected_session_key: attachment.state.session ? sessionKey(attachment.state.session) : null,
       retainSessions: vi.fn(),

@@ -1473,7 +1473,7 @@ function TerminalWorkbench() {
   }, [restartDaemon]);
 
   useSessionAttachmentObservations({
-    active: attachment.state,
+    active: attachment.session_state,
     attachments: attachment.states,
     sessions: { ref: sessionsRef, set_sessions: setSessions, set_shell_states: setSessionShellStates },
     tabs: { ref: tabsRef, set_sessions: setTabs, set_shell_states: setTabShellStates },
@@ -1591,6 +1591,7 @@ function TerminalWorkbench() {
       activeSessionKey: activeTabKey,
       attachmentSessionKey: attachedSessionKey,
       phase: attachment.state.phase,
+      sessionPhase: attachment.session_state.phase,
       inputOwned: attachment.state.input_lease.owned_by_client,
       resizeWithWindow: resize_with_window,
       resizeControlStatus: resize_control_status,

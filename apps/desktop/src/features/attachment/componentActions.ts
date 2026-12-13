@@ -42,6 +42,22 @@ function attachedControls(session: SessionSummary): AttachmentControl[] {
   return [...controls].filter((control) => control.attachmentId() && control.layoutLease() && sameAttachedView(control.session(), session));
 }
 
+/** An alias can share resize control, but its stream belongs to another tab. */
+export function hasAttachedSibling(session: SessionSummary): boolean {
+  if (!session.view_id || !session.terminal_id) return false;
+  for (const control of controls) {
+    const other = control.session();
+    if (!other?.terminal_id || other.terminal_id === session.terminal_id ||
+        other.view_id !== session.view_id || other.session_id !== session.session_id ||
+        !sameTarget(other.target, session.target)) continue;
+    if (session.target.kind === "ssh" && (!session.target.remote_info?.remote_id ||
+        other.target.kind !== "ssh" || other.target.remote_info?.remote_id !== session.target.remote_info.remote_id)) continue;
+    // Even read-only attachments report lease status while connected.
+    if (control.attachmentId() && control.layoutLease()) return true;
+  }
+  return false;
+}
+
 type SessionViewChange = {
   session: SessionSummary;
   attachment_id: string;

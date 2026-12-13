@@ -810,6 +810,8 @@ exits, use **Ctrl+B** then **Q** to pick a pane or **L** to return to the
 previous one. The picker marks the current pane and highlights the number
 that **Enter** will select. You can keep the final output open while you
 work in another pane. Dismiss the exited pane before changing the layout.
+While another pane remains attached, the tab and sidebar still show a live
+session. The footer shows the exit code of the pane you're viewing.
 While **Closing…** is visible, the app is checking which panes remain.
 You can switch tabs without a late reply pulling you back. If the check
 fails, the output stays available and you can try **Close** again.

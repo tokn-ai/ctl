@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentSessionsReset, DividerResize, LeaseStatus, SessionSummary, SessionView, TerminalSize } from "../../lib/types";
-import { componentResetMatches, proposeSessionViewportSize, publishLayoutOwnerChange, publishPaneResizeResult, publishSessionView, reconnectComponentAttachments, registerAttachmentControl, requestSessionResizeControl, resetComponentAttachments, resizeSessionDivider, resizeSessionPane, resizeSessionViewport, sessionResizeControlStatus, sessionResizeWithWindow, setSessionViewZoom, suspendSessionViewportResize, toggleSessionResizeWithWindow } from "./componentActions";
+import { componentResetMatches, hasAttachedSibling, proposeSessionViewportSize, publishLayoutOwnerChange, publishPaneResizeResult, publishSessionView, reconnectComponentAttachments, registerAttachmentControl, requestSessionResizeControl, resetComponentAttachments, resizeSessionDivider, resizeSessionPane, resizeSessionViewport, sessionResizeControlStatus, sessionResizeWithWindow, setSessionViewZoom, suspendSessionViewportResize, toggleSessionResizeWithWindow } from "./componentActions";
 
 const stops: (() => void)[] = [];
 afterEach(() => { for (const stop of stops.splice(0)) stop(); });
@@ -25,6 +25,46 @@ function register(id: string, current: SessionSummary) {
   return control;
 }
 const baseline = { view_id: "view", revision: "1", zoomed_terminal_id: null };
+
+describe("attached sibling panes", () => {
+  const root = { ...session(), view_id: "view", terminal_id: "primary" };
+  const sibling = { ...root, terminal_id: "secondary" };
+
+  it("counts a live split until the last sibling disconnects regardless of resize ownership", () => {
+    register("primary", root);
+    expect(hasAttachedSibling(root)).toBe(false);
+    const second = register("second", sibling);
+    expect(hasAttachedSibling(root)).toBe(true);
+    const third = register("third", { ...sibling, terminal_id: "third" });
+    third.layoutOwned.mockReturnValue(true);
+    second.layoutLease.mockReturnValue(null);
+    expect(hasAttachedSibling(root)).toBe(true);
+    third.layoutLease.mockReturnValue(null);
+    expect(hasAttachedSibling(root)).toBe(false);
+  });
+
+  it("requires known, distinct terminals in the same session and view", () => {
+    register("other-session", { ...sibling, session_id: "different" });
+    register("other-view", { ...sibling, view_id: "different" });
+    register("missing-view", { ...sibling, view_id: undefined });
+    register("missing-terminal", { ...sibling, terminal_id: undefined });
+    expect(hasAttachedSibling(root)).toBe(false);
+    register("second", sibling);
+    expect(hasAttachedSibling({ ...root, view_id: undefined })).toBe(false);
+    expect(hasAttachedSibling({ ...root, terminal_id: undefined })).toBe(false);
+  });
+
+  it("keeps an SSH tab separate from verified aliases and replacement environments", () => {
+    const remote = { ...root, target: session("first", "original").target };
+    register("alias", { ...sibling, target: session("alias", "original").target });
+    register("replacement", { ...sibling, target: session("first", "replacement").target });
+    register("unverified", { ...sibling, target: session("first").target });
+    expect(hasAttachedSibling(remote)).toBe(false);
+    register("second", { ...sibling, target: session("first", "original").target });
+    expect(hasAttachedSibling(remote)).toBe(true);
+    expect(hasAttachedSibling({ ...root, target: session("first").target })).toBe(false);
+  });
+});
 
 describe("component attachment actions", () => {
   it("keeps verified alias owners suspended through a local transfer until the gesture ends", () => {

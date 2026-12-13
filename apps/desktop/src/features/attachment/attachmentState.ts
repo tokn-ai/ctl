@@ -26,6 +26,10 @@ export type AttachmentTransition =
   | { type: "reset" };
 
 const EMPTY_LEASE = { held: false, owned_by_client: false };
+
+function exitedShell(shell: AttachmentViewState["shell_state"]): AttachmentViewState["shell_state"] {
+  return shell && { ...shell, running_command: null, prompt_phase: "unknown", tui_hint: "unknown" };
+}
 const RESIZE_CONTROL_HELD = "attachment.resize_held";
 const RESIZE_CONTROL_AVAILABLE = "attachment.resize_available";
 
@@ -91,9 +95,10 @@ export function transitionAttachment(state: AttachmentViewState, event: Attachme
     case "ended":
       if (state.phase !== "attached") return state;
       return {
-      ...offline, phase: "ended", error_code: null, resize_with_window: false, resize_control_desired: false,
-      message_kind: null, message: event.exit_code === null ? message("attachment.ended") : message("attachment.exit_code", { code: event.exit_code }),
-    };
+        ...offline, phase: "ended", error_code: null, resize_with_window: false, resize_control_desired: false,
+        shell_state: exitedShell(state.shell_state),
+        message_kind: null, message: event.exit_code === null ? message("attachment.ended") : message("attachment.exit_code", { code: event.exit_code }),
+      };
     case "failed":
       if (state.phase === "ended" || state.phase === "idle") return state;
       return { ...offline, phase: "error", error_code: event.code, message_kind: null, message: event.message, reconnect_sequence: event.resume_from, history_loading: false };
@@ -103,6 +108,7 @@ export function transitionAttachment(state: AttachmentViewState, event: Attachme
       return {
         ...offline,
         phase: event.reason === "session_ended" ? "ended" : event.reason === "detached" ? "idle" : "disconnected",
+        shell_state: event.reason === "session_ended" ? exitedShell(state.shell_state) : state.shell_state,
         error_code: null, reconnect_sequence: event.next_sequence,
         history_loading: event.reason === "session_ended" && state.history_loading,
         resize_with_window: event.reason === "connection_closed" && state.resize_with_window,

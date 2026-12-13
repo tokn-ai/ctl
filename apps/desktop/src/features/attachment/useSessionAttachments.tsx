@@ -1,5 +1,5 @@
 import type { DisplayText } from "../i18n/messages";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import type { AttachmentViewState, SessionSummary } from "../../lib/types";
 import { sessionCache } from "../../lib/tauri";
@@ -10,12 +10,13 @@ import type { XtermRenderer } from "../terminal/XtermRenderer";
 import { useAttachment, type AttachmentActions, type ConnectOptions } from "./useAttachment";
 import { tabCloseSource } from "./attachmentState";
 import { useAttachmentNotifications } from "../notifications/useAttachmentNotifications";
-import { requestSessionResizeControl, toggleSessionResizeWithWindow } from "./componentActions";
+import { hasAttachedSibling, requestSessionResizeControl, subscribeLayoutOwners, toggleSessionResizeWithWindow } from "./componentActions";
 
 interface Entry {
   session: SessionSummary;
   options: ConnectOptions;
   actions?: AttachmentActions;
+  session_state?: AttachmentViewState;
   ready: Promise<void>;
   publish(): void;
 }
@@ -42,7 +43,16 @@ function SessionAttachment({ entry, renderer, onChange, on_live_output }: {
   const actions_ref = useRef(actions);
   actions_ref.current = actions;
   entry.actions = actions;
-  useEffect(onChange, [actions.state, entry, onChange]);
+  // Session chrome follows all attached panes, even while this tab is hidden.
+  // The terminal itself still needs the primary's exit message and input state.
+  const primary = actions.state;
+  const surviving = useSyncExternalStore(subscribeLayoutOwners, () =>
+    primary.phase === "ended" && !!primary.session && hasAttachedSibling(primary.session));
+  const session_state = useMemo<AttachmentViewState>(() => surviving
+    ? { ...primary, phase: "attached", message: null, message_kind: null }
+    : primary, [primary, surviving]);
+  entry.session_state = session_state;
+  useEffect(onChange, [session_state, entry, onChange]);
   useEffect(() => {
     if (scoped) void actions_ref.current.connect(entry.session, entry.options).finally(entry.publish);
     return entry.publish;
@@ -53,6 +63,8 @@ function SessionAttachment({ entry, renderer, onChange, on_live_output }: {
 /** Open tabs own streams. Selecting a tab only changes the visible renderer. */
 export function useSessionAttachments(renderer: XtermRenderer | null, on_live_output?: (session_key: string) => void): AttachmentActions & {
   controllers: ReactNode;
+  /** Session summaries for the workspace. Pane operations use state. */
+  session_state: AttachmentViewState;
   states: readonly AttachmentViewState[];
   storage_error: DisplayText | null;
   session_keys: ReadonlySet<string>;
@@ -138,7 +150,7 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
 
   const closeAndArchive = useCallback(async (session: SessionSummary, reason: string, remove = false) => {
     try {
-      const state = entries.current.get(sessionKey(session))?.actions?.state;
+      const state = entries.current.get(sessionKey(session))?.session_state;
       const { target } = tabCloseSource(session, state ? [state] : []);
       await closeSession(session);
       await sessionCache({
@@ -160,12 +172,13 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
     }
   }, [closeAndArchive]);
 
-  const states = useMemo(() => [...entries.current.values()].flatMap((entry) => entry.actions ? [entry.actions.state] : []), [revision]);
+  const states = useMemo(() => [...entries.current.values()].flatMap((entry) => entry.session_state ? [entry.session_state] : []), [revision]);
   const session_keys = useMemo(() => new Set(entries.current.keys()), [revision]);
   const active = () => entries.current.get(selected.current ?? "")?.actions;
   const actions = active() ?? idle;
   return {
     state: actions.state,
+    session_state: entries.current.get(selected.current ?? "")?.session_state ?? actions.state,
     has_cached_content: actions.has_cached_content,
     connection_attempt: actions.connection_attempt,
     storage_error,

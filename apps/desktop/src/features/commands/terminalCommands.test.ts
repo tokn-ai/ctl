@@ -115,6 +115,15 @@ function findCommand(
 }
 
 describe("terminal commands", () => {
+  it("keeps session commands available without enabling input on an exited primary", () => {
+    const { context, actions, sessions } = setup();
+    const commands = buildTerminalCommands({ ...context, phase: "ended", sessionPhase: "attached" }, actions);
+    expect(findCommand(commands, COMMAND_IDS.disconnect).enabled).toBe(true);
+    expect(findCommand(commands, sessionSwitchCommandId(sessions[0])).detail).toBe("Current session");
+    expect(findCommand(commands, COMMAND_IDS.toggleInput).enabled).toBe(false);
+    expect(findCommand(commands, COMMAND_IDS.reconnect).enabled).toBe(false);
+  });
+
   it("lets the selected view restore its pane without a second focus on the primary renderer", () => {
     const { commands, sessions } = setup();
     for (const id of [COMMAND_IDS.selectSession, COMMAND_IDS.focus, sessionSwitchCommandId(sessions[1])]) {

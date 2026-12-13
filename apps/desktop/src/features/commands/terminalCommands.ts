@@ -24,6 +24,7 @@ interface TerminalCommandContext {
   activeSessionKey: string | null;
   attachmentSessionKey: string | null;
   phase: ConnectionPhase;
+  sessionPhase?: ConnectionPhase;
   inputOwned: boolean;
   resizeWithWindow: boolean;
   resizeControlStatus: ResizeControlStatus;
@@ -104,6 +105,7 @@ export function buildTerminalCommands(
     sessionKey(activeSession) === context.attachmentSessionKey;
   const activeTabAttached =
     activeAttachmentMatchesTab && context.phase === "attached";
+  const sessionPhase = context.sessionPhase ?? context.phase;
   const canReconnect =
     activeAttachmentMatchesTab &&
     (context.phase === "disconnected" || context.phase === "error" || context.phase === "retry_wait");
@@ -327,7 +329,7 @@ export function buildTerminalCommands(
       title: message("shell.close_tab"),
       detail: activeSession?.name,
       keywords: ["detach", "disconnect"],
-      enabled: sessionAvailable(activeSession) && context.phase !== "ended",
+      enabled: sessionAvailable(activeSession) && sessionPhase !== "ended",
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : activeSession
@@ -562,8 +564,8 @@ export function buildTerminalCommands(
     const attaching =
       matchesAttachment &&
       (context.phase === "connecting" || context.phase === "reconnecting");
-    const sessionAttached = matchesAttachment && context.phase === "attached";
-    const ended = matchesAttachment && context.phase === "ended";
+    const sessionAttached = matchesAttachment && sessionPhase === "attached";
+    const ended = matchesAttachment && sessionPhase === "ended";
     const paused = context.isHostPaused?.(session.target);
     const retryable = selected && !paused && !attaching && !sessionAttached && !ended;
     const title = retryable

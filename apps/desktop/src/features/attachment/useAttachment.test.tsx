@@ -2598,6 +2598,49 @@ describe("durable terminal previews", () => {
 });
 
 describe("opened session channels", () => {
+  it("keeps a tab live after its primary exits until the last attached split goes away in the background", async () => {
+    let attachments!: ReturnType<typeof useSessionAttachments>;
+    function TestComponent() {
+      attachments = useSessionAttachments(renderer);
+      return <>{attachments.controllers}</>;
+    }
+    render(<TestComponent />);
+    act(() => { void attachments.connect(first); });
+    await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    const attachment_id = attachments.state.attachment_id!;
+    const firstState = () => attachments.states.find((state) => state.session?.session_id === first.session_id);
+
+    const split_renderer = new XtermRenderer(document.createElement("div"), () => undefined, size);
+    pane_renderers.push(split_renderer);
+    const split = renderHook(() => useAttachment(split_renderer, false));
+    const open = api.openAttachment.getMockImplementation()!;
+    api.openAttachment.mockImplementationOnce(async (...args) => {
+      const response = await open(...args);
+      response.attached.session = sibling;
+      return response;
+    });
+    await act(async () => { await split.result.current.connect(sibling, { terminal_id: sibling.terminal_id, resize_with_window: false }); });
+    expect(split.result.current.state.phase).toBe("attached");
+    await emit({ event_type: "session_ended", attachment_id, session_id: first.session_id, exit_code: 7 });
+    await emit({ event_type: "attachment_exited", attachment_id, reason: "session_ended", exit_code: 7,
+      next_sequence: "0", received_sequence: "0" });
+    const exited = { phase: "ended", message: { id: "attachment.exit_code", values: { code: 7 } } };
+    const live = { phase: "attached", message: null };
+    expect(attachments.state).toMatchObject(exited);
+    expect(attachments.session_state).toMatchObject(live);
+    expect(firstState()).toMatchObject(live);
+
+    act(() => { void attachments.connect(second); });
+    await waitFor(() => expect(attachments.state).toMatchObject({ phase: "attached", session: { session_id: second.session_id } }));
+    expect(firstState()).toMatchObject(live);
+    split.unmount();
+    await waitFor(() => expect(firstState()).toMatchObject(exited));
+    expect(attachments.session_state).toMatchObject({ phase: "attached", session: { session_id: second.session_id } });
+    act(() => { attachments.selectExisting(sessionKey(first)); });
+    expect(attachments.session_state).toMatchObject(exited);
+    expect(attachments.state).toMatchObject(exited);
+  });
+
   it("waits for the first attachment before moving focus from the previous session", async () => {
     let attachments!: ReturnType<typeof useSessionAttachments>;
     function TestComponent() {

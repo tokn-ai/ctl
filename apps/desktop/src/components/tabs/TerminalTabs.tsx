@@ -32,7 +32,7 @@ export interface ExtraTab {
   status: TaskRun["state"];
 }
 
-interface TerminalTabsProps extends Omit<TabLaunchMenuProps, "empty"> {
+interface TerminalTabsProps extends TabLaunchMenuProps {
   leading_actions?: ReactNode;
   trailing_actions?: ReactNode;
   extra_tabs?: ExtraTab[];
@@ -716,7 +716,7 @@ export function TerminalTabs({
       >
         {ordered_keys.map((key) => by_key.get(key)?.node)}
       </TabViewport>
-      <TabLaunchMenu empty={ordered_keys.length === 0} launch_source={launch_source}
+      <TabLaunchMenu launch_source={launch_source}
         get_recently_closed={get_recently_closed} />
       {trailing_actions}
       {reorderable ? <span className="terminal-tab-announcement" role="status" aria-atomic="true">{announcement}</span> : null}

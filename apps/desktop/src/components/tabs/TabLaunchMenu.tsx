@@ -1,4 +1,5 @@
 import { useCallback, useId, useState, useSyncExternalStore } from "react";
+import type { TabLaunchSource } from "../../features/commands/terminalCommands";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useCommandEnvironment, useEffectiveCommands, type CommandEnvironment } from "../../features/commands/CommandContext";
 import { detectShortcutPlatform, formatKeybinding } from "../../features/commands/keybindings";
@@ -14,13 +15,7 @@ const actions = [
   [COMMAND_IDS.reopenClosedTab, "undo"],
 ] as const;
 
-export type TabLaunchSource =
-  | { kind: "current"; display: string }
-  | { kind: "host"; tab_key: string; host: string }
-  | { kind: "saved"; display: string; session_key: string; host: string };
-
 interface LaunchButtonProps {
-  empty: boolean;
   launch_source?: TabLaunchSource | null;
 }
 
@@ -111,33 +106,22 @@ function ClosedTabItems({ tabs, shortcut, dispatcher, on_select }: ClosedTabItem
   </>;
 }
 
-function useLaunchAction({ empty, launch_source }: LaunchButtonProps) {
+function LaunchButton({ launch_source: source, environment }: LaunchButtonProps & { environment: CommandEnvironment }) {
   const { t } = useLocale();
-  if (empty) return {
-    command: COMMAND_IDS.newShell, label: t("sidebar.new_shell"), hint: t("new_shell.pick_host"),
-  };
-  switch (launch_source?.kind) {
-    case "host":
-      return {
-        command: COMMAND_IDS.newShell, args: { tab_key: launch_source.tab_key },
-        label: t("tabs.new_shell_on_host", { host: launch_source.host }),
-      };
-    case "saved":
-      return {
-        command: COMMAND_IDS.newShell, args: { session_key: launch_source.session_key },
-        label: t("tabs.new_shell_saved_folder"), detail: `${launch_source.host} · ${launch_source.display}`,
-      };
-    case "current":
-      return { command: COMMAND_IDS.newTab, label: t("tabs.new_tab"), detail: launch_source.display };
-    default:
-      return { command: COMMAND_IDS.newTab, label: t("tabs.new_tab"), hint: t("command.working_dir_unknown") };
-  }
-}
-
-function LaunchButton({ dispatcher, ...props }: LaunchButtonProps & Pick<CommandEnvironment, "dispatcher">) {
-  const { command, args, label, detail, hint } = useLaunchAction(props);
-  const opens_dialog = command === COMMAND_IDS.newShell;
-  const enabled = useSyncExternalStore(dispatcher.subscribe, () => dispatcher.canExecute(command, args), () => false);
+  const { dispatcher } = environment;
+  const command = COMMAND_IDS.newTab;
+  const enabled = useSyncExternalStore(dispatcher.subscribe, () => dispatcher.canExecute(command), () => false);
+  const binding = environment.keybinding(command);
+  const opens_dialog = !!source && source.kind !== "current";
+  const label = source?.kind === "empty" ? t("sidebar.new_shell")
+    : source?.kind === "host" ? t("tabs.new_shell_on_host", { host: source.host })
+    : source?.kind === "saved" ? t("tabs.new_shell_saved_folder")
+    : t("tabs.new_tab");
+  const detail = source?.kind === "saved" ? `${source.host} · ${source.display}`
+    : source?.kind === "current" ? source.display : undefined;
+  const hint = !source ? t("command.working_dir_unknown")
+    : source.kind === "empty" ? t("new_shell.pick_host")
+    : detail ? `${label} · ${detail}` : label;
 
   return <button
     className="terminal-tab-new"
@@ -145,12 +129,12 @@ function LaunchButton({ dispatcher, ...props }: LaunchButtonProps & Pick<Command
     aria-label={label}
     aria-description={detail}
     aria-haspopup={opens_dialog ? "dialog" : undefined}
-    title={hint ?? (detail ? `${label} · ${detail}` : label)}
+    title={enabled && binding ? t("tabs.switcher_shortcut", { title: hint, shortcut: formatKeybinding(binding, detectShortcutPlatform()) }) : hint}
     disabled={!enabled}
     onClick={(event) => {
       // WebKit does not focus clicked buttons. Preserve the chooser origin.
       if (opens_dialog) event.currentTarget.focus({ preventScroll: true });
-      dispatcher.execute(command, args);
+      dispatcher.execute(command);
     }}
   >
     <Icon name="plus" />
@@ -166,7 +150,7 @@ export function TabLaunchMenu({ get_recently_closed, ...props }: TabLaunchMenuPr
   const close = useCallback(() => setAnchor(null), []);
   if (!environment) return null;
   return <div className="terminal-tab-create">
-    <LaunchButton {...props} dispatcher={environment.dispatcher} />
+    <LaunchButton {...props} environment={environment} />
     <button
       type="button"
       className="terminal-tab-new terminal-tab-launch"

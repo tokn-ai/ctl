@@ -55,6 +55,7 @@
   "command.manage_ports": "Manage Port Forwarding",
   "command.new_shell": "New Shell",
   "command.new_shell_open": "The new-shell dialog is already open.",
+  "command.new_tab": "New Tab…",
   "command.new_tab_here": "New Tab in Current Folder",
   "command.last_used_tab": "Switch to Last Used Tab",
   "command.next_tab": "Switch to Next Tab",

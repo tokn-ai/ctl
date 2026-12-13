@@ -230,7 +230,7 @@
   "new_shell.create": "Create shell",
   "new_shell.creating": "Creating and opening a shell on {host}…",
   "new_shell.current_folder": "Current",
-  "new_shell.directory_hint": "{chosen, select, true {Edit the path, click the folder icon or use ↑ and ↓ to choose another folder.} other {Leave the path blank to start in your home directory.}}{ssh, select, true { SSH may ask you to sign in.} other {}}",
+  "new_shell.directory_hint": "{chosen, select, true {Edit the path or browse folders with ↑ and ↓.} other {Leave the path blank to start in your home directory.}}{ssh, select, true { SSH may ask you to sign in.} other {}}",
   "new_shell.folders": "Folders on {host}",
   "new_shell.hide_folders": "Hide session folders",
   "new_shell.home_directory": "home directory",

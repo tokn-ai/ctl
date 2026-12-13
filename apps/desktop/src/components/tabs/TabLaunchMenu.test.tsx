@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { CommandProvider } from "../../features/commands/CommandContext";
 import { CommandDispatcher } from "../../features/commands/CommandDispatcher";
+import type { TabLaunchSource } from "../../features/commands/terminalCommands";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { detectShortcutPlatform, formatKeybinding } from "../../features/commands/keybindings";
 import { translate } from "../../features/i18n/messages";
@@ -27,7 +28,7 @@ function setup(disabled?: string, get_recently_closed?: () => readonly Workspace
   const execute = vi.spyOn(dispatcher, "execute");
   const keybinding = (id: string) => id === COMMAND_IDS.newShell || id === COMMAND_IDS.reopenClosedTab ? shortcut : undefined;
   render(<CommandProvider value={{ dispatcher, keybinding }}>
-    <TabLaunchMenu empty get_recently_closed={get_recently_closed} />
+    <TabLaunchMenu launch_source={{ kind: "empty" }} get_recently_closed={get_recently_closed} />
     <button>Outside</button>
   </CommandProvider>);
   const trigger = screen.getByRole("button", { name: "More tab options" });
@@ -92,76 +93,56 @@ it("targets the named tab even for a single undo action", async () => {
   expect(execute).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.reopenClosedTab, { tab_key: "session-a" });
 });
 
-it("chooses a host only with an empty strip and follows the current command availability", async () => {
+it("sends every launch through New Tab and displays its configured shortcut", async () => {
   const user = userEvent.setup();
   const dispatcher = new CommandDispatcher();
-  const shell = { id: COMMAND_IDS.newShell, title: "New Shell", category: "Test", enabled: true, run: vi.fn() };
-  const tab = { id: COMMAND_IDS.newTab, title: "New Tab", category: "Test", enabled: false, run: vi.fn() };
-  dispatcher.update([shell, tab], true, vi.fn());
-  const launch = (empty: boolean, current_directory?: string) => (
-    <CommandProvider value={{ dispatcher, keybinding: () => undefined }}>
-      <TabLaunchMenu empty={empty} launch_source={current_directory ? { kind: "current", display: current_directory } : null} />
+  const tab = { id: COMMAND_IDS.newTab, title: "New Tab", category: "Test", enabled: true, run: vi.fn() };
+  dispatcher.update([tab], true, vi.fn());
+  const launch = (source: TabLaunchSource | null) => (
+    <CommandProvider value={{ dispatcher, keybinding: (id) => id === COMMAND_IDS.newTab ? shortcut : undefined }}>
+      <TabLaunchMenu launch_source={source} />
     </CommandProvider>
   );
-  const { rerender } = render(launch(true));
+  const { rerender } = render(launch({ kind: "empty" }));
   const plus = screen.getByRole<HTMLButtonElement>("button", { name: "New shell" });
-  expect(plus.title).toBe("New shell — Choose a host");
+  const keys = formatKeybinding(shortcut, detectShortcutPlatform());
+  expect(plus.title).toContain("New shell — Choose a host");
+  expect(plus.title).toContain(keys);
   expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
-  act(() => dispatcher.update([shell, tab], false, vi.fn()));
+  act(() => dispatcher.update([tab], false, vi.fn()));
   expect(plus.disabled).toBe(true);
-  act(() => dispatcher.update([shell, tab], true, vi.fn()));
+  act(() => dispatcher.update([tab], true, vi.fn()));
   await user.click(plus);
-  expect(shell.run).toHaveBeenCalledOnce();
+  expect(tab.run).toHaveBeenCalledOnce();
 
-  rerender(launch(false));
+  rerender(launch({ kind: "host", tab_key: "build", host: "Development" }));
+  expect(screen.getByRole("button", { name: "New shell on Development…" })).toBe(plus);
+  expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
+  plus.focus();
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toBe(plus);
+  expect(tab.run).toHaveBeenCalledTimes(2);
+
+  rerender(launch({ kind: "saved", display: "~/project", session_key: "saved", host: "Development" }));
+  expect(screen.getByRole("button", { name: "New shell in saved folder…" })).toBe(plus);
+  expect(plus.getAttribute("aria-description")).toBe("Development · ~/project");
+  expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
+  await user.click(plus);
+  expect(tab.run).toHaveBeenCalledTimes(3);
+
+  act(() => dispatcher.update([{ ...tab, enabled: false }], true, vi.fn()));
+  rerender(launch(null));
   expect(screen.getByRole("button", { name: "New tab in current folder" })).toBe(plus);
   expect(plus.hasAttribute("aria-haspopup")).toBe(false);
   expect(plus.disabled).toBe(true);
   await user.click(plus);
-  expect(shell.run).toHaveBeenCalledOnce();
-  expect(tab.run).not.toHaveBeenCalled();
-  rerender(launch(false, "~/project"));
-  act(() => dispatcher.update([shell, { ...tab, enabled: true }], true, vi.fn()));
+  expect(tab.run).toHaveBeenCalledTimes(3);
+  rerender(launch({ kind: "current", display: "~/project" }));
+  act(() => dispatcher.update([tab], true, vi.fn()));
   expect(plus.title).toContain("~/project");
+  expect(plus.title).toContain(keys);
   await user.click(plus);
-  expect(tab.run).toHaveBeenCalledOnce();
-});
-
-it("targets the live tab's host with no implied folder and preserves the button as the dialog origin", async () => {
-  const user = userEvent.setup();
-  const dispatcher = new CommandDispatcher();
-  const shell = { id: COMMAND_IDS.newShell, title: "New Shell", category: "Test", enabled: true, run: vi.fn() };
-  dispatcher.update([shell], true, vi.fn());
-  render(<CommandProvider value={{ dispatcher, keybinding: () => undefined }}>
-    <TabLaunchMenu empty={false} launch_source={{ kind: "host", tab_key: "build", host: "Development" }} />
-  </CommandProvider>);
-  const plus = screen.getByRole<HTMLButtonElement>("button", { name: "New shell on Development…" });
-  expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
-  expect(plus.title).toBe("New shell on Development…");
-  plus.focus();
-  await user.keyboard("{Enter}");
-  expect(shell.run).toHaveBeenCalledExactlyOnceWith({ tab_key: "build" });
-  expect(document.activeElement).toBe(plus);
-});
-
-it("reviews a saved tab's folder with its exact session key and rechecks availability", async () => {
-  const user = userEvent.setup();
-  const dispatcher = new CommandDispatcher();
-  const folder = { kind: "saved", display: "~/project", session_key: "saved", host: "Development" } as const;
-  const shell = { id: COMMAND_IDS.newShell, title: "New Shell", category: "Test", enabled: true, run: vi.fn() };
-  dispatcher.update([shell], true, vi.fn());
-  render(<CommandProvider value={{ dispatcher, keybinding: () => undefined }}>
-    <TabLaunchMenu empty={false} launch_source={folder} />
-  </CommandProvider>);
-  const plus = screen.getByRole<HTMLButtonElement>("button", { name: "New shell in saved folder…" });
-  expect(plus.getAttribute("aria-description")).toBe("Development · ~/project");
-  expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
-  await user.click(plus);
-  expect(shell.run).toHaveBeenCalledExactlyOnceWith({ session_key: "saved" });
-  act(() => dispatcher.update([{ ...shell, isEnabled: (args) => !args.session_key }], true, vi.fn()));
-  expect(plus.disabled).toBe(true);
-  await user.click(plus);
-  expect(shell.run).toHaveBeenCalledOnce();
+  expect(tab.run).toHaveBeenCalledTimes(4);
 });
 
 it("uses command titles and shortcuts, skips disabled actions and returns focus on Escape", async () => {

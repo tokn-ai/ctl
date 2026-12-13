@@ -35,14 +35,19 @@ interface TerminalCommandContext {
   closingSessionKeys: ReadonlySet<string>;
   closingTabKeys: ReadonlySet<string>;
   terminalReady: boolean;
-  currentWorkingDirectory: string | null;
-  currentWorkingDirectoryDisplay: string | null;
-  canChooseTabFolder?: boolean;
+  tabLaunchSource: TabLaunchSource | null;
   sessionDirectory?(session: SessionSummary): string | undefined;
   daemonRestartConfirmationPending: boolean;
   restartingDaemon: boolean;
   shortcutPlatform: ShortcutPlatform;
 }
+
+/** A null source means the current tab is not a safe launch target. */
+export type TabLaunchSource =
+  | { kind: "empty" }
+  | { kind: "current"; display: string }
+  | { kind: "host"; tab_key: string; host: string }
+  | { kind: "saved"; display: string; session_key: string; host: string };
 
 export interface NewShellRequest {
   target?: ConnectionTarget;
@@ -141,11 +146,12 @@ export function buildTerminalCommands(
     closeConfirmationPending ? closeSession : sessionFor(args);
   const shellOrRestartBlocked =
     context.creating || context.newShellOpen || daemonRestartInteractionBlocked;
+  const source = context.tabLaunchSource;
   function shellRequest(args: CommandArguments = {}): NewShellRequest | null {
     if (shellOrRestartBlocked) return null;
     if (args.tab_key !== undefined) {
       if (args.session_key !== undefined || args.target_key !== undefined ||
-          !context.canChooseTabFolder || args.tab_key !== context.activeSessionKey ||
+          source?.kind !== "host" || args.tab_key !== source.tab_key || args.tab_key !== context.activeSessionKey ||
           !activeAttachmentMatchesTab || !activeSession) return null;
       return { target: activeSession.target, after_tab_key: args.tab_key };
     }
@@ -159,6 +165,20 @@ export function buildTerminalCommands(
     const target = targetFor(args);
     return target && !(target.kind === "ssh" && target.unavailable) ? { target } : null;
   }
+
+  // Only a live pane with a reported directory creates a shell immediately.
+  // A saved path always goes through the same checks as the row's folder action.
+  function tabDialog(): NewShellRequest | null {
+    switch (source?.kind) {
+      case "empty": return context.tab_order.length === 0 ? shellRequest() : null;
+      case "host": return shellRequest({ tab_key: source.tab_key });
+      case "saved": return source.session_key === context.activeSessionKey
+        ? shellRequest({ session_key: source.session_key }) : null;
+      default: return null;
+    }
+  }
+  const open_directly = source?.kind === "current" && activeAttachmentMatchesTab && !shellOrRestartBlocked;
+  const tab_dialog = tabDialog();
   const daemonRestartDisabledReason = context.restartingDaemon
     ? t("command.already_restarting")
     : context.daemonRestartConfirmationPending
@@ -244,24 +264,25 @@ export function buildTerminalCommands(
     {
       id: COMMAND_IDS.newTab,
       category: message("command.category_terminal"),
-      title: message("command.new_tab_here"),
-      detail: context.currentWorkingDirectoryDisplay ?? undefined,
+      title: message(tab_dialog ? "command.new_tab" : "command.new_tab_here"),
+      detail: source?.kind === "saved" ? `${source.host} · ${source.display}`
+        : source?.kind === "host" ? source.host
+        : source?.kind === "current" ? source.display : undefined,
       keywords: ["shell", "terminal", "cwd", "folder"],
-      enabled:
-        context.currentWorkingDirectory !== null &&
-        !activeBusy &&
-        !context.creating &&
-        !context.daemonRestartConfirmationPending &&
-        !context.restartingDaemon,
+      enabled: open_directly || !!tab_dialog,
       disabledReason: context.restartingDaemon
         ? t("command.daemon_restarting")
         : context.daemonRestartConfirmationPending
           ? t("command.confirm_daemon_restart")
           : context.creating
             ? t("command.tab_creating")
+            : context.newShellOpen ? t("command.new_shell_open")
             : t(activeBusy ? "command.session_changing" : "command.working_dir_unknown"),
       focusTerminalAfterRun: false,
-      run: actions.openShellTab,
+      run: () => {
+        if (open_directly) actions.openShellTab();
+        else if (tab_dialog) actions.showNewShell(tab_dialog);
+      },
     },
     {
       id: COMMAND_IDS.refreshSessions,

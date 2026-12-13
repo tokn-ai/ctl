@@ -70,7 +70,6 @@ import { useHostConnectionNotifications } from "../features/notifications/useHos
 import { InlineFeedback } from "../components/feedback/InlineFeedback";
 import { WorkspaceTabs } from "../components/tabs/WorkspaceTabs";
 import { focusSelectedTabTitle } from "../components/tabs/TabViewport";
-import type { TabLaunchSource } from "../components/tabs/TabLaunchMenu";
 import { WorkspaceTabActions } from "../components/tabs/WorkspaceTabActions";
 import { Icon } from "../components/ui/Icon";
 import { useDeferredFocus } from "../components/ui/controlFocus";
@@ -95,6 +94,7 @@ import {
   buildTerminalCommands,
   COMMAND_IDS,
   type NewShellRequest,
+  type TabLaunchSource,
 } from "../features/commands/terminalCommands";
 import { INTERNAL_COMMAND_IDS } from "../features/commands/commandIds";
 import { localizeCommand, type AppCommand, type CommandArguments, type LocalizedCommand } from "../features/commands/types";
@@ -1524,8 +1524,6 @@ function TerminalWorkbench() {
     !(activeTab.target.kind === "local" && managed_session_ids.has(activeTab.session_id))
     ? activeTab : null;
   const new_tab_source = shell_tab ? directory : null;
-  const currentWorkingDirectory = new_tab_source?.cwd ?? null;
-  const currentWorkingDirectoryDisplay = new_tab_source?.display ?? null;
   const folder_sources = {
     sessions, shell_states: displayedSessionShellStates, active_key: activeTabKey,
     current_folder: activeTab && new_tab_source && (secondary?.phase ?? attachment.state.phase) === "attached"
@@ -1551,6 +1549,7 @@ function TerminalWorkbench() {
   }
 
   function tabLaunchSource(): TabLaunchSource | null {
+    if (!open_tab_keys.size) return { kind: "empty" };
     if (new_tab_source) return { kind: "current", display: new_tab_source.display };
     // Wait for the selected pane before offering a host when its shell
     // integration doesn't supply a folder.
@@ -1632,9 +1631,7 @@ function TerminalWorkbench() {
       closingSessionKeys,
       closingTabKeys,
       terminalReady: renderer !== null,
-      currentWorkingDirectory,
-      currentWorkingDirectoryDisplay,
-      canChooseTabFolder: launch_source?.kind === "host",
+      tabLaunchSource: launch_source,
       daemonRestartConfirmationPending,
       restartingDaemon,
       shortcutPlatform,

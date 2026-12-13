@@ -95,8 +95,8 @@ function setup(
     ),
     closingTabKeys: new Set(closingTabIds.map((id) => sessionKey(session(id)))),
     terminalReady: true,
-    currentWorkingDirectory,
-    currentWorkingDirectoryDisplay,
+    tabLaunchSource: currentWorkingDirectory
+      ? { kind: "current", display: currentWorkingDirectoryDisplay ?? currentWorkingDirectory } : null,
     daemonRestartConfirmationPending,
     restartingDaemon,
     shortcutPlatform,
@@ -280,7 +280,7 @@ describe("terminal commands", () => {
     const { actions, context, sessions } = setup("first", "other", null);
     const tab_key = sessionKey(sessions[0]);
     const command = findCommand(buildTerminalCommands({
-      ...context, canChooseTabFolder: true, sessionDirectory: () => "/stale",
+      ...context, tabLaunchSource: { kind: "host", tab_key, host: "Local" }, sessionDirectory: () => "/stale",
     }, actions), COMMAND_IDS.newShell);
     for (const args of [{ tab_key: sessionKey(sessions[1]) }, { tab_key, session_key: tab_key }, { tab_key, target_key: "local" }]) {
       expect(command.isEnabled?.(args)).toBe(false);
@@ -312,7 +312,7 @@ describe("terminal commands", () => {
   });
 
   it("keeps shell creation and session guards when launching from a saved folder", () => {
-    const { actions, context, sessions } = setup();
+    const { actions, context, sessions } = setup("second", "other", null);
     const session_key = sessionKey(sessions[1]);
     const dispatcher = new CommandDispatcher();
     for (const blocked of [
@@ -322,10 +322,31 @@ describe("terminal commands", () => {
     ]) {
       dispatcher.update(buildTerminalCommands({
         ...context, sessionDirectory: () => "/second", ...blocked,
+        tabLaunchSource: { kind: "saved", session_key, host: "Local", display: "~/second" },
       }, actions), true, vi.fn());
       expect(dispatcher.execute(COMMAND_IDS.newShell, { session_key })).toBe(false);
+      expect(dispatcher.execute(COMMAND_IDS.newTab)).toBe(false);
     }
     expect(actions.showNewShell).not.toHaveBeenCalled();
+    expect(actions.openShellTab).not.toHaveBeenCalled();
+  });
+
+  it("does not open a generic chooser or start a shell for a stale New Tab target", () => {
+    const { actions, context, sessions } = setup("first", "other", null);
+    const other = sessionKey(sessions[1]);
+    for (const source of [
+      { kind: "empty" },
+      { kind: "host", tab_key: other, host: "Local" },
+      { kind: "saved", session_key: other, host: "Local", display: "~/second" },
+    ] as const) {
+      const command = findCommand(buildTerminalCommands({
+        ...context, tabLaunchSource: source, sessionDirectory: () => "/second",
+      }, actions), COMMAND_IDS.newTab);
+      expect(command.enabled).toBe(false);
+      command.run();
+    }
+    expect(actions.showNewShell).not.toHaveBeenCalled();
+    expect(actions.openShellTab).not.toHaveBeenCalled();
   });
 
   it("only browses tabs with unseen output when navigation is available", () => {
@@ -585,7 +606,7 @@ describe("terminal commands", () => {
     expect(macos.actions.openShellTab).toHaveBeenCalledOnce();
   });
 
-  it("requires a shell-reported cwd before opening a tab", () => {
+  it("requires an available launch source before opening a tab", () => {
     const { commands } = setup("first", "macos", null);
     const command = findCommand(commands, COMMAND_IDS.newTab);
 

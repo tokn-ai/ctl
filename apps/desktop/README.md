@@ -541,8 +541,7 @@ version-mismatch escape hatch: protocol upgrades must remain compatible. Default
 terminal shortcuts are:
 
 - new shell: `Cmd/Ctrl-Shift-N`
-- new tab in the current shell-reported directory: `Cmd-T` on macOS or
-  `Ctrl-Shift-T` on Windows/Linux
+- new tab: `Cmd-T` on macOS or `Ctrl-Shift-T` on Windows/Linux
 - **Close tab** with `Cmd-W` on macOS or `Ctrl-Shift-W` on Windows/Linux
 - **Terminate Active Session** with `Cmd-E` on macOS or `Ctrl-Shift-E` on
   Windows/Linux, followed by confirmation
@@ -555,16 +554,16 @@ visited in this window. It skips closing tabs and works across pins, tasks,
 and split sessions. Returning to a saved SSH tab leaves it offline. The
 command becomes available once you have visited a second tab.
 
-With no tabs open, **+** opens the **New shell** host chooser.
-On a saved session, use the copy button beside **Last known folder** to
-copy the full path without connecting. **+** lets you review that folder
-and its host before creating a shell. Escape returns to **+** without
-connecting. The keyboard shortcut for **New Tab in Current Folder** still
-requires a live pane.
-With a live terminal, **+** opens a tab in the focused pane’s current folder.
-If that shell hasn't reported a folder, **+** opens the folder chooser on
-the same host. Enter a path or leave it blank to start in your home folder.
-During tab switches, **+** waits for the selected pane. The new tab opens
+**+** and the New Tab shortcut follow the same rules. In a terminal you
+can also press **Ctrl+B** then **C**. A live pane opens a new tab in its
+current folder. If the shell hasn't reported a folder, choose a path on
+the same host or leave it blank for your home folder. A saved tab with
+a usable path lets you review the host and folder before connecting.
+You can also copy the full path beside **Last known folder** while offline.
+With no tabs open, choose a host first. Escape returns to the pane, tab,
+or button that opened the chooser without starting a shell.
+
+During tab switches, New Tab waits for the selected pane. The new tab opens
 immediately after its source, including when task tabs follow it. The
 workspace saves this order. If you switch tabs while the shell starts,
 the new tab opens in the background. If you close its source, it opens

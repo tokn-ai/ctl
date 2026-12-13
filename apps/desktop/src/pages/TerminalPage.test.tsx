@@ -5412,7 +5412,10 @@ describe("workspace-backed terminal page", () => {
     expect(api.probeSshHost).not.toHaveBeenCalled();
   });
 
-  it.each(["Local", "test"])("offers a blank folder from + on a live %s shell without a reported path", async (host) => {
+  it.each([
+    ["Local", "shortcut"], ["test", "shortcut"],
+    ["Local", "button"], ["test", "button"],
+  ])("offers a blank folder on a live %s shell without a reported path (%s)", async (host, trigger) => {
     const user = userEvent.setup();
     if (host === "Local") {
       newTabWorkspace();
@@ -5427,22 +5430,24 @@ describe("workspace-backed terminal page", () => {
     render(<TerminalPage />);
     const plus = await screen.findByRole<HTMLButtonElement>("button", { name: `New shell on ${host}…` });
     const current = screen.getByRole("tab", { selected: true });
+    const pane = screen.getByText("Terminal renderer").closest<HTMLElement>(".view-pane")!;
     const connections = attachment.connect.mock.calls.length;
     expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
     expect(plus.title).not.toMatch(/\/(source|work)/);
-    nativeCommand(COMMAND_IDS.newTab);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    fireEvent.click(plus);
+    pane.focus();
+    if (trigger === "shortcut") shortcut("KeyT", detectShortcutPlatform() !== "macos");
+    else fireEvent.click(plus);
     const dialog = within(screen.getByRole("dialog", { name: `New shell on ${host}` }));
     const directory = dialog.getByLabelText("Working directory");
     expect(document.activeElement).toBe(directory);
     expect(directory).toHaveProperty("value", "");
     await user.keyboard("{Escape}");
-    await waitFor(() => expect(document.activeElement).toBe(plus));
+    await waitFor(() => expect(document.activeElement).toBe(trigger === "shortcut" ? pane : plus));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("tab", { selected: true })).toBe(current);
     expect(api.createSession).not.toHaveBeenCalled();
     expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(attachment.handleInput).not.toHaveBeenCalled();
     expect(attachment.connect).toHaveBeenCalledTimes(connections);
   });
 
@@ -5468,7 +5473,7 @@ describe("workspace-backed terminal page", () => {
     })));
   });
 
-  it("reviews the saved tab's folder from + without a sidebar or an SSH connection", async () => {
+  it.each(["shortcut", "button"])("reviews the saved tab's folder without a sidebar or SSH connection (%s)", async (trigger) => {
     const user = userEvent.setup();
     const hosts = hostSnapshot();
     hosts.document.hosts[0].remote_info = remoteInfo;
@@ -5482,11 +5487,13 @@ describe("workspace-backed terminal page", () => {
     const hint = [plus.title, plus.getAttribute("aria-description")].join(" ");
     expect(hint).toContain("test");
     expect(hint).toContain("~/work");
-    nativeCommand(COMMAND_IDS.newTab);
-    expect(screen.queryByRole("dialog")).toBeNull();
-
-    plus.focus();
-    await user.keyboard("{Enter}");
+    if (trigger === "shortcut") {
+      active.focus();
+      nativeCommand(COMMAND_IDS.newTab);
+    } else {
+      plus.focus();
+      await user.keyboard("{Enter}");
+    }
     const dialog = within(screen.getByRole("dialog", { name: "New shell on test" }));
     const directory = dialog.getByLabelText("Working directory");
     expect(document.activeElement).toBe(directory);
@@ -5494,15 +5501,12 @@ describe("workspace-backed terminal page", () => {
     await user.keyboard("{End}/draft");
     expect(directory).toHaveProperty("value", "/work/draft");
     await user.keyboard("{Escape}");
-    await waitFor(() => expect(document.activeElement).toBe(plus));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(trigger === "shortcut" ? active : plus));
     expect(screen.getAllByRole("tab")).toEqual([active]);
     expect(screen.getByRole("tab", { selected: true })).toBe(active);
     expect(screen.getByRole("button", { name: "Show sidebar" })).toBeTruthy();
     expect(api.createSession).not.toHaveBeenCalled();
-    expect(api.probeSshHost).not.toHaveBeenCalled();
-    expect(api.inspectKnownSessions).not.toHaveBeenCalled();
-    expect(attachment.connect).not.toHaveBeenCalled();
+    expectNoSshActivation();
     expect(attachment.detach).not.toHaveBeenCalled();
   });
 
@@ -5528,8 +5532,8 @@ describe("workspace-backed terminal page", () => {
     expect(plus.disabled).toBe(true);
     expect(plus.title).not.toContain("~/work");
     fireEvent.click(plus);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(api.probeSshHost).not.toHaveBeenCalled();
+    nativeCommand(COMMAND_IDS.newTab);
+    expectNoSshActivation();
     expect(api.createSession).not.toHaveBeenCalled();
   });
 
@@ -5554,6 +5558,8 @@ describe("workspace-backed terminal page", () => {
     ]), expect.anything()));
     fireEvent.click(add);
     nativeCommand(COMMAND_IDS.newTab);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
     expect(api.createSession).not.toHaveBeenCalled();
   });
 
@@ -5789,19 +5795,21 @@ describe("workspace-backed terminal page", () => {
     expectNoSshActivation();
   });
 
-  it("opens the host chooser from + after the last tab closes and restores focus on Escape", async () => {
+  it.each(["shortcut", "button"])("opens the host chooser after the last tab closes and restores focus on Escape (%s)", async (trigger) => {
     render(<TerminalPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Close remembered tab" }));
     await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({ tabs: [], active_tab: null }));
     const saves = api.updateWorkspace.mock.calls.length;
     const strip = within(screen.getByRole("navigation", { name: "Workspace tabs" }));
     const plus = strip.getByRole("button", { name: "New shell" });
-    strip.getByRole("button", { name: "More tab options" }).focus();
-    fireEvent.click(plus);
+    const options = strip.getByRole("button", { name: "More tab options" });
+    options.focus();
+    if (trigger === "shortcut") shortcut("KeyT", detectShortcutPlatform() !== "macos");
+    else fireEvent.click(plus);
     const dialog = await screen.findByRole("dialog", { name: "New shell — Choose a host" });
     expect(within(dialog).getByRole("option", { name: "Local", selected: true })).toBeTruthy();
     fireEvent.keyDown(dialog, { key: "Escape" });
-    await waitFor(() => expect(document.activeElement).toBe(plus));
+    await waitFor(() => expect(document.activeElement).toBe(trigger === "shortcut" ? options : plus));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(api.updateWorkspace).toHaveBeenCalledTimes(saves);
     expect(api.probeSshHost).not.toHaveBeenCalled();

@@ -243,6 +243,63 @@ describe("disconnected terminal recovery", () => {
   });
 });
 
+describe("native terminal paste", () => {
+  function pane(overrides: Partial<ComponentProps<typeof TerminalSurface>>) {
+    const props = {
+      phase: "attached" as const, hasSession: true, has_cached_content: true, input_owned: true,
+      onReady: vi.fn(), onInput: vi.fn(), on_dismiss: vi.fn(),
+      on_reconnect: vi.fn(), on_reconnect_interaction: vi.fn(), ...overrides,
+    };
+    const mounted = render(<TerminalSurface {...props} />);
+    const input = document.createElement("textarea");
+    mounted.container.querySelector(".terminal-container")!.append(input);
+    input.focus();
+    // xterm handles paste directly on the textarea, before React's bubble phase.
+    const native = vi.fn((event: ClipboardEvent) => event.clipboardData?.getData("text/plain"));
+    input.addEventListener("paste", native);
+    const getData = vi.fn<(format: string) => string>(() => "  first\r\nsecond  ");
+    const paste = () => fireEvent.paste(input, { clipboardData: { getData } });
+    return { props, input, paste, native, getData, rerender: mounted.rerender };
+  }
+
+  it("blocks a read-only paste before xterm reads it and clears the hint on blur or gaining input", () => {
+    const { props, input, paste, native, getData, rerender } = pane({ input_owned: false });
+    expect(paste()).toBe(false);
+    expect(native).not.toHaveBeenCalled();
+    expect(getData).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByRole("status").textContent).toContain("Paste blocked");
+    act(() => input.blur());
+    expect(screen.queryByRole("status")).toBeNull();
+
+    input.focus();
+    expect(paste()).toBe(false);
+    expect(screen.getByRole("status").textContent).toContain("Paste blocked");
+    rerender(<TerminalSurface {...props} input_owned />);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(native).not.toHaveBeenCalled();
+    expect(props.onInput).not.toHaveBeenCalled();
+    expect(paste()).toBe(true);
+    expect(native).toHaveReturnedWith("  first\r\nsecond  ");
+    expect(getData).toHaveBeenCalledExactlyOnceWith("text/plain");
+  });
+
+  it.each([
+    { phase: "disconnected" },
+    { phase: "attached", interaction_enabled: false },
+    { phase: "ended", ended_message: "Terminal exited" },
+  ] as const)("consumes paste without forwarding, reconnecting or dismissing in %j", (overrides) => {
+    const { props, paste, native, getData } = pane(overrides);
+    expect(paste()).toBe(false);
+    expect(native).not.toHaveBeenCalled();
+    expect(getData).not.toHaveBeenCalled();
+    expect(props.onInput).not.toHaveBeenCalled();
+    expect(props.on_reconnect).not.toHaveBeenCalled();
+    expect(props.on_reconnect_interaction).not.toHaveBeenCalled();
+    expect(props.on_dismiss).not.toHaveBeenCalled();
+  });
+});
+
 describe("terminal browser links", () => {
   it("keeps file resolution scoped to the original pane and its raw working directory", () => {
     const props = { phase: "attached" as const, hasSession: true, has_cached_content: true, onInput: vi.fn(), onReady: vi.fn() };

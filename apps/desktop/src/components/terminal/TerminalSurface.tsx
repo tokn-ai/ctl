@@ -1,13 +1,15 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { useTerminalTextSize } from "../../features/terminal/TerminalAppearanceContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { AttachmentViewState, ConnectionPhase, ConnectionTarget, TerminalSize } from "../../lib/types";
 import { localizedErrorText } from "../../lib/errors";
 import { openExternalUrl } from "../../lib/tauri";
 import { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
 import { useFilePreview } from "../../features/files/FilePreview";
+import { Icon } from "../ui/Icon";
 import "./TerminalSurface.css";
 import { SessionConnectionBanner } from "./SessionBanner";
 
@@ -29,6 +31,7 @@ interface TerminalSurfaceProps {
   connection_state?: Pick<AttachmentViewState, "session" | "error_code">;
   retry_paused?: boolean;
   interaction_enabled?: boolean;
+  input_owned?: boolean;
   hasSession: boolean;
   has_cached_content: boolean;
   onInput(data: Uint8Array): void;
@@ -47,6 +50,7 @@ export function TerminalSurface({
   connection_state,
   retry_paused = false,
   interaction_enabled = true,
+  input_owned = false,
   hasSession,
   has_cached_content,
   onInput,
@@ -74,6 +78,33 @@ export function TerminalSurface({
   notificationsRef.current = notifications;
   const disconnected = hasSession && !ended_message && (["disconnected", "error", "retry_wait", "reconnecting"].includes(phase) || phase === "connecting" && has_cached_content);
   const can_reconnect = reconnect_available && interaction_enabled && ["disconnected", "error", "retry_wait"].includes(phase);
+  const live = hasSession && interaction_enabled && phase === "attached" && !ended_message;
+  const [blocked, setBlocked] = useState<{ host: Element } | null>(null);
+  const notice_ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const notice = notice_ref.current;
+    if (!notice || !blocked) return;
+    // The button follows the visible part of the split, which can end
+    // anywhere above the footer. Keep the button in place under the pointer.
+    notice.style.bottom = "";
+    const button = blocked.host.querySelector(".terminal-latest-output")?.getBoundingClientRect();
+    if (!button) return;
+    const box = notice.getBoundingClientRect();
+    const gap = 8;
+    if (box.left < button.right + gap && box.right > button.left - gap &&
+        box.top < button.bottom + gap && box.bottom > button.top - gap) {
+      notice.style.bottom = `${blocked.host.getBoundingClientRect().bottom - button.top + gap}px`;
+    }
+  }, [blocked]);
+  useEffect(() => {
+    if (!blocked) return;
+    if (!live || input_owned) {
+      setBlocked(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setBlocked(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [blocked, live, input_owned]);
   const requestReconnect = (callback?: () => Promise<void> | void) => {
     if (!callback) return;
     // Attachment state and notifications own reconnect failures.
@@ -176,8 +207,28 @@ export function TerminalSurface({
         <button type="button" onClick={on_dismiss}>{t("session.close")}</button>
       </div>}
       <div className="terminal-scroll-region">
-        <div ref={containerRef} className="terminal-container" />
+        <div ref={containerRef} className="terminal-container"
+          onBlurCapture={() => { if (blocked) setBlocked(null); }}
+          onPasteCapture={(event) => {
+            // xterm clears selection and scrolls before it calls onInput.
+            // Leave writable paste (including bracketed paste) entirely to xterm.
+            const inactive = event.target instanceof Element &&
+              event.target.closest('[hidden], [inert], .view-pane[data-active="false"]');
+            if (live && input_owned && !inactive) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (live && !input_owned && !inactive) {
+              setBlocked({ host: event.currentTarget.closest(".session-view") ?? event.currentTarget });
+            }
+          }}
+        />
       </div>
+      {blocked && live && !input_owned && createPortal(
+        <div ref={notice_ref} role="status" className="terminal-paste-notice">
+          <Icon name="keyboard" size={16} />
+          {t("pane.paste_blocked")}
+        </div>, blocked.host,
+      )}
       {disconnected && <SessionConnectionBanner
         state={{ session: connection_state?.session ?? null, error_code: connection_state?.error_code ?? null, phase, message: reconnect_error ?? null }}
         on_reconnect={on_reconnect ? () => requestReconnect(on_reconnect) : undefined}

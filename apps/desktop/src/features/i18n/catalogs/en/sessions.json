@@ -288,6 +288,7 @@
   "pane.promote_failed": "Could not move pane to a session",
   "pane.read_only": "Read only",
   "pane.read_only_hint": "Read only · Click to request input",
+  "pane.paste_blocked": "Paste blocked. Request input control, then paste again.",
   "pane.refresh_failed": "Could not refresh pane layout",
   "pane.release_input": "Release input",
   "pane.release_request": "Releasing input…",

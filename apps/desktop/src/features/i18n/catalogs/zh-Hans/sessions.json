@@ -288,6 +288,7 @@
   "pane.promote_failed": "无法将窗格移至会话",
   "pane.read_only": "只读",
   "pane.read_only_hint": "只读 · 点击请求输入控制权",
+  "pane.paste_blocked": "当前窗格只读，请先获取输入控制权，再重新粘贴。",
   "pane.refresh_failed": "无法刷新窗格布局",
   "pane.release_input": "释放输入控制权",
   "pane.release_request": "正在释放输入控制权…",

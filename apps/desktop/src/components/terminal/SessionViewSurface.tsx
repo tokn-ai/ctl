@@ -75,7 +75,6 @@ interface Props extends SurfaceProps {
   open_session_keys?: ReadonlySet<string>;
   shell_state?: ShellStateSummary | null;
   renderer?: XtermRenderer | null;
-  input_owned?: boolean;
   input_request?: AttachmentViewState["input_lease_request"];
   input_feedback?: DisplayText | null;
   on_toggle_input?(): void;
@@ -777,7 +776,10 @@ export function SessionViewSurface({
         primary_element.current = element;
         paneRef(primary_id)(element);
       }} onFocusCapture={() => setFocusedId(primary_id ?? null)} style={{ ...paneStyle(primary_rect), ...(takeover_id ? { visibility: "hidden" } : {}) }}>
-        <TerminalSurface {...surface} file_context={session ? { target: session.target, cwd: shell_state?.cwd ?? null } : undefined} interaction_enabled={input_enabled} onInput={handlePrimaryInput} ended_message={surface.ended_message ?? (surface.phase === "ended" ? t("pane.exited") : surface.phase !== "attached" && ended_ids.has(primary_id ?? "") ? t("pane.missing") : null)} on_dismiss={() => void dismissPane(primary_id)} />
+        <TerminalSurface {...surface} file_context={session ? { target: session.target, cwd: shell_state?.cwd ?? null } : undefined}
+          interaction_enabled={primary_input.current.enabled} input_owned={input_owned} onInput={handlePrimaryInput}
+          ended_message={surface.ended_message ?? (surface.phase === "ended" ? t("pane.exited") : surface.phase !== "attached" && ended_ids.has(primary_id ?? "") ? t("pane.missing") : null)}
+          on_dismiss={() => void dismissPane(primary_id)} />
         {focused === primary_id && pane_overlays}
       </div>
       {[...rendered_views].flatMap(([owner_key, cached]) => {
@@ -922,6 +924,7 @@ function AdditionalTerminal({
     <TerminalSurface ended_message={ended_message} on_dismiss={on_dismiss} phase={attachment.state.phase} hasSession={true}
       file_context={{ target: session.target, cwd: attachment.state.shell_state?.cwd ?? null }}
       has_cached_content={attachment.has_cached_content} interaction_enabled={input_enabled && visible}
+      input_owned={!!matches && attachment.state.input_lease.owned_by_client}
       on_reconnect={attachment.reconnect} on_reconnect_interaction={attachment.reconnectOnInteraction}
       reconnect_available={attachment.state.error_code !== "protocol_version_mismatch"}
       connection_state={attachment.state}

@@ -820,7 +820,9 @@ for details.
 After a split, focus moves to the new pane when it connects. **Previous pane**
 returns to the original. Typing or moving focus while waiting keeps your
 selection. Splits made by another client leave your focus alone.
-Read-only panes retain a visible label. Popovers close on
+Pasting into a read-only pane leaves the selection and scroll position intact.
+Click **Read only** to request input control, then paste again. The app
+does not queue a blocked paste. Popovers close on
 Escape or outside interaction. Click the focused pane’s folder in the footer to
 copy its full path and keep typing in the terminal. When only the display name
 is available, the folder is plain text. Routine metrics and repeated host labels are kept

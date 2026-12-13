@@ -13,6 +13,30 @@
   transition: none;
 }
 
+.terminal-paste-notice {
+  position: absolute;
+  inset: auto 10px 10px auto;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 20px);
+  padding: 8px 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--notification-border);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px #0005;
+  color: var(--text);
+  font-size: 12px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.terminal-paste-notice svg {
+  color: var(--warning);
+  flex: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .terminal-shell > .terminal-scroll-region {
     transition-duration: 0s;

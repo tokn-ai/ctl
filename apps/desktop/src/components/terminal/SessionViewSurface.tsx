@@ -14,6 +14,7 @@ import { useNotificationEnvironment } from "../../features/notifications/Notific
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { adjacentPane, swapPanes } from "../../features/terminal/viewLayout";
 import { useSessionViewCache } from "../../features/terminal/useSessionViewCache";
+import { useSplitFocus } from "../../features/terminal/useSplitFocus";
 import { useSessionFind } from "../../features/terminal/useSessionFind";
 import { paneKey, type PaneFocusRequest } from "../../features/terminal/terminalLocation";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
@@ -290,11 +291,12 @@ export function SessionViewSurface({
       }
       if (current === generation.current) {
         ++sequence.current;
-        if (next?.session_id === session.session_id) storeView(next);
-        else {
-          const refreshed = await sessionView(session.target, { kind: "get", session_id: session.session_id });
-          if (current === generation.current) storeView(refreshed);
+        if (next?.session_id === session.session_id) {
+          storeView(next);
+          return next;
         }
+        const refreshed = await sessionView(session.target, { kind: "get", session_id: session.session_id });
+        if (current === generation.current) storeView(refreshed);
       }
     } catch (failure) {
       notifyActionFailure(localizedErrorText(failure), action.kind === "kill_terminal" ? "pane.terminate_failed" : action.kind === "promote" ? "pane.promote_failed" : action.kind === "split" ? "pane.split_failed" : "pane.layout_failed");
@@ -543,11 +545,17 @@ export function SessionViewSurface({
       }
     })();
   };
+  const split_focus = useSplitFocus(key, view, focused,
+    pane_visible && key === selected_key && input_enabled && connected && !takeover_id && !focused_ended && !ended_ids.size,
+    focus_request);
   const split_focused = useRef<(axis: "horizontal" | "vertical") => Promise<void>>(async () => {});
   split_focused.current = async (axis) => {
-    if (!can_split || !focused || !session) return;
-    schedulePaneFocus();
-    await mutate({ kind: "split", terminal_id: focused, axis, terminal_size: session.terminal_size, working_directory: null });
+    if (!can_split || !focused || !session || !current_view || busy_ref.current) return;
+    const source = pane_elements.current.get(focused);
+    if (!source?.contains(document.activeElement)) schedulePaneFocus();
+    const resolve = split_focus.begin(current_view, focused, axis, source);
+    const reply = await mutate({ kind: "split", terminal_id: focused, axis, terminal_size: session.terminal_size, working_directory: null });
+    resolve(reply);
   };
   const toggle_focused = useRef<() => void>(() => {});
   toggle_focused.current = () => {
@@ -731,6 +739,12 @@ export function SessionViewSurface({
           return <div className="view-pane" hidden={!visible} data-active={visible && focused === pane.terminal_id} key={paneKey(owner_key, pane.terminal_id)} tabIndex={-1} ref={visible ? paneRef(pane.terminal_id) : undefined} onFocusCapture={() => setFocusedId(pane.terminal_id)} style={paneStyle(rect)}>
             <AdditionalTerminal
               visible={visible}
+              on_split_ready={visible && split_focus.target === pane.terminal_id ? (attached) => {
+                split_focus.clear();
+                // Replace any pending return from the menu. Let the attached
+                // renderer finish installing its input before moving focus.
+                if (attached && view_ref.current === current_view) schedulePaneFocus(pane.terminal_id);
+              } : undefined}
               input_enabled={input_enabled && (!active_zoom || active_zoom === pane.terminal_id)}
               on_ended={() => { if (visible) setEndedIds((previous) => new Set([...previous, pane.terminal_id])); }}
               on_dismiss={() => void dismissPane(pane.terminal_id)}
@@ -774,12 +788,13 @@ function InputLeaseButton({ live, owned = false, request, feedback, on_toggle }:
 }
 
 function AdditionalTerminal({
-  visible, input_enabled, on_ended, on_dismiss, confirmed_missing, session, on_live_output, on_focused_pane,
+  visible, input_enabled, on_ended, on_dismiss, confirmed_missing, session, on_live_output, on_focused_pane, on_split_ready,
   detach_registry, input_registry, toggle_registry, register_renderer, render_controls,
 }: {
   session: SessionSummary;
   on_live_output?(): void;
   on_focused_pane?: PaneReporter;
+  on_split_ready?(attached: boolean): void;
   visible: boolean;
   input_enabled: boolean;
   on_ended(): void;
@@ -804,6 +819,11 @@ function AdditionalTerminal({
     owner.session_id === session.session_id && owner.terminal_id === session.terminal_id &&
     owner.view_id === session.view_id && sameShellHost(owner.target, session.target);
   const phase = confirmed_missing || ended_message ? "ended" : matches ? attachment.state.phase : "connecting";
+  useEffect(() => {
+    if (!on_split_ready || !renderer) return;
+    if (phase === "connecting" && ["idle", "connecting"].includes(attachment.state.phase)) return;
+    on_split_ready(phase === "attached");
+  }, [on_split_ready, phase, renderer, attachment.state.phase]);
   useFocusedPane(on_focused_pane, session, phase === "attached" ? attachment.state.shell_state : null, {
     phase,
     size: matches && owner.terminal_size_known !== false ? owner.terminal_size : null,
@@ -832,7 +852,9 @@ function AdditionalTerminal({
     detach_registry.current.set(terminal_id, detach);
     toggle_registry.current.set(terminal_id, () => actions.current.toggleInputLease());
     input_registry.current.set(terminal_id, handleInput);
-    void actions.current.connect(session_ref.current, { resize_with_window: false, terminal_id });
+    // Background and shared splits mount here too. Only a confirmed local
+    // split should move focus when its connection finishes.
+    void actions.current.connect(session_ref.current, { resize_with_window: false, terminal_id, focus_on_connect: false });
     return () => {
       if (detach_registry.current.get(terminal_id) === detach) detach_registry.current.delete(terminal_id);
       input_registry.current.delete(terminal_id);

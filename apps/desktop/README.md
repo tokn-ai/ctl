@@ -740,6 +740,9 @@ settings on demand. Input control follows the focused pane and remains independe
 of resize ownership. **Pane actions** starts with **Split right** and **Split below**.
 Use the shortcuts shown beside each action while typing in the terminal. With the
 default prefix, press **Ctrl+B** then **V** for right or **S** for below.
+After a split, focus moves to the new pane when it connects. **Previous pane**
+returns to the original. Typing or moving focus while waiting keeps your
+selection. Splits made by another client leave your focus alone.
 Read-only panes retain a visible label. Popovers close on
 Escape or outside interaction. Click the focused pane’s folder in the footer to
 copy its full path and keep typing in the terminal. When only the display name

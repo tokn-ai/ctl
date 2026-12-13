@@ -289,6 +289,86 @@ it("limits dimming and the divider marker to visible splits and keeps focus chan
   expect(panes.hasAttribute("data-split")).toBe(true);
 });
 
+describe("local split focus", () => {
+  const attached = { ...initialAttachmentState(), phase: "attached", session: { ...session, terminal_id: "b" } } as const;
+
+  it.each(["menu", "palette", "prefix"])("focuses the attached pane from the %s and remembers the original", async (source) => {
+    mocks.request.mockResolvedValueOnce(initial).mockResolvedValue(split);
+    mocks.attachment_state = attached;
+    const { previous, on_pane_commands } = trackPreviousPane();
+    render(<SessionViewSurface {...props()} on_pane_commands={on_pane_commands}
+      prefix_settings={{ document: { schema_version: 1, overrides: [] }, bindings: new Map(), platform: "other" }} />);
+    const command = () => on_pane_commands.mock.lastCall?.[0].find((item) => item.id === "pane.split_right");
+    await waitFor(() => expect(command()?.enabled).toBe(true));
+    const first = screen.getByLabelText("Terminal input");
+    act(() => first.focus());
+    if (source === "menu") fireEvent.click(paneAction("Split right"));
+    if (source === "palette") {
+      act(() => first.blur());
+      await act(async () => { await command()!.run(); });
+    }
+    if (source === "prefix") {
+      fireEvent.keyDown(first, { key: "b", code: "KeyB", ctrlKey: true });
+      fireEvent.keyDown(first, { key: "v", code: "KeyV" });
+    }
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(previous().enabled).toBe(true);
+    act(() => { void previous().run(); });
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    expect(mocks.unmount).not.toHaveBeenCalled();
+  });
+
+  it.each(["none", "typing", "pointer", "dialog", "another view", "another tab"])(
+    "waits for the reply and attachment, respecting a newer action (%s)", async (change) => {
+      let resolve!: (result: SessionView) => void;
+      const response = new Promise<SessionView>((done) => { resolve = done; });
+      mocks.request.mockResolvedValueOnce(initial).mockReturnValueOnce(response).mockResolvedValue(split);
+      mocks.attachment_state = { ...attached, phase: "connecting" };
+      const actions = props();
+      const workspace = (selected = true) => <>
+        <button>Outside</button>
+        <SessionViewSurface {...actions} selected_session_key={selected ? sessionKey(session) : "other"} />
+      </>;
+      const { rerender } = render(workspace());
+      await waitFor(() => expect(paneAction("Split right").disabled).toBe(false));
+      const first = screen.getByLabelText("Terminal input");
+      act(() => first.focus());
+      fireEvent.click(paneAction("Split right"));
+      const publish = (view: SessionView) => act(() => publishSessionView({ session, attachment_id: "primary-owner", view }));
+      publish(split);
+      const second = screen.getAllByLabelText("Terminal input")[1];
+      expect(document.activeElement).toBe(first);
+      if (change === "typing") fireEvent.keyDown(first, { key: "t", code: "KeyT" });
+      if (change === "another view") publish({ ...split, revision: "2" });
+      if (change === "another tab") rerender(workspace(false));
+      await act(async () => resolve(split));
+      expect(document.activeElement).toBe(first);
+      const outside = screen.getByRole("button", { name: "Outside" });
+      if (change === "dialog") act(() => outside.focus());
+      if (change === "pointer") fireEvent.pointerDown(first);
+      mocks.attachment_state = attached;
+      rerender(workspace());
+      await act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+      expect(document.activeElement).toBe(change === "none" ? second : change === "dialog" ? outside : first);
+    },
+  );
+
+  it("leaves input on the original pane when another client splits", async () => {
+    mocks.request.mockResolvedValue(initial);
+    mocks.attachment_state = attached;
+    render(<SessionViewSurface {...props()} />);
+    await waitFor(() => expect(mocks.request).toHaveBeenCalledOnce());
+    const first = screen.getByLabelText("Terminal input");
+    act(() => first.focus());
+    act(() => publishSessionView({ session, attachment_id: "primary-owner", view: split }));
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledOnce());
+    expect(mocks.connect.mock.calls[0][1].focus_on_connect).toBe(false);
+    expect(document.activeElement).toBe(first);
+  });
+});
+
 describe("focused pane reporting", () => {
   const primary = {
     shell_type: "zsh", cwd: "/work/source", cwd_display: "~/source", running_command: null,
@@ -1554,7 +1634,8 @@ describe("session compositor", () => {
     expect(left.querySelector("button")).toBeNull();
     expect(right.querySelector("button")).toBeNull();
     expect(paneAction("Split right").closest(".view-viewport")).toBeNull();
-    await waitFor(() => expect(mocks.connect).toHaveBeenCalledWith(expect.objectContaining({ terminal_id: "b" }), { resize_with_window: false, terminal_id: "b" }));
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledWith(expect.objectContaining({ terminal_id: "b" }),
+      { resize_with_window: false, terminal_id: "b", focus_on_connect: false }));
   });
 
   it.each([
@@ -1627,8 +1708,9 @@ describe("session compositor", () => {
     ["Split right", "horizontal"],
     ["Split below", "vertical"],
   ] as const)("reveals the new pane when clicking %s from a zoomed pane", async (label, axis) => {
+    mocks.attachment_state = { ...initialAttachmentState(), phase: "attached", session: { ...session, terminal_id: "c" } };
     const expanded: SessionView = {
-      ...split, revision: "2", panes: [split.panes[0], { terminal_id: "b", left: 41, top: 0, columns: 19, rows: 24 }, { terminal_id: "c", left: 61, top: 0, columns: 19, rows: 24 }],
+      ...split, revision: "3", panes: [split.panes[0], { terminal_id: "b", left: 41, top: 0, columns: 19, rows: 24 }, { terminal_id: "c", left: 61, top: 0, columns: 19, rows: 24 }],
       layout: { kind: "split", axis: "horizontal", children: [
         { kind: "terminal", terminal_id: "a" },
         { kind: "split", axis, children: [{ kind: "terminal", terminal_id: "b" }, { kind: "terminal", terminal_id: "c" }] },
@@ -1648,6 +1730,7 @@ describe("session compositor", () => {
     await waitFor(() => expect(split_button.disabled).toBe(false));
     fireEvent.click(split_button);
     await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(3));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByLabelText("Terminal input")[2]));
     expect(mocks.request).toHaveBeenLastCalledWith(session.target, expect.objectContaining({ kind: "split", terminal_id: "b", axis }));
     for (const input of screen.getAllByLabelText("Terminal input")) {
       expect(input.closest<HTMLElement>(".view-pane")?.style.visibility).toBe("visible");

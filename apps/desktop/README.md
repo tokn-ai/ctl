@@ -600,6 +600,10 @@ Info and success cards hide automatically after eight seconds, paused while
 hovered or focused; warnings and errors stay visible until hidden, dismissed,
 or their attachment/session inspection confirms recovery. Recovered connection
 errors stay in the notification center with a **Resolved** label.
+If a connected pane drops, its banner shows the automatic retry and the bell
+keeps a single entry with **Show pane**. A failed initial connection, failed
+manual retry, or exhausted recovery still shows an error card. Dismissing an
+interruption in the notification center silences that automatic retry cycle.
 Retained terminal history loads quietly in the background. Warnings about
 unavailable earlier output hide while recovery is loading and become resolved
 once the history is restored.

@@ -3,6 +3,7 @@ import { message } from "../i18n/messages";
 import { COMMAND_IDS, INTERNAL_COMMAND_IDS } from "../commands/commandIds";
 import { sessionKey, targetKey, targetLabel } from "../targets/targets";
 import { attachmentFeedback } from "../attachment/attachmentFeedback";
+import { canAutomaticallyRecoverAttachment } from "../attachment/attachmentRecovery";
 import type { TerminalLocation } from "../terminal/terminalLocation";
 import type { NotificationStore } from "./NotificationStore";
 
@@ -11,6 +12,7 @@ interface AttachmentSource {
   location: TerminalLocation;
   state: AttachmentViewState;
   connection_attempt: number;
+  recovering: boolean;
   reconnect(): Promise<void>;
 }
 
@@ -79,10 +81,16 @@ export class AttachmentNotifications {
       args: { value: owner },
     };
     const keep_jump = retrying && this.existingJump(failure_key, owner);
-    if (this.owners.get(owner)?.connection_attempt !== connection_attempt) {
-      this.store.report(failure_key, null);
-    }
-    this.owners.set(owner, { key, state, reconnect, connection_attempt, location: pane_location });
+    const same_attempt = previous?.key === key && previous.connection_attempt === connection_attempt;
+    if (!same_attempt) this.store.report(failure_key, null);
+    // An established connection interrupted during use already has a pane
+    // banner. Keep the incident in the bell while the same stream retries.
+    const interrupted = state.phase === "disconnected" || state.phase === "retry_wait";
+    const recovering = same_attempt && canAutomaticallyRecoverAttachment(state.error_code) &&
+      (previous.recovering
+        ? interrupted || state.phase === "reconnecting" || state.phase === "error"
+        : previous.state.phase === "attached" && interrupted);
+    this.owners.set(owner, { key, state, reconnect, connection_attempt, recovering, location: pane_location });
     if (this.sources.get(key) !== owner) {
       // A new owner is a new open attempt, even if the previous one failed identically.
       this.store.report(failure_key, null);
@@ -115,11 +123,15 @@ export class AttachmentNotifications {
             : [];
       if (state.phase === "attached" || state.phase === "ended") this.store.resolve(failure_key);
       if (failure && feedback.message) {
+        // If recovery stops, draw attention once unless the user dismissed
+        // this incident. Changing retry diagnostics alone keep their read state.
+        const escalate = same_attempt && previous.recovering && !recovering &&
+          this.store.snapshot().entries.some((entry) => entry.source_key === failure_key);
         this.store.report(failure_key, {
-          severity: "error",
-          title: message("attachment.connection_failed"),
+          severity: recovering ? "warning" : "error",
+          title: message(recovering ? "session.disconnected" : "attachment.connection_failed"),
           message: feedback.message, source, actions: [...actions, jump],
-        }, { preserve_attention: true });
+        }, { toast: !recovering, preserve_attention: !escalate });
       }
     }
     const notice_key = `session_notice:${key}`;
@@ -187,6 +199,7 @@ export class AttachmentNotifications {
     const entry = this.current(owner);
     if (!entry || !this.canReconnect(owner)) return;
     // An explicit retry is a new attempt. Automatic retries never call this path.
+    entry.recovering = false;
     const source_key = `attachment:${entry.key}`;
     const jump = this.existingJump(source_key, owner);
     this.store.report(source_key, null);

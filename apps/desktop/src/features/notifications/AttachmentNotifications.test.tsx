@@ -42,6 +42,53 @@ function showPane(owner: string) {
 }
 
 describe("attachment notification lifecycle", () => {
+  const interrupted = transitionAttachment(history_ready, { type: "closed", reason: "connection_closed", next_sequence: "0" });
+  const waiting = transitionAttachment(interrupted, { type: "retry_scheduled", retry_at_ms: 1000 });
+
+  it("keeps one quiet, actionable history entry for a previously live pane during automatic retries", () => {
+    const { store, owner, report } = setup();
+    report(history_ready);
+    report(interrupted);
+    const { id } = store.snapshot().entries[0];
+    report(waiting);
+    expect(store.snapshot().entries).toMatchObject([{
+      id, severity: "warning", title: { id: "session.disconnected" }, toast_visible: false,
+      actions: [{ command_id: COMMAND_IDS.reconnectNotificationAttachment }, showPane(owner)],
+    }]);
+    report({ ...connecting, phase: "reconnecting" });
+    expect(store.snapshot().entries).toMatchObject([{ id, toast_visible: false, actions: [showPane(owner)] }]);
+    report(failed);
+    expect(store.snapshot().entries).toMatchObject([{ id, severity: "warning", occurrence_count: 1, toast_visible: false }]);
+    report(history_ready);
+    expect(store.snapshot().entries).toMatchObject([{ id, resolved_at: expect.any(Number), toast_visible: false, actions: [] }]);
+  });
+
+  it.each(["timeout", "incompatible", "manual"])("surfaces a failed recovery once (%s)", (outcome) => {
+    const { registry, owner, reconnect, report, store } = setup();
+    report(history_ready);
+    report(waiting);
+    const { id } = store.snapshot().entries[0];
+    expect(store.snapshot().entries[0].toast_visible).toBe(false);
+    const result = outcome === "timeout" ? transitionAttachment(waiting, { type: "retry_exhausted" })
+      : outcome === "incompatible" ? { ...failed, error_code: "protocol_version_mismatch" } : failed;
+    const attempt = outcome === "manual" ? 1 : 0;
+    registry.report(owner, result, reconnect, attempt);
+    registry.report(owner, result, reconnect, attempt);
+    expect(store.snapshot().entries).toMatchObject([{
+      id, severity: "error", title: { id: "attachment.connection_failed" }, occurrence_count: 1, toast_visible: true,
+    }]);
+  });
+
+  it("respects dismissal during an automatic interruption even if the retries expire", () => {
+    const { store, report } = setup();
+    report(history_ready);
+    report(interrupted);
+    store.dismiss(store.snapshot().entries[0].id);
+    report(waiting);
+    report(transitionAttachment(waiting, { type: "retry_exhausted" }));
+    expect(store.snapshot().entries).toEqual([]);
+  });
+
   it.each(["hide", "dismiss"] as const)("preserves %s through real automatic retry transitions", (dismiss) => {
     const { store, report } = setup();
     report(failed);

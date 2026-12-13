@@ -381,6 +381,24 @@ describe("terminal commands", () => {
     expect(actions.selectSession).not.toHaveBeenCalled();
   });
 
+  it("keeps numbered positions stable and disables navigation with no available destination", () => {
+    const { context, actions } = setup();
+    const [, closing, terminating] = context.tab_order;
+    const busy = {
+      ...context, closingTabKeys: new Set([closing]), closingSessionKeys: new Set([terminating]),
+      unseen_output_keys: new Set([closing, terminating]),
+    };
+    const commands = buildTerminalCommands(busy, actions);
+    for (const id of [COMMAND_IDS.nextTab, COMMAND_IDS.previousTab, COMMAND_IDS.nextUnseenTab,
+      NUMBERED_TAB_COMMAND_IDS[1], NUMBERED_TAB_COMMAND_IDS[2]]) {
+      expect(findCommand(commands, id).enabled).toBe(false);
+    }
+    const restored = buildTerminalCommands({ ...busy, closingSessionKeys: new Set() }, actions);
+    expect(findCommand(restored, COMMAND_IDS.nextUnseenTab).enabled).toBe(true);
+    expect(findCommand(restored, NUMBERED_TAB_COMMAND_IDS[1]).enabled).toBe(false);
+    expect(findCommand(restored, NUMBERED_TAB_COMMAND_IDS[2]).enabled).toBe(true);
+  });
+
   it("exposes all nine positions to settings but only enables occupied positions", () => {
     const { actions, context } = setup();
     const order = ["task:local:build", ...context.tab_order];

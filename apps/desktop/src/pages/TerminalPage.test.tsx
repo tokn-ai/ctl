@@ -2015,6 +2015,92 @@ describe("workspace-backed terminal page", () => {
     expect(screen.getByRole("tab", { selected: true })).toBe(first);
   });
 
+  it("keeps later keyboard hints when the first tab is closing", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    sshTabsWithTask();
+    let finish!: () => void;
+    api.sessionCache.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(<TerminalPage />);
+    const first = await screen.findByRole("tab", { name: "remembered on test" });
+    fireEvent.click(screen.getByRole("button", { name: "Close remembered tab" }));
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(first.getAttribute("aria-keyshortcuts")).toBeNull();
+    fireEvent.keyDown(window, { key: "Meta", metaKey: true });
+    const hints = () => [...document.querySelectorAll(".terminal-tab-shortcut")].map((node) => node.textContent);
+    expect(hints()).toEqual(["2", "3"]);
+    await act(async () => finish());
+    await waitFor(() => expect(hints()).toEqual(["1", "2"]));
+    fireEvent.keyUp(window, { key: "Meta" });
+    expectNoSshActivation();
+  });
+
+  async function pendingMiddleTabClose() {
+    const { saved, remembered, background_key } = sshTabsWithTask();
+    saved.document.pinned_tabs = [];
+    let finish!: (error?: Error) => void;
+    api.sessionCache.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      finish = (error) => error ? reject(error) : resolve();
+    }));
+    render(<TerminalPage />);
+    const task = await screen.findByRole("tab", { name: "Saved task on Local", selected: true });
+    const middle = screen.getByRole("tab", { name: "remembered on test" });
+    const last = screen.getByRole("tab", { name: "background on unused" });
+    expect(screen.getAllByRole("tab")).toEqual([task, middle, last]);
+    act(() => {
+      attachment.on_live_output!(sessionKey(remembered));
+      attachment.on_live_output!(background_key);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Close remembered tab" }));
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(middle.getAttribute("aria-busy")).toBe("true");
+    expect(middle.textContent).toContain("Closing…");
+    expect(screen.getByText("Closing tab…").closest("button")?.getAttribute("aria-busy")).toBe("true");
+    return { task, middle, last, finish };
+  }
+
+  it.each([COMMAND_IDS.nextTab, COMMAND_IDS.nextUnseenTab])("skips an archiving neighbor with %s and Previous Tab", async (next) => {
+    const { task, last, finish } = await pendingMiddleTabClose();
+    const selected = () => screen.getByRole("tab", { selected: true });
+    nativeCommand(next);
+    expect(selected()).toBe(last);
+    nativeCommand(COMMAND_IDS.previousTab);
+    expect(selected()).toBe(task);
+
+    // Numbered shortcuts still refer to physical positions until the close commits.
+    nativeCommand(NUMBERED_TAB_COMMAND_IDS[1]);
+    expect(selected()).toBe(task);
+    nativeCommand(NUMBERED_TAB_COMMAND_IDS[2]);
+    expect(selected()).toBe(last);
+    await act(async () => finish());
+    await waitFor(() => expect(screen.getAllByRole("tab")).toEqual([task, last]));
+    expect(selected()).toBe(last);
+    expectNoSshActivation();
+  });
+
+  it("omits an archiving tab from the switcher and makes it selectable again if the archive fails", async () => {
+    const { middle, finish } = await pendingMiddleTabClose();
+    shortcut("KeyO");
+    const switcher = within(await screen.findByRole("dialog", { name: "Switch tab" }));
+    expect(switcher.getAllByRole("option")).toHaveLength(2);
+    expect(switcher.queryByRole("option", { name: /remembered/ })).toBeNull();
+    fireEvent.keyDown(switcher.getByRole("combobox"), { key: "Escape", code: "Escape" });
+
+    await act(async () => finish(new Error("Local disk is full")));
+    await screen.findByText("Could not close remembered");
+    expect(middle.textContent).not.toContain("Closing…");
+    expect(middle.closest(".terminal-tab")?.getAttribute("data-unseen-output")).toBe("true");
+    shortcut("KeyO");
+    const retry = within(await screen.findByRole("dialog", { name: "Switch tab" }));
+    fireEvent.click(retry.getByRole("option", { name: /remembered/ }));
+    await waitFor(() => expect(document.activeElement).toBe(middle));
+    expect(screen.getByRole("tab", { selected: true })).toBe(middle);
+    expectNoSshActivation();
+    fireEvent.click(screen.getByRole("button", { name: "Close remembered tab" }));
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "remembered on test" })).toBeNull());
+    expect(api.sessionCache).toHaveBeenCalledTimes(2);
+    expectNoSshActivation();
+  });
+
   it("browses saved SSH tabs with Previous Tab and Next Tab until Connect host is requested", async () => {
     const { remembered, background_key } = sshTabsWithTask();
     render(<TerminalPage />);

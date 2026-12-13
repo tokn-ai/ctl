@@ -93,7 +93,7 @@ interface WorkspaceTabProps {
 }
 
 function WorkspaceTab({
-  tab_key, tab_stop, shortcut, active, title, host, host_label, host_offset, host_color, status_label, pinned, unseen_output, attachment_status, description, directory, title_context,
+  tab_key, tab_stop, shortcut, active, title, host, host_label, host_offset, host_color, status_label: tab_status, pinned, unseen_output, attachment_status, description, directory, title_context,
   close_label, close_hint, icon, children, closing,
   on_select, on_close, on_actions, actions_open, reorderable, dragging, drop_placement,
 }: WorkspaceTabProps) {
@@ -103,10 +103,11 @@ function WorkspaceTab({
   const shortcuts = [shortcut?.aria, on_actions && "Shift+F10", reorderable && "Shift+ArrowLeft Shift+ArrowRight"];
   const pin_status = pinned ? t("tabs.pinned") : null;
   const output_status = unseen_output ? t("tabs.unseen_output") : null;
-  const show_status = attachment_status !== "live" || !directory;
-  const show_folder = directory && (attachment_status === "live" || attachment_status === "saved");
-  const short_status = attachment_status === "connecting" || attachment_status === "reconnecting" ||
-    attachment_status === "disconnected" || attachment_status === "missing" || attachment_status === "error"
+  const status_label = closing ? t("tabs.closing") : tab_status;
+  const show_status = closing || attachment_status !== "live" || !directory;
+  const show_folder = !closing && directory && (attachment_status === "live" || attachment_status === "saved");
+  const short_status = !closing && (attachment_status === "connecting" || attachment_status === "reconnecting" ||
+    attachment_status === "disconnected" || attachment_status === "missing" || attachment_status === "error")
     ? t(`tabs.short_${attachment_status}`) : undefined;
   return (
     <div
@@ -132,7 +133,7 @@ function WorkspaceTab({
         aria-haspopup={on_actions ? "menu" : undefined}
         aria-expanded={on_actions ? actions_open : undefined}
         aria-keyshortcuts={shortcuts.filter(Boolean).join(" ") || undefined}
-        data-attachment-status={attachment_status}
+        data-attachment-status={closing ? undefined : attachment_status}
         title={[tooltip, status_label, title_context, pin_status, output_status].filter(Boolean).join("\n")}
         onClick={closing ? undefined : on_select}
         onContextMenu={on_actions ? (event) => {
@@ -474,7 +475,7 @@ export function TerminalTabs({
   // Even while a restored selection is unavailable, keep one entry into the list.
   const tab_stop = activeSessionKey && available_keys.includes(activeSessionKey)
     ? activeSessionKey : available_keys[0] ?? ordered_keys[0];
-  const shortcuts = useTabShortcuts(ordered_keys);
+  const shortcuts = useTabShortcuts(ordered_keys, closing_tab_keys);
   const rename_shortcut = useMenuShortcut("F2");
   const terminalNodes = titles.map(({ tab, key, host_key, shell_state, name, command, title_context, directory }, index) => {
     const label = directories[index];

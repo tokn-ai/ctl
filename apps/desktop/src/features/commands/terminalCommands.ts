@@ -105,6 +105,9 @@ export function buildTerminalCommands(
     : activeSession;
   const sessionBusy = (key: string) =>
     context.closingSessionKeys.has(key) || context.closingTabKeys.has(key);
+  const hasOtherTab = context.tab_order.length > 1 &&
+    context.tab_order.some((key) => key !== context.activeSessionKey && !sessionBusy(key));
+  const hasUnseenTab = context.tab_order.some((key) => context.unseen_output_keys.has(key) && !sessionBusy(key));
   const activeBusy = activeSession !== null && sessionBusy(sessionKey(activeSession));
   const activeAttachmentMatchesTab =
     activeSession !== null && !activeBusy &&
@@ -300,7 +303,7 @@ export function buildTerminalCommands(
       allow_concurrent: true,
       category: message("command.category_terminal"),
       title: message("command.next_tab"),
-      enabled: context.tab_order.length > 1 && !daemonRestartInteractionBlocked,
+      enabled: hasOtherTab && !daemonRestartInteractionBlocked,
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : t("command.no_other_tabs"),
@@ -313,7 +316,7 @@ export function buildTerminalCommands(
       category: message("command.category_view"),
       title: message("command.next_unseen_tab"),
       keywords: ["tab", "activity", "unread", "background"],
-      enabled: context.unseen_output_keys.size > 0 && !daemonRestartInteractionBlocked,
+      enabled: hasUnseenTab && !daemonRestartInteractionBlocked,
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : t("command.no_unseen_tabs"),
@@ -325,7 +328,7 @@ export function buildTerminalCommands(
       allow_concurrent: true,
       category: message("command.category_terminal"),
       title: message("command.previous_tab"),
-      enabled: context.tab_order.length > 1 && !daemonRestartInteractionBlocked,
+      enabled: hasOtherTab && !daemonRestartInteractionBlocked,
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : t("command.no_other_tabs"),
@@ -337,7 +340,7 @@ export function buildTerminalCommands(
       allow_concurrent: true,
       category: message("command.category_view"),
       title: message("command.switch_to_tab_number", { number: index + 1 }),
-      enabled: index < context.tab_order.length && !daemonRestartInteractionBlocked,
+      enabled: index < context.tab_order.length && !sessionBusy(context.tab_order[index]) && !daemonRestartInteractionBlocked,
       settingsOnly: index >= context.tab_order.length,
       // The palette already has a searchable switcher. Keep every position
       // available in shortcut settings, even with no matching tab open.

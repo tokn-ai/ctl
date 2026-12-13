@@ -285,7 +285,7 @@ function TerminalWorkbench() {
   const open_tab_keys = useMemo(() => new Set([
     ...tabs.map(sessionKey), ...workspace.task_tabs.map(workspaceTabKey),
   ]), [tabs, workspace.task_tabs]);
-  const { unseen_output_keys, markUnseenOutput } = useUnseenTabOutput(open_tab_keys, utility_page ? null : activeTabKey);
+  const { unseen_output_keys: unseen_tabs, markUnseenOutput } = useUnseenTabOutput(open_tab_keys, utility_page ? null : activeTabKey);
   const interactive_task_tab_keys_ref = useRef<ReadonlyMap<string, string>>(new Map());
   const onTerminalOutput = useCallback((key: string) => {
     markUnseenOutput(interactive_task_tab_keys_ref.current.get(key) ?? key);
@@ -424,6 +424,14 @@ function TerminalWorkbench() {
   >(new Set());
   const { closingTabKeys, isClosingTab, hasPendingTabCloses, reserveTabs, cancelTabCloses } = usePendingTabCloses();
   const closingSessionKeysRef = useRef(new Set<string>());
+  const pending_tab_keys = new Set([...closingTabKeys, ...closingSessionKeys]);
+  // Keep output markers in the underlying set until a close actually succeeds.
+  const unseen_output_keys = pending_tab_keys.size
+    ? new Set([...unseen_tabs].filter((key) => !pending_tab_keys.has(key))) : unseen_tabs;
+  // Native shortcuts can arrive before a pending close reaches the next render.
+  function canSelectTab(key: string) {
+    return !isClosingTab(key) && !closingSessionKeysRef.current.has(key);
+  }
   const refreshGuardRef = useRef(new SessionListRefreshGuard());
   const sessionsRef = useRef<SessionSummary[]>([]);
   const tabsRef = useRef<SessionSummary[]>([]);
@@ -1679,7 +1687,10 @@ function TerminalWorkbench() {
       selectSession: selectShellTab,
       browseAdjacentTab: (direction, eligible) => {
         const current = workspace.viewRef.current;
-        const key = adjacentTabKey(workspaceTabOrder(current), current.active_tab_key, direction, eligible);
+        const order = workspaceTabOrder(current);
+        // Keep the active tab as the starting point even when it is closing.
+        const available = new Set(order.filter((key) => canSelectTab(key) && (!eligible || eligible.has(key))));
+        const key = adjacentTabKey(order, current.active_tab_key, direction, available);
         if (key) browseWorkspaceTab(key, "content");
       },
       browseTabAt: (index) => {
@@ -1836,7 +1847,8 @@ function TerminalWorkbench() {
   }
   // A utility page can hide even a single tab with fresh output.
   const can_switch_tab = workspace.ready && !workspace.closing &&
-    !daemonRestartBlocksInteractions() && open_tab_keys.size > (utility_page ? 0 : 1);
+    !daemonRestartBlocksInteractions() && workspace.tab_order.some((key) =>
+      (utility_page || key !== activeTabKey) && !pending_tab_keys.has(key));
   const focus_title = focus_mode ? "command.exit_focus_mode" : "command.enter_focus_mode";
   addCommands({
     id: COMMAND_IDS.toggleSidebar,
@@ -1914,7 +1926,7 @@ function TerminalWorkbench() {
   // The switcher fills its list with unvisited tabs. Going back should only
   // target a tab this window has actually shown, regardless of strip order.
   const last_used_tab = recent_tab_keys.find((key) =>
-    key !== activeTabKey && open_tab_keys.has(key) && !closingTabKeys.has(key) && !closingSessionKeys.has(key));
+    key !== activeTabKey && open_tab_keys.has(key) && !pending_tab_keys.has(key));
   addCommands({
     id: COMMAND_IDS.lastUsedTab,
     category: message("command.category_view"),
@@ -2474,7 +2486,7 @@ function TerminalWorkbench() {
 
   function selectShellTab(session: SessionSummary) {
     const key = sessionKey(session);
-    if (!canChangeWorkspaceTabs() || isClosingTab(key)) return;
+    if (!canChangeWorkspaceTabs() || !canSelectTab(key)) return;
     setUtilityPage(null);
     // A manual disconnect still allows offline navigation. Only Connect host
     // should resume SSH for a paused host.
@@ -2498,7 +2510,7 @@ function TerminalWorkbench() {
 
   function selectTaskTab(tab: TaskTab) {
     const key = workspaceTabKey(tab);
-    if (!canChangeWorkspaceTabs() || isClosingTab(key)) return;
+    if (!canChangeWorkspaceTabs() || !canSelectTab(key)) return;
     browsed_task_key.current = null;
     setUtilityPage(null);
     if (key === activeTabKey) return resume_current_pane?.();
@@ -2510,7 +2522,7 @@ function TerminalWorkbench() {
   // Browsing changes which open tab is visible. Starting or retrying an SSH
   // connection belongs to an explicit activation of the tab or its Connect action.
   function browseWorkspaceTab(key: string, focus: "strip" | "content") {
-    if (!canChangeWorkspaceTabs() || isClosingTab(key)) return false;
+    if (!canChangeWorkspaceTabs() || !canSelectTab(key)) return false;
     const current = workspace.viewRef.current;
     if (current.active_tab_key === key && !utility_page) return false;
     const shell = current.tabs.find((tab) => sessionKey(tab) === key);
@@ -2712,7 +2724,7 @@ function TerminalWorkbench() {
                   ? (key, anchor_key, side) => moveWorkspaceTab(key, { anchor_key, side })
                   : undefined}
                 on_close_group={canChangeWorkspaceTabs() ? closeTabGroup : undefined}
-                closing_tab_keys={new Set([...closingTabKeys, ...closingSessionKeys])}
+                closing_tab_keys={pending_tab_keys}
                 on_open_task={selectTaskTab}
                 on_close_task={closeTaskTab}
                 shellStates={displayedTabShellStates}
@@ -3166,7 +3178,7 @@ function TerminalWorkbench() {
               tabs, task_tabs: workspace.task_tabs, tasks: taskWorkspace.tasks, hosts: workspace.hosts,
               shell_states: displayedTabShellStates, attachment_states, tab_order: workspace.tab_order,
               recent_keys: recent_tab_keys, host_colors: workspace.host_colors, locale,
-            })}
+            }).filter((tab) => !pending_tab_keys.has(tab.tab_key))}
             active_key={activeTabKey}
             on_select={selectRecentTab}
             on_dismiss={dismissRecentTabs}

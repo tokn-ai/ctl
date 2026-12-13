@@ -231,6 +231,7 @@ export function SessionSidebar({
               key={JSON.stringify([task.task_id, task.active_run?.run_id])}
               task={task}
               tab_key={tab_key}
+              closing={closing}
               tab_open={openTabKeys.has(tab_key)}
               selected={selectedSessionKey === tab_key}
               unseen={unseen_output_keys?.has(tab_key)}

@@ -14,12 +14,12 @@ const noShortcuts = () => false;
 type Modifiers = Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
 
 /** Observe modifier keys only. CommandBindings owns dispatch and terminal input. */
-export function useTabShortcuts(order: readonly string[]) {
+export function useTabShortcuts(order: readonly string[], closing?: ReadonlySet<string>) {
   const environment = useCommandEnvironment();
   const dispatcher = environment?.dispatcher;
-  // Every occupied position shares the same command scope and restart guards.
+  // A closing tab still occupies its slot. Other positions keep their bindings.
   const available = useSyncExternalStore(dispatcher?.subscribe ?? noSubscription,
-    () => dispatcher?.canExecute(NUMBERED_TAB_COMMAND_IDS[0]) ?? false, noShortcuts);
+    () => NUMBERED_TAB_COMMAND_IDS.some((id) => dispatcher?.canExecute(id)), noShortcuts);
   const [held, setHeld] = useState<Modifiers | null>(null);
 
   useEffect(() => {
@@ -63,7 +63,7 @@ export function useTabShortcuts(order: readonly string[]) {
   NUMBERED_TAB_COMMAND_IDS.forEach((id, index) => {
     const key = order[index];
     const binding = environment.keybinding(id);
-    if (!key || !binding) return;
+    if (!key || !binding || closing?.has(key)) return;
     const cap = formatKeybinding({ code: binding.code, primary: false }, platform);
     const aria = [
       binding.primary && (platform === "macos" ? "Meta" : "Control"),

@@ -12,6 +12,7 @@ interface Props {
   task: ManagedTask;
   tab_key: string;
   tab_open: boolean;
+  closing: boolean;
   selected: boolean;
   unseen?: boolean;
   query: string;
@@ -22,7 +23,7 @@ interface Props {
 }
 
 export function TaskSessionRow({
-  task, tab_key, tab_open, selected, unseen, query, active_row, on_select, on_close_tab, on_stop,
+  task, tab_key, tab_open, closing, selected, unseen, query, active_row, on_select, on_close_tab, on_stop,
 }: Props) {
   const { t } = useLocale();
   const row_button = useSessionRowFocus();
@@ -32,7 +33,7 @@ export function TaskSessionRow({
   if (!run) return null;
   const { name } = task.definition;
   const output_hint = unseen ? t("tabs.unseen_output") : undefined;
-  const tab_status = tab_open ? t("sidebar.tab_open") : undefined;
+  const tab_status = closing ? t("sidebar.closing_tab") : tab_open ? t("sidebar.tab_open") : undefined;
   const close_hint = tab_open && on_close_tab ? t("sidebar.middle_click_close") : undefined;
 
   function actions(): MenuAction[] {
@@ -65,7 +66,9 @@ export function TaskSessionRow({
         data-search-key={tab_key}
         type="button"
         onClick={() => { menu.dismiss(); on_select?.(task); }}
-        aria-keyshortcuts="Shift+F10"
+        aria-keyshortcuts={closing ? undefined : "Shift+F10"}
+        aria-disabled={closing || undefined}
+        aria-busy={closing || undefined}
         aria-current={selected ? "true" : undefined}
         aria-label={t("sidebar.interactive_task", { name })}
         aria-description={[tab_status, output_hint].filter(Boolean).join(" · ") || undefined}
@@ -74,7 +77,7 @@ export function TaskSessionRow({
         <Icon name="tasks" class_name="session-icon" />
         <span className="session-copy">
           <strong><SearchLabel text={name} query={query} /></strong>
-          <small>{t("sidebar.task_status", { status: t(`tasks.state_${run.state}`) })}</small>
+          <small>{closing ? tab_status : t("sidebar.task_status", { status: t(`tasks.state_${run.state}`) })}</small>
         </span>
       </button>
       <div className="session-actions">

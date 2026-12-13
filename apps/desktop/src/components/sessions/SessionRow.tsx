@@ -102,13 +102,14 @@ export function SessionRow({
   const saved_hint = saved ? t("sidebar.saved_hint") : null;
   const observed_status = t(`sidebar.observed_${session.status}`);
   const reconnect_failed = attachment?.phase === "error" && attachment.error_code === "automatic_reconnect_timeout";
-  const status = ended ? observed_status
+  const status = closing ? t("sidebar.terminating") : disconnecting ? t("sidebar.closing_tab")
+    : ended ? observed_status
     : saved ? t("tabs.status_saved")
     : reconnect_failed ? t("sidebar.reconnect_failed")
     : attachment ? attachmentPhaseLabel(attachment.phase, locale)
     : session.status === "running" ? t("sidebar.last_running") : observed_status;
   const status_kind = ended ? session.status : attachment?.phase ?? (session.status === "running" ? "unknown" : session.status);
-  const age = attached ? null : lastSeenAge(session.last_seen_at_ms, now_ms, locale);
+  const age = attached || busy ? null : lastSeenAge(session.last_seen_at_ms, now_ms, locale);
   const label = compact ? summary.folder : null;
   const folder = directory && label?.suffix !== session.name && (
     <DirectoryLabel class_name="session-directory" directory={directory} query={query}
@@ -116,7 +117,7 @@ export function SessionRow({
   );
   const folder_first = !!folder && (saved || attached || last_running);
   const status_in_description = folder && (last_running || (saved && age !== null));
-  const show_status = compact ? !folder && age === null : !status_in_description;
+  const show_status = compact ? !folder && age === null : busy || !status_in_description;
   const observed_at = age !== null && isObservationTime(session.last_seen_at_ms)
     ? new Date(session.last_seen_at_ms).toISOString() : null;
   const observation_title = observed_at ? t("sidebar.observed_at", { time: observed_at }) : undefined;
@@ -124,7 +125,7 @@ export function SessionRow({
     ? ` · ${session.terminal_size.columns}×${session.terminal_size.rows}`
     : "";
   const output_hint = unseen_output ? t("tabs.unseen_output") : undefined;
-  const tab_status = tab_open ? t("sidebar.tab_open") : undefined;
+  const tab_status = tab_open && !busy ? t("sidebar.tab_open") : undefined;
   const close_hint = tab_open && !busy ? t("sidebar.middle_click_close") : undefined;
   const details_title = [
     compact ? directory : null,
@@ -213,11 +214,12 @@ export function SessionRow({
         }}
         disabled={closing}
         aria-disabled={disconnecting || undefined}
-        aria-keyshortcuts="Shift+F10"
+        aria-busy={busy || undefined}
+        aria-keyshortcuts={busy ? undefined : "Shift+F10"}
         aria-current={selected ? "true" : undefined}
         aria-label={t("sidebar.session_label", { title: full_title, name: session.name })}
         aria-description={description}
-        title={[full_title, output_hint, tab_status, close_hint].filter(Boolean).join("\n")}
+        title={[full_title, output_hint, busy ? status : tab_status, close_hint].filter(Boolean).join("\n")}
       >
         <span aria-label={status} title={details_title}>
           <SessionIcon shell_type={shell_state?.shell_type} layout={layout} class_name="session-icon" />
@@ -233,7 +235,7 @@ export function SessionRow({
           <small className="session-details" title={details_title} data-folder-first={folder_first || undefined}>
             {folder_first && folder}
             {show_status && <span className="session-detail-label">
-              <span className="session-status" data-status={status_kind}>{status}</span>
+              <span className="session-status" data-status={busy ? undefined : status_kind}>{status}</span>
             </span>}
             {!folder_first && folder}
             {age !== null && (!compact || !folder) ? <span className="session-age">

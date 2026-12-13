@@ -632,6 +632,9 @@ describe("workspace tab group actions", () => {
     for (const name of ["first on local", "Saved task on Local"]) {
       const busy = screen.getByRole("tab", { name });
       expect(busy.getAttribute("aria-busy")).toBe("true");
+      expect(within(busy).getByText("Closing…")).toBeTruthy();
+      expect(busy.getAttribute("aria-description")).toContain("Closing…");
+      expect(busy.title).toContain("Closing…");
       fireEvent.click(busy);
       fireEvent.contextMenu(busy);
       expect(screen.queryByRole("menu")).toBeNull();

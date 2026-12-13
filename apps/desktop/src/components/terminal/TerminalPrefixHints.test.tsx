@@ -22,7 +22,8 @@ it("shows essential shortcuts first and groups complete arrow sets in help", () 
   view.rerender(<TerminalPrefixHints mode="prefix" multiple keymap={map} />);
   expect(keys()).toEqual(["V", "S", "Arrows", "?", "Esc"]);
   view.rerender(<TerminalPrefixHints mode="help" multiple keymap={map} />);
-  expect(keys()).toEqual(["V", "S", "Arrows", "Ctrl+Arrows", "Alt+Arrows", "Z", "Q", "L", "M", "!", "N", "P", "B", "C", ":", "?"]);
+  expect(keys()).toEqual(["V", "S", "Arrows", "Ctrl+Arrows", "Alt+Arrows", "Z", "Q", "L", "M", "!", "X", "N", "P", "B", "C", ":", "?"]);
+  expect(screen.getByText("Terminate pane…").querySelector("kbd")?.textContent).toBe("X");
   expect(screen.getByText(/Ctrl\+A again/)).toBeTruthy();
   view.rerender(<TerminalPrefixHints mode="move" multiple keymap={map} />);
   expect(keys()).toEqual(["Arrows"]);
@@ -33,6 +34,7 @@ it("respects remapped, reversed and unbound shortcuts without advertising the de
   const map = keymap([
     { command_id: "pane.split_right", key: "%" },
     { command_id: "pane.split_below", key: null },
+    { command_id: "pane.terminate", key: null },
     { command_id: "pane.focus_left", key: "H" },
     { command_id: "pane.resize_right", key: null },
     { command_id: "pane.move_up", key: "Down" },
@@ -43,6 +45,7 @@ it("respects remapped, reversed and unbound shortcuts without advertising the de
   view.rerender(<TerminalPrefixHints mode="help" multiple keymap={map} />);
   expect(keys().slice(0, 9)).toEqual(["%", "H", "Right", "Up", "Down", "Ctrl+Left", "Ctrl+Up", "Ctrl+Down", "Alt+Arrows"]);
   expect(screen.queryByText("Split below")).toBeNull();
+  expect(screen.queryByText("Terminate pane…")).toBeNull();
   view.rerender(<TerminalPrefixHints mode="move" multiple keymap={map} />);
   expect(keys()).toEqual(["Left", "Right", "Down", "Up"]);
 });

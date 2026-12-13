@@ -325,6 +325,7 @@
   "prefix_action.pane.move_up": "向上移动窗格",
   "prefix_action.pane.move_down": "向下移动窗格",
   "prefix_action.pane.promote": "将窗格移到新会话",
+  "prefix_action.pane.terminate": "终止窗格…",
   "prefix_action.tab.next": "下一个会话标签页",
   "prefix_action.tab.previous": "上一个会话标签页",
   "prefix_action.tab.last_used": "上次使用的标签页",

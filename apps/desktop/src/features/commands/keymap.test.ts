@@ -8,7 +8,7 @@ import {
   parseKeybinding,
   resolveKeymap,
 } from "./keymap";
-import type { KeybindingsDocument } from "../../lib/types";
+import type { KeybindingsDocument, TerminalPrefixSettings } from "../../lib/types";
 
 function document(command_id: string, text: string): KeybindingsDocument {
   return {
@@ -167,6 +167,21 @@ describe("configurable command keymap", () => {
     expect(prefix.bindings.has(COMMAND_IDS.lastUsedTab)).toBe(false);
     expect(prefix.bindings.get("pane.split_right")).toBe("b");
     expect(prefix.bindings.get("pane.previous")).toBe("L");
+  });
+
+  it("yields the terminate pane shortcut to custom X bindings in the same prefix mode", () => {
+    const custom: TerminalPrefixSettings["bindings"] = [];
+    const bindings = () => resolvePrefix({
+      schema_version: 1, overrides: [], prefix: { key: "Ctrl+B", bindings: custom },
+    }, new Map(), "other").bindings;
+    expect(bindings().get("pane.terminate")).toBe("X");
+    custom.push({ command_id: "pane.move_down", key: "x" });
+    expect(bindings().get("pane.terminate")).toBe("X");
+    custom.push({ command_id: "pane.zoom", key: "x" });
+    expect(bindings().has("pane.terminate")).toBe(false);
+    expect(bindings().get("pane.zoom")).toBe("x");
+    custom.push({ command_id: "pane.terminate", key: "X" });
+    expect(bindings).toThrow(/already assigned/);
   });
 
   it("gives an existing assignment precedence over the tab switcher's default", () => {

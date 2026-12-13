@@ -21,8 +21,9 @@ import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { AT_LATEST_OUTPUT } from "../../features/terminal/latestOutput";
 import { sessionKey } from "../../features/targets/targets";
 import { sameShellHost } from "../../features/sessions/shellFolders";
-import { useFocusedPane, type PaneReporter } from "../../features/terminal/useFocusedPane";
+import { useFocusedPane, type FocusedPane, type PaneReporter } from "../../features/terminal/useFocusedPane";
 import { errorCode, localizedErrorText } from "../../lib/errors";
+import { terminalPaneTitle } from "../../lib/shellState";
 import { sessionView } from "../../lib/tauri";
 import type { AttachmentViewState, ResizeDirection, SessionSummary, SessionView, ShellStateSummary, ViewAction } from "../../lib/types";
 import { PaneActions } from "./PaneActions";
@@ -578,8 +579,13 @@ export function SessionViewSurface({
   const layout_ready = view
     ? (!session?.view_id || session.view_id === view.view_id) && view.panes.some((pane) => pane.terminal_id === focused)
     : !current_view && !session?.view_id && !primary_id;
+  const focused_pane = useRef<FocusedPane | null>(null);
+  const reportFocusedPane = useCallback<PaneReporter>((pane) => {
+    focused_pane.current = pane;
+    on_focused_pane?.(pane);
+  }, [on_focused_pane]);
   const report_pane = pane_visible && key === selected_key && connected && layout_ready && !takeover_id
-    ? on_focused_pane : undefined;
+    ? reportFocusedPane : undefined;
   useFocusedPane(focused === primary_id ? report_pane : undefined, session, shell_state, focused_ended ? "ended" : surface.phase);
   const split_visible = pane_visible && key === selected_key && !active_zoom && !takeover_id && panes.length > 1;
   useLayoutEffect(() => {
@@ -619,8 +625,19 @@ export function SessionViewSurface({
   }
   // A cached view can still be visible during a tab change or reconnection.
   // The daemon accepts a terminal ID alone, so never retarget an open prompt.
-  const can_terminate = can_split && pane_visible && layout_ready && key === selected_key &&
+  const can_terminate = can_split && !input_blocked && pane_visible && layout_ready && key === selected_key &&
     !takeover_id && view?.terminals.some((terminal) => terminal.terminal_id === focused);
+  const requestTermination = pane_termination && !pending && can_terminate && view && input_enabled
+    ? () => {
+      // The primary shell may be in a different folder from the selected split.
+      const pane = focused_pane.current;
+      if (!pane || pane.session_key !== key || !focused || pane.terminal_id !== focused ||
+          view_ref.current !== view || busy_ref.current) return;
+      pane_termination.show({
+        session_key: key, view_id: view.view_id, revision: view.revision, terminal_id: focused,
+        label: terminalPaneTitle(pane.shell_state, locale),
+      });
+    } : undefined;
   const valid_target = can_terminate && pending && pending.session_key === key &&
     pending.view_id === view?.view_id && pending.revision === view.revision && pending.terminal_id === focused;
   useLayoutEffect(() => {
@@ -800,6 +817,7 @@ export function SessionViewSurface({
     }
   }
   if (focused_ended) prefix_map.bindings.delete("tab.new_shell_here");
+  if (!requestTermination) prefix_map.bindings.delete("pane.terminate");
   const prefix = useTerminalPrefix({
     enabled: input_enabled && shortcuts_enabled && Boolean(current_view) && (!focused_ended || can_navigate),
     context: `${key}:${focused ?? ""}`,
@@ -842,6 +860,7 @@ export function SessionViewSurface({
       else if (action === "pane.split_right" || action === "pane.split_below") {
         void split_focused.current(action === "pane.split_right" ? "horizontal" : "vertical");
       } else if (action === "pane.promote") moveToNewSession();
+      else if (action === "pane.terminate") requestTermination?.();
       else on_command?.(action);
     },
   });
@@ -886,9 +905,7 @@ export function SessionViewSurface({
       on_zoom={() => void toggle_zoom.current()}
       on_split={(axis) => void split_focused.current(axis)}
       on_promote={moveToNewSession}
-      on_terminate={pane_termination && !pending && can_terminate && view && input_enabled
-        ? (label) => pane_termination.show({ session_key: key, view_id: view.view_id, revision: view.revision, terminal_id, label })
-        : undefined}
+      on_terminate={requestTermination}
     />;
   }
 

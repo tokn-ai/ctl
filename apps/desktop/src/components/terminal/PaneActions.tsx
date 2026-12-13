@@ -29,18 +29,20 @@ interface PaneActionsProps {
   on_zoom(): void;
   on_split(axis: "horizontal" | "vertical"): void;
   on_promote(): void;
-  on_terminate?(label: string): void;
+  on_terminate?(): void;
 }
 
-function PaneAction({ icon, label, shortcut, hint, disabled, on_click }: {
+function PaneAction({ icon, label, shortcut, hint, disabled, on_click, terminate }: {
   icon: IconName;
   label: string;
   shortcut?: string;
   hint?: string;
   disabled?: boolean;
+  terminate?: boolean;
   on_click(): void;
 }) {
   return <button type="button" disabled={disabled} onClick={on_click} title={hint}
+    className={terminate ? "terminate-pane" : undefined} aria-haspopup={terminate ? "dialog" : undefined}
     aria-label={label} aria-description={shortcut}>
     <Icon name={icon} size={15} />
     <span>{label}</span>
@@ -101,10 +103,8 @@ export function PaneActions({
         <PaneAction icon="search" label={t("terminal.find_label")} shortcut={shortcut(COMMAND_IDS.findTerminal)}
           disabled={!can_find} on_click={on_find} />
         <div role="separator" />
-        <button type="button" className="terminate-pane" aria-haspopup="dialog" disabled={!on_terminate}
-          onClick={() => on_terminate?.(label)}>
-          <Icon name="stop" size={15} />{t("pane.terminate_action")}
-        </button>
+        <PaneAction icon="stop" label={t("pane.terminate_action")} shortcut={shortcut("pane.terminate")}
+          terminate disabled={!on_terminate} on_click={() => on_terminate?.()} />
       </ControlPopover>
     </div>
   );

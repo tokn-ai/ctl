@@ -34,7 +34,7 @@ export function PaneTerminationDialog({ target, session, view, pane_number, on_c
   return createPortal(<QuickInput
     title={title}
     description={<>
-      <SessionActionTarget session={session} layout={view.layout} pane_number={pane_number} />
+      <SessionActionTarget session={session} layout={view.layout} pane={{ terminal_id: target.terminal_id, index: pane_number }} />
       <bdi className="pane-termination-label">{target.label}</bdi>
       {t(view.panes.length === 1 ? "pane.terminate_last" : "pane.terminate_confirm")}
     </>}

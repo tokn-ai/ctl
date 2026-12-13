@@ -21,26 +21,26 @@ interface Props {
   on_cancel(): void;
 }
 
-export function SessionActionTarget({ session, layout, pane_number }: {
+export function SessionActionTarget({ session, layout, pane }: {
   session: SessionSummary;
   layout?: ViewLayout;
-  pane_number?: number;
+  pane?: { terminal_id: string; index: number };
 }) {
   const { locale, t } = useLocale();
   const count = layout ? paneCount(layout) : 0;
   return <span className="session-action-target">
     <span className="session-action-identity">
       <span aria-hidden="true">
-        {count > 1 ? <SessionIcon layout={layout} size={19} /> : <Icon name="terminal" />}
+        {count > 1
+          ? <SessionIcon layout={layout} focused_terminal_id={pane?.terminal_id} size={pane ? 24 : 19} decorative />
+          : <Icon name="terminal" />}
       </span>
       <strong><bdi>{session.name}</bdi></strong>
       <span aria-hidden="true">·</span>
       <bdi>{targetLabel(session.target, locale)}</bdi>
     </span>
     {count > 1 && <span className="session-action-panes">
-      {pane_number === undefined
-        ? t("session.last_seen_panes", { count })
-        : t("pane.number_of", { index: pane_number, count })}
+      {pane ? t("pane.number_of", { index: pane.index, count }) : t("session.last_seen_panes", { count })}
     </span>}
   </span>;
 }

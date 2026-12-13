@@ -27,6 +27,7 @@ export const PREFIX_ACTIONS = [
   { id: "pane.move_up", title_id: "prefix_action.pane.move_up", key: "Up" },
   { id: "pane.move_down", title_id: "prefix_action.pane.move_down", key: "Down" },
   { id: "pane.promote", title_id: "prefix_action.pane.promote", key: "!" },
+  { id: "pane.terminate", title_id: "prefix_action.pane.terminate", key: "X" },
   { id: "tab.next", title_id: "prefix_action.tab.next", key: "N" },
   { id: "tab.previous", title_id: "prefix_action.tab.previous", key: "P" },
   { id: "tab.last_used", title_id: "prefix_action.tab.last_used", key: "B" },
@@ -92,8 +93,8 @@ export function resolvePrefix(document: KeybindingsDocument, direct: ReadonlyMap
     if (entry.key === null) bindings.delete(entry.command_id);
     else { prefixActionKey(entry.key); bindings.set(entry.command_id, entry.key); }
   }
-  // Local navigation yields its defaults to explicit shortcuts.
-  for (const id of ["pane.select", "pane.previous", "tab.last_used"]) {
+  // New defaults yield to explicit shortcuts in the same prefix mode.
+  for (const id of ["pane.select", "pane.previous", "pane.terminate", "tab.last_used"]) {
     if (seen.has(id)) continue;
     const shortcut = prefixActionKey(bindings.get(id)!);
     if (settings.bindings.some(({ command_id, key }) =>

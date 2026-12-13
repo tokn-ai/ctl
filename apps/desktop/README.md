@@ -915,9 +915,11 @@ or hyphens. You can rename a saved session without opening a tab or switching pa
 and leaves the shell running. **Terminate session** stops all its panes for everyone.
 Both confirmations show the last known split layout and pane count when available,
 including panes hidden by zoom. Opening the confirmation does not query the host.
-**Pane actions** in the footer has a separate **Terminate pane…** command.
-Check the session, host, and pane before confirming. Terminating the only
-pane ends the session for everyone. Other panes in a split keep running.
+To stop just the focused pane, press **Ctrl+B** then **X** or choose
+**Terminate pane…** in the footer’s **Pane actions**. Both open the same
+confirmation with **Cancel** selected. The filled part of the layout icon
+marks the pane that would stop, even when zoomed. Terminating the only pane
+ends the session for everyone. Other panes in a split keep running.
 The prompt closes if the target or layout changes. Escape returns to the pane.
 When a session exits or the host reports it missing, use **Copy last known
 folder path** on the saved session, sidebar row, or tab to recover its path

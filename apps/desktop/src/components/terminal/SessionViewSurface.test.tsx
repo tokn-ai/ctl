@@ -225,6 +225,8 @@ describe("pane action order and shortcut hints", () => {
     expect(paneAction("Find in terminal").querySelector("kbd")?.textContent).toBe("⌘F");
     const last = buttons[buttons.length - 1];
     expect(last).toBe(paneAction("Terminate pane…"));
+    expect(last.getAttribute("aria-description")).toBe("Alt+A X");
+    expect(last.getAttribute("aria-haspopup")).toBe("dialog");
     expect(last.previousElementSibling?.getAttribute("role")).toBe("separator");
   });
 
@@ -238,6 +240,7 @@ describe("pane action order and shortcut hints", () => {
     await waitFor(() => expect(paneAction("Split below").disabled).toBe(false));
     expect(paneAction("Split right").querySelector("kbd")).toBeNull();
     expect(paneAction("Split below").querySelector("kbd")).toBeNull();
+    expect(paneAction("Terminate pane…").querySelector("kbd")).toBeNull();
     expect(paneAction("Find in terminal").getAttribute("aria-description")).toBe("Ctrl+Shift+F");
   });
 });
@@ -246,6 +249,72 @@ describe("pane termination", () => {
   const terminate = () => fireEvent.click(paneAction("Terminate pane…"));
   const confirmation = () => screen.getByRole("dialog", { name: "Terminate pane" });
   const kills = () => mocks.request.mock.calls.filter(([, action]) => action.kind === "kill_terminal");
+  const prefix = { key: "b", code: "KeyB", ctrlKey: true };
+  const x = { key: "x", code: "KeyX" };
+  const prefix_settings = { document: { schema_version: 1 as const, overrides: [] }, bindings: new Map(), platform: "other" as const };
+
+  it("reviews the secondary pane from prefix help and cancels safely when the layout changes", async () => {
+    mocks.request.mockResolvedValue(split);
+    const shell = {
+      shell_type: "zsh", cwd: "/work/build", cwd_display: "~/build", running_command: "cargo check",
+      prompt_phase: "running", tui_hint: "inline", revision: "1", observed_sequence: "1",
+    } as const;
+    mocks.attachment_state = {
+      ...initialAttachmentState(), phase: "attached", session: { ...session, terminal_id: "b" }, shell_state: shell,
+    };
+    const actions = props();
+    render(<PickerSurface {...actions} prefix_settings={prefix_settings}
+      shell_state={{ ...shell, cwd: "/work/src", cwd_display: "~/src", running_command: "editor" }} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const input = screen.getAllByLabelText("Terminal input")[1];
+    act(() => input.focus());
+    fireEvent.keyDown(input, prefix);
+    expect(screen.queryByText("Terminate pane…")).toBeNull();
+    fireEvent.keyDown(input, { key: "?", code: "Slash", shiftKey: true });
+    expect(screen.getByText("Terminate pane…").querySelector("kbd")?.textContent).toBe("X");
+    fireEvent.keyDown(input, { ...x, repeat: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(fireEvent.keyDown(input, x)).toBe(false);
+    const dialog = confirmation();
+    expect(dialog.textContent).toContain("Pane 2 of 2");
+    expect(dialog.querySelector('.session-action-identity rect[fill="currentColor"]')?.getAttribute("x")).toBe("12");
+    expect(dialog.textContent).toContain("cargo check · ~/build");
+    expect(dialog.textContent).not.toContain("editor");
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
+    const button = within(dialog).getByRole("button", { name: "Terminate pane" });
+    act(() => publishSessionView({ session, attachment_id: "primary-owner", view: { ...split, revision: "2" } }));
+    expect(dialog.isConnected).toBe(false);
+    button.click();
+    expect(kills()).toEqual([]);
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(actions.onInput).not.toHaveBeenCalled();
+  });
+
+  it("honors a remapped shortcut, blocks stale tabs and warns before ending the last pane", async () => {
+    mocks.request.mockResolvedValue(initial);
+    const actions = props();
+    const settings = { ...prefix_settings, document: { ...prefix_settings.document,
+      prefix: { key: "Ctrl+B", bindings: [{ command_id: "pane.terminate", key: "K" }] },
+    } };
+    const mounted = render(<PickerSurface {...actions} prefix_settings={settings} selected_session_key="other" />);
+    const input = screen.getByLabelText("Terminal input");
+    await waitFor(() => expect(mocks.request).toHaveBeenCalledOnce());
+    const k = { key: "k", code: "KeyK" };
+    fireEvent.keyDown(input, prefix);
+    fireEvent.keyDown(input, k);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    mounted.rerender(<PickerSurface {...actions} prefix_settings={settings} />);
+    fireEvent.keyDown(input, prefix);
+    fireEvent.keyDown(input, x);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.keyDown(input, prefix);
+    fireEvent.keyDown(input, k);
+    expect(confirmation().textContent).toContain("ends the session for everyone");
+    fireEvent.keyDown(confirmation(), { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect(kills()).toEqual([]);
+    expect(actions.onInput).not.toHaveBeenCalled();
+  });
 
   it("warns about the only pane, defaults to Cancel and restores input on Escape", async () => {
     mocks.request.mockResolvedValue(initial);
@@ -272,6 +341,7 @@ describe("pane termination", () => {
     await waitFor(() => expect(paneAction("Terminate pane…").disabled).toBe(false));
     terminate();
     expect(confirmation().textContent).toContain("Pane 2 of 2");
+    expect(confirmation().querySelector('.session-action-identity rect[fill="currentColor"]')?.getAttribute("x")).toBe("12");
     expect(confirmation().textContent).toContain("Other panes keep running");
     expect(kills()).toEqual([]);
     const button = screen.getByRole("button", { name: "Terminate pane" });

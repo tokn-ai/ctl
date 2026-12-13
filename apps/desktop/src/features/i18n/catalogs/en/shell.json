@@ -325,6 +325,7 @@
   "prefix_action.pane.move_up": "Move pane up",
   "prefix_action.pane.move_down": "Move pane down",
   "prefix_action.pane.promote": "Move pane to new session",
+  "prefix_action.pane.terminate": "Terminate pane…",
   "prefix_action.tab.next": "Next session tab",
   "prefix_action.tab.previous": "Previous session tab",
   "prefix_action.tab.last_used": "Last used tab",

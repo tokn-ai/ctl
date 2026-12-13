@@ -71,7 +71,7 @@ describe("terminal language changes", () => {
 });
 
 describe("terminal exit acknowledgement", () => {
-  it("retains the renderer, blocks PTY input, and consumes the dismissal key", () => {
+  it("keeps the final rows clear and waits for a fresh Enter before dismissal", () => {
     const input = vi.fn(), dismiss = vi.fn(), ready = vi.fn(), parent = vi.fn();
     const props = { hasSession: true, has_cached_content: true, onInput: input, onReady: ready, on_dismiss: dismiss };
     const mounted = render(<div onKeyDown={parent}><TerminalSurface {...props} phase="attached" /></div>);
@@ -79,10 +79,20 @@ describe("terminal exit acknowledgement", () => {
     expect(mocks.dispose).not.toHaveBeenCalled();
     mocks.input?.(new Uint8Array([65]));
     expect(input).not.toHaveBeenCalled();
-    fireEvent.keyDown(screen.getByRole("button", { name: "Close" }), { key: "a" });
+    const terminal = mounted.container.querySelector(".terminal-container")!;
+    expect(screen.queryByText(/code 7/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    expect(fireEvent.keyDown(terminal, { key: "PageUp", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(terminal, { key: "Tab" })).toBe(true);
+    fireEvent.keyDown(terminal, { key: "Enter", isComposing: true });
+    parent.mockClear();
+    fireEvent.keyDown(terminal, { key: "a" });
+    fireEvent.keyDown(terminal, { key: "Enter", repeat: true });
+    fireEvent.keyDown(terminal, { key: "Enter", shiftKey: true });
+    expect(dismiss).not.toHaveBeenCalled();
+    fireEvent.keyDown(terminal, { key: "Enter" });
     expect(dismiss).toHaveBeenCalledOnce();
     expect(parent).not.toHaveBeenCalled();
-    expect(screen.getByRole("status").textContent).toContain("code 7");
   });
   it("does not treat a reconnecting transport as an exited session", () => {
     const dismiss = vi.fn();
@@ -234,9 +244,9 @@ describe("disconnected terminal recovery", () => {
 
   it("leaves ended and empty terminals outside connection recovery", () => {
     const dismiss = vi.fn();
-    const { props, interaction, reconnect, rerender } = offline({ phase: "ended", ended_message: "Terminal exited", on_dismiss: dismiss });
+    const { props, terminal_input, interaction, reconnect, rerender } = offline({ phase: "ended", ended_message: "Terminal exited", on_dismiss: dismiss });
     expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
-    fireEvent.keyDown(screen.getByRole("button", { name: "Close" }), { key: "a" });
+    fireEvent.keyDown(terminal_input, { key: "Enter" });
     expect(dismiss).toHaveBeenCalledOnce();
     rerender(<TerminalSurface {...props} phase="error" hasSession={false} ended_message={null} />);
     expect(screen.queryByRole("status")).toBeNull();

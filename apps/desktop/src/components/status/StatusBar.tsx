@@ -125,7 +125,7 @@ export function StatusBar({
         {folder_copy_result && t(folder_messages[folder_copy_result])}
       </span>
       <div className="status-alerts" role="status">
-        {groups?.alerts.map((item) => <span key={item.key} className={`status-item status-tone-${item.tone}`} title={item.title}>{item.label.toLocaleLowerCase(locale)}</span>)}
+        {groups?.alerts.map((item) => <span key={item.key} data-alert={item.key} className={`status-item status-tone-${item.tone}`} title={item.title}>{item.label.toLocaleLowerCase(locale)}</span>)}
       </div>
       <TerminalStatistics session={show_terminal ? state.session : null} inert={inert} on_resume={on_resume} />
       {children}

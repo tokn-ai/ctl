@@ -53,7 +53,7 @@ vi.mock("../../features/attachment/useAttachment", () => ({
 vi.mock("./TerminalSurface", async () => {
   const { useEffect } = await import("react");
   const renderer = secondary_renderer;
-  return { TerminalSurface: ({ onReady, onInput, ended_message, on_dismiss, phase, on_reconnect }: { onReady(renderer: unknown): void; onInput(data: Uint8Array): void; ended_message?: string | null; on_dismiss?(): void; phase: string; on_reconnect?(): Promise<void> | void }) => {
+  return { TerminalSurface: ({ onReady, onInput, ended_message, phase, on_reconnect }: { onReady(renderer: unknown): void; onInput(data: Uint8Array): void; ended_message?: string | null; phase: string; on_reconnect?(): Promise<void> | void }) => {
     useEffect(() => {
       mocks.mount();
       mocks.mounted_inputs.push(onInput);
@@ -61,8 +61,7 @@ vi.mock("./TerminalSurface", async () => {
       return () => { mocks.unmount(); onReady(null); };
     }, []);
     return <div data-testid="terminal-surface" className="terminal-container"><textarea aria-label="Terminal input" />
-      {ended_message && <button onClick={on_dismiss}>Dismiss ended pane</button>}
-      {on_reconnect && ["disconnected", "error", "retry_wait"].includes(phase) && <div className="session-banner"><button onClick={on_reconnect}>Reconnect terminal</button></div>}
+      {!ended_message && on_reconnect && ["disconnected", "error", "retry_wait"].includes(phase) && <div className="session-banner"><button onClick={on_reconnect}>Reconnect terminal</button></div>}
     </div>;
   } };
 });
@@ -1306,7 +1305,8 @@ describe("session compositor", () => {
     result.rerender(<SessionViewSurface {...active} input_request={denied} />);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Input in use. Request input" }).disabled).toBe(false);
     result.rerender(<SessionViewSurface {...active} phase="ended" />);
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Take input" }).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Take input" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
 
     const split_state = { ...initialAttachmentState(), phase: "attached" as const };
     mocks.attachment_state = { ...split_state, input_lease_request: pending };
@@ -1775,13 +1775,20 @@ describe("session compositor", () => {
     expect(mocks.unmount).not.toHaveBeenCalled();
   });
 
-  it("bounds a missing session's fallback canvas and dismisses without a network request", async () => {
-    const actions = { ...props(), on_dismiss: vi.fn() };
+  it.each([
+    { source: "known terminal", missing: session },
+    { source: "saved session without a terminal ID", missing: { ...session, view_id: undefined, terminal_id: undefined } },
+  ])("bounds a missing session's fallback canvas and dismisses without a network request ($source)", ({ missing }) => {
+    const actions = { ...props(), session: missing, on_dismiss: vi.fn() };
     render(<SessionViewSurface {...actions} phase="disconnected" ended_message="Session no longer exists" />);
     const canvas = screen.getByLabelText("Terminal input").closest(".view-panes") as HTMLElement;
     expect(canvas.style.width).toBe("640px");
     expect(canvas.style.height).toBe("384px");
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss ended pane" }));
+    const close = screen.getByRole("button", { name: "Close" });
+    const controls = close.closest<HTMLElement>(".view-controls")!;
+    expect(canvas.contains(controls)).toBe(false);
+    expect(within(controls).getByRole("status").textContent).toBe("Session no longer exists");
+    fireEvent.click(close);
     expect(actions.on_dismiss).toHaveBeenCalledOnce();
     expect(mocks.request).not.toHaveBeenCalled();
   });
@@ -1905,6 +1912,49 @@ describe("session compositor", () => {
     expect(mocks.unmount).not.toHaveBeenCalled();
   });
 
+  it("shows the exit reason and Close only when the ended split has focus", async () => {
+    mocks.request.mockResolvedValueOnce(split).mockResolvedValue({ ...initial, revision: "2" });
+    const renderer = {
+      ...secondary_renderer, setViewport: vi.fn(), observeCellDimensions: () => () => {},
+      liveCursorRect: () => new DOMRect(-100, 80, 8, 16),
+    } as unknown as XtermRenderer;
+    const actions = { ...props(), input_owned: true, on_dismiss: vi.fn(), renderer };
+    const mounted = render(<SessionViewSurface {...actions} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [primary, secondary] = screen.getAllByLabelText("Terminal input");
+    act(() => secondary.focus());
+    mocks.attachment_state = {
+      ...initialAttachmentState(), session: { ...session, terminal_id: "b" },
+      phase: "ended", message: { id: "attachment.exit_code", values: { code: 17 } },
+    };
+    mounted.rerender(<SessionViewSurface {...actions} />);
+    const controls = within(mounted.container.querySelector<HTMLElement>(".view-controls")!);
+    const reason = controls.getByRole("status");
+    expect(reason.textContent).toBe("Exit code 17");
+    expect(reason.title).toBe("Session ended with exit code 17.");
+    expect(controls.getByRole("button", { name: "Close" }).getAttribute("aria-keyshortcuts")).toBe("Enter");
+    expect(controls.queryByRole("button", { name: /^(Take|Release) input$/ })).toBeNull();
+
+    act(() => primary.focus());
+    expect(controls.queryByRole("button", { name: "Close" })).toBeNull();
+    expect(controls.queryByRole("status")).toBeNull();
+    expect(controls.getByRole<HTMLButtonElement>("button", { name: "Release input" }).disabled).toBe(false);
+    expect(mocks.unmount).not.toHaveBeenCalled();
+
+    act(() => secondary.focus());
+    expect(controls.getByRole("status").textContent).toBe("Exit code 17");
+    const viewport = primary.closest<HTMLElement>(".view-viewport")!;
+    Object.defineProperties(viewport, { clientWidth: { value: 400 }, clientHeight: { value: 420 } });
+    viewport.scrollLeft = 100;
+    primary.closest<HTMLElement>(".view-pane")!.getBoundingClientRect = () => new DOMRect(-100, 0, 640, 384);
+    fireEvent.click(controls.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.getByLabelText("Terminal input")).toBe(primary));
+    await waitFor(() => expect(document.activeElement).toBe(primary));
+    expect(viewport.scrollLeft).toBeLessThan(100);
+    expect(actions.on_dismiss).not.toHaveBeenCalled();
+    expect(actions.on_select_terminal).not.toHaveBeenCalled();
+  });
+
   it("retains the ended pane until dismissed, then transfers the survivor", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mocks.request.mockResolvedValueOnce(split).mockResolvedValue({ ...initial, layout: { kind: "terminal", terminal_id: "b" }, panes: [{ terminal_id: "b", left: 0, top: 0, columns: 80, rows: 24 }], terminals: [terminal("b")] });
@@ -1917,9 +1967,9 @@ describe("session compositor", () => {
     await act(async () => { vi.advanceTimersByTime(2000); });
     expect(mocks.detach).not.toHaveBeenCalled();
     expect(screen.getAllByTestId("terminal-surface")).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: "Dismiss ended pane" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
     mounted.rerender(<SessionViewSurface {...actions} phase="ended" />);
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Dismiss ended pane" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Close" })); });
     expect(mocks.detach).toHaveBeenCalled();
     expect(actions.on_select_terminal).not.toHaveBeenCalled();
     await act(async () => { finish_detach(); });
@@ -1931,7 +1981,7 @@ describe("session compositor", () => {
     const actions = props();
     render(<SessionViewSurface {...actions} phase="ended" />);
     expect(actions.on_select_terminal).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss ended pane" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(actions.on_select_terminal).toHaveBeenCalledWith(expect.objectContaining({ session_id: "root", terminal_id: "b" })));
   });
   it("routes prefix input and split commands to the focused pane without remounting", async () => {

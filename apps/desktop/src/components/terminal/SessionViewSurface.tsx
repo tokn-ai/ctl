@@ -54,10 +54,21 @@ const focus_directions = [
   { id: COMMAND_IDS.focusPaneDown, direction: "down" },
 ] as const;
 
-function focusPaneInput(pane: HTMLElement | undefined, { resume = true, reveal = false } = {}) {
+function focusPaneInput(pane: HTMLElement | undefined, { resume = true, reveal = false, renderer }: {
+  resume?: boolean;
+  reveal?: boolean;
+  renderer?: XtermRenderer | null;
+} = {}) {
   if (!pane?.isConnected || pane.closest("[hidden], [inert]") || pane.style.visibility === "hidden") return;
-  if (reveal) pane.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   const find = resume ? pane.querySelector<HTMLInputElement>(".terminal-find-bar input") : null;
+  if (reveal) {
+    // An expanded split can span both edges of the viewport. In that case
+    // scrollIntoView(nearest) leaves the cursor off screen.
+    const viewport = pane.closest<HTMLElement>(".view-viewport");
+    const cursor = !find && renderer?.liveCursorRect();
+    if (viewport && cursor) revealPaneOutput(viewport, pane, cursor);
+    else pane.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }
   const input = Array.from(pane.querySelectorAll<HTMLTextAreaElement>("textarea:not(:disabled)"))
     .find((element) => !element.closest("[hidden], [inert]"));
   const target = find ?? input ?? pane.querySelector<HTMLElement>(".session-banner button:not(:disabled)") ?? pane;
@@ -262,6 +273,7 @@ export function SessionViewSurface({
 
   async function dismissPane(id: string | null | undefined) {
     if (!session) return;
+    const source = document.activeElement;
     if ((!view_ref.current && surface.phase !== "ended") || view_ref.current?.terminals.every((terminal) => ended_ref.current.has(terminal.terminal_id) || (terminal.terminal_id === session.terminal_id && primary_ended.current))) {
       surface.on_dismiss?.();
       return;
@@ -275,6 +287,8 @@ export function SessionViewSurface({
         const first = next.terminals[0];
         await pane_detachers.current.get(first.terminal_id)?.();
         await select_ref.current({ ...session, ...first, name: session.name, view_id: next.view_id });
+      } else if (focused === id && !next.panes.some((pane) => pane.terminal_id === id)) {
+        schedulePaneFocus(next.zoomed_terminal_id ?? next.panes[0]?.terminal_id, source);
       }
     } catch (failure) {
       if (errorCode(failure) === "session_not_found") surface.on_dismiss?.();
@@ -323,7 +337,10 @@ export function SessionViewSurface({
     : null;
   const active_zoom = panes.some((pane) => pane.terminal_id === current_view?.zoomed_terminal_id) ? current_view!.zoomed_terminal_id : null;
   const focused = active_zoom ?? focused_id ?? panes[0]?.terminal_id ?? primary_id;
-  const active_renderer = focused === primary_id ? renderer : focused ? pane_renderers.get(paneKey(key, focused)) : undefined;
+  function paneRenderer(id: string | null | undefined) {
+    return id === primary_id ? renderer : id ? pane_renderers.get(paneKey(key, id)) : undefined;
+  }
+  const active_renderer = paneRenderer(focused);
   const active_renderer_ref = useRef(active_renderer);
   active_renderer_ref.current = active_renderer;
   const can_find = pane_visible && !!active_renderer && !!session && selected_key === key;
@@ -420,7 +437,7 @@ export function SessionViewSurface({
         return;
       }
       setFocusedId(terminal_id ?? null);
-      focusPaneInput(pane, { resume, reveal: true });
+      focusPaneInput(pane, { resume, reveal: true, renderer: terminal_id === focused ? undefined : paneRenderer(terminal_id) });
     });
     return () => cancelAnimationFrame(frame);
   }, [active_zoom, connected, current_view, focus_request, focused, input_enabled, key, observed_view, primary_id, selected_key, takeover_id]);
@@ -522,7 +539,7 @@ export function SessionViewSurface({
       focus_frame.current = null;
       if (focusMovedFrom(source)) return;
       if (view_ref.current?.view_id !== current_view?.view_id || pane !== pane_elements.current.get(terminal_id)) return;
-      focusPaneInput(pane, { reveal: terminal_id !== focused });
+      focusPaneInput(pane, { reveal: terminal_id !== focused, renderer: paneRenderer(terminal_id) });
     });
   }
   const focus_previous = useRef<() => void>(() => {});
@@ -732,10 +749,16 @@ export function SessionViewSurface({
     />;
   }
 
+  const primary_exit = surface.ended_message ?? (surface.phase === "ended" ? t("pane.exited")
+    : surface.phase !== "attached" && ended_ids.has(primary_id ?? "") ? t("pane.missing") : null);
+  const dismiss_primary = () => void dismissPane(primary_id);
+  const primary_control = primary_exit
+    ? <PaneExit reason={primary_exit} on_dismiss={dismiss_primary} />
+    : <InputLeaseButton live={surface.phase === "attached"} owned={input_owned} request={input_request} feedback={input_feedback} on_toggle={on_toggle_input} />;
   const pane_controls = (
     <div className="view-controls" ref={setControlsHost}>
-      {primary_id && focused === primary_id && controls(primary_id, shell_state,
-        <InputLeaseButton live={surface.phase === "attached" && !surface.ended_message} owned={input_owned} request={input_request} feedback={input_feedback} on_toggle={on_toggle_input} />)}
+      {primary_id && focused === primary_id && controls(primary_id, shell_state, primary_control)}
+      {!primary_id && primary_exit && primary_control}
     </div>
   );
 
@@ -778,8 +801,7 @@ export function SessionViewSurface({
       }} onFocusCapture={() => setFocusedId(primary_id ?? null)} style={{ ...paneStyle(primary_rect), ...(takeover_id ? { visibility: "hidden" } : {}) }}>
         <TerminalSurface {...surface} file_context={session ? { target: session.target, cwd: shell_state?.cwd ?? null } : undefined}
           interaction_enabled={primary_input.current.enabled} input_owned={input_owned} onInput={handlePrimaryInput}
-          ended_message={surface.ended_message ?? (surface.phase === "ended" ? t("pane.exited") : surface.phase !== "attached" && ended_ids.has(primary_id ?? "") ? t("pane.missing") : null)}
-          on_dismiss={() => void dismissPane(primary_id)} />
+          ended_message={primary_exit} on_dismiss={dismiss_primary} />
         {focused === primary_id && pane_overlays}
       </div>
       {[...rendered_views].flatMap(([owner_key, cached]) => {
@@ -818,6 +840,21 @@ export function SessionViewSurface({
     </div>
     </div>
   </div>;
+}
+
+function PaneExit({ reason, on_dismiss }: { reason: DisplayText; on_dismiss(): void }) {
+  const { t, formatText } = useLocale();
+  const detail = formatText(reason);
+  const code = typeof reason === "object" && reason.id === "attachment.exit_code" ? reason.values?.code : null;
+  const hint = t("session.close_ended");
+  return <>
+    <span className="pane-exit-reason" role="status" title={detail} data-success={code === 0 || undefined}>
+      {typeof code === "number" ? t("pane.exit_code", { code }) : detail}
+    </span>
+    <button type="button" className="pane-exit-close" title={hint} aria-keyshortcuts="Enter" onClick={on_dismiss}>
+      {t("session.close")}<span aria-hidden="true">↵</span>
+    </button>
+  </>;
 }
 
 function InputLeaseButton({ live, owned = false, request, feedback, on_toggle }: {
@@ -915,8 +952,9 @@ function AdditionalTerminal({
     };
   }, [renderer, key, detach_registry, input_registry, toggle_registry, handleInput]);
   return <>
-    {render_controls(attachment.state.shell_state,
-      <InputLeaseButton live={attachment.state.phase === "attached" && !ended_message}
+    {render_controls(attachment.state.shell_state, ended_message
+      ? <PaneExit reason={ended_message} on_dismiss={on_dismiss} />
+      : <InputLeaseButton live={attachment.state.phase === "attached"}
         owned={attachment.state.input_lease.owned_by_client}
         request={attachment.state.input_lease_request}
         feedback={attachment.state.message_kind === "input" ? attachment.state.message : null}

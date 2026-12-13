@@ -204,10 +204,12 @@ export function TerminalSurface({
         }
       }
       if (ended_message) {
-        if (!on_dismiss || ["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
+        if (event.ctrlKey || event.altKey || event.metaKey || (event.key !== "Enter" && event.key.length !== 1)) return;
         event.preventDefault();
         event.stopPropagation();
-        on_dismiss();
+        if (event.key === "Enter" && !event.repeat && !event.shiftKey && interaction_enabled && !inactivePane(event.target)) {
+          on_dismiss?.();
+        }
         return;
       }
       if (!disconnected || !interaction_enabled || event.metaKey || event.ctrlKey || event.altKey || !(event.target instanceof Node) ||
@@ -219,10 +221,6 @@ export function TerminalSurface({
       event.stopPropagation();
       if (can_reconnect && !event.repeat) requestReconnect(on_reconnect_interaction);
     }}>
-      {ended_message && <div className="pane-message" role="status">
-        {t("session.close_ended", { reason: ended_message })}
-        <button type="button" onClick={on_dismiss}>{t("session.close")}</button>
-      </div>}
       <div className="terminal-scroll-region">
         <div ref={containerRef} className="terminal-container"
           onBlurCapture={() => { if (blocked) setBlocked(null); }}

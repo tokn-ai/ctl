@@ -18,8 +18,7 @@
 .pane-overlays[data-avoid="top"] { justify-content: flex-end; }
 .pane-overlays[data-avoid] .terminal-latest-output { margin-block-start: 0; }
 .view-pane .terminal-scroll-region { padding: 0; overflow: hidden; }
-.view-controls { flex-shrink: 0; }
-.pane-message { position: absolute; top: 0; left: 0; right: 0; z-index: 2; padding: 4px; background: var(--surface-2, #222); }
+.view-controls { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 
 /* Paint outside the cells, then clip at the canvas edge. Only the side
    of each divider next to the focused pane gets a marker. */

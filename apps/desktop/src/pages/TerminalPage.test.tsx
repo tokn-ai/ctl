@@ -186,9 +186,9 @@ vi.mock("../features/attachment/useSessionAttachments", () => ({
 }));
 vi.mock("../components/terminal/TerminalSurface", async () => {
   const { SessionConnectionBanner } = await import("../components/terminal/SessionBanner");
-  return { TerminalSurface: ({ ended_message, on_dismiss, onInput, phase, hasSession, connection_state, reconnect_error, on_reconnect, reconnect_available = true, interaction_enabled = true, retry_paused = false }: ComponentProps<typeof import("../components/terminal/TerminalSurface").TerminalSurface>) => {
+  return { TerminalSurface: ({ ended_message, onInput, phase, hasSession, connection_state, reconnect_error, on_reconnect, reconnect_available = true, interaction_enabled = true, retry_paused = false }: ComponentProps<typeof import("../components/terminal/TerminalSurface").TerminalSurface>) => {
     terminalSurface.on_input = onInput;
-    return <div>Terminal renderer{ended_message && <button onClick={on_dismiss}>Dismiss ended session</button>}
+    return <div>Terminal renderer
       {hasSession && !ended_message && ["error", "disconnected", "retry_wait", "reconnecting"].includes(phase) ? <SessionConnectionBanner
         state={{ session: connection_state?.session ?? null, error_code: connection_state?.error_code ?? null, phase, message: reconnect_error ?? null }}
         on_reconnect={() => { void on_reconnect?.(); }} reconnect_available={reconnect_available} interaction_enabled={interaction_enabled} retry_paused={retry_paused} /> : null}
@@ -476,6 +476,14 @@ function sidebarAction(name: string): HTMLElement {
 async function findSidebarAction(name: string): Promise<HTMLElement> {
   await waitFor(() => expect(document.querySelector("main")?.hasAttribute("inert")).toBe(false));
   return sidebarAction(name);
+}
+
+async function findPaneExitClose(reason: string) {
+  const footer = within(await screen.findByLabelText("Workspace status"));
+  const close = await footer.findByRole("button", { name: "Close" });
+  const controls = within(close.closest<HTMLElement>(".view-controls")!);
+  expect(controls.getByRole("status").textContent).toBe(reason);
+  return close;
 }
 
 async function openHostActions(host: string) {
@@ -4576,7 +4584,7 @@ describe("workspace-backed terminal page", () => {
 
     Object.assign(attachment.state, { phase: "ended", error_code: null, message: "Session exited" });
     rerender(<TerminalPage />);
-    await screen.findByRole("button", { name: "Dismiss ended session" });
+    await findPaneExitClose("Session exited");
     expect(screen.queryByRole("region", { name: "remembered" })).toBeNull();
     expect(screen.queryByRole("status", { name: "Session connection" })).toBeNull();
   });
@@ -4860,7 +4868,7 @@ describe("workspace-backed terminal page", () => {
     const restored = restoreWorkspace(snapshot().document, hostSnapshot().document, []);
     Object.assign(attachment.state, { phase: "disconnected", session: restored.sessions[0], error_code: "session_not_found", message: "Session no longer exists" });
     render(<TerminalPage />);
-    const dismiss = await screen.findByRole("button", { name: "Dismiss ended session" });
+    const dismiss = await findPaneExitClose("Session no longer exists");
     expect(screen.queryByRole("region", { name: "Open a terminal" })).toBeNull();
     fireEvent.click(dismiss);
     await waitFor(() => expect(api.sessionCache).toHaveBeenCalledWith(expect.objectContaining({ kind: "archive", session_id: "known-id", reason: "Session no longer exists" })));
@@ -4873,7 +4881,7 @@ describe("workspace-backed terminal page", () => {
     Object.assign(attachment.state, { phase: "disconnected", session: restored.sessions[0], error_code: "session_not_found", message: "Session no longer exists" });
     api.sessionCache.mockRejectedValueOnce(new Error("Local disk is full"));
     render(<TerminalPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Dismiss ended session" }));
+    fireEvent.click(await findPaneExitClose("Session no longer exists"));
     await screen.findByText("Local disk is full");
     expect(screen.getByRole("button", { name: "~/work — remembered" })).toBeTruthy();
     expect(attachment.detach).not.toHaveBeenCalled();

@@ -103,6 +103,29 @@
   color: var(--warning);
 }
 
+/* The focused pane supplies a more specific exit reason beside Close. */
+.status-bar:has(.pane-exit-reason) [data-alert="connection"] {
+  display: none;
+}
+
+.pane-exit-reason {
+  max-width: min(28vw, 260px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--warning);
+  line-height: 1.4;
+}
+
+.pane-exit-reason[data-success],
+.status-bar .pane-exit-close {
+  color: var(--text);
+}
+
+.pane-exit-close span {
+  color: var(--muted);
+}
+
 .status-context {
   container: status-context / inline-size;
   display: flex;

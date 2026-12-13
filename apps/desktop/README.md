@@ -823,6 +823,8 @@ selection. Splits made by another client leave your focus alone.
 Select terminal text and press **⌘C** on macOS or **Ctrl+Shift+C** on
 Linux and Windows. You can copy from read-only panes and keep copying
 after a process exits. **Ctrl+C** still interrupts a running command.
+After exit, the footer shows the reason for the focused pane. Scroll and
+select its final output, then press **Enter** or choose **Close** in the footer.
 Pasting into a read-only pane leaves the selection and scroll position intact.
 Click **Read only** to request input control, then paste again. The app
 does not queue a blocked paste. Popovers close on

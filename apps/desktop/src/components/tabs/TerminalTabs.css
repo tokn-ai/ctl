@@ -236,20 +236,37 @@
   scroll-snap-align: start;
 }
 
-/* Reclaim 8px of spacing while keeping the label and close target intact.
-   The query measures the tab inside its two 1px borders. */
-@container tab-content (width < 146px) {
+/* Let the host and status use the space under the icon before short names
+   start clipping. Leave the close button and shortcut target intact. */
+@container tab-content (width < 166px) {
   .terminal-tab-select {
-    gap: 4px;
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    align-content: center;
+    gap: 0 4px;
     padding-inline: 5px 2px;
+  }
+
+  .terminal-tab-copy {
+    display: contents;
+  }
+
+  .terminal-tab-detail {
+    grid-column: 1 / -1;
+    gap: 2px;
   }
 }
 
 /* A live tab has room for the folder even when the command no longer fits.
    Saved tabs need the second line for their host and attachment state. */
 @container tab-content (width < 202px) {
+  .terminal-tab-detail:has(.terminal-tab-status) .terminal-tab-host {
+    flex: 1 0 38%;
+    max-width: max-content;
+  }
+
   .terminal-tab-status {
-    max-width: 68%;
+    flex-shrink: 1;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -261,7 +278,7 @@
   }
 }
 
-@container tab-content (width < 132px) {
+@container tab-content (width < 112px) {
   .terminal-tab-path-separator,
   .terminal-tab-path {
     display: none;

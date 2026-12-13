@@ -217,14 +217,26 @@ export function TerminalSurface({
           suppressPaneKeyRepeats(event);
           on_dismiss();
         } else if (!event.shiftKey || event.key === "PageUp" || event.key === "PageDown") {
-          renderer_ref.current?.scrollRetainedOutput(event.key);
+          renderer_ref.current?.scrollOutput(event.key);
         }
         return;
       }
-      if (!disconnected || !interaction_enabled || event.metaKey || event.ctrlKey || event.altKey || !(event.target instanceof Node) ||
-        !containerRef.current?.contains(event.target)) return;
+      const read_only = hasSession && phase === "attached" && !input_owned;
+      if ((!read_only && !disconnected) || event.metaKey || event.ctrlKey || event.altKey ||
+        !(event.target instanceof Node) || !containerRef.current?.contains(event.target)) return;
+      const scroll = !event.shiftKey && ["ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key);
+      if (read_only) {
+        if (!scroll) return;
+        // xterm would clear the selection and jump to the prompt before the
+        // attachment drops the keystroke for lack of an input lease.
+        event.preventDefault();
+        event.stopPropagation();
+        if (interaction_enabled && !inactivePane(event.target)) renderer_ref.current?.scrollOutput(event.key);
+        return;
+      }
+      if (!interaction_enabled) return;
       const typing = event.key.length === 1;
-      const navigation = !event.shiftKey && ["Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(event.key);
+      const navigation = scroll || (!event.shiftKey && ["Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowLeft", "ArrowRight"].includes(event.key));
       if (!typing && !navigation) return;
       event.preventDefault();
       event.stopPropagation();

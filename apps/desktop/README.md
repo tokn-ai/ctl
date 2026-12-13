@@ -911,11 +911,12 @@ With the default prefix, press **Ctrl+B**
 then **!**. The original tab stays open on a remaining pane. If you switch
 tabs or focus another control while waiting, your newer choice wins.
 Select terminal text and press **⌘C** on macOS or **Ctrl+Shift+C** on
-Linux and Windows. You can copy from read-only panes and keep copying
-after a process exits. **Ctrl+C** still interrupts a running command.
+Linux and Windows. In read-only panes and after a process exits, use
+**↑**, **↓**, **Page Up**, **Page Down**, **Home**, and **End** to scroll
+without clearing the selection. You can still copy text. In a writable
+pane these keys go to the shell and **Ctrl+C** interrupts a running command.
 After exit, a hollow dot and the exit reason identify the focused pane.
-Click its last known folder in the footer to copy the path. Read the final
-output with **↑**, **↓**, **Page Up**, **Page Down**, **Home**, and **End**.
+Click its last known folder in the footer to copy the path.
 Press **Enter** or choose **Close** in the footer when you're done.
 Pasting into a read-only pane leaves the selection and scroll position intact.
 Click **Read only** or choose **Take input** in the command palette. Focus

@@ -151,7 +151,7 @@ export class XtermRenderer {
   historyBytes(): number | null { return this.active?.presenter.historyBytes() ?? null; }
   hasContent(): boolean { return this.active?.presenter.hasContent() ?? false; }
   isFocused(): boolean { return this.active?.container.contains(document.activeElement) ?? false; }
-  scrollRetainedOutput(key: string): boolean {
+  scrollOutput(key: string): boolean {
     const terminal = this.active && this.adapters.get(this.active.container);
     if (!terminal) return false;
     switch (key) {

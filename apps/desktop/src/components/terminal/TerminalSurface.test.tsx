@@ -32,7 +32,7 @@ vi.mock("../../features/terminal/XtermRenderer", () => ({ XtermRenderer: class {
   setLocale() {}
   setFontSize() {}
   copySelection = mocks.copy_selection;
-  scrollRetainedOutput = mocks.scroll;
+  scrollOutput = mocks.scroll;
   dispose = mocks.dispose;
 } }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
@@ -207,6 +207,7 @@ describe("disconnected terminal recovery", () => {
 
   it.each([
     { key: "a" }, { key: "A", shiftKey: true }, { key: "Enter" }, { key: "ArrowUp" }, { key: "Backspace" },
+    { key: "PageDown" }, { key: "Home" },
   ])("consumes $key to request quiet recovery without forwarding the key", async (key) => {
     const { terminal_input, interaction, reconnect, parent, input } = offline();
     const terminal_key = vi.fn();
@@ -216,6 +217,7 @@ describe("disconnected terminal recovery", () => {
     expect(allowed).toBe(false);
     expect(interaction).toHaveBeenCalledOnce();
     expect(reconnect).not.toHaveBeenCalled();
+    expect(mocks.scroll).not.toHaveBeenCalled();
     expect(terminal_key).not.toHaveBeenCalled();
     expect(parent).not.toHaveBeenCalled();
     mocks.input?.(new Uint8Array([65]));
@@ -308,20 +310,66 @@ describe("disconnected terminal recovery", () => {
   });
 });
 
-describe("terminal copy shortcuts", () => {
+describe("terminal keyboard navigation and copy shortcuts", () => {
   const copy = { key: "C", code: "KeyC", ctrlKey: true, shiftKey: true };
   function pane(platform: string, overrides: Partial<ComponentProps<typeof TerminalSurface>> = {}) {
     vi.stubGlobal("navigator", { platform });
     const dismiss = vi.fn(), reconnect = vi.fn(), onInput = vi.fn();
-    const mounted = render(<TerminalSurface phase="attached" hasSession has_cached_content input_owned={false}
-      onReady={vi.fn()} onInput={onInput} on_reconnect_interaction={reconnect} on_dismiss={dismiss} {...overrides} />);
+    const props = {
+      phase: "attached" as const, hasSession: true, has_cached_content: true, input_owned: false,
+      onReady: vi.fn(), onInput, on_reconnect_interaction: reconnect, on_dismiss: dismiss, ...overrides,
+    };
+    const mounted = render(<TerminalSurface {...props} />);
     const input = document.createElement("textarea");
     mounted.container.querySelector(".terminal-container")!.append(input);
     input.focus();
     const native = vi.fn();
     input.addEventListener("keydown", native);
-    return { input, native, dismiss, reconnect, onInput };
+    return { input, native, dismiss, reconnect, onInput, props, rerender: mounted.rerender };
   }
+
+  it("scrolls a read-only terminal locally until the user gains input", () => {
+    const { input, native, dismiss, reconnect, onInput, props, rerender } = pane("MacIntel");
+    const keys = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"];
+    for (const key of keys) expect(fireEvent.keyDown(input, { key })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: "ArrowUp", repeat: true })).toBe(false);
+    expect(mocks.scroll.mock.calls).toEqual([...keys, "ArrowUp"].map(key => [key]));
+    expect(native).not.toHaveBeenCalled();
+    expect(onInput).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(reconnect).not.toHaveBeenCalled();
+
+    rerender(<TerminalSurface {...props} input_owned />);
+    expect(document.activeElement).toBe(input);
+    expect(mocks.dispose).not.toHaveBeenCalled();
+    for (const key of keys) expect(fireEvent.keyDown(input, { key })).toBe(true);
+    expect(native).toHaveBeenCalledTimes(keys.length);
+    expect(mocks.scroll).toHaveBeenCalledTimes(keys.length + 1);
+  });
+
+  it("leaves modified keys, composition and unrelated keys alone in a read-only terminal", () => {
+    const { input, native } = pane("Linux");
+    const keys = [
+      { key: "PageUp", shiftKey: true }, { key: "Home", ctrlKey: true },
+      { key: "ArrowDown", metaKey: true }, { key: "ArrowUp", altKey: true },
+      { key: "End", isComposing: true }, { key: "ArrowUp", keyCode: 229 },
+      { key: "Enter" }, { key: "Tab" }, { key: "ArrowLeft" }, { key: "x" },
+    ];
+    for (const key of keys) expect(fireEvent.keyDown(input, key)).toBe(true);
+    expect(native).toHaveBeenCalledTimes(keys.length);
+    expect(mocks.scroll).not.toHaveBeenCalled();
+  });
+
+  it("keeps hidden or disabled read-only terminals still", () => {
+    const { input, native, props, rerender } = pane("Linux");
+    input.parentElement!.hidden = true;
+    expect(fireEvent.keyDown(input, { key: "Home" })).toBe(false);
+    input.parentElement!.hidden = false;
+    rerender(<TerminalSurface {...props} interaction_enabled={false} />);
+    expect(fireEvent.keyDown(input, { key: "End" })).toBe(false);
+    expect(native).not.toHaveBeenCalled();
+    expect(mocks.scroll).not.toHaveBeenCalled();
+  });
 
   it.each(["Linux", "Win32"])("copies once in a read-only %s pane and leaves Ctrl+C to the shell", (platform) => {
     const { input, native } = pane(platform);

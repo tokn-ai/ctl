@@ -141,7 +141,7 @@ describe("retained terminal content", () => {
       ["ArrowUp", 7], ["PageUp", 4], ["Home", 0], ["ArrowUp", 0],
       ["ArrowDown", 1], ["PageDown", 4], ["End", 8], ["ArrowDown", 8],
     ] as const) {
-      expect(renderer.scrollRetainedOutput(key)).toBe(true);
+      expect(renderer.scrollOutput(key)).toBe(true);
       expect(terminal.buffer.active.viewportY).toBe(row);
       expect(terminal.getSelection()).toBe("line 8");
     }
@@ -150,10 +150,10 @@ describe("retained terminal content", () => {
 
   it("declines unrelated keys and scrolling without an active adapter", async () => {
     await renderer.write(encoder.encode("first\r\nsecond\r\nthird"), "1", "0");
-    expect(renderer.scrollRetainedOutput("Enter")).toBe(false);
+    expect(renderer.scrollOutput("Enter")).toBe(false);
     expect(activeTerminal().buffer.active.viewportY).toBe(1);
     renderer.dispose();
-    expect(renderer.scrollRetainedOutput("Home")).toBe(false);
+    expect(renderer.scrollOutput("Home")).toBe(false);
     expect(on_input).not.toHaveBeenCalled();
   });
 

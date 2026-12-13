@@ -73,7 +73,7 @@
   display: flex;
   /* A command changing in one tab must not move the other tabs' close buttons. */
   flex: 0 1 248px;
-  min-width: clamp(104px, 100%, 148px);
+  min-width: clamp(104px, 100%, 140px);
   max-width: min(248px, 100%);
   align-items: stretch;
   color: var(--muted);
@@ -232,9 +232,9 @@
   flex-basis: 32%;
 }
 
-/* Measure the space before the arrows take their share, so showing those
-   controls cannot change whether two minimum-width tabs fit. */
-@container tab-viewport (width < 299px) {
+/* Measure before the arrows take their share. Two 140px tabs and a 3px gap
+   fit at 283px, so arrow visibility cannot change this threshold. */
+@container tab-viewport (width < 283px) {
   .terminal-tab-list[data-overflow] {
     mask-image: none;
   }
@@ -242,10 +242,14 @@
   .terminal-tab-list[data-overflow] .terminal-tab {
     flex: 0 0 100%;
   }
+}
 
+/* Reclaim 8px of spacing while keeping the label and close target intact.
+   The query measures the tab inside its two 1px borders. */
+@container tab-content (width < 146px) {
   .terminal-tab-select {
-    gap: 5px;
-    padding-inline-start: 6px;
+    gap: 4px;
+    padding-inline: 5px 2px;
   }
 }
 

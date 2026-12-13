@@ -29,6 +29,7 @@ interface SessionRowProps {
   closing: boolean;
   disconnecting: boolean;
   tab_open: boolean;
+  open_offline: boolean;
   attachment?: AttachmentViewState;
   now_ms: number;
   active_row?: RefObject<HTMLDivElement | null>;
@@ -71,6 +72,7 @@ export function SessionRow({
   closing,
   disconnecting,
   tab_open,
+  open_offline,
   attachment,
   now_ms,
   active_row,
@@ -151,7 +153,8 @@ export function SessionRow({
       });
     } else if (!ended) {
       actions.push({
-        icon: "terminal", title: t("sidebar.open_tab"), detail: t("sidebar.open_tab_hint"),
+        icon: "terminal", title: t("sidebar.open_tab"),
+        detail: t(open_offline ? "sidebar.open_tab_offline_hint" : "sidebar.open_tab_hint"),
         run: () => on_select(session),
       });
     }

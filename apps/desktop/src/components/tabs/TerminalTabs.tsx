@@ -711,7 +711,6 @@ export function TerminalTabs({
         should_follow={shouldFollow}
         data-dragging={Boolean(drag.preview) || undefined}
         onKeyDown={handleTabKeys}
-        onScroll={actions ? () => setActions(null) : undefined}
         {...drag.handlers}
       >
         {ordered_keys.map((key) => by_key.get(key)?.node)}
@@ -723,6 +722,7 @@ export function TerminalTabs({
       {actions && action_tab ? (
         <ActionMenu
           trigger={actions.trigger}
+          anchor={actions.trigger.closest<HTMLElement>(".terminal-tab")}
           label={t("tabs.session_actions", { name: action_tab.title })}
           on_close={closeActions}
           actions={tabActions(actions, action_tab)}

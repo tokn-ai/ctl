@@ -41,6 +41,30 @@ function enabledItems(menu: HTMLElement) {
     .filter(availableControl);
 }
 
+function placeMenu(element: HTMLElement, rect: DOMRect, align: "start" | "end") {
+  const width = element.offsetWidth;
+  const height = element.offsetHeight;
+  const below = rect.bottom + 4;
+  const above = rect.top - height - 4;
+  let left = align === "start" ? rect.left : rect.right - width;
+  let top = below;
+  if (below + height > window.innerHeight - 8) {
+    if (above >= 8) {
+      top = above;
+    } else {
+      // A tall menu in a short window can otherwise cover its own row.
+      const right_side = rect.right + 4;
+      const left_side = rect.left - width - 4;
+      if (right_side + width <= window.innerWidth - 8 || left_side >= 8) {
+        left = right_side + width <= window.innerWidth - 8 ? right_side : left_side;
+        top = rect.top + (rect.height - height) / 2;
+      }
+    }
+  }
+  element.style.left = `clamp(8px, ${left}px, calc(100vw - ${width + 8}px))`;
+  element.style.top = `clamp(8px, ${top}px, calc(100dvh - ${height + 8}px))`;
+}
+
 /** Keep menus on screen, including actions for the last visible row. */
 export function ActionMenu({ id, label, class_name, trigger, anchor, align = "start", initial_focus = "first", on_close, actions, children }: ActionMenuProps) {
   const menu = useRef<HTMLDivElement>(null);
@@ -59,12 +83,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
     const element = menu.current!;
     const owner = anchor ?? trigger;
     const rect = owner.getBoundingClientRect();
-    const left = align === "start" ? rect.left : rect.right - element.offsetWidth;
-    element.style.left = `clamp(8px, ${left}px, calc(100vw - ${element.offsetWidth + 8}px))`;
-    const below = rect.bottom + 4;
-    const above = rect.top - element.offsetHeight - 4;
-    const top = below + element.offsetHeight > window.innerHeight - 8 && above >= 8 ? above : below;
-    element.style.top = `clamp(8px, ${top}px, calc(100dvh - ${element.offsetHeight + 8}px))`;
+    placeMenu(element, rect, align);
     const items = enabledItems(element);
     const item = items[initial_focus === "last" ? items.length - 1 : 0];
     // Opening from ArrowUp can target the last row of a scrollable group.

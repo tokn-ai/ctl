@@ -2062,6 +2062,29 @@ describe("SessionSidebar", () => {
       expect(props.onForget).not.toHaveBeenCalled();
     });
 
+    it.each([
+      { paused: true, missing: false, alternate: true, hint: "View saved session offline" },
+      { paused: false, missing: true, alternate: false, hint: "View saved session offline" },
+      { paused: false, missing: true, alternate: true, hint: "Connect to this session" },
+      { paused: false, missing: false, alternate: false, hint: "Connect to this session" },
+    ])("explains Open tab for paused=$paused, unavailable=$missing and alternate=$alternate", ({ paused, missing, alternate, hint }) => {
+      const target = { ...remoteHost, ...(missing && { unavailable: "Missing route" }) };
+      const remote = { ...session, target };
+      const props = renderHostConnection({
+        state: "disconnected", manually_disconnected: paused, method_names: [], message: null,
+      }, {
+        sessions: [remote], targets: [target],
+        connectableHostKeys: new Set(alternate ? [targetKey(target)] : []),
+      });
+      fireEvent.click(trigger("first"));
+      const open = within(menu("first")).getByRole("menuitem", { name: "Open tab" });
+      expect(open.getAttribute("aria-description")).toBe(hint);
+      expect(open.textContent).toContain(hint);
+      fireEvent.click(open);
+      expect(props.onSelect).toHaveBeenCalledExactlyOnceWith(remote);
+      expect(props.onConnectHost).not.toHaveBeenCalled();
+    });
+
     it("offers Close tab for inactive tabs and Open tab for listed sessions", async () => {
       const user = userEvent.setup();
       const props = renderHostConnection(undefined, {
@@ -2140,6 +2163,24 @@ describe("SessionSidebar", () => {
       expect(screen.queryByRole("menu")).toBeNull();
       expect(document.activeElement).toBe(trigger("first"));
       expect(props.onSelect).not.toHaveBeenCalled();
+    });
+
+    it("places a tall menu beside the session when it would cover the row", () => {
+      vi.stubGlobal("innerWidth", 760);
+      vi.stubGlobal("innerHeight", 520);
+      renderHostConnection(undefined, { sessions: [session] });
+      const row = screen.getByRole("button", { name: "Shell — first" });
+      row.closest<HTMLElement>(".session-row")!.getBoundingClientRect = () => new DOMRect(8, 224, 230, 46);
+      const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(230);
+      const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(280);
+      try {
+        fireEvent.contextMenu(row);
+        expect(menu("first").style.left).toContain("242px");
+        expect(menu("first").style.top).toContain("107px");
+      } finally {
+        width.mockRestore();
+        height.mockRestore();
+      }
     });
 
     it("keeps a menu open for the scroll that revealed its row and closes it when the row moves", () => {

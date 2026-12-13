@@ -803,6 +803,19 @@ describe("tab reordering", () => {
     expect(document.activeElement).toBe(first_tab);
   });
 
+  it("keeps tab actions open after revealing the tab until its position changes", () => {
+    const { list, last_tab } = renderReorderable(180);
+    list.scrollLeft = 120;
+    fireEvent.keyDown(last_tab, { key: "F10", shiftKey: true });
+    const menu = screen.getByRole("menu");
+    fireEvent.scroll(list);
+    expect(screen.getByRole("menu")).toBe(menu);
+    expect(menu.contains(document.activeElement)).toBe(true);
+    list.scrollLeft = 60;
+    fireEvent.scroll(list);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
   it("reveals the whole selected shell or task and preserves manual scrolling on rerender", () => {
     const { first_tab, list, show, select } = renderReorderable(180);
     first_tab.focus();

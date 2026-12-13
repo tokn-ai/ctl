@@ -307,6 +307,8 @@ export function SessionSidebar({
                     closing={closingSessionKeys.has(identity)}
                     disconnecting={closingTabKeys.has(identity)}
                     tab_open={openTabKeys.has(identity)}
+                    open_offline={!!connection?.manually_disconnected ||
+                      (session.target.kind === "ssh" && !!session.target.unavailable && !connectableHostKeys?.has(key))}
                     attachment={attachmentStates?.get(identity)}
                     now_ms={now_ms}
                     on_select={onSelect}

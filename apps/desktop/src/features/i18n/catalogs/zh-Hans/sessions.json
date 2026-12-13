@@ -510,6 +510,7 @@
   "sidebar.session_actions": "会话操作 · {name}",
   "sidebar.open_tab": "打开标签页",
   "sidebar.open_tab_hint": "连接到此会话",
+  "sidebar.open_tab_offline_hint": "离线查看已保存的会话",
   "sidebar.tab_open": "标签页已打开",
   "sidebar.middle_click_close": "单击鼠标中键关闭标签页",
   "sidebar.remove_ended_hint": "清除此会话的保存记录",

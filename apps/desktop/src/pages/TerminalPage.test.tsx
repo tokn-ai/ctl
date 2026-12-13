@@ -936,7 +936,7 @@ describe("workspace-backed terminal page", () => {
     Object.assign(attachment.state, { phase: "attached", attachment_id: "primary", session: selected,
       layout_lease: { held: true, owned_by_client: false } });
     const release = vi.fn(async () => {});
-    const stop = registerAttachmentControl({ attachmentId: () => "alias-owner", session: () => alias,
+    const stop = registerAttachmentControl({ attachmentId: () => "alias-owner", session: () => alias, connection: () => ({ phase: "attached", error_code: null }),
       layoutOwned: () => true, layoutLease: () => ({ held: true, owned_by_client: true }), requestResizeControl: release,
       resizeWithWindow: () => false, toggleResizeWithWindow: async () => {}, enqueueViewportResize: () => {}, proposeViewportSize: () => null,
       reconnect: async () => null, reset: () => {}, setViewZoom: async () => {}, resizeDivider: async () => {}, resizePane: async () => {} });

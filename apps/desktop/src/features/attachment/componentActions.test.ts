@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ComponentSessionsReset, DividerResize, LeaseStatus, SessionSummary, SessionView, TerminalSize } from "../../lib/types";
-import { componentResetMatches, hasAttachedSibling, proposeSessionViewportSize, publishLayoutOwnerChange, publishPaneResizeResult, publishSessionView, reconnectComponentAttachments, registerAttachmentControl, requestSessionResizeControl, resetComponentAttachments, resizeSessionDivider, resizeSessionPane, resizeSessionViewport, sessionResizeControlStatus, sessionResizeWithWindow, setSessionViewZoom, suspendSessionViewportResize, toggleSessionResizeWithWindow } from "./componentActions";
+import type { AttachmentViewState, ComponentSessionsReset, DividerResize, LeaseStatus, SessionSummary, SessionView, TerminalSize } from "../../lib/types";
+import { componentResetMatches, siblingConnectionPhase, proposeSessionViewportSize, publishLayoutOwnerChange, publishPaneResizeResult, publishSessionView, reconnectComponentAttachments, registerAttachmentControl, requestSessionResizeControl, resetComponentAttachments, resizeSessionDivider, resizeSessionPane, resizeSessionViewport, sessionResizeControlStatus, sessionResizeWithWindow, setSessionViewZoom, suspendSessionViewportResize, toggleSessionResizeWithWindow } from "./componentActions";
 
 const stops: (() => void)[] = [];
 afterEach(() => { for (const stop of stops.splice(0)) stop(); });
@@ -12,6 +12,7 @@ function register(id: string, current: SessionSummary) {
   const control = {
     resizeDivider: vi.fn(async (_divider: DividerResize, _request_id: string) => {}),
     attachmentId: () => id, session: () => current,
+    connection: vi.fn((): Pick<AttachmentViewState, "phase" | "error_code"> => ({ phase: "attached", error_code: null })),
     reconnect: vi.fn(async (): Promise<string | null> => `${id}-replacement`), reset: vi.fn(),
     layoutOwned: vi.fn(() => false), layoutLease: vi.fn((): LeaseStatus | null => ({ held: false, owned_by_client: false })),
     requestResizeControl: vi.fn(async (_acquire: boolean) => {}),
@@ -30,17 +31,21 @@ describe("attached sibling panes", () => {
   const root = { ...session(), view_id: "view", terminal_id: "primary" };
   const sibling = { ...root, terminal_id: "secondary" };
 
-  it("counts a live split until the last sibling disconnects regardless of resize ownership", () => {
+  it("prefers a live pane, then a retry, then a disconnected pane until the last exit", () => {
     register("primary", root);
-    expect(hasAttachedSibling(root)).toBe(false);
+    expect(siblingConnectionPhase(root)).toBeNull();
     const second = register("second", sibling);
-    expect(hasAttachedSibling(root)).toBe(true);
+    expect(siblingConnectionPhase(root)).toBe("attached");
     const third = register("third", { ...sibling, terminal_id: "third" });
     third.layoutOwned.mockReturnValue(true);
-    second.layoutLease.mockReturnValue(null);
-    expect(hasAttachedSibling(root)).toBe(true);
-    third.layoutLease.mockReturnValue(null);
-    expect(hasAttachedSibling(root)).toBe(false);
+    second.connection.mockReturnValue({ phase: "disconnected", error_code: null });
+    expect(siblingConnectionPhase(root)).toBe("attached");
+    third.connection.mockReturnValue({ phase: "retry_wait", error_code: null });
+    expect(siblingConnectionPhase(root)).toBe("reconnecting");
+    third.connection.mockReturnValue({ phase: "ended", error_code: null });
+    expect(siblingConnectionPhase(root)).toBe("disconnected");
+    second.connection.mockReturnValue({ phase: "error", error_code: "session_not_found" });
+    expect(siblingConnectionPhase(root)).toBeNull();
   });
 
   it("requires known, distinct terminals in the same session and view", () => {
@@ -48,10 +53,10 @@ describe("attached sibling panes", () => {
     register("other-view", { ...sibling, view_id: "different" });
     register("missing-view", { ...sibling, view_id: undefined });
     register("missing-terminal", { ...sibling, terminal_id: undefined });
-    expect(hasAttachedSibling(root)).toBe(false);
+    expect(siblingConnectionPhase(root)).toBeNull();
     register("second", sibling);
-    expect(hasAttachedSibling({ ...root, view_id: undefined })).toBe(false);
-    expect(hasAttachedSibling({ ...root, terminal_id: undefined })).toBe(false);
+    expect(siblingConnectionPhase({ ...root, view_id: undefined })).toBeNull();
+    expect(siblingConnectionPhase({ ...root, terminal_id: undefined })).toBeNull();
   });
 
   it("keeps an SSH tab separate from verified aliases and replacement environments", () => {
@@ -59,10 +64,10 @@ describe("attached sibling panes", () => {
     register("alias", { ...sibling, target: session("alias", "original").target });
     register("replacement", { ...sibling, target: session("first", "replacement").target });
     register("unverified", { ...sibling, target: session("first").target });
-    expect(hasAttachedSibling(remote)).toBe(false);
+    expect(siblingConnectionPhase(remote)).toBeNull();
     register("second", { ...sibling, target: session("first", "original").target });
-    expect(hasAttachedSibling(remote)).toBe(true);
-    expect(hasAttachedSibling({ ...root, target: session("first").target })).toBe(false);
+    expect(siblingConnectionPhase(remote)).toBe("attached");
+    expect(siblingConnectionPhase({ ...root, target: session("first").target })).toBeNull();
   });
 });
 

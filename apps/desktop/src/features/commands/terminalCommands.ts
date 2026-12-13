@@ -567,25 +567,26 @@ export function buildTerminalCommands(
     const matchesAttachment = identity === context.attachmentSessionKey;
     const attaching =
       matchesAttachment &&
-      (context.phase === "connecting" || context.phase === "reconnecting");
+      (sessionPhase === "connecting" || sessionPhase === "reconnecting");
     const sessionAttached = matchesAttachment && sessionPhase === "attached";
     const ended = matchesAttachment && sessionPhase === "ended";
+    // A surviving split owns its own reconnect action. Retrying the primary
+    // here cannot recover that stream.
+    const interruptedSplit = matchesAttachment && context.phase === "ended" && sessionPhase === "disconnected";
     const paused = context.isHostPaused?.(session.target);
-    const retryable = selected && !paused && !attaching && !sessionAttached && !ended;
+    const retryable = selected && !paused && !attaching && !sessionAttached && !ended && !interruptedSplit;
     const title = retryable
       ? matchesAttachment
         ? message("command.reconnect_session", { v1: session.name })
         : message("command.attach_session", { v1: session.name })
       : message("command.switch_session", { v1: session.name });
-    const detail = selected
-      ? attaching
-        ? t("command.attaching")
-        : sessionAttached
-          ? t("command.current_session")
-          : ended
-            ? t("command.ended_session")
-            : t("command.retry_attachment")
-      : `${targetLabel(session.target, locale)} · ${intl.formatNumber(session.terminal_size.columns)}×${intl.formatNumber(session.terminal_size.rows)} · ${t(`command.session_status_${session.status}`)}`;
+    const detail = !selected
+      ? `${targetLabel(session.target, locale)} · ${intl.formatNumber(session.terminal_size.columns)}×${intl.formatNumber(session.terminal_size.rows)} · ${t(`command.session_status_${session.status}`)}`
+      : interruptedSplit ? t("attachment_phase.disconnected")
+      : attaching ? t("command.attaching")
+      : sessionAttached ? t("command.current_session")
+      : ended ? t("command.ended_session")
+      : t("command.retry_attachment");
     commands.push({
       id: sessionSwitchCommandId(session),
       focusTerminalAfterRun: false,
@@ -602,7 +603,7 @@ export function buildTerminalCommands(
           ? t(context.closingTabKeys.has(identity) ? "command.session_changing" : "command.session_closing")
           : attaching
             ? t("command.session_attaching")
-            : sessionAttached
+            : sessionAttached || interruptedSplit
               ? t("command.session_active")
               : t("command.session_ended"),
       run: () => {

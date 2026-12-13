@@ -2598,7 +2598,7 @@ describe("durable terminal previews", () => {
 });
 
 describe("opened session channels", () => {
-  it("keeps a tab live after its primary exits until the last attached split goes away in the background", async () => {
+  it.each(["unmount", "connection loss"] as const)("tracks the last split after primary exit in the background (%s)", async (change) => {
     let attachments!: ReturnType<typeof useSessionAttachments>;
     function TestComponent() {
       attachments = useSessionAttachments(renderer);
@@ -2633,6 +2633,12 @@ describe("opened session channels", () => {
     act(() => { void attachments.connect(second); });
     await waitFor(() => expect(attachments.state).toMatchObject({ phase: "attached", session: { session_id: second.session_id } }));
     expect(firstState()).toMatchObject(live);
+    if (change === "connection loss") {
+      await emit({ event_type: "attachment_exited", attachment_id: split.result.current.state.attachment_id!,
+        reason: "connection_closed", exit_code: null, next_sequence: null, received_sequence: "0" });
+      expect(firstState()).toMatchObject({ phase: "reconnecting", message: null });
+      expect(attachments.session_state.session?.session_id).toBe(second.session_id);
+    }
     split.unmount();
     await waitFor(() => expect(firstState()).toMatchObject(exited));
     expect(attachments.session_state).toMatchObject({ phase: "attached", session: { session_id: second.session_id } });

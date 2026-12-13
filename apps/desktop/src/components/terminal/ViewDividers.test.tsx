@@ -97,7 +97,7 @@ beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, "setPointerCapture", { configurable: true, value(this: HTMLElement, pointer_id: number) { captured.set(this, pointer_id); } });
   Object.defineProperty(HTMLElement.prototype, "hasPointerCapture", { configurable: true, value(this: HTMLElement, pointer_id: number) { return captured.get(this) === pointer_id; } });
   Object.defineProperty(HTMLElement.prototype, "releasePointerCapture", { configurable: true, value(this: HTMLElement) { captured.delete(this); } });
-  stops.push(registerAttachmentControl({ attachmentId: () => "owner", session: () => session, layoutOwned: () => owned,
+  stops.push(registerAttachmentControl({ attachmentId: () => "owner", session: () => session, connection: () => ({ phase: "attached", error_code: null }), layoutOwned: () => owned,
     layoutLease: () => ({ held: owned || held_elsewhere, owned_by_client: owned }), requestResizeControl: request_control,
     resizeWithWindow: () => false, toggleResizeWithWindow: async () => {},
     suspendViewportResize: () => { viewport_holds++; return () => { viewport_holds--; }; },

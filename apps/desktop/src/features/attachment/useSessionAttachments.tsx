@@ -10,7 +10,7 @@ import type { XtermRenderer } from "../terminal/XtermRenderer";
 import { useAttachment, type AttachmentActions, type ConnectOptions } from "./useAttachment";
 import { tabCloseSource } from "./attachmentState";
 import { useAttachmentNotifications } from "../notifications/useAttachmentNotifications";
-import { hasAttachedSibling, requestSessionResizeControl, subscribeLayoutOwners, toggleSessionResizeWithWindow } from "./componentActions";
+import { requestSessionResizeControl, siblingConnectionPhase, subscribeLayoutOwners, toggleSessionResizeWithWindow } from "./componentActions";
 
 interface Entry {
   session: SessionSummary;
@@ -46,11 +46,11 @@ function SessionAttachment({ entry, renderer, onChange, on_live_output }: {
   // Session chrome follows all attached panes, even while this tab is hidden.
   // The terminal itself still needs the primary's exit message and input state.
   const primary = actions.state;
-  const surviving = useSyncExternalStore(subscribeLayoutOwners, () =>
-    primary.phase === "ended" && !!primary.session && hasAttachedSibling(primary.session));
-  const session_state = useMemo<AttachmentViewState>(() => surviving
-    ? { ...primary, phase: "attached", message: null, message_kind: null }
-    : primary, [primary, surviving]);
+  const sibling_phase = useSyncExternalStore(subscribeLayoutOwners, () =>
+    primary.phase === "ended" && primary.session ? siblingConnectionPhase(primary.session) : null);
+  const session_state = useMemo<AttachmentViewState>(() => sibling_phase
+    ? { ...primary, phase: sibling_phase, message: null, message_kind: null }
+    : primary, [primary, sibling_phase]);
   entry.session_state = session_state;
   useEffect(onChange, [session_state, entry, onChange]);
   useEffect(() => {

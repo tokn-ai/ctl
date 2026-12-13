@@ -95,7 +95,7 @@ beforeEach(() => {
   });
   mocks.divider.mockImplementation(async () => {});
   stop_control = registerAttachmentControl({
-    attachmentId: () => "primary-owner", session: () => session,
+    attachmentId: () => "primary-owner", session: () => session, connection: () => ({ phase: "attached", error_code: null }),
     layoutOwned: () => true, setViewZoom: mocks.zoom, resizePane: mocks.resize, resizeDivider: mocks.divider,
     layoutLease: () => ({ held: true, owned_by_client: true }), requestResizeControl: async () => {},
     resizeWithWindow: () => false, toggleResizeWithWindow: async () => {},
@@ -122,7 +122,7 @@ function observeLayout(held = true) {
   stop_control();
   const acquire = vi.fn(async () => {});
   stop_control = registerAttachmentControl({
-    attachmentId: () => "observer", session: () => session,
+    attachmentId: () => "observer", session: () => session, connection: () => ({ phase: "attached", error_code: null }),
     layoutOwned: () => false, layoutLease: () => ({ held, owned_by_client: false }),
     requestResizeControl: acquire, setViewZoom: mocks.zoom, resizePane: mocks.resize, resizeDivider: mocks.divider,
     resizeWithWindow: () => false, toggleResizeWithWindow: async () => {},
@@ -1638,7 +1638,7 @@ describe("session compositor", () => {
     mocks.request.mockImplementation((_target, action) => Promise.resolve(action.session_id === "other" ? other_view : split));
     mocks.resize.mockImplementation(async () => {});
     const resize_other = vi.fn(async () => {});
-    const stop_other = registerAttachmentControl({ attachmentId: () => "other-owner", session: () => other_session,
+    const stop_other = registerAttachmentControl({ attachmentId: () => "other-owner", session: () => other_session, connection: () => ({ phase: "attached", error_code: null }),
       layoutLease: () => ({ held: true, owned_by_client: true }), requestResizeControl: async () => {},
       resizeWithWindow: () => false, toggleResizeWithWindow: async () => {}, enqueueViewportResize: () => {}, proposeViewportSize: () => null,
       layoutOwned: () => true, setViewZoom: async () => {}, resizePane: resize_other, resizeDivider: vi.fn(async () => {}), reconnect: async () => null, reset: () => {} });

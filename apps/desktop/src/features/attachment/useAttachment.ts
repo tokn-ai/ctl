@@ -1470,6 +1470,7 @@ export function useAttachment(
   useEffect(() => registerAttachmentControl({
     attachmentId: () => activeAttachmentRef.current,
     session: () => stateRef.current.session,
+    connection: () => stateRef.current,
     layoutOwned: () => stateRef.current.phase === "attached" && layoutLeaseOwnedRef.current,
     layoutLease: () => stateRef.current.phase === "attached" ? stateRef.current.layout_lease : null,
     resizeWithWindow: () => stateRef.current.resize_with_window,
@@ -1512,7 +1513,7 @@ export function useAttachment(
     reset: resetAfterDaemonRestart,
   }), [abortManualReconnect, reconnectCurrent, resetAfterDaemonRestart, requestResizeControl]);
 
-  useEffect(() => { publishLayoutOwnerChange(); }, [state.phase, state.attachment_id, state.session, state.layout_lease.held, state.layout_lease.owned_by_client, state.resize_with_window]);
+  useEffect(() => { publishLayoutOwnerChange(); }, [state.phase, state.error_code, state.attachment_id, state.session, state.layout_lease.held, state.layout_lease.owned_by_client, state.resize_with_window]);
 
   const handleInput = useCallback((data: Uint8Array) => {
     if (!inputLeaseOwnedRef.current || !activeAttachmentRef.current) {

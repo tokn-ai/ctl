@@ -124,6 +124,15 @@ describe("terminal commands", () => {
     expect(findCommand(commands, COMMAND_IDS.reconnect).enabled).toBe(false);
   });
 
+  it.each(["connecting", "reconnecting", "disconnected"] as const)("leaves recovery to the surviving pane while %s", (sessionPhase) => {
+    const { context, actions, sessions } = setup();
+    const commands = buildTerminalCommands({ ...context, phase: "ended", sessionPhase }, actions);
+    expect(findCommand(commands, sessionSwitchCommandId(sessions[0]))).toMatchObject({
+      enabled: false, detail: sessionPhase === "disconnected" ? "Disconnected" : "Attaching…",
+    });
+    expect(findCommand(commands, COMMAND_IDS.reconnect).enabled).toBe(false);
+  });
+
   it("lets the selected view restore its pane without a second focus on the primary renderer", () => {
     const { commands, sessions } = setup();
     for (const id of [COMMAND_IDS.selectSession, COMMAND_IDS.focus, sessionSwitchCommandId(sessions[1])]) {

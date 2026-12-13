@@ -1,10 +1,26 @@
-import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { rowViewport } from "./sessionListNavigation";
 
 interface Options {
   query: string;
   selected_key: string | null;
   active_row: RefObject<HTMLDivElement | null>;
+}
+
+type Direction = "above" | "below";
+
+function rowPosition(list: HTMLElement, row: HTMLElement | null) {
+  if (!row) return null;
+  const { bounds, box, start } = rowViewport(list, row);
+  if (!bounds.height || !box.height) return null;
+  if (box.bottom <= start) return "above";
+  if (box.top >= bounds.bottom) return "below";
+  return box.top >= start && box.bottom <= bounds.bottom ? "visible" : "partial";
+}
+
+function focusedRow(list: HTMLElement) {
+  const target = document.activeElement;
+  return target && list.contains(target) ? target.closest<HTMLElement>(".session-row, .host-group-header") : null;
 }
 
 /** Scroll just the list. A hidden viewport needs another attempt when shown. */
@@ -29,6 +45,26 @@ export function useSessionListScroll({ selected_key, active_row, query }: Option
   const saved_scroll = useRef<{ top: number; key: string | null } | null>(null);
   const pending_reveal = useRef(false);
   const previous = useRef<{ row: HTMLElement | null; key: string | null; query: string } | null>(null);
+  const [offscreen, setOffscreen] = useState<Direction | null>(null);
+  const direction = useRef<Direction | null>(null);
+  const visible_rows = useRef<{ active: HTMLElement | null; focused: HTMLElement | null }>({ active: null, focused: null });
+  const trackVisibility = useCallback(() => {
+    const viewport = list.current;
+    if (!viewport) return;
+    const active = active_row.current;
+    const focused = focusedRow(viewport);
+    const position = rowPosition(viewport, active);
+    const focus_position = focused === active ? position : rowPosition(viewport, focused);
+    visible_rows.current = {
+      active: position === "visible" ? active : null,
+      focused: focus_position === "visible" ? focused : null,
+    };
+    const next = position === "above" || position === "below" ? position : null;
+    if (direction.current !== next) {
+      direction.current = next;
+      setOffscreen(next);
+    }
+  }, [active_row]);
 
   function rememberRow(row: HTMLElement) {
     anchor.current = { row, top: row.getBoundingClientRect().top };
@@ -83,27 +119,42 @@ export function useSessionListScroll({ selected_key, active_row, query }: Option
       pending_reveal.current = !revealRow(viewport, pinned.row);
     } else if (last?.key !== selected_key || last?.row !== row) {
       pending_reveal.current = !revealRow(viewport, row);
-    }
+    } else return;
+    trackVisibility();
   });
 
   useLayoutEffect(() => {
-    if (typeof ResizeObserver === "undefined") return;
     const viewport = list.current!;
+    viewport.addEventListener("scroll", trackVisibility, { passive: true });
+    viewport.addEventListener("focusin", trackVisibility);
     let visible = viewport.getBoundingClientRect().height > 0;
-    const observer = new ResizeObserver(() => {
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
       const was_visible = visible;
       visible = viewport.getBoundingClientRect().height > 0;
       if (visible && (pending_reveal.current || (!was_visible && !saved_scroll.current))) {
         pending_reveal.current = !revealRow(viewport, active_row.current);
+      } else if (visible && was_visible) {
+        // A narrower list can wrap host details onto another line. Keep the
+        // previously visible keyboard target first, then the selection.
+        const { focused, active } = visible_rows.current;
+        if (focused && focusedRow(viewport) === focused) revealRow(viewport, focused);
+        else if (active && active === active_row.current) revealRow(viewport, active);
       }
+      trackVisibility();
     });
-    observer.observe(viewport);
-    return () => observer.disconnect();
-  }, [active_row]);
+    observer?.observe(viewport);
+    return () => {
+      viewport.removeEventListener("scroll", trackVisibility);
+      viewport.removeEventListener("focusin", trackVisibility);
+      observer?.disconnect();
+    };
+  }, [active_row, trackVisibility]);
 
   const revealControl = useCallback((control: HTMLElement) => {
-    if (list.current) revealRow(list.current, control.closest(".session-row, .host-group-header"));
-  }, []);
+    if (!list.current) return;
+    revealRow(list.current, control.closest(".session-row, .host-group-header"));
+    trackVisibility();
+  }, [trackVisibility]);
 
-  return { list, rememberRow, rememberVisibleRow, rememberScroll, revealControl };
+  return { list, offscreen, rememberRow, rememberVisibleRow, rememberScroll, revealControl };
 }

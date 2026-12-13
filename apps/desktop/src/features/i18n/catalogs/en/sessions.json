@@ -532,6 +532,8 @@
   "sidebar.hosts": "Hosts",
   "sidebar.search": "Search hosts and sessions",
   "sidebar.reveal": "Show active session",
+  "sidebar.reveal_above": "Show active session above · {name}",
+  "sidebar.reveal_below": "Show active session below · {name}",
   "sidebar.reveal_filtered": "Clear filter and show active session",
   "sidebar.filter": "Filter hosts and sessions",
   "sidebar.clear_filter": "Clear filter",

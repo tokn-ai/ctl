@@ -180,7 +180,7 @@ export function SessionSidebar({
       selected_key={selectedSessionKey}
       on_return_to_tab={on_return_to_tab}
       reveal={selection && selectedSessionKey && !closingTabKeys.has(selectedSessionKey) && !closingSessionKeys.has(selectedSessionKey) ? {
-        clear_filter: selection.filtered_out, expand: expandSelection,
+        name: selection.name, clear_filter: selection.filtered_out, expand: expandSelection,
       } : undefined}
       compact={compact}
       on_compact={(value) => {

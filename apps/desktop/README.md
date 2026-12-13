@@ -734,6 +734,10 @@ An open menu or session filter closes first.
 Use the row background alone to mark the current session, task, or collapsed
 host. Keep the left edge clear and reserve outlines for keyboard focus and
 forced colors. Open tabs have brighter icons. A dot indicates unseen output.
+When you scroll past your active session, its name and an arrow replace
+**Hosts** in the header. Click the name to bring the row back into view
+without switching tabs or connecting. Resizing keeps a visible keyboard
+target in view first, then the selected row if you were looking at it.
 Live tabs show the host and the shortest folder suffix that distinguishes
 the session. If there is no useful folder, the tab says **Live**. Saved
 sessions and connection warnings keep their status visible. Narrow tabs

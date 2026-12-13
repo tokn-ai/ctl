@@ -38,7 +38,7 @@ export function buildSidebarSessions({
 }: SidebarSources) {
   const matches = searchTerms(query, locale);
   const selected_host = selected_key ? targetKeyFromSessionKey(selected_key) : null;
-  let selection: { host_key: string | null; filtered_out: boolean } | undefined;
+  let selection: { name: string; host_key: string | null; filtered_out: boolean } | undefined;
   const task_sessions: ManagedTask[] = [];
   const task_session_ids = new Set<string>();
   for (const task of interactive_tasks) {
@@ -49,7 +49,7 @@ export function buildSidebarSessions({
     task_session_ids.add(session_id);
     const visible = !matches || matches(targetLabel(LOCAL_TARGET, locale), task.task_id, session_id,
       definition.name, definition.program, definition.working_directory);
-    if (selected_key === sidebarTaskKey(task)) selection = { host_key: null, filtered_out: !visible };
+    if (selected_key === sidebarTaskKey(task)) selection = { name: definition.name, host_key: null, filtered_out: !visible };
     if (visible) task_sessions.push(task);
   }
 
@@ -81,7 +81,7 @@ export function buildSidebarSessions({
           shell?.prompt_phase === "running" ? shell.running_command : null);
       });
     }
-    if (active) selection = { host_key: key, filtered_out: !!filter_rows && !rows.includes(active) };
+    if (active) selection = { name: active.name, host_key: key, filtered_out: !!filter_rows && !rows.includes(active) };
     if (!filter_rows || rows.length) groups.push({ target, host, sessions: rows });
   }
   return { task_sessions, groups, selection };

@@ -662,6 +662,90 @@ describe("SessionSidebar", () => {
   describe("show active session", () => {
     const locate = (name = "Show active session") => openHeadingActions().getByRole("menuitem", { name });
 
+    it("points back to the selected session when its name has scrolled behind the sticky heading", () => {
+      const props = renderHostConnection(undefined, { sessions: [session], selectedSessionKey: sessionKey(session) });
+      const { list, place, pinHostHeader } = listGeometry();
+      const row = screen.getByRole("button", { name: "Shell — first" });
+      place(row.closest(".session-row")!, 70);
+      pinHostHeader(row.closest(".session-group")!, 30);
+      list.scrollTop = 80;
+      fireEvent.scroll(list);
+      const button = screen.getByRole("button", { name: "Show active session above · first" });
+      expect(button.getAttribute("aria-controls")).toBe(list.id);
+      expect(button.textContent).toBe("first");
+      expect(list.scrollTop).toBe(80);
+      fireEvent.click(button);
+      expect(list.scrollTop).toBe(40);
+      expect(document.activeElement).toBe(row);
+      expect(button.isConnected).toBe(false);
+      expect(props.onSelect).not.toHaveBeenCalled();
+    });
+
+    it("can return by keyboard to an interactive task below the viewport without opening it", async () => {
+      const user = userEvent.setup();
+      const onSelectTask = vi.fn();
+      renderHostConnection(undefined, { interactiveTasks: [interactiveTask()], selectedSessionKey: "task:local:task-1", onSelectTask });
+      const { list, place } = listGeometry();
+      const task = screen.getByRole("button", { name: "Dev server — interactive task" });
+      place(task.closest(".session-row")!, 215);
+      fireEvent.scroll(list);
+      const jump = screen.getByRole("button", { name: "Show active session below · Dev server" });
+      act(() => jump.focus());
+      await user.keyboard("{Enter}");
+      expect(document.activeElement).toBe(task);
+      expect(list.scrollTop).toBe(135);
+      expect(onSelectTask).not.toHaveBeenCalled();
+    });
+
+    it("keeps the shortcut focused while scrolling back and restores the heading when leaving it", () => {
+      renderHostConnection(undefined, { sessions: [session], selectedSessionKey: sessionKey(session) });
+      const { list, place } = listGeometry();
+      place(screen.getByRole("button", { name: "Shell — first" }).closest(".session-row")!, 40);
+      list.scrollTop = 100;
+      fireEvent.scroll(list);
+      const jump = screen.getByRole("button", { name: "Show active session above · first" });
+      act(() => jump.focus());
+      list.scrollTop = 0;
+      fireEvent.scroll(list);
+      expect(document.activeElement).toBe(jump);
+      act(() => screen.getByRole("button", { name: "Search hosts and sessions" }).focus());
+      expect(jump.isConnected).toBe(false);
+      expect(screen.getByText("Hosts")).toBeTruthy();
+    });
+
+    it("reveals an offscreen collapsed remote without connecting or expanding another host", () => {
+      const remote = { ...session, target: remoteHost, name: "Release" };
+      const props = renderHostConnection(undefined, {
+        sessions: [session, remote], selectedSessionKey: sessionKey(remote),
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Collapse local" }));
+      fireEvent.click(screen.getByRole("button", { name: "Collapse Build machine" }));
+      const { list, place } = listGeometry();
+      const host = screen.getByRole("button", { name: "Expand Build machine" });
+      place(host.closest(".host-group-header")!, 160, 30);
+      fireEvent.scroll(list);
+      fireEvent.click(screen.getByRole("button", { name: "Show active session below · Release" }));
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shell — Release" }));
+      expect(screen.getByRole("button", { name: "Expand local" })).toBeTruthy();
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onConnectHost).not.toHaveBeenCalled();
+    });
+
+    it("does not show a shortcut to a closing tab or a partially visible row", () => {
+      const key = sessionKey(session);
+      const props = renderHostConnection(undefined, { sessions: [session], selectedSessionKey: key });
+      const { list, place } = listGeometry();
+      const row = screen.getByRole("button", { name: "Shell — first" });
+      place(row.closest(".session-row")!, 98);
+      fireEvent.scroll(list);
+      expect(screen.queryByRole("button", { name: /Show active session/ })).toBeNull();
+      list.scrollTop = 180;
+      fireEvent.scroll(list);
+      expect(screen.getByRole("button", { name: /Show active session above/ })).toBeTruthy();
+      props.update({ closingTabKeys: new Set([key]) });
+      expect(screen.queryByRole("button", { name: /Show active session/ })).toBeNull();
+    });
+
     it("returns from manual scrolling below the sticky heading only on request", () => {
       const props = renderHostConnection(undefined, {
         sessions: [session, secondSession], selectedSessionKey: sessionKey(session),
@@ -737,6 +821,48 @@ describe("SessionSidebar", () => {
       props.update({ closingSessionKeys: new Set(), closingTabKeys: new Set([sessionKey(session)]) });
       expect(locate()).toHaveProperty("disabled", true);
     });
+  });
+
+  it("keeps a previously visible session in view after a resize or a host header reflow", () => {
+    const resized = mockListResizeObserver();
+    const props = renderHostConnection(undefined, { sessions: [session] });
+    const { list, place, resize } = listGeometry(220);
+    const row = screen.getByRole("button", { name: "Shell — first" }).closest(".session-row")!;
+    place(row, 160);
+    props.update({ selectedSessionKey: sessionKey(session) });
+    resized();
+    expect(list.scrollTop).toBe(0);
+    resize(120);
+    resized();
+    expect(list.scrollTop).toBe(80);
+    place(row, 188);
+    resized();
+    expect(list.scrollTop).toBe(108);
+    list.scrollTop = 0;
+    fireEvent.scroll(list);
+    resize(110);
+    resized();
+    expect(list.scrollTop).toBe(0);
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("keeps the focused row visible ahead of the selected row when the list shrinks", () => {
+    const resized = mockListResizeObserver();
+    const props = renderHostConnection(undefined, { sessions: [session, secondSession] });
+    const { list, place, resize } = listGeometry(240);
+    const current = screen.getByRole("button", { name: "Shell — first" });
+    const focused = screen.getByRole("button", { name: "Shell — second" });
+    place(current.closest(".session-row")!, 35);
+    place(focused.closest(".session-row")!, 180);
+    props.update({ selectedSessionKey: sessionKey(session) });
+    resized();
+    act(() => focused.focus());
+    resize(100);
+    resized();
+    expect(list.scrollTop).toBe(120);
+    expect(document.activeElement).toBe(focused);
+    expect(screen.getByRole("button", { name: "Show active session above · first" })).toBeTruthy();
+    expect(props.onSelect).not.toHaveBeenCalled();
   });
 
   it("reveals a pending selection once the hidden sidebar has a height", () => {

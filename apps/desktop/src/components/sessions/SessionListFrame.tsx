@@ -62,7 +62,7 @@ interface Props {
   on_compact(value: boolean): void;
   selected_key: string | null;
   on_return_to_tab?(): void;
-  reveal?: { clear_filter: boolean; expand(): void };
+  reveal?: { name: string; clear_filter: boolean; expand(): void };
   active_row: RefObject<HTMLDivElement | null>;
   on_query(value: string): void;
 }
@@ -72,7 +72,7 @@ export function SessionListFrame({
 }: Props) {
   const { t } = useLocale();
   const list_id = useId();
-  const { list, rememberRow, rememberVisibleRow, rememberScroll, revealControl } = useSessionListScroll({
+  const { list, offscreen, rememberRow, rememberVisibleRow, rememberScroll, revealControl } = useSessionListScroll({
     selected_key, active_row, query,
   });
   const trigger = useRef<HTMLButtonElement>(null);
@@ -154,6 +154,8 @@ export function SessionListFrame({
             else setOpen(true);
           }}
           reveal_label={reveal_label}
+          active_name={reveal?.clear_filter ? undefined : reveal?.name}
+          offscreen={offscreen}
           on_reveal={showActiveSession}
           compact={compact}
           filtering={filtering}

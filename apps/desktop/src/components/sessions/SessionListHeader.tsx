@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { type RefObject, useState } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { Icon } from "../ui/Icon";
 import type { MenuAction } from "../ui/ActionMenu";
@@ -24,6 +24,8 @@ interface Props {
   search_open: boolean;
   on_search(): void;
   reveal_label: string;
+  active_name?: string;
+  offscreen: "above" | "below" | null;
   on_reveal?: () => void;
   compact: boolean;
   filtering: boolean;
@@ -32,11 +34,17 @@ interface Props {
 
 export function SessionListHeader({
   actions, list_id, search_trigger, search_open, on_search,
-  reveal_label, on_reveal, compact, filtering, on_compact,
+  reveal_label, on_reveal, active_name, offscreen, compact, filtering, on_compact,
 }: Props) {
   const { t } = useLocale();
   const menu = useSidebarMenu();
   const search_label = t("sidebar.search");
+  // Scrolling the row back into view must not remove a focused button.
+  const [return_focused, setReturnFocused] = useState(false);
+  const jump = active_name && on_reveal && (offscreen || return_focused);
+  const label = offscreen && active_name
+    ? t(offscreen === "above" ? "sidebar.reveal_above" : "sidebar.reveal_below", { name: active_name })
+    : reveal_label;
 
   function menuActions(): MenuAction[] {
     const items: MenuAction[] = [
@@ -72,7 +80,13 @@ export function SessionListHeader({
 
   return (
     <header className="sidebar-header">
-      <strong>{t("sidebar.hosts")}</strong>
+      {jump ? (
+        <button type="button" className="session-return" aria-label={label} title={label} aria-controls={list_id}
+          onClick={on_reveal} onFocus={() => setReturnFocused(true)} onBlur={() => setReturnFocused(false)}>
+          <Icon name={!offscreen ? "locate" : offscreen === "above" ? "chevron_up" : "chevron_down"} size={13} />
+          <bdi>{active_name}</bdi>
+        </button>
+      ) : <strong>{t("sidebar.hosts")}</strong>}
       <div className="sidebar-header-actions">
         <button className="session-new-shell" type="button" disabled={actions.creating}
           onClick={(event) => {

@@ -600,6 +600,90 @@ describe("workspace-backed terminal page", () => {
     expect(screen.getByRole("navigation", { name: "Workspace tabs" })).toBe(tabs);
   });
 
+  it("toggles the sidebar from the keyboard while keeping the selected tool and active pane", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux");
+    newTabWorkspace();
+    render(<TerminalPage />);
+    const tab = await screen.findByRole("tab", { name: "source on local", selected: true });
+    const pane = screen.getByText("Terminal renderer").closest<HTMLElement>(".view-pane")!;
+    const connections = attachment.connect.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
+    screen.getByRole("button", { name: "New task definition" }).focus();
+    expect(screen.getByRole("button", { name: "Hide sidebar" }).title).toBe("Hide sidebar (Ctrl+Shift+S)");
+    shortcut("KeyS");
+    await waitFor(() => expect(document.activeElement).toBe(pane));
+    expect(screen.queryByRole("complementary", { name: "Workspace navigation" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Show sidebar" }).title).toBe("Show sidebar (Ctrl+Shift+S)");
+
+    shortcut("KeyS");
+    expect(screen.getByRole("button", { name: "Tasks", pressed: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New task definition" })).toBeTruthy();
+    expect(screen.getByRole("tab", { selected: true })).toBe(tab);
+    expect(document.activeElement).toBe(pane);
+    expect(attachment.handleInput).not.toHaveBeenCalled();
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it.each(["shortcut", "palette"])("returns from a hidden sidebar to the selected saved tab without connecting (%s)", async (trigger) => {
+    render(<TerminalPage />);
+    const tab = await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    sidebarAction("New shell").focus();
+    if (trigger === "palette") {
+      shortcut("KeyP");
+      fireEvent.change(screen.getByRole("combobox", { name: "Search commands" }), { target: { value: "Hide sidebar" } });
+      fireEvent.click(screen.getByRole("option", { name: /Hide sidebar/ }));
+    } else {
+      shortcut("KeyS");
+    }
+    await waitFor(() => expect(document.activeElement).toBe(tab));
+    expect(screen.queryByRole("complementary", { name: "Workspace navigation" })).toBeNull();
+    nativeCommand(COMMAND_IDS.toggleSidebar);
+    expect(screen.getByRole("complementary", { name: "Workspace navigation" })).toBeTruthy();
+    expect(screen.getByRole("tab", { selected: true })).toBe(tab);
+    expect(document.activeElement).toBe(tab);
+    expectNoSshActivation();
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it("returns to the toggle when hiding the only sidebar in an empty workspace", async () => {
+    const empty = snapshot();
+    empty.document.sessions = [];
+    empty.document.tabs = [];
+    empty.document.active_tab = null;
+    api.loadWorkspace.mockResolvedValue(empty);
+    render(<TerminalPage />);
+    await screen.findByRole("region", { name: "Open a terminal" });
+    sidebarAction("New shell").focus();
+    shortcut("KeyS");
+    const toggle = screen.getByRole("button", { name: "Show sidebar" });
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
+    shortcut("KeyS");
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expectNoSshActivation();
+  });
+
+  it.each(["shown", "hidden"])("shows the sidebar from Focus Mode when previously %s", async (previous) => {
+    newTabWorkspace();
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    const pane = screen.getByText("Terminal renderer").closest(".view-pane");
+    const connections = attachment.connect.mock.calls.length;
+    if (previous === "hidden") fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+    nativeCommand(COMMAND_IDS.toggleFocusMode);
+    await screen.findByRole("button", { name: "Exit Focus Mode" });
+    await waitFor(() => expect(document.activeElement).toBe(pane));
+    shortcut("KeyS");
+    expect(screen.getByRole("button", { name: "Enter Focus Mode" })).toBeTruthy();
+    expect(screen.getByRole("complementary", { name: "Workspace navigation" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "source on local", selected: true })).toBeTruthy();
+    expect(document.activeElement).toBe(pane);
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.detach).not.toHaveBeenCalled();
+    expect(attachment.handleInput).not.toHaveBeenCalled();
+  });
+
   it("clears resize feedback across session changes, disconnects and hidden workspaces", async () => {
     const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
     const live = (columns: number, session_id = session.session_id) => ({

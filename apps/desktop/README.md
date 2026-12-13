@@ -781,7 +781,10 @@ shows this list first when the Sessions sidebar is visible. Otherwise it
 shows **Remembered sessions** first. The workbench keeps up to 20 closed
 tabs in memory until the window closes.
 Icon buttons in the tab row toggle the sidebar and open the command palette.
-Clicking the sidebar toggle while typing keeps input in the same terminal.
+Use **Cmd+Shift+S** on macOS or **Ctrl+Shift+S** on Windows and Linux to
+hide or show the sidebar. The current tool and focused pane stay selected.
+If the sidebar has keyboard focus when you hide it, focus returns to the
+pane or saved tab. **Show sidebar** also leaves Focus Mode.
 **Tasks** shows definitions, drafts, and managed runs in the sidebar.
 In the sidebar and tabs, a solid green dot marks a running task, a check
 marks a completed run, and a red cross marks a failure. Selecting a task

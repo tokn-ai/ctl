@@ -18,8 +18,9 @@ function document(command_id: string, text: string): KeybindingsDocument {
 }
 
 describe("configurable command keymap", () => {
-  it.each(["macos", "other"] as const)("keeps text size shortcuts editable on %s", (platform) => {
+  it.each(["macos", "other"] as const)("keeps view shortcuts editable on %s", (platform) => {
     for (const [id, key] of [
+      [COMMAND_IDS.toggleSidebar, "Primary+Shift+S"],
       [COMMAND_IDS.increaseTextSize, "Primary+="],
       [COMMAND_IDS.decreaseTextSize, "Primary+-"],
       [COMMAND_IDS.resetTextSize, "Primary+0"],

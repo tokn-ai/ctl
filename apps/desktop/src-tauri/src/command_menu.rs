@@ -273,8 +273,10 @@ mod tests {
       .iter()
       .map(|id| match id.as_str() {
         "view.show_command_palette" => shortcut(id, "KeyP", true),
+        "view.toggle_sidebar" => shortcut(id, "KeyS", true),
         "tab.new_shell_here" => shortcut(id, "KeyT", false),
         "tab.switch" => shortcut(id, "KeyO", true),
+        "tab.last_used" => shortcut(id, "KeyB", true),
         "terminal.find" => shortcut(id, "KeyF", false),
         "terminal.latest_output" => shortcut(id, "ArrowDown", false),
         "terminal.increase_text_size" => shortcut(id, "Equal", false),

@@ -21,6 +21,7 @@ export function defaultKeybindings(
   const nativeShift = platform === "other";
   const bindings = new Map<string, Keybinding>([
     [COMMAND_IDS.showPalette, { code: "KeyP", primary: true, shift: true }],
+    [COMMAND_IDS.toggleSidebar, { code: "KeyS", primary: true, shift: true }],
     [COMMAND_IDS.newShell, { code: "KeyN", primary: true, shift: true }],
     [COMMAND_IDS.newTab, { code: "KeyT", primary: true, shift: nativeShift }],
     [
@@ -170,6 +171,7 @@ export function resolveKeymap(
   }
   // These defaults are suggestions when a user has already assigned their keys.
   for (const id of [
+    COMMAND_IDS.toggleSidebar,
     COMMAND_IDS.switchTab,
     COMMAND_IDS.lastUsedTab,
     COMMAND_IDS.findTerminal,

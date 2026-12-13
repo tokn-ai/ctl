@@ -19,6 +19,7 @@ interface WorkspaceTabsProps extends Pick<ComponentProps<typeof TerminalTabs>,
   task_tabs: readonly TaskTab[];
   tasks: readonly ManagedTask[];
   sidebar_visible: boolean;
+  sidebar_shortcut_label?: string;
   on_toggle_sidebar(): void;
   on_open_task(tab: TaskTab): void;
   on_close_task(key: string): void;
@@ -29,6 +30,7 @@ export function WorkspaceTabs({
   task_tabs,
   tasks,
   sidebar_visible,
+  sidebar_shortcut_label,
   palette_shortcut_label,
   switch_tab_shortcut_label,
   can_switch_tab,
@@ -61,7 +63,9 @@ export function WorkspaceTabs({
         id="workspace-sidebar-toggle"
         className="terminal-tab-new"
         aria-label={sidebar_label}
-        title={sidebar_label}
+        title={sidebar_shortcut_label
+          ? t("tabs.switcher_shortcut", { title: sidebar_label, shortcut: sidebar_shortcut_label })
+          : sidebar_label}
         aria-expanded={sidebar_visible}
         aria-controls="workspace-sidebar"
         onMouseDown={preserveTerminalFocus}

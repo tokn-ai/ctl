@@ -3,6 +3,7 @@ export const COMMAND_IDS = {
   updateComponents: "app.update_components",
   credentials: "app.credentials",
   showPalette: "view.show_command_palette",
+  toggleSidebar: "view.toggle_sidebar",
   toggleFocusMode: "view.toggle_focus_mode",
   sessionDetails: "view.session_details",
   showActiveSession: "view.show_active_session",

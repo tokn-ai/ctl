@@ -1836,6 +1836,16 @@ function TerminalWorkbench() {
     !daemonRestartBlocksInteractions() && open_tab_keys.size > (utility_page ? 0 : 1);
   const focus_title = focus_mode ? "command.exit_focus_mode" : "command.enter_focus_mode";
   addCommands({
+    id: COMMAND_IDS.toggleSidebar,
+    title: message(show_sidebar ? "shell.hide_sidebar" : "shell.show_sidebar"),
+    category: message("command.category_view"),
+    keywords: ["toggle", "sidebar", "sessions", "tools", "navigation"],
+    enabled: true,
+    keybinding: keybindings.bindings.get(COMMAND_IDS.toggleSidebar),
+    focusTerminalAfterRun: false,
+    run: toggleSidebar,
+  });
+  addCommands({
     id: COMMAND_IDS.toggleFocusMode,
     title: message(focus_title),
     category: message("command.category_view"),
@@ -2409,7 +2419,7 @@ function TerminalWorkbench() {
     restoreQuickNavigationOrigin();
   }
 
-  function restoreQuickNavigationOrigin() {
+  function restoreQuickNavigationOrigin(fallback = resumeActivePane) {
     const origin = quick_navigation_origin.current;
     quick_navigation_origin.current = null;
     deferFocus(() => {
@@ -2417,7 +2427,7 @@ function TerminalWorkbench() {
         origin.focus({ preventScroll: true });
         if (document.activeElement === origin) return;
       }
-      resumeActivePane();
+      fallback();
     });
   }
 
@@ -2441,6 +2451,23 @@ function TerminalWorkbench() {
   const focus_visible_pane = show_terminal ? resume_current_pane : undefined;
   const return_from_sidebar = activeTabKey && !utility_page && !dialogOpen && !quick_navigation_open &&
     canChangeWorkspaceTabs() ? focus_visible_pane ?? focusSelectedTabTitle : undefined;
+
+  function toggleSidebar() {
+    setFocusRequested(false);
+    setSidebarVisible(!show_sidebar);
+    // Leave a typing terminal alone. Other controls can disappear when the
+    // sidebar, Focus Mode toolbar or start screen changes.
+    if (!paletteOpen) {
+      const origin = document.activeElement;
+      if (!origin || origin === document.body || origin.closest(".terminal-container")) return;
+      rememberQuickNavigationOrigin();
+    }
+    restoreQuickNavigationOrigin(() => {
+      if (focus_visible_pane) focus_visible_pane();
+      else if (activeTabKey && !utility_page) focusSelectedTabTitle();
+      else document.getElementById("workspace-sidebar-toggle")?.focus({ preventScroll: true });
+    });
+  }
 
   function selectShellTab(session: SessionSummary) {
     const key = sessionKey(session);
@@ -2663,7 +2690,8 @@ function TerminalWorkbench() {
                 folder_actions={folderActions}
                 {...tab_actions}
                 sidebar_visible={sidebar_visible}
-                on_toggle_sidebar={() => setSidebarVisible((visible) => !visible)}
+                sidebar_shortcut_label={shortcutLabel(COMMAND_IDS.toggleSidebar)}
+                on_toggle_sidebar={toggleSidebar}
                 on_browse={(key) => browseWorkspaceTab(key, "strip")}
                 tabs={tabs}
                 hosts={workspace.hosts}

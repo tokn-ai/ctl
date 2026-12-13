@@ -3,6 +3,7 @@
   "app.update_components",
   "app.credentials",
   "view.show_command_palette",
+  "view.toggle_sidebar",
   "view.toggle_focus_mode",
   "view.session_details",
   "view.show_active_session",

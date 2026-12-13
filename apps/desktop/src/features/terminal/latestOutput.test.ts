@@ -73,6 +73,27 @@ function session(session_id: string): SessionSummary {
 }
 
 describe("latest terminal output", () => {
+  it("locates the live cursor at the final cell while wrap is pending", async () => {
+    await write("x".repeat(size.columns));
+    const terminal = activeTerminal();
+    expect(terminal.buffer.active.cursorX).toBe(size.columns);
+    const screen = terminal.element!.querySelector(".xterm-screen")!;
+    vi.spyOn(screen, "getBoundingClientRect").mockReturnValue(new DOMRect(200, 50, 240, 80));
+    expect(renderer.liveCursorRect()).toMatchObject({ left: 430, top: 50, width: 10, height: 20 });
+    expect(renderer.jumpToLatestOutput()).toBeUndefined();
+  });
+
+  it("skips cursor measurement while reviewing even blank scrollback", async () => {
+    await write("\r\n".repeat(12));
+    const terminal = activeTerminal();
+    terminal.scrollToTop();
+    expect(renderer.getLatestOutputStatus()).toEqual(zero);
+    const measure = vi.spyOn(terminal.element!.querySelector(".xterm-screen")!, "getBoundingClientRect");
+    expect(renderer.liveCursorRect()).toBeUndefined();
+    expect(measure).not.toHaveBeenCalled();
+    expect(terminal.buffer.active.viewportY).toBe(0);
+  });
+
   it("keeps the reviewed line, flags new text once, and jumps to the bottom", async () => {
     const change = vi.fn();
     const stop = renderer.subscribeLatestOutput(change);

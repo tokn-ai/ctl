@@ -36,6 +36,7 @@ const secondary_renderer = vi.hoisted(() => {
     getLatestOutputStatus: () => latest,
     subscribeLatestOutput: () => () => {},
     jumpToLatestOutput: vi.fn(),
+    liveCursorRect: vi.fn(),
   };
 });
 vi.mock("../../lib/tauri", () => ({ sessionView: mocks.request }));
@@ -1094,6 +1095,68 @@ describe("session compositor", () => {
     } finally {
       tab.remove();
     }
+  });
+
+  it.each(["menu", "command"])("reveals a clipped live split from the %s without resizing or leaving live output", async (source) => {
+    const acquire = observeLayout();
+    let visibility!: (ratio: number) => void;
+    vi.stubGlobal("IntersectionObserver", class {
+      target?: Element;
+      constructor(callback: (entries: Partial<IntersectionObserverEntry>[]) => void, options: IntersectionObserverInit) {
+        visibility = (ratio) => {
+          expect(options.root).toBe(viewport);
+          expect(this.target).toBe(pane);
+          callback([{ target: pane, intersectionRatio: ratio, isIntersecting: true,
+            boundingClientRect: pane.getBoundingClientRect(), rootBounds: frame }]);
+        };
+      }
+      observe(target: Element) { this.target = target; }
+      disconnect() {}
+    });
+    mocks.request.mockResolvedValue(split);
+    const commands = vi.fn<(commands: AppCommand[]) => void>();
+    const latest = () => commands.mock.lastCall![0].find((command) => command.id === COMMAND_IDS.latestOutput)!;
+    render(<SessionViewSurface {...props()} on_pane_commands={commands} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    const pane = second.closest<HTMLElement>(".view-pane")!;
+    const viewport = second.closest<HTMLElement>(".view-viewport")!;
+    const frame = new DOMRect(40, 20, 350, 220);
+    Object.defineProperties(viewport, {
+      clientWidth: { get: () => frame.width }, clientHeight: { get: () => frame.height },
+      scrollWidth: { value: 640 }, scrollHeight: { value: 384 },
+    });
+    viewport.getBoundingClientRect = () => frame;
+    pane.getBoundingClientRect = () => new DOMRect(368 - viewport.scrollLeft, 20 - viewport.scrollTop, 312, 384);
+    // The cursor already fits horizontally. Reveal the full width and the live row near the bottom.
+    const cursor = new DOMRect(376, 372, 8, 16);
+    secondary_renderer.liveCursorRect.mockReturnValueOnce(cursor);
+    act(() => second.focus());
+    act(() => visibility(0.04));
+    expect(latest().enabled).toBe(true);
+    const action = "Return to latest output";
+    expect(screen.queryByRole("button", { name: action })).toBeNull();
+    if (source === "menu") fireEvent.click(paneAction(action));
+    else act(() => { latest().run(); });
+    await waitFor(() => expect(secondary_renderer.focus).toHaveBeenCalledOnce());
+    expect(pane.getBoundingClientRect().left).toBeGreaterThanOrEqual(frame.left);
+    expect(pane.getBoundingClientRect().right).toBeLessThanOrEqual(frame.right);
+    expect(cursor.top - viewport.scrollTop).toBeGreaterThanOrEqual(frame.top);
+    expect(cursor.bottom - viewport.scrollTop).toBeLessThanOrEqual(frame.bottom);
+    expect(secondary_renderer.jumpToLatestOutput).not.toHaveBeenCalled();
+    expect(acquire).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+    expect(mocks.resize).not.toHaveBeenCalled();
+    expect(mocks.request).toHaveBeenCalledOnce();
+
+    frame.height = 400;
+    viewport.scrollTop = 0;
+    // Fractional terminal cell widths can round down at the canvas edge.
+    act(() => visibility(0.99998));
+    expect(latest().enabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Pane actions" }));
+    const menu = within(screen.getByRole("group", { name: "Pane actions" }));
+    expect(menu.queryByRole("button", { name: action })).toBeNull();
   });
 
   it("reveals the focused split's offscreen cursor and restores focus on return to latest output", async () => {

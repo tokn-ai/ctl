@@ -1,22 +1,11 @@
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { FIND_REVEAL_EVENT } from "../../features/terminal/terminalFind";
+import { revealPaneRect } from "./paneViewport";
 
 interface PaneOverlaysProps {
   viewport: HTMLElement | null;
   finding: boolean;
   children: ReactNode;
-}
-
-export function revealPaneRect(viewport: HTMLElement, target: DOMRect) {
-  const frame = viewport.getBoundingClientRect();
-  const width = viewport.clientWidth;
-  const height = viewport.clientHeight;
-  const x = target.left - frame.left;
-  const y = target.top - frame.top;
-  if (x < 0 || x + target.width > width)
-    viewport.scrollLeft += x - Math.max(0, (width - target.width) / 2);
-  if (y < 0 || y + target.height > height)
-    viewport.scrollTop += y - Math.max(0, (height - target.height) / 2);
 }
 
 // The shared terminal can be much larger than this client's window. Keep the

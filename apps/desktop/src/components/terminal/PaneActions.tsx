@@ -21,6 +21,7 @@ interface PaneActionsProps {
   shortcut(action: string): string | undefined;
   can_change: boolean;
   on_find(): void;
+  on_latest?(): void;
   on_resume(): void;
   on_take_resize?(): void;
   on_zoom(): void;
@@ -47,7 +48,7 @@ function PaneAction({ icon, label, shortcut, hint, disabled, on_click }: {
 
 export function PaneActions({
   shell_state, input_control, multiple, zoomed, zoom_hint, can_zoom, can_find, can_change,
-  on_find, on_resume, on_select, on_previous, shortcut, on_take_resize, on_zoom, on_split, on_promote, on_terminate,
+  on_find, on_latest, on_resume, on_select, on_previous, shortcut, on_take_resize, on_zoom, on_split, on_promote, on_terminate,
 }: PaneActionsProps) {
   const { t, locale } = useLocale();
   const label = terminalPaneTitle(shell_state, locale);
@@ -85,6 +86,8 @@ export function PaneActions({
           : zoom_hint && <span className="pane-zoom-hint">{zoom_hint}</span>}
         {multiple && <PaneAction icon="arrow_right" label={t("pane.promote")} shortcut={shortcut("pane.promote")}
           disabled={!can_change} on_click={on_promote} />}
+        {on_latest && <PaneAction icon="locate" label={t("terminal.return_to_latest_output")}
+          shortcut={shortcut(COMMAND_IDS.latestOutput)} on_click={on_latest} />}
         <PaneAction icon="search" label={t("terminal.find_label")} shortcut={shortcut(COMMAND_IDS.findTerminal)}
           disabled={!can_find} on_click={on_find} />
         <div role="separator" />

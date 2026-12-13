@@ -32,7 +32,8 @@ import { Icon } from "../ui/Icon";
 import { focusMovedFrom } from "../ui/controlFocus";
 import { TerminalSurface } from "./TerminalSurface";
 import { TerminalFind } from "./TerminalFind";
-import { PaneOverlays, revealPaneRect } from "./PaneOverlays";
+import { PaneOverlays } from "./PaneOverlays";
+import { observePaneClipping, revealPaneOutput } from "./paneViewport";
 import { LatestOutputButton } from "./LatestOutputButton";
 import { SessionBanner } from "./SessionBanner";
 import { ViewDividers } from "./ViewDividers";
@@ -331,7 +332,15 @@ export function SessionViewSurface({
     active_renderer?.subscribeLatestOutput ?? noLatestOutputSubscription,
     active_renderer?.getLatestOutputStatus ?? atLatestOutput,
   );
-  const can_jump = can_find && latest_output.above_latest;
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const pane = focused ? pane_elements.current.get(focused) : primary_element.current;
+    setClipped(false);
+    if (!can_find || !viewport || !pane) return;
+    return observePaneClipping(viewport, pane, setClipped);
+  }, [can_find, viewport, focused, key]);
+  const can_jump = can_find && (latest_output.above_latest || clipped);
+  const show_latest = can_find && latest_output.above_latest && input_enabled;
   const find = useSessionFind({
     session_key: key, session_view_id: session?.view_id, terminal_id: focused, open_session_keys, views: rendered_views,
   });
@@ -354,17 +363,17 @@ export function SessionViewSurface({
     const pane = focused ? pane_elements.current.get(focused) : primary_element.current;
     find.close();
     active_renderer.clearFind();
-    const cursor = active_renderer.jumpToLatestOutput();
-    if (viewport && cursor) revealPaneRect(viewport, cursor);
+    const cursor = latest_output.above_latest ? active_renderer.jumpToLatestOutput() : active_renderer.liveCursorRect();
+    if (viewport && pane) revealPaneOutput(viewport, pane, cursor);
     requestAnimationFrame(() => {
       if (active_renderer_ref.current === active_renderer && pane?.isConnected &&
           !pane.closest("[hidden], [inert]") && pane.style.visibility !== "hidden") active_renderer.focus();
     });
   };
-  const pane_overlays = (active_find || (can_jump && input_enabled)) && <PaneOverlays viewport={viewport} finding={active_find}>
+  const pane_overlays = (active_find || show_latest) && <PaneOverlays viewport={viewport} finding={active_find}>
     {active_find && active_renderer && find.draft &&
       <TerminalFind key={find.pane_key} renderer={active_renderer} draft={find.draft} on_dismiss={find.close} />}
-    {can_jump && input_enabled && <LatestOutputButton new_output={latest_output.new_output} on_return={() => jump_latest.current()} />}
+    {show_latest && <LatestOutputButton new_output={latest_output.new_output} on_return={() => jump_latest.current()} />}
   </PaneOverlays>;
   useEffect(() => {
     if (!active_zoom) return;
@@ -595,7 +604,7 @@ export function SessionViewSurface({
       }),
       localizeCommand(locale, {
         id: COMMAND_IDS.latestOutput, category, title: message("terminal.return_to_latest_output"),
-        keywords: ["live", "scrollback", "bottom"], enabled: can_jump, focusTerminalAfterRun: false,
+        keywords: ["live", "scrollback", "bottom", "cursor", "prompt"], enabled: can_jump, focusTerminalAfterRun: false,
         run: () => jump_latest.current(),
       }),
       localizeCommand(locale, { id: "terminal.toggle_input", category, title: message("pane.toggle_input"), enabled: can_split, focusTerminalAfterRun: false, run: () => toggle_focused.current() }),
@@ -704,6 +713,7 @@ export function SessionViewSurface({
       multiple={panes.length > 1} zoomed={!!active_zoom} zoom_hint={zoom_hint}
       can_zoom={can_zoom} can_find={can_find} can_change={can_split}
       on_find={() => open_find.current()}
+      on_latest={can_jump ? () => jump_latest.current() : undefined}
       on_resume={() => schedulePaneFocus()}
       on_take_resize={can_take_resize && on_command && key ? () => {
         schedulePaneFocus(terminal_id);

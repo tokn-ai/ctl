@@ -170,15 +170,21 @@ export class XtermRenderer {
   jumpToLatestOutput(): DOMRect | undefined {
     if (!this.active || !this.latest_output_status.above_latest) return;
     this.active.latest_output.jump();
+    return this.liveCursorRect();
+  }
 
-    // xterm scrolls its own buffer. A fixed-size shared pane can also extend
-    // beyond the desktop viewport, so report the live cell to the compositor.
-    const terminal = this.adapters.get(this.active.container);
-    const screen = terminal?.element?.querySelector(".xterm-screen")?.getBoundingClientRect();
-    if (!terminal || !screen?.width || !screen.height) return;
+  /** Locate the live cell for local panning without moving xterm's scrollback. */
+  liveCursorRect(): DOMRect | undefined {
+    const terminal = this.active && this.adapters.get(this.active.container);
+    if (!terminal) return;
+    const buffer = terminal.buffer.active;
+    // Blank scrollback can be above the live screen without a latest-output badge.
+    if (buffer.viewportY !== buffer.baseY) return;
+    const screen = terminal.element?.querySelector(".xterm-screen")?.getBoundingClientRect();
+    if (!screen?.width || !screen.height) return;
     const width = screen.width / terminal.cols;
     const height = screen.height / terminal.rows;
-    const { cursorX, cursorY } = terminal.buffer.active;
+    const { cursorX, cursorY } = buffer;
     return new DOMRect(
       screen.left + Math.min(cursorX, terminal.cols - 1) * width,
       screen.top + cursorY * height,

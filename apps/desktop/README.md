@@ -897,6 +897,12 @@ choose **Take resize control** in **Pane actions** or **Layout**. This enables
 resizing and zoom without changing the current layout or input control.
 Another client that holds resize control must release it first.
 
+If you scroll into history or pan away from a prompt on a large shared grid,
+choose **Return to latest output** in **Pane actions**. The default shortcut
+is **Command+Down** on macOS and **Ctrl+Shift+End** elsewhere. This window
+shows the focused pane, or its cursor if the pane is too large, without
+changing the shared layout or taking control.
+
 With resize control, focus a divider with **Tab**. Use the arrow keys along
 its resize axis to move one cell, or hold **Alt** to move five. **Enter** or
 a double-click balances the two sides. **Esc** returns to the active pane.

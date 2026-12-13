@@ -57,7 +57,8 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
 
   useLayoutEffect(() => {
     const element = menu.current!;
-    const rect = (anchor ?? trigger).getBoundingClientRect();
+    const owner = anchor ?? trigger;
+    const rect = owner.getBoundingClientRect();
     const left = align === "start" ? rect.left : rect.right - element.offsetWidth;
     element.style.left = `clamp(8px, ${left}px, calc(100vw - ${element.offsetWidth + 8}px))`;
     const below = rect.bottom + 4;
@@ -76,7 +77,12 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
       on_close();
     };
     const closeOnScroll = (event: Event) => {
-      if (event.target instanceof Node && event.target.contains(trigger)) on_close();
+      if (!(event.target instanceof Node) || !event.target.contains(trigger)) return;
+      // The scroll that revealed a row may arrive after its menu opens.
+      // Dismiss only when the menu no longer lines up with that row.
+      const current = owner.getBoundingClientRect();
+      if (current.top !== rect.top || current.left !== rect.left ||
+        current.bottom !== rect.bottom || current.right !== rect.right) on_close();
     };
     document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("focusin", closeOutside);

@@ -2097,12 +2097,26 @@ describe("SessionSidebar", () => {
       expect(props.onSelect).not.toHaveBeenCalled();
     });
 
-    it("dismisses a menu when its row scrolls away, becomes busy or is hidden", () => {
-      const props = renderHostConnection(undefined, { sessions: [session] });
-      fireEvent.click(trigger("first"));
-      expect(menu("first")).toBeTruthy();
-      fireEvent.scroll(document.querySelector(".session-list")!);
+    it("keeps a menu open for the scroll that revealed its row and closes it when the row moves", () => {
+      renderHostConnection(undefined, { sessions: [session] });
+      const list = document.querySelector<HTMLElement>(".session-list")!;
+      const row = screen.getByRole("button", { name: "Shell — first" });
+      row.closest<HTMLElement>(".session-row")!.getBoundingClientRect =
+        () => new DOMRect(8, 380 - list.scrollTop, 240, 46);
+      list.scrollTop = 220;
+      fireEvent.keyDown(row, { key: "F10", shiftKey: true });
+      const first = within(menu("first")).getAllByRole("menuitem")[0];
+      fireEvent.scroll(list);
+      expect(document.activeElement).toBe(first);
+      fireEvent.scroll(menu("first"));
+      expect(document.activeElement).toBe(first);
+      list.scrollTop += 30;
+      fireEvent.scroll(list);
       expect(screen.queryByRole("menu")).toBeNull();
+    });
+
+    it("dismisses a menu when its row becomes busy or is hidden", () => {
+      const props = renderHostConnection(undefined, { sessions: [session] });
       fireEvent.contextMenu(screen.getByRole("button", { name: "Shell — first" }));
       expect(menu("first")).toBeTruthy();
       props.update({ closingTabKeys: new Set([sessionKey(session)]) });

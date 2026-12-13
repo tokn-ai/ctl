@@ -187,6 +187,7 @@
   "tasks.replace_confirm": "Replace this draft with the latest saved definition? Your draft edits will be discarded.",
   "tasks.replace_draft": "Replace draft with latest",
   "tasks.restart": "Restart",
+  "tasks.restart_registered": "Restart registered command",
   "tasks.restart_failed": "Could not restart task daemon",
   "tasks.resume_draft": "Resume draft {name}",
   "tasks.retry": "Retry",

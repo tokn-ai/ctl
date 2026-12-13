@@ -187,6 +187,7 @@
   "tasks.replace_confirm": "要用最近保存的定义替换此草稿吗？草稿中的改动将被丢弃。",
   "tasks.replace_draft": "用最新定义替换草稿",
   "tasks.restart": "重启",
+  "tasks.restart_registered": "重启已注册的命令",
   "tasks.restart_failed": "无法重启任务守护进程",
   "tasks.resume_draft": "继续编辑草稿 {name}",
   "tasks.retry": "重试",

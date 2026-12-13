@@ -775,7 +775,10 @@ Clicking the sidebar toggle while typing keeps input in the same terminal.
 **Tasks** shows definitions, drafts, and managed runs in the sidebar.
 In the sidebar and tabs, a solid green dot marks a running task, a check
 marks a completed run, and a red cross marks a failure. Selecting a task
-opens its detail tab. **Ports** and **VPN** open connection tools.
+opens its detail tab. Choose **Start** for an idle task or **Stop** or
+**Restart** during a run. If the saved definition has changed, starting
+or restarting still uses the registered command until you apply the change.
+**Ports** and **VPN** open connection tools.
 **Sessions** returns to the host tree. The
 **Settings** menu contains labeled entries for credentials, shortcuts, and About.
 **New shell** beside Hosts opens the host chooser. The **+** on an individual

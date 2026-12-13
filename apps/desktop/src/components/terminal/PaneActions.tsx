@@ -19,6 +19,7 @@ interface PaneActionsProps {
   can_zoom: boolean;
   can_find: boolean;
   on_select?: () => void;
+  on_switch_zoom?: () => void;
   on_previous?: () => void;
   shortcut(action: string): string | undefined;
   can_change: boolean;
@@ -32,17 +33,18 @@ interface PaneActionsProps {
   on_terminate?(): void;
 }
 
-function PaneAction({ icon, label, shortcut, hint, disabled, on_click, terminate }: {
+function PaneAction({ icon, label, shortcut, hint, disabled, on_click, terminate, dialog }: {
   icon: IconName;
   label: string;
   shortcut?: string;
   hint?: string;
   disabled?: boolean;
   terminate?: boolean;
+  dialog?: boolean;
   on_click(): void;
 }) {
   return <button type="button" disabled={disabled} onClick={on_click} title={hint}
-    className={terminate ? "terminate-pane" : undefined} aria-haspopup={terminate ? "dialog" : undefined}
+    className={terminate ? "terminate-pane" : undefined} aria-haspopup={dialog || terminate ? "dialog" : undefined}
     aria-label={label} aria-description={shortcut}>
     <Icon name={icon} size={15} />
     <span>{label}</span>
@@ -52,7 +54,7 @@ function PaneAction({ icon, label, shortcut, hint, disabled, on_click, terminate
 
 export function PaneActions({
   shell_state, input_control, multiple, position, zoomed, zoom_hint, can_zoom, can_find, can_change,
-  on_find, on_latest, on_resume, on_select, on_previous, shortcut, on_take_resize, on_zoom, on_split, on_promote, on_terminate,
+  on_find, on_latest, on_resume, on_select, on_switch_zoom, on_previous, shortcut, on_take_resize, on_zoom, on_split, on_promote, on_terminate,
 }: PaneActionsProps) {
   const { t, locale } = useLocale();
   const label = terminalPaneTitle(shell_state, locale);
@@ -86,7 +88,9 @@ export function PaneActions({
         <PaneAction icon="split_below" label={t("pane.split_below_button")} shortcut={shortcut("pane.split_below")}
           hint={t("pane.split_below_hint")} disabled={!can_change} on_click={() => on_split("vertical")} />
         <div role="separator" />
-        {on_select && <PaneAction icon="panes" label={t("pane.select")} shortcut={shortcut("pane.select")} on_click={on_select} />}
+        {on_select && <PaneAction icon="panes" label={t("pane.select")} shortcut={shortcut("pane.select")} dialog on_click={on_select} />}
+        {on_switch_zoom && <PaneAction icon="panes" label={t("pane.switch_zoom_action")}
+          hint={t("pane.switch_zoom_hint")} dialog on_click={on_switch_zoom} />}
         {on_previous && <PaneAction icon="return_left" label={t("pane.previous")} shortcut={shortcut("pane.previous")} on_click={on_previous} />}
         {multiple && !zoomed && (
           <PaneAction icon="expand" label={t("pane.zoom")} shortcut={shortcut("pane.zoom")}

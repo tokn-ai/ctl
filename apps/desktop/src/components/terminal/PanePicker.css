@@ -29,6 +29,14 @@
 .pane-picker-heading button { padding: 4px; border: 0; background: transparent; }
 .pane-picker-heading button:hover { background: var(--surface-3); }
 .pane-picker-heading > svg { color: var(--accent-strong); flex: none; }
+.pane-picker-zoom-hint {
+  margin: 0;
+  padding: 0 12px 10px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface-2);
+}
+
 .pane-picker.is-spatial .pane-picker-heading {
   position: relative;
   z-index: 1;

@@ -618,13 +618,23 @@ export function SessionViewSurface({
   })), [panes, focused]);
   const can_select = !!pane_picker && can_navigate;
   const can_previous = can_navigate && !!previous_id;
+  const can_split = layout_live && Boolean(current_view && focused) && !busy;
+  const resize_control = useResizeControl(session, null);
+  const owns_layout = resize_control === "owned";
+  const zoom_available = can_split && pane_visible && layout_ready && key === selected_key &&
+    !takeover_id && !input_blocked && (panes.length > 1 || !!active_zoom);
+  const can_zoom = zoom_available && owns_layout;
+  const can_switch_zoom = !!pane_picker && !!active_zoom && can_zoom && panes.length > 1;
   const pending = pane_termination?.pending;
   const ordered = useMemo(() => [...panes].sort((a, b) => a.top - b.top || a.left - b.left), [panes]);
-  const picker_origin = can_select ? JSON.stringify([key, current_view?.view_id,
+  // A shared zoom choice belongs to this exact view. A local focus picker
+  // can stay open while the same numbered panes are being resized.
+  const picker_origin = can_select || can_switch_zoom ? JSON.stringify([key, current_view?.view_id,
+    active_zoom && [active_zoom, current_view?.revision],
     ordered.map(({ terminal_id }) => [terminal_id, retained_ids.has(terminal_id)])]) : null;
   const open_picker = useRef<() => void>(() => {});
   open_picker.current = () => {
-    if (picker_origin && !pane_picker?.origin) pane_picker?.show(picker_origin);
+    if (can_select && picker_origin && !pane_picker?.origin) pane_picker?.show(picker_origin);
   };
   useLayoutEffect(() => {
     if (pane_picker?.origin && pane_picker.origin !== picker_origin) pane_picker.dismiss();
@@ -648,16 +658,22 @@ export function SessionViewSurface({
   }
   const picker = pane_picker && picker_open && current_view && focused &&
     <PanePicker panes={ordered} focused={focused} viewport={viewport} cell={cell} exited={retained_ids}
+      zoom_size={can_switch_zoom ? current_view.canvas_size : undefined}
       shells={picker_shells}
       names={new Map(current_view.terminals.map((terminal) => [terminal.terminal_id, terminal.name]))}
       on_cancel={() => pane_picker.dismiss({ session_key: key, active_pane: true, reveal: "none" })}
       on_select={(terminal_id) => {
         if (view_ref.current !== current_view) { pane_picker.dismiss(); return; }
+        if (can_switch_zoom) {
+          // Keep input on the visible pane until the owner confirms the new zoom.
+          pane_picker.dismiss({ session_key: key, active_pane: true, reveal: "none" });
+          if (terminal_id !== active_zoom) void changeZoom(terminal_id);
+          return;
+        }
         pane_picker.dismiss(terminal_id === focused
           ? { session_key: key, active_pane: true, reveal: "cursor" }
           : { session_key: key, terminal_id });
       }} />;
-  const can_split = layout_live && Boolean(current_view && focused) && !busy;
   function moveToNewSession() {
     if (can_split && focused && panes.length > 1) void mutate({ kind: "promote", terminal_id: focused, name: null });
   }
@@ -681,15 +697,10 @@ export function SessionViewSurface({
   useLayoutEffect(() => {
     if (pending && !valid_target) pane_termination?.dismiss();
   }, [pending, valid_target, pane_termination]);
-  const resize_control = useResizeControl(session, null);
-  const owns_layout = resize_control === "owned";
   const control_hint = owns_layout ? undefined : t(resizeControlHint(resize_control) ?? "pane.attach_to_take_resize");
-  const zoom_available = can_split && pane_visible && layout_ready && key === selected_key &&
-    !takeover_id && !input_blocked && (panes.length > 1 || !!active_zoom);
   const can_take_resize = zoom_available && resize_control === "available" && input_enabled && !!on_command;
   const zoom_hint = active_zoom && can_take_resize ? t("pane.restore_control_hint")
     : zoom_available ? control_hint : undefined;
-  const can_zoom = zoom_available && owns_layout;
   const zoom_title = active_zoom ? "pane.restore" : "pane.zoom";
   const focus_frame = useRef<number | null>(null);
   useEffect(() => () => {
@@ -928,6 +939,7 @@ export function SessionViewSurface({
       position={view && layout_ready && ordered.length > 1 && index >= 0
         ? { layout: view.layout, terminal_id, index: index + 1, count: ordered.length } : undefined}
       on_select={can_select ? () => open_picker.current() : undefined}
+      on_switch_zoom={can_switch_zoom && picker_origin && input_enabled ? () => pane_picker.show(picker_origin) : undefined}
       shortcut={paneShortcut}
       on_previous={can_previous ? () => focus_previous.current() : undefined}
       shell_state={state} input_control={input_control}

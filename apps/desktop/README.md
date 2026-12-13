@@ -1028,6 +1028,9 @@ When another client zooms a pane, click **Pane zoomed** in the footer
 to see how to restore the layout. If control is available, choose
 **Take resize control**. Once this window has control, **Restore panes**
 shows all panes for everyone sharing the session.
+To keep the grid zoomed, open **Pane actions → Switch zoomed pane…**.
+Choose a pane by number or click its row. Everyone sharing the session
+sees that pane fill the grid. **Escape** leaves the current zoom unchanged.
 
 When a history refresh briefly shows only recent output, the pane returns
 to your previous scroll position as older rows arrive. Scrolling elsewhere

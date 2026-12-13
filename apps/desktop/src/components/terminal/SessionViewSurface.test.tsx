@@ -1064,6 +1064,73 @@ describe("local pane selection", () => {
     return { actions, select };
   }
 
+  async function openZoomPicker() {
+    const { actions, select } = mountPicker({ ...three, zoomed_terminal_id: "b" });
+    await screen.findByRole("button", { name: "Restore panes" });
+    const [, current, target] = screen.getAllByLabelText("Terminal input");
+    await waitFor(() => expect(document.activeElement).toBe(current));
+    expect(select()?.enabled).toBe(false);
+    fireEvent.click(paneAction("Switch zoomed pane…"));
+    const dialog = await screen.findByRole("dialog", { name: "Switch zoomed pane" });
+    return { actions, current, target, dialog };
+  }
+
+  it.each(["click", "number"])("switches zoom directly by %s only after the owner confirms the chosen pane", async (method) => {
+    mocks.zoom.mockResolvedValueOnce(undefined);
+    const { actions, current, target, dialog } = await openZoomPicker();
+    expect(dialog.matches(".pane-picker.is-list")).toBe(true);
+    expect(within(dialog).getByText("Everyone sharing this session will see the pane you choose.")).toBeTruthy();
+    const choices = dialog.querySelectorAll<HTMLButtonElement>(".pane-picker-option");
+    expect(choices).toHaveLength(3);
+    expect(choices[1].getAttribute("aria-current")).toBe("true");
+    expect(choices[1].textContent).toContain("80 × 24");
+    expect(choices[2].textContent).toContain("19 × 24");
+    for (const send of mocks.mounted_inputs) send(new Uint8Array([51]));
+    if (method === "click") fireEvent.click(choices[2]);
+    else fireEvent.keyDown(choices[1], { key: "3", code: "Digit3" });
+    expect(dialog.isConnected).toBe(false);
+    expect(mocks.zoom).toHaveBeenCalledExactlyOnceWith("c");
+    await waitFor(() => expect(document.activeElement).toBe(current));
+    expect(current.closest(".view-pane")?.getAttribute("data-active")).toBe("true");
+    expect(target.closest<HTMLElement>(".view-pane")?.style.visibility).toBe("hidden");
+    expect(actions.onInput).not.toHaveBeenCalled();
+    expect(mocks.input).not.toHaveBeenCalled();
+
+    act(() => publishSessionView({ session, attachment_id: "primary-owner",
+      view: { ...three, revision: "2", zoomed_terminal_id: "c" } }));
+    await waitFor(() => expect(document.activeElement).toBe(target));
+    expect(current.closest<HTMLElement>(".view-pane")?.style.visibility).toBe("hidden");
+    expect(mocks.zoom).toHaveBeenCalledExactlyOnceWith("c");
+    expect(mocks.unmount).not.toHaveBeenCalled();
+  });
+
+  it.each(["Escape", "reselect"])("keeps shared zoom unchanged on %s", async (action) => {
+    const { current, dialog } = await openZoomPicker();
+    const selected = within(dialog).getByRole("button", { current: true });
+    if (action === "Escape") fireEvent.keyDown(selected, { key: "Escape" });
+    else fireEvent.click(selected);
+    await waitFor(() => expect(document.activeElement).toBe(current));
+    expect(dialog.isConnected).toBe(false);
+    expect(mocks.zoom).not.toHaveBeenCalled();
+    expect(mocks.input).not.toHaveBeenCalled();
+  });
+
+  it.each(["ownership", "zoom"])("dismisses the zoom picker when shared %s changes", async (change) => {
+    let owned = true;
+    const acquire = observeLayout(true, () => owned);
+    const { dialog } = await openZoomPicker();
+    if (change === "ownership") act(() => { owned = false; publishLayoutOwnerChange(); });
+    else act(() => publishSessionView({ session, attachment_id: "observer",
+      view: { ...three, revision: "2", zoomed_terminal_id: "a" } }));
+    await waitFor(() => expect(dialog.isConnected).toBe(false));
+    if (!owned) {
+      fireEvent.click(screen.getByRole("button", { name: "Pane actions" }));
+      expect(screen.queryByRole<HTMLButtonElement>("button", { name: "Switch zoomed pane…" })?.disabled).not.toBe(false);
+    }
+    expect(acquire).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+  });
+
   it("lets an observer select a split with Ctrl+B q and a number without sending input or changing the layout", async () => {
     const acquire = observeLayout();
     mocks.attachment_state = { ...initialAttachmentState(), phase: "attached" };

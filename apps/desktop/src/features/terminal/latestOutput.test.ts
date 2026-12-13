@@ -195,6 +195,25 @@ describe("latest terminal output", () => {
     expect(topLine(activeTerminal())).toBe(reviewed_line);
   });
 
+  it.each(["review", "jump"])("keeps a deep history %s through a short checkpoint preview and fresh output", async (action) => {
+    const payload = encoder.encode("one\r\ntwo\r\nthree\r\nfour");
+    const empty = new Uint8Array();
+    await renderer.restoreCheckpoint(size, history, payload, empty, "0");
+    activeTerminal().scrollToLine(3);
+    await renderer.restoreCheckpoint(size, history.slice(-2), payload, empty, "0", "snapshot");
+    expect(topLine(activeTerminal())).toBe(history[14]);
+    const pending = renderer.syncHistory({
+      terminal_size: size, rows: history.map((text) => ({ text, wrapped: false })),
+      payload, input_prefix: empty, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "128",
+    });
+    await write("\r\nfresh output");
+    expect(renderer.getLatestOutputStatus()).toEqual(unread);
+    if (action === "jump") renderer.jumpToLatestOutput();
+    expect(await pending).toBe(true);
+    expect(topLine(activeTerminal())).toBe(action === "jump" ? "two" : history[3]);
+    expect(renderer.getLatestOutputStatus()).toEqual(action === "jump" ? zero : unread);
+  });
+
   it("preserves a reviewed position through a staged restore without flagging hydrated history", async () => {
     const payload = encoder.encode("screen");
     const empty = new Uint8Array();

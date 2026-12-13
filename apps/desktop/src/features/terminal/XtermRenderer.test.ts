@@ -148,6 +148,29 @@ describe("retained terminal content", () => {
     expect(on_input).not.toHaveBeenCalled();
   });
 
+  it.each(["End", "jump", "scroll back"])("keeps a deliberate %s during a clipped preview", async (action) => {
+    const history = Array.from({ length: 12 }, (_, index) => `line ${index}`);
+    const payload = encoder.encode("live");
+    const empty = new Uint8Array();
+    await renderer.restoreCheckpoint(size, history, payload, empty, "0");
+    activeTerminal().scrollToTop();
+    const preview = action === "scroll back" ? history.slice(-3) : [];
+    await renderer.restoreCheckpoint(size, preview, payload, empty, "0", "snapshot");
+    if (action === "jump") renderer.jumpToLatestOutput();
+    else if (action === "End") renderer.scrollOutput("End");
+    else {
+      renderer.scrollOutput("ArrowDown");
+      renderer.scrollOutput("ArrowUp");
+    }
+    expect(await renderer.syncHistory({
+      terminal_size: size, rows: history.map((text) => ({ text, wrapped: false })),
+      payload, input_prefix: empty, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "128",
+    })).toBe(true);
+    const buffer = activeTerminal().buffer.active;
+    expect(buffer.viewportY).toBe(history.length - preview.length);
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
   it("declines unrelated keys and scrolling without an active adapter", async () => {
     await renderer.write(encoder.encode("first\r\nsecond\r\nthird"), "1", "0");
     expect(renderer.scrollOutput("Enter")).toBe(false);

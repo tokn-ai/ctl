@@ -1013,6 +1013,9 @@ to see how to restore the layout. If control is available, choose
 **Take resize control**. Once this window has control, **Restore panes**
 shows all panes for everyone sharing the session.
 
+When a history refresh briefly shows only recent output, the pane returns
+to your previous scroll position as older rows arrive. Scrolling elsewhere
+or jumping to the latest output while it loads takes precedence.
 If you scroll into history or pan away from a prompt on a large shared grid,
 choose **Return to latest output** in **Pane actions**. The default shortcut
 is **Command+Down** on macOS and **Ctrl+Shift+End** elsewhere. This window

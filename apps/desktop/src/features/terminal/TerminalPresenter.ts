@@ -35,6 +35,7 @@ export interface TerminalAdapter {
   historyBytes?(): number;
   activate?(scrollback_offset?: number): void;
   viewportOffset?(): number;
+  scrollbackDepth?(): number | null;
   write(data: Uint8Array, callback: () => void, live_output?: boolean): void;
   resize(columns: number, rows: number): void;
   dispose(): void;
@@ -71,6 +72,11 @@ interface HistoryStage {
   sequence: bigint;
   generation: number;
   cancelled: boolean;
+}
+
+interface PreviewPosition {
+  clipped_rows: number;
+  awaiting_rows: boolean;
 }
 
 // Cached rows contain literal cell text, never terminal commands. Reject
@@ -117,6 +123,7 @@ export class TerminalPresenter {
   private replayBytes = 0;
   private stage: HistoryStage | null = null;
   private inlineHistory: Promise<boolean> | null = null;
+  private previewPosition: PreviewPosition | null = null;
 
   constructor(private readonly factory: TerminalAdapterFactory, initialSize: TerminalSize) {
     this.terminalSize = initialSize;
@@ -125,9 +132,20 @@ export class TerminalPresenter {
 
   write(data: Uint8Array, sequence_end?: string, sequence_start?: string): Promise<void> {
     return this.enqueue(async () => {
+      const preview = this.previewPosition;
       await this.writeBytes(this.adapter, data, true);
       if (data.length) this.has_content = true;
       this.recordReplay(data, sequence_end, sequence_start);
+      // With no preview rows xterm initially follows the live edge. Pin the
+      // first available row once, so a later jump to latest takes precedence.
+      if (preview?.awaiting_rows && preview === this.previewPosition) {
+        const depth = this.adapter.scrollbackDepth?.();
+        if (depth == null) this.previewPosition = null;
+        else if (depth > 0) {
+          preview.awaiting_rows = false;
+          if (!this.adapter.viewportOffset?.()) this.adapter.activate?.(depth);
+        }
+      }
     });
   }
 
@@ -139,16 +157,22 @@ export class TerminalPresenter {
     sequence = "0",
     snapshot_id: string | null = null,
   ): Promise<void> {
+    const previous = this.previewPosition;
     this.cancelHistory();
     const generation = this.generation;
+    // A replacement may queue before this preview finishes writing. Pass
+    // the position forward with the ordered checkpoint, never its stage.
+    const preview = { clipped_rows: 0, awaiting_rows: false };
+    this.previewPosition = preview;
     return this.enqueue(async () => {
-      const viewport_offset = this.adapter.viewportOffset?.() ?? 0;
+      const viewport_offset = this.viewportOffset(previous);
       this.terminalSize = terminalSize;
       this.adapter.resize(terminalSize.columns, terminalSize.rows);
       this.sequence = BigInt(sequence);
       this.checkpointSequence = this.sequence;
       this.snapshotId = generation === this.generation ? snapshot_id : null;
       const recent = recentHistory(historyLines);
+      const inline = snapshot_id === null && recent.length < historyLines.length;
       const chunks: Uint8Array[] = [reset];
       if (recent.length) {
         chunks.push(encoder.encode(`${recent.map(literalRow).join("\r\n")}\r\n${"\r\n".repeat(Math.max(0, terminalSize.rows - 1))}`));
@@ -156,12 +180,22 @@ export class TerminalPresenter {
       chunks.push(home, payload, inputPrefix);
       await this.writeBytes(this.adapter, concatenate(chunks));
       this.has_content = true;
-      if (viewport_offset > 0) this.adapter.activate?.(viewport_offset);
+      if (viewport_offset > 0 && this.previewPosition !== null) {
+        this.adapter.activate?.(viewport_offset);
+        const depth = this.adapter.scrollbackDepth?.();
+        if (depth != null && viewport_offset > depth && (snapshot_id !== null || inline)) {
+          preview.clipped_rows = viewport_offset - depth;
+          preview.awaiting_rows = depth === 0;
+        }
+      }
       // Older daemons and disk previews supply normalized history directly.
       // Their bulk history uses the same off-view staging path.
-      if (generation === this.generation && recent.length < historyLines.length && snapshot_id === null) {
-        this.inlineHistory = this.startHistory({ terminal_size: terminalSize, rows: historyLines.map((text) => ({ text, wrapped: false })), payload,
-          input_prefix: inputPrefix, sequence, snapshot_id: "", scrollback_limit: String(MAX_HISTORY_ROWS) }).catch(() => false);
+      if (generation === this.generation && inline) {
+        const rows = historyLines.slice(-MAX_HISTORY_ROWS).map((text) => ({ text, wrapped: false }));
+        this.inlineHistory = this.startHistory({
+          terminal_size: terminalSize, rows, payload, input_prefix: inputPrefix, sequence,
+          snapshot_id: "", scrollback_limit: String(MAX_HISTORY_ROWS),
+        }).catch(() => false);
       }
     });
   }
@@ -176,11 +210,17 @@ export class TerminalPresenter {
     return this.startHistory(snapshot);
   }
 
+  /** Honor explicit navigation even when the preview has no rows to scroll. */
+  discardPreviewPosition(): void {
+    this.previewPosition = null;
+  }
+
   cancelHistory(): void {
     this.generation += 1;
     if (this.stage) this.stage.cancelled = true;
     this.stage = null;
     this.inlineHistory = null;
+    this.previewPosition = null;
     this.snapshotId = null;
     this.replay = [];
     this.replayBytes = 0;
@@ -272,6 +312,16 @@ export class TerminalPresenter {
     return !this.disposed && !stage.cancelled && this.stage === stage && stage.generation === this.generation;
   }
 
+  private viewportOffset(preview: PreviewPosition | null): number {
+    const offset = this.adapter.viewportOffset?.() ?? 0;
+    if (!preview?.clipped_rows) return offset;
+    const depth = this.adapter.scrollbackDepth?.();
+    // A clipped preview stays at the top, or follows the live edge until
+    // its first rows are pinned. Movement away from that edge wins.
+    if (depth == null || offset !== (preview.awaiting_rows ? 0 : depth)) return offset;
+    return depth + preview.clipped_rows;
+  }
+
   private async startHistory(snapshot: HistoryPresentation): Promise<boolean> {
     const sequence = BigInt(snapshot.sequence);
     if (this.disposed || this.sequence === null || this.checkpointSequence === null ||
@@ -317,14 +367,15 @@ export class TerminalPresenter {
         await this.enqueue(() => {
           if (!this.currentStage(stage) || stage.sequence !== this.sequence) return;
           const previous = this.adapter;
-          const offset = previous.viewportOffset?.() ?? 0;
+          const offset = this.viewportOffset(this.previewPosition);
           try {
             stage.adapter.activate?.(offset);
           } catch (error) {
-            previous.activate?.(offset);
+            previous.activate?.(previous.viewportOffset?.());
             throw error;
           }
           this.adapter = stage.adapter;
+          this.previewPosition = null;
           this.stage = null;
           committed = true;
           previous.dispose();

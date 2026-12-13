@@ -154,6 +154,7 @@ export class XtermRenderer {
   scrollOutput(key: string): boolean {
     const terminal = this.active && this.adapters.get(this.active.container);
     if (!terminal) return false;
+    const before = terminal.buffer.active.viewportY;
     switch (key) {
       case "ArrowUp": terminal.scrollLines(-1); break;
       case "ArrowDown": terminal.scrollLines(1); break;
@@ -163,6 +164,8 @@ export class XtermRenderer {
       case "End": terminal.scrollToBottom(); break;
       default: return false;
     }
+    // End can request live output even if a loading preview has no rows to scroll.
+    if (key === "End" || before !== terminal.buffer.active.viewportY) this.active?.presenter.discardPreviewPosition();
     return true;
   }
   copySelection(): boolean {
@@ -203,7 +206,9 @@ export class XtermRenderer {
     return () => this.latest_output_listeners.delete(listener);
   };
   jumpToLatestOutput(): DOMRect | undefined {
-    if (!this.active || !this.latest_output_status.above_latest) return;
+    if (!this.active) return;
+    this.active.presenter.discardPreviewPosition();
+    if (!this.latest_output_status.above_latest) return;
     this.active.latest_output.jump();
     return this.liveCursorRect();
   }
@@ -771,6 +776,7 @@ export class XtermRenderer {
         terminal.refresh(0, terminal.rows - 1);
       },
       viewportOffset: () => terminal.buffer.active.baseY - terminal.buffer.active.viewportY,
+      scrollbackDepth: () => terminal.buffer.active.type === "normal" ? terminal.buffer.active.baseY : null,
       copyPrimaryRows: () => {
         const buffer = terminal.buffer.normal;
         return Array.from({ length: terminal.rows }, (_, index) => {

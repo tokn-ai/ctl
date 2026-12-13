@@ -38,7 +38,7 @@ function scrollEdges(list: HTMLElement): Edges {
   // Check the minimum widths before reserving space for arrows. Expanded
   // tabs must not keep the arrows around once all titles fit again.
   const available = list.parentElement?.clientWidth || list.clientWidth;
-  if (!list.clientWidth || list.scrollWidth <= available || tabCapacity(available) >= list.childElementCount) return "fits";
+  if (!list.clientWidth || list.scrollWidth <= list.clientWidth || tabCapacity(available) >= list.childElementCount) return "fits";
   if (list.scrollLeft <= 0) return "start";
   if (list.scrollLeft + list.clientWidth >= list.scrollWidth - 0.5) return "end";
   return "middle";
@@ -72,15 +72,29 @@ interface Props extends ComponentPropsWithoutRef<"div"> {
 export function TabViewport({ order, active_key, should_follow, onScroll, ...props }: Props) {
   const { t } = useLocale();
   const tab_list = useRef<HTMLDivElement>(null);
-  const followed_offset = useRef<number | null>(null);
+  const scroll_controls = useRef<HTMLDivElement>(null);
+  const following = useRef<{ offset: number; prefer_focus: boolean } | null>(null);
   const [edges, setEdges] = useState<Edges>("fits");
   const [capacity, setCapacity] = useState(1);
   const [hidden, setHidden] = useState(0);
   const selected_index = active_key === null ? -1 : order.indexOf(active_key);
   const fits = edges === "fits";
 
+  function followTab(list: HTMLElement, prefer_focus: boolean) {
+    // Resize keeps a moved or pinned title in view. An explicit selection
+    // wins even while the previous title still has keyboard focus.
+    const focused = prefer_focus ? list.querySelector<HTMLElement>(".terminal-tab:focus-within") : null;
+    revealTab(focused ?? list.querySelector(".terminal-tab.active"));
+    following.current = { offset: list.scrollLeft, prefer_focus: !!focused };
+  }
+
   function measure(list: HTMLElement) {
     const next = scrollEdges(list);
+    if (next === "fits" && scroll_controls.current?.contains(document.activeElement)) {
+      const target = list.querySelector<HTMLButtonElement>('[role="tab"][tabindex="0"]')
+        ?? list.closest(".terminal-tabs")?.querySelector<HTMLButtonElement>(".terminal-tab-launch");
+      target?.focus({ preventScroll: true });
+    }
     setCapacity(tabCapacity(list.clientWidth));
     setEdges(next);
     setHidden(next === "fits" ? 0 : hiddenSelection(list));
@@ -89,9 +103,8 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
   // Scroll position and fresh shell observations must not restart following.
   useLayoutEffect(() => {
     const list = tab_list.current!;
-    const follow = selected_index >= 0 && should_follow();
-    if (follow) revealTab(list.querySelector(".terminal-tab.active"));
-    followed_offset.current = follow ? list.scrollLeft : null;
+    if (selected_index >= 0 && should_follow()) followTab(list, false);
+    else following.current = null;
     measure(list);
   }, [active_key, selected_index, should_follow]);
 
@@ -99,7 +112,7 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
   const tab_keys = JSON.stringify(order);
   useLayoutEffect(() => {
     const list = tab_list.current!;
-    if (!should_follow()) followed_offset.current = null;
+    if (!should_follow()) following.current = null;
     measure(list);
     if (typeof ResizeObserver === "undefined") return;
     let width = list.clientWidth;
@@ -107,11 +120,12 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
       // A title can shrink and then grow during attach. The browser clamps
       // the offset when the strip shrinks, even without a user scroll.
       const max_offset = list.scrollWidth - list.clientWidth;
-      const offset = followed_offset.current;
-      if (width !== list.clientWidth || (offset !== null && list.scrollLeft === Math.min(offset, max_offset))) {
+      const previous = following.current;
+      if (width !== list.clientWidth) {
         width = list.clientWidth;
-        revealTab(list.querySelector(".terminal-tab.active"));
-        followed_offset.current = list.scrollLeft;
+        followTab(list, true);
+      } else if (previous && list.scrollLeft === Math.min(previous.offset, max_offset)) {
+        followTab(list, previous.prefer_focus);
       }
       measure(list);
     });
@@ -124,14 +138,15 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
   // owns the scroll position until the next selection or viewport resize.
   useLayoutEffect(() => {
     const list = tab_list.current!;
-    if (followed_offset.current === null) return;
-    revealTab(list.querySelector(".terminal-tab.active"));
-    followed_offset.current = list.scrollLeft;
+    if (!following.current) return;
+    followTab(list, following.current.prefer_focus);
     measure(list);
   }, [capacity, fits]);
 
   function scrollButton(direction: -1 | 1) {
     const left = direction === -1;
+    // Native disabled drops focus at the edge, taking Escape with it.
+    const unavailable = edges === (left ? "start" : "end");
     const label = left ? t("tabs.scroll_left") : t("tabs.scroll_right");
     const hint = hidden === direction
       ? left ? t("tabs.active_left") : t("tabs.active_right")
@@ -143,9 +158,11 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
         aria-description={hint}
         title={hint ? `${label} · ${hint}` : label}
         data-active-offscreen={!!hint || undefined}
-        disabled={edges === (left ? "start" : "end")}
+        aria-disabled={unavailable || undefined}
+        tabIndex={unavailable ? -1 : undefined}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => {
+          if (unavailable) return;
           const list = tab_list.current!;
           scrollTabs(list, direction);
           measure(list);
@@ -176,7 +193,7 @@ export function TabViewport({ order, active_key, should_follow, onScroll, ...pro
         }}
       />
       {!fits && (
-        <div className="terminal-tab-scroll">
+        <div ref={scroll_controls} className="terminal-tab-scroll">
           {scrollButton(-1)}
           {scrollButton(1)}
         </div>

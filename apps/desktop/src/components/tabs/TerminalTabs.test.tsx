@@ -757,23 +757,61 @@ describe("tab reordering", () => {
     const right = screen.getByRole<HTMLButtonElement>("button", { name: "Scroll tabs right" });
     expect(list.contains(left)).toBe(false);
     expect(list.contains(right)).toBe(false);
-    expect(left.disabled).toBe(true);
-    expect(right.disabled).toBe(false);
+    expect(left.getAttribute("aria-disabled")).toBe("true");
+    expect(left.tabIndex).toBe(-1);
+    expect(right.tabIndex).toBe(0);
 
     list.scrollLeft = 60;
     fireEvent.scroll(list);
-    expect(left.disabled).toBe(false);
-    expect(right.disabled).toBe(false);
+    expect(left.tabIndex).toBe(0);
+    expect(right.tabIndex).toBe(0);
     list.scrollLeft = 120;
     fireEvent.scroll(list);
-    expect(left.disabled).toBe(false);
-    expect(right.disabled).toBe(true);
+    expect(left.tabIndex).toBe(0);
+    expect(right.tabIndex).toBe(-1);
 
-    // The full 300px strip now fits the tabs, but the arrows still take 51px.
+    // Just after a sharp shrink, the stale tab widths can fit only if
+    // we count space the arrows still need. Keep both controls mounted.
     Object.defineProperty(list.parentElement!, "clientWidth", { value: 300 });
     resize(249);
     resized();
-    expect(screen.queryByRole("button", { name: /^Scroll tabs/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Scroll tabs right" })).toBe(right);
+  });
+
+  it("keeps focus at the scroll boundary so Escape can return to the pane", () => {
+    const { resized } = observeTabResize();
+    const { list, resume, select, browse } = renderReorderable(180);
+    resized();
+    const right = screen.getByRole("button", { name: "Scroll tabs right" });
+    right.focus();
+    fireEvent.click(right);
+    fireEvent.click(right);
+    expect(list.scrollLeft).toBe(120);
+    expect(right.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(right);
+    fireEvent.click(right);
+    expect(list.scrollLeft).toBe(120);
+    fireEvent.keyDown(right, { key: "Escape" });
+    expect(resume).toHaveBeenCalledOnce();
+    expect(list.scrollLeft).toBe(0);
+    expect(select).not.toHaveBeenCalled();
+    expect(browse).not.toHaveBeenCalled();
+  });
+
+  it("returns focus to the selected title only when the focused scroll button disappears", () => {
+    const { resized } = observeTabResize();
+    const { resize, first_tab, task_tab } = renderReorderable(180);
+    resized();
+    screen.getByRole("button", { name: "Scroll tabs right" }).focus();
+    resize(426);
+    resized();
+    expect(document.activeElement).toBe(first_tab);
+    resize(180);
+    resized();
+    task_tab.focus();
+    resize(426);
+    resized();
+    expect(document.activeElement).toBe(task_tab);
   });
 
   it("fits whole tabs between arrows and gives the controls back their space at the exact fit", () => {
@@ -829,7 +867,7 @@ describe("tab reordering", () => {
     // A step can stop at a tab edge before scrolling a full viewport.
     const max_steps = Math.ceil(list.scrollWidth / list.clientWidth) + list.childElementCount;
     for (const [button, direction, destination] of [[right, 1, end], [left, -1, 0]] as const) {
-      for (let step = 0; step < max_steps && !button.disabled; step++) {
+      for (let step = 0; step < max_steps && button.tabIndex === 0; step++) {
         const before = list.scrollLeft;
         fireEvent.click(button);
         fireEvent.scroll(list);
@@ -838,7 +876,7 @@ describe("tab reordering", () => {
         expect(advance).toBeLessThanOrEqual(list.clientWidth);
       }
       expect(list.scrollLeft).toBe(destination);
-      expect(button.disabled).toBe(true);
+      expect(button.getAttribute("aria-disabled")).toBe("true");
     }
     expect(screen.getByRole("tab", { selected: true })).toBe(first_tab);
     expect(select).not.toHaveBeenCalled();
@@ -860,17 +898,17 @@ describe("tab reordering", () => {
     expect(task_tab.parentElement!.getBoundingClientRect().right).toBeGreaterThan(bounds.right);
     scroll(right);
     expect(task_tab.parentElement!.getBoundingClientRect().right).toBeLessThanOrEqual(bounds.right);
-    expect(left.disabled).toBe(false);
-    if (!right.disabled) scroll(right);
+    expect(left.getAttribute("aria-disabled")).toBeNull();
+    if (right.tabIndex === 0) scroll(right);
     expect(last_tab.parentElement!.getBoundingClientRect().right).toBeLessThanOrEqual(bounds.right);
-    expect(right.disabled).toBe(true);
+    expect(right.getAttribute("aria-disabled")).toBe("true");
     expect(screen.getByRole("tab", { selected: true })).toBe(first_tab);
 
     scroll(left);
-    expect(right.disabled).toBe(false);
-    if (!left.disabled) scroll(left);
+    expect(right.getAttribute("aria-disabled")).toBeNull();
+    if (left.tabIndex === 0) scroll(left);
     expect(list.scrollLeft).toBe(0);
-    expect(left.disabled).toBe(true);
+    expect(left.getAttribute("aria-disabled")).toBe("true");
     expect(keys()).toEqual(order);
     expect(screen.getByRole("tab", { selected: true })).toBe(first_tab);
     expect(select).not.toHaveBeenCalled();
@@ -932,10 +970,14 @@ describe("tab reordering", () => {
   });
 
   it("keeps a keyboard-moved background task in view without changing selection", () => {
-    const { task_tab, first_tab, list, select } = renderReorderable(180);
+    const { resized } = observeTabResize();
+    const { task_tab, first_tab, list, select, resize } = renderReorderable(180);
     task_tab.focus();
     fireEvent.keyDown(task_tab, { key: "ArrowRight", shiftKey: true });
     expect(list.scrollLeft).toBe(120);
+    resize(100);
+    resized();
+    expect(list.scrollLeft).toBe(200);
     expect(document.activeElement).toBe(task_tab);
     expect(first_tab.getAttribute("aria-selected")).toBe("true");
     expect(select).not.toHaveBeenCalled();

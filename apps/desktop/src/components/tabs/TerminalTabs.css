@@ -449,7 +449,12 @@
   text-overflow: ellipsis;
 }
 
-.terminal-tabs button:hover:not(:disabled) {
+.terminal-tab-scroll button[aria-disabled="true"] {
+  color: color-mix(in srgb, var(--muted) 45%, transparent);
+  cursor: default;
+}
+
+.terminal-tabs button:hover:not(:disabled, [aria-disabled="true"]) {
   color: var(--text);
   background: #ffffff0d;
 }

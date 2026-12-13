@@ -113,7 +113,7 @@ describe("task background refresh", () => {
     api.taskRequest.mockResolvedValueOnce({ type: "task_list", tasks: [] }).mockImplementationOnce(() => new Promise((resolve) => { resolvePoll = resolve; }));
     function TestView() {
       const model = useTaskWorkspace(workspace, async () => {}, async () => {}, async () => {});
-      return <TaskSidebar model={model} hosts={[]} definitions={[]} references={[]} />;
+      return <TaskSidebar model={model} on_select={model.open} hosts={[]} definitions={[]} references={[]} />;
     }
     await act(async () => { render(<TestView />); });
     const empty = screen.getByText("Run a saved definition, or create a task with ctl.");
@@ -248,7 +248,7 @@ describe("task message ownership", () => {
     const store = new NotificationStore();
     function TestView() {
       const { model } = useTestWorkspace(emptyWorkspaceView());
-      return <TaskSidebar model={model} hosts={[]} definitions={model.definitions} references={[]} />;
+      return <TaskSidebar model={model} on_select={model.open} hosts={[]} definitions={model.definitions} references={[]} />;
     }
     render(<TestView />, { wrapper: notificationWrapper(store) });
     await screen.findByText("Could not refresh task definitions: Definitions are unavailable.");
@@ -311,7 +311,7 @@ describe("task definition source identity", () => {
     const host = { host_id: remote.host_id, name: "Development Lab", preferred_method_id: null, connection_methods: [] };
     function TestView() {
       const { model, view } = useTestWorkspace({ ...emptyWorkspaceView(), task_references: [remote, local] });
-      return <TaskSidebar model={model} hosts={[host]} definitions={[]} references={view.task_references} />;
+      return <TaskSidebar model={model} on_select={model.open} hosts={[host]} definitions={[]} references={view.task_references} />;
     }
     render(<TestView />);
     const user = userEvent.setup();

@@ -772,6 +772,51 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).toHaveBeenCalledTimes(connections);
   });
 
+  it.each(["Sessions row", "Tasks row", "tab", "Enter"])(
+    "returns focus to the running task's pane when reselected via %s after arrow browsing",
+    async (origin) => {
+      const user = userEvent.setup();
+      const { task_session } = interactiveTaskWorkspace();
+      const page = render(<TerminalPage />);
+      const build = await screen.findByRole("tab", { name: "Build on Local" });
+      api.inspectKnownSessions.mockResolvedValueOnce([
+        { session_id: task_session.session_id, session: task_session, shell_state: null, error: null },
+      ]);
+      screen.getByRole("tab", { name: "source on local", selected: true }).focus();
+      await user.keyboard("{ArrowRight}");
+      await waitFor(() => expect(attachment.connect).toHaveBeenCalledWith(
+        task_session, expect.objectContaining({ focus_on_connect: false }),
+      ));
+      // The task tab and the terminal receiving focus have different keys.
+      attachment.session_keys.add(sessionKey(task_session));
+      Object.assign(attachment.state, { session: task_session, phase: "attached", shell_state: null });
+      page.rerender(<TerminalPage />);
+      expect(document.activeElement).toBe(build);
+      expect(screen.getByRole("tab", { selected: true })).toBe(build);
+      if (origin === "Tasks row") await user.click(screen.getByRole("button", { name: "Tasks" }));
+      const pane = screen.getByText("Terminal renderer").closest(".view-pane");
+      const writes = api.updateWorkspace.mock.calls.length;
+      const inspections = api.inspectKnownSessions.mock.calls.length;
+      const connections = attachment.connect.mock.calls.length;
+      const detaches = attachment.detach.mock.calls.length;
+
+      if (origin === "Enter") await user.keyboard("{Enter}");
+      else if (origin === "tab") await user.click(build);
+      else await user.click(screen.getByRole("button", {
+        name: origin === "Sessions row" ? "Build — interactive task" : "Build running",
+      }));
+
+      await waitFor(() => expect(document.activeElement).toBe(pane));
+      expect(screen.getByRole("tab", { selected: true })).toBe(build);
+      expect(api.updateWorkspace).toHaveBeenCalledTimes(writes);
+      expect(api.inspectKnownSessions).toHaveBeenCalledTimes(inspections);
+      expect(attachment.connect).toHaveBeenCalledTimes(connections);
+      expect(attachment.detach).toHaveBeenCalledTimes(detaches);
+      expect(attachment.reconnect).not.toHaveBeenCalled();
+      expect(attachment.handleInput).not.toHaveBeenCalled();
+    },
+  );
+
   it("opens Session details with a custom shortcut in Focus Mode", async () => {
     newTabWorkspace();
     api.loadKeybindings.mockResolvedValue({
@@ -936,6 +981,36 @@ describe("workspace-backed terminal page", () => {
     act(() => nativeEvents.listeners.get(COMPONENT_RESET_EVENT)!({ payload: { scope: "local", host_ids: [], session_ids: [], attachment_ids: [] } }));
     expect(attachment.resetAfterDaemonRestart).toHaveBeenCalledOnce();
     expect(api.executeComponentAction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { page: "About ctmux", origin: "sidebar" },
+    { page: "About ctmux", origin: "tab" },
+    { page: "Credentials", origin: "sidebar" },
+    { page: "Credentials", origin: "tab" },
+  ])("returns from $page to the same live shell via its $origin without reopening it", async ({ page, origin }) => {
+    const user = userEvent.setup();
+    const session = restoreWorkspace(snapshot().document, hostSnapshot().document).sessions[0];
+    Object.assign(attachment.state, { phase: "attached", session });
+    attachment.session_keys.add(sessionKey(session));
+    render(<TerminalPage />);
+    const tab = await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    const pane = screen.getByText("Terminal renderer").closest<HTMLElement>(".view-pane")!;
+    const canvas = pane.closest<HTMLElement>(".terminal-workspace")!;
+    fireEvent.click(sidebarAction(page));
+    await screen.findByRole("heading", { name: page });
+    expect(canvas.hidden).toBe(true);
+    const writes = api.updateWorkspace.mock.calls.length;
+
+    await user.click(origin === "tab" ? tab : screen.getByRole("button", { name: / — remembered$/ }));
+
+    await waitFor(() => expect(document.activeElement).toBe(pane));
+    expect(canvas.hidden).toBe(false);
+    expect(screen.queryByRole("heading", { name: page })).toBeNull();
+    expect(screen.getByRole("tab", { selected: true })).toBe(tab);
+    expect(api.updateWorkspace).toHaveBeenCalledTimes(writes);
+    expect(attachment.detach).not.toHaveBeenCalled();
+    expectNoSshActivation();
   });
 
   it("opens About from sidebar settings and the native menu without remounting or disconnecting the terminal", async () => {

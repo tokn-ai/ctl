@@ -1,6 +1,6 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { TaskWorkspace } from "../../features/tasks/useTaskWorkspace";
-import type { SavedTaskDefinition, TaskReference, WorkspaceHost } from "../../lib/types";
+import type { SavedTaskDefinition, TaskReference, TaskTab, WorkspaceHost } from "../../lib/types";
 import { definitionScopeKey, definitionScopeLabel, GLOBAL_DEFINITION_SCOPE } from "../../features/tasks/useTaskDefinitions";
 import { TaskDefinitionSource } from "./TaskDefinitionSource";
 import { InlineFeedback } from "../feedback/InlineFeedback";
@@ -8,11 +8,13 @@ import { managedTaskFor, taskState } from "../../features/tasks/taskModel";
 import { Icon } from "../ui/Icon";
 export function TaskSidebar({
   model,
+  on_select,
   definitions,
   hosts,
   references,
 }: {
   model: TaskWorkspace;
+  on_select(tab: TaskTab): void;
   definitions: SavedTaskDefinition[];
   hosts: readonly WorkspaceHost[];
   references: TaskReference[];
@@ -33,7 +35,7 @@ export function TaskSidebar({
         key={JSON.stringify([reference.host_id, reference.task_id])}
         aria-label={`${name} ${description}`}
         aria-current={selected || undefined}
-        onClick={() => model.open({ kind: "task", host_id: reference.host_id, task_id: reference.task_id })}
+        onClick={() => on_select({ kind: "task", host_id: reference.host_id, task_id: reference.task_id })}
       >
         <span className="task-state-dot unknown" />
         <span>
@@ -177,7 +179,7 @@ export function TaskSidebar({
                 aria-label={`${task.definition.name} ${label}`}
                 aria-current={model.activeTask?.task_id === task.task_id || undefined}
                 key={task.task_id}
-                onClick={() => model.openTask(task)}
+                onClick={() => on_select({ kind: "task", host_id: "local", task_id: task.task_id })}
               >
                 <span className={`task-state-dot ${state}`} />
                 <span>

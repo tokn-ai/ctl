@@ -166,10 +166,12 @@ import {
 } from "../lib/tauri";
 import type {
   ConnectionTarget,
+  ManagedTask,
   RemoteIdentity,
   SessionArchiveMode,
   SessionSummary,
   ShellStateSummary,
+  TaskTab,
   TerminalSize,
   SshConnectionTarget,
   WorkspaceSshGateway,
@@ -1625,7 +1627,7 @@ function TerminalWorkbench() {
       },
       refreshSessions: () => void workspace.refreshHostDiscovery().then(() =>
         Promise.all([refresh(), hostConnections.refresh()])),
-      selectSession: (session) => activateTab(session, { exact_session_id: true }),
+      selectSession: selectShellTab,
       browseAdjacentTab: (direction, eligible) => {
         const current = workspace.viewRef.current;
         const key = adjacentTabKey(workspaceTabOrder(current), current.active_tab_key, direction, eligible);
@@ -1990,7 +1992,7 @@ function TerminalWorkbench() {
     isEnabled: (args) => workspace.ready && taskWorkspace.tasks.some((task) => task.task_id === args.value),
     run: (args) => {
       const task = taskWorkspace.tasks.find((task) => task.task_id === args?.value);
-      if (task) { setUtilityPage(null); taskWorkspace.openTask(task); }
+      if (task) selectManagedTask(task);
     },
   });
   addCommands({
@@ -2368,13 +2370,40 @@ function TerminalWorkbench() {
       ?.focus({ preventScroll: true }));
   }
 
-  // A task tab and the terminal it owns have different keys. Only focus an
-  // existing, visible attachment, including when dismissing footer controls.
-  const focus_visible_pane = show_terminal && attachment.state.phase === "attached" &&
+  // A task tab and the terminal it owns have different keys. Explicit
+  // selection can also reveal the pane underneath About or Credentials.
+  const resume_attached_pane = attachment.state.phase === "attached" &&
     attachedSessionKey && attachedSessionKey === attachment.selected_session_key &&
     (attachedSessionKey === activeTabKey || interactive_task_tab_keys.get(attachedSessionKey) === activeTabKey)
     ? () => setPaneFocusRequest({ session_key: attachedSessionKey, active_pane: true })
     : undefined;
+  const focus_visible_pane = show_terminal ? resume_attached_pane : undefined;
+
+  function selectShellTab(session: SessionSummary) {
+    const key = sessionKey(session);
+    if (!canChangeWorkspaceTabs() || isClosingTab(key)) return;
+    setUtilityPage(null);
+    if (key === activeTabKey && resume_attached_pane && observed_session &&
+      sameSshEndpoint(observed_session.target, session.target)) {
+      return resume_attached_pane();
+    }
+    return activateTab(session, { exact_session_id: true });
+  }
+
+  function selectManagedTask(task: ManagedTask) {
+    selectTaskTab({ kind: "task", host_id: "local", task_id: task.task_id });
+  }
+
+  function selectTaskTab(tab: TaskTab) {
+    const key = workspaceTabKey(tab);
+    if (!canChangeWorkspaceTabs() || isClosingTab(key)) return;
+    browsed_task_key.current = null;
+    setUtilityPage(null);
+    if (key === activeTabKey) return resume_attached_pane?.();
+    const task = managedTaskFor(taskWorkspace.tasks, tab);
+    if (task) taskWorkspace.openTask(task);
+    else taskWorkspace.open(tab);
+  }
 
   function returnFromSessionList() {
     if (focus_visible_pane) return focus_visible_pane();
@@ -2450,7 +2479,7 @@ function TerminalWorkbench() {
               vpn_active_count={vpn_activity.active_count}
               vpn_status_stale={vpn.status_stale}
               vpn_inventory_incomplete={vpn_activity.inventory_incomplete}
-              tasks={<TaskSidebar model={taskWorkspace} definitions={taskWorkspace.definitions}
+              tasks={<TaskSidebar model={taskWorkspace} on_select={selectTaskTab} definitions={taskWorkspace.definitions}
                 hosts={workspace.hosts} references={workspace.task_references} />}
               running_task_count={taskWorkspace.tasks.filter((task) => !!task.active_run).length}
               sessions={
@@ -2514,7 +2543,7 @@ function TerminalWorkbench() {
                       session_key: sessionKey(session),
                     })
                   }
-                  onSelectTask={taskWorkspace.openTask}
+                  onSelectTask={selectManagedTask}
                   onCloseTaskTab={canChangeWorkspaceTabs() ? closeTaskTab : undefined}
                   onStopTask={taskWorkspace.busy ? undefined : (task) => void taskWorkspace.action(task, "stop_task")}
                   onAddExisting={() =>
@@ -2585,12 +2614,7 @@ function TerminalWorkbench() {
                   : undefined}
                 on_close_group={canChangeWorkspaceTabs() ? closeTabGroup : undefined}
                 closing_tab_keys={new Set([...closingTabKeys, ...closingSessionKeys])}
-                on_open_task={(tab) => {
-                  if (isClosingTab(workspaceTabKey(tab))) return;
-                  browsed_task_key.current = null;
-                  setUtilityPage(null);
-                  taskWorkspace.open(tab);
-                }}
+                on_open_task={selectTaskTab}
                 on_close_task={closeTaskTab}
                 shellStates={displayedTabShellStates}
                 session_layouts={session_layouts.layouts}

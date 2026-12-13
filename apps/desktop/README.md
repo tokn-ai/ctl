@@ -722,6 +722,9 @@ you were inspecting untouched.
 For a split session, the selected row, tab, and footer follow the focused
 pane. When a secondary pane has no shell information, the row omits the
 command and folder. Changing focus leaves the session's saved folder unchanged.
+Select the current tab or its sidebar row to return focus to the same pane,
+including from About or Credentials. For a running interactive task, either
+the Sessions row or the Tasks row returns to its terminal.
 The active tab keeps its close button visible. With a mouse, hover or focus
 a background tab to reveal its close button. Touch screens keep the buttons
 visible. Middle-click a tab or its row in Sessions to close the tab. You can also choose

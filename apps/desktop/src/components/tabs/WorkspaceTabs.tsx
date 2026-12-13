@@ -7,6 +7,7 @@ import { managedTaskFor, taskState } from "../../features/tasks/taskModel";
 import { workspaceTabKey } from "../../features/workspace/workspaceModel";
 import type { ManagedTask, TaskTab, WorkspaceHost } from "../../lib/types";
 import { Icon } from "../ui/Icon";
+import { preserveTerminalFocus } from "../ui/controlFocus";
 import { TerminalTabs } from "./TerminalTabs";
 
 interface WorkspaceTabsProps extends Pick<ComponentProps<typeof TerminalTabs>,
@@ -63,10 +64,7 @@ export function WorkspaceTabs({
         title={sidebar_label}
         aria-expanded={sidebar_visible}
         aria-controls="workspace-sidebar"
-        onMouseDown={(event) => {
-          // Keep the current xterm input and selection intact on pointer clicks.
-          if (event.button === 0 && document.activeElement?.closest(".terminal-container")) event.preventDefault();
-        }}
+        onMouseDown={preserveTerminalFocus}
         onClick={on_toggle_sidebar}
       >
         <Icon name="panel_left" />

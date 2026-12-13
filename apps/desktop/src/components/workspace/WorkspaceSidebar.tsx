@@ -1,4 +1,5 @@
 import { ControlPopover } from "../ui/ControlPopover";
+import { preserveTerminalFocus, returnOnEscape } from "../ui/controlFocus";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { LocalePreference } from "../../features/i18n/messages";
 import { Icon } from "../ui/Icon";
@@ -11,6 +12,7 @@ interface Props {
   hidden?: boolean;
   selected: WorkspaceSidebarView;
   onSelect(view: WorkspaceSidebarView): void;
+  on_return_to_tab?(): void;
   sessions: ReactNode;
   tasks: ReactNode;
   ports: ReactNode;
@@ -32,6 +34,7 @@ export function WorkspaceSidebar({
   hidden = false,
   selected,
   onSelect,
+  on_return_to_tab,
   sessions,
   tasks,
   ports,
@@ -61,8 +64,8 @@ export function WorkspaceSidebar({
 
   return (
     <SidebarFrame hidden={hidden}>
-      <div className="workspace-tools">
-        <nav className="workspace-navigation" aria-label={t("nav.tools")}>
+      <div className="workspace-tools" onKeyDown={(event) => returnOnEscape(event, on_return_to_tab)}>
+        <nav className="workspace-navigation" aria-label={t("nav.tools")} onMouseDown={preserveTerminalFocus}>
           <button type="button" title={t("nav.sessions_hint")} aria-pressed={selected === "sessions"} onClick={() => onSelect("sessions")}>
             <Icon name="terminal" size={16} />
             {t("command.category_sessions")}

@@ -719,6 +719,10 @@ unavailable until their components are updated. See the
 [file-service proposal](../../docs/proposals/0019-file-service-previews.md).
 
 The workbench keeps a collapsible host/session tree beside compact terminal tabs.
+Click **Sessions**, **Tasks**, **Ports**, or **VPN** while typing to switch
+sidebar tools and keep typing in the same pane. From a tool button or the
+Sessions header, press **Escape** to return to the pane or saved tab.
+An open menu or session filter closes first.
 Use the row background alone to mark the current session, task, or collapsed
 host. Keep the left edge clear and reserve outlines for keyboard focus and
 forced colors. Open tabs have brighter icons. A dot indicates unseen output.

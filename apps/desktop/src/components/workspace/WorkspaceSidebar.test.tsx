@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
@@ -7,6 +7,58 @@ import { WorkspaceSidebar } from "./WorkspaceSidebar";
 afterEach(cleanup);
 
 describe("workspace sidebar", () => {
+  it("returns from navigation on Escape and lets Settings close first", async () => {
+    const user = userEvent.setup();
+    const resume = vi.fn();
+    render(<WorkspaceSidebar selected="sessions" onSelect={vi.fn()} on_return_to_tab={resume}
+      sessions={null} tasks={null} ports={null} vpn={null} />);
+    const tasks = screen.getByRole("button", { name: "Tasks" });
+    tasks.focus();
+    expect(fireEvent.keyDown(tasks, { key: "Escape", repeat: true })).toBe(true);
+    expect(resume).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(resume).toHaveBeenCalledOnce();
+
+    const settings = screen.getByRole("button", { name: "Settings" });
+    await user.click(settings);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(settings);
+    expect(resume).toHaveBeenCalledOnce();
+    await user.keyboard("{Escape}");
+    expect(resume).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps typing in the focused split when clicking sidebar tools and preserves keyboard navigation", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    render(<>
+      <WorkspaceSidebar selected="sessions" onSelect={onSelect}
+        sessions={<input aria-label="Other control" />} tasks={null} ports={null} vpn={null} />
+      <div className="terminal-container"><textarea aria-label="Primary input" /></div>
+      <div className="terminal-container"><textarea aria-label="Split input" /></div>
+    </>);
+    const input = screen.getByLabelText("Split input");
+    input.focus();
+    for (const name of ["Tasks", "Ports", "VPN", "Sessions"]) {
+      await user.click(screen.getByRole("button", { name }));
+      expect(onSelect).toHaveBeenLastCalledWith(name.toLowerCase());
+      expect(document.activeElement).toBe(input);
+    }
+    await user.keyboard("pwd");
+    expect(input).toHaveProperty("value", "pwd");
+    expect(screen.getByLabelText("Primary input")).toHaveProperty("value", "");
+
+    const tasks = screen.getByRole("button", { name: "Tasks" });
+    expect(fireEvent.mouseDown(tasks, { button: 2 })).toBe(true);
+    screen.getByLabelText("Other control").focus();
+    await user.click(tasks);
+    expect(document.activeElement).toBe(tasks);
+    await user.tab();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Ports" }));
+    expect(onSelect).toHaveBeenLastCalledWith("ports");
+  });
+
   it("shows current VPN activity even when another panel is selected", () => {
     const panel = render(
       <WorkspaceSidebar

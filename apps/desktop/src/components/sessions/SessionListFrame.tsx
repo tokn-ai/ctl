@@ -1,5 +1,6 @@
 import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { returnOnEscape } from "../ui/controlFocus";
 import { SessionListHeader, type SessionListActions } from "./SessionListHeader";
 import { handleSessionFilterKeys, SessionFilter } from "./SessionFilter";
 import { navigableRows, pageRow } from "./sessionListNavigation";
@@ -13,20 +14,13 @@ export interface SessionListHandle {
 const host_selector = ".host-group-toggle, .host-group-label";
 
 /** Keep row browsing independent of host browsing. Neither changes the active tab. */
-function handleListKeys(event: KeyboardEvent<HTMLDivElement>, leave?: () => void) {
+function handleListKeys(event: KeyboardEvent<HTMLDivElement>) {
   const { target, currentTarget: list, key } = event;
   if (event.defaultPrevented || event.nativeEvent.isComposing ||
       event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       !(target instanceof HTMLElement) || !list.contains(target)) return;
 
   const heading = target.matches(host_selector);
-  if (key === "Escape" && !event.repeat && leave && target.closest(".host-group-header, .session-row")) {
-    event.preventDefault();
-    event.stopPropagation();
-    leave();
-    return;
-  }
-
   const group = target.closest<HTMLElement>(".host-group");
   if (!group) return;
   let next: HTMLElement | null | undefined;
@@ -139,10 +133,15 @@ export function SessionListFrame({
   useImperativeHandle(list_ref, () => ({ showActiveSession }));
   const reveal_label = t(reveal?.clear_filter ? "sidebar.reveal_filtered" : "sidebar.reveal");
   return (
-    <aside className="session-sidebar" aria-label={t("sidebar.sessions_panel")} onKeyDown={(event) => handleSessionFilterKeys(event, {
-      field: search.current, list: list.current, row_selector: ".session-select", prevent_scroll: true,
-      focus_search: beginSearch, dismiss: close,
-    })}>
+    <aside className="session-sidebar" aria-label={t("sidebar.sessions_panel")} onKeyDown={(event) => {
+      if (event.target instanceof Element && event.target.closest(".sidebar-header, .host-group-header, .session-row")) {
+        returnOnEscape(event, open ? close : on_return_to_tab);
+      }
+      handleSessionFilterKeys(event, {
+        field: search.current, list: list.current, row_selector: ".session-select", prevent_scroll: true,
+        focus_search: beginSearch, dismiss: close,
+      });
+    }}>
       <div className="sidebar-connections">
         <SessionListHeader
           actions={actions}
@@ -179,7 +178,7 @@ export function SessionListFrame({
           const heading = target.closest<HTMLElement>(".host-group-header");
           if (heading) rememberRow(heading);
         }}
-        onKeyDown={(event) => handleListKeys(event, open ? close : on_return_to_tab)}
+        onKeyDown={handleListKeys}
         onFocus={(event) => {
           if (event.target.matches(":focus-visible")) revealControl(event.target);
         }}

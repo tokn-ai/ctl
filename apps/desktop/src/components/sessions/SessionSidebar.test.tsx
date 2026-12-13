@@ -163,6 +163,27 @@ it("keeps a session refresh error beside remembered data with a local retry", as
 
 describe("SessionSidebar", () => {
   describe("Hosts heading", () => {
+    it.each([
+      ["Add or manage sessions", "menu"],
+      ["Search hosts and sessions", "searchbox"],
+    ])("dismisses the %s control before Escape returns to the pane", async (name, role) => {
+      const user = userEvent.setup();
+      const leave = vi.fn();
+      const props = renderHostConnection(undefined, { on_return_to_tab: leave });
+      const trigger = screen.getByRole("button", { name });
+      await user.click(trigger);
+      expect(screen.getByRole(role)).toBeTruthy();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole(role)).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      expect(leave).not.toHaveBeenCalled();
+      await user.keyboard("{Escape}");
+      expect(leave).toHaveBeenCalledOnce();
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onNewShell).not.toHaveBeenCalled();
+      expect(props.onConnectHost).not.toHaveBeenCalled();
+    });
+
     it("offers New shell directly without selecting a host or opening the menu", async () => {
       const user = userEvent.setup();
       const props = renderHostConnection();

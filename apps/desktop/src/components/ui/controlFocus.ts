@@ -1,4 +1,18 @@
-import { useCallback, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent } from "react";
+
+// Switching sidebar tools should keep typing and selection in the current pane.
+export function preserveTerminalFocus(event: MouseEvent<HTMLElement>) {
+  if (event.button === 0 && document.activeElement?.closest(".terminal-container")) event.preventDefault();
+}
+
+export function returnOnEscape(event: ReactKeyboardEvent<HTMLElement>, resume?: () => void) {
+  if (!resume || event.key !== "Escape" || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing ||
+      event.shiftKey || event.altKey || event.metaKey || event.ctrlKey ||
+      !(event.target instanceof Element) || !event.currentTarget.contains(event.target)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  resume();
+}
 
 export function focusMovedFrom(source: Element | null) {
   return document.activeElement !== source && document.activeElement !== document.body;

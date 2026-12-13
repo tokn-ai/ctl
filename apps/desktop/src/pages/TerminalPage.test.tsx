@@ -4531,7 +4531,7 @@ describe("workspace-backed terminal page", () => {
     expectNoSshActivation();
   });
 
-  it.each(["sidebar", "Copy folder path", "Connect host", "footer"])(
+  it.each(["sidebar", "New shell", "Copy folder path", "Connect host", "footer"])(
     "reveals the whole saved tab after Escape from %s without connecting",
     async (origin) => {
       render(<TerminalPage />);
@@ -4543,6 +4543,7 @@ describe("workspace-backed terminal page", () => {
       vi.spyOn(tab.closest(".terminal-tab")!, "getBoundingClientRect").mockImplementation(() =>
         new DOMRect(-strip.scrollLeft, 0, 150, 40));
       const button = origin === "sidebar" ? screen.getByRole("button", { name: / — remembered$/ })
+        : origin === "New shell" ? sidebarAction("New shell")
         : origin === "footer" ? screen.getByRole("button", { name: "Terminal statistics" })
         : saved.getByRole("button", { name: origin });
       button.focus();

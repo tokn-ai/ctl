@@ -2413,6 +2413,8 @@ function TerminalWorkbench() {
     ? () => setPaneFocusRequest({ session_key: attachedSessionKey, active_pane: true })
     : undefined;
   const focus_visible_pane = show_terminal ? resume_current_pane : undefined;
+  const return_from_sidebar = activeTabKey && !utility_page && !dialogOpen && !quick_navigation_open &&
+    canChangeWorkspaceTabs() ? focus_visible_pane ?? focusSelectedTabTitle : undefined;
 
   function selectShellTab(session: SessionSummary) {
     const key = sessionKey(session);
@@ -2508,6 +2510,7 @@ function TerminalWorkbench() {
               credentials_open={utility_page === "credentials"}
               on_keybindings={() => executeCommandById(COMMAND_IDS.configureKeybindings)}
               selected={workspace.sidebar_view}
+              on_return_to_tab={return_from_sidebar}
               onSelect={(view) => {
                 setUtilityPage(null);
                 workspace.update("sidebar_view", view);
@@ -2546,8 +2549,7 @@ function TerminalWorkbench() {
                   shellStates={displayedSessionShellStates}
                   session_layouts={session_layouts.layouts}
                   selectedSessionKey={activeTabKey}
-                  on_return_to_tab={activeTabKey && !utility_page && !dialogOpen && !quick_navigation_open &&
-                    canChangeWorkspaceTabs() ? focus_visible_pane ?? focusSelectedTabTitle : undefined}
+                  on_return_to_tab={return_from_sidebar}
                   unseen_output_keys={unseen_output_keys}
                   openTabKeys={open_tab_keys}
                   loading={loading || !workspace.ready}

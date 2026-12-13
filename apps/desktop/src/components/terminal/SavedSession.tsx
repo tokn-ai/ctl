@@ -6,6 +6,7 @@ import { sessionHasEnded } from "../../features/sessions/sessionObservation";
 import { sessionKey, targetKey, targetLabel } from "../../features/targets/targets";
 import type { ConnectionTarget, SessionSummary, WorkspaceHost } from "../../lib/types";
 import { Icon } from "../ui/Icon";
+import { returnOnEscape } from "../ui/controlFocus";
 import { FieldCopyButton } from "../status/FieldCopyButton";
 import type { StatusField } from "../status/statusItems";
 import { useStatusCopy } from "../status/useStatusCopy";
@@ -68,13 +69,7 @@ export function SavedSession({
 
   return (
     <section className="workspace-start saved-session" aria-labelledby={title_id}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing ||
-            event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
-        event.preventDefault();
-        event.stopPropagation();
-        on_return_to_tab();
-      }}>
+      onKeyDown={(event) => returnOnEscape(event, on_return_to_tab)}>
       <div className="workspace-start-content">
         <h2 id={title_id}><Icon name="terminal" size={25} /><bdi>{session.name}</bdi></h2>
         <dl>

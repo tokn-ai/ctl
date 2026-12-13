@@ -347,6 +347,28 @@
   border-radius: 0 4px 4px 0;
 }
 
+/* Keep tab positions fixed while lending the close button's space to the
+   title. The whole resting tab selects it, including the trailing edge. */
+@media (hover: hover) and (pointer: fine) {
+  .terminal-tab:not(.active, :hover, :focus-within, :has(> .terminal-tab-select[aria-expanded="true"])) {
+    & > .terminal-tab-close {
+      position: absolute;
+      inset-block: 0;
+      inset-inline-end: 0;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    & > .terminal-tab-select {
+      padding-inline-end: 8px;
+      border-radius: 4px;
+    }
+
+    &[data-unseen-output]::before { inset-inline-end: 8px; }
+    &[data-unseen-output] > .terminal-tab-select { padding-inline-end: 19px; }
+  }
+}
+
 .terminal-tab-new {
   width: 34px;
   flex: 0 0 34px;

@@ -722,7 +722,9 @@ you were inspecting untouched.
 For a split session, the selected row, tab, and footer follow the focused
 pane. When a secondary pane has no shell information, the row omits the
 command and folder. Changing focus leaves the session's saved folder unchanged.
-Middle-click a tab or its row in Sessions to close the tab. You can also choose
+The active tab keeps its close button visible. With a mouse, hover or focus
+a background tab to reveal its close button. Touch screens keep the buttons
+visible. Middle-click a tab or its row in Sessions to close the tab. You can also choose
 **Close tab** from the right-click menu (**Shift+F10**). Closing a background
 tab leaves the current terminal selected. The session or task keeps running
 and stays in the sidebar. Middle-clicking a row without an open tab does nothing.

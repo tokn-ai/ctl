@@ -18,7 +18,7 @@ import { initialAttachmentState } from "../../features/attachment/attachmentStat
 import { NotificationProvider, useNotificationEnvironment } from "../../features/notifications/NotificationContext";
 import { NotificationStore } from "../../features/notifications/NotificationStore";
 import type { AttachmentNotifications } from "../../features/notifications/AttachmentNotifications";
-import { publishPaneResizeResult, publishSessionView, registerAttachmentControl } from "../../features/attachment/componentActions";
+import { publishLayoutOwnerChange, publishPaneResizeResult, publishSessionView, registerAttachmentControl } from "../../features/attachment/componentActions";
 
 const mocks = vi.hoisted(() => ({
   request: vi.fn(), zoom: vi.fn(), resize: vi.fn(), divider: vi.fn(), mount: vi.fn(), unmount: vi.fn(),
@@ -124,12 +124,12 @@ function paneAction(name: string): HTMLButtonElement {
   return screen.getByRole<HTMLButtonElement>("button", { name });
 }
 
-function observeLayout(held = true) {
+function observeLayout(held = true, owned = () => false) {
   stop_control();
   const acquire = vi.fn(async () => {});
   stop_control = registerAttachmentControl({
     attachmentId: () => "observer", session: () => session, connection: () => ({ phase: "attached", error_code: null }),
-    layoutOwned: () => false, layoutLease: () => ({ held, owned_by_client: false }),
+    layoutOwned: owned, layoutLease: () => ({ held: held || owned(), owned_by_client: owned() }),
     requestResizeControl: acquire, setViewZoom: mocks.zoom, resizePane: mocks.resize, resizeDivider: mocks.divider,
     resizeWithWindow: () => false, toggleResizeWithWindow: async () => {},
     enqueueViewportResize: () => {}, proposeViewportSize: () => null,
@@ -2463,6 +2463,42 @@ describe("session compositor", () => {
     expect(mocks.input).not.toHaveBeenCalled();
   });
 
+  it("offers a separate Restore panes action only after this window gains resize control", async () => {
+    let owned = false;
+    const acquire = observeLayout(false, () => owned);
+    mocks.request.mockResolvedValue({ ...split, zoomed_terminal_id: "b" });
+    const dispatch = vi.fn();
+    render(<SessionViewSurface {...props()} on_command={dispatch} />);
+    const zoomed = await screen.findByText("Pane zoomed");
+    const button = screen.getByRole("button", { name: "Pane actions" });
+    expect(button.contains(zoomed)).toBe(true);
+    expect(button.getAttribute("aria-description")).toContain("Pane 2 of 2");
+    expect(button.title).toContain("Take resize control to restore panes");
+    expect(screen.queryByRole("button", { name: "Restore panes" })).toBeNull();
+    fireEvent.click(button);
+    expect(dispatch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Take resize control" }));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.toggleResizeControl, {
+      session_key: sessionKey(session), acquire_resize_control: true,
+    });
+    expect(screen.queryByRole("button", { name: "Restore panes" })).toBeNull();
+    fireEvent.click(button);
+    act(() => screen.getByRole("button", { name: "Take resize control" }).focus());
+    act(() => { owned = true; publishLayoutOwnerChange(); });
+    expect(document.activeElement).toBe(screen.getByRole("group", { name: "Pane actions" }));
+    expect(screen.queryByRole("button", { name: "Take resize control" })).toBeNull();
+    expect(screen.queryByText("Pane zoomed")).toBeNull();
+    expect(screen.getByRole("button", { name: "Pane actions" })).toBe(button);
+    const restore = screen.getByRole<HTMLButtonElement>("button", { name: "Restore panes" });
+    expect(restore.disabled).toBe(false);
+    expect(mocks.zoom).not.toHaveBeenCalled();
+    expect(acquire).not.toHaveBeenCalled();
+    act(() => { owned = false; publishLayoutOwnerChange(); });
+    expect(restore.isConnected).toBe(false);
+    expect(screen.getByText("Pane zoomed")).toBeTruthy();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+  });
+
   it("reflects remote zoom without taking resize control from the owner", async () => {
     const acquire = observeLayout();
     mocks.request.mockResolvedValue(split);
@@ -2477,13 +2513,18 @@ describe("session compositor", () => {
     expect(screen.queryByRole("button", { name: "Take resize control" })).toBeNull();
     expect(zoom()).toMatchObject({ title: "Zoom pane", enabled: false });
     act(() => publishSessionView({ session, attachment_id: "observer", view: { ...split, revision: "2", zoomed_terminal_id: "b" } }));
-    const restore = await screen.findByRole<HTMLButtonElement>("button", { name: "Restore panes" });
-    expect(restore.disabled).toBe(true);
-    expect(restore.title).toMatch(/resize control/i);
+    const trigger = screen.getByRole("button", { name: "Pane actions" });
+    expect(trigger.textContent).toBe("Pane zoomed");
+    expect(trigger.title).toMatch(/current owner must release/);
+    expect(trigger.getAttribute("aria-description")).toContain("Pane zoomed");
+    expect(screen.queryByRole("button", { name: "Restore panes" })).toBeNull();
     expect(zoom()).toMatchObject({ title: "Restore panes", enabled: false });
-    fireEvent.click(restore);
+    fireEvent.click(trigger);
+    expect(screen.getByText(/current owner must release/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Take resize control" })).toBeNull();
     expect(first.closest<HTMLElement>(".view-pane")?.style.visibility).toBe("hidden");
     act(() => publishSessionView({ session, attachment_id: "observer", view: { ...split, revision: "3" } }));
+    expect(screen.queryByText("Pane zoomed")).toBeNull();
     expect(screen.queryByRole("button", { name: "Restore panes" })).toBeNull();
     expect(first.closest<HTMLElement>(".view-pane")?.style.visibility).toBe("visible");
     expect(acquire).not.toHaveBeenCalled();

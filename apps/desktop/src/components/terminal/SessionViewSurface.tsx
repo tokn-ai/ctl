@@ -575,10 +575,11 @@ export function SessionViewSurface({
   const resize_control = useResizeControl(session, null);
   const owns_layout = resize_control === "owned";
   const control_hint = owns_layout ? undefined : t(resizeControlHint(resize_control) ?? "pane.attach_to_take_resize");
-  const zoom_available = pane_visible && can_split && (panes.length > 1 || !!active_zoom);
-  const zoom_hint = zoom_available ? control_hint : undefined;
-  const can_take_resize = zoom_available && resize_control === "available" && surface.phase === "attached" &&
-    key === selected_key && layout_ready && !takeover_id && input_enabled;
+  const zoom_available = can_split && pane_visible && layout_ready && key === selected_key &&
+    !takeover_id && !input_blocked && (panes.length > 1 || !!active_zoom);
+  const can_take_resize = zoom_available && resize_control === "available" && input_enabled && !!on_command;
+  const zoom_hint = active_zoom && can_take_resize ? t("pane.restore_control_hint")
+    : zoom_available ? control_hint : undefined;
   const can_zoom = zoom_available && owns_layout;
   const zoom_title = active_zoom ? "pane.restore" : "pane.zoom";
   const focus_frame = useRef<number | null>(null);
@@ -824,7 +825,7 @@ export function SessionViewSurface({
       on_find={() => open_find.current()}
       on_latest={can_jump ? () => jump_latest.current() : undefined}
       on_resume={() => schedulePaneFocus()}
-      on_take_resize={can_take_resize && on_command && key ? () => {
+      on_take_resize={can_take_resize && key ? () => {
         schedulePaneFocus(terminal_id);
         on_command(COMMAND_IDS.toggleResizeControl, { session_key: key, acquire_resize_control: true });
       } : undefined}

@@ -55,21 +55,25 @@ export function PaneActions({
   const { t, locale } = useLocale();
   const label = terminalPaneTitle(shell_state, locale);
   const directory = shell_state && displayWorkingDirectory(shell_state);
+  const zoom_status = zoomed && !can_zoom ? t("pane.zoomed") : undefined;
+  const pane_number = position && t("pane.number_of", { index: position.index, count: position.count });
+  const description = [pane_number, zoom_status, zoom_status && zoom_hint].filter(Boolean).join(" · ");
   return (
     <div className="view-pane-toolbar">
       {input_control}
-      {zoomed && (
-        <button type="button" className="restore-panes" disabled={!can_zoom}
-          title={zoom_hint ?? t("pane.restore_hint")} onClick={on_zoom}>
+      {zoomed && can_zoom && (
+        <button type="button" className="restore-panes" title={t("pane.restore_hint")} onClick={on_zoom}>
           <Icon name="collapse" size={14} />
           {t("pane.restore")}
         </button>
       )}
-      <ControlPopover label={t("pane.action_menu")}
-        description={position && t("pane.number_of", { index: position.index, count: position.count })}
-        trigger_content={position
-          ? <SessionIcon layout={position.layout} focused_terminal_id={position.terminal_id} decorative />
-          : <Icon name="panes" />}
+      <ControlPopover label={t("pane.action_menu")} description={description || undefined}
+        trigger_content={<>
+          {position
+            ? <SessionIcon layout={position.layout} focused_terminal_id={position.terminal_id} decorative />
+            : <Icon name="panes" />}
+          {zoom_status && <span className="pane-zoomed">{zoom_status}</span>}
+        </>}
         arrow_navigation close_on_select on_pointer_resume={on_resume}>
         <span className="pane-action-context" title={label}>
           <bdi>{shellActivity(shell_state) ?? t("session.terminal")}</bdi>
@@ -88,7 +92,7 @@ export function PaneActions({
         )}
         {on_take_resize
           ? <PaneAction icon="monitor" label={t("layout.take")} shortcut={shortcut(COMMAND_IDS.toggleResizeControl)}
-              hint={t("layout.take_hint")} on_click={on_take_resize} />
+              hint={zoomed ? t("pane.restore_control_hint") : t("layout.take_hint")} on_click={on_take_resize} />
           : zoom_hint && <span className="pane-zoom-hint">{zoom_hint}</span>}
         {multiple && <PaneAction icon="arrow_right" label={t("pane.promote")} shortcut={shortcut("pane.promote")}
           disabled={!can_change} on_click={on_promote} />}

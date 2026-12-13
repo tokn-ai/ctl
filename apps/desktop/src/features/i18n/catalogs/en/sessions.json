@@ -319,6 +319,7 @@
   "pane.terminate_failed": "Could not terminate pane",
   "pane.toggle_input": "Toggle pane input",
   "pane.restore": "Restore panes",
+  "pane.restore_control_hint": "Take resize control to restore panes.",
   "pane.restore_hint": "Show all panes for everyone sharing this session",
   "pane.zoom": "Zoom pane",
   "pane.zoom_hint": "Fill the shared grid with this pane",

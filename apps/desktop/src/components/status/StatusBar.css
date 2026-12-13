@@ -332,7 +332,7 @@
 }
 
 @media (max-width: 900px) {
-  .status-bar:has(.restore-panes, .status-alerts:not(:empty)) .exit-focus-mode > span {
+  .status-bar:has(.restore-panes, .pane-zoomed, .status-alerts:not(:empty)) .exit-focus-mode > span {
     display: none;
   }
 

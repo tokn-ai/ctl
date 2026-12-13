@@ -932,6 +932,10 @@ a pane divider to see the sizes on both sides. If the divider is inactive,
 choose **Take resize control** in **Pane actions** or **Layout**. This enables
 resizing and zoom without changing the current layout or input control.
 Another client that holds resize control must release it first.
+When another client zooms a pane, click **Pane zoomed** in the footer
+to see how to restore the layout. If control is available, choose
+**Take resize control**. Once this window has control, **Restore panes**
+shows all panes for everyone sharing the session.
 
 If you scroll into history or pan away from a prompt on a large shared grid,
 choose **Return to latest output** in **Pane actions**. The default shortcut

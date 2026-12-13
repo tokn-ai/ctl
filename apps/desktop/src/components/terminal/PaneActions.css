@@ -10,9 +10,8 @@
   white-space: nowrap;
 }
 
-.view-pane-toolbar .restore-panes:disabled {
-  color: var(--muted);
-  cursor: default;
+.view-pane-toolbar .pane-zoomed {
+  white-space: nowrap;
 }
 
 .view-pane-toolbar .control-popover-content {

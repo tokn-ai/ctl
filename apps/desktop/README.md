@@ -1053,7 +1053,8 @@ the daemon when the session list is refreshed.
 For a **Fixed size** grid, choose **Layout → Fit text to window** to see
 more of the session in a small window. All panes shrink together down to
 8 px and grow back up to your preferred text size as space allows. If the
-grid still overflows, scroll to see the remaining cells. Switching tabs
-or turning off fit restores your preferred size. Adjusting text size manually
-exits fit and saves the size you choose. Fitting leaves the shared grid and
-other clients unchanged.
+grid still overflows, scroll to see the remaining cells. Each open tab remembers
+whether you enabled fit and measures the window again when you return.
+Closing the tab, selecting **Resize with window**, or changing the text size
+manually turns off fit for that tab. Manual changes save your preferred size.
+Fitting leaves the shared grid and other clients unchanged.

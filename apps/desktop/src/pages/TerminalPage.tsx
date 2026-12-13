@@ -1533,8 +1533,9 @@ function TerminalWorkbench() {
   const show_terminal = !utility_page && !saved_tab && (!taskWorkspace.active ||
     (taskWorkspace.activeTask?.definition.execution_mode === "interactive" && !!taskWorkspace.activeTask.active_run));
   const shell_visible = show_terminal && !!activeTab && attachedSessionKey === activeTabKey;
-  const grid_fit = useGridFit(renderer, show_terminal && !resize_with_window && attachment.state.phase === "attached" &&
-    attachedSessionKey === attachment.selected_session_key ? attachedSessionKey : null, canvas_size);
+  const visible_grid_key = show_terminal && attachment.state.phase === "attached" &&
+    attachedSessionKey === attachment.selected_session_key ? attachedSessionKey : null;
+  const grid_fit = useGridFit(renderer, visible_grid_key, canvas_size, open_session_keys, resize_with_window);
   const shell_tab = !utility_page && !taskWorkspace.active && activeTab && !sessionHasEnded(activeTab) &&
     !(activeTab.target.kind === "local" && managed_session_ids.has(activeTab.session_id))
     ? activeTab : null;

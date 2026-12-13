@@ -8,6 +8,7 @@ export type Keybinding = CommandKeybinding;
 /** Explicit targets come from UI selection; omission uses the active context. */
 export interface CommandArguments {
   session_key?: string;
+  acquire_resize_control?: boolean;
   tab_key?: string;
   target_key?: string;
   value?: string;

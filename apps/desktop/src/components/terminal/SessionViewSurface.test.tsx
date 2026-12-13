@@ -118,12 +118,12 @@ function paneAction(name: string): HTMLButtonElement {
   return screen.getByRole<HTMLButtonElement>("button", { name });
 }
 
-function observeLayout() {
+function observeLayout(held = true) {
   stop_control();
   const acquire = vi.fn(async () => {});
   stop_control = registerAttachmentControl({
     attachmentId: () => "observer", session: () => session,
-    layoutOwned: () => false, layoutLease: () => ({ held: true, owned_by_client: false }),
+    layoutOwned: () => false, layoutLease: () => ({ held, owned_by_client: false }),
     requestResizeControl: acquire, setViewZoom: mocks.zoom, resizePane: mocks.resize, resizeDivider: mocks.divider,
     resizeWithWindow: () => false, toggleResizeWithWindow: async () => {},
     enqueueViewportResize: () => {}, proposeViewportSize: () => null,
@@ -1973,15 +1973,47 @@ describe("session compositor", () => {
     expect(mocks.zoom).not.toHaveBeenCalled();
   });
 
+  it("takes resize control explicitly from the selected pane and leaves its input and geometry alone", async () => {
+    const acquire = observeLayout(false);
+    mocks.request.mockResolvedValue(split);
+    const dispatch = vi.fn();
+    const commands = vi.fn<(commands: AppCommand[]) => void>();
+    const actions = props();
+    render(<PickerSurface {...actions} on_command={dispatch} on_pane_commands={commands} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    act(() => second.focus());
+    expect(paneAction("Zoom pane").disabled).toBe(true);
+    const resize = commands.mock.lastCall![0].filter((item) => item.id.startsWith("pane.resize_"));
+    expect(resize).toHaveLength(4);
+    for (const item of resize) expect(item).toMatchObject({ enabled: false, disabledReason: "Layout → Take resize control" });
+    const take = paneAction("Take resize control");
+    act(() => take.focus());
+    expect(dispatch).not.toHaveBeenCalled();
+    fireEvent.click(take);
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(COMMAND_IDS.toggleResizeControl, {
+      session_key: sessionKey(session), acquire_resize_control: true,
+    });
+    expect(screen.queryByRole("group", { name: "Pane actions" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(acquire).not.toHaveBeenCalled();
+    expect(mocks.zoom).not.toHaveBeenCalled();
+    expect(mocks.resize).not.toHaveBeenCalled();
+    expect(mocks.input).not.toHaveBeenCalled();
+  });
+
   it("reflects remote zoom without taking resize control from the owner", async () => {
     const acquire = observeLayout();
     mocks.request.mockResolvedValue(split);
     const commands = vi.fn<(commands: AppCommand[]) => void>();
     const zoom = () => commands.mock.lastCall![0].find((command) => command.id === "pane.zoom");
-    render(<SessionViewSurface {...props()} on_pane_commands={commands} />);
+    render(<SessionViewSurface {...props()} on_pane_commands={commands} on_command={vi.fn()} />);
     await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
     const [first] = screen.getAllByLabelText("Terminal input");
     expect(paneAction("Zoom pane").disabled).toBe(true);
+    const menu = screen.getByRole("group", { name: "Pane actions" });
+    expect(within(menu).getByText(/current owner must release/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Take resize control" })).toBeNull();
     expect(zoom()).toMatchObject({ title: "Zoom pane", enabled: false });
     act(() => publishSessionView({ session, attachment_id: "observer", view: { ...split, revision: "2", zoomed_terminal_id: "b" } }));
     const restore = await screen.findByRole<HTMLButtonElement>("button", { name: "Restore panes" });

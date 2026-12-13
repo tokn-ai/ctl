@@ -319,7 +319,6 @@
   "pane.restore_hint": "为共享此会话的所有人显示全部窗格",
   "pane.zoom": "放大窗格",
   "pane.zoom_hint": "让此窗格占满共享网格",
-  "pane.zoom_owner_hint": "在“布局”中获取大小调整控制权后即可缩放窗格。",
   "pane.zoomed": "窗格已放大",
   "pane.zoom_confirmation_timeout": "服务器未确认窗格缩放更改。请重新连接后重试。",
   "pane.zoom_control_required": "请获取尺寸调整控制权，以缩放窗格。",

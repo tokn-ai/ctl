@@ -139,6 +139,17 @@ describe("terminal commands", () => {
     }
     expect(findCommand(commands, COMMAND_IDS.toggleResize)).toMatchObject({ enabled: true, focusTerminalAfterRun: false });
   });
+  it.each(["available", "owned"] as const)("preserves the menu action and its target when control becomes %s", (status) => {
+    const { context, actions } = setup();
+    const control = findCommand(buildTerminalCommands({ ...context, resizeControlStatus: status }, actions), COMMAND_IDS.toggleResizeControl);
+    const acquire = status === "available";
+    control.run({ session_key: "other", acquire_resize_control: acquire });
+    control.run({ acquire_resize_control: !acquire });
+    expect(actions.requestResizeControl).not.toHaveBeenCalled();
+    control.run({ session_key: context.activeSessionKey!, acquire_resize_control: acquire });
+    expect(actions.requestResizeControl).toHaveBeenCalledExactlyOnceWith(acquire);
+  });
+
   it.each(["first", null])("offers the host picker when %s is active and an SSH target is available", (activeSessionId) => {
     const { actions, context } = setup(activeSessionId);
     const commands = buildTerminalCommands({ ...context, targets: [

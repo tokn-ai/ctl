@@ -2696,7 +2696,9 @@ function TerminalWorkbench() {
                   state={resize_display_state}
                   canvas_size={canvas_size}
                   resize_control_status={resize_control_status}
-                  onRequestResizeControl={() => executeCommandById(COMMAND_IDS.toggleResizeControl)}
+                  onRequestResizeControl={(acquire) => executeCommandById(COMMAND_IDS.toggleResizeControl, {
+                    session_key: activeTabKey ?? undefined, acquire_resize_control: acquire,
+                  })}
                   onToggleResizeWithWindow={() =>
                     executeCommandById(COMMAND_IDS.toggleResize)
                   }

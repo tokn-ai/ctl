@@ -22,6 +22,7 @@ interface PaneActionsProps {
   can_change: boolean;
   on_find(): void;
   on_resume(): void;
+  on_take_resize?(): void;
   on_zoom(): void;
   on_split(axis: "horizontal" | "vertical"): void;
   on_promote(): void;
@@ -46,7 +47,7 @@ function PaneAction({ icon, label, shortcut, hint, disabled, on_click }: {
 
 export function PaneActions({
   shell_state, input_control, multiple, zoomed, zoom_hint, can_zoom, can_find, can_change,
-  on_find, on_resume, on_select, on_previous, shortcut, on_zoom, on_split, on_promote, on_terminate,
+  on_find, on_resume, on_select, on_previous, shortcut, on_take_resize, on_zoom, on_split, on_promote, on_terminate,
 }: PaneActionsProps) {
   const { t, locale } = useLocale();
   const label = terminalPaneTitle(shell_state, locale);
@@ -78,7 +79,10 @@ export function PaneActions({
           <PaneAction icon="expand" label={t("pane.zoom")} shortcut={shortcut("pane.zoom")}
             hint={zoom_hint ?? t("pane.zoom_hint")} disabled={!can_zoom} on_click={on_zoom} />
         )}
-        {zoom_hint && <span className="pane-zoom-hint">{zoom_hint}</span>}
+        {on_take_resize
+          ? <PaneAction icon="monitor" label={t("layout.take")} shortcut={shortcut(COMMAND_IDS.toggleResizeControl)}
+              hint={t("layout.take_hint")} on_click={on_take_resize} />
+          : zoom_hint && <span className="pane-zoom-hint">{zoom_hint}</span>}
         {multiple && <PaneAction icon="arrow_right" label={t("pane.promote")} shortcut={shortcut("pane.promote")}
           disabled={!can_change} on_click={on_promote} />}
         <PaneAction icon="search" label={t("terminal.find_label")} shortcut={shortcut(COMMAND_IDS.findTerminal)}

@@ -861,8 +861,9 @@ cargo test -p ctmux-app ssh_auth::tests -- --ignored
 
 Selecting an existing session leaves its terminal size unchanged. Hover over
 a pane divider to see the sizes on both sides. If the divider is inactive,
-open **Layout** and choose **Take resize control**. Another client that
-holds control must release it first.
+choose **Take resize control** in **Pane actions** or **Layout**. This enables
+resizing and zoom without changing the current layout or input control.
+Another client that holds resize control must release it first.
 
 With resize control, focus a divider with **Tab**. Use the arrow keys along
 its resize axis to move one cell, or hold **Alt** to move five. **Enter** or

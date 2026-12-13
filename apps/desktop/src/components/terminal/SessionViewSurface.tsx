@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useAttachment } from "../../features/attachment/useAttachment";
-import { useResizeControl } from "../../features/attachment/useResizeControl";
+import { resizeControlHint, useResizeControl } from "../../features/attachment/useResizeControl";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { formatKeybinding } from "../../features/commands/keybindings";
 import { resizeSessionPane, setSessionViewZoom, subscribeSessionViews } from "../../features/attachment/componentActions";
@@ -41,7 +41,7 @@ import { resolvePrefix } from "../../features/commands/prefixKeymap";
 import { TerminalPrefixHints } from "./TerminalPrefixHints";
 import { useTerminalPrefix } from "../../features/commands/useTerminalPrefix";
 import type { KeybindingsDocument } from "../../lib/types";
-import { localizeCommand, type AppCommand, type Keybinding, type ShortcutPlatform } from "../../features/commands/types";
+import { localizeCommand, type AppCommand, type CommandArguments, type Keybinding, type ShortcutPlatform } from "../../features/commands/types";
 
 type SurfaceProps = ComponentProps<typeof TerminalSurface>;
 const noLatestOutputSubscription = () => () => {};
@@ -84,7 +84,7 @@ interface Props extends SurfaceProps {
   shortcuts_enabled?: boolean;
   input_enabled?: boolean;
   pane_visible?: boolean;
-  on_command?(id: string): void;
+  on_command?(id: string, args?: CommandArguments): void;
   on_pane_commands?(commands: AppCommand[]): void;
   on_live_output?(session_key: string): void;
   on_focused_pane?: PaneReporter;
@@ -485,9 +485,13 @@ export function SessionViewSurface({
   useLayoutEffect(() => {
     if (pending && !valid_target) pane_termination?.dismiss();
   }, [pending, valid_target, pane_termination]);
-  const owns_layout = useResizeControl(session, null) === "owned";
+  const resize_control = useResizeControl(session, null);
+  const owns_layout = resize_control === "owned";
+  const control_hint = owns_layout ? undefined : t(resizeControlHint(resize_control) ?? "pane.attach_to_take_resize");
   const zoom_available = pane_visible && can_split && (panes.length > 1 || !!active_zoom);
-  const zoom_hint = zoom_available && !owns_layout ? t("pane.zoom_owner_hint") : undefined;
+  const zoom_hint = zoom_available ? control_hint : undefined;
+  const can_take_resize = zoom_available && resize_control === "available" && surface.phase === "attached" &&
+    key === selected_key && layout_ready && !takeover_id && input_enabled;
   const can_zoom = zoom_available && owns_layout;
   const zoom_title = active_zoom ? "pane.restore" : "pane.zoom";
   const focus_frame = useRef<number | null>(null);
@@ -618,13 +622,14 @@ export function SessionViewSurface({
       }),
       ...(["left", "right", "up", "down"] as const).map((direction) => localizeCommand(locale, {
         id: `pane.resize_${direction}`, category, title: message(`pane.resize_${direction}`),
-        keywords: ["resize", "divider"], enabled: can_resize, focusTerminalAfterRun: false,
+        keywords: ["resize", "divider"], enabled: can_resize && owns_layout,
+        disabledReason: can_resize ? control_hint : undefined, focusTerminalAfterRun: false,
         run: () => resize_focused.current(direction, 1),
       })),
       localizeCommand(locale, { id: "pane.split_right", category, title: message("pane.split_right"), keywords: ["split right", "horizontal"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("horizontal") }),
       localizeCommand(locale, { id: "pane.split_below", category, title: message("pane.split_below"), keywords: ["split below", "vertical"], enabled: can_split, focusTerminalAfterRun: false, run: () => split_focused.current("vertical") }),
     ]);
-  }, [on_pane_commands, can_find, can_jump, can_split, can_select, can_previous, can_navigate, neighbors, can_resize, can_zoom, zoom_hint, zoom_title, locale]);
+  }, [on_pane_commands, can_find, can_jump, can_split, can_select, can_previous, can_navigate, neighbors, can_resize, owns_layout, control_hint, can_zoom, zoom_hint, zoom_title, locale]);
   useEffect(() => () => on_pane_commands?.([]), [on_pane_commands]);
   const prefix_map = resolvePrefix(prefix_settings?.document ?? { schema_version: 1, overrides: [], prefix: { key: null, bindings: [] } }, prefix_settings?.bindings ?? new Map(), prefix_settings?.platform ?? "other");
   const prefix = useTerminalPrefix({
@@ -700,6 +705,10 @@ export function SessionViewSurface({
       can_zoom={can_zoom} can_find={can_find} can_change={can_split}
       on_find={() => open_find.current()}
       on_resume={() => schedulePaneFocus()}
+      on_take_resize={can_take_resize && on_command && key ? () => {
+        schedulePaneFocus(terminal_id);
+        on_command(COMMAND_IDS.toggleResizeControl, { session_key: key, acquire_resize_control: true });
+      } : undefined}
       on_zoom={() => void toggle_zoom.current()}
       on_split={(axis) => void split_focused.current(axis)}
       on_promote={() => void mutate({ kind: "promote", terminal_id, name: null })}

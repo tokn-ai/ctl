@@ -401,7 +401,13 @@ export function buildTerminalCommands(
       disabledReason: daemonRestartInteractionBlocked ? daemonRestartInteractionDisabledReason
         : t("command.attach_first"),
       focusTerminalAfterRun: false,
-      run: () => actions.requestResizeControl(context.resizeControlStatus !== "owned"),
+      run: (args) => {
+        if (args?.session_key !== undefined && args.session_key !== context.activeSessionKey) return;
+        // A labeled menu action must never turn into its opposite after a lease update.
+        const owned = context.resizeControlStatus === "owned";
+        const acquire = args?.acquire_resize_control ?? !owned;
+        if (acquire !== owned) return actions.requestResizeControl(acquire);
+      },
     },
     {
       id: COMMAND_IDS.toggleResize,

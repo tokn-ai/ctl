@@ -522,6 +522,8 @@
   "sidebar.reveal_filtered": "Clear filter and show active session",
   "sidebar.filter": "Filter hosts and sessions",
   "sidebar.clear_filter": "Clear filter",
+  "sidebar.collapse_all": "Collapse all hosts",
+  "sidebar.expand_all": "Expand all hosts",
   "sidebar.compact": "Compact session rows",
   "sidebar.compact_filter": "Search results always show session details",
   "sidebar.no_matches": "No matching hosts or sessions",

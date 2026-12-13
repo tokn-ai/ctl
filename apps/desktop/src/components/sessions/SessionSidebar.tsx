@@ -156,30 +156,27 @@ export function SessionSidebar({
     isObservationTime(session.last_seen_at_ms) && attachmentStates?.get(sessionKey(session))?.phase !== "attached",
   )));
   const collapsed = filtering ? filteredCollapsed : collapsedHosts;
+  const host_keys = sessionGroups.filter((group) => group.sessions.length).map(({ target }) => targetKey(target));
+  const can_collapse_all = host_keys.length > 1 && host_keys.some((key) => !collapsed.has(key));
+  const can_expand_all = host_keys.length > 1 && host_keys.some((key) => collapsed.has(key));
 
-  function expandSelection() {
-    if (!selection?.host_key) return;
-    const key = selection.host_key;
-    const setCollapsed = filtering && !selection.filtered_out ? setFilteredCollapsed : setCollapsedHosts;
+  function setHostsCollapsed(keys: readonly string[], value: boolean, in_filter = filtering) {
+    const setCollapsed = in_filter ? setFilteredCollapsed : setCollapsedHosts;
     setCollapsed((current) => {
-      if (!current.has(key)) return current;
+      if (keys.every((key) => current.has(key) === value)) return current;
       const next = new Set(current);
-      next.delete(key);
+      for (const key of keys) {
+        if (value) next.add(key);
+        else next.delete(key);
+      }
       return next;
     });
   }
 
-  function toggleHost(key: string) {
-    const setCollapsed = filtering ? setFilteredCollapsed : setCollapsedHosts;
-    setCollapsed((current) => {
-      const next = new Set(current);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
-      }
-      return next;
-    });
+  function expandSelection() {
+    if (selection?.host_key) {
+      setHostsCollapsed([selection.host_key], false, filtering && !selection.filtered_out);
+    }
   }
 
   return (
@@ -204,6 +201,8 @@ export function SessionSidebar({
       actions={{
         creating, loading, new_shell: onNewShell, add_existing: onAddExisting, archives: on_archives,
         add_host: onAddHost, choose_host: onChooseHost, refresh: onRefresh,
+        collapse_all: can_collapse_all ? () => setHostsCollapsed(host_keys, true) : undefined,
+        expand_all: can_expand_all ? () => setHostsCollapsed(host_keys, false) : undefined,
       }}
     >
       {list_error ? <InlineFeedback action={{ label: t("sidebar.retry_sessions"), on_click: on_retry ?? onRefresh, disabled: loading }}>
@@ -279,7 +278,7 @@ export function SessionSidebar({
               color={host_colors[host_id]}
               color_picker_disabled={color_picker_disabled}
               creating={creating}
-              on_toggle={() => toggleHost(key)}
+              on_toggle={() => setHostsCollapsed([key], expanded)}
               on_color_change={(color) => on_host_color_change?.(host_id, color)}
               on_new_shell={onNewShell}
               on_connect={onConnectHost}

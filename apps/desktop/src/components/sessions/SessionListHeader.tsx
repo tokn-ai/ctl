@@ -13,6 +13,8 @@ export interface SessionListActions {
   add_host(): void;
   choose_host?(): void;
   refresh(): void;
+  collapse_all?(): void;
+  expand_all?(): void;
 }
 
 interface Props {
@@ -53,12 +55,18 @@ export function SessionListHeader({
         disabled: !on_reveal, run: () => on_reveal?.(),
       },
       { icon: "refresh", title: t("sidebar.refresh"), disabled: actions.loading, run: actions.refresh },
-      {
-        icon: "compact_rows", title: t("sidebar.compact"), checked: compact, controls: list_id,
-        disabled: filtering, tooltip: t(filtering ? "sidebar.compact_filter" : "sidebar.compact"),
-        detail: filtering ? t("sidebar.compact_filter") : undefined, run: on_compact,
-      },
     );
+    if (actions.collapse_all) items.push({
+      icon: "chevron_right", title: t("sidebar.collapse_all"), controls: list_id, run: actions.collapse_all,
+    });
+    if (actions.expand_all) items.push({
+      icon: "chevron_down", title: t("sidebar.expand_all"), controls: list_id, run: actions.expand_all,
+    });
+    items.push({
+      icon: "compact_rows", title: t("sidebar.compact"), checked: compact, controls: list_id,
+      disabled: filtering, tooltip: t(filtering ? "sidebar.compact_filter" : "sidebar.compact"),
+      detail: filtering ? t("sidebar.compact_filter") : undefined, run: on_compact,
+    });
     return items;
   }
 

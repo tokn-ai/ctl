@@ -522,6 +522,8 @@
   "sidebar.reveal_filtered": "清除筛选并定位当前会话",
   "sidebar.filter": "筛选主机和会话",
   "sidebar.clear_filter": "清除筛选",
+  "sidebar.collapse_all": "收起所有主机",
+  "sidebar.expand_all": "展开所有主机",
   "sidebar.compact": "紧凑会话列表",
   "sidebar.compact_filter": "搜索结果始终显示会话详情",
   "sidebar.no_matches": "没有匹配的主机或会话",

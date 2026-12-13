@@ -763,6 +763,10 @@ tab puts the new tab at the end.
 The **…** beside Hosts opens session and host commands, including **Add existing
 session**, **Archived sessions**, **Add host**, and **Connect host**. Use the
 same menu to show the active session, refresh sessions, or toggle compact rows.
+When multiple hosts have sessions, **Collapse all hosts** shows their headings
+and counts. **Expand all hosts** shows the session rows again. Both commands
+leave tasks and connections alone. Changes made while filtering last only
+for that filter.
 **Show active session** in Commands opens the Sessions sidebar and focuses
 the current shell or interactive task, even in Focus Mode. It expands the
 host and clears a filter only if it hides the row. You can assign a shortcut

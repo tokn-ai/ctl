@@ -226,6 +226,67 @@ describe("SessionSidebar", () => {
     });
   });
 
+  describe("bulk host disclosure", () => {
+    const collapse = "Collapse all hosts";
+    const expand = "Expand all hosts";
+
+    it("keeps tasks and empty hosts available and can reveal just the active session after collapsing", async () => {
+      const user = userEvent.setup();
+      const remote = { ...secondSession, target: remoteHost };
+      const empty: ConnectionTarget = { kind: "ssh", host_id: "idle", host_name: "Idle", destination: "idle" };
+      const props = renderHostConnection(undefined, {
+        targets: [session.target, remoteHost, empty], sessions: [session, remote], selectedSessionKey: sessionKey(remote),
+        interactiveTasks: [interactiveTask()], onSelectTask: vi.fn(),
+      });
+      const trigger = screen.getByRole("button", { name: "Add or manage sessions" });
+      const menu = openHeadingActions();
+      expect(menu.queryByRole("menuitem", { name: expand })).toBeNull();
+      menu.getByRole("menuitem", { name: collapse }).focus();
+      await user.keyboard("{Enter}");
+      expect(document.activeElement).toBe(trigger);
+      expect(screen.queryByRole("button", { name: /^Shell —/ })).toBeNull();
+      expect(screen.getByRole("button", { name: "Dev server — interactive task" })).toBeTruthy();
+      expect(screen.getByRole("region", { name: "Idle sessions" }).querySelector(".host-group-toggle")).toBeNull();
+      expect(screen.getByRole("button", { name: "Expand Build machine" }).getAttribute("aria-current")).toBe("true");
+
+      const closed = openHeadingActions();
+      expect(closed.queryByRole("menuitem", { name: collapse })).toBeNull();
+      expect(closed.getByRole("menuitem", { name: expand })).toBeTruthy();
+      await user.click(closed.getByRole("menuitem", { name: "Show active session" }));
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shell — second" }));
+      expect(screen.getByRole("button", { name: "Expand local" })).toBeTruthy();
+      const mixed = openHeadingActions();
+      expect(mixed.getByRole("menuitem", { name: collapse })).toBeTruthy();
+      await user.click(mixed.getByRole("menuitem", { name: expand }));
+      expect(document.activeElement).toBe(trigger);
+      expect(screen.getAllByRole("button", { name: /^Shell —/ })).toHaveLength(2);
+      expect(props.onConnectHost).not.toHaveBeenCalled();
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onSelectTask).not.toHaveBeenCalled();
+    });
+
+    it("counts hosts with sessions, excluding empty hosts and interactive tasks", () => {
+      renderHostConnection(undefined, { sessions: [session, secondSession], interactiveTasks: [interactiveTask()] });
+      expect(openHeadingActions().queryByRole("menuitem", { name: /^(Collapse|Expand) all hosts$/ })).toBeNull();
+    });
+
+    it("limits both actions to matching groups without changing the unfiltered disclosures", async () => {
+      renderHostConnection(undefined, { sessions: [session, { ...session, target: remoteHost }] });
+      fireEvent.click(screen.getByRole("button", { name: "Collapse local" }));
+      const { user, filter } = await openFilter();
+      await user.type(filter, "first");
+      await user.click(openHeadingActions().getByRole("menuitem", { name: collapse }));
+      expect(screen.queryByRole("button", { name: "Shell — first" })).toBeNull();
+      await user.click(openHeadingActions().getByRole("menuitem", { name: expand }));
+      expect(screen.getAllByRole("button", { name: "Shell — first" })).toHaveLength(2);
+      await user.clear(filter);
+      expect(screen.getByRole("button", { name: "Expand local" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Collapse Build machine" })).toBeTruthy();
+      await user.type(filter, "local");
+      expect(openHeadingActions().queryByRole("menuitem", { name: /^(Collapse|Expand) all hosts$/ })).toBeNull();
+    });
+  });
+
   describe("compact session rows", () => {
     const preference = "ctmux.desktop.compact_sessions";
     const toggle = () => openHeadingActions().getByRole("menuitemcheckbox", { name: "Compact session rows" });

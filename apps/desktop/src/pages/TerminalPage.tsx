@@ -11,7 +11,7 @@ import { TaskSidebar } from "../components/tasks/TaskSidebar";
 import { TaskEditor } from "../components/tasks/TaskEditor";
 import { workspaceTabKey } from "../features/workspace/workspaceModel";
 import {
-  captureClosedWorkspaceTabs, nextClosedTab, rememberClosedWorkspaceTab, reopenableTabs,
+  captureClosedWorkspaceTabs, nextClosedTab, reopenableTabs,
   workspaceTabOrder, type ClosedWorkspaceTab, type ReopenableTab,
 } from "../features/workspace/workspaceTabs";
 import { usePendingTabCloses } from "../features/workspace/usePendingTabCloses";
@@ -362,7 +362,6 @@ function TerminalWorkbench() {
   const [pane_picker_origin, setPanePickerOrigin] = useState<string | null>(null);
   const [pane_termination, setPaneTermination] = useState<PaneTermination | null>(null);
   const [recent_tab_keys, setRecentTabKeys] = useState<readonly string[]>([]);
-  const [closed_tabs, setClosedTabs] = useState<ClosedWorkspaceTab[]>([]);
   const [archives_open, setArchivesOpen] = useState(false);
   const quick_navigation_origin = useRef<HTMLElement | null>(null);
   const { schedule: deferFocus, cancel: cancelDeferredFocus } = useDeferredFocus();
@@ -1000,10 +999,7 @@ function TerminalWorkbench() {
     // A close can finish after a drag or a different selection. Use the order
     // and selection at commit time, once the outgoing session has closed.
     const previous_key = workspace.viewRef.current.active_tab_key;
-    if (!workspace.closeTabs(keys, anchor_key)) return;
-    if (history.length) {
-      setClosedTabs((current) => history.reduce<ClosedWorkspaceTab[]>(rememberClosedWorkspaceTab, current));
-    }
+    if (!workspace.closeTabs(keys, anchor_key, history)) return;
     const current = workspace.viewRef.current;
     tabsRef.current = current.tabs;
     const remaining = new Set(current.tabs.map(sessionKey));
@@ -1888,8 +1884,8 @@ function TerminalWorkbench() {
       setRecentTabsOpen(true);
     },
   });
-  const reopenable = useMemo(() => reopenableTabs(workspace, closed_tabs),
-    [workspace.tabs, workspace.task_tabs, workspace.sessions, workspace.task_references, closed_tabs]);
+  const reopenable = useMemo(() => reopenableTabs(workspace, workspace.closed_tabs),
+    [workspace.tabs, workspace.task_tabs, workspace.sessions, workspace.task_references, workspace.closed_tabs]);
   const reopen_label = reopenable[0] && describeClosedTab(reopenable[0]);
   addCommands({
     id: COMMAND_IDS.reopenClosedTab,
@@ -2295,14 +2291,14 @@ function TerminalWorkbench() {
 
   async function reopenClosedTab(tab_key?: string) {
     if (!canChangeWorkspaceTabs()) return;
-    const candidate = nextClosedTab(workspace.viewRef.current, closed_tabs, tab_key);
+    const current = workspace.viewRef.current;
+    const candidate = nextClosedTab(current, current.closed_tabs, tab_key);
     if (!candidate) return;
     const { entry } = candidate;
     const opened = candidate.kind === "session"
       ? openSessionTab(candidate.session, entry.position)
       : taskWorkspace.open(candidate.entry.tab, entry.position);
     if (!opened) return;
-    setClosedTabs((history) => history.filter((item) => item !== entry));
     quick_navigation_origin.current = null;
     setPaletteOpen(false);
     setUtilityPage(null);

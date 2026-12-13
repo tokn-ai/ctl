@@ -753,8 +753,11 @@ be saved stays open for another try.
 Closing a saved or disconnected SSH tab archives the history available on
 this device without starting an SSH login. A connected tab can also request
 the latest history from its daemon.
-Use the menu beside **+** to reopen a closed tab, including its pin and
-position when possible. With several tabs closed, **Recently closed** lists
+Select a recently closed session or task in the sidebar to restore its pin
+and position when possible. Other recently closed tabs remain available.
+Selecting a session requests a connection unless the host was manually
+disconnected. The menu beside **+** reopens a tab that was offline when
+you closed it without connecting. With several tabs closed, **Recently closed** lists
 them newest first by name and host. Reopen tabs from a group in any order.
 Each tab returns beside the closest remaining neighbor from its original
 position when possible. Selecting an older one leaves newer

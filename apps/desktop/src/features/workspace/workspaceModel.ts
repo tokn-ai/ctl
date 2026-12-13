@@ -27,6 +27,7 @@ import { LOCAL_TARGET, sessionKey, targetKey } from "../targets/targets";
 import { renderedTabOrder } from "../tabs/tabState";
 import { rememberShellState } from "../shell/shellStateCache";
 import { prependSession } from "../sessions/sessionListState";
+import type { ClosedWorkspaceTab } from "./workspaceTabs";
 import { expandSshRoute, hasVpnRoute, isHostRouteStep } from "./sshRoute";
 import { hasKnownTerminalSize, knownTerminalSize, observedAt } from "../sessions/sessionObservation";
 import { normalizeHostColor } from "./hostColor";
@@ -48,6 +49,8 @@ export interface WorkspaceView {
   task_tabs: TaskTab[];
   tab_order: string[];
   pinned_tab_keys: string[];
+  /** Window-local undo history. Only open tabs are written to the workspace. */
+  closed_tabs: readonly ClosedWorkspaceTab[];
   targets: ConnectionTarget[];
   hosts: WorkspaceHost[];
   host_colors: Record<string, string>;
@@ -69,6 +72,7 @@ export function emptyWorkspaceView(): WorkspaceView {
     task_tabs: [],
     tab_order: [],
     pinned_tab_keys: [],
+    closed_tabs: [],
     targets: [LOCAL_TARGET],
     hosts: [hostFromTarget(LOCAL_TARGET)],
     host_colors: {},
@@ -591,6 +595,7 @@ export function restoreWorkspace(
     task_references: document.task_references ?? [],
     task_tabs,
     pinned_tab_keys: tab_order.filter((key) => pinned_keys.has(key)),
+    closed_tabs: [],
     tab_order,
     tabs,
     active_tab_key:

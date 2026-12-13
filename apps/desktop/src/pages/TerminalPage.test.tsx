@@ -433,7 +433,7 @@ function sshTabsWithTask() {
   attachment.states = [{
     ...attachment.state, phase: "attached", attachment_id: "background-attachment", session: background,
   } as AttachmentViewState];
-  return { remembered, background_key };
+  return { remembered, background_key, saved };
 }
 
 function expectNoSshActivation() {
@@ -446,7 +446,7 @@ function expectNoSshActivation() {
 }
 
 function interactiveTaskWorkspace() {
-  const { source } = newTabWorkspace();
+  const { source, saved } = newTabWorkspace();
   const task_session = { ...newSession(), session_id: "task-shell" };
   const task: ManagedTask = {
     task_id: "job",
@@ -459,7 +459,7 @@ function interactiveTaskWorkspace() {
     last_run: null,
   };
   api.taskRequest.mockResolvedValue({ type: "task_list", tasks: [task] });
-  return { source, task_session, task };
+  return { source, task_session, task, saved };
 }
 
 function sidebarAction(name: string): HTMLElement {
@@ -5800,6 +5800,49 @@ describe("workspace-backed terminal page", () => {
     expect(api.createSession).not.toHaveBeenCalled();
   });
 
+  it.each(["row", "Open tab"])("restores a pinned shell in place and attaches when reopened from Sessions (%s)", async (trigger) => {
+    const { saved } = newTabWorkspace();
+    const [first, source] = saved.document.tabs;
+    saved.document.pinned_tabs = [first, source];
+    render(<TerminalPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Close first tab" }));
+    await waitForReopen(true);
+    expect(attachment.connect).not.toHaveBeenCalled();
+
+    if (trigger === "row") fireEvent.click(screen.getByRole("button", { name: / — first$/ }));
+    else chooseSessionAction("first", "Open tab");
+    const reopened = await screen.findByRole("tab", { name: "first on local", selected: true });
+    expect(screen.getAllByRole("tab")[0]).toBe(reopened);
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: saved.document.tabs, pinned_tabs: [first, source], active_tab: first,
+    }));
+    expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ session_id: "first", target: { kind: "local" } }),
+      expect.objectContaining({ exact_session_id: true }),
+    );
+    expect(api.createSession).not.toHaveBeenCalled();
+    await waitForReopen(false);
+  });
+
+  it("restores a pinned SSH tab from its sidebar row without resuming a manually disconnected host", async () => {
+    const { saved } = sshTabsWithTask();
+    const [task, remote, background] = saved.document.tabs;
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: true });
+    render(<TerminalPage />);
+    await screen.findByRole("status", { name: "Host connection for test: Disconnected manually" });
+    chooseSessionAction("remembered", "Close tab");
+    await waitForReopen(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "~/work — remembered" }));
+    const reopened = await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    await waitFor(() => expect(document.activeElement).toBe(reopened));
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [remote, task, background], pinned_tabs: [remote], active_tab: remote,
+    }));
+    expectNoSshActivation();
+    await waitForReopen(false);
+  });
+
   it.each(["button", "menu", "middle click"])("restores a closed task to its original pinned slot on undo (%s)", async (trigger) => {
     const { saved } = newTabWorkspace();
     const [first, source, task, last] = saved.document.tabs;
@@ -6232,7 +6275,9 @@ describe("workspace-backed terminal page", () => {
   });
 
   it.each(["menu", "middle click"])("closes a background task tab from the sidebar and reopens its running terminal (%s)", async (method) => {
-    const { task_session } = interactiveTaskWorkspace();
+    const { task_session, saved } = interactiveTaskWorkspace();
+    const [first, source, task, last] = saved.document.tabs;
+    saved.document.pinned_tabs = [first, task];
     render(<TerminalPage />);
     const name = "Task actions for Build";
     const trigger = await screen.findByRole("button", { name });
@@ -6255,11 +6300,18 @@ describe("workspace-backed terminal page", () => {
     api.inspectKnownSessions.mockResolvedValueOnce([
       { session_id: task_session.session_id, session: task_session, shell_state: null, error: null },
     ]);
-    fireEvent.click(screen.getByRole("button", { name }));
-    const closed = within(screen.getByRole("menu", { name }));
-    expect(closed.getByRole("menuitem", { name: "Stop task" })).toBeTruthy();
-    fireEvent.click(closed.getByRole("menuitem", { name: "Open tab" }));
+    if (method === "menu") {
+      fireEvent.click(screen.getByRole("button", { name }));
+      const closed = within(screen.getByRole("menu", { name }));
+      expect(closed.getByRole("menuitem", { name: "Stop task" })).toBeTruthy();
+      fireEvent.click(closed.getByRole("menuitem", { name: "Open tab" }));
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: "Build — interactive task" }));
+    }
     await screen.findByRole("tab", { name: "Build on Local", selected: true });
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({
+      tabs: [first, task, source, last], pinned_tabs: [first, task], active_tab: task,
+    }));
     await waitFor(() => expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(
       task_session, expect.objectContaining({ resize_with_window: true }),
     ));

@@ -150,6 +150,27 @@ describe("closed workspace tabs", () => {
     expect(view.tab_order).toEqual(before.tab_order);
   });
 
+  it("remembers only the remaining closed tabs when picking a session and task directly", () => {
+    const before = workspace();
+    const [first, build, second, watch, third] = before.tab_order;
+    before.pinned_tab_keys = [first, build];
+    const keys = [first, build, second, watch];
+    const entries = captureClosedWorkspaceTabs(before, new Map(keys.map((key) => [key, false])));
+    const closed = closeWorkspaceTabs(before, keys, third, entries);
+    const saved = workspaceDocument(closed);
+    expect(saved).not.toHaveProperty("closed_tabs");
+    expect(restoreWorkspace(saved).closed_tabs).toEqual([]);
+
+    const task = openWorkspaceTaskTab(closed, before.task_tabs[0]);
+    const shell = openWorkspaceSessionTab(task, before.tabs[0]);
+    expect(shell.tab_order).toEqual([first, build, third]);
+    expect(shell.tabs).toEqual([before.tabs[0], before.tabs[2]]);
+    expect(workspaceDocument(shell).pinned_tabs?.map(workspaceTabKey)).toEqual([first, build]);
+    expect(shell.closed_tabs.map((entry) => entry.tab_key)).toEqual([watch, second]);
+    expect(nextClosedTab(shell, shell.closed_tabs)?.entry.tab_key).toBe(watch);
+    expect(closed.closed_tabs).toHaveLength(4);
+  });
+
   it("restores a middle task before the surviving shell when both neighbors are still closed", () => {
     const before = workspace();
     const [first, build, second, watch, third] = before.tab_order;

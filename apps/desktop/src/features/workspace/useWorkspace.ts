@@ -17,7 +17,10 @@ import {
 } from "../targets/targets";
 import { WorkspaceWriter } from "./WorkspaceWriter";
 import { addWorkspaceSessions, type SessionImport } from "./sessionImport";
-import { closeWorkspaceTabs, openWorkspaceSessionTab, openWorkspaceTaskTab, setWorkspaceTabPinned, workspaceTabOrder, type ClosedTabPosition } from "./workspaceTabs";
+import {
+  closeWorkspaceTabs, openWorkspaceSessionTab, openWorkspaceTaskTab, setWorkspaceTabPinned, workspaceTabOrder,
+  type ClosedTabPosition, type ClosedWorkspaceTab,
+} from "./workspaceTabs";
 import { sameSshEndpoint } from "./remoteRecovery";
 import {
   emptyWorkspaceView,
@@ -204,8 +207,8 @@ export function useWorkspace() {
     commitTabChange((view) => openWorkspaceTaskTab(view, tab, position)), [commitTabChange]);
   const setTabPinned = useCallback((key: string, pinned: boolean) =>
     commitTabChange((view) => setWorkspaceTabPinned(view, key, pinned)), [commitTabChange]);
-  const closeTabs = useCallback((keys: readonly string[], anchor_key?: string) =>
-    commitTabChange((view) => closeWorkspaceTabs(view, keys, anchor_key)), [commitTabChange]);
+  const closeTabs = useCallback((keys: readonly string[], anchor_key?: string, history?: readonly ClosedWorkspaceTab[]) =>
+    commitTabChange((view) => closeWorkspaceTabs(view, keys, anchor_key, history)), [commitTabChange]);
 
   const replaceView = useCallback((replace: (current: WorkspaceView) => WorkspaceView) => {
     if (!writerRef.current || closingRef.current) throw new LocalizedError("workspace.not_available");

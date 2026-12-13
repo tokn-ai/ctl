@@ -744,6 +744,11 @@ in Settings. Press **Escape** to return to the active pane or saved tab.
 The **…** menu on a remote host offers
 Connect or Disconnect, Port forwarding, and Host settings. Right-click a host
 name or focus it and press Shift+F10 to open the same menu.
+From a session row, press Left to focus its host. Up and Down move between
+hosts, including collapsed and empty hosts. Home and End jump to the first
+or last host. Left collapses a group. Right expands it, then moves into its
+first available session. Press Enter on a session to open it. Escape closes
+host details first, then returns to the terminal when no filter is open.
 
 One workspace footer shows the selected host and actionable connection/history
 warnings. Its controls open session details, diagnostics, pane actions, and layout

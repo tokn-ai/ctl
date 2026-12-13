@@ -1,5 +1,6 @@
 import type { KeyboardEvent, RefObject } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { availableControl } from "../ui/controlFocus";
 import { Icon } from "../ui/Icon";
 import "./SessionFilter.css";
 
@@ -52,7 +53,7 @@ export function SessionFilter({ input_ref, list_id, label, query, auto_focus, di
 
 export function navigableRows(list: HTMLElement, selector: string) {
   return [...list.querySelectorAll<HTMLElement>(selector)]
-    .filter((entry) => entry.matches(':enabled:not([aria-disabled="true"])') && !entry.closest("[hidden], [inert]"));
+    .filter((entry) => entry.tabIndex >= 0 && entry.getAttribute("aria-disabled") !== "true" && availableControl(entry));
 }
 
 interface Navigation {

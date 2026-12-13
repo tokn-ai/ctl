@@ -216,12 +216,11 @@
   border-radius: inherit;
 }
 
-.session-list .session-select:focus-visible,
-.session-list .host-group-toggle:focus-visible {
-  outline-color: var(--muted);
+.session-list :is(.session-select, .host-group-toggle, .host-group-label):focus-visible {
+  outline: 2px solid var(--muted);
 }
 
-.session-list .host-group-toggle {
+.session-list :is(.host-group-toggle, .host-group-label) {
   border-radius: 6px;
 }
 

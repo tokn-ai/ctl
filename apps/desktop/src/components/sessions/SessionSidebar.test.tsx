@@ -672,6 +672,95 @@ describe("SessionSidebar", () => {
     expectOriginalGroups();
   });
 
+  it("moves between host headings and enters the first available session without switching tabs", async () => {
+    const user = userEvent.setup();
+    const busy = { ...secondSession, target: remoteHost };
+    const ready = { ...listedOnlySession, target: remoteHost };
+    const props = renderHostConnection(undefined, {
+      sessions: [session, busy, ready], selectedSessionKey: sessionKey(session),
+      disconnectingSessionKey: sessionKey(busy),
+    });
+    const local = screen.getByRole("button", { name: "Collapse local" });
+    const host = screen.getByRole("button", { name: "Collapse Build machine" });
+    const row = screen.getByRole("button", { name: "Shell — first" });
+    fireEvent.click(host);
+    expect(document.activeElement).toBe(host);
+    row.focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(document.activeElement).toBe(local);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(host);
+    expect(host.getAttribute("aria-expanded")).toBe("false");
+    await user.keyboard("{ArrowRight}");
+    expect(host.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(host);
+    await user.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shell — listed-only" }));
+    await user.keyboard("{ArrowLeft}{ArrowLeft}{ArrowLeft}");
+    expect(host.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(host);
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(local);
+    await user.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(row);
+    expect(row.getAttribute("aria-current")).toBe("true");
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+    expect(props.onNewShell).not.toHaveBeenCalled();
+  });
+
+  it("includes empty hosts and keeps focus on a host with no available rows", async () => {
+    const user = userEvent.setup();
+    const props = renderHostConnection(undefined, { sessions: [session], closingSessionKeys: new Set([sessionKey(session)]) });
+    const local = screen.getByRole("button", { name: "Collapse local" });
+    const empty = screen.getByRole("region", { name: "Build machine sessions" }).querySelector(".host-group-label");
+    act(() => local.focus());
+    await user.keyboard("{ArrowRight}{ArrowUp}");
+    expect(document.activeElement).toBe(local);
+    await user.keyboard("{End}{ArrowDown}{ArrowRight}");
+    expect(document.activeElement).toBe(empty);
+    await user.keyboard("{Home}");
+    expect(document.activeElement).toBe(local);
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+  });
+
+  it("dismisses host details before returning to the terminal and ignores modified navigation", async () => {
+    const user = userEvent.setup();
+    const leave = vi.fn();
+    renderHostConnection(undefined, { sessions: [session], on_return_to_tab: leave });
+    const host = screen.getByRole("button", { name: "Collapse local" });
+    listGeometry().place(host, 20);
+    act(() => host.focus());
+    for (const modifier of ["isComposing", "ctrlKey", "metaKey", "altKey", "shiftKey"]) {
+      expect(fireEvent.keyDown(host, { key: "ArrowLeft", [modifier]: true })).toBe(true);
+      expect(fireEvent.keyDown(host, { key: "ArrowDown", [modifier]: true })).toBe(true);
+    }
+    expect(host.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(host);
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(leave).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(leave).toHaveBeenCalledOnce();
+  });
+
+  it("keeps keyboard disclosure temporary while filtering a collapsed host", async () => {
+    renderHostConnection();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Build machine" }));
+    const { user, filter } = await openFilter();
+    await user.type(filter, "first{ArrowDown}{ArrowLeft}");
+    const host = screen.getByRole("button", { name: "Collapse Build machine" });
+    expect(document.activeElement).toBe(host);
+    await user.keyboard("{ArrowLeft}");
+    expect(host.getAttribute("aria-expanded")).toBe("false");
+    await user.keyboard("{ArrowRight}{ArrowRight}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shell — first" }));
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Expand Build machine" })).toBeTruthy();
+  });
+
   it("browses tasks and visible sessions without opening search or changing the active session", async () => {
     const user = userEvent.setup();
     const remote = { ...listedOnlySession, target: remoteHost, name: "Release" };

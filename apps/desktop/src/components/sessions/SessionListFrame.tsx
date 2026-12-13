@@ -1,12 +1,52 @@
-import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { SessionListHeader, type SessionListActions } from "./SessionListHeader";
-import { handleSessionFilterKeys, SessionFilter } from "./SessionFilter";
+import { handleSessionFilterKeys, navigableRows, SessionFilter } from "./SessionFilter";
 import { useSessionListScroll } from "./useSessionListScroll";
 import "./SessionListFrame.css";
 
 export interface SessionListHandle {
   showActiveSession?: () => void;
+}
+
+const host_selector = ".host-group-toggle, .host-group-label";
+
+/** Keep row browsing independent of host browsing. Neither changes the active tab. */
+function handleListKeys(event: KeyboardEvent<HTMLDivElement>, leave?: () => void) {
+  const { target, currentTarget: list, key } = event;
+  if (event.defaultPrevented || event.nativeEvent.isComposing ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      !(target instanceof HTMLElement) || !list.contains(target)) return;
+
+  const heading = target.matches(host_selector);
+  if (key === "Escape" && !event.repeat && leave && (heading || target.closest(".session-row"))) {
+    event.preventDefault();
+    event.stopPropagation();
+    leave();
+    return;
+  }
+
+  const group = target.closest<HTMLElement>(".host-group");
+  if (!group) return;
+  let next: HTMLElement | null | undefined;
+  if (key === "ArrowLeft" && target.matches(".session-select")) {
+    next = group.querySelector(host_selector);
+  } else if (heading && (key === "ArrowLeft" || key === "ArrowRight")) {
+    if (!(target instanceof HTMLButtonElement)) return;
+    const expanded = target.getAttribute("aria-expanded") === "true";
+    const expand = key === "ArrowRight";
+    if (expand !== expanded) target.click();
+    else if (expand) next = navigableRows(group, ".session-select")[0];
+  } else if (heading && ["ArrowUp", "ArrowDown", "Home", "End"].includes(key)) {
+    const hosts = navigableRows(list, host_selector);
+    const index = hosts.indexOf(target);
+    next = key === "Home" ? hosts[0] : key === "End" ? hosts[hosts.length - 1]
+      : hosts[index + (key === "ArrowUp" ? -1 : 1)];
+  } else return;
+
+  event.preventDefault();
+  event.stopPropagation();
+  next?.focus({ preventScroll: true });
 }
 
 interface Props {
@@ -122,16 +162,7 @@ export function SessionListFrame({
         ref={list}
         id={list_id}
         className="session-list"
-        onKeyDown={(event) => {
-          if (event.key !== "Escape" || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing ||
-              event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-              !(event.target instanceof Element) || !event.target.closest(".session-row")) return;
-          const leave = open ? close : on_return_to_tab;
-          if (!leave) return;
-          event.preventDefault();
-          event.stopPropagation();
-          leave();
-        }}
+        onKeyDown={(event) => handleListKeys(event, open ? close : on_return_to_tab)}
         onFocus={(event) => {
           if (event.target.matches(":focus-visible")) revealControl(event.target);
         }}

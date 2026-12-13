@@ -162,7 +162,11 @@ export function HostHeader({
             aria-expanded={expanded} aria-current={active_session !== undefined ? "true" : undefined}
             aria-controls={children_id}
             aria-label={t("sidebar.toggle_host", { expanded: String(expanded), host: label })}
-            onClick={() => { menu.dismiss(); on_toggle(); }}
+            onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true });
+              menu.dismiss();
+              on_toggle();
+            }}
           >{heading}</button>
         ) : (
           <div {...props} className="host-group-label" tabIndex={0} aria-label={host_name}>{heading}</div>

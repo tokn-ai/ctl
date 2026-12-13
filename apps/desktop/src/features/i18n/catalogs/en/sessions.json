@@ -869,6 +869,7 @@
   "terminal.new_output": "New output",
   "terminal.return_to_latest_output": "Return to latest output",
   "terminal.return_to_new_output": "New output. Return to latest output",
+  "terminal.review_distance": "{rows, plural, one {# row} other {# rows}}",
   "session.rename_action": "Rename",
   "session.rename_empty": "Enter a session name.",
   "session.rename_format": "Use A–Z, a–z, 0–9, dots, hyphens or underscores.",

@@ -492,7 +492,8 @@ export function SessionViewSurface({
   const pane_overlays = (active_find || show_latest) && <PaneOverlays viewport={viewport} finding={active_find}>
     {active_find && active_renderer && find.draft &&
       <TerminalFind key={find.pane_key} renderer={active_renderer} draft={find.draft} on_dismiss={find.close} />}
-    {show_latest && <LatestOutputButton new_output={latest_output.new_output} on_return={() => jump_latest.current()} />}
+    {show_latest && active_renderer && <LatestOutputButton renderer={active_renderer}
+      new_output={latest_output.new_output} on_return={() => jump_latest.current()} />}
   </PaneOverlays>;
   const previous_zoom = useRef<{ key: string; view_id?: string; terminal_id: string } | null>(null);
   useEffect(() => {

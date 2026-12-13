@@ -35,6 +35,7 @@
 
 .terminal-latest-output span {
   min-width: 0;
+  font-variant-numeric: tabular-nums;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

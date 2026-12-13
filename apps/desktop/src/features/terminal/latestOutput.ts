@@ -32,18 +32,27 @@ export class LatestOutput {
   private terminal: Terminal | null = null;
   private scroll_listener: IDisposable | null = null;
   private status = AT_LATEST_OUTPUT;
+  private review_distance = 0;
   private has_text = false;
   private restoring = 0;
+  private reviewing_write = false;
 
   constructor(private readonly onChange: () => void) {}
 
   getStatus(): LatestOutputStatus { return this.status; }
+  getReviewDistance(): number { return this.review_distance; }
 
   attach(terminal: Terminal): void {
     if (terminal === this.terminal) return;
     this.scroll_listener?.dispose();
     this.terminal = terminal;
-    this.scroll_listener = terminal.onScroll(() => this.updatePosition());
+    this.reviewing_write = false;
+    this.has_text = false;
+    this.scroll_listener = terminal.onScroll(() => {
+      // xterm scrolls before the write callback can classify new text. Let
+      // afterWrite publish the final distance or unread state in one step.
+      if (!this.reviewing_write) this.updatePosition();
+    });
     this.updatePosition();
   }
 
@@ -52,6 +61,7 @@ export class LatestOutput {
     this.scroll_listener?.dispose();
     this.scroll_listener = null;
     this.terminal = null;
+    this.reviewing_write = false;
     this.updatePosition();
   }
 
@@ -61,6 +71,7 @@ export class LatestOutput {
       await operation();
     } finally {
       this.restoring -= 1;
+      this.has_text = false;
       this.updatePosition();
     }
   }
@@ -70,6 +81,7 @@ export class LatestOutput {
     const buffer = terminal.buffer.active;
     if (buffer.type !== "normal" || buffer.viewportY >= buffer.baseY || !visible()) return;
     const base = buffer.baseY;
+    this.reviewing_write = true;
     return {
       buffer,
       // Mark the last immutable scrollback line so its movement accounts for
@@ -82,7 +94,9 @@ export class LatestOutput {
 
   afterWrite(terminal: Terminal, snapshot: WriteSnapshot | undefined, visible: boolean): void {
     try {
-      if (terminal !== this.terminal || this.restoring) return;
+      if (terminal !== this.terminal) return;
+      if (snapshot) this.reviewing_write = false;
+      if (this.restoring) return;
       const buffer = terminal.buffer.active;
       if (buffer.type !== "normal") {
         this.updatePosition();
@@ -125,12 +139,14 @@ export class LatestOutput {
     }
     if (!this.has_text) this.has_text = hasText(buffer, buffer.viewportY, buffer.viewportY + terminal.rows)
       || hasText(buffer, buffer.baseY, buffer.length);
-    if (this.has_text) this.publish(this.status.new_output ? UNREAD_OUTPUT : REVIEWING_OUTPUT);
+    if (!this.has_text) this.publish(AT_LATEST_OUTPUT);
+    else if (!this.status.new_output) this.publish(REVIEWING_OUTPUT, buffer.baseY - buffer.viewportY);
   }
 
-  private publish(status: LatestOutputStatus): void {
-    if (status === this.status) return;
+  private publish(status: LatestOutputStatus, distance = 0): void {
+    if (status === this.status && distance === this.review_distance) return;
     this.status = status;
+    this.review_distance = distance;
     this.onChange();
   }
 }

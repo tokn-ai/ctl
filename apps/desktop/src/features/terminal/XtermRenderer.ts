@@ -116,6 +116,8 @@ export class XtermRenderer {
   private readonly adapters = new WeakMap<HTMLElement, Terminal>();
   private latest_output_status = AT_LATEST_OUTPUT;
   private readonly latest_output_listeners = new Set<() => void>();
+  private review_distance = 0;
+  private readonly review_distance_listeners = new Set<() => void>();
   private disposed = false;
 
   observeCellDimensions(listener: (cell: { width: number; height: number }) => void): () => void {
@@ -205,6 +207,12 @@ export class XtermRenderer {
     this.latest_output_listeners.add(listener);
     return () => this.latest_output_listeners.delete(listener);
   };
+  getReviewDistance = (): number => this.review_distance;
+  subscribeReviewDistance = (listener: () => void): (() => void) => {
+    if (this.disposed) return () => undefined;
+    this.review_distance_listeners.add(listener);
+    return () => this.review_distance_listeners.delete(listener);
+  };
   jumpToLatestOutput(): DOMRect | undefined {
     if (!this.active) return;
     this.active.presenter.discardPreviewPosition();
@@ -241,10 +249,16 @@ export class XtermRenderer {
   }
 
   private publishLatestOutput(): void {
-    const status = this.active?.latest_output.getStatus() ?? AT_LATEST_OUTPUT;
-    if (status === this.latest_output_status) return;
+    const output = this.active?.latest_output;
+    const status = output?.getStatus() ?? AT_LATEST_OUTPUT;
+    const distance = output?.getReviewDistance() ?? 0;
+    const status_changed = status !== this.latest_output_status;
+    const distance_changed = distance !== this.review_distance;
+    // Both snapshots must agree before either subscriber reads them.
     this.latest_output_status = status;
-    this.latest_output_listeners.forEach((listener) => listener());
+    this.review_distance = distance;
+    if (status_changed) this.latest_output_listeners.forEach((listener) => listener());
+    if (distance_changed) this.review_distance_listeners.forEach((listener) => listener());
   }
 
   private readonly sessions = new Map<string, CachedTerminal>();
@@ -592,6 +606,8 @@ export class XtermRenderer {
     this.terminalFind.dispose();
     this.latest_output_listeners.clear();
     this.latest_output_status = AT_LATEST_OUTPUT;
+    this.review_distance_listeners.clear();
+    this.review_distance = 0;
     XtermRenderer.renderers.delete(this);
     for (const stop of this.stopDimensionObservers) stop();
     this.viewport = null;

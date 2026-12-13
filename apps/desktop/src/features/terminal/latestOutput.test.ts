@@ -73,6 +73,103 @@ function session(session_id: string): SessionSummary {
 }
 
 describe("latest terminal output", () => {
+  it("updates only the distance subscriber while scrolling and stays quiet at latest or unread", async () => {
+    const { getReviewDistance, subscribeReviewDistance } = renderer;
+    const distances: number[] = [];
+    const status = vi.fn(() => getReviewDistance());
+    const stop = subscribeReviewDistance(() => distances.push(getReviewDistance()));
+    renderer.subscribeLatestOutput(status);
+    await write(history.join("\r\n"));
+    expect(distances).toEqual([]);
+    const terminal = activeTerminal();
+    terminal.scrollToLine(2);
+    terminal.scrollLines(1);
+    await write("\r\n");
+    expect(distances).toEqual([10, 9, 10]);
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(status).toHaveReturnedWith(10);
+    await write("\r\nnew output");
+    expect(renderer.getLatestOutputStatus()).toEqual(unread);
+    expect(getReviewDistance()).toBe(0);
+    expect(status).toHaveLastReturnedWith(0);
+    await write("\r\nmore output");
+    terminal.scrollToTop();
+    renderer.jumpToLatestOutput();
+    await write("\r\nlive");
+    expect(distances).toEqual([10, 9, 10, 0]);
+    stop();
+    terminal.scrollLines(-1);
+    expect(getReviewDistance()).toBe(1);
+    expect(distances).toHaveLength(4);
+  });
+
+  it("counts physical rows for wrapped text and hides distance on blank and alternate screens", async () => {
+    const terminal = activeTerminal();
+    await write("\r\n".repeat(12));
+    terminal.scrollToTop();
+    expect(renderer.getReviewDistance()).toBe(0);
+    terminal.scrollToBottom();
+    await write("\x1bc" + "x".repeat(size.columns * 8));
+    terminal.scrollToTop();
+    expect(renderer.getReviewDistance()).toBe(4);
+    await write("\x1b[?1049h");
+    expect(renderer.getReviewDistance()).toBe(0);
+    await write("\x1b[?1049l");
+    expect(renderer.getReviewDistance()).toBe(4);
+    renderer.dispose();
+    expect(renderer.getReviewDistance()).toBe(0);
+  });
+
+  it("clears a reviewed distance when a blank checkpoint replaces previous text", async () => {
+    await write(history.join("\r\n"));
+    activeTerminal().scrollToTop();
+    expect(renderer.getReviewDistance()).toBe(12);
+    await renderer.restoreCheckpoint(size, history.map(() => ""), new Uint8Array(), new Uint8Array(), "0");
+    expect(renderer.getReviewDistance()).toBe(0);
+    expect(renderer.getLatestOutputStatus()).toEqual(zero);
+  });
+
+  it("publishes the selected tab's distance even when both tabs are reviewing output", async () => {
+    const first = session("first");
+    const second = session("second");
+    const first_stream = renderer.sessionRenderer(first);
+    renderer.selectSession(first);
+    await write(history.join("\r\n"), first_stream);
+    activeTerminal().scrollToLine(2);
+    renderer.selectSession(second);
+    await write(history.join("\r\n"));
+    activeTerminal().scrollToLine(7);
+    const distances: number[] = [];
+    const change = vi.fn();
+    renderer.subscribeReviewDistance(() => distances.push(renderer.getReviewDistance()));
+    renderer.subscribeLatestOutput(change);
+    await write("\r\nhidden", first_stream);
+    expect(renderer.getReviewDistance()).toBe(5);
+    renderer.selectSession(first);
+    renderer.selectSession(second);
+    expect(distances).toEqual([11, 5]);
+    expect(change).not.toHaveBeenCalled();
+    renderer.retainSessions(new Set());
+    expect(distances).toEqual([11, 5, 0]);
+  });
+
+  it("tracks the visible preview and the replacement adapter without publishing staged writes", async () => {
+    const payload = encoder.encode("screen");
+    const empty = new Uint8Array();
+    const distances: number[] = [];
+    renderer.subscribeReviewDistance(() => distances.push(renderer.getReviewDistance()));
+    await renderer.restoreCheckpoint(size, history, payload, empty, "0");
+    activeTerminal().scrollToLine(3);
+    await renderer.restoreCheckpoint(size, history.slice(-2), payload, empty, "0", "snapshot");
+    expect(distances).toEqual([13, 2]);
+    expect(await renderer.syncHistory({
+      terminal_size: size, rows: history.map((text) => ({ text, wrapped: false })),
+      payload, input_prefix: empty, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "8",
+    })).toBe(true);
+    activeTerminal().scrollLines(1);
+    expect(distances).toEqual([13, 2, 8, 7]);
+  });
+
   it("leaves selection, scrollback and application mouse handling in place on a pane click", async () => {
     await write(history.join("\r\n"));
     const terminal = activeTerminal();

@@ -1016,6 +1016,9 @@ shows all panes for everyone sharing the session.
 When a history refresh briefly shows only recent output, the pane returns
 to your previous scroll position as older rows arrive. Scrolling elsewhere
 or jumping to the latest output while it loads takes precedence.
+While you read history, the down arrow shows how many screen rows a click
+will skip to reach live output. Wrapped lines can span several rows. The
+label changes to **New output** when fresh text arrives.
 If you scroll into history or pan away from a prompt on a large shared grid,
 choose **Return to latest output** in **Pane actions**. The default shortcut
 is **Command+Down** on macOS and **Ctrl+Shift+End** elsewhere. This window

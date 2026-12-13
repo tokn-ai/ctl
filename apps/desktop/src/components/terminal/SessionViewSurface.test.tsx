@@ -41,6 +41,8 @@ const secondary_renderer = vi.hoisted(() => {
     subscribeFind: () => () => {},
     getLatestOutputStatus: () => latest,
     subscribeLatestOutput: () => () => {},
+    getReviewDistance: () => 23,
+    subscribeReviewDistance: () => () => {},
     jumpToLatestOutput: vi.fn(),
     liveCursorRect: vi.fn(),
     canRevealOnClick: vi.fn(() => true),

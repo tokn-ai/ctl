@@ -869,6 +869,7 @@
   "terminal.new_output": "有新输出",
   "terminal.return_to_latest_output": "返回最新输出",
   "terminal.return_to_new_output": "有新输出。返回最新输出",
+  "terminal.review_distance": "{rows, plural, other {# 行}}",
   "session.rename_action": "重命名",
   "session.rename_empty": "请输入会话名称。",
   "session.rename_format": "可用英文字母、数字、句点、连字符或下划线。",

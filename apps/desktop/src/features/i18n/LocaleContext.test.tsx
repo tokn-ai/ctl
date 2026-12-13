@@ -24,7 +24,25 @@ describe("desktop display language", () => {
     expect(resolveLocale("en", ["zh-CN"])).toBe("en");
   });
 
-  it("changes existing notifications live and remembers the selection for the next window", () => {
+  it("keeps focus on the language selector and remembers the selection for the next window", () => {
+    const app = <LocaleProvider>
+      <WorkspaceSidebar selected="sessions" onSelect={() => {}} sessions={null} tasks={null} ports={null} vpn={null} />
+    </LocaleProvider>;
+    const view = render(app);
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const language = screen.getByRole("combobox", { name: "Language" });
+    language.focus();
+    fireEvent.change(language, { target: { value: "zh-Hans" } });
+    expect(document.activeElement).toBe(language);
+    expect(document.documentElement.lang).toBe("zh-Hans");
+
+    view.unmount();
+    render(app);
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    expect((screen.getByRole("combobox", { name: "语言" }) as HTMLSelectElement).value).toBe("zh-Hans");
+  });
+
+  it("translates the open notification center when another window changes language", () => {
     const store = new NotificationStore();
     const dispatcher = new CommandDispatcher();
     const task_notification = {
@@ -43,42 +61,28 @@ describe("desktop display language", () => {
     store.setCenterOpen(true);
     const original = store.snapshot();
 
-    const app = () => <LocaleProvider>
-      <WorkspaceSidebar selected="sessions" onSelect={() => {}} sessions={null} tasks={null} ports={null} vpn={null} />
+    render(<LocaleProvider>
       <CommandProvider value={{ dispatcher, keybinding: () => undefined }}>
         <NotificationBell store={store} />
         <Notifications store={store} blocked={false} />
       </CommandProvider>
-    </LocaleProvider>;
-
-    const view = render(app());
-    expect(screen.getByRole("region", { name: "Notification center" })).toBeTruthy();
+    </LocaleProvider>);
+    const original_center = screen.getByRole("region", { name: "Notification center" });
     expect(screen.getByText("Example build failed with exit code 12.")).toBeTruthy();
     expect(screen.getByText("Resolved")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    const language = screen.getByRole("combobox", { name: "Language" });
-    language.focus();
-    fireEvent.change(language, { target: { value: "zh-Hans" } });
 
+    act(() => {
+      localStorage.setItem("ctmux.desktop.language", "zh-Hans");
+      window.dispatchEvent(new StorageEvent("storage", { key: "ctmux.desktop.language" }));
+    });
     const center = screen.getByRole("region", { name: "通知中心" });
+    expect(center).toBe(original_center);
     expect(within(center).getByText("Example build 失败，退出代码为 12。")).toBeTruthy();
     expect(within(center).getByRole("button", { name: "查看任务" })).toBeTruthy();
     expect(within(center).getByText("已解决")).toBeTruthy();
     expect(within(center).getByText("verbatim daemon output")).toBeTruthy();
     expect(within(center).queryByText("dismissed details")).toBeNull();
-    expect(document.activeElement).toBe(language);
-    expect(document.documentElement.lang).toBe("zh-Hans");
+    expect(document.activeElement).toBe(center);
     expect(store.snapshot()).toBe(original);
-
-    view.unmount();
-    render(app());
-    fireEvent.click(screen.getByRole("button", { name: "设置" }));
-    expect((screen.getByRole("combobox", { name: "语言" }) as HTMLSelectElement).value).toBe("zh-Hans");
-
-    act(() => {
-      localStorage.setItem("ctmux.desktop.language", "en");
-      window.dispatchEvent(new StorageEvent("storage", { key: "ctmux.desktop.language" }));
-    });
-    expect(screen.getByRole("region", { name: "Notification center" })).toBeTruthy();
   });
 });

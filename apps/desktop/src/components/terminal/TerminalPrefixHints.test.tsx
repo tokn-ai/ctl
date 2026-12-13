@@ -22,7 +22,7 @@ it("shows essential shortcuts first and groups complete arrow sets in help", () 
   view.rerender(<TerminalPrefixHints mode="prefix" multiple keymap={map} />);
   expect(keys()).toEqual(["V", "S", "Arrows", "?", "Esc"]);
   view.rerender(<TerminalPrefixHints mode="help" multiple keymap={map} />);
-  expect(keys()).toEqual(["V", "S", "Arrows", "Ctrl+Arrows", "Alt+Arrows", "Z", "Q", "L", "M", "!", "N", "P", "C", ":", "?"]);
+  expect(keys()).toEqual(["V", "S", "Arrows", "Ctrl+Arrows", "Alt+Arrows", "Z", "Q", "L", "M", "!", "N", "P", "B", "C", ":", "?"]);
   expect(screen.getByText(/Ctrl\+A again/)).toBeTruthy();
   view.rerender(<TerminalPrefixHints mode="move" multiple keymap={map} />);
   expect(keys()).toEqual(["Arrows"]);

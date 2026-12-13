@@ -63,6 +63,8 @@ const remoteHost: ConnectionTarget = {
   remote_info: { remote_id: "remote-1", agent_version: "0.1.0" },
 };
 
+const collapsed_hosts_key = "ctmux.desktop.collapsed_hosts";
+
 type SidebarProps = Parameters<typeof SessionSidebar>[0];
 
 function renderHostConnection(
@@ -149,6 +151,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  localStorage.removeItem(collapsed_hosts_key);
 });
 
 it("keeps a session refresh error beside remembered data with a local retry", async () => {
@@ -247,6 +250,90 @@ describe("SessionSidebar", () => {
     });
   });
 
+  describe("remembered host disclosure", () => {
+    const remote = { ...secondSession, target: remoteHost };
+    const sessions = [session, remote];
+
+    it.each(["{", "null", "{}", '[null, "host:", "ssh:temporary"]'])("ignores invalid saved host keys in %s", (raw) => {
+      localStorage.setItem(collapsed_hosts_key, raw);
+      renderHostConnection(undefined, { sessions });
+      expect(screen.getAllByRole("button", { name: /^Shell —/ })).toHaveLength(2);
+      fireEvent.click(screen.getByRole("button", { name: "Collapse local" }));
+      expect(JSON.parse(localStorage.getItem(collapsed_hosts_key)!)).toEqual(["local"]);
+    });
+
+    it("can still collapse and expand hosts with unavailable storage", () => {
+      const unavailable = () => { throw new Error("Unavailable"); };
+      vi.stubGlobal("localStorage", { getItem: unavailable, setItem: unavailable, removeItem: unavailable });
+      renderHostConnection(undefined, { sessions });
+      fireEvent.click(screen.getByRole("button", { name: "Collapse local" }));
+      expect(screen.queryByRole("button", { name: "Shell — first" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Expand local" }));
+      expect(screen.getByRole("button", { name: "Shell — first" })).toBeTruthy();
+    });
+
+    it("restores a manual collapse by host ID when the selected session arrives after startup", () => {
+      renderHostConnection(undefined, { sessions });
+      fireEvent.click(screen.getByRole("button", { name: "Collapse Build machine" }));
+      expect(JSON.parse(localStorage.getItem(collapsed_hosts_key)!)).toEqual([targetKey(remoteHost)]);
+      cleanup();
+
+      const props = renderHostConnection(undefined, { targets: [session.target], sessions: [], loading: true });
+      const renamed = { ...remoteHost, host_name: "Builder", destination: "new-build-host" };
+      props.update({
+        targets: [session.target, renamed], sessions: [session, { ...remote, target: renamed }],
+        selectedSessionKey: sessionKey(remote), loading: false,
+      });
+      const toggle = screen.getByRole("button", { name: "Expand Builder", expanded: false });
+      expect(toggle.getAttribute("aria-current")).toBe("true");
+      expect(screen.getByRole("button", { name: "Shell — first" })).toBeTruthy();
+      fireEvent.click(toggle);
+      cleanup();
+
+      renderHostConnection(undefined, { sessions });
+      expect(screen.getByRole("button", { name: "Shell — second" })).toBeTruthy();
+    });
+
+    it("remembers both bulk actions across remounts", () => {
+      renderHostConnection(undefined, { sessions });
+      fireEvent.click(openHeadingActions().getByRole("menuitem", { name: "Collapse all hosts" }));
+      cleanup();
+      renderHostConnection(undefined, { sessions });
+      expect(screen.getByRole("button", { name: "Expand local" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Expand Build machine" })).toBeTruthy();
+      fireEvent.click(openHeadingActions().getByRole("menuitem", { name: "Expand all hosts" }));
+      cleanup();
+      renderHostConnection(undefined, { sessions });
+      expect(screen.getAllByRole("button", { name: /^Shell —/ })).toHaveLength(2);
+    });
+
+    it("keeps a revealed host's saved collapse when another host is toggled", () => {
+      renderHostConnection(undefined, { sessions, selectedSessionKey: sessionKey(remote) });
+      fireEvent.click(screen.getByRole("button", { name: "Collapse Build machine" }));
+      fireEvent.click(openHeadingActions().getByRole("menuitem", { name: "Show active session" }));
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shell — second" }));
+      fireEvent.click(screen.getByRole("button", { name: "Collapse local" }));
+      cleanup();
+      renderHostConnection(undefined, { sessions });
+      expect(screen.getByRole("button", { name: "Expand local" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Expand Build machine" })).toBeTruthy();
+    });
+
+    it("keeps an SSH destination without a stable host ID in memory only", () => {
+      const target: ConnectionTarget = { kind: "ssh", destination: "temporary" };
+      const props = { targets: [session.target, target], sessions: [session, { ...secondSession, target }] };
+      renderHostConnection(undefined, props);
+      fireEvent.click(screen.getByRole("button", { name: "Collapse temporary" }));
+      expect(screen.getByRole("button", { name: "Expand temporary" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Collapse local" }));
+      expect(JSON.parse(localStorage.getItem(collapsed_hosts_key)!)).toEqual(["local"]);
+      cleanup();
+      renderHostConnection(undefined, props);
+      expect(screen.getByRole("button", { name: "Collapse temporary" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Expand local" })).toBeTruthy();
+    });
+  });
+
   describe("bulk host disclosure", () => {
     const collapse = "Collapse all hosts";
     const expand = "Expand all hosts";
@@ -300,6 +387,7 @@ describe("SessionSidebar", () => {
       expect(screen.queryByRole("button", { name: "Shell — first" })).toBeNull();
       await user.click(openHeadingActions().getByRole("menuitem", { name: expand }));
       expect(screen.getAllByRole("button", { name: "Shell — first" })).toHaveLength(2);
+      expect(JSON.parse(localStorage.getItem(collapsed_hosts_key)!)).toEqual(["local"]);
       await user.clear(filter);
       expect(screen.getByRole("button", { name: "Expand local" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Collapse Build machine" })).toBeTruthy();
@@ -491,12 +579,14 @@ describe("SessionSidebar", () => {
     expect(list.scrollTop).toBe(100);
     expect(toggle.getAttribute("aria-current")).toBe("true");
     expect(toggle.getAttribute("aria-description")).toContain(remote.name);
+    expect(toggle.querySelector(".host-group-current")?.textContent).toBe(remote.name);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("button", { name: "Shell — Release logs" })).toBeNull();
 
     props.update({ selectedSessionKey: sessionKey(session) });
     expect(toggle.hasAttribute("aria-current")).toBe(false);
     expect(toggle.getAttribute("aria-description")).not.toContain(remote.name);
+    expect(toggle.querySelector(".host-group-current")).toBeNull();
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(props.onConnectHost).not.toHaveBeenCalled();
     expect(props.onSelect).not.toHaveBeenCalled();
@@ -2249,6 +2339,8 @@ describe("SessionSidebar", () => {
         closingTabKeys: new Set([sessionKey(session)]),
         closingSessionKeys: new Set([sessionKey(secondSession)]),
       });
+      expect(screen.getByRole("button", { name: "Shell — first" }).textContent).toContain("Closing tab…");
+      expect(screen.getByRole("button", { name: "Shell — second" }).textContent).toContain("Terminating…");
       for (const name of ["first", "second"]) {
         expect(trigger(name)).toHaveProperty("disabled", true);
         fireEvent.contextMenu(screen.getByRole("button", { name: `Shell — ${name}` }));

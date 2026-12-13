@@ -2,6 +2,7 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import { useId, useMemo, useRef, useState, type Ref } from "react";
 import { TaskSessionRow } from "./TaskSessionRow";
 import { buildSidebarSessions, sidebarTaskKey } from "../../features/sessions/sidebarSessions";
+import { readCollapsedHosts, rememberHostDisclosure, withHostDisclosure } from "../../features/sessions/collapsedHosts";
 import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
 import { readPreference, savePreference } from "../../lib/displayPreferences";
 import { displayWorkingDirectory } from "../../lib/shellState";
@@ -131,9 +132,7 @@ export function SessionSidebar({
   const rename_shortcut = useMenuShortcut("F2");
   const groupId = useId();
   const active_row = useRef<HTMLDivElement>(null);
-  const [collapsedHosts, setCollapsedHosts] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  const [collapsedHosts, setCollapsedHosts] = useState(readCollapsedHosts);
   const [filteredCollapsed, setFilteredCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [query, setQuery] = useState("");
   const [compact, setCompact] = useState(() => readPreference(compact_key) === "true");
@@ -162,23 +161,17 @@ export function SessionSidebar({
   const can_collapse_all = host_keys.length > 1 && host_keys.some((key) => !collapsed.has(key));
   const can_expand_all = host_keys.length > 1 && host_keys.some((key) => collapsed.has(key));
 
-  function setHostsCollapsed(keys: readonly string[], value: boolean, in_filter = filtering) {
-    const setCollapsed = in_filter ? setFilteredCollapsed : setCollapsedHosts;
-    setCollapsed((current) => {
-      if (keys.every((key) => current.has(key) === value)) return current;
-      const next = new Set(current);
-      for (const key of keys) {
-        if (value) next.add(key);
-        else next.delete(key);
-      }
-      return next;
-    });
+  function setHostsCollapsed(keys: readonly string[], value: boolean) {
+    const setCollapsed = filtering ? setFilteredCollapsed : setCollapsedHosts;
+    setCollapsed((current) => withHostDisclosure(current, keys, value));
+    if (!filtering) rememberHostDisclosure(keys, value);
   }
 
   function expandSelection() {
-    if (selection?.host_key) {
-      setHostsCollapsed([selection.host_key], false, filtering && !selection.filtered_out);
-    }
+    const key = selection?.host_key;
+    if (!key) return;
+    const setCollapsed = filtering && !selection.filtered_out ? setFilteredCollapsed : setCollapsedHosts;
+    setCollapsed((current) => withHostDisclosure(current, [key], false));
   }
 
   return (

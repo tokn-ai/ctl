@@ -54,7 +54,8 @@
   padding: 0 4px;
 }
 
-.host-group-header:has(.host-group-state:is([data-tone="warning"], [data-tone="error"])) {
+.host-group-header:has(.host-group-state:is([data-tone="warning"], [data-tone="error"])),
+.host-group-header:has(.host-group-state :where(.host-group-current)) {
   grid-template-rows: 32px 20px;
 }
 
@@ -106,6 +107,17 @@
   flex-shrink: 0;
 }
 
+.host-group-current {
+  margin-inline-start: auto;
+  max-width: 48%;
+  flex-shrink: 3;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .host-group-unseen {
   display: inline-flex;
   align-items: center;
@@ -145,10 +157,27 @@
   white-space: nowrap;
 }
 
-.host-group-state:is([data-tone="warning"], [data-tone="error"]) {
+.host-group-state:is([data-tone="warning"], [data-tone="error"]),
+.host-group-state:has(:where(.host-group-current)) {
   grid-area: 2 / 2 / 3 / -1;
   padding-inline-start: 0;
   align-self: start;
+}
+
+.host-group-state:has(.host-group-current) {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-inline-end: 6px;
+}
+
+.host-group-state > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.host-group-state:is([data-tone="warning"], [data-tone="error"]) .host-group-current {
+  display: none;
 }
 
 .host-group-state[data-tone="normal"][data-connected="true"] { color: var(--success); }
@@ -165,11 +194,16 @@
 /* Keep the host name, unread dot and total visible as space shrinks. */
 @container host-heading (max-width: 210px) {
   .host-config-source:has(+ .host-group-unseen) { display: none; }
+  .host-group-unseen ~ .host-group-current { display: none; }
 }
 
 @container host-heading (max-width: 150px) {
   .host-config-source { display: none; }
   .host-group-unseen > span { display: none; }
+}
+
+@container host-heading (max-width: 112px) {
+  .host-group-current { display: none; }
 }
 
 .host-group-actions {

@@ -108,6 +108,8 @@ export function HostHeader({
     return items;
   }
 
+  const current = active_session && active_session !== host_name &&
+    <bdi className="host-group-current" aria-hidden="true">{active_session}</bdi>;
   const heading = <>
     {can_expand ? <Icon name={expanded ? "chevron_down" : "chevron_right"} size={12} />
       : <span className="host-chevron-spacer" aria-hidden="true" />}
@@ -125,13 +127,17 @@ export function HostHeader({
         <span>{t("sidebar.unseen_count", { count: unseen_count })}</span>
       </span>}
       {can_expand && <span className="host-group-count">{session_count}</span>}
+      {target.kind === "local" && current}
     </span>
     {target.kind === "ssh" ? <span
       className="host-group-state"
       data-tone={presentation.tone}
       data-connected={presentation.connected}
       aria-hidden="true"
-    >{host_status}</span> : null}
+    >
+      <span>{host_status}</span>
+      {current}
+    </span> : null}
   </>;
 
   return (

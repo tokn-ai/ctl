@@ -207,6 +207,10 @@
   flex-shrink: 0;
 }
 
+.tab-status-short {
+  display: none;
+}
+
 [data-attachment-status="connecting"] .terminal-tab-status,
 [data-attachment-status="reconnecting"] .terminal-tab-status {
   color: var(--warning);
@@ -260,17 +264,19 @@
 /* A live tab has room for the folder even when the command no longer fits.
    Saved tabs need the second line for their host and attachment state. */
 @container tab-content (width < 202px) {
-  .terminal-tab-detail:has(.terminal-tab-status) .terminal-tab-host {
-    flex: 1 0 38%;
-    max-width: max-content;
-  }
-
+  /* Reserve room for a recognizable host suffix while keeping the state
+     readable even at the minimum width of a pair of tabs. */
   .terminal-tab-status {
-    flex-shrink: 1;
+    max-width: 65%;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
+  .tab-status-short {
+    display: inline;
+  }
+
+  .tab-status-full,
   .terminal-tab-name ~ .terminal-tab-separator,
   .terminal-tab-name ~ .terminal-tab-command,
   .terminal-tab-status ~ * {

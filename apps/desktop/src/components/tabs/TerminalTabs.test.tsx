@@ -208,22 +208,22 @@ describe("TerminalTabs", () => {
   });
 
   it.each([
-    ["connecting", null, "running", "connecting", "Connecting"],
-    ["reconnecting", null, "running", "reconnecting", "Reconnecting"],
-    ["retry_wait", null, "running", "reconnecting", "Reconnecting"],
-    ["disconnected", null, "running", "disconnected", "Disconnected"],
-    ["disconnected", "session_not_found", "running", "missing", "Session missing"],
-    ["ended", null, "running", "ended", "Ended"],
-    ["error", null, "running", "error", "Connection failed"],
-    ["error", "automatic_reconnect_timeout", "running", "disconnected", "Disconnected"],
-    ["error", "session_not_found", "running", "missing", "Session missing"],
-    ["idle", null, "missing", "missing", "Session missing"],
-    ["idle", null, "exited", "ended", "Ended"],
-  ] as const)("renders %s (%s) with session status %s as %s", (phase, error_code, status, kind, label) => {
+    ["connecting", null, "running", "connecting", "Connecting", "Opening"],
+    ["reconnecting", null, "running", "reconnecting", "Reconnecting", "Retrying"],
+    ["retry_wait", null, "running", "reconnecting", "Reconnecting", "Retrying"],
+    ["disconnected", null, "running", "disconnected", "Disconnected", "Offline"],
+    ["disconnected", "session_not_found", "running", "missing", "Session missing", "Missing"],
+    ["ended", null, "running", "ended", "Ended", null],
+    ["error", null, "running", "error", "Connection failed", "Failed"],
+    ["error", "automatic_reconnect_timeout", "running", "disconnected", "Disconnected", "Offline"],
+    ["error", "session_not_found", "running", "missing", "Session missing", "Missing"],
+    ["idle", null, "missing", "missing", "Session missing", "Missing"],
+    ["idle", null, "exited", "ended", "Ended", null],
+  ] as const)("renders %s (%s) with session status %s as %s", (phase, error_code, status, kind, label, compact) => {
     const tab: SessionSummary = { ...session("shell"), status };
     const key = sessionKey(tab);
     const state: AttachmentViewState = { ...initialAttachmentState(), phase, error_code, session: tab };
-    const markup = renderToStaticMarkup(
+    render(
       <TerminalTabs
         tabs={[tab]}
         attachment_states={new Map([[key, state]])}
@@ -235,10 +235,15 @@ describe("TerminalTabs", () => {
       />,
     );
 
-    expect(markup).toContain(`data-attachment-status="${kind}"`);
-    expect(markup).toContain(`class="terminal-tab-status">${label}</span>`);
-    expect(markup).not.toContain("terminal-tab-path");
-    expect(markup).toContain("~/projects/client");
+    const button = screen.getByRole("tab");
+    expect(button.dataset.attachmentStatus).toBe(kind);
+    expect(button.title).toContain(label);
+    expect(button.title).toContain("~/projects/client");
+    expect(button.getAttribute("aria-description")).toContain(label);
+    const status_line = button.querySelector(".terminal-tab-status")!;
+    expect((status_line.querySelector(".tab-status-full") ?? status_line).textContent).toBe(label);
+    expect(status_line.querySelector(".tab-status-short")?.textContent ?? null).toBe(compact);
+    expect(button.querySelector(".terminal-tab-path")).toBeNull();
   });
 
   it.each([undefined, { local: "#e79acb", "build-server": "#91b7f2" }])("matches terminal and task accents by host ID with preferences %j", (host_colors) => {

@@ -736,8 +736,9 @@ host. Keep the left edge clear and reserve outlines for keyboard focus and
 forced colors. Open tabs have brighter icons. A dot indicates unseen output.
 Live tabs show the host and the shortest folder suffix that distinguishes
 the session. If there is no useful folder, the tab says **Live**. Saved
-sessions and connection warnings keep their status visible. On narrow tabs,
-the second line extends under the icon so the host and status have more room.
+sessions and connection warnings keep their status visible. Narrow tabs
+use short labels such as **Retrying**, **Offline**, or **Missing** and
+extend the second line under the icon to leave room for the host.
 Hover over a tab for the full folder and connection state.
 **Tab** and **Shift+Tab** enter the tab list at the selected title. Use
 Left, Right, Home, or End to browse, **Enter** to activate, and **Shift+F10**

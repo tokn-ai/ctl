@@ -120,11 +120,46 @@ describe("webview command shortcuts", () => {
       input.dispatchEvent(new KeyboardEvent("keyup", { ...right, bubbles: true }));
       expect(press({ ...right, repeat: true })).toBe(false);
       expect(press({ code: "KeyW", ctrlKey: true })).toBe(true);
-      expect(press({ code: "KeyW", ctrlKey: true, repeat: true })).toBe(false);
-      expect(received).toHaveBeenCalledTimes(2);
+      expect(press({ code: "KeyW", ctrlKey: true, repeat: true })).toBe(true);
+      expect(received).toHaveBeenCalledOnce();
       expect(execute).toHaveBeenCalledTimes(3);
     } finally {
       input.remove();
+    }
+  });
+
+  it.each(["keyup", "blur", "fresh press"])("keeps a held Return to latest out of the shell until %s", (release) => {
+    const latest = command({ id: "terminal.latest_output", keybinding: { code: "End", primary: true, shift: true } });
+    const field = document.createElement("input");
+    field.dataset.localShortcuts = latest.id;
+    const shell = document.createElement("textarea");
+    document.body.append(field, shell);
+    const received = vi.fn();
+    shell.addEventListener("keydown", received);
+    const execute = vi.fn(() => shell.focus());
+    const { rerender } = renderHook(({ enabled }) =>
+      useCommandShortcuts([{ ...latest, enabled }], "other", execute),
+    { initialProps: { enabled: true } });
+    const press = (options: KeyboardEventInit) => document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "End", code: "End", bubbles: true, cancelable: true, ...options }),
+    );
+    try {
+      field.focus();
+      const shortcut = { ctrlKey: true, shiftKey: true };
+      expect(press(shortcut)).toBe(false);
+      expect(document.activeElement).toBe(shell);
+      rerender({ enabled: false });
+      expect(press({ ...shortcut, repeat: true })).toBe(false);
+      expect(press({ repeat: true })).toBe(false);
+      expect(received).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledOnce();
+      if (release === "keyup") shell.dispatchEvent(new KeyboardEvent("keyup", { code: "End", bubbles: true }));
+      if (release === "blur") window.dispatchEvent(new Event("blur"));
+      expect(press({ repeat: release !== "fresh press" })).toBe(true);
+      expect(received).toHaveBeenCalledOnce();
+    } finally {
+      field.remove();
+      shell.remove();
     }
   });
 

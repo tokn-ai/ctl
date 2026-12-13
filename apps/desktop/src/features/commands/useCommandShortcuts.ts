@@ -33,13 +33,21 @@ export function useCommandShortcuts(
   useEffect(() => {
     // A terminal prefix can consume a keystroke and dismiss its hints before
     // the first repeat. A global shortcut must not take over mid-press.
-    const held = new Map<string, string>();
+    // Track the command allowed to repeat, or null for a one-shot shortcut.
+    const held = new Map<string, string | null>();
     const release = (event: KeyboardEvent) => held.delete(event.code || event.key);
     const reset = () => held.clear();
     const handleKeyDown = (event: KeyboardEvent) => {
       const code = event.code || event.key;
       if (!event.repeat) held.delete(code);
       if (event.defaultPrevented || event.isComposing || (event.repeat && !held.has(code))) {
+        return;
+      }
+      // Focus can move to a shell and the command can disappear before
+      // keyup. Consume the rest of that press even if modifiers change.
+      if (event.repeat && held.get(code) === null) {
+        event.preventDefault();
+        event.stopPropagation();
         return;
       }
       const local = event.target instanceof Element ? event.target.closest("[data-local-shortcuts]") : null;
@@ -67,7 +75,7 @@ export function useCommandShortcuts(
 
       event.preventDefault();
       event.stopPropagation();
-      if (command.repeatable) held.set(code, command.id);
+      held.set(code, command.repeatable ? command.id : null);
       if (command.enabled) {
         executeRef.current(command);
       }

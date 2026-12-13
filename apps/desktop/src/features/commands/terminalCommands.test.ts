@@ -280,7 +280,7 @@ describe("terminal commands", () => {
     const { actions, context, sessions } = setup("first", "other", null);
     const tab_key = sessionKey(sessions[0]);
     const command = findCommand(buildTerminalCommands({
-      ...context, tabLaunchSource: { kind: "host", tab_key, host: "Local" }, sessionDirectory: () => "/stale",
+      ...context, tabLaunchSource: { kind: "host", origin: "live", tab_key, host: "Local" }, sessionDirectory: () => "/stale",
     }, actions), COMMAND_IDS.newShell);
     for (const args of [{ tab_key: sessionKey(sessions[1]) }, { tab_key, session_key: tab_key }, { tab_key, target_key: "local" }]) {
       expect(command.isEnabled?.(args)).toBe(false);
@@ -311,6 +311,35 @@ describe("terminal commands", () => {
     });
   });
 
+  it("uses only the saved tab's host and rejects stale or busy launch requests", () => {
+    const { actions, context, sessions } = setup("first", "other", null, ["first"], "idle", null);
+    const tab_key = sessionKey(sessions[0]);
+    const saved = { ...context, tabLaunchSource: { kind: "host", origin: "saved", tab_key, host: "Local" } as const,
+      sessionDirectory: () => "/unrelated" };
+    for (const blocked of [
+      { phase: "connecting" as const }, { attachmentSessionKey: tab_key }, { tab_order: [] },
+      { sessions: [{ ...sessions[0], status: "missing" as const }] },
+      { sessions: [{ ...sessions[0], status: "exited" as const }] },
+      { creating: true }, { newShellOpen: true }, { restartingDaemon: true },
+      { daemonRestartConfirmationPending: true }, { closingSessionKeys: new Set([tab_key]) },
+      { closingTabKeys: new Set([tab_key]) },
+    ]) {
+      const commands = buildTerminalCommands({ ...saved, ...blocked }, actions);
+      const tab = findCommand(commands, COMMAND_IDS.newTab);
+      expect(tab.enabled).toBe(false);
+      tab.run();
+      const shell = findCommand(commands, COMMAND_IDS.newShell);
+      expect(shell.isEnabled?.({ tab_key })).toBe(false);
+      shell.run({ tab_key });
+    }
+    expect(actions.showNewShell).not.toHaveBeenCalled();
+    const tab = findCommand(buildTerminalCommands(saved, actions), COMMAND_IDS.newTab);
+    expect(tab.enabled).toBe(true);
+    tab.run();
+    expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith({ target: sessions[0].target, after_tab_key: tab_key });
+    expect(actions.openShellTab).not.toHaveBeenCalled();
+  });
+
   it("keeps shell creation and session guards when launching from a saved folder", () => {
     const { actions, context, sessions } = setup("second", "other", null);
     const session_key = sessionKey(sessions[1]);
@@ -336,7 +365,8 @@ describe("terminal commands", () => {
     const other = sessionKey(sessions[1]);
     for (const source of [
       { kind: "empty" },
-      { kind: "host", tab_key: other, host: "Local" },
+      { kind: "host", origin: "live", tab_key: other, host: "Local" },
+      { kind: "host", origin: "saved", tab_key: other, host: "Local" },
       { kind: "saved", session_key: other, host: "Local", display: "~/second" },
     ] as const) {
       const command = findCommand(buildTerminalCommands({

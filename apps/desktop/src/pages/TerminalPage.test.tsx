@@ -5851,11 +5851,77 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.detach).not.toHaveBeenCalled();
   });
 
-  it.each(["display only", "connecting", "utility page"])("does not launch from an unusable or hidden saved folder (%s)", async (state) => {
+  it.each(["shortcut", "button"])("opens a blank picker on a saved SSH host without using a label or previous draft (%s)", async (trigger) => {
+    const user = userEvent.setup();
+    const hosts = hostSnapshot();
+    hosts.document.hosts[0].remote_info = remoteInfo;
+    api.loadHosts.mockResolvedValue(hosts);
+    const saved = snapshot();
+    saved.document.sessions.push({
+      host_id: "test-id", session_id: "next", name: "next", last_known_cwd: null, last_known_cwd_display: "~/display-only",
+    });
+    saved.document.tabs.push({ kind: "session", host_id: "test-id", session_id: "next" });
+    api.loadWorkspace.mockResolvedValue(saved);
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    render(<TerminalPage />);
+    const previous = await screen.findByRole("tab", { name: "remembered on test", selected: true });
+    await user.click(screen.getByRole("button", { name: "New shell in saved folder…" }));
+    expect(screen.getByLabelText("Working directory")).toHaveProperty("value", "/work");
+    await user.keyboard("{End}/draft{Escape}");
+    previous.focus();
+    await user.keyboard("{ArrowRight}");
+    const active = screen.getByRole("tab", { name: "next on test", selected: true });
+    const plus = screen.getByRole("button", { name: "New shell on test…" });
+    expect(plus.title).not.toMatch(/display-only|work|draft/);
+    if (trigger === "shortcut") shortcut("KeyT", detectShortcutPlatform() !== "macos");
+    else await user.click(plus);
+    const dialog = within(screen.getByRole("dialog", { name: "New shell on test" }));
+    const directory = dialog.getByLabelText("Working directory");
+    expect(document.activeElement).toBe(directory);
+    expect(directory).toHaveProperty("value", "");
+    await user.keyboard("/different{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(trigger === "shortcut" ? active : plus));
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    expectNoSshActivation();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(attachment.handleInput).not.toHaveBeenCalled();
+  });
+
+  it("creates a local shell beside the saved tab with the chosen path only after confirmation", async () => {
+    const user = userEvent.setup();
+    const saved = snapshot();
+    for (const name of ["scratch", "other"]) {
+      saved.document.sessions.push({
+        host_id: "local", session_id: name, name, last_known_cwd: null, last_known_cwd_display: null,
+      });
+      saved.document.tabs.push({ kind: "session", host_id: "local", session_id: name });
+    }
+    api.loadWorkspace.mockResolvedValue(saved);
+    api.createSession.mockResolvedValue(newSession());
+    render(<TerminalPage />);
+    (await screen.findByRole("tab", { name: "remembered on test", selected: true })).focus();
+    await user.keyboard("{ArrowRight}");
+    const active = screen.getByRole("tab", { name: "scratch on local", selected: true });
+    nativeCommand(COMMAND_IDS.newTab);
+    const dialog = within(screen.getByRole("dialog", { name: "New shell on Local" }));
+    expect(dialog.getByLabelText("Working directory")).toHaveProperty("value", "");
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+    await user.keyboard("/workspace/next{Enter}");
+    const created = await screen.findByRole("tab", { name: "created-shell on local", selected: true });
+    expect(api.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      target: { kind: "local" }, working_directory: "/workspace/next",
+    }));
+    expect(screen.getAllByRole("tab").slice(1, 3)).toEqual([active, created]);
+  });
+
+  it.each(["unverified", "unavailable", "connecting", "utility page"])("does not launch from an unusable or hidden saved tab (%s)", async (state) => {
     const hosts = hostSnapshot();
     const saved = snapshot();
-    hosts.document.hosts[0].remote_info = remoteInfo;
-    if (state === "display only") saved.document.sessions[0].last_known_cwd = null;
+    if (state !== "unverified") hosts.document.hosts[0].remote_info = remoteInfo;
+    if (state === "unavailable") hosts.document.hosts[0].connection_methods[0].ssh_config_alias = "removed-alias";
+    if (state === "unverified" || state === "unavailable") saved.document.sessions[0].last_known_cwd = null;
     api.loadWorkspace.mockResolvedValue(saved);
     api.loadHosts.mockResolvedValue(hosts);
     api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });

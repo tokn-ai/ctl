@@ -1535,10 +1535,10 @@ function TerminalWorkbench() {
   const shell_visible = show_terminal && !!activeTab && attachedSessionKey === activeTabKey;
   const grid_fit = useGridFit(renderer, show_terminal && !resize_with_window && attachment.state.phase === "attached" &&
     attachedSessionKey === attachment.selected_session_key ? attachedSessionKey : null, canvas_size);
-  const shell_tab = shell_visible && !taskWorkspace.active && activeTab && !sessionHasEnded(activeTab) &&
+  const shell_tab = !utility_page && !taskWorkspace.active && activeTab && !sessionHasEnded(activeTab) &&
     !(activeTab.target.kind === "local" && managed_session_ids.has(activeTab.session_id))
     ? activeTab : null;
-  const new_tab_source = shell_tab ? directory : null;
+  const new_tab_source = shell_visible && shell_tab ? directory : null;
   const folder_sources = {
     sessions, shell_states: displayedSessionShellStates, active_key: activeTabKey,
     current_folder: activeTab && new_tab_source && (secondary?.phase ?? attachment.state.phase) === "attached"
@@ -1571,24 +1571,23 @@ function TerminalWorkbench() {
   function tabLaunchSource(): TabLaunchSource | null {
     if (!open_tab_keys.size) return { kind: "empty" };
     if (new_tab_source) return { kind: "current", display: new_tab_source.display };
+    if (!shell_tab || !canLaunchInFolder(shell_tab.target)) return null;
+    const host = shell_tab.target.kind === "local" ? t("new_shell.local") : targetLabel(shell_tab.target, locale);
+    const tab_key = sessionKey(shell_tab);
+    if (saved_tab) {
+      const folder = folderForSession(saved_tab);
+      return folder
+        ? { kind: "saved", display: folder.display, session_key: tab_key, host }
+        : { kind: "host", origin: "saved", tab_key, host };
+    }
     // Wait for the selected pane before offering a host when its shell
     // integration doesn't supply a folder.
-    if (shell_tab && observed_session && has_focused_pane &&
+    if (shell_visible && observed_session && has_focused_pane &&
         (secondary?.phase ?? attachment.state.phase) === "attached" &&
-        directoryDraftKey(shell_tab.target) === directoryDraftKey(observed_session.target) &&
-        canLaunchInFolder(shell_tab.target)) {
-      const host = shell_tab.target.kind === "local" ? t("new_shell.local") : targetLabel(shell_tab.target, locale);
-      return { kind: "host", tab_key: sessionKey(shell_tab), host };
+        directoryDraftKey(shell_tab.target) === directoryDraftKey(observed_session.target)) {
+      return { kind: "host", origin: "live", tab_key, host };
     }
-    // A transient gap while switching live panes must not offer a cached path.
-    if (!saved_tab || utility_page) return null;
-    const folder = folderForSession(saved_tab);
-    // Ended sessions only offer their path through an explicit review action.
-    if (!folder?.can_review || folder.ended) return null;
-    return {
-      kind: "saved", display: folder.display, session_key: sessionKey(saved_tab),
-      host: targetLabel(saved_tab.target, locale),
-    };
+    return null;
   }
 
   const launch_source = tabLaunchSource();

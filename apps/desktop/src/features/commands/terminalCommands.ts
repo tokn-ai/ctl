@@ -46,7 +46,7 @@ interface TerminalCommandContext {
 export type TabLaunchSource =
   | { kind: "empty" }
   | { kind: "current"; display: string }
-  | { kind: "host"; tab_key: string; host: string }
+  | { kind: "host"; origin: "live" | "saved"; tab_key: string; host: string }
   | { kind: "saved"; display: string; session_key: string; host: string };
 
 export interface NewShellRequest {
@@ -155,7 +155,13 @@ export function buildTerminalCommands(
     if (args.tab_key !== undefined) {
       if (args.session_key !== undefined || args.target_key !== undefined ||
           source?.kind !== "host" || args.tab_key !== source.tab_key || args.tab_key !== context.activeSessionKey ||
-          !activeAttachmentMatchesTab || !activeSession) return null;
+          !sessionAvailable(activeSession) || sessionHasEnded(activeSession)) return null;
+      // A saved tab has no attachment. Never reuse a previous pane's path
+      // or turn a stale request into a launch while the tab is changing.
+      if (source.origin === "saved") {
+        if (context.phase !== "idle" || context.attachmentSessionKey !== null || !context.tab_order.includes(args.tab_key)) return null;
+        if (activeSession.target.kind === "ssh" && (!activeSession.target.remote_info?.remote_id || !canConnectHost(activeSession.target))) return null;
+      } else if (!activeAttachmentMatchesTab) return null;
       return { target: activeSession.target, after_tab_key: args.tab_key };
     }
     if (args.session_key !== undefined) {

@@ -557,8 +557,11 @@ command becomes available once you have visited a second tab.
 **+** and the New Tab shortcut follow the same rules. In a terminal you
 can also press **Ctrl+B** then **C**. A live pane opens a new tab in its
 current folder. If the shell hasn't reported a folder, choose a path on
-the same host or leave it blank for your home folder. A saved tab with
-a usable path lets you review the host and folder before connecting.
+the same host or leave it blank for your home folder. On a saved local tab
+or a verified SSH host, you can review the last known folder before
+connecting. If only a short label is available or the folder is unknown,
+the picker opens with a blank path. Opening or cancelling the picker
+leaves the saved session offline.
 You can also copy the full path beside **Last known folder** while offline.
 With no tabs open, choose a host first. Escape returns to the pane, tab,
 or button that opened the chooser without starting a shell.

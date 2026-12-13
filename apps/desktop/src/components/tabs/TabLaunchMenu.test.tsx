@@ -115,7 +115,7 @@ it("sends every launch through New Tab and displays its configured shortcut", as
   await user.click(plus);
   expect(tab.run).toHaveBeenCalledOnce();
 
-  rerender(launch({ kind: "host", tab_key: "build", host: "Development" }));
+  rerender(launch({ kind: "host", origin: "live", tab_key: "build", host: "Development" }));
   expect(screen.getByRole("button", { name: "New shell on Development…" })).toBe(plus);
   expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
   plus.focus();
@@ -129,6 +129,12 @@ it("sends every launch through New Tab and displays its configured shortcut", as
   expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
   await user.click(plus);
   expect(tab.run).toHaveBeenCalledTimes(3);
+
+  rerender(launch({ kind: "host", origin: "saved", tab_key: "saved", host: "Development" }));
+  expect(screen.getByRole("button", { name: "New shell on Development…" })).toBe(plus);
+  expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
+  expect(plus.hasAttribute("aria-description")).toBe(false);
+  expect(plus.title).not.toContain("~/project");
 
   act(() => dispatcher.update([{ ...tab, enabled: false }], true, vi.fn()));
   rerender(launch(null));

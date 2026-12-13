@@ -319,10 +319,11 @@ into PTY rectangles with one-cell dividers. Secondary panes never resize from
 their own DOM bounds. Other clients display the same geometry through a scrollable
 viewport. Input leases and active pane focus stay independent.
 
-Pane controls sit above the canvas. Pane interiors contain only terminal cells,
-so side-by-side panes have equal height. An outline marks the active pane. Pane
-labels use live command/shell and directory metadata instead of generated session
-names. If the viewport is too small for the split tree, the daemon preserves the
+Pane controls sit in the workspace footer. Side-by-side panes have equal height.
+The desktop shades inactive pane backgrounds and marks the focused side of each
+adjacent divider. These cues leave cell positions and application colors intact.
+The selected tab and session row follow the focused pane's shell and directory.
+If the viewport is too small for the split tree, the daemon preserves the
 minimum valid grid and the client scrolls it. New splits use equal proportions.
 The daemon retains resized proportions in its shared layout, so the TUI and
 desktop render the same unequal rectangles. Resizing uses the actual layout-owner

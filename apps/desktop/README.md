@@ -855,6 +855,12 @@ Use the shortcuts shown beside each action while typing in the terminal. With th
 default prefix, press **Ctrl+B** then **V** for right or **S** for below.
 Press **?** after the prefix to see every assigned key. Press a listed key
 to run it, **?** again for the short hints, or **Esc** to cancel.
+
+The focused pane keeps its usual background. Other panes have a darker
+background where the application leaves cells uncolored. To soften their
+text too, turn on **Layout → Dim text in inactive panes**. Increased
+contrast uses a brighter divider cue and keeps each pane at full brightness.
+
 Press **Ctrl+B** then an arrow to focus the pane across that divider.
 When two panes share an edge, the longer shared section wins. With a tie,
 the nearer center wins, then the upper or left pane. The spatial pane picker

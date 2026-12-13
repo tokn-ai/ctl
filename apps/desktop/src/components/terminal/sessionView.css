@@ -20,11 +20,23 @@
 .view-pane .terminal-scroll-region { padding: 0; overflow: hidden; }
 .view-controls { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 
-/* Paint outside the cells, then clip at the canvas edge. Only the side
-   of each divider next to the focused pane gets a marker. */
+/* Shade behind the rows so application colors, cursor and selection stay
+   intact. A small divider cue still works when every cell has its own fill. */
 .view-panes[data-split] { overflow: clip; }
+.view-viewport:has(> .view-panes[data-split]),
+.view-panes[data-split] > .view-pane[data-active="false"]:not([hidden]) .xterm-screen {
+  background-color: rgb(0 0 0 / 32%);
+}
 .view-panes[data-split] > .view-pane[data-active="true"] {
-  outline: 2px solid var(--muted);
+  outline: 2px solid rgb(160 165 173 / 36%);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .view-viewport:has(> .view-panes[data-split]),
+  .view-panes[data-split] > .view-pane[data-active="false"]:not([hidden]) .xterm-screen {
+    background-color: transparent;
+  }
+  .view-panes[data-split] > .view-pane[data-active="true"] { outline-color: var(--text); }
+  .view-panes { --inactive-pane-opacity: 1; }
 }
 @media (forced-colors: active) {
   .view-panes[data-split] > .view-pane[data-active="true"] { outline-color: Highlight; }
@@ -35,9 +47,6 @@
 .view-panes[data-dim-inactive="true"] > .view-pane[data-active="false"]:not([hidden])
 .terminal-shell:not(.terminal-disconnected) .xterm-screen:has(> .xterm-selection:empty) > .xterm-rows {
   opacity: var(--inactive-pane-opacity, 0.8);
-}
-@media (prefers-contrast: more), (forced-colors: active) {
-  .view-panes { --inactive-pane-opacity: 1; }
 }
 
 .view-pane .xterm-viewport { scrollbar-width: none; }

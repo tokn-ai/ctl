@@ -69,6 +69,49 @@ function expectVisibleRows(): void {
   );
 }
 
+it("shades only the default background of an inactive split, behind colored cells and selections", async () => {
+  const viewport = document.createElement("div");
+  viewport.className = "view-viewport";
+  const layout = document.createElement("div");
+  layout.className = "view-panes";
+  pane.before(viewport);
+  viewport.append(layout);
+  layout.append(pane);
+  try {
+    await new Promise<void>((resolve) => terminal.write("\x1b[?25l\x1b[48;2;14;62;92mtest\x1b[0m plain", resolve));
+    await vi.waitFor(expectVisibleRows);
+    const screen = pane.querySelector<HTMLElement>(".xterm-screen")!;
+    const rows = screen.querySelector<HTMLElement>(".xterm-rows")!;
+    const cell = rows.querySelector<HTMLElement>("span")!;
+    const fill = (node: HTMLElement) => getComputedStyle(node).backgroundColor;
+    const normal = fill(screen);
+    const opacity = getComputedStyle(rows).opacity;
+    expect(fill(cell)).toBe("rgb(14, 62, 92)");
+    pane.dataset.active = "false";
+    expect(fill(screen)).toBe(normal);
+    expect(fill(viewport)).toBe(normal);
+    layout.dataset.split = "true";
+    expect(fill(screen)).not.toBe(normal);
+    expect(fill(viewport)).toBe(fill(screen));
+    expect(fill(cell)).toBe("rgb(14, 62, 92)");
+    expect(getComputedStyle(rows).opacity).toBe(opacity);
+    terminal.select(5, 0, 5);
+    await vi.waitFor(() => expect(screen.querySelector(".xterm-selection div")).not.toBeNull());
+    const selection = screen.querySelector<HTMLElement>(".xterm-selection div")!;
+    const selected_fill = fill(selection);
+    pane.dataset.active = "true";
+    expect(fill(screen)).toBe(normal);
+    expect(fill(selection)).toBe(selected_fill);
+    expect(terminal.getSelection()).toBe("plain");
+    pane.dataset.active = "false";
+    pane.hidden = true;
+    expect(fill(screen)).toBe(normal);
+    expect(on_input).not.toHaveBeenCalled();
+  } finally {
+    viewport.replaceWith(pane);
+  }
+});
+
 it("hides the xterm 6 pane overlay after resizing while wheel scrolling retains correct rows", async () => {
   await new Promise<void>((resolve) => terminal.write(Array.from({ length: 30 }, (_, index) => `row ${index}`).join("\r\n"), resolve));
   terminal.resize(18, 4);

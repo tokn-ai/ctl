@@ -19,7 +19,7 @@ describe("terminal toolbar resize controls", () => {
     const size_key = "ctmux.desktop.terminal_text_size";
     const dim_key = "ctmux.desktop.dim_inactive_panes";
     const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
-    const dim = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Dim inactive panes" });
+    const dim = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Dim text in inactive panes" });
     function open(actions = props()) {
       const view = render(<TerminalAppearanceProvider><TerminalControls {...actions} /></TerminalAppearanceProvider>);
       fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));

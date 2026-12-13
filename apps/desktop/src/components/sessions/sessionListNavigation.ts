@@ -1,8 +1,10 @@
 import { availableControl } from "../ui/controlFocus";
 
-export function navigableRows(list: HTMLElement, selector: string) {
+/** A closing tab can keep focus. Include it only as the origin for relative movement. */
+export function navigableRows(list: HTMLElement, selector: string, origin?: HTMLElement) {
   return [...list.querySelectorAll<HTMLElement>(selector)]
-    .filter((entry) => entry.tabIndex >= 0 && entry.getAttribute("aria-disabled") !== "true" && availableControl(entry));
+    .filter((entry) => entry.tabIndex >= 0 && (entry === origin || entry.getAttribute("aria-disabled") !== "true") &&
+      availableControl(entry));
 }
 
 /** A sticky heading takes up part of the page when browsing its children. */

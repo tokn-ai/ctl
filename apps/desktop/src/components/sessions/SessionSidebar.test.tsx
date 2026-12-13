@@ -2230,6 +2230,27 @@ describe("SessionSidebar", () => {
       expect(props.onForget).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ["ArrowUp", "first"], ["ArrowDown", "listed-only"],
+      ["PageUp", "first"], ["PageDown", "listed-only"],
+    ])("moves from a closing tab's row with %s and skips other busy rows", async (key, destination) => {
+      const user = userEvent.setup();
+      const busy = { ...session, session_id: "busy", name: "busy" };
+      const props = renderHostConnection(undefined, {
+        sessions: [session, secondSession, busy, listedOnlySession],
+        openTabKeys: new Set([sessionKey(session), sessionKey(secondSession), sessionKey(busy)]),
+        selectedSessionKey: sessionKey(session),
+      });
+      await user.click(trigger("second"));
+      await user.click(within(menu("second")).getByRole("menuitem", { name: "Close tab" }));
+      props.update({ closingTabKeys: new Set([sessionKey(secondSession), sessionKey(busy)]) });
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Shell — second" }));
+      await user.keyboard(`{${key}}`);
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: `Shell — ${destination}` }));
+      expect(props.onDisconnect).toHaveBeenCalledExactlyOnceWith(secondSession);
+      expect(props.onSelect).not.toHaveBeenCalled();
+    });
+
     it("targets the right-clicked session even when another host has the same name and ID", async () => {
       const user = userEvent.setup();
       const remote = { ...session, target: remoteHost };
@@ -2518,6 +2539,31 @@ describe("SessionSidebar", () => {
     expect(props.onStopTask).not.toHaveBeenCalled();
     expect(props.onRequestClose).not.toHaveBeenCalled();
     expect(props.onDisconnect).not.toHaveBeenCalled();
+  });
+
+  it("lets a closing task row start paging but skips it as a Home or arrow destination", async () => {
+    const user = userEvent.setup();
+    const key = "task:local:task-1";
+    const props = renderHostConnection(undefined, {
+      interactiveTasks: [interactiveTask()], sessions: [session], openTabKeys: new Set([key]),
+      onSelectTask: vi.fn(), onCloseTaskTab: vi.fn(),
+    });
+    const task = screen.getByRole("button", { name: "Dev server — interactive task" });
+    const shell = screen.getByRole("button", { name: "Shell — first" });
+    task.focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}{Enter}");
+    props.update({ closingTabKeys: new Set([key]) });
+    expect(document.activeElement).toBe(task);
+    await user.keyboard("{Enter}{PageDown}");
+    expect(document.activeElement).toBe(shell);
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(shell);
+    task.focus();
+    await user.keyboard("{Home}");
+    expect(document.activeElement).toBe(shell);
+    expect(props.onCloseTaskTab).toHaveBeenCalledExactlyOnceWith(key);
+    expect(props.onSelectTask).not.toHaveBeenCalled();
+    expect(props.onSelect).not.toHaveBeenCalled();
   });
 
   it("dismisses the old Stop action on a replacement run and disables it during a task mutation", async () => {

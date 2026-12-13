@@ -86,13 +86,13 @@ export function handleSessionFilterKeys(event: KeyboardEvent<HTMLElement>, {
   if (row && (event.key === "PageUp" || event.key === "PageDown")) {
     event.preventDefault();
     event.stopPropagation();
-    pageRow(list, navigableRows(list, row_selector), target, event.key)?.focus({ preventScroll: prevent_scroll });
+    pageRow(list, navigableRows(list, row_selector, target), target, event.key)?.focus({ preventScroll: prevent_scroll });
     return;
   }
   const boundary = row && (event.key === "Home" || event.key === "End");
   if (!boundary && event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
   event.preventDefault();
-  const rows = navigableRows(list, row_selector);
+  const rows = navigableRows(list, row_selector, row && !boundary ? target : undefined);
   if (boundary) {
     rows[event.key === "Home" ? 0 : rows.length - 1]?.focus({ preventScroll: prevent_scroll });
     return;

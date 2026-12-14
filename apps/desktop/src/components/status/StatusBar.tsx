@@ -2,10 +2,10 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import type { PaneStatus } from "../../features/terminal/useFocusedPane";
 import type { GridFitControl } from "../../features/terminal/useGridFit";
 import type { AttachmentViewState } from "../../lib/types";
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { targetLabel } from "../../features/targets/targets";
 import { ControlPopover, type ControlPopoverHandle } from "../ui/ControlPopover";
-import { tabThroughControls } from "../ui/controlFocus";
+import { availableControl, tabThroughControls } from "../ui/controlFocus";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { Icon } from "../ui/Icon";
 import { TerminalStatistics } from "./TerminalStatistics";
@@ -14,7 +14,7 @@ import { createStatusGroups, type StatusField } from "./statusItems";
 import { useStatusCopy, type CopyResult } from "./useStatusCopy";
 import "./StatusBar.css";
 
-function StatusFolder({ folder }: { folder: StatusField }) {
+function StatusFolder({ folder, ref }: { folder: StatusField; ref: Ref<HTMLButtonElement> }) {
   const { t } = useLocale();
   const { copy, resultFor } = useStatusCopy();
   const label = <DirectoryLabel class_name="status-session-folder" directory={folder.value} />;
@@ -24,7 +24,7 @@ function StatusFolder({ folder }: { folder: StatusField }) {
   const result = resultFor(folder);
   const copied = result === "status.copied";
   return (
-    <button type="button" className="status-session-location"
+    <button ref={ref} type="button" className="status-session-location"
       aria-label={folder.copy_label} aria-description={folder.raw}
       title={`${folder.copy_label}\n${folder.raw}`}
       onMouseDown={(event) => {
@@ -99,6 +99,20 @@ export function StatusBar({
     : details_label;
 
   const footer = useRef<HTMLElement>(null);
+  // Record focus before the button is removed. A disconnect or pane change
+  // can leave the document body focused, outside the footer's Escape handler.
+  const lost_folder_focus = useRef(false);
+  const trackFolder = useCallback((button: HTMLButtonElement | null) => {
+    if (button) return () => { lost_folder_focus.current = document.activeElement === button; };
+  }, []);
+  useLayoutEffect(() => {
+    if (!lost_folder_focus.current) return;
+    lost_folder_focus.current = false;
+    if (inert || document.activeElement !== document.body) return;
+    const details = footer.current?.querySelector<HTMLButtonElement>(".status-session > .control-popover > button");
+    if (details && availableControl(details)) details.focus({ preventScroll: true });
+  });
+
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== "Tab" && event.key !== "Escape") return;
     const root = footer.current;
@@ -134,7 +148,8 @@ export function StatusBar({
           </ControlPopover> : <span className="status-item">{context_label ?? t("status.tasks")}</span>}
           {focus_session_name && <bdi className="status-session-name" title={focus_session_name}>{focus_session_name}</bdi>}
           {groups?.current_directory && (
-            <StatusFolder key={JSON.stringify([state.attachment_id, focused_terminal_id])} folder={groups.current_directory} />
+            <StatusFolder key={JSON.stringify([state.attachment_id, focused_terminal_id])} ref={trackFolder}
+              folder={groups.current_directory} />
           )}
         </div>
         {groups?.current_size && (

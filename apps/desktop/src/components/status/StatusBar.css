@@ -349,7 +349,9 @@
 }
 
 @container status-context (max-width: 125px) {
-  .status-session .status-session-location,
+  /* Keep the copy icon until focus leaves the button. */
+  .status-session .status-session-location:not(:focus),
+  .status-session-folder,
   .status-session-name { display: none; }
 }
 

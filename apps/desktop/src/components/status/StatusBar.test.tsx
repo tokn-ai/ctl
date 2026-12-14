@@ -201,7 +201,7 @@ it("copies the full folder path from the status bar without moving focus or open
 });
 
 it("uses the focused split's path for keyboard copy and ignores a late result from the previous folder", async () => {
-  const { user, write, state, rerender } = setup();
+  const { user, write, state, rerender, trigger } = setup();
   let finish!: () => void;
   write.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
   await user.click(screen.getByRole("button", { name: /Copy folder path/ }));
@@ -220,9 +220,45 @@ it("uses the focused split's path for keyboard copy and ignores a late result fr
   expect(write.mock.calls).toEqual([[shell.cwd], ["/work/tests"]]);
   expect(document.activeElement).toBe(folder);
   expect(screen.getByText(/Copied/)).toBeTruthy();
-  rerender(<StatusBar state={focused} secondary={{ ...secondary, phase: "disconnected" }} />);
+  const resume = vi.fn();
+  rerender(<StatusBar state={focused} secondary={{ ...secondary, phase: "disconnected" }} on_resume={resume} />);
   expect(screen.queryByRole("button", { name: /Copy folder path/ })).toBeNull();
   expect(screen.queryByText(/Copied/)).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  await user.keyboard("{Escape}");
+  expect(resume).toHaveBeenCalledOnce();
+});
+
+it.each(["display only", "unknown", "another pane"])("keeps keyboard navigation in the footer when the focused folder changes to %s", async (change) => {
+  const { user, state, trigger, rerender, write } = setup();
+  const folder = screen.getByRole("button", { name: "Copy folder path" });
+  folder.focus();
+  const shell_state = change === "display only" ? { ...shell, cwd: null } : change === "unknown" ? null : shell;
+  rerender(<StatusBar state={{ ...state, shell_state }} focused_terminal_id={change === "another pane" ? "right" : undefined}>
+    <button>Next</button>
+  </StatusBar>);
+  expect(document.activeElement).toBe(trigger);
+  await user.tab();
+  expect(document.activeElement).toBe(change === "another pane"
+    ? screen.getByRole("button", { name: "Copy folder path" }) : screen.getByText("Next"));
+  expect(write).not.toHaveBeenCalled();
+});
+
+it.each(["inert", "hidden", "elsewhere", "blurred"])("does not reclaim a lost folder when focus is %s", (change) => {
+  const { state, rerender } = setup();
+  const terminal = render(<textarea aria-label="Terminal" />).getByRole("textbox");
+  const folder = screen.getByRole("button", { name: "Copy folder path" });
+  folder.focus();
+  if (change === "hidden") screen.getByRole("contentinfo").hidden = true;
+  if (change === "elsewhere") terminal.focus();
+  if (change === "blurred") folder.blur();
+  const empty = { ...state, shell_state: null };
+  rerender(<StatusBar state={empty} inert={change === "inert"} />);
+  expect(document.activeElement).toBe(change === "elsewhere" ? terminal : document.body);
+  screen.getByRole("contentinfo", { hidden: true }).hidden = false;
+  rerender(<StatusBar state={empty} />);
+  expect(document.activeElement).toBe(change === "elsewhere" ? terminal : document.body);
 });
 
 it("keeps copy confirmation in the pane that requested it even when the next pane shares its path", async () => {

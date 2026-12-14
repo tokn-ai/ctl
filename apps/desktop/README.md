@@ -941,6 +941,11 @@ pane these keys go to the shell and **Ctrl+C** interrupts a running command.
 After exit, a hollow dot and the exit reason identify the focused pane.
 Click its last known folder in the footer to copy the path.
 Press **Enter** or choose **Close** in the footer when you're done.
+A single paste can send up to **1 MiB** of UTF-8, including any bracketed
+paste markers added by the terminal. One large paste can be pending alongside
+64 KiB of ordinary input. Input is sent in order. If a paste exceeds the limit
+or the queue is full, a warning appears and the entire paste is rejected.
+Losing or releasing input control discards input still waiting in the app.
 Pasting into a read-only pane leaves the selection and scroll position intact.
 Click **Read only** or choose **Take input** in the command palette. Focus
 returns to that pane immediately. Once control is granted, paste again.

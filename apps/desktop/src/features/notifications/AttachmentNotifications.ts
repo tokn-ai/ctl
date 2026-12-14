@@ -135,7 +135,13 @@ export class AttachmentNotifications {
       }
     }
     const notice_key = `session_notice:${key}`;
-    if (state.phase === "attached" && state.message && !state.message_kind) {
+    if (state.phase === "attached" && state.message && state.message_kind === "input_rejected") {
+      // Each failed input creates a new message. Keep a dismissed warning
+      // hidden on ordinary state updates, but surface the next failed attempt.
+      const warning = { severity: "warning" as const, title: message("attachment.input_rejected"), message: state.message, source, actions: [jump] };
+      if (same_attempt && previous.state.message === state.message) this.store.report(notice_key, warning, { preserve_attention: true });
+      else this.store.notify(notice_key, warning);
+    } else if (state.phase === "attached" && state.message && !state.message_kind) {
       this.store.report(notice_key, { severity: "warning", title: message("attachment.session_update"), message: state.message, source, actions: [jump] }, { preserve_attention: true });
     } else if (state.phase === "attached" || state.phase === "ended") this.store.resolve(notice_key);
     const history_key = `history:${key}`;

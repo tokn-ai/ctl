@@ -181,7 +181,11 @@ export function useAttachment(
   const initialOutputEndRef = useRef<string | null>(null);
   const historySnapshotRef = useRef<{ snapshot_id: string | null; truncated: boolean; received: boolean } | null>(null);
   const pendingShellStateRef = useRef<ShellStateSummary | null>(null);
-  const inputLeaseOwnedRef = useRef(false);
+  const inputPumpRef = useRef<InputPump | null>(null);
+  const cancelInput = useCallback(() => {
+    inputPumpRef.current?.clear();
+    inputPumpRef.current = null;
+  }, []);
   const layoutLeaseOwnedRef = useRef(false);
   const resizeWithWindowRef = useRef(false);
   const lifecycleRecoveryStateRef = useRef<AttachmentViewState | null>(null);
@@ -243,9 +247,8 @@ export function useAttachment(
     activeAttachmentRef.current = null;
     closeChannel();
     openingAbortRef.current?.abort();
-    inputLeaseOwnedRef.current = false;
+    cancelInput();
     layoutLeaseOwnedRef.current = false;
-    inputPumpRef.current?.clear();
     layoutLeasePumpRef.current?.reset();
     resizeCoordinatorRef.current?.reset();
     if (attachment_id) void detachAttachment({ attachment_id }).catch(() => undefined);
@@ -253,7 +256,7 @@ export function useAttachment(
       type: "failed", code, message: localizedErrorText(error),
       resume_from: reconnectSequenceAfterError(code, current.reconnect_sequence),
     }));
-  }, [cancelPendingHistory, closeChannel]);
+  }, [cancelInput, cancelPendingHistory, closeChannel]);
 
   const stopResizeWithMessage = useCallback(
     (message: DisplayText) => {
@@ -392,33 +395,20 @@ export function useAttachment(
     return renderer.observeDimensions(handleViewportResize);
   }, [handleViewportResize, renderer, state.phase, shared_auto_resize, view_resize]);
 
-  const inputPumpRef = useRef<InputPump | null>(null);
-  if (!inputPumpRef.current) {
-    inputPumpRef.current = new InputPump(
-      async (data) => {
-        const attachmentId = activeAttachmentRef.current;
-        const generation = generationRef.current;
-        if (!attachmentId || !inputLeaseOwnedRef.current) {
-          return;
-        }
-        try {
-          await sendInput({
-            attachment_id: attachmentId,
-            data_base64: encodeBase64(data),
-          });
-        } catch (error) {
-          if (
-            generation !== generationRef.current ||
-            attachmentId !== activeAttachmentRef.current
-          ) {
-            return;
-          }
-          throw error;
-        }
+  // Each uninterrupted input lease owns a FIFO. A native send already in
+  // flight cannot be recalled. Its completion must not affect a later lease,
+  // even if the same attachment regains control before the send settles.
+  const setInputLease = useCallback((attachment_id: string, owned: boolean) => {
+    if (!owned) return cancelInput();
+    if (inputPumpRef.current) return;
+    const pump = new InputPump(
+      (data) => sendInput({ attachment_id, data_base64: encodeBase64(data) }),
+      (error) => {
+        if (inputPumpRef.current === pump) setFailure(error);
       },
-      setFailure,
     );
-  }
+    inputPumpRef.current = pump;
+  }, [cancelInput, setFailure]);
 
   useEffect(() => {
     if (lifecycleRecoveryStateRef.current) {
@@ -435,10 +425,9 @@ export function useAttachment(
       cancelPendingHistory();
       generationRef.current += 1;
       openingAbortRef.current?.abort();
-      inputLeaseOwnedRef.current = false;
+      cancelInput();
       layoutLeaseOwnedRef.current = false;
       resizeWithWindowRef.current = false;
-      inputPumpRef.current?.clear();
       layoutLeasePumpRef.current?.reset();
       resizeCoordinatorRef.current?.reset();
       deferredConnectionRef.current?.cancel();
@@ -453,7 +442,7 @@ export function useAttachment(
         void detachAttachment({ attachment_id: attachmentId });
       }
     };
-  }, [abortManualReconnect, cancelPendingHistory, clearRecoveryTimer, closeChannel]);
+  }, [abortManualReconnect, cancelInput, cancelPendingHistory, clearRecoveryTimer, closeChannel]);
 
   const publishAppliedSequence = useCallback((sequence: string) => {
     appliedSequenceRef.current = sequence;
@@ -486,9 +475,14 @@ export function useAttachment(
 
   const loseLease = useCallback((lease: LeaseKind) => {
     if (lease === "input") {
-      inputLeaseOwnedRef.current = false;
-      inputPumpRef.current?.clear();
-      setState((current) => ({ ...current, input_lease: { ...current.input_lease, owned_by_client: false } }));
+      cancelInput();
+      // A rejected keystroke can predate an outstanding lease command.
+      // Its own lease status or command failure settles that request.
+      setState((current) => ({
+        ...current,
+        input_lease: { ...current.input_lease, owned_by_client: false },
+        input_lease_request: current.input_lease_request?.status === "pending" ? current.input_lease_request : undefined,
+      }));
     } else {
       layoutLeaseOwnedRef.current = false;
       resizeWithWindowRef.current = false;
@@ -496,7 +490,7 @@ export function useAttachment(
       resizeCoordinatorRef.current?.stop();
       setState((current) => ({ ...current, layout_lease: { ...current.layout_lease, owned_by_client: false }, resize_with_window: false }));
     }
-  }, []);
+  }, [cancelInput]);
 
   const processEvent = useCallback(
     async (event: AttachmentEvent, generation: number) => {
@@ -669,19 +663,21 @@ export function useAttachment(
         }
         case "lease_status": {
           if (event.lease === "input") {
-            inputLeaseOwnedRef.current = event.status.owned_by_client;
-            setState((current) => {
-              let request = current.input_lease_request;
-              if (request?.status === "pending" && !event.notification) {
-                request = request.acquire && event.status.held && !event.status.owned_by_client
-                  ? { status: "denied" }
-                  : undefined;
-              } else if (request?.status === "denied" && (event.status.owned_by_client || !event.status.held)) {
-                request = undefined;
-              }
-              return { ...current, input_lease: event.status, input_lease_request: request,
-                ...(event.status.owned_by_client && current.message_kind === "input" ? { message: null, message_kind: null } : {}) };
-            });
+            const current = stateRef.current;
+            let request = current.input_lease_request;
+            if (request?.status === "pending" && !event.notification) {
+              request = request.acquire && event.status.held && !event.status.owned_by_client
+                ? { status: "denied" }
+                : undefined;
+            } else if (request?.status === "denied" && (event.status.owned_by_client || !event.status.held)) {
+              request = undefined;
+            }
+            // An unsolicited update cannot undo a release still in progress.
+            const lease = request?.status === "pending" && !request.acquire
+              ? { ...event.status, owned_by_client: false } : event.status;
+            setInputLease(event.attachment_id, lease.owned_by_client);
+            setState({ ...current, input_lease: lease, input_lease_request: request,
+              ...(lease.owned_by_client && current.message_kind === "input" ? { message: null, message_kind: null } : {}) });
             break;
           }
           const expectedLayoutIntent =
@@ -758,7 +754,7 @@ export function useAttachment(
           break;
         case "session_ended":
           resetRecovery();
-          inputLeaseOwnedRef.current = false;
+          cancelInput();
           layoutLeaseOwnedRef.current = false;
           resizeWithWindowRef.current = false;
           layoutLeasePumpRef.current?.reset();
@@ -788,10 +784,9 @@ export function useAttachment(
               : null;
           activeAttachmentRef.current = null;
           closeChannel();
-          inputLeaseOwnedRef.current = false;
+          cancelInput();
           layoutLeaseOwnedRef.current = false;
           resizeWithWindowRef.current = resumeResize;
-          inputPumpRef.current?.clear();
           layoutLeasePumpRef.current?.reset();
           resizeCoordinatorRef.current?.reset();
           setState((current) => transitionAttachment(current, {
@@ -803,9 +798,8 @@ export function useAttachment(
           renderer.invalidateResumeSequence();
           activeAttachmentRef.current = null;
           closeChannel();
-          inputLeaseOwnedRef.current = false;
+          cancelInput();
           layoutLeaseOwnedRef.current = false;
-          inputPumpRef.current?.clear();
           layoutLeasePumpRef.current?.reset();
           resizeCoordinatorRef.current?.reset();
           setState((current) => transitionAttachment(current, {
@@ -816,6 +810,7 @@ export function useAttachment(
     },
     [
       acknowledge,
+      cancelInput,
       cancelPendingHistory,
       closeChannel,
       loseLease,
@@ -824,6 +819,7 @@ export function useAttachment(
       queueResize,
       renderer,
       resetRecovery,
+      setInputLease,
     ],
   );
 
@@ -995,7 +991,7 @@ export function useAttachment(
         requiredSessionIdRef.current = null;
         unclaimed_attachment_id = null;
         closeChannelRef.current = result.close;
-        inputLeaseOwnedRef.current = result.attached.input_lease.owned_by_client;
+        setInputLease(result.attached.attachment_id, result.attached.input_lease.owned_by_client);
         layoutLeaseOwnedRef.current = result.attached.layout_lease.owned_by_client;
         const acquireAfterAttach = resizeControlDesired && !result.attached.layout_lease.held;
         const resizeActive = resizeWithWindow && (result.attached.layout_lease.owned_by_client || acquireAfterAttach);
@@ -1045,7 +1041,7 @@ export function useAttachment(
         }
       }
     },
-    [publishShellState, queueEvent, renderer, setFailure, statistics, statistics_id],
+    [publishShellState, queueEvent, renderer, setFailure, setInputLease, statistics, statistics_id],
   );
 
   const submitConnection = useCallback(
@@ -1089,10 +1085,9 @@ export function useAttachment(
       cancelPendingHistory();
       openingAbortRef.current?.abort();
       closeChannel();
-      inputLeaseOwnedRef.current = false;
+      cancelInput();
       layoutLeaseOwnedRef.current = false;
       resizeWithWindowRef.current = resizeWithWindow;
-      inputPumpRef.current?.clear();
       layoutLeasePumpRef.current?.reset();
       resizeCoordinatorRef.current?.reset(view_resize_ref.current ? null : session.terminal_size);
       pendingShellStateRef.current = null;
@@ -1126,7 +1121,7 @@ export function useAttachment(
       drainDeferredConnectionRef.current();
       return completion;
     },
-    [cancelPendingHistory, closeChannel],
+    [cancelInput, cancelPendingHistory, closeChannel],
   );
 
   const connect = useCallback(
@@ -1175,6 +1170,7 @@ export function useAttachment(
         generationRef.current += 1;
         transitionGeneration = generationRef.current;
         activeAttachmentRef.current = null;
+        cancelInput();
         closeChannel();
         try {
           await detachAttachment({ attachment_id: attachmentId });
@@ -1204,7 +1200,7 @@ export function useAttachment(
       );
       return completion.outcome?.generation === generationRef.current ? completion.outcome : null;
     },
-    [cancelPendingHistory, closeChannel, connectAt, resetRecovery],
+    [cancelInput, cancelPendingHistory, closeChannel, connectAt, resetRecovery],
   );
 
   const reconnect = useCallback(
@@ -1285,13 +1281,12 @@ export function useAttachment(
     openingAbortRef.current?.abort();
     deferredConnectionRef.current?.cancel();
     connectionQueueRef.current?.cancelPending();
-    inputLeaseOwnedRef.current = false;
+    cancelInput();
     layoutLeaseOwnedRef.current = false;
-    inputPumpRef.current?.clear();
     layoutLeasePumpRef.current?.reset();
     resizeCoordinatorRef.current?.reset();
     setState((state) => transitionAttachment(state, { type: "retry_exhausted" }));
-  }, [abortManualReconnect, clearRecoveryTimer, setState]);
+  }, [abortManualReconnect, cancelInput, clearRecoveryTimer, setState]);
 
   const reconnectOnInteraction = useCallback((): Promise<void> => {
     if (manualReconnectRef.current || !canRecoverAttachmentOnInteraction(stateRef.current)) return Promise.resolve();
@@ -1379,6 +1374,7 @@ export function useAttachment(
     openingAbortRef.current?.abort();
     connectionQueueRef.current?.cancelPending();
     const abandoned_attachment_id = activeAttachmentRef.current ?? resumableAttachmentRef.current;
+    cancelInput();
     activeAttachmentRef.current = null;
     resumableAttachmentRef.current = null;
     closeChannel();
@@ -1388,7 +1384,7 @@ export function useAttachment(
     appliedSequenceRef.current = null;
     pendingShellStateRef.current = null;
     setState(INITIAL_STATE);
-  }, [abortManualReconnect, cancelPendingHistory, closeChannel, resetRecovery]);
+  }, [abortManualReconnect, cancelInput, cancelPendingHistory, closeChannel, resetRecovery]);
 
   const detach = useCallback(async () => {
     abortManualReconnect();
@@ -1398,10 +1394,9 @@ export function useAttachment(
     generationRef.current = generation;
     cancelPendingHistory();
     openingAbortRef.current?.abort();
-    inputLeaseOwnedRef.current = false;
+    cancelInput();
     layoutLeaseOwnedRef.current = false;
     resizeWithWindowRef.current = false;
-    inputPumpRef.current?.clear();
     layoutLeasePumpRef.current?.reset();
     resizeCoordinatorRef.current?.reset();
     deferredConnectionRef.current?.cancel();
@@ -1428,7 +1423,7 @@ export function useAttachment(
     appliedSequenceRef.current = null;
     pendingShellStateRef.current = null;
     setState(INITIAL_STATE);
-  }, [abortManualReconnect, cancelPendingHistory, closeChannel, resetRecovery]);
+  }, [abortManualReconnect, cancelInput, cancelPendingHistory, closeChannel, resetRecovery]);
 
   const resetAfterDaemonRestart = useCallback(() => {
     abortManualReconnect();
@@ -1437,10 +1432,9 @@ export function useAttachment(
     cancelPendingHistory();
     generationRef.current += 1;
     openingAbortRef.current?.abort();
-    inputLeaseOwnedRef.current = false;
+    cancelInput();
     layoutLeaseOwnedRef.current = false;
     resizeWithWindowRef.current = false;
-    inputPumpRef.current?.clear();
     layoutLeasePumpRef.current?.reset();
     resizeCoordinatorRef.current?.reset();
     deferredConnectionRef.current?.cancel();
@@ -1452,7 +1446,7 @@ export function useAttachment(
     closeChannel();
     stateRef.current = INITIAL_STATE;
     setState(INITIAL_STATE);
-  }, [abortManualReconnect, cancelPendingHistory, closeChannel, resetRecovery]);
+  }, [abortManualReconnect, cancelInput, cancelPendingHistory, closeChannel, resetRecovery]);
 
   const requestResizeControl = useCallback(async (acquire: boolean) => {
     const attachment_id = activeAttachmentRef.current;
@@ -1516,17 +1510,14 @@ export function useAttachment(
   useEffect(() => { publishLayoutOwnerChange(); }, [state.phase, state.error_code, state.attachment_id, state.session, state.layout_lease.held, state.layout_lease.owned_by_client, state.resize_with_window]);
 
   const handleInput = useCallback((data: Uint8Array) => {
-    if (!inputLeaseOwnedRef.current || !activeAttachmentRef.current) {
-      return;
-    }
-    if (!inputPumpRef.current?.push(data)) {
-      setState((current) => ({
-        ...current,
-        message_kind: null,
-        message: message("attachment.input_queue_full"),
-      }));
-    }
-  }, []);
+    const result = inputPumpRef.current?.push(data);
+    if (!result || result === "accepted") return;
+    setState((current) => ({
+      ...current,
+      message_kind: "input_rejected",
+      message: message(result === "too_large" ? "attachment.input_too_large" : "attachment.input_queue_full"),
+    }));
+  }, [setState]);
 
   // A delayed "Release input" must never turn into a request to take input
   // or run on a connection that replaced the one shown in the footer.
@@ -1543,7 +1534,10 @@ export function useAttachment(
       }
       const acquire = !input_owner;
       const request = { attachment_id: attachmentId, lease: "input" as const };
-      setState({ ...current, input_lease_request: { status: "pending", acquire },
+      const pending = { status: "pending", acquire } as const;
+      if (!acquire) cancelInput();
+      setState({ ...current, input_lease_request: pending,
+        input_lease: acquire ? current.input_lease : { ...current.input_lease, owned_by_client: false },
         ...(current.message_kind === "input" ? { message: null, message_kind: null } : {}) });
       try {
         if (acquire) {
@@ -1554,13 +1548,14 @@ export function useAttachment(
       } catch (error) {
         if (
           generation === generationRef.current &&
-          attachmentId === activeAttachmentRef.current
+          attachmentId === activeAttachmentRef.current &&
+          stateRef.current.input_lease_request === pending
         ) {
           setFailure(error);
         }
       }
     },
-    [input_attachment, input_owner, setFailure, setState],
+    [cancelInput, input_attachment, input_owner, setFailure, setState],
   );
 
   const toggleResizeWithWindow = useCallback(async (initial_size?: TerminalSize) => {

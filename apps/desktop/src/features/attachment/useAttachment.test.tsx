@@ -13,6 +13,7 @@ import type {
   SessionView,
 } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
+import { decodeBase64 } from "../../lib/bytes";
 import { XtermRenderer } from "../terminal/XtermRenderer";
 import { useAttachment, type AttachmentActions } from "./useAttachment";
 import { useSessionAttachments } from "./useSessionAttachments";
@@ -250,6 +251,126 @@ afterEach(async () => {
   renderer.dispose();
   container.remove();
   await Promise.resolve();
+});
+
+describe("terminal input delivery", () => {
+  const encoder = new TextEncoder();
+  async function mountInput() {
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    const input = (text: string) => result.current.handleInput(encoder.encode(text));
+    const lease = (owned: boolean, notification = false) => emit({
+      event_type: "lease_status", attachment_id, lease: "input", notification,
+      status: { held: true, owned_by_client: owned },
+    });
+    const sent = () => api.sendInput.mock.calls.map(([request]) => new TextDecoder().decode(decodeBase64(request.data_base64)));
+    return { result, attachment_id, input, lease, sent };
+  }
+
+  it("keeps a bracketed UTF-8 paste intact, reports busy or oversized input, and preserves later typing", async () => {
+    const { result, input, lease, sent } = await mountInput();
+    let finish!: () => void;
+    api.sendInput.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    const paste = "\x1b[200~" + "界".repeat(24_000) + "\x1b[201~";
+    act(() => {
+      input(paste);
+      input(paste);
+      input("x");
+    });
+    expect(result.current.state).toMatchObject({ phase: "attached", message: { id: "attachment.input_queue_full" } });
+    await lease(true, true);
+    // The UTF-8 bytes of the text alone fit, the two delimiters put it over.
+    act(() => input("\x1b[200~" + "é".repeat(512 * 1024) + "\x1b[201~"));
+    expect(result.current.state).toMatchObject({ phase: "attached", message: { id: "attachment.input_too_large" } });
+    expect(api.sendInput).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    expect(sent()).toEqual([paste, "x"]);
+    expect(api.detachAttachment).not.toHaveBeenCalled();
+  });
+
+  it.each(["completed", "rejected"])("retires unsent input across lease loss even with a late %s send", async (outcome) => {
+    const { result, input, lease, sent } = await mountInput();
+    let finish!: () => void;
+    api.sendInput.mockReturnValueOnce(new Promise<void>((resolve, reject) => {
+      finish = outcome === "completed" ? resolve : () => reject(new Error("old input failed"));
+    }));
+    input("before");
+    input("p".repeat(70_000));
+    await lease(false, true);
+    input("while read only");
+    await lease(true, true);
+    input("after");
+    expect(sent()).toEqual(["before", "after"]);
+    await act(async () => finish());
+    await act(async () => input("next"));
+    expect(sent()).toEqual(["before", "after", "next"]);
+    expect(result.current.state.phase).toBe("attached");
+    expect(api.detachAttachment).not.toHaveBeenCalled();
+  });
+
+  it("stops admitting input at release and ignores an obsolete rejection after reacquiring", async () => {
+    const { result, input, lease, sent } = await mountInput();
+    let finish!: () => void;
+    api.sendInput.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    input("before");
+    input("queued");
+    let rejectRelease!: (error: unknown) => void;
+    api.releaseAttachmentLease.mockReturnValueOnce(new Promise<void>((_, reject) => { rejectRelease = reject; }));
+    let release!: Promise<void>;
+    act(() => { release = result.current.toggleInputLease(); });
+    input("during release");
+    await lease(true, true);
+    await act(async () => finish());
+    input("still releasing");
+    expect(result.current.state.input_lease.owned_by_client).toBe(false);
+    await lease(false);
+    await act(async () => result.current.toggleInputLease());
+    await lease(true);
+    await act(async () => {
+      rejectRelease(new Error("old release failed"));
+      await release;
+    });
+    await act(async () => input("after"));
+    expect(sent()).toEqual(["before", "after"]);
+    expect(result.current.state.phase).toBe("attached");
+    expect(api.detachAttachment).not.toHaveBeenCalled();
+  });
+
+  it("keeps a release pending when an earlier keystroke fails and handles the release rejection", async () => {
+    const { result, attachment_id, input } = await mountInput();
+    await act(async () => input("x"));
+    let rejectRelease!: (error: unknown) => void;
+    api.releaseAttachmentLease.mockReturnValueOnce(new Promise<void>((_, reject) => { rejectRelease = reject; }));
+    let release!: Promise<void>;
+    act(() => { release = result.current.toggleInputLease(); });
+    await emit({ event_type: "server_error", attachment_id, code: "input_lease_required", message: "Input unavailable" });
+    expect(result.current.state.input_lease_request).toEqual({ status: "pending", acquire: false });
+    await act(async () => result.current.toggleInputLease());
+    expect(api.acquireAttachmentLease).not.toHaveBeenCalled();
+    await act(async () => {
+      rejectRelease({ code: "protocol_version_mismatch", message: "Update required" });
+      await release;
+    });
+    expect(result.current.state).toMatchObject({ phase: "error", error_code: "protocol_version_mismatch", attachment_id: null });
+    expect(api.detachAttachment).toHaveBeenCalledWith({ attachment_id });
+  });
+
+  it("discards queued input after a process exits without blocking the replacement attachment", async () => {
+    const { result, attachment_id, input, sent } = await mountInput();
+    let finish!: () => void;
+    api.sendInput.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    input("before");
+    input("old paste");
+    await emit({ event_type: "session_ended", attachment_id, session_id: first.session_id, exit_code: 0 });
+    input("after exit");
+    await act(async () => result.current.connect(second));
+    input("new");
+    expect(sent()).toEqual(["before", "new"]);
+    expect(api.sendInput.mock.lastCall![0].attachment_id).toBe(result.current.state.attachment_id);
+    await act(async () => finish());
+    expect(sent()).toEqual(["before", "new"]);
+  });
 });
 
 describe("live output observation", () => {

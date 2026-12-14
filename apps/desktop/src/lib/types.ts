@@ -1302,7 +1302,7 @@ export interface AttachmentViewState {
   resize_control_desired: boolean;
   message: DisplayText | null;
   /** Frontend-only ownership for feedback that belongs in input or layout controls. */
-  message_kind?: "layout" | "input" | null;
+  message_kind?: "layout" | "input" | "input_rejected" | null;
 }
 
 

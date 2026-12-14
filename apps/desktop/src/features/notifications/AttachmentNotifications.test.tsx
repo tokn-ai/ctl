@@ -232,6 +232,19 @@ describe("attachment notification lifecycle", () => {
     }]);
   });
 
+  it("shows a new warning only for a fresh rejected input after dismissal", () => {
+    const { store, report } = setup();
+    const rejected = { ...history_ready, message_kind: "input_rejected" as const, message: { id: "attachment.input_too_large" } };
+    report(rejected);
+    const warning = store.snapshot().entries[0];
+    expect(warning).toMatchObject({ title: { id: "attachment.input_rejected" }, toast_visible: true });
+    store.dismiss(warning.id);
+    report({ ...rejected });
+    expect(store.snapshot().entries).toEqual([]);
+    report({ ...rejected, message: { ...rejected.message } });
+    expect(store.snapshot().entries).toMatchObject([{ toast_visible: true, message: rejected.message }]);
+  });
+
   it("preserves read state when automatic retry diagnostics change", () => {
     const { store, report } = setup();
     report(failed);

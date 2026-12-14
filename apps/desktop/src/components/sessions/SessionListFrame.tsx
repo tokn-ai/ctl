@@ -1,6 +1,7 @@
 import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { returnOnEscape } from "../ui/controlFocus";
+import { guardButtonPress } from "../ui/keyRelease";
 import { SessionListHeader, type SessionListActions } from "./SessionListHeader";
 import { handleSessionFilterKeys, SessionFilter } from "./SessionFilter";
 import { navigableRows, pageRow } from "./sessionListNavigation";
@@ -133,7 +134,7 @@ export function SessionListFrame({
   useImperativeHandle(list_ref, () => ({ showActiveSession }));
   const reveal_label = t(reveal?.clear_filter ? "sidebar.reveal_filtered" : "sidebar.reveal");
   return (
-    <aside className="session-sidebar" aria-label={t("sidebar.sessions_panel")} onKeyDown={(event) => {
+    <aside className="session-sidebar" aria-label={t("sidebar.sessions_panel")} onKeyDownCapture={guardButtonPress} onKeyDown={(event) => {
       if (event.target instanceof Element && event.target.closest(".sidebar-header, .host-group-header, .session-row")) {
         returnOnEscape(event, open ? close : on_return_to_tab);
       }

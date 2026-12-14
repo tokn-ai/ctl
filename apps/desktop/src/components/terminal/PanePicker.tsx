@@ -10,7 +10,7 @@ import type { ShellStateSummary, TerminalSize } from "../../lib/types";
 import { QuickInputFrame } from "../commands/QuickInputFrame";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { Icon } from "../ui/Icon";
-import { suppressPaneKeyRepeats } from "./paneKeyRelease";
+import { suppressKeyRepeats } from "../ui/keyRelease";
 import "./PanePicker.css";
 
 export interface PanePickerControl {
@@ -101,7 +101,7 @@ export function PanePicker({ panes, names, shells, zoom_size, exited, focused, v
           const target = panes[number - 1].terminal_id;
           // For 10+ panes, Enter confirms a number that is also a prefix.
           if (number * 10 > panes.length) {
-            suppressPaneKeyRepeats(event);
+            suppressKeyRepeats(event);
             select(target);
           } else {
             focus(target);
@@ -123,7 +123,7 @@ export function PanePicker({ panes, names, shells, zoom_size, exited, focused, v
           setDigits("");
         } else if (key === "Enter" && event.target instanceof HTMLElement && !event.target.closest(".pane-picker-close")) {
           event.preventDefault();
-          suppressPaneKeyRepeats(event);
+          suppressKeyRepeats(event);
           select(highlight);
         }
       }}>

@@ -185,6 +185,9 @@ it("resumes only on plain Escape from an available footer control", () => {
   expect(resume).not.toHaveBeenCalled();
   rerender(<StatusBar state={state} on_resume={resume} />);
   expect(fireEvent.keyDown(folder, { key: "Escape" })).toBe(false);
+  expect(fireEvent.keyDown(document.body, { key: "Escape", repeat: true })).toBe(false);
+  fireEvent.keyUp(window, { key: "Escape" });
+  expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(true);
   expect(resume).toHaveBeenCalledOnce();
 });
 

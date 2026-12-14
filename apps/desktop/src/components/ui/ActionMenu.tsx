@@ -5,6 +5,7 @@ import { Icon, type IconName } from "./Icon";
 import { DirectoryLabel } from "./DirectoryLabel";
 import { matchesMenuShortcut, type MenuShortcut } from "./menuShortcut";
 import { availableControl, focusActionByKey } from "./controlFocus";
+import { guardButtonPress, suppressKeyRepeats } from "./keyRelease";
 import "./controlPopover.css";
 import "./ActionMenu.css";
 
@@ -156,10 +157,12 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, point, alig
       role="menu"
       tabIndex={-1}
       aria-label={label}
+      onKeyDownCapture={guardButtonPress}
       onKeyDown={(event) => {
         if (event.key === "Escape" || event.key === "Tab") {
           // A portaled menu sits at the end of the document. Resume normal
           // forward Tab navigation from the button that opened it.
+          if (event.key === "Escape") suppressKeyRepeats(event);
           if (event.key === "Escape" || event.shiftKey) event.preventDefault();
           event.stopPropagation();
           on_close();
@@ -171,6 +174,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, point, alig
         } else {
           const action = actions?.find((item) => !item.disabled && matchesMenuShortcut(event, item.shortcut));
           if (!action) return;
+          suppressKeyRepeats(event);
           event.preventDefault();
           event.stopPropagation();
           activate(action);

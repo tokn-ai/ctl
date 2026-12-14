@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from "react";
 import { ariaKeybinding, formatKeybinding, matchesKeybinding, terminalEditBinding } from "../../features/commands/keybindings";
 import type { Keybinding, ShortcutPlatform } from "../../features/commands/types";
-import { suppressPaneKeyRepeats } from "./paneKeyRelease";
+import { suppressKeyRepeats } from "../ui/keyRelease";
 
 export type PaneEditShortcuts = ReturnType<typeof paneEditShortcuts>;
 
@@ -34,7 +34,7 @@ export function paneEditShortcuts(settings?: {
     event.preventDefault();
     event.stopPropagation();
     if (event.repeat) return;
-    suppressPaneKeyRepeats(event);
+    suppressKeyRepeats(event);
     button.click();
   }
   return { select_all, copy, onKeyDown };

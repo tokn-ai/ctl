@@ -22,6 +22,7 @@ import { closeOnMiddleClick } from "./closeOnMiddleClick";
 import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
 import { ActionMenu, type MenuAction } from "../ui/ActionMenu";
 import { tabThroughControls } from "../ui/controlFocus";
+import { guardButtonPress, suppressKeyRepeats } from "../ui/keyRelease";
 import { TabLaunchMenu, type TabLaunchMenuProps } from "./TabLaunchMenu";
 import "./TerminalTabs.css";
 
@@ -682,6 +683,7 @@ export function TerminalTabs({
     } else if (event.key === "Escape" && !event.repeat && !event.shiftKey && on_resume) {
       event.preventDefault();
       event.stopPropagation();
+      suppressKeyRepeats(event);
       // A background tab can own keyboard focus without owning the pane.
       revealTab(event.currentTarget.querySelector(".terminal-tab.active"));
       on_resume();
@@ -721,7 +723,7 @@ export function TerminalTabs({
   }
 
   return (
-    <nav className="terminal-tabs" aria-label={t("tabs.workspace_tabs")} onKeyDown={handleStripKeys}>
+    <nav className="terminal-tabs" aria-label={t("tabs.workspace_tabs")} onKeyDownCapture={guardButtonPress} onKeyDown={handleStripKeys}>
       {leading_actions}
       <TabViewport
         order={ordered_keys}

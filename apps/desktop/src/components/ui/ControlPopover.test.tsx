@@ -8,6 +8,34 @@ import { ControlPopover, type ControlPopoverHandle } from "./ControlPopover";
 afterEach(cleanup);
 
 describe("control popover", () => {
+  it("releases held buttons on blur and lets a fresh press through after a missed keyup", () => {
+    render(<ControlPopover label="Pane" close_on_select><button>Copy</button></ControlPopover>);
+    const trigger = screen.getByRole("button", { name: "Pane" });
+    const enter = { key: "Enter", code: "Enter" };
+    fireEvent.click(trigger);
+    const copy = screen.getByRole("button", { name: "Copy" });
+    fireEvent.keyDown(copy, enter);
+    fireEvent.click(copy);
+    expect(fireEvent.keyDown(document.body, { ...enter, repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(document.body, enter)).toBe(true);
+    expect(fireEvent.keyDown(document.body, { ...enter, repeat: true })).toBe(true);
+    fireEvent.keyDown(trigger, enter);
+    fireEvent.blur(window);
+    expect(fireEvent.keyDown(document.body, { ...enter, repeat: true })).toBe(true);
+  });
+
+  it("leaves text input and IME composition alone", () => {
+    render(<ControlPopover label="Pane"><input /></ControlPopover>);
+    const trigger = screen.getByRole("button");
+    fireEvent.click(trigger);
+    const field = screen.getByRole("textbox");
+    const space = { key: " ", code: "Space" };
+    fireEvent.keyDown(field, space);
+    expect(fireEvent.keyDown(field, { ...space, repeat: true })).toBe(true);
+    fireEvent.keyDown(trigger, { ...space, isComposing: true });
+    expect(fireEvent.keyDown(field, { ...space, repeat: true })).toBe(true);
+  });
+
   it("starts on the group after a click, then wraps among available actions without invoking any", async () => {
     const user = userEvent.setup();
     const action = vi.fn();

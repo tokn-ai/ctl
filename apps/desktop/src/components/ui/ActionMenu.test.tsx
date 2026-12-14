@@ -48,6 +48,41 @@ describe("action menu", () => {
     expect(menu.style.top).toContain("356px");
   });
 
+  it.each([
+    ["Enter", "Enter"], ["Enter", "NumpadEnter"], ["Escape", "Escape"],
+  ])("keeps held %s (%s) out of the invoking control after dismissal", (key, code) => {
+    const input = render(<textarea />).getByRole("textbox");
+    const action = vi.fn();
+    const { unmount } = render(<ActionMenu label="Pane" trigger={input} on_close={() => {}}
+      actions={[{ title: "Copy", run: action }]} />);
+    const row = screen.getByRole("menuitem");
+    const stroke = { key, code };
+    expect(fireEvent.keyDown(row, stroke)).toBe(key !== "Escape");
+    if (key !== "Escape") fireEvent.click(row);
+    unmount();
+    expect(document.activeElement).toBe(input);
+    expect(fireEvent.keyDown(input, { ...stroke, repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: "a", code: "KeyA", repeat: true })).toBe(true);
+    fireEvent.keyUp(input, stroke);
+    expect(fireEvent.keyDown(input, stroke)).toBe(true);
+    expect(action).toHaveBeenCalledTimes(key === "Escape" ? 0 : 1);
+  });
+
+  it("allows the browser to activate Space on release while blocking repeats", () => {
+    const action = vi.fn();
+    const trigger = render(<button />).getByRole("button");
+    render(<ActionMenu label="Pane" trigger={trigger} on_close={() => {}}
+      actions={[{ title: "Copy", run: action }]} />);
+    const row = screen.getByRole("menuitem");
+    const stroke = { key: " ", code: "Space" };
+    expect(fireEvent.keyDown(row, stroke)).toBe(true);
+    expect(fireEvent.keyDown(row, { ...stroke, repeat: true })).toBe(false);
+    expect(action).not.toHaveBeenCalled();
+    expect(fireEvent.keyUp(row, stroke)).toBe(true);
+    fireEvent.click(row);
+    expect(action).toHaveBeenCalledOnce();
+  });
+
   it("keeps display hints separate from active menu shortcuts across live updates", () => {
     const trigger = render(<textarea />).getByRole("textbox");
     const split = vi.fn();

@@ -36,7 +36,7 @@ import { Icon } from "../ui/Icon";
 import { focusMovedFrom } from "../ui/controlFocus";
 import { TerminalSurface } from "./TerminalSurface";
 import { useTerminalContextMenu } from "./TerminalContextMenu";
-import { suppressPaneKeyRepeats } from "./paneKeyRelease";
+import { guardButtonPress } from "../ui/keyRelease";
 import { TerminalFind } from "./TerminalFind";
 import { PaneOverlays } from "./PaneOverlays";
 import { observePaneClicks, observePaneClipping, observePaneResize, revealPaneOutput } from "./paneViewport";
@@ -1102,11 +1102,7 @@ function PaneExit({ reason, terminal_id, pending, on_dismiss }: {
     </span>
     <button type="button" className="pane-exit-close" title={hint} aria-keyshortcuts="Enter" onClick={on_dismiss}
       disabled={pending !== null} aria-busy={closing}
-      onKeyDown={(event) => {
-        if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-        if (event.repeat) event.preventDefault();
-        else suppressPaneKeyRepeats(event);
-      }}>
+      onKeyDown={guardButtonPress}>
       {closing ? hint : <>{t("session.close")}<span aria-hidden="true">↵</span></>}
     </button>
   </>;
@@ -1130,7 +1126,7 @@ function InputLeaseButton({ live, owned = false, request, feedback, on_toggle }:
   const denied = live && request?.status === "denied";
   const label = t(inputActionTitle(owned, live ? request : undefined));
   return <><button className="pane-input" data-read-only={(live && !owned) || undefined}
-    disabled={!live || pending || !on_toggle} aria-busy={pending} onClick={on_toggle}
+    disabled={!live || pending || !on_toggle} aria-busy={pending} onClick={on_toggle} onKeyDown={guardButtonPress}
     aria-label={label}
     title={pending ? label : denied ? t("pane.input_occupied_hint") : owned ? t("pane.input_enabled_hint") : t("pane.read_only_hint")}>
     <Icon name="keyboard" />{pending ? label : denied ? t("pane.input_in_use") : !owned && t("pane.read_only")}

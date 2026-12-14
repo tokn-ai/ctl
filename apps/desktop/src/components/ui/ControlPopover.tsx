@@ -1,6 +1,7 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Icon } from "./Icon";
 import { availableControl, focusActionByKey, tabThroughControls } from "./controlFocus";
+import { guardButtonPress, suppressKeyRepeats } from "./keyRelease";
 import "./controlPopover.css";
 
 export interface ControlPopoverHandle {
@@ -79,9 +80,10 @@ export function ControlPopover({
   }
 
   return (
-    <div className="control-popover" data-placement={placement} ref={root} onKeyDown={(event) => {
+    <div className="control-popover" data-placement={placement} ref={root} onKeyDownCapture={guardButtonPress} onKeyDown={(event) => {
       if (event.defaultPrevented) return;
       if (event.key === "Escape" && open) {
+        suppressKeyRepeats(event);
         event.preventDefault();
         event.stopPropagation();
         closeAndResume();

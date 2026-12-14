@@ -12,6 +12,7 @@ import { availableControl, tabThroughControls } from "../ui/controlFocus";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { Icon } from "../ui/Icon";
 import { TerminalStatistics } from "./TerminalStatistics";
+import { suppressKeyRepeats } from "../ui/keyRelease";
 import { SessionDetails } from "./SessionDetails";
 import { createStatusGroups, type StatusField } from "./statusItems";
 import { useStatusCopy, type CopyResult } from "./useStatusCopy";
@@ -151,6 +152,7 @@ export function StatusBar({
       tabThroughControls(event, "leave", root);
     } else if (on_resume && !event.shiftKey && !event.repeat && !root.querySelector('[aria-expanded="true"]')) {
       event.preventDefault();
+      suppressKeyRepeats(event);
       on_resume();
     }
   });

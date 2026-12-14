@@ -527,6 +527,8 @@ describe("WorkspaceTabs session actions", () => {
     expect(document.activeElement).toBe(action);
     fireEvent.keyDown(action, { key: "Escape" });
     expect(document.activeElement).toBe(tab);
+    expect(fireEvent.keyDown(tab, { key: "Escape", repeat: true })).toBe(false);
+    fireEvent.keyUp(tab, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(execute_command).not.toHaveBeenCalled();
   });
@@ -658,6 +660,7 @@ describe("workspace tab group actions", () => {
     fireEvent.contextMenu(trigger);
     expect(screen.queryByRole("menuitem", { name: /^Close (other tabs|tabs to the right)$/ })).toBeNull();
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    fireEvent.keyUp(window, { key: "Escape" });
     expect(document.activeElement).toBe(trigger);
     expect(close).not.toHaveBeenCalled();
   });
@@ -973,6 +976,7 @@ describe("tab reordering", () => {
     fireEvent.click(right);
     expect(list.scrollLeft).toBe(120);
     fireEvent.keyDown(right, { key: "Escape" });
+    fireEvent.keyUp(window, { key: "Escape" });
     expect(resume).toHaveBeenCalledOnce();
     expect(list.scrollLeft).toBe(0);
     expect(select).not.toHaveBeenCalled();
@@ -1323,6 +1327,7 @@ describe("tab reordering", () => {
     const menu = within(screen.getByRole("menu", { name: "Actions for Build" }));
     expect(menu.getByRole<HTMLButtonElement>("menuitem", { name: "Move right" }).disabled).toBe(true);
     fireEvent.keyDown(menu.getByRole("menuitem", { name: "Move left" }), { key: "Escape" });
+    fireEvent.keyUp(window, { key: "Escape" });
     fireEvent.keyDown(task_tab, { key: "ArrowRight", shiftKey: true });
 
     fireEvent.pointerDown(last_tab, pointer(250));
@@ -1374,6 +1379,8 @@ describe("tab reordering", () => {
       expect(list.scrollLeft).toBe(170);
       expect(fireEvent.keyDown(control, { key: "Escape" })).toBe(false);
       expect(list.scrollLeft).toBe(0);
+      expect(fireEvent.keyDown(document.body, { key: "Escape", repeat: true })).toBe(false);
+      fireEvent.keyUp(window, { key: "Escape" });
     }
     expect(resume).toHaveBeenCalledTimes(3);
     expect(browse).not.toHaveBeenCalled();

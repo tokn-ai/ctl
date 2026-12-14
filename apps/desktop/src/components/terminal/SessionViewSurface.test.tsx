@@ -219,6 +219,45 @@ describe("pane action order and shortcut hints", () => {
     expect(mocks.request).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["pointer", "Enter"],
+    ["keyboard", "Enter"],
+    ["pointer", "Escape"],
+  ] as const)("keeps a held key out of the shell after a %s-opened footer menu closes with %s", async (source, key) => {
+    mocks.request.mockResolvedValue(split);
+    render(<PickerSurface {...props()} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    act(() => second.focus());
+    const trigger = screen.getByRole("button", { name: "Pane actions" });
+    if (source === "pointer") fireEvent.click(trigger, { detail: 1 });
+    else {
+      act(() => trigger.focus());
+      fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    }
+    const menu = screen.getByRole("group", { name: "Pane actions" });
+    const select = within(menu).getByRole("button", { name: "Select all output" });
+    act(() => select.focus());
+    const held = { key, code: key };
+    if (key === "Enter") {
+      // jsdom doesn't synthesize the native button click on Enter keydown.
+      expect(fireEvent.keyDown(select, held)).toBe(true);
+      fireEvent.click(select, { detail: 0 });
+    } else {
+      expect(fireEvent.keyDown(select, held)).toBe(false);
+    }
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(menu.isConnected).toBe(false);
+    expect(secondary_renderer.selectAllOutput).toHaveBeenCalledTimes(key === "Enter" ? 1 : 0);
+    const terminalKeyDown = vi.fn();
+    second.addEventListener("keydown", terminalKeyDown);
+    expect(fireEvent.keyDown(second, { ...held, repeat: true })).toBe(false);
+    expect(terminalKeyDown).not.toHaveBeenCalled();
+    fireEvent.keyUp(second, held);
+    expect(fireEvent.keyDown(second, held)).toBe(true);
+    expect(terminalKeyDown).toHaveBeenCalledOnce();
+  });
+
   it.each(["macos", "other", "rebound"] as const)("selects the focused split from the footer and respects %s shortcuts", async (mode) => {
     mocks.request.mockResolvedValue(split);
     const actions = props();

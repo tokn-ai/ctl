@@ -6,7 +6,6 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { ActionMenu, type MenuAction } from "../ui/ActionMenu";
 import type { PaneEditShortcuts } from "./paneEditShortcuts";
-import { suppressPaneKeyRepeats } from "./paneKeyRelease";
 
 type Context = {
   session_key: string;
@@ -172,9 +171,7 @@ function TerminalContextMenu({ anchor, options, close, paste }: {
       shortcut_label: shortcut("pane.split_below"), run: () => on_split("vertical") },
   );
   // Enter must never default to Paste when Copy is unavailable.
-  return createPortal(<div ref={host} onKeyDown={edit_keys?.onKeyDown} onKeyDownCapture={(event) => {
-    if (["Enter", " ", "Escape"].includes(event.key)) suppressPaneKeyRepeats(event);
-  }}>
+  return createPortal(<div ref={host} onKeyDown={edit_keys?.onKeyDown}>
     <ActionMenu class_name={anchor.keyboard ? "terminal-context-menu" : "terminal-context-menu from-pointer"}
       label={t("pane.action_menu")} trigger={input}
       point={anchor.point} initial_focus="menu" actions={actions} on_close={close} />

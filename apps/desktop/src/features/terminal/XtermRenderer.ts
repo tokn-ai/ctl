@@ -50,6 +50,15 @@ function measureCell(terminal: Terminal | undefined, cell: { width: number; heig
 
 type CellMetrics = ReturnType<typeof measureCell>;
 
+// A split's CSS width has already been rounded for that pane. Use unrounded
+// cells to lay out and fit the entire canvas, including the other panes.
+function gridCell(cell: CellMetrics) {
+  function axis({ measured, pixels, ratio }: CellMetrics["width"]) {
+    return pixels && ratio ? pixels / ratio : measured;
+  }
+  return { width: axis(cell.width), height: axis(cell.height) };
+}
+
 function fitViewport(viewport: HTMLElement, cell: CellMetrics) {
   function fit(available: number, { measured, pixels, ratio }: CellMetrics["width"]) {
     if (!pixels || !ratio) return Math.floor(available / measured);
@@ -152,8 +161,10 @@ export class XtermRenderer {
     if (this.disposed || this.cellFrame !== null) return;
     this.cellFrame = requestAnimationFrame(() => {
       this.cellFrame = null;
-      const cell = this.cellDimensions();
-      if (cell) this.cellListeners.forEach((listener) => listener(cell));
+      const metrics = this.measuredCell();
+      if (!metrics) return;
+      const cell = gridCell(metrics);
+      this.cellListeners.forEach((listener) => listener(cell));
     });
   }
   private viewport: HTMLElement | null = null;
@@ -355,7 +366,7 @@ export class XtermRenderer {
 
   setFontSize(preferred: number, fitted_size?: number): void {
     if (this.disposed || !validTextSize(preferred)) return;
-    const size = fitted_size && validTextSize(fitted_size) ? Math.min(preferred, fitted_size) : preferred;
+    const size = fitted_size !== undefined && validTextSize(fitted_size) ? fitted_size : preferred;
     if (size === preferred) this.preferred_cell = undefined;
     else if (this.preferred_cell === undefined) {
       this.preferred_cell = this.font_size === preferred ? this.measuredCell() : null;
@@ -620,11 +631,11 @@ export class XtermRenderer {
     const measured = new Map<number, { width: number; height: number }>();
     return this.observeViewport(() => {
       const viewport = this.viewport;
-      const cell = this.cellDimensions();
+      const cell = this.measuredCell();
       if (!viewport?.clientWidth || !viewport.clientHeight || !cell) return;
-      measured.set(this.font_size, cell);
+      measured.set(this.font_size, gridCell(cell));
       const natural = this.preferred_cell;
-      if (natural) measured.set(preferred, { width: natural.width.measured, height: natural.height.measured });
+      if (natural) measured.set(preferred, gridCell(natural));
       const fit = gridTextFit(grid, viewport.clientWidth, viewport.clientHeight, preferred, measured);
       if (fit) change(fit);
     });

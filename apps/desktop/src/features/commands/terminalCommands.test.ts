@@ -209,7 +209,9 @@ describe("terminal commands", () => {
       expect(actions.requestResizeControl).toHaveBeenCalledExactlyOnceWith(acquire);
       expect(actions.toggleResizeWithWindow).not.toHaveBeenCalled();
     }
-    expect(findCommand(commands, COMMAND_IDS.toggleResize)).toMatchObject({ enabled: true, focusTerminalAfterRun: false });
+    expect(findCommand(commands, COMMAND_IDS.toggleResize)).toMatchObject({
+      enabled: status === "available" || status === "owned", focusTerminalAfterRun: false,
+    });
   });
   it.each(["available", "owned"] as const)("preserves the menu action and its target when control becomes %s", (status) => {
     const { context, actions } = setup();

@@ -36,7 +36,8 @@ function reconnectEntry(entry: Entry | undefined, options?: Pick<ConnectOptions,
   return entry.actions.reconnect(options);
 }
 
-function SessionAttachment({ entry, renderer, onChange, on_live_output }: {
+function SessionAttachment({ entry, renderer, onChange, on_live_output, follow_when_owned }: {
+  follow_when_owned?: boolean;
   entry: Entry;
   renderer: XtermRenderer | null;
   onChange(): void;
@@ -44,7 +45,7 @@ function SessionAttachment({ entry, renderer, onChange, on_live_output }: {
 }) {
   const scoped = useMemo(() => renderer?.sessionRenderer(entry.session) ?? null, [renderer, entry]);
   const key = sessionKey(entry.session);
-  const actions = useAttachment(scoped, true, on_live_output && (() => on_live_output(key)));
+  const actions = useAttachment(scoped, true, on_live_output && (() => on_live_output(key)), follow_when_owned);
   useAttachmentNotifications(actions, {
     session_key: key,
     terminal_id: entry.options.terminal_id ?? null,
@@ -74,7 +75,10 @@ function SessionAttachment({ entry, renderer, onChange, on_live_output }: {
 }
 
 /** Open tabs own streams. Selecting a tab only changes the visible renderer. */
-export function useSessionAttachments(renderer: XtermRenderer | null, on_live_output?: (session_key: string) => void): AttachmentActions & {
+export function useSessionAttachments(
+  renderer: XtermRenderer | null, on_live_output?: (session_key: string) => void,
+  followWhenOwned?: (session_key: string) => boolean,
+): AttachmentActions & {
   controllers: ReactNode;
   /** Session summaries for the workspace. Pane operations use state. */
   session_state: AttachmentViewState;
@@ -293,6 +297,7 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
         .map(({ session }) => archive_reason ? closeAndArchive(session, archive_reason, true) : closeSession(session)));
     },
     controllers: [...entries.current].map(([key, entry]) =>
-      <SessionAttachment key={key} entry={entry} renderer={renderer} onChange={notify} on_live_output={on_live_output} />),
+      <SessionAttachment key={key} entry={entry} renderer={renderer} onChange={notify} on_live_output={on_live_output}
+        follow_when_owned={followWhenOwned?.(key)} />),
   };
 }

@@ -816,13 +816,17 @@ describe("background history presentation", () => {
     await act(async () => { await owner.result.current.connect(owner_session, { resize_with_window: false, resize_control: true }); });
     const owner_id = owner.result.current.state.attachment_id!;
     await emit({ event_type: "lease_status", attachment_id: owner_id, lease: "layout", status: { held: true, owned_by_client: true } });
-    const visible = renderHook(() => useAttachment(renderer, true));
+    const visible = renderHook((follow: boolean) => useAttachment(renderer, true, undefined, follow), { initialProps: false });
     await act(async () => { await visible.result.current.connect(visible_session); });
     expect(visible.result.current.state.layout_lease.owned_by_client).toBe(false);
     expect(visible.result.current.state.message).toBeNull();
     await act(async () => { await toggleSessionResizeWithWindow(visible_session, visible.result.current.state.attachment_id); });
     expect(api.acquireAttachmentLease.mock.lastCall![0].attachment_id).toBe(owner_id);
     await emit({ event_type: "lease_status", attachment_id: owner_id, lease: "layout", status: { held: true, owned_by_client: true } });
+    // A deliberate local mode on the visible alias must survive a different
+    // tab becoming the owner. Only Resize forwards measurements.
+    expect(renderer.observeDimensions).not.toHaveBeenCalled();
+    visible.rerender(true);
     await waitFor(() => expect(measure).toBeTypeOf("function"));
     act(() => measure({ columns: 110, rows: 40 }));
     await waitFor(() => expect(api.resizeAttachment).toHaveBeenLastCalledWith({ attachment_id: owner_id, terminal_size: { ...size, columns: 110, rows: 40 } }));
@@ -855,6 +859,41 @@ describe("background history presentation", () => {
     expect(result.current.state.resize_control_desired).toBe(true);
     expect(api.releaseAttachmentLease).not.toHaveBeenCalled();
   });
+
+  it("follows the current viewport only after Take resize control succeeds", async () => {
+    const proposal = vi.spyOn(renderer, "proposeDimensions").mockReturnValue({ columns: 100, rows: 30 });
+    const { result } = renderHook(() => useAttachment(renderer, true, undefined, true));
+    await act(async () => { await result.current.connect(first, { resize_with_window: false }); });
+    const attachment_id = result.current.state.attachment_id!;
+    vi.useFakeTimers();
+    await act(async () => { await result.current.requestResizeControl(true); });
+    expect(api.acquireAttachmentLease).toHaveBeenCalledExactlyOnceWith({ attachment_id, lease: "layout" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(api.resizeAttachment).not.toHaveBeenCalled();
+
+    const viewport = { columns: 124, rows: 34 };
+    proposal.mockReturnValue(viewport);
+    await emit({ event_type: "lease_status", attachment_id, lease: "layout", status: { held: true, owned_by_client: true } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(result.current.state.resize_with_window).toBe(true);
+    expect(api.resizeAttachment).toHaveBeenCalledExactlyOnceWith({ attachment_id, terminal_size: { ...size, ...viewport } });
+  });
+
+  it("acquires a free lease after attach without resizing a manually fixed grid", async () => {
+    vi.spyOn(renderer, "proposeDimensions").mockReturnValue({ columns: 120, rows: 38 });
+    const { result } = renderHook(() => useAttachment(renderer, true, undefined, false));
+    await act(async () => { await result.current.connect(first, { resize_with_window: true }); });
+    const attachment_id = result.current.state.attachment_id!;
+    expect(api.openAttachment.mock.lastCall![0].request_layout_lease).toBe(false);
+    expect(api.acquireAttachmentLease).toHaveBeenCalledExactlyOnceWith({ attachment_id, lease: "layout" });
+    vi.useFakeTimers();
+    await emit({ event_type: "lease_status", attachment_id, lease: "layout", status: { held: true, owned_by_client: true } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(result.current.state).toMatchObject({ resize_with_window: false, layout_lease: { owned_by_client: true } });
+    expect(api.resizeAttachment).not.toHaveBeenCalled();
+    expect(api.releaseAttachmentLease).not.toHaveBeenCalled();
+  });
+
   it("takes manual resize control without a viewport and retains it when automatic sizing stops", async () => {
     vi.spyOn(renderer, "proposeDimensions").mockReturnValue(null);
     const { result } = renderHook(() => useAttachment(renderer, true));
@@ -867,7 +906,10 @@ describe("background history presentation", () => {
     expect(api.releaseAttachmentLease).not.toHaveBeenCalled();
     expect(api.resizeAttachment).not.toHaveBeenCalled();
     await act(async () => { await result.current.toggleResizeWithWindow({ ...size, columns: 100 }); });
-    await emit({ event_type: "lease_status", attachment_id, lease: "layout", status: { held: true, owned_by_client: true } });
+    expect(api.acquireAttachmentLease).toHaveBeenCalledOnce();
+    await waitFor(() => expect(api.resizeAttachment).toHaveBeenCalledWith({
+      attachment_id, terminal_size: { ...size, columns: 100 },
+    }));
     await act(async () => { await result.current.toggleResizeWithWindow(); });
     expect(result.current.state).toMatchObject({ resize_with_window: false, resize_control_desired: true, layout_lease: { owned_by_client: true } });
     expect(api.releaseAttachmentLease).not.toHaveBeenCalled();
@@ -890,6 +932,48 @@ describe("background history presentation", () => {
     await act(async () => { await result.current.requestResizeControl(false); await result.current.reconnect(); });
     expect(api.acquireAttachmentLease).toHaveBeenCalledTimes(2);
     expect(result.current.state.resize_control_desired).toBe(false);
+  });
+
+  it("resumes a hidden layout owner at its last size and follows its first visible measurement", async () => {
+    const open = api.openAttachment.getMockImplementation()!;
+    const layout_lease = { held: true, owned_by_client: true };
+    api.openAttachment.mockImplementation(async (...args) => {
+      const response = await open(...args);
+      response.attached.layout_lease = layout_lease;
+      return response;
+    });
+    const initial = { columns: 108, rows: 32 };
+    const proposal = vi.spyOn(renderer, "proposeDimensions").mockReturnValue(initial);
+    const observe = vi.spyOn(renderer, "observeDimensions").mockImplementation(() => () => {});
+    renderer.selectSession(first);
+    const scoped = renderer.sessionRenderer(first);
+    const { result } = renderHook(() => useAttachment(scoped, true));
+    await act(async () => { await result.current.connect(first, { terminal_id: first.terminal_id }); });
+    const attachment_id = result.current.state.attachment_id!;
+    renderer.selectSession(second);
+    expect(scoped.proposeDimensions()).toBeNull();
+    vi.useFakeTimers();
+    await emit({ event_type: "attachment_exited", attachment_id, reason: "connection_closed",
+      exit_code: null, next_sequence: null, received_sequence: "0" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(api.openAttachment.mock.lastCall![0]).toMatchObject({
+      resume_attachment_id: attachment_id, terminal_size: { ...size, ...initial }, request_layout_lease: false,
+    });
+    expect(result.current.state).toMatchObject({ phase: "attached", layout_lease, resize_with_window: true });
+    expect(api.acquireAttachmentLease).not.toHaveBeenCalled();
+
+    const viewport = { columns: 128, rows: 40 };
+    proposal.mockReturnValue(viewport);
+    const measure = observe.mock.lastCall![0];
+    act(() => measure(viewport));
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(api.resizeAttachment).not.toHaveBeenCalled();
+    renderer.selectSession(first);
+    act(() => measure(viewport));
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(api.resizeAttachment).toHaveBeenCalledExactlyOnceWith({
+      attachment_id: result.current.state.attachment_id, terminal_size: { ...size, ...viewport },
+    });
   });
 
   it("resumes manual layout ownership at the observed canvas size", async () => {

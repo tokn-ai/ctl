@@ -43,7 +43,7 @@ it("offers fit for an oversized grid and keeps pointer activation in the termina
   const { state, user, rerender } = setup();
   const toggle = vi.fn();
   const fit = { can_shrink: false, size: 13, clipped: false, enabled: false, toggle, adjust: vi.fn() };
-  const action = { name: "Fit text to window" };
+  const action = { name: "Scale to fit window" };
   rerender(<StatusBar state={state} grid_fit={fit} />);
   expect(screen.queryByRole("button", action)).toBeNull();
 
@@ -55,7 +55,7 @@ it("offers fit for an oversized grid and keeps pointer activation in the termina
   const terminal = screen.getByRole("textbox");
   terminal.focus();
   const button = screen.getByRole("button", { ...action, pressed: false });
-  expect(button.textContent).toBe("Fit");
+  expect(button.textContent).toBe("Scale");
   await user.click(button);
   expect(toggle).toHaveBeenCalledOnce();
   expect(document.activeElement).toBe(terminal);
@@ -75,7 +75,7 @@ it("retains keyboard focus across fit changes until the user leaves the control"
   const fit = { can_shrink: true, size: 8, clipped: true, enabled: true, toggle, adjust: vi.fn() };
   rerender(<StatusBar state={state} grid_fit={fit} on_resume={resume} />);
   const folder = screen.getByRole("button", { name: "Copy folder path" });
-  const button = screen.getByRole("button", { name: "Fit text to window" });
+  const button = screen.getByRole("button", { name: "Scale to fit window" });
   expect(button.getAttribute("aria-description")).toContain("Minimum text size reached");
   folder.focus();
   await user.tab();

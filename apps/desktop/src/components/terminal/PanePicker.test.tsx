@@ -16,6 +16,10 @@ describe("pane picker details", () => {
   it.each(["list", "spatial"])("distinguishes same-name panes by activity and folder in %s mode", (mode) => {
     const viewport = document.createElement("div");
     viewport.getBoundingClientRect = () => new DOMRect(0, 0, 280, 140);
+    const canvas = document.createElement("div");
+    canvas.className = "view-panes";
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 280, 96);
+    viewport.append(canvas);
     const panes = [
       { terminal_id: "first", left: 0, top: 0, width: 17, height: 6, visible: true },
       { terminal_id: "second", left: 18, top: 0, width: 17, height: 6, visible: true },
@@ -40,6 +44,32 @@ describe("pane picker details", () => {
     expect(document.activeElement).toBe(second);
     fireEvent.click(first);
     expect(select).toHaveBeenCalledExactlyOnceWith("first");
+  });
+
+  it("aligns badges with a vertically centered grid while panning horizontally", () => {
+    const viewport = document.createElement("div");
+    viewport.getBoundingClientRect = () => new DOMRect(80, 30, 500, 240);
+    const canvas = document.createElement("div");
+    canvas.className = "view-panes";
+    canvas.getBoundingClientRect = () => new DOMRect(80 - viewport.scrollLeft, 54, 648, 192);
+    viewport.append(canvas);
+    const panes = [
+      { terminal_id: "first", left: 0, top: 0, width: 40, height: 12, visible: true },
+      { terminal_id: "second", left: 41, top: 0, width: 40, height: 12, visible: true },
+    ];
+    render(<PanePicker panes={panes} names={new Map()} focused="second"
+      viewport={viewport} cell={{ width: 8, height: 16 }} on_select={vi.fn()} on_cancel={vi.fn()} />);
+    const first = screen.getByRole("button", { name: /Pane 1/ });
+    const second = screen.getByRole("button", { name: /Pane 2/ });
+    expect(first.style.top).toBe("54px");
+    expect(second.style.left).toBe("408px");
+    expect(second.style.width).toBe("172px");
+    viewport.scrollLeft = 80;
+    fireEvent.scroll(viewport);
+    expect(first.style.width).toBe("240px");
+    expect(second.style.left).toBe("328px");
+    expect(second.style.top).toBe("54px");
+    expect(second.style.width).toBe("252px");
   });
 
   it("drops outdated details on exit without losing keyboard selection or repeating the pane name", () => {

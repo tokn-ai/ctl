@@ -1119,9 +1119,8 @@ describe("workspace-backed terminal page", () => {
     showSplitGrid(session, 160, "1");
     expect(observeGridFit).toHaveBeenCalledWith({ columns: 160, rows: 24 }, expect.any(Number), expect.any(Function));
     act(() => observeGridFit.mock.lastCall![2]({ size: 10, clipped: false }));
-    const fit = { name: "Fit text to window" };
+    const fit = { name: "Scale to fit window" };
     const sizes = () => screen.getAllByText("Terminal renderer").map((pane) => pane.dataset.fittedSize);
-    fireEvent.click(screen.getByRole("button", fit));
     expect(sizes()).toEqual(["10", "10"]);
 
     Object.assign(attachment.state, retained, { attachment_id: null });
@@ -1133,8 +1132,8 @@ describe("workspace-backed terminal page", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
     expect(screen.getByTitle("160 columns by 24 rows")).toBeTruthy();
-    expect(screen.getByRole<HTMLInputElement>("checkbox", fit).checked).toBe(true);
-    for (const name of ["Fixed size", "Resize with window", "Take resize control"]) {
+    expect(screen.getByRole("button", { name: "Scale", pressed: true })).toBeTruthy();
+    for (const name of ["Resize", "Take resize control"]) {
       expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
     }
     showSplitGrid(session, 180, "2");
@@ -1148,7 +1147,7 @@ describe("workspace-backed terminal page", () => {
     attachment.states = [attachment.session_state];
     page.rerender(<TerminalPage />);
     expect(screen.queryByRole("button", fit)).toBeNull();
-    expect(screen.queryByRole("checkbox", fit)).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Scale" }).disabled).toBe(true);
     expect(screen.queryByTitle("180 columns by 24 rows")).toBeNull();
     expect(document.querySelector(".terminal-grid-indicator")).toBeNull();
     expect(sizes()).toEqual([undefined, undefined]);
@@ -1175,7 +1174,7 @@ describe("workspace-backed terminal page", () => {
       await screen.findByRole("button", { name: "Release resize control" });
       await waitFor(() => expect(screen.getByRole("button", { name: "Release resize control" }).hasAttribute("disabled")).toBe(false));
       expect(screen.getByLabelText("Resize control status").textContent).toBe("Owned here");
-      expect(screen.getByRole("button", { name: "Fixed size", pressed: true })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Scale", pressed: true })).toBeTruthy();
       expect(screen.queryByText("OTHER SIZE")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Release resize control" }));
       await waitFor(() => expect(release).toHaveBeenCalledExactlyOnceWith(false));

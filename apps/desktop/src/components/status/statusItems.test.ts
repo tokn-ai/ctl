@@ -118,6 +118,14 @@ describe("createStatusGroups", () => {
     });
   });
 
+  it("shows local scaling independently of manual resize ownership", () => {
+    const owner = state({ layout_lease: { held: true, owned_by_client: true } });
+    const rows = createStatusGroups(owner, "en", undefined, owner, "scale").rows;
+    expect(rows.find((row) => row.label === "Scale")?.title).toContain("owns resize control");
+    expect(rows.some((row) => row.label === "Fixed")).toBe(false);
+    expect(labels(createStatusGroups(state(), "en", undefined, undefined, "scale")).rows).toContain("Scale");
+  });
+
   it("distinguishes active and pending window sizing", () => {
     const active = state({
       layout_lease: { held: true, owned_by_client: true },

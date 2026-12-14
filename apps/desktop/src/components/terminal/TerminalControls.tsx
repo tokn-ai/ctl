@@ -3,6 +3,7 @@ import { isResizeControlNotice } from "../../features/attachment/attachmentState
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { usePaneDimming, useTerminalTextSize } from "../../features/terminal/TerminalAppearanceContext";
 import { MAX_TEXT_SIZE, MIN_TEXT_SIZE } from "../../features/terminal/terminalTextSize";
+import type { ViewportMode } from "../../features/terminal/useViewportModes";
 import type { GridFitControl } from "../../features/terminal/useGridFit";
 import { ControlPopover } from "../ui/ControlPopover";
 import { Icon } from "../ui/Icon";
@@ -16,7 +17,8 @@ interface TerminalControlsProps {
   state: AttachmentViewState;
   live_grid_size: TerminalSize | null;
   grid_fit?: GridFitControl;
-  onToggleResizeWithWindow(): void;
+  viewport_mode: ViewportMode;
+  onSelectViewportMode(mode: ViewportMode): void;
   resize_control_status: ResizeControlStatus;
   onRequestResizeControl(acquire: boolean): void;
 }
@@ -26,7 +28,8 @@ export function TerminalControls({
   state,
   live_grid_size,
   grid_fit,
-  onToggleResizeWithWindow,
+  viewport_mode,
+  onSelectViewportMode,
   resize_control_status,
   onRequestResizeControl,
 }: TerminalControlsProps) {
@@ -38,12 +41,17 @@ export function TerminalControls({
   const held_hint_id = useId();
   const held_elsewhere = owner === "held_elsewhere";
   const waiting = state.resize_with_window && owner === "available";
-  const layout_message = state.message_kind === "layout" ? state.message : null;
+  const layout_message = state.message_kind === "layout" &&
+    !(held_elsewhere && isResizeControlNotice(state.message)) ? state.message : null;
   const resizeLabel = resizeOwned ? t("layout.owned_here") : waiting ? t("layout.waiting")
     : owner === "available" ? t("layout.available")
     : held_elsewhere ? t("layout.held_elsewhere") : t("layout.unavailable");
-  const layout_summary = waiting || owner === "unavailable" || held_elsewhere
-    ? resizeLabel : state.resize_with_window ? t("layout.auto_resize") : t("layout.fixed_size");
+  const modes = {
+    fixed: { label: t("layout.fixed"), hint: t("layout.fixed_hint") },
+    scale: { label: t("layout.scale"), hint: t("layout.scale_hint") },
+    resize: { label: t("layout.resize"), hint: t("layout.resize_hint") },
+  };
+  const layout_summary = waiting || owner === "unavailable" ? resizeLabel : modes[viewport_mode].label;
 
   return (
     <div className="terminal-controls">
@@ -58,17 +66,16 @@ export function TerminalControls({
           )}
         </div>
         <div className="terminal-grid-modes" role="group" aria-label={t("layout.shared_grid")}>
-          <button type="button" disabled={!attached} aria-pressed={!state.resize_with_window}
-            title={t("layout.stop_following_window")}
-            onClick={() => { if (state.resize_with_window) onToggleResizeWithWindow(); }}>
-            {t("layout.fixed_size")}
-          </button>
-          <button type="button" disabled={!attached} aria-pressed={state.resize_with_window}
-            title={t("layout.follow_window")}
-            onClick={() => { if (!state.resize_with_window) onToggleResizeWithWindow(); }}>
-            {t("layout.resize_with_window")}
-          </button>
+          {(["fixed", "scale", "resize"] as const).map((mode) => (
+            <button key={mode} type="button"
+              disabled={mode === "resize" ? owner === "unavailable" || held_elsewhere || waiting : !live_grid_size}
+              aria-pressed={viewport_mode === mode} title={modes[mode].hint}
+              onClick={() => onSelectViewportMode(mode)}>
+              {modes[mode].label}
+            </button>
+          ))}
         </div>
+        <span className="terminal-grid-hint">{modes[viewport_mode].hint}</span>
         <div className="terminal-grid-owner">
           <span aria-label={t("layout.resize_status_label")} data-owner={owner}>{resizeLabel}</span>
           <button type="button" disabled={owner === "unavailable"} onClick={() => onRequestResizeControl(!resizeOwned)}
@@ -79,13 +86,9 @@ export function TerminalControls({
           </button>
         </div>
         {held_elsewhere && <span id={held_hint_id} className="terminal-grid-hint">{t("command.resize_held")}</span>}
-        {layout_message && !(held_elsewhere && isResizeControlNotice(layout_message)) &&
+        {layout_message &&
           <InlineFeedback severity="warning">{formatText(layout_message)}</InlineFeedback>}
         <TerminalTextSizeControl grid_fit={grid_fit} />
-        {grid_fit && <label className="terminal-display-option">
-          <span>{t("layout.fit_text")}</span>
-          <input type="checkbox" checked={grid_fit.enabled} onChange={grid_fit.toggle} />
-        </label>}
         {grid_fit?.enabled && grid_fit.clipped &&
           <span className="terminal-grid-hint" role="status">{t("layout.minimum_text_size")}</span>}
         <label className="terminal-display-option">

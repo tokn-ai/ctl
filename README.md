@@ -685,13 +685,13 @@ Each row and tab carries its host; create, attach, reconnect, and kill
 operations use that host's selected connection method without changing session
 identity.
 It renders shared terminal panes and exposes input and resize ownership separately.
-**Take resize control** enables dragging pane dividers and zooming without changing
-the canvas size. **Auto resize** follows the visible window's canvas; **Fixed size**
-stops following it while retaining manual control. **Release resize control**
-releases ownership and stops auto resizing. Ownership status includes background
-attachments in the same GUI window, including verified SSH aliases of the same
-remote environment. A session created in the GUI starts with auto resizing enabled
-because that window establishes its initial layout.
+The **Layout** menu defaults to **Resize** when this window owns resize control.
+It changes the shared grid to fit the window. Other clients default to **Scale**,
+which centers the grid and adjusts text size locally. **Fixed** centers the
+grid at the preferred text size. Both local modes preserve rows and columns.
+**Take resize control** also enables dragging pane dividers and zooming.
+**Release resize control** lets another client take over. Ownership includes
+background attachments and verified SSH aliases in the same GUI window.
 GUI-created shells receive a daemon-assigned name. Use the **…** menu on a
 session row to manage it.
 

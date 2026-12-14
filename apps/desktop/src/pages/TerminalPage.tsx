@@ -62,6 +62,7 @@ import { StatusBar } from "../components/status/StatusBar";
 import type { ControlPopoverHandle } from "../components/ui/ControlPopover";
 import { TerminalStatisticsProvider } from "../features/statistics/TerminalStatisticsContext";
 import { TerminalAppearanceProvider, useTerminalTextSize } from "../features/terminal/TerminalAppearanceContext";
+import { useViewportModes, viewportMode, type ViewportMode } from "../features/terminal/useViewportModes";
 import { useGridFit } from "../features/terminal/useGridFit";
 import { NotificationBell, Notifications } from "../components/notifications/Notifications";
 import { NotificationStore } from "../features/notifications/NotificationStore";
@@ -294,7 +295,8 @@ function TerminalWorkbench() {
   const onTerminalOutput = useCallback((key: string) => {
     markUnseenOutput(interactive_task_tab_keys_ref.current.get(key) ?? key);
   }, [markUnseenOutput]);
-  const attachment = useSessionAttachments(renderer, onTerminalOutput);
+  const viewport = useViewportModes();
+  const attachment = useSessionAttachments(renderer, onTerminalOutput, (key) => !viewport.modes.has(key));
   const attachmentRef = useRef(attachment);
   attachmentRef.current = attachment;
   const resize_control_status = useResizeControl(attachment.state.session,
@@ -341,6 +343,11 @@ function TerminalWorkbench() {
   const open_session_keys = useMemo(() => new Set([
     ...tabs.map(sessionKey), ...interactive_task_tab_keys.keys(),
   ]), [tabs, interactive_task_tab_keys]);
+  // Interactive task session IDs arrive after the saved tabs.
+  const tab_sessions_ready = workspace.ready && !workspace.closing && (!workspace.task_tabs.length || taskWorkspace.hasLoaded);
+  useEffect(() => {
+    if (tab_sessions_ready) viewport.retain(open_session_keys);
+  }, [tab_sessions_ready, open_session_keys, viewport.retain]);
   useEffect(() => {
     attachment.retainSessions(open_session_keys);
     renderer?.retainSessions(open_session_keys);
@@ -1564,7 +1571,14 @@ function TerminalWorkbench() {
   const visible_grid_key = show_terminal && attachment.session_state.phase === "attached" &&
     attachedSessionKey === attachment.selected_session_key ? attachedSessionKey : null;
   const live_grid_size = visible_grid_key ? session_layouts.canvasSize(observed_session) : null;
-  const grid_fit = useGridFit(renderer, visible_grid_key, live_grid_size, open_session_keys, resize_with_window);
+  const viewport_mode = viewportMode(visible_grid_key ? viewport.modes.get(visible_grid_key) : undefined,
+    resize_control_status === "owned", resize_with_window);
+  const selectViewportMode = (mode: ViewportMode) => {
+    if (!visible_grid_key || daemonRestartBlocksInteractions()) return;
+    viewport.select(visible_grid_key, mode);
+    if ((mode === "resize") !== resize_with_window) return attachment.toggleResizeWithWindow();
+  };
+  const grid_fit = useGridFit(renderer, visible_grid_key, live_grid_size, open_session_keys, viewport_mode, selectViewportMode);
   const shell_tab = !utility_page && !taskWorkspace.active && activeTab &&
     !(activeTab.target.kind === "local" && managed_session_ids.has(activeTab.session_id))
     ? activeTab : null;
@@ -1684,7 +1698,7 @@ function TerminalWorkbench() {
       phase: attachment.state.phase,
       sessionPhase: attachment.session_state.phase,
       inputOwned: attachment.state.input_lease.owned_by_client,
-      resizeWithWindow: resize_with_window,
+      resizeWithWindow: viewport_mode === "resize",
       resizeControlStatus: resize_control_status,
       listLoading: loading,
       creating,
@@ -1756,7 +1770,7 @@ function TerminalWorkbench() {
       toggleResizeWithWindow: () => {
         if (!daemonRestartBlocksInteractions()) {
           if (paletteOpen) resumeActivePane();
-          return attachment.toggleResizeWithWindow();
+          return selectViewportMode(viewport_mode === "resize" ? "fixed" : "resize");
         }
       },
       requestResizeControl: (acquire) => {
@@ -2779,6 +2793,7 @@ function TerminalWorkbench() {
               <TerminalWorkspaceCanvas
                 live_grid_size={live_grid_size}
                 fitted_size={grid_fit?.enabled ? grid_fit.size : undefined}
+                center_canvas={viewport_mode !== "resize"}
                 start_view={saved_tab ? (
                   <SavedSession
                     session={saved_tab}
@@ -2865,6 +2880,7 @@ function TerminalWorkbench() {
           </main>
           <StatusBar
             on_resume={focus_visible_pane ?? (saved_tab && !utility_page ? focusSelectedTabTitle : undefined)}
+            viewport_mode={viewport_mode}
             grid_fit={grid_fit}
             folder_actions={shell_visible && activeTab ? folderActions(activeTab) : undefined}
             folder_copy_result={folder_copy.result}
@@ -2912,9 +2928,8 @@ function TerminalWorkbench() {
                   onRequestResizeControl={(acquire) => executeCommandById(COMMAND_IDS.toggleResizeControl, {
                     session_key: activeTabKey ?? undefined, acquire_resize_control: acquire,
                   })}
-                  onToggleResizeWithWindow={() =>
-                    executeCommandById(COMMAND_IDS.toggleResize)
-                  }
+                  viewport_mode={viewport_mode}
+                  onSelectViewportMode={selectViewportMode}
                 />
             </div>
             <NotificationBell store={notifications} />

@@ -1,5 +1,6 @@
 import { missingAttachmentMessage } from "../../features/attachment/attachmentState";
 import { translate, type Locale, type MessageValues } from "../../features/i18n/messages";
+import type { ViewportMode } from "../../features/terminal/useViewportModes";
 import type { PaneStatus } from "../../features/terminal/useFocusedPane";
 import type { AttachmentViewState, ConnectionPhase, PromptPhase, ShellStateSummary } from "../../lib/types";
 import { displayWorkingDirectory, runningCommand } from "../../lib/shellState";
@@ -55,15 +56,19 @@ function inputStatus({ input_lease }: Pick<AttachmentViewState, "input_lease">, 
   return item("input", t("status_detail.view"), title, "warning");
 }
 
-function layoutStatus({ resize_with_window, layout_lease }: AttachmentViewState, t: Translate) {
-  if (resize_with_window && layout_lease.owned_by_client) {
+function layoutStatus({ resize_with_window, layout_lease }: AttachmentViewState, t: Translate, mode?: ViewportMode) {
+  if (resize_with_window && layout_lease.owned_by_client && (!mode || mode === "resize")) {
     return item("layout", t("status_detail.layout_window"), t("status_detail.layout_window_hint"));
   }
   if (layout_lease.held && !layout_lease.owned_by_client) {
     return item("layout", t("status_detail.layout_other"), t("status_detail.layout_other_hint"));
   }
-  if (resize_with_window) {
+  if (resize_with_window && !layout_lease.owned_by_client) {
     return item("layout", t("status_detail.layout_waiting"), t("status_detail.layout_waiting_hint"), "warning");
+  }
+  if (mode === "scale") {
+    return item("layout", t("layout.scale"), layout_lease.owned_by_client
+      ? t("status_detail.layout_scale_owned_hint") : t("layout.scale_hint"));
   }
   const hint = layout_lease.owned_by_client ? t("status_detail.layout_fixed_owned_hint") : t("status_detail.layout_fixed_hint");
   return item("layout", t("status_detail.layout_fixed"), hint);
@@ -78,7 +83,7 @@ export function directoryField(shell: ShellStateSummary | null, locale: Locale, 
 }
 
 export function createStatusGroups(
-  state: AttachmentViewState, locale: Locale = "en", secondary?: PaneStatus, session_state = state,
+  state: AttachmentViewState, locale: Locale = "en", secondary?: PaneStatus, session_state = state, mode?: ViewportMode,
 ): StatusGroups {
   const t: Translate = (id, values) => translate(locale, id, values);
   const { shell_state: shell, session } = state;
@@ -125,7 +130,7 @@ export function createStatusGroups(
     }
   }
   // Input and geometry belong to each pane. The resize lease is shared by the view.
-  if (live) rows.push(inputStatus(pane, t), layoutStatus(state, t));
+  if (live) rows.push(inputStatus(pane, t), layoutStatus(state, t, mode));
   const size = secondary ? secondary.size : session?.terminal_size_known === false ? null : session?.terminal_size;
   let pane_size = null;
   if (size) {

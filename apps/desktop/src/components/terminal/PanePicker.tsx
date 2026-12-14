@@ -11,6 +11,7 @@ import { QuickInputFrame } from "../commands/QuickInputFrame";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { Icon } from "../ui/Icon";
 import { suppressKeyRepeats } from "../ui/keyRelease";
+import { panePixelRect } from "./paneViewport";
 import "./PanePicker.css";
 
 export interface PanePickerControl {
@@ -34,30 +35,38 @@ interface Props {
 
 /** Fit badges to the visible part of each pane. Fall back to a list for small or offscreen targets. */
 function usePaneBounds(viewport: HTMLElement | null, panes: readonly PaneRect[], cell: Props["cell"]) {
-  const [bounds, setBounds] = useState<DOMRect | null>(null);
+  const [bounds, setBounds] = useState<{ frame: DOMRect; canvas: DOMRect } | null>(null);
   useLayoutEffect(() => {
-    if (!viewport) return;
-    const measure = () => setBounds(viewport.getBoundingClientRect());
+    const canvas = viewport?.querySelector(".view-panes");
+    if (!viewport || !canvas) return;
+    // The canvas origin includes both scroll offsets and any centering margins.
+    const measure = () => setBounds({ frame: viewport.getBoundingClientRect(), canvas: canvas.getBoundingClientRect() });
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(viewport);
+    observer?.observe(canvas);
+    const alignment = new MutationObserver(measure);
+    alignment.observe(viewport, { attributes: true, attributeFilter: ["data-centered"] });
     viewport.addEventListener("scroll", measure);
     window.addEventListener("resize", measure);
     return () => {
       observer?.disconnect();
+      alignment.disconnect();
       viewport.removeEventListener("scroll", measure);
       window.removeEventListener("resize", measure);
     };
   }, [viewport]);
-  if (!viewport || !bounds || bounds.width < 280 || bounds.height < 140) return null;
+  if (!viewport || !bounds || bounds.frame.width < 280 || bounds.frame.height < 140) return null;
+  const { frame, canvas } = bounds;
   const boxes = panes.map((pane) => {
-    const x = pane.left * cell.width - viewport.scrollLeft;
-    const y = pane.top * cell.height - viewport.scrollTop;
-    const left = Math.max(0, x);
-    const top = Math.max(0, y);
-    const width = Math.min(bounds.width, x + pane.width * cell.width) - left;
-    const height = Math.min(bounds.height, y + pane.height * cell.height) - top;
-    return { left: bounds.left + left, top: bounds.top + top, width, height };
+    const rect = panePixelRect(pane, cell);
+    const x = canvas.left + rect.left;
+    const y = canvas.top + rect.top;
+    const left = Math.max(frame.left, x);
+    const top = Math.max(frame.top, y);
+    const width = Math.min(frame.right, x + rect.width) - left;
+    const height = Math.min(frame.bottom, y + rect.height) - top;
+    return { left, top, width, height };
   });
   return boxes.every(({ width, height }) => width >= 136 && height >= 94) ? boxes : null;
 }

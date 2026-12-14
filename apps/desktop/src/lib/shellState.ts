@@ -12,6 +12,20 @@ export function displayWorkingDirectory(
   return shellState.cwd_display ?? shellState.cwd;
 }
 
+/** Folder metadata alone says nothing about the current prompt or command. */
+export function folderState(cwd: string | null, cwd_display: string | null = null): ShellStateSummary {
+  return {
+    shell_type: "unknown",
+    cwd,
+    cwd_display,
+    running_command: null,
+    prompt_phase: "unknown",
+    tui_hint: "unknown",
+    revision: "0",
+    observed_sequence: "0",
+  };
+}
+
 export function shellActivity(state: ShellStateSummary | null | undefined): string | null {
   if (!state) return null;
   const command = state.prompt_phase === "running" && state.running_command?.trim();

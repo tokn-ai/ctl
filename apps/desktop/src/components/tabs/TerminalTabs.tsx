@@ -108,7 +108,8 @@ function WorkspaceTab({
   const output_status = unseen_output ? t("tabs.unseen_output") : null;
   const status_label = closing ? t("tabs.closing") : tab_status;
   const show_status = closing || attachment_status !== "live" || !directory;
-  const show_folder = !closing && directory && (attachment_status === "live" || attachment_status === "saved");
+  const show_folder = !closing && directory && (attachment_status === "live" || attachment_status === "saved" ||
+    attachment_status === "ended" || attachment_status === "missing");
   const short_status = !closing && (attachment_status === "connecting" || attachment_status === "reconnecting" ||
     attachment_status === "disconnected" || attachment_status === "missing" || attachment_status === "error")
     ? t(`tabs.short_${attachment_status}`) : undefined;

@@ -243,7 +243,9 @@ describe("TerminalTabs", () => {
     const status_line = button.querySelector(".terminal-tab-status")!;
     expect((status_line.querySelector(".tab-status-full") ?? status_line).textContent).toBe(label);
     expect(status_line.querySelector(".tab-status-short")?.textContent ?? null).toBe(compact);
-    expect(button.querySelector(".terminal-tab-path")).toBeNull();
+    const path = button.querySelector(".terminal-tab-path");
+    if (kind === "missing" || kind === "ended") expect(path?.textContent).toBe("client");
+    else expect(path).toBeNull();
   });
 
   it.each([undefined, { local: "#e79acb", "build-server": "#91b7f2" }])("matches terminal and task accents by host ID with preferences %j", (host_colors) => {

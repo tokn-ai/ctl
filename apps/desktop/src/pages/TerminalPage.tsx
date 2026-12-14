@@ -1517,10 +1517,10 @@ function TerminalWorkbench() {
     displayed_sessions: displayedSessionShellStates,
     displayed_tabs: displayedTabShellStates,
   } = useMemo(() => tabShellPresentation({
-    active_tab: activeTab, selected_key: attachment.selected_session_key, focused_pane,
+    sessions, active_tab: activeTab, selected_key: attachment.selected_session_key, focused_pane,
     session: observed_session, shell_state: observed_shell,
     session_cache: sessionShellStates, tab_cache: tabShellStates,
-  }), [activeTab, attachment.selected_session_key, focused_pane, observed_session, observed_shell, sessionShellStates, tabShellStates]);
+  }), [sessions, activeTab, attachment.selected_session_key, focused_pane, observed_session, observed_shell, sessionShellStates, tabShellStates]);
   const activeTitle = formatTerminalTitle(activeTab, activeShellState);
   const show_start = workspace.ready && !taskWorkspace.active && attachment.state.phase === "idle" &&
     attachment.state.session === null && !attachment.selected_session_key && !attachment.state.error_code;

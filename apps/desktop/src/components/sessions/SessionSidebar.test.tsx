@@ -2215,6 +2215,18 @@ describe("SessionSidebar", () => {
     expect(row.querySelector("small")?.title).toContain(label);
   });
 
+  it("names the folder of an exited row even when only the display label survived", () => {
+    const known: SessionSummary = { ...session, status: "exited" };
+    const folder = { ...shellState, cwd: null, cwd_display: "~/last", running_command: null, shell_type: "unknown" as const };
+    renderHostConnection(undefined, {
+      sessions: [known], shellStates: new Map([[sessionKey(known), folder]]),
+    });
+    const row = screen.getByRole("button", { name: /~\/last.*first/ });
+    expect(row.title).toContain("~/last");
+    expect(row.querySelector(".session-directory")?.textContent).toBe("~/last");
+    expect(row.querySelector(".session-activity")).toBeNull();
+  });
+
   it("distinguishes a saved session from the SSH connection and keeps its full display path", () => {
     const known: SessionSummary = { ...session, target: remoteHost, status: "unknown" };
     const directory = "~/projects/workspace/frontend/src";

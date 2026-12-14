@@ -21,6 +21,7 @@ const secondary: ShellStateSummary = {
 };
 const focused_pane = { session_key: key, view_id: session.view_id, terminal_id: "build", shell_state: secondary };
 const source = {
+  sessions: [session],
   active_tab: session, selected_key: key, focused_pane, session, shell_state: primary,
   tab_cache: new Map([[key, primary]]), session_cache: new Map([[key, primary]]),
 };
@@ -65,17 +66,68 @@ describe("active tab shell information", () => {
     expect(view.status_shell).toBeNull();
   });
 
-  it("keeps an exited split's last folder available for review without enabling quick creation", () => {
-    const focused = { ...focused_pane, shell_state: null, exited_shell: secondary };
+  it.each([["editor", primary], ["build", secondary]] as const)("shows the folder alone after %s exits", (terminal_id, exited_shell) => {
+    const focused = { ...focused_pane, terminal_id, shell_state: null, exited_shell };
     const view = tabShellPresentation({ ...source, focused_pane: focused });
-    expect(view.status_shell).toBe(secondary);
+    expect(view.status_shell).toBe(exited_shell);
     expect(view.focused_exit).toBe(true);
     expect(view.directory).toBeNull();
-    expect(view.displayed_tabs.has(key)).toBe(false);
-    expect(view.displayed_sessions.has(key)).toBe(false);
+    expect(view.displayed_tabs.get(key)).toMatchObject({
+      cwd: exited_shell.cwd, cwd_display: exited_shell.cwd_display,
+      running_command: null, prompt_phase: "unknown", tui_hint: "unknown",
+    });
+    expect(view.displayed_sessions.get(key)).toBe(view.displayed_tabs.get(key));
+    expect(formatTerminalTitle(session, view.active_shell_state).text).toBe(exited_shell.cwd_display);
+    expect(source.tab_cache.get(key)).toBe(primary);
+    expect(source.session_cache.get(key)).toBe(primary);
+    expect(tabShellPresentation(source).active_shell_state).toBe(secondary);
     const stale = tabShellPresentation({ ...source, focused_pane: { ...focused, view_id: "old" } });
     expect(stale.status_shell).toBe(primary);
     expect(stale.focused_exit).toBe(false);
+  });
+
+  it("does not borrow the primary folder when only an exited split's display label survives", () => {
+    const exited_shell = { ...secondary, cwd: null, cwd_display: "~/last" };
+    const view = tabShellPresentation({
+      ...source, focused_pane: { ...focused_pane, shell_state: null, exited_shell },
+    });
+    expect(view.displayed_sessions.get(key)).toMatchObject({ cwd: null, cwd_display: "~/last", running_command: null });
+    expect(view.directory).toBeNull();
+    expect(formatTerminalTitle(session, view.active_shell_state).text).toBe("~/last");
+  });
+
+  it("keeps the saved folder visible when a session goes missing before it has a view", () => {
+    const saved = { ...session, view_id: undefined, terminal_id: undefined };
+    const view = tabShellPresentation({
+      ...source, active_tab: saved, session: saved, shell_state: null,
+      focused_pane: { session_key: key, shell_state: null, exited_shell: null },
+    });
+    expect(view.displayed_sessions.get(key)).toMatchObject({ cwd_display: "~/editor", running_command: null });
+    expect(formatTerminalTitle(saved, view.active_shell_state).text).toBe("~/editor");
+    expect(view.directory).toBeNull();
+    expect(view.status_shell).toBeNull();
+  });
+
+  it.each(["editor", "build"])("does not borrow a cached path when %s exits without shell metadata", (terminal_id) => {
+    const view = tabShellPresentation({
+      ...source, focused_pane: { ...focused_pane, terminal_id, shell_state: null, exited_shell: null },
+    });
+    expect(view.displayed_sessions.has(key)).toBe(false);
+    expect(view.displayed_tabs.has(key)).toBe(false);
+    expect(view.directory).toBeNull();
+    expect(view.focused_exit).toBe(true);
+  });
+
+  it.each(["missing", "exited"] as const)("drops cached commands from both lists after inspection reports %s", (status) => {
+    const saved = { ...session, status };
+    const view = tabShellPresentation({
+      ...source, sessions: [saved], active_tab: saved, selected_key: null, focused_pane: null,
+      session: null, shell_state: null,
+    });
+    expect(view.displayed_sessions.get(key)).toMatchObject({ running_command: null, cwd: primary.cwd });
+    expect(formatTerminalTitle(saved, view.active_shell_state).text).toBe("~/editor");
+    expect(view.directory).toBeNull();
+    expect(view.status_shell).toBeNull();
   });
 
   it("keeps the session name when a focused secondary pane has no shell data", () => {

@@ -15,7 +15,8 @@ export interface FocusedPane {
   // A selected pane without shell integration must not borrow a sibling's title.
   shell_state: ShellStateSummary | null;
   // The last folder can be reviewed, but never used for immediate creation.
-  exited_shell?: ShellStateSummary;
+  // null means the retained pane exited without reporting shell metadata.
+  exited_shell?: ShellStateSummary | null;
   // Primary status already comes from the workspace attachment.
   secondary?: PaneStatus;
 }
@@ -41,7 +42,7 @@ export function useFocusedPane(
     if (!report || !session_key) return;
     report({ session_key, view_id, terminal_id, secondary,
       shell_state: phase === "attached" ? shell ?? null : null,
-      exited_shell: phase === "ended" ? shell ?? undefined : undefined,
+      exited_shell: phase === "ended" ? shell ?? null : undefined,
     });
     return () => report(null);
   }, [report, session_key, view_id, terminal_id, shell?.shell_type, shell?.cwd, shell?.cwd_display,

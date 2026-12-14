@@ -55,7 +55,7 @@ function sidebarTitle(
   const directory = shell_state ? displayWorkingDirectory(shell_state) : null;
   const command = shell_state?.prompt_phase === "running" ? shell_state.running_command?.trim() : null;
   const command_is_directory = command && (command === directory || command === shell_state?.cwd);
-  const full_title = shell_state?.cwd ? title.text : title.command ?? translate(locale, "sidebar.shell");
+  const full_title = directory ? title.text : title.command ?? translate(locale, "sidebar.shell");
   return {
     full_title: command_is_directory && directory ? directory : full_title,
     show_name: session.name !== full_title && session.name !== command && session.name !== directory,

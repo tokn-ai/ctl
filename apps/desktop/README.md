@@ -771,8 +771,10 @@ From the tab strip, press **Escape** to reveal the selected tab and resume
 its live pane. A menu or tab drag closes first. This leaves any other tab
 you were inspecting untouched.
 For a split session, the selected row, tab, and footer follow the focused
-pane. When a secondary pane has no shell information, the row omits the
-command and folder. Changing focus leaves the session's saved folder unchanged.
+pane. After a pane exits, the row and tab keep its last folder and drop
+the finished command. If that pane never reported a folder, the other
+pane's folder stays hidden. Changing focus leaves the session's saved
+folder unchanged.
 Select the current tab or its sidebar row to return focus to the same pane,
 including from About or Credentials. For a running interactive task, either
 the Sessions row or the Tasks row returns to its terminal.

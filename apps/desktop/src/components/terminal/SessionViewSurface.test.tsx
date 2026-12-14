@@ -1162,7 +1162,10 @@ describe("focused pane reporting", () => {
     expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ terminal_id: "b", shell_state: null, exited_shell: build }));
     mocks.attachment_state = { ...secondary, phase: "ended", session: { ...secondary.session!, view_id: "old" } };
     rerender(<SessionViewSurface {...actions} />);
-    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ terminal_id: "b", shell_state: null, exited_shell: undefined }));
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({
+      terminal_id: "b", view_id: session.view_id, shell_state: null, exited_shell: null,
+      secondary: expect.objectContaining({ phase: "ended" }),
+    }));
     act(() => screen.getAllByLabelText("Terminal input")[0].focus());
     rerender(<SessionViewSurface {...actions} phase="ended" />);
     expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ terminal_id: "a", shell_state: null, exited_shell: primary }));
@@ -1185,7 +1188,10 @@ describe("focused pane reporting", () => {
     mocks.attachment_state = { ...secondary, phase: "disconnected", error_code: "session_not_found",
       session: { ...secondary.session!, view_id: "old" } };
     rerender(<SessionViewSurface {...actions} />);
-    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ terminal_id: "b", exited_shell: undefined }));
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({
+      terminal_id: "b", view_id: session.view_id, shell_state: null, exited_shell: null,
+      secondary: expect.objectContaining({ phase: "ended", missing: true }),
+    }));
   });
 
   it.each([

@@ -23,6 +23,7 @@ import type {
   TailscaleDevice,
   RemoteIdentity,
 } from "../../lib/types";
+import { folderState } from "../../lib/shellState";
 import { LOCAL_TARGET, sessionKey, targetKey } from "../targets/targets";
 import { renderedTabOrder } from "../tabs/tabState";
 import { rememberShellState } from "../shell/shellStateCache";
@@ -464,20 +465,6 @@ export function updateHostColor(view: WorkspaceView, host_id: string, color: str
   const host_colors = normalized ? { ...view.host_colors, [host_id]: normalized } : { ...view.host_colors };
   if (!normalized) delete host_colors[host_id];
   return { ...view, host_colors };
-}
-
-/** Folder metadata alone says nothing about the current prompt or command. */
-function folderState(cwd: string, cwd_display: string | null): ShellStateSummary {
-  return {
-    shell_type: "unknown",
-    cwd,
-    cwd_display,
-    running_command: null,
-    prompt_phase: "unknown",
-    tui_hint: "unknown",
-    revision: "0",
-    observed_sequence: "0",
-  };
 }
 
 export function withCreatedSession(

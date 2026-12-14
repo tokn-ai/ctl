@@ -254,6 +254,43 @@ describe("SessionSidebar", () => {
     const remote = { ...secondSession, target: remoteHost };
     const sessions = [session, remote];
 
+    it("keeps typing in the same split while folding the active host or another host", async () => {
+      const user = userEvent.setup();
+      const props = renderHostConnection(undefined, { sessions, selectedSessionKey: sessionKey(session) });
+      render(<>
+        <div className="terminal-container"><textarea aria-label="First pane" /></div>
+        <div className="terminal-container"><textarea aria-label="Second pane" /></div>
+        <input aria-label="Other control" />
+      </>);
+      const input = screen.getByLabelText("Second pane");
+      input.focus();
+      for (const host of ["local", "Build machine"]) {
+        const heading = screen.getByRole("button", { name: "Collapse " + host });
+        expect(fireEvent.mouseDown(heading, { button: 2 })).toBe(true);
+        await user.click(heading.querySelector(".host-group-name")!);
+        expect(heading.getAttribute("aria-expanded")).toBe("false");
+        expect(heading.getAttribute("aria-current")).toBe(host === "local" ? "true" : null);
+        expect(document.activeElement).toBe(input);
+        await user.keyboard("a");
+        await user.click(heading);
+        expect(heading.getAttribute("aria-expanded")).toBe("true");
+        expect(document.activeElement).toBe(input);
+        await user.keyboard("b");
+      }
+      expect(input).toHaveProperty("value", "abab");
+      expect(screen.getByLabelText("First pane")).toHaveProperty("value", "");
+      screen.getByLabelText("Other control").focus();
+      const local = screen.getByRole("button", { name: "Collapse local" });
+      await user.click(local);
+      expect(document.activeElement).toBe(local);
+      await user.keyboard("{ArrowRight}");
+      expect(local.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(local);
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onConnectHost).not.toHaveBeenCalled();
+      expect(props.onNewShell).not.toHaveBeenCalled();
+    });
+
     it.each(["{", "null", "{}", '[null, "host:", "ssh:temporary"]'])("ignores invalid saved host keys in %s", (raw) => {
       localStorage.setItem(collapsed_hosts_key, raw);
       renderHostConnection(undefined, { sessions });

@@ -11,6 +11,7 @@ import { SearchLabel } from "../ui/SearchLabel";
 import { HostColorPicker } from "./HostColorPicker";
 import { HostDetailsCard } from "./HostDetailsCard";
 import type { MenuAction } from "../ui/ActionMenu";
+import { preserveTerminalFocus, terminalHasFocus } from "../ui/controlFocus";
 import { useActionMenu } from "../ui/useActionMenu";
 import { SidebarMenu } from "./SidebarMenu";
 
@@ -177,8 +178,10 @@ export function HostHeader({
             aria-expanded={expanded} aria-current={active_session !== undefined ? "true" : undefined}
             aria-controls={children_id}
             aria-label={t("sidebar.toggle_host", { expanded: String(expanded), host: label })}
+            onMouseDown={preserveTerminalFocus}
             onClick={(event) => {
-              event.currentTarget.focus({ preventScroll: true });
+              // Left and Right also toggle this heading via click().
+              if (!event.detail || !terminalHasFocus()) event.currentTarget.focus({ preventScroll: true });
               menu.dismiss();
               on_toggle();
             }}

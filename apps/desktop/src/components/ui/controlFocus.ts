@@ -1,9 +1,13 @@
 import { useCallback, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent } from "react";
 import { suppressKeyRepeats } from "./keyRelease";
 
-// Switching sidebar tools should keep typing and selection in the current pane.
+export function terminalHasFocus() {
+  return !!document.activeElement?.closest(".terminal-container");
+}
+
+// Browsing the sidebar should keep typing and selection in the current pane.
 export function preserveTerminalFocus(event: MouseEvent<HTMLElement>) {
-  if (event.button === 0 && document.activeElement?.closest(".terminal-container")) event.preventDefault();
+  if (event.button === 0 && terminalHasFocus()) event.preventDefault();
 }
 
 export function returnOnEscape(event: ReactKeyboardEvent<HTMLElement>, resume?: () => void) {

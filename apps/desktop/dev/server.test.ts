@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { createServer } from "node:http";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,27 +36,23 @@ async function start(root: string, initial_port?: number) {
 }
 
 it("binds distinct live ports for concurrent launches and preserves an occupied listener", async () => {
+  // The OS can assign port 65534 or 65535 to a listener on port zero.
+  // Start the first frontend in the same retry range as a normal launch.
+  const existing_root = await fixture();
+  await writeFile(join(existing_root, "index.html"), "<h1>Existing frontend</h1>");
+  const existing = await start(existing_root);
+  const occupied_port = Number(new URL(existing.url).port);
   const root = await fixture();
-  const occupied = createServer((_request, response) => response.end("Existing frontend"));
-  await new Promise<void>((resolve, reject) => {
-    occupied.once("error", reject);
-    occupied.listen(0, "127.0.0.1", () => {
-      occupied.off("error", reject);
-      resolve();
-    });
-  });
-  cleanup.push(() => new Promise<void>((resolve, reject) => occupied.close((error) => error ? reject(error) : resolve())));
-  const address = occupied.address();
-  if (!address || typeof address === "string") throw new Error("Missing occupied port");
-  const first = await start(root, address.port);
-  const second = await start(root, address.port);
+  const first = await start(root, occupied_port);
+  const second = await start(root, occupied_port);
   expect(first.url).not.toBe(second.url);
-  expect(Number(new URL(first.url).port)).toBeGreaterThan(address.port);
+  expect(Number(new URL(first.url).port)).toBeGreaterThan(occupied_port);
+  expect(Number(new URL(second.url).port)).toBeGreaterThan(occupied_port);
   expect(await (await fetch(first.url)).text()).toContain("Frontend fixture");
   expect(await (await fetch(second.url)).text()).toContain("Frontend fixture");
   await first.server.restart();
   expect(first.server.resolvedUrls?.local[0]).toBe(first.url);
-  expect(await (await fetch(`http://127.0.0.1:${address.port}`)).text()).toBe("Existing frontend");
+  expect(await (await fetch(existing.url)).text()).toContain("Existing frontend");
 });
 
 it("rebuilds installed dependencies at the same URL and keeps watching after restarts", async () => {

@@ -2,7 +2,7 @@ import { missingAttachmentMessage } from "../../features/attachment/attachmentSt
 import { translate, type Locale, type MessageValues } from "../../features/i18n/messages";
 import type { PaneStatus } from "../../features/terminal/useFocusedPane";
 import type { AttachmentViewState, ConnectionPhase, PromptPhase, ShellStateSummary } from "../../lib/types";
-import { displayWorkingDirectory } from "../../lib/shellState";
+import { displayWorkingDirectory, runningCommand } from "../../lib/shellState";
 
 interface StatusItem {
   key: string;
@@ -107,10 +107,15 @@ export function createStatusGroups(
       activity = item("activity", t("status_detail.last_known"), t("status_detail.last_known_hint"), "warning");
     }
     if (directory) fields.push(directory);
-    // A shell may retain its last command while it is editing the next one.
-    if (live && shell.prompt_phase === "running" && shell.running_command?.trim()) {
-      fields.push({ name: t("status.command"), value: shell.running_command,
-        copy_label: t("status.copy_command"), raw: shell.running_command });
+    if (live) {
+      const command = runningCommand(shell);
+      if (command) {
+        fields.push({ name: t("status.command"), value: command, copy_label: t("status.copy_command"), raw: command });
+      }
+      const process = shell.foreground_process_name?.trim();
+      if (process && process !== command?.trim()) {
+        fields.push({ name: t("status.process"), value: process, copy_label: t("status.copy_process"), raw: process });
+      }
     }
     if (shell.shell_type !== "unknown") {
       rows.push(item("shell", shell.shell_type, t("status_detail.shell", { shell: shell.shell_type })));

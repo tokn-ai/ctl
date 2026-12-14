@@ -22,6 +22,16 @@ function shellState(
 }
 
 describe("formatTerminalTitle", () => {
+  it("uses the foreground name without a shell hook and prefers a visible command while running", () => {
+    const shell = shellState({
+      shell_type: "unknown", prompt_phase: "unknown", cwd: "/work", foreground_process_name: "sleep",
+    });
+    expect(formatTerminalTitle(null, shell).text).toBe("/work — sleep");
+    expect(formatTerminalTitle(null, { ...shell, prompt_phase: "running", running_command: "sleep 60" }).text)
+      .toBe("/work — sleep 60");
+    expect(formatTerminalTitle(null, { ...shell, foreground_process_name: null }).text).toBe("/work");
+  });
+
   it("joins the observed path and short running command", () => {
     expect(
       formatTerminalTitle(

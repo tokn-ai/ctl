@@ -1,4 +1,5 @@
 import { searchTerms } from "../../lib/searchTerms";
+import { runningActivity } from "../../lib/shellState";
 import type {
   ConnectionTarget,
   ManagedTask,
@@ -77,8 +78,7 @@ export function buildSidebarSessions({
     if (filter_rows) {
       rows = rows.filter((session) => {
         const shell = shell_states.get(sessionKey(session));
-        return matches(text, session.name, session.session_id, shell?.cwd, shell?.cwd_display,
-          shell?.prompt_phase === "running" ? shell.running_command : null);
+        return matches(text, session.name, session.session_id, shell?.cwd, shell?.cwd_display, runningActivity(shell));
       });
     }
     if (active) selection = { name: active.name, host_key: key, filtered_out: !!filter_rows && !rows.includes(active) };

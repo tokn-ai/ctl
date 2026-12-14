@@ -1216,6 +1216,17 @@ describe("focused pane reporting", () => {
     expect(report).toHaveBeenLastCalledWith(null);
   });
 
+  it("reports a foreground process starting and stopping without a prompt or folder change", async () => {
+    const { report, actions, focusSecond, rerender } = await mount();
+    focusSecond();
+    for (const foreground_process_name of [null, "sleep", null]) {
+      const shell_state = { ...build, prompt_phase: "unknown" as const, running_command: null, foreground_process_name };
+      mocks.attachment_state = { ...secondary, shell_state };
+      rerender(<SessionViewSurface {...actions} />);
+      expect(report).toHaveBeenLastCalledWith({ ...second, shell_state });
+    }
+  });
+
   it("reports a new command in the same folder and ignores revision-only updates", async () => {
     const { report, actions, focusSecond, rerender } = await mount();
     focusSecond();

@@ -28,7 +28,9 @@ export type AttachmentTransition =
 const EMPTY_LEASE = { held: false, owned_by_client: false };
 
 function exitedShell(shell: AttachmentViewState["shell_state"]): AttachmentViewState["shell_state"] {
-  return shell && { ...shell, running_command: null, prompt_phase: "unknown", tui_hint: "unknown" };
+  return shell && {
+    ...shell, running_command: null, foreground_process_name: null, prompt_phase: "unknown", tui_hint: "unknown",
+  };
 }
 
 type PaneConnection = Pick<AttachmentViewState, "phase" | "error_code">;

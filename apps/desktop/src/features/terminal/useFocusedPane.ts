@@ -46,7 +46,8 @@ export function useFocusedPane(
     });
     return () => report(null);
   }, [report, session_key, view_id, terminal_id, shell?.shell_type, shell?.cwd, shell?.cwd_display,
-    shell?.prompt_phase, shell?.running_command, shell?.tui_hint, phase, secondary?.input_lease.held,
+    shell?.prompt_phase, shell?.running_command, shell?.foreground_process_name, shell?.tui_hint,
+    phase, secondary?.input_lease.held,
     secondary?.input_lease.owned_by_client, secondary?.history_gap, secondary?.history_loading,
     secondary?.size?.columns, secondary?.size?.rows, secondary?.missing]);
 }

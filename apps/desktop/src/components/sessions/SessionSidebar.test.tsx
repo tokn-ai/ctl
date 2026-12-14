@@ -2318,6 +2318,18 @@ describe("SessionSidebar", () => {
     expect(row.title).toContain(running_command);
   });
 
+  it("shows the foreground program beside the session name without a shell integration", () => {
+    renderHostConnection(undefined, {
+      sessions: [session],
+      shellStates: new Map([[sessionKey(session), {
+        ...shellState, shell_type: "unknown", prompt_phase: "unknown", running_command: null,
+        foreground_process_name: "nvim",
+      }]]),
+    });
+    const row = screen.getByRole("button", { name: /nvim/ });
+    expect(within(row).getByText("nvim")).toBeTruthy();
+  });
+
   it("shows the directory once when it matches the observed command", () => {
     renderHostConnection(undefined, {
       sessions: [session],

@@ -76,11 +76,6 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
   }
 
   useLayoutEffect(() => {
-    if (!trigger.isConnected || trigger.matches(':disabled, [aria-disabled="true"]') ||
-      trigger.closest("[hidden], [inert]")) on_close();
-  });
-
-  useLayoutEffect(() => {
     const element = menu.current!;
     const unregister = registerMenuTrigger(element, trigger);
     const owner = anchor ?? trigger;
@@ -117,6 +112,18 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
       window.removeEventListener("resize", on_close);
     };
   }, [trigger, anchor, align, initial_focus, id, on_close]);
+
+  useLayoutEffect(() => {
+    if (!trigger.isConnected || trigger.matches(':disabled, [aria-disabled="true"]') ||
+      trigger.closest("[hidden], [inert]")) return on_close();
+    const element = menu.current!;
+    const focused = document.activeElement;
+    // A live update can remove or disable the focused action. Keep shortcuts
+    // scoped to this menu without making a different action the Enter target.
+    if (focused === document.body || (focused instanceof HTMLElement && element.contains(focused) && !availableControl(focused))) {
+      element.focus({ preventScroll: true });
+    }
+  });
 
   return (
     <div

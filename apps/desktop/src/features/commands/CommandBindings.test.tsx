@@ -16,6 +16,7 @@ import { CommandDispatcher } from "./CommandDispatcher";
 import { COMMAND_IDS } from "./commandIds";
 import { defaultKeybindings } from "./keymap";
 import { QuickInput } from "../../components/commands/QuickInput";
+import { ActionMenu } from "../../components/ui/ActionMenu";
 import { NotificationProvider } from "../notifications/NotificationContext";
 import { NotificationStore } from "../notifications/NotificationStore";
 
@@ -47,6 +48,44 @@ afterEach(() => {
 });
 
 describe("native and webview command adapters", () => {
+  it.each(["disabled", "removed"])("keeps native Rename scoped to the open menu when its focused action is %s", async (change) => {
+    const dispatcher = new CommandDispatcher();
+    const id = COMMAND_IDS.renameSession;
+    const binding = { code: "KeyR", primary: true };
+    const rename = vi.fn();
+    let available = true;
+    dispatcher.update([{
+      id, title: "Rename session", category: "Session", enabled: true,
+      isEnabled: ({ session_key }) => session_key !== "background" || available, run: rename,
+    }], true, vi.fn());
+    const trigger = render(<button data-rename-key="background">Other tab</button>).getByRole("button");
+    const close = vi.fn();
+    const view = () => (
+      <CommandProvider value={{ dispatcher, keybinding: (command) => command === id ? binding : undefined }}>
+        <CommandBindings platform="macos" />
+        <ActionMenu trigger={trigger} label="Other tab actions" on_close={close} actions={[
+          ...(!available && change === "removed" ? [] : [{ title: "Rename", disabled: !available, run: vi.fn() }]),
+          { title: "Close tab", run: vi.fn() },
+        ]} />
+      </CommandProvider>
+    );
+    const menu = render(view());
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Rename" }));
+    available = false;
+    menu.rerender(view());
+    expect(document.activeElement).toBe(screen.getByRole("menu"));
+    await waitFor(() => expect(api.sync).toHaveBeenLastCalledWith([
+      expect.objectContaining({ command_id: id, enabled: false, keybinding: null }),
+    ], expect.anything()));
+    act(() => api.listener!({ payload: id }));
+    expect(rename).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    available = true;
+    menu.rerender(view());
+    act(() => api.listener!({ payload: id }));
+    expect(rename).toHaveBeenCalledExactlyOnceWith({ session_key: "background" });
+  });
+
   it("routes native Rename to the focused session even when the active tab cannot be renamed", async () => {
     const dispatcher = new CommandDispatcher();
     const rename = vi.fn();

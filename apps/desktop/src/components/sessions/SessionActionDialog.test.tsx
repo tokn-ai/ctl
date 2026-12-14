@@ -17,12 +17,29 @@ it("omits single panes and stale layouts when the session ends", () => {
   const props = { action: "remove", session, tab_open: true, shortcut: "", on_confirm: vi.fn(), on_cancel: vi.fn() } as const;
   const { rerender } = render(<SessionActionDialog {...props} layout={leaf} />);
   const dialog = screen.getByRole("dialog");
+  expect(dialog.querySelector(".session-action-folder")).toBeNull();
   expect(dialog.textContent).not.toContain("Last seen with");
   rerender(<SessionActionDialog {...props} layout={split} />);
   expect(dialog.textContent).toContain("Last seen with 2 panes");
   rerender(<SessionActionDialog {...props} layout={split} session={{ ...session, status: "exited" }} />);
   expect(dialog.textContent).not.toContain("Last seen with");
   expect(dialog.textContent).toContain("saved entry");
+});
+
+it("labels retained and focused folders separately and leaves Cancel focused", () => {
+  const props = { action: "terminate", session, tab_open: true, layout: split, shortcut: "", on_confirm: vi.fn(), on_cancel: vi.fn() } as const;
+  const { rerender } = render(<SessionActionDialog {...props} folder={{ display: "~/build/api", focused: true }} />);
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain("Focused pane folder");
+  expect(screen.getByTitle("~/build/api").textContent).toBe("~/build/api");
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
+  rerender(<SessionActionDialog {...props} folder={{ display: "~/saved", focused: false }} />);
+  expect(dialog.textContent).toContain("Last known folder");
+  expect(dialog.textContent).toContain("~/saved");
+  expect(dialog.textContent).not.toContain("Focused pane folder");
+  expect(dialog.textContent).not.toContain("~/build/api");
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
+  expect(props.on_confirm).not.toHaveBeenCalled();
 });
 
 it("blocks termination if the host is paused with the dialog open", () => {

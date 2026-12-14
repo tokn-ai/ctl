@@ -474,6 +474,7 @@
   "session.shell_sh": "POSIX shell",
   "session.shell_unknown": "Terminal",
   "session.split_icon": "{count, number}-pane session layout",
+  "session.focused_pane_folder": "Focused pane folder",
   "session.last_seen_panes": "Last seen with {count, number} panes",
   "session.status": "Session status",
   "session.terminal": "Terminal",

@@ -424,6 +424,23 @@ function newTabWorkspace() {
   return { source, saved };
 }
 
+function showSplitGrid(session: SessionSummary & { view_id: string }, columns: number, revision: string) {
+  const ids = ["left", "right"];
+  const terminal_size = { ...session.terminal_size, columns: columns / 2 };
+  act(() => publishSessionView({
+    session: { ...session, terminal_id: "right" }, attachment_id: "sibling",
+    view: {
+      session_id: session.session_id, session_name: session.name, view_id: session.view_id, revision,
+      canvas_size: { ...session.terminal_size, columns }, zoomed_terminal_id: null,
+      panes: ids.map((terminal_id, index) => ({
+        terminal_id, left: terminal_size.columns * index, top: 0, columns: terminal_size.columns, rows: terminal_size.rows,
+      })),
+      terminals: ids.map((terminal_id) => ({ terminal_id, name: terminal_id, next_sequence: "0", terminal_size })),
+      layout: { kind: "split", axis: "horizontal", children: ids.map((terminal_id) => ({ kind: "terminal", terminal_id })) },
+    },
+  }));
+}
+
 function sshTabsWithTask() {
   const saved = snapshot();
   const task = { kind: "task", host_id: "local", task_id: "job" } as const;
@@ -1092,23 +1109,7 @@ describe("workspace-backed terminal page", () => {
       retainSessions: vi.fn(), liveCursorRect: () => undefined,
     };
     act(() => terminalSurface.on_ready!(renderer as XtermRenderer));
-    const ids = ["left", "right"];
-    function showGrid(columns: number, revision: string) {
-      const terminal_size = { ...session.terminal_size, columns: columns / 2 };
-      act(() => publishSessionView({
-        session: { ...session, terminal_id: "right" }, attachment_id: "sibling",
-        view: {
-          session_id: session.session_id, session_name: session.name, view_id: session.view_id, revision,
-          canvas_size: { ...session.terminal_size, columns }, zoomed_terminal_id: null,
-          panes: ids.map((terminal_id, index) => ({
-            terminal_id, left: terminal_size.columns * index, top: 0, columns: terminal_size.columns, rows: terminal_size.rows,
-          })),
-          terminals: ids.map((terminal_id) => ({ terminal_id, name: terminal_id, next_sequence: "0", terminal_size })),
-          layout: { kind: "split", axis: "horizontal", children: ids.map((terminal_id) => ({ kind: "terminal", terminal_id })) },
-        },
-      }));
-    }
-    showGrid(160, "1");
+    showSplitGrid(session, 160, "1");
     expect(observeGridFit).toHaveBeenCalledWith({ columns: 160, rows: 24 }, expect.any(Number), expect.any(Function));
     act(() => observeGridFit.mock.lastCall![2]({ size: 10, clipped: false }));
     const fit = { name: "Fit text to window" };
@@ -1129,7 +1130,7 @@ describe("workspace-backed terminal page", () => {
     for (const name of ["Fixed size", "Resize with window", "Take resize control"]) {
       expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
     }
-    showGrid(180, "2");
+    showSplitGrid(session, 180, "2");
     expect(screen.getByTitle("180 columns by 24 rows")).toBeTruthy();
     expect(document.querySelector(".terminal-grid-indicator")?.textContent).toBe("180 × 24");
     expect(observeGridFit).toHaveBeenLastCalledWith({ columns: 180, rows: 24 }, expect.any(Number), expect.any(Function));
@@ -2377,17 +2378,27 @@ describe("workspace-backed terminal page", () => {
   it("renames a saved session without opening a tab or changing the active session with the same ID on another host", async () => {
     const { source, saved } = newTabWorkspace();
     const target = { kind: "ssh" as const, destination: "test", host_id: "test-id", host_name: "test", method_id: "default" };
-    saved.document.sessions.push({ ...saved.document.sessions[1], host_id: target.host_id });
+    saved.document.sessions.push({
+      ...saved.document.sessions[1], host_id: target.host_id,
+      last_known_cwd: "/remote/Build files", last_known_cwd_display: "~/Build files",
+    });
     api.renameSession.mockResolvedValueOnce({ ...source, target, name: "build-log" });
     render(<TerminalPage />);
     const active = await screen.findByRole("tab", { name: "source on local", selected: true });
     const tabs = screen.getAllByRole("tab");
     const connect_count = attachment.connect.mock.calls.length;
+    const inspections = api.inspectKnownSessions.mock.calls.length;
     const group = within(screen.getByRole("region", { name: "test sessions" }));
     const trigger = group.getByRole("button", { name: "Session actions for source" });
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("menuitem", { name: "Rename session…" }));
-    const dialog = screen.getByRole("dialog", { name: "Rename Session", description: /test/ });
+    const dialog = screen.getByRole("dialog", { name: "Rename Session", description: /test.*Last known folder.*~\/Build files/ });
+    expect(dialog.textContent).toContain("~/Build files");
+    expect(dialog.outerHTML).not.toContain("/remote/Build files");
+    expect(dialog.textContent).not.toContain("/source");
+    expect(api.inspectKnownSessions).toHaveBeenCalledTimes(inspections);
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.renameSession).not.toHaveBeenCalled();
     const input = within(dialog).getByRole("textbox", { name: "Session name" });
     expect(input).toHaveProperty("value", source.name);
     expect(input).toHaveProperty("selectionStart", 0);
@@ -2912,6 +2923,7 @@ describe("workspace-backed terminal page", () => {
     const dialog = screen.getByRole("dialog", {
       name: "Terminate session", description: /other.*test.*stops all panes.*everyone/i,
     });
+    expect(dialog.textContent).not.toContain("~/work");
     expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(api.killSession).not.toHaveBeenCalled();
     expect(attachment.connect).not.toHaveBeenCalled();
@@ -2970,14 +2982,24 @@ describe("workspace-backed terminal page", () => {
 
   it.each(["Remove from workspace", "Terminate session"])("identifies the host for %s even with identical names and IDs", async (title) => {
     const saved = snapshot();
-    saved.document.sessions.push({ ...saved.document.sessions[0], host_id: "unused-id" });
+    saved.document.sessions.push({
+      ...saved.document.sessions[0], host_id: "unused-id",
+      last_known_cwd: "/remote/Build files", last_known_cwd_display: "~/Build files",
+    });
     api.loadWorkspace.mockResolvedValue(saved);
     render(<TerminalPage />);
     const group = await screen.findByRole("region", { name: "unused sessions" });
     const trigger = within(group).getByRole("button", { name: "Session actions for remembered" });
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("menuitem", { name: title + "…" }));
-    const dialog = screen.getByRole("dialog", { name: title, description: /remembered.*unused/ });
+    const dialog = screen.getByRole("dialog", { name: title, description: /remembered.*unused.*Last known folder.*~\/Build files/ });
+    expect(dialog.textContent).toContain("~/Build files");
+    expect(dialog.outerHTML).not.toContain("/remote/Build files");
+    expect(dialog.textContent).not.toContain("~/work");
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.inspectKnownSessions).not.toHaveBeenCalled();
+    expect(api.killSession).not.toHaveBeenCalled();
+    expect(api.sessionCache).not.toHaveBeenCalled();
     if (title === "Remove from workspace") {
       expect(dialog.textContent).toContain("processes will continue");
       expect(dialog.textContent).not.toContain("closes the tab");
@@ -2994,6 +3016,38 @@ describe("workspace-backed terminal page", () => {
     }
     expect(attachment.connect).not.toHaveBeenCalled();
   });
+
+  it.each(["Rename session…", "Remove from workspace…", "Terminate session…"])(
+    "uses only the focused split folder for %s", async (action) => {
+      const { source, saved } = newTabWorkspace();
+      Object.assign(saved.document.sessions[1], { last_known_cwd: "/old", last_known_cwd_display: "~/old" });
+      const session = { ...source, terminal_id: "left", view_id: "split" };
+      Object.assign(attachment.state, { session, attachment_id: "primary" });
+      attachment.session_keys.add(sessionKey(session));
+      render(<TerminalPage />);
+      await screen.findByRole("tab", { name: "source on local", selected: true });
+      showSplitGrid(session, 160, "1");
+      const [left, right] = screen.getAllByText("Terminal renderer").map((el) => el.closest<HTMLElement>(".view-pane")!);
+      const connections = attachment.connect.mock.calls.length;
+      const inspections = api.inspectKnownSessions.mock.calls.length;
+      act(() => left.focus());
+      chooseSessionAction("source", action);
+      const dialog = screen.getByRole("dialog", { description: /Focused pane folder.*~\/source/ });
+      expect(dialog.textContent).not.toContain("~/old");
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Session actions for source" })));
+
+      // The sibling has not reported a shell. Never borrow the primary's path.
+      act(() => right.focus());
+      chooseSessionAction("source", action);
+      const unknown = screen.getByRole("dialog");
+      expect(unknown.textContent).not.toMatch(/Focused pane folder|Last known folder|~\/(source|old)/);
+      expect(api.inspectKnownSessions).toHaveBeenCalledTimes(inspections);
+      expect(attachment.connect).toHaveBeenCalledTimes(connections);
+      expect(api.renameSession).not.toHaveBeenCalled();
+      expect(api.killSession).not.toHaveBeenCalled();
+    },
+  );
 
   it("leaves the terminal available when publishing its pre-terminate archive fails", async () => {
     api.sessionCache.mockImplementation((action) => action.kind === "archive" && action.mode === "before_terminate"

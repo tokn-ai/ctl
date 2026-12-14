@@ -1569,7 +1569,16 @@ function TerminalWorkbench() {
     const folder = sessionFolder(session, shell, managed_session_ids);
     if (!folder) return null;
     const ended = exited || sessionHasEnded(session);
-    return { ...folder, ended, can_review: canLaunchInFolder(session.target) };
+    return {
+      ...folder, ended, can_review: canLaunchInFolder(session.target),
+      focused: focused && !ended && (secondary?.phase ?? attachment.state.phase) === "attached",
+    };
+  }
+
+  function actionFolder(session: SessionSummary) {
+    const folder = folderForSession(session);
+    if (!folder || /[\r\n\0]/.test(folder.display)) return undefined;
+    return { display: folder.display, focused: folder.focused };
   }
 
   function tabLaunchSource(): TabLaunchSource | null {
@@ -3003,6 +3012,7 @@ function TerminalWorkbench() {
           <RenameSessionDialog
             key={sessionKey(pending_rename)}
             session={pending_rename}
+            folder={actionFolder(pending_rename)}
             on_rename={(name) => submitSessionRename(pending_rename, name)}
             on_close={() => {
               setPendingRename(null);
@@ -3013,6 +3023,7 @@ function TerminalWorkbench() {
           <SessionActionDialog
             action={confirmation.action}
             session={confirmation_session}
+            folder={confirmation_session && actionFolder(confirmation_session)}
             host_paused={confirmation_session && hostConnections.isPaused(confirmation_session.target)}
             layout={session_layouts.layouts.get(confirmation.session_key)}
             tab_open={open_tab_keys.has(confirmation.session_key)}

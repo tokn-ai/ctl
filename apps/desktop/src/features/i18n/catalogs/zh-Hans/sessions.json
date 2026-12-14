@@ -474,6 +474,7 @@
   "session.shell_sh": "POSIX Shell",
   "session.shell_unknown": "终端",
   "session.split_icon": "{count, number} 窗格会话布局",
+  "session.focused_pane_folder": "当前窗格目录",
   "session.last_seen_panes": "上次显示 {count, number} 个窗格",
   "session.status": "会话状态",
   "session.terminal": "终端",

@@ -4,15 +4,22 @@ import { sessionHasEnded, terminationBlockReason } from "../../features/sessions
 import { targetLabel } from "../../features/targets/targets";
 import type { SessionSummary, ViewLayout } from "../../lib/types";
 import { QuickInput } from "../commands/QuickInput";
+import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { Icon } from "../ui/Icon";
 import { paneCount, SessionIcon } from "./SessionIcon";
 import "./SessionActionDialog.css";
 
 export type SessionAction = "remove" | "terminate";
 
+export interface SessionActionFolder {
+  display: string;
+  focused: boolean;
+}
+
 interface Props {
   action: SessionAction;
   session?: SessionSummary;
+  folder?: SessionActionFolder;
   host_paused?: boolean;
   layout?: ViewLayout;
   tab_open: boolean;
@@ -21,8 +28,9 @@ interface Props {
   on_cancel(): void;
 }
 
-export function SessionActionTarget({ session, layout, pane }: {
+export function SessionActionTarget({ session, folder, layout, pane }: {
   session: SessionSummary;
+  folder?: SessionActionFolder;
   layout?: ViewLayout;
   pane?: { terminal_id: string; index: number };
 }) {
@@ -42,10 +50,14 @@ export function SessionActionTarget({ session, layout, pane }: {
     {count > 1 && <span className="session-action-panes">
       {pane ? t("pane.number_of", { index: pane.index, count }) : t("session.last_seen_panes", { count })}
     </span>}
+    {folder && <span className="session-action-folder">
+      <span>{t(folder.focused ? "session.focused_pane_folder" : "shell.last_known_folder")}</span>
+      <DirectoryLabel directory={folder.display} />
+    </span>}
   </span>;
 }
 
-export function SessionActionDialog({ action, session, host_paused, layout, tab_open, shortcut, on_confirm, on_cancel }: Props) {
+export function SessionActionDialog({ action, session, folder, host_paused, layout, tab_open, shortcut, on_confirm, on_cancel }: Props) {
   const { t } = useLocale();
   const terminate = action === "terminate";
   const title = t(terminate ? "shell.terminate_session" : "shell.remove_from_workspace");
@@ -61,7 +73,7 @@ export function SessionActionDialog({ action, session, host_paused, layout, tab_
   return <QuickInput
     title={title}
     description={session ? <>
-      <SessionActionTarget session={session} layout={ended ? undefined : layout} />
+      <SessionActionTarget session={session} folder={folder} layout={ended ? undefined : layout} />
       {description()}
       {terminate && !disabled && shortcut && <span className="session-confirm-shortcut">
         {t("shell.confirm_shortcut", { shortcut })}

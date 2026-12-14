@@ -4,7 +4,7 @@ import { errorCode, localizedErrorText } from "../../lib/errors";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { QuickInput } from "../commands/QuickInput";
-import { SessionActionTarget } from "./SessionActionDialog";
+import { SessionActionTarget, type SessionActionFolder } from "./SessionActionDialog";
 
 const NAME_LIMIT = 64;
 
@@ -28,8 +28,9 @@ function renameError(error: unknown): DisplayText {
   }
 }
 
-export function RenameSessionDialog({ session, on_rename, on_close }: {
+export function RenameSessionDialog({ session, folder, on_rename, on_close }: {
   session: SessionSummary;
+  folder?: SessionActionFolder;
   on_rename(name: string): Promise<void>;
   on_close(): void;
 }) {
@@ -63,7 +64,7 @@ export function RenameSessionDialog({ session, on_rename, on_close }: {
   return <QuickInput
     title={t("command.rename_session")}
     description={<>
-      <SessionActionTarget session={session} />
+      <SessionActionTarget session={session} folder={folder} />
       {t("session.rename_shared")}
     </>}
     mode={busy

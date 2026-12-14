@@ -39,6 +39,25 @@
   color: var(--muted);
 }
 
+.session-action-folder {
+  display: flex;
+  flex: 0 1 100%;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.session-action-folder > .directory-label {
+  color: var(--text);
+}
+
+.session-action-folder > :first-child {
+  flex: none;
+  max-width: 50%;
+}
+
 .session-confirm-shortcut {
   display: block;
   color: var(--muted);

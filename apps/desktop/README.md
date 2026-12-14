@@ -980,6 +980,8 @@ checks the name as you type. Use 1–64 ASCII letters, digits, dots, underscores
 or hyphens. You can rename a saved session without opening a tab or switching panes.
 **Close tab** keeps the session listed and running. **Remove from workspace** drops the entry
 and leaves the shell running. **Terminate session** stops all its panes for everyone.
+The rename dialog and both confirmations show the focused pane’s folder for
+the active shell or the session’s last known folder when available.
 Both confirmations show the last known split layout and pane count when available,
 including panes hidden by zoom. Opening the confirmation does not query the host.
 To stop just the focused pane, press **Ctrl+B** then **X** or choose

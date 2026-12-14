@@ -127,10 +127,12 @@ Closing the window drops its attachment and leases while the daemon-owned
 session continues.
 
 The app persists session/workspace state separately from saved host definitions.
-Schema 9 of `~/.tokn/ctl/workspace.json` contains session references, cached cwd
+Schema 10 of `~/.tokn/ctl/workspace.json` contains session references, cached cwd
 labels, last observed terminal dimensions and times, task references, forwards,
-tab order, pinned tabs, selection, and observed remote
-identities for referenced hosts. Schemas 1 and 2 of `~/.tokn/ctl/hosts.json` contain
+tab order, pins, selection, and observed remote identities for referenced hosts.
+The optional `attached_tabs` list records session IDs, host IDs, and sizing
+modes for [startup restoration](ctmux-workspace.md#lifecycle). Lease ownership
+stays with the daemon. Schemas 1 and 2 of `~/.tokn/ctl/hosts.json` contain
 remote hosts with stable IDs, named connection methods and preferred method IDs,
 and reusable gateways. Schema 2 adds optional host color preferences keyed by
 stable identity, independently of saved connection definitions; catalogs without
@@ -183,9 +185,11 @@ transport snapshots intact; verifying an edited method does not attach existing
 sessions. An explicit connection replaces the selected route while preserving
 session keys and invalidating older in-flight inspection results.
 
-Startup restores entries and tabs with unverified runtime status, then
-automatically attaches the selected tab if it is local. Remote terminal tabs
-remain disconnected and session inventory is not enumerated; enabled port
+Startup restores entries and tabs with unverified runtime status, then attempts
+to reattach previously attached tabs by exact session ID. Remote attachments
+require a live SSH master for the preferred method and a matching remote
+identity. The app requests the input and layout leases independently, leaving
+existing owners in control. Startup skips inventory discovery. Enabled port
 forwards restore separately. **Connect host** authenticates that host,
 inspects its known sessions, and resumes its selected tab (or first open tab
 if another host was selected). Hosts without open tabs are only inspected.

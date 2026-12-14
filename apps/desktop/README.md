@@ -329,12 +329,20 @@ directory. Old storage locations are not read or migrated. Schema 8 moves
 existing hosts and gateways into the catalog before removing them from the workspace. Schema 7 is
 backed up as `workspace-v7.backup.json`; earlier schemas retain their corresponding
 backups. Host IDs and all session/task/port references remain unchanged.
-It remembers known sessions, cached paths, last observed terminal sizes and times,
-tab order, and selection. Unattached sessions show a compact age such as `2h ago`;
-hover shows the exact observation time. Startup
-restores those entries as unverified and automatically connects the selected
-local tab. Remote terminal tabs stay disconnected until explicitly opened; **Connect
-host** resumes that host's selected tab, or its first open tab if another host
+The workspace remembers sessions, cached paths, last observed terminal sizes
+and times, tab order, pins, and selection. Unattached sessions show a compact
+age such as `2h ago` with the exact observation time on hover.
+
+On restart the app reattaches previously attached session tabs without
+changing the selection. Remote tabs need an existing verified SSH connection.
+The app requests typing and resize control independently. Other clients keep
+any control they hold. With resize control, the app restores **Auto resize** or
+**Fixed size**. Workspace schema 10 records these tabs and sizing modes in
+`attached_tabs`. On upgrade from schema 9, the app saves
+`workspace-v9.backup.json` and initially reattaches only the selected local
+session, since earlier versions did not record attachments.
+
+**Connect host** resumes that host's selected tab, or its first open tab if another host
 was selected. Choose **Add existing session** from the **…** menu beside Hosts
 or from the command palette to list sessions on one host. Adding a session
 remembers it in the sidebar without opening a tab. **Refresh Known
@@ -344,7 +352,7 @@ before creating or discovering sessions, reusing its connection when available.
 Credential prompts appear within the action, which continues after verification.
 Cancelling authentication creates or imports nothing; New shell keeps the working
 directory draft. Background refreshes never prompt for authentication.
-Old sessions were never saved, so the first migration requires explicit import.
+When migrating from a version without a workspace, import old sessions explicitly.
 See [workspace persistence](../../docs/ctmux-workspace.md) for recovery and tests.
 
 The Ports activity panel lists every saved local forward across SSH hosts,

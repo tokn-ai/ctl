@@ -3,9 +3,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use super::{
-  HostCatalogSnapshot, UpdateHostsRequest, UpdateWorkspaceRequest, WORKSPACE_SCHEMA_VERSION,
-  WorkspaceConnectionMethod, WorkspaceDocument, WorkspaceHost, WorkspaceHostIdentity,
-  WorkspaceSnapshot,
+  AttachedTab, HostCatalogSnapshot, UpdateHostsRequest, UpdateWorkspaceRequest,
+  WORKSPACE_SCHEMA_VERSION, WorkspaceConnectionMethod, WorkspaceDocument, WorkspaceHost,
+  WorkspaceHostIdentity, WorkspaceSnapshot, WorkspaceTab,
 };
 use crate::dto::ConnectionTargetDto;
 use crate::error::{CommandErrorDto, CommandResult};
@@ -129,6 +129,20 @@ impl Repository {
     }
     if version < 8 {
       self.migrate_workspace_hosts(&mut snapshot.document)?;
+    }
+    // Earlier desktops reattached only the selected local session on startup.
+    if version < 10
+      && let Some(WorkspaceTab::Session {
+        host_id,
+        session_id,
+      }) = &snapshot.document.active_tab
+      && host_id == "local"
+    {
+      snapshot.document.attached_tabs.push(AttachedTab {
+        host_id: host_id.clone(),
+        session_id: session_id.clone(),
+        resize_with_window: false,
+      });
     }
     snapshot.document.schema_version = WORKSPACE_SCHEMA_VERSION;
     snapshot.revision = Some(content_revision(&snapshot.document)?);

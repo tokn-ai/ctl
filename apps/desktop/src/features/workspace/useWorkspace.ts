@@ -31,6 +31,7 @@ import {
   hostCatalogDocument,
   refreshHostCatalog,
   workspaceDocument,
+  workspaceTabKey,
   type WorkspaceView,
 } from "./workspaceModel";
 
@@ -293,8 +294,14 @@ export function useWorkspace() {
       }
       if (key === "tabs" || key === "task_tabs") {
         next.tab_order = workspaceTabOrder(next);
-        if (next.tab_order !== previous.tab_order && previous.pinned_tab_keys.length > 0) {
-          next.pinned_tab_keys = previous.pinned_tab_keys.filter((item) => next.tab_order.includes(item));
+        if (previous.attached_tabs.length || previous.pinned_tab_keys.length) {
+          const open = new Set(next.tab_order);
+          if (key === "tabs" && previous.attached_tabs.some((tab) => !open.has(workspaceTabKey(tab)))) {
+            next.attached_tabs = previous.attached_tabs.filter((tab) => open.has(workspaceTabKey(tab)));
+          }
+          if (previous.pinned_tab_keys.some((item) => !open.has(item))) {
+            next.pinned_tab_keys = previous.pinned_tab_keys.filter((item) => open.has(item));
+          }
         }
       }
       viewRef.current = next;

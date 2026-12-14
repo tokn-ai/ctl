@@ -177,8 +177,10 @@ sessions can keep running separately. If a running service still has an
 incompatible protocol after installation, reconnecting reports that
 error; inspect its sessions before considering a disruptive restart.
 
-The app restores known sessions from disk and automatically attaches the last
-selected tab if it is local. Remote hosts stay disconnected on startup.
+The app restores known sessions from disk and reattaches previously attached
+tabs. Remote tabs stay offline unless the preferred method already has a live
+SSH connection and the remote identity matches. Startup never prompts for SSH
+credentials.
 **Connect host** authenticates and resumes that host's selected saved tab, or
 its first open tab if another host was selected. Use **Add existing session** to
 discover and remember sessions already running in the container; simply adding

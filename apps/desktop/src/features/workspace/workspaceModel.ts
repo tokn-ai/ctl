@@ -1,5 +1,6 @@
 import { LocalizedError } from "../i18n/messages";
 import type {
+  AttachedTab,
   WorkspaceTab,
   TaskTab,
   SavedTaskDefinition,
@@ -50,6 +51,7 @@ export interface WorkspaceView {
   task_tabs: TaskTab[];
   tab_order: string[];
   pinned_tab_keys: string[];
+  attached_tabs: readonly AttachedTab[];
   /** Window-local undo history. Only open tabs are written to the workspace. */
   closed_tabs: readonly ClosedWorkspaceTab[];
   targets: ConnectionTarget[];
@@ -73,6 +75,7 @@ export function emptyWorkspaceView(): WorkspaceView {
     task_tabs: [],
     tab_order: [],
     pinned_tab_keys: [],
+    attached_tabs: [],
     closed_tabs: [],
     targets: [LOCAL_TARGET],
     hosts: [hostFromTarget(LOCAL_TARGET)],
@@ -565,6 +568,13 @@ export function restoreWorkspace(
   const saved_pins = document.pinned_tabs?.map(workspaceTabKey) ?? [];
   const tab_order = renderedTabOrder(document.tabs.map(workspaceTabKey), open_keys, saved_pins);
   const pinned_keys = new Set(saved_pins);
+  const active = document.active_tab;
+  // Older workspaces only opened the selected local shell on launch.
+  const attached_tabs = document.schema_version < 10
+    ? active && "session_id" in active && active.host_id === "local"
+      ? [{ host_id: active.host_id, session_id: active.session_id, resize_with_window: false }]
+      : []
+    : document.attached_tabs ?? [];
   return {
     targets,
     hosts,
@@ -582,6 +592,7 @@ export function restoreWorkspace(
     task_references: document.task_references ?? [],
     task_tabs,
     pinned_tab_keys: tab_order.filter((key) => pinned_keys.has(key)),
+    attached_tabs,
     closed_tabs: [],
     tab_order,
     tabs,
@@ -618,6 +629,7 @@ export function workspaceDocument(
   const ordered_tabs = order.map((key) => by_key.get(key)!);
   const pinned_keys = new Set(view.pinned_tab_keys);
   const pinned_tabs = ordered_tabs.filter((tab) => pinned_keys.has(workspaceTabKey(tab)));
+  const attached_tabs = view.attached_tabs.filter((tab) => by_key.has(workspaceTabKey(tab)));
   const active = view.active_tab_key === null ? null : by_key.get(view.active_tab_key);
   const referenced = new Set([
     ...sessions.map((session) => sessionReference(session).host_id),
@@ -626,7 +638,7 @@ export function workspaceDocument(
     ...linkedHostIds(view.hosts),
   ]);
   return {
-    schema_version: 9,
+    schema_version: 10,
     host_identities: view.hosts.flatMap((host) => host.host_id !== "local" &&
       referenced.has(host.host_id) && expectedHostIdentity(host)
       ? [{ host_id: host.host_id, remote_info: expectedHostIdentity(host)! }] : []),
@@ -651,6 +663,7 @@ export function workspaceDocument(
     }),
     tabs: ordered_tabs,
     ...(pinned_tabs.length > 0 ? { pinned_tabs } : {}),
+    ...(attached_tabs.length > 0 ? { attached_tabs } : {}),
     active_tab: active ?? null,
   };
 }

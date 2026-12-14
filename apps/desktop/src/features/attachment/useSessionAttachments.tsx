@@ -83,6 +83,7 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
   session_keys: ReadonlySet<string>;
   selected_session_key: string | null;
   selectExisting(key: string): boolean;
+  restoreBackground(session: SessionSummary, options: ConnectOptions): Promise<void>;
   replacePrimary(session: SessionSummary, focus_on_connect?: boolean): Promise<void>;
   closeSession(session: SessionSummary): Promise<void>;
   retainSessions(keys: ReadonlySet<string>): void;
@@ -114,19 +115,33 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
     return true;
   }, [notify]);
 
+  const openEntry = useCallback((session: SessionSummary, options: ConnectOptions) => {
+    const entry = createEntry(session, options);
+    entries.current.set(sessionKey(session), entry);
+    notify();
+    return entry.ready;
+  }, [notify]);
+
+  const restoreBackground = useCallback(async (session: SessionSummary, options: ConnectOptions) => {
+    // A user-initiated open wins even if startup is still waiting on the host.
+    const key = sessionKey(session);
+    if (entries.current.has(key) || archiving.current.has(key)) return;
+    await openEntry(session, { ...options, exact_session_id: true, focus_on_connect: false });
+  }, [openEntry]);
+
   const connect = useCallback(async (session: SessionSummary, options: ConnectOptions = {}) => {
     const key = sessionKey(session);
     const focus_on_connect = options.focus_on_connect ?? true;
     setStorageError(null);
     selected.current = key;
-    let entry = entries.current.get(key);
+    const entry = entries.current.get(key);
     renderer_ref.current?.selectSession({ ...(entry?.session ?? session), terminal_id: entry?.options.terminal_id ?? options.terminal_id });
     // The root DOM still belongs to the previous session during a new open.
     // Its focus handler would erase that session's selected split. The new
     // attachment handles focus once its terminal is ready.
-    if (entry && focus_on_connect) renderer_ref.current?.focus();
-    notify();
     if (entry) {
+      if (focus_on_connect) renderer_ref.current?.focus();
+      notify();
       // Focus follows the latest request, even while waiting for the renderer.
       entry.options = { ...entry.options, focus_on_connect };
       await entry.ready;
@@ -147,21 +162,24 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
       }
       return;
     }
-    entry = createEntry(session, options);
-    entries.current.set(key, entry);
-    notify();
-    await entry.ready;
-  }, [notify]);
+    await openEntry(session, options);
+  }, [notify, openEntry]);
 
-  const closeSession = useCallback(async (session: SessionSummary) => {
-    const key = sessionKey(session);
+  const removeEntry = useCallback((key: string) => {
     const entry = entries.current.get(key);
     entries.current.delete(key);
+    // A tab can close before its controller has mounted to settle ready.
+    entry?.publish();
     if (selected.current === key) selected.current = null;
+    return entry;
+  }, []);
+
+  const closeSession = useCallback(async (session: SessionSummary) => {
+    const entry = removeEntry(sessionKey(session));
     notify();
     await entry?.actions?.detach();
     renderer_ref.current?.retainSessions(new Set(entries.current.keys()));
-  }, [notify]);
+  }, [notify, removeEntry]);
 
   const closeAndArchive = useCallback(async (session: SessionSummary, reason: string, remove = false) => {
     try {
@@ -230,6 +248,7 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
     session_keys,
     selected_session_key: selected.current,
     selectExisting,
+    restoreBackground,
     replacePrimary,
     connect,
     reconnect: (options) => reconnectEntry(activeEntry(), options),
@@ -246,17 +265,13 @@ export function useSessionAttachments(renderer: XtermRenderer | null, on_live_ou
     resetAfterDaemonRestart: () => {
       for (const [key, entry] of entries.current) {
         if (entry.session.target.kind !== "local") continue;
-        entry.actions?.resetAfterDaemonRestart();
-        entries.current.delete(key);
-        if (selected.current === key) selected.current = null;
+        removeEntry(key)?.actions?.resetAfterDaemonRestart();
       }
       notify();
     },
     forgetRestartedSessions: (keys) => {
       for (const key of keys) {
-        entries.current.get(key)?.actions?.resetAfterDaemonRestart();
-        entries.current.delete(key);
-        if (selected.current === key) selected.current = null;
+        removeEntry(key)?.actions?.resetAfterDaemonRestart();
       }
       notify();
     },

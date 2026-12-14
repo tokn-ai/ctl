@@ -157,7 +157,7 @@ impl RegistryCheckpoint {
       journal_capacity_bytes: manager.inner.journal_capacity_bytes,
       checkpoint_interval_bytes: manager.inner.checkpoint_interval_bytes,
       ever_had_session: manager.ever_had_session(),
-      next_automatic_name: registry.next_automatic_name,
+      next_automatic_name: Some(registry.next_automatic_name),
       terminals,
       sessions,
       managed: runs,
@@ -416,12 +416,7 @@ impl RegistryCheckpoint {
       return Err(Busy("restoration requires an empty manager"));
     }
     *run_table = restored_managed;
-    *registry = SessionRegistry {
-      terminals,
-      sessions,
-      pending_names: HashSet::new(),
-      next_automatic_name: self.next_automatic_name,
-    };
+    *registry = SessionRegistry::new(sessions, terminals, self.next_automatic_name);
     for id in registry.sessions.keys() {
       registry.publish_view(id);
     }
@@ -774,6 +769,20 @@ mod tests {
       saved.validate(),
       Err(Invalid("invalid running managed terminal"))
     ));
+  }
+
+  #[test]
+  fn automatic_names_resume_after_handoff_without_a_counter() {
+    let manager = SessionManager::new(PathBuf::new(), 4096, 1024);
+    let mut saved = RegistryCheckpoint::capture(&manager).unwrap();
+    saved.next_automatic_name = None;
+    let restored = saved.new_manager(PathBuf::new()).unwrap();
+    saved
+      .install(&restored, HashMap::new(), &HashSet::new())
+      .unwrap();
+
+    let _pending = restored.reserve_name(Some("session-1".into())).unwrap();
+    assert_eq!(restored.reserve_name(None).unwrap().name(), "session-2");
   }
 
   #[test]

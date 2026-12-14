@@ -3627,8 +3627,7 @@ fn session_manager_error_code(error: &SessionManagerError) -> ErrorCode {
     SessionManagerError::Pty(_)
     | SessionManagerError::Spawn(_)
     | SessionManagerError::ReaderThread(_)
-    | SessionManagerError::WaiterThread(_)
-    | SessionManagerError::AutomaticNameExhausted => ErrorCode::Internal,
+    | SessionManagerError::WaiterThread(_) => ErrorCode::Internal,
   }
 }
 

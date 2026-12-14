@@ -30,7 +30,6 @@ impl Failure for SessionManagerError {
       Self::InvalidName { .. } => ("session_name_invalid", Level::Warn),
       Self::AlreadyExists { .. } => ("session_exists", Level::Warn),
       Self::NotFound { .. } => ("session_not_found", Level::Warn),
-      Self::AutomaticNameExhausted => ("session_names_exhausted", Level::Error),
       Self::Pty(_) => ("pty_failed", Level::Error),
       Self::Spawn(_) => ("pane_spawn_failed", Level::Error),
       #[cfg(unix)]

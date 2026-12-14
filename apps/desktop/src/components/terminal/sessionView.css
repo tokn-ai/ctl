@@ -20,8 +20,8 @@
 .view-pane .terminal-scroll-region { padding: 0; overflow: hidden; }
 .view-controls { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 
-/* Shade behind the rows so application colors, cursor and selection stay
-   intact. A small divider cue still works when every cell has its own fill. */
+/* Shade behind the rows so application colors and the cursor stay intact.
+   A small divider cue still works when every cell has its own fill. */
 .view-panes[data-split] { overflow: clip; }
 .view-viewport:has(> .view-panes[data-split]),
 .view-panes[data-split] > .view-pane[data-active="false"]:not([hidden]) .xterm-screen {
@@ -40,6 +40,17 @@
 }
 @media (forced-colors: active) {
   .view-panes[data-split] > .view-pane[data-active="true"] { outline-color: Highlight; }
+}
+
+/* Follow pane focus even when the footer has keyboard focus. xterm 6 paints
+   blank cells on the selection layer and gives selected text an inline fill.
+   Selection is the only top-layer decoration we use. */
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  .view-panes[data-split] > .view-pane[data-active="false"]:not([hidden]) .xterm-selection > div,
+  .view-panes[data-split] > .view-pane[data-active="false"]:not([hidden])
+  .xterm-screen:has(> .xterm-selection > div) > .xterm-rows .xterm-decoration-top {
+    background-color: #41464d !important;
+  }
 }
 
 /* Keep selections and overlays at full contrast. Disconnected terminals

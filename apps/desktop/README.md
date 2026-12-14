@@ -868,7 +868,9 @@ default prefix, press **Ctrl+B** then **V** for right or **S** for below.
 Press **?** after the prefix to see every assigned key. Press a listed key
 to run it, **?** again for the short hints, or **Esc** to cancel.
 
-The focused pane keeps its usual background. Other panes have a darker
+The focused pane keeps its usual background. Its selection stays blue while
+you use **Pane actions**. Selections in other panes turn gray and remain
+available when you return. Other panes have a darker
 background where the application leaves cells uncolored. To soften their
 text too, turn on **Layout → Dim text in inactive panes**. Increased
 contrast uses a brighter divider cue and keeps each pane at full brightness.

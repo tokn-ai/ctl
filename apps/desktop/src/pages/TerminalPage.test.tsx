@@ -1056,7 +1056,11 @@ describe("workspace-backed terminal page", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Enter Focus Mode" }));
     const status = within(screen.getByLabelText("Workspace status"));
-    fireEvent.click(status.getByRole("button", { name: "Switch tab" }));
+    act(() => attachment.on_live_output!(sessionKey({ target: { kind: "local" }, session_id: "first" })));
+    const switcher = status.getByRole("button", { name: "Switch tab" });
+    expect(switcher.getAttribute("aria-description")).toBe("1 tab with unseen output");
+    expect(switcher.textContent).toBe("");
+    fireEvent.click(switcher);
     const picker = within(await screen.findByRole("dialog", { name: "Switch tab" }));
     const task = picker.getByRole("option", { name: /^Saved task / });
     expect(task.getAttribute("aria-description")).toBe("Pinned tab");
@@ -2090,16 +2094,16 @@ describe("workspace-backed terminal page", () => {
       attachment.on_live_output!(background_key);
     });
     expect(screen.getByRole("tab", { selected: true })).toBe(task);
-    expect(button.textContent).toBe("2");
+    expect(button.getAttribute("aria-description")).toBe("2 tabs with unseen output");
     fireEvent.keyDown(window, { code: "F2", altKey: true });
     await screen.findByRole("tab", { name: "background on unused", selected: true });
     expect(attachment.selectExisting).toHaveBeenCalledWith(background_key);
-    expect(button.textContent).toBe("1");
+    expect(button.getAttribute("aria-description")).toBe("1 tab with unseen output");
 
     nativeCommand(COMMAND_IDS.nextUnseenTab);
     const saved = await screen.findByRole("tab", { name: "remembered on test", selected: true });
     await waitFor(() => expect(document.activeElement).toBe(saved));
-    expect(button.textContent).toBe("");
+    expect(button.hasAttribute("aria-description")).toBe(false);
     nativeCommand(COMMAND_IDS.nextUnseenTab);
     expect(screen.getByRole("tab", { selected: true })).toBe(saved);
     expectNoSshActivation();

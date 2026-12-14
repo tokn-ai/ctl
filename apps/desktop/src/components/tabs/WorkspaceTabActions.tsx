@@ -15,7 +15,7 @@ export interface WorkspaceTabActionsProps {
 export function WorkspaceTabActions({
   palette_shortcut_label, switch_tab_shortcut_label, can_switch_tab, unseen_output_keys, execute_command,
 }: WorkspaceTabActionsProps) {
-  const { t, intl } = useLocale();
+  const { t } = useLocale();
   const switch_tab_label = t("tabs.switcher_title");
   const switch_hint = switch_tab_shortcut_label
     ? t("tabs.switcher_shortcut", { title: switch_tab_label, shortcut: switch_tab_shortcut_label })
@@ -26,7 +26,7 @@ export function WorkspaceTabActions({
   return <>
     <button
       type="button"
-      className="terminal-tab-new terminal-tab-switch"
+      className="terminal-tab-new"
       aria-label={switch_tab_label}
       aria-description={activity}
       title={activity ? `${switch_hint}\n${activity}` : switch_hint}
@@ -35,9 +35,6 @@ export function WorkspaceTabActions({
       onClick={() => execute_command(COMMAND_IDS.switchTab)}
     >
       <Icon name="search" />
-      {unseen > 0 && (
-        <span className="terminal-tab-count" aria-hidden="true">{unseen > 9 ? "9+" : intl.formatNumber(unseen)}</span>
-      )}
     </button>
     <button
       type="button"

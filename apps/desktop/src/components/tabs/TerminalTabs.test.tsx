@@ -692,7 +692,7 @@ describe("workspace tab group actions", () => {
   });
 });
 
-it("marks unseen output on the exact shell and task tabs without announcing it live", () => {
+it("marks unseen shell and task tabs while keeping the tab switcher icon free of numbers", () => {
   const local = session("shell");
   const remote: SessionSummary = {
     ...local,
@@ -724,7 +724,7 @@ it("marks unseen output on the exact shell and task tabs without announcing it l
 
   const mounted = render(strip(new Set([sessionKey(remote), workspaceTabKey(task)])));
   const button = screen.getByRole("button", { name: "Switch tab" });
-  expect(button.textContent).toBe("2");
+  expect(button.textContent).toBe("");
   expect(button.getAttribute("aria-description")).toBe("2 tabs with unseen output");
   expect(button.title).toBe("Switch tab (Ctrl+Shift+O)\n2 tabs with unseen output");
   const local_tab = screen.getByRole("tab", { name: "shell on local", selected: true });
@@ -740,11 +740,11 @@ it("marks unseen output on the exact shell and task tabs without announcing it l
   expect(screen.getByRole("status").textContent).toBe("");
 
   mounted.rerender(strip(new Set([workspaceTabKey(task)])));
-  expect(button.textContent).toBe("1");
+  expect(button.textContent).toBe("");
   expect(button.getAttribute("aria-description")).toBe("1 tab with unseen output");
 
   mounted.rerender(strip(new Set(Array.from({ length: 27 }, (_, i) => String(i)))));
-  expect(button.textContent).toBe("9+");
+  expect(button.textContent).toBe("");
   expect(button.getAttribute("aria-description")).toBe("27 tabs with unseen output");
   expect(button.title).toContain("27 tabs with unseen output");
 

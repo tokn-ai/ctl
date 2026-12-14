@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { useAttachment } from "../../features/attachment/useAttachment";
 import { resizeControlHint, useResizeControl } from "../../features/attachment/useResizeControl";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
-import { formatKeybinding } from "../../features/commands/keybindings";
+import { keybindingText } from "../../features/commands/keybindings";
 import { resizeSessionPane, setSessionViewZoom, subscribeSessionViews } from "../../features/attachment/componentActions";
 import { useAttachmentNotifications } from "../../features/notifications/useAttachmentNotifications";
 import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
@@ -933,7 +933,7 @@ export function SessionViewSurface({
   const edit_keys = paneEditShortcuts(prefix_settings);
   function paneShortcut(action: string) {
     const direct = prefix_settings?.bindings.get(action);
-    if (prefix_settings && direct) return formatKeybinding(direct, prefix_settings.platform);
+    if (prefix_settings && direct) return keybindingText(direct, prefix_settings.platform);
     const shortcut = prefix_map.stroke && prefix_map.bindings.get(action);
     return shortcut ? `${prefix_map.label} ${shortcut}` : undefined;
   }

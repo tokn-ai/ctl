@@ -37,6 +37,13 @@ it.each([
   expect(draft.document).toBeUndefined();
 });
 
+it("keeps arrow names in the editor while previewing symbols for direct and prefix keys", () => {
+  const direct = previewShortcut(EMPTY_KEYBINDINGS, COMMAND_IDS.latestOutput, null, "macos", []);
+  expect(direct).toMatchObject({ value: "Primary+ArrowDown", label: "⌘↓" });
+  const prefix = previewShortcut(EMPTY_KEYBINDINGS, "prefix.pane.resize_left", null, "macos", []);
+  expect(prefix).toMatchObject({ value: "Ctrl+Left", label: "Ctrl+←" });
+});
+
 it("distinguishes a disabled prefix action from its reset, keeping unrelated bindings", () => {
   const prefix = { key: "Ctrl+A", bindings: [{ command_id: "pane.split_right", key: "%" }] };
   const document = { ...EMPTY_KEYBINDINGS, prefix };

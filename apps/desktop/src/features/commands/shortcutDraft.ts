@@ -1,7 +1,7 @@
 import { localizedErrorText } from "../../lib/errors";
 import type { KeybindingsDocument } from "../../lib/types";
 import { message, type DisplayText } from "../i18n/messages";
-import { formatKeybinding } from "./keybindings";
+import { formatKeybinding, shortcutHint } from "./keybindings";
 import { editableKeybinding, parseKeybinding, resolveKeymap } from "./keymap";
 import { DEFAULT_PREFIX, resolvePrefix } from "./prefixKeymap";
 import type { ShortcutPlatform } from "./types";
@@ -55,7 +55,7 @@ export function previewShortcut(
     const prefix = resolvePrefix(next, bindings, platform);
     if (id.startsWith("prefix.")) {
       const key = id === "prefix.key" ? prefix.label : prefix.bindings.get(id.slice("prefix.".length));
-      return { document: next, value: draft ?? key ?? "", label: key ?? undefined };
+      return { document: next, value: draft ?? key ?? "", label: key ? shortcutHint(key) : undefined };
     }
     const binding = bindings.get(id);
     const displaced = choices.find((choice) => choice.bound && choice.id !== id && (

@@ -31,6 +31,23 @@ describe("shortcut search", () => {
     expect(matches(query)).toEqual(["tab.select_1"]);
   });
 
+  it("matches named directions and arrow symbols while keeping modifier combinations distinct", () => {
+    const arrows = [
+      { id: "latest", title: "Return to latest", detail: "⌘↓" },
+      { id: "scroll", title: "Scroll output", detail: "⌘⇧↓" },
+      { id: "page", title: "Next page", detail: "⌘PageDown" },
+      { id: "focus", title: "Focus pane", detail: "Ctrl+←" },
+      { id: "resize", title: "Resize pane", detail: "Alt+Right" },
+    ];
+    const find = (query: string) => searchShortcuts(arrows, query, "en").map(({ id }) => id);
+    for (const query of ["cmd+ArrowDown", "command down", "⌘↓"]) expect(find(query)).toEqual(["latest"]);
+    for (const query of ["ArrowDown", "down", "↓"]) expect(find(query)).toEqual(["latest", "scroll"]);
+    expect(find("ctrl+left")).toEqual(["focus"]);
+    expect(find("option+→")).toEqual(["resize"]);
+    expect(find("ctrl+down")).toEqual([]);
+    expect(find("PageDown")).toEqual(["page"]);
+  });
+
   it("matches modifier aliases without taking a key from the action name", () => {
     expect(matches("command option f")).toEqual(["terminal.focus"]);
     expect(matches("alt+cmd+F")).toEqual(["terminal.focus"]);

@@ -16,7 +16,7 @@ import {
   editableKeybinding,
   resolveKeymap,
 } from "../../features/commands/keymap";
-import { formatKeybinding } from "../../features/commands/keybindings";
+import { formatKeybinding, shortcutHint } from "../../features/commands/keybindings";
 import { searchShortcuts } from "../../features/commands/shortcutSearch";
 import { localizedErrorText } from "../../lib/errors";
 import { useLocale } from "../../features/i18n/LocaleContext";
@@ -65,12 +65,15 @@ export function KeybindingsFlow({
     ...actions.filter((item) => item.bound),
     ...actions.filter((item) => !item.bound),
     { id: "prefix.key", title: t("shortcuts.prefix"), detail: prefix.label ?? t("shortcuts.disabled"), bound: !!prefix.label },
-    ...PREFIX_ACTIONS.map((action) => ({
-      id: `prefix.${action.id}`,
-      title: t("shortcuts.prefix_action", { v1: prefixActionTitle(action, locale) }),
-      detail: prefix.bindings.get(action.id) ?? t("shortcuts.unbound"),
-      bound: prefix.bindings.has(action.id),
-    })),
+    ...PREFIX_ACTIONS.map((action) => {
+      const key = prefix.bindings.get(action.id);
+      return {
+        id: `prefix.${action.id}`,
+        title: t("shortcuts.prefix_action", { v1: prefixActionTitle(action, locale) }),
+        detail: key ? shortcutHint(key) : t("shortcuts.unbound"),
+        bound: !!key,
+      };
+    }),
     { id: "preset.ctmux", title: t("shortcuts.ctmux_preset"), detail: t("shortcuts.reset_prefix"), bound: false },
     { id: "preset.tmux", title: t("shortcuts.tmux_preset"), detail: t("shortcuts.reset_prefix"), bound: false },
   ];

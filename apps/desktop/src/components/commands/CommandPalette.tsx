@@ -5,7 +5,7 @@ import {
   nextEnabledIndex,
   searchCommands,
 } from "../../features/commands/commandSearch";
-import { formatKeybinding } from "../../features/commands/keybindings";
+import { ariaKeybinding, formatKeybinding } from "../../features/commands/keybindings";
 import { PointerSelectionIntent } from "../../features/commands/PointerSelectionIntent";
 import { QuickInputFrame } from "./QuickInputFrame";
 import {
@@ -204,6 +204,7 @@ export function CommandPalette({
               role="option"
               aria-selected={selected}
               aria-disabled={!command.enabled}
+              aria-keyshortcuts={command.enabled && command.keybinding ? ariaKeybinding(command.keybinding, platform) : undefined}
               tabIndex={-1}
               key={command.id}
               data-command-id={command.id}

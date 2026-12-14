@@ -1,6 +1,7 @@
 import {
   PREFIX_ACTIONS, prefixActionKey, prefixActionMode, prefixActionTitle, type resolvePrefix,
 } from "../../features/commands/prefixKeymap";
+import { shortcutHint } from "../../features/commands/keybindings";
 import type { PrefixMode } from "../../features/commands/useTerminalPrefix";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import "./TerminalPrefixHints.css";
@@ -22,7 +23,7 @@ const arrow_groups = [
 ] as const;
 
 function Hint({ stroke, label }: { stroke: string; label: string }) {
-  return <span className="prefix-hint"><kbd>{stroke}</kbd> {label}</span>;
+  return <span className="prefix-hint"><kbd aria-label={stroke}>{shortcutHint(stroke)}</kbd> {label}</span>;
 }
 
 export function TerminalPrefixHints({ mode, keymap: { label, bindings }, multiple, navigation_only, exited }: Props) {

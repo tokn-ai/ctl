@@ -1,4 +1,5 @@
 import { useSyncExternalStore, type ReactNode } from "react";
+import { shortcutHint } from "../../features/commands/keybindings";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
@@ -54,7 +55,7 @@ function PaneAction({ icon, label, shortcut, aria_key, hint, disabled, on_click,
     aria-label={label} aria-description={shortcut} aria-keyshortcuts={aria_key}>
     <Icon name={icon} size={15} />
     <span>{label}</span>
-    {shortcut && <kbd>{shortcut}</kbd>}
+    {shortcut && <kbd>{shortcutHint(shortcut)}</kbd>}
   </button>;
 }
 

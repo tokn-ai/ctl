@@ -22,6 +22,17 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   Space: "Space",
 };
 
+const arrow_symbols = new Map([["left", "←"], ["up", "↑"], ["right", "→"], ["down", "↓"]]);
+
+export function arrowKeySymbol(key: string): string | undefined {
+  return arrow_symbols.get(key.toLowerCase().replace(/^arrow/, ""));
+}
+
+/** Only abbreviate the final key. Prefix sequences can include literal Ctrl or Alt. */
+export function shortcutHint(text: string): string {
+  return text.replace(/[^+⌘⌥⇧\s]+$/u, (key) => arrowKeySymbol(key) ?? key);
+}
+
 export function detectShortcutPlatform(): ShortcutPlatform {
   return /Mac|iPhone|iPad/.test(navigator.platform) ? "macos" : "other";
 }
@@ -50,6 +61,14 @@ export function matchesKeybinding(
 }
 
 export function formatKeybinding(
+  keybinding: Keybinding,
+  platform: ShortcutPlatform,
+): string {
+  return shortcutHint(keybindingText(keybinding, platform));
+}
+
+/** Keep names for the settings editor, shortcut identities and spoken descriptions. */
+export function keybindingText(
   keybinding: Keybinding,
   platform: ShortcutPlatform,
 ): string {

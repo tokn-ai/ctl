@@ -1,4 +1,5 @@
 import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
+import { shortcutHint } from "../../features/commands/keybindings";
 import { registerMenuTrigger } from "../../features/commands/commandFocus";
 import { Icon, type IconName } from "./Icon";
 import { DirectoryLabel } from "./DirectoryLabel";
@@ -180,7 +181,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, point, alig
         {(action.separator || action.danger) && <div role="separator" />}
         <button type="button" role={action.checked === undefined ? "menuitem" : "menuitemcheckbox"} tabIndex={-1}
           aria-checked={action.checked} aria-controls={action.controls}
-          aria-label={action.label ?? action.title} aria-description={action.description ?? action.detail ?? action.directory}
+          aria-label={action.label ?? action.title} aria-description={action.description ?? action.detail ?? action.directory ?? (action.disabled ? undefined : action.shortcut_label)}
           aria-keyshortcuts={action.disabled ? undefined : action.shortcut?.aria}
           title={action.tooltip} disabled={action.disabled} data-danger={action.danger || undefined}
           onClick={() => activate(action)}
@@ -191,7 +192,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, point, alig
             {action.detail && <small>{action.detail}</small>}
             {action.directory && <small><DirectoryLabel directory={action.directory} /></small>}
           </span>
-          {!action.disabled && (action.shortcut_label || action.shortcut) && <kbd>{action.shortcut_label ?? action.shortcut?.label}</kbd>}
+          {!action.disabled && (action.shortcut_label || action.shortcut) && <kbd>{action.shortcut_label ? shortcutHint(action.shortcut_label) : action.shortcut?.label}</kbd>}
           {action.count !== undefined && <span className="menu-count" aria-hidden="true">{action.count}</span>}
           {action.checked && <Icon class_name="menu-check" name="check" size={15} />}
         </button>

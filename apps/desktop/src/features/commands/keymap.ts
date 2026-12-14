@@ -8,7 +8,7 @@ import {
   QUICK_INPUT_IDS,
 } from "./commandIds";
 import type { Keybinding, ShortcutPlatform } from "./types";
-import { formatKeybinding } from "./keybindings";
+import { formatKeybinding, keybindingText } from "./keybindings";
 
 export const EMPTY_KEYBINDINGS: KeybindingsDocument = {
   schema_version: 1,
@@ -132,7 +132,7 @@ export function parseKeybinding(text: string): Keybinding | null {
 
 export function editableKeybinding(binding: Keybinding | undefined): string {
   if (!binding) return "";
-  return formatKeybinding(binding, "other").replace(/^Ctrl/, "Primary");
+  return keybindingText(binding, "other").replace(/^Ctrl/, "Primary");
 }
 
 export function resolveKeymap(
@@ -166,7 +166,7 @@ export function resolveKeymap(
       throw new LocalizedError("shortcuts.invalid_for_command", { command: override.command_id });
     if (key) {
       bindings.set(override.command_id, key);
-      assigned.add(formatKeybinding(key, "other"));
+      assigned.add(keybindingText(key, "other"));
     } else bindings.delete(override.command_id);
   }
   // These defaults are suggestions when a user has already assigned their keys.
@@ -183,7 +183,7 @@ export function resolveKeymap(
     ...NUMBERED_TAB_COMMAND_IDS,
   ]) {
     const binding = bindings.get(id);
-    if (binding && !seen.has(id) && assigned.has(formatKeybinding(binding, "other"))) {
+    if (binding && !seen.has(id) && assigned.has(keybindingText(binding, "other"))) {
       bindings.delete(id);
     }
   }
@@ -218,7 +218,7 @@ export function resolveKeymap(
     )
       throw new LocalizedError("shortcuts.reserved_binding", { key: formatKeybinding(binding, platform) });
     // Keep native menu equivalents unambiguous, including dialog redirects.
-    const signature = formatKeybinding(binding, "other");
+    const signature = keybindingText(binding, "other");
     const other = occupied.get(signature);
     if (other)
       throw new LocalizedError("shortcuts.occupied_binding", { key: formatKeybinding(binding, platform), command: other });

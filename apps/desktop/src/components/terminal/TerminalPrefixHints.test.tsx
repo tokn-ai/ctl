@@ -43,9 +43,10 @@ it("respects remapped, reversed and unbound shortcuts without advertising the de
   const view = render(<TerminalPrefixHints mode="prefix" multiple keymap={map} />);
   expect(keys()).toEqual(["%", "Q", "?", "Esc"]);
   view.rerender(<TerminalPrefixHints mode="help" multiple keymap={map} />);
-  expect(keys().slice(0, 9)).toEqual(["%", "H", "Right", "Up", "Down", "Ctrl+Left", "Ctrl+Up", "Ctrl+Down", "Alt+Arrows"]);
+  expect(keys().slice(0, 9)).toEqual(["%", "H", "→", "↑", "↓", "Ctrl+←", "Ctrl+↑", "Ctrl+↓", "Alt+Arrows"]);
   expect(screen.queryByText("Split below")).toBeNull();
   expect(screen.queryByText("Terminate pane…")).toBeNull();
   view.rerender(<TerminalPrefixHints mode="move" multiple keymap={map} />);
-  expect(keys()).toEqual(["Left", "Right", "Down", "Up"]);
+  expect(keys()).toEqual(["←", "→", "↓", "↑"]);
+  expect(screen.getByText("↓").getAttribute("aria-label")).toBe("Down");
 });

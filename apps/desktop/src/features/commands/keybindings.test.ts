@@ -3,6 +3,7 @@ import {
   ariaKeybinding,
   formatKeybinding,
   matchesKeybinding,
+  shortcutHint,
 } from "./keybindings";
 import type { Keybinding } from "./types";
 
@@ -61,6 +62,20 @@ describe("command keybindings", () => {
         "other",
       ),
     ).toBe(false);
+  });
+
+  it.each([["Left", "←"], ["Right", "→"], ["Up", "↑"], ["Down", "↓"]])("abbreviates %s only for display", (direction, symbol) => {
+    const binding = { code: `Arrow${direction}`, primary: true };
+    expect(formatKeybinding(binding, "macos")).toBe(`⌘${symbol}`);
+    expect(formatKeybinding({ ...binding, alt: true }, "other")).toBe(`Ctrl+Alt+${symbol}`);
+    expect(ariaKeybinding(binding, "macos")).toBe(`Meta+Arrow${direction}`);
+    expect(ariaKeybinding(binding, "other")).toBe(`Control+Arrow${direction}`);
+    expect(shortcutHint(`Ctrl+B Alt+${direction}`)).toBe(`Ctrl+B Alt+${symbol}`);
+    expect(shortcutHint(`Ctrl+B ${direction.toLowerCase()}`)).toBe(`Ctrl+B ${symbol}`);
+  });
+
+  it.each(["Alt+Arrows", "PageUp", "Ctrl+PageDown", "Ctrl+B %", "Ctrl+Shift+]"])("keeps %s intact", (text) => {
+    expect(shortcutHint(text)).toBe(text);
   });
 
   it("formats punctuation keys", () => {

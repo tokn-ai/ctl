@@ -1,5 +1,5 @@
 import { LocalizedError } from "../i18n/messages";
-import { formatKeybinding } from "./keybindings";
+import { keybindingText } from "./keybindings";
 import { editableKeybinding, parseKeybinding } from "./keymap";
 import { prefixActionKey, prefixEventKey, prefixStroke } from "./prefixKeymap";
 import type { ShortcutPlatform } from "./types";
@@ -27,7 +27,7 @@ export function recordedShortcut(
   const { code, altKey: alt, shiftKey: shift } = event;
   if (id === "prefix.key") {
     // The terminal prefix uses literal Ctrl on every platform.
-    const label = formatKeybinding({ code, primary: event.ctrlKey, alt, shift }, "other");
+    const label = keybindingText({ code, primary: event.ctrlKey, alt, shift }, "other");
     if (event.metaKey || prefixStroke(label).code !== code)
       throw new LocalizedError("shortcuts.invalid_prefix");
     return label;

@@ -1,3 +1,5 @@
+import { arrowKeySymbol } from "./keybindings";
+
 const modifierSymbols = new Map([
   ["cmd", "⌘"], ["command", "⌘"],
   ["ctrl", "⌃"], ["control", "⌃"],
@@ -10,7 +12,7 @@ function shortcutParts(text: string): string[] {
   return text.replace(/[⌘⌃⌥⇧]/g, " $& ")
     .split(/[+\s]+/)
     .filter(Boolean)
-    .map((part) => modifierSymbols.get(part) ?? part)
+    .map((part) => modifierSymbols.get(part) ?? arrowKeySymbol(part) ?? part)
     .sort();
 }
 
@@ -27,20 +29,22 @@ export function searchShortcuts<T extends { id: string; title: string; detail: s
   const containsWords = (field: string) => words.every((word) => field.includes(word));
   const keys = shortcutParts(text);
   const modifiers = keys.filter((key) => /^[⌘⌃⌥⇧]$/.test(key));
+  const direction = keys.length === 1 && /^[←↑→↓]$/.test(keys[0]);
   function score(choice: T): number {
     const title = normalize(choice.title);
     const detail = normalize(choice.detail);
     const id = normalize(choice.id);
     if (title === text || detail === text || id === text) return 4;
-    if (modifiers.length) {
+    if (modifiers.length || direction) {
       const parts = shortcutParts(detail);
       if (parts.length === keys.length && keys.every((key, index) => key === parts[index])) return 4;
-      if (keys.length === modifiers.length && keys.every((key) => parts.includes(key))) return 2;
+      if ((direction || keys.length === modifiers.length) && keys.every((key) => parts.includes(key))) return 2;
     }
     if (title.startsWith(text)) return 3;
     if (containsWords(title)) return 2;
     // Keep a position in the title separate from digits in a remapped shortcut.
-    if (containsWords(id) || (!modifiers.length && containsWords(detail))) return 1;
+    // A direction names a whole key. "Down" should not match PageDown.
+    if (containsWords(id) || (!modifiers.length && !direction && containsWords(detail))) return 1;
     return 0;
   }
 

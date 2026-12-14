@@ -17,6 +17,7 @@ const stroke = {
 
 describe("recorded shortcuts", () => {
   it.each([
+    ["macos", { code: "ArrowDown", key: "ArrowDown", metaKey: true }, "Primary+ArrowDown"],
     ["macos", { metaKey: true, altKey: true, shiftKey: true }, "Primary+Alt+Shift+B"],
     ["other", { code: "Digit1", key: "!", ctrlKey: true, shiftKey: true }, "Primary+Shift+1"],
     ["macos", { code: "KeyQ", key: "a", metaKey: true }, "Primary+Q"],

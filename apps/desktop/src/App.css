@@ -690,6 +690,26 @@ button:disabled {
   border-color: #8b4545;
 }
 
+/* Enter follows focus even when a pointer opened the confirmation. */
+.quick-input-confirm button {
+  min-height: 32px;
+  padding-inline: 12px;
+  border-radius: 5px;
+}
+
+.quick-input-confirm button:enabled:is(:hover, :focus) {
+  background-color: var(--surface-3);
+}
+
+.quick-input-confirm button:focus {
+  outline: 2px solid var(--muted);
+  outline-offset: 2px;
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  .quick-input-confirm button:focus { outline-color: Highlight; }
+}
+
 .command-palette-input-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

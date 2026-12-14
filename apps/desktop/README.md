@@ -589,7 +589,9 @@ create the shell. **Current** marks the focused live pane’s folder on that
 host. The label leaves the path field unchanged. A blank field still starts
 the shell in your home directory.
 
-The termination shortcut opens a confirmation with **Cancel** focused.
+Confirmations open with **Cancel** focused. Use **←** and **→** to move
+between the buttons and **Enter** to activate the focused button.
+The termination shortcut also works while the confirmation is open.
 Press the same shortcut again (`Cmd-E` on macOS, `Ctrl-Shift-E` on Windows/Linux)
 or choose **Terminate session** to terminate the session named in the prompt.
 Press `Esc` to cancel. Other commands remain blocked while confirmation is open.

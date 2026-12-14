@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import {
   useCommandEnvironment,
@@ -42,6 +42,41 @@ interface QuickInputProps {
   cancel_label?: string;
   /** Reuse the initiating command's configured shortcut in this confirmation. */
   confirm_command_id?: string;
+}
+
+function ConfirmationActions({ mode, cancel_label, cancel_disabled, cancel, confirm }: {
+  mode: Extract<QuickInputMode, { kind: "confirm" }>;
+  cancel_label: string;
+  cancel_disabled: boolean;
+  cancel(): void;
+  confirm(): void;
+}) {
+  const cancel_button = useRef<HTMLButtonElement>(null);
+  const confirm_button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    // A live host update can disable the action under keyboard focus. Some
+    // webviews drop focus onto the document when a button becomes disabled.
+    if (mode.disabled && (document.activeElement === confirm_button.current || document.activeElement === document.body)) {
+      cancel_button.current?.focus();
+    }
+  }, [mode.disabled]);
+
+  return <div className="quick-input-actions quick-input-confirm" onKeyDown={(event) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const target = event.key === "ArrowLeft" ? cancel_button.current : confirm_button.current;
+    if (target && !target.disabled) target.focus();
+  }}>
+    <button ref={cancel_button} type="button" onClick={cancel} disabled={cancel_disabled} autoFocus>
+      {cancel_label}
+    </button>
+    <button ref={confirm_button} type="button" onClick={confirm} disabled={mode.disabled}
+      className={mode.destructive ? "quick-input-danger" : undefined}>
+      {mode.confirm_label}
+    </button>
+  </div>;
 }
 
 /** Remount with a step key so secrets and drafts never leak between prompts. */
@@ -189,28 +224,8 @@ export function QuickInput({
           )} />
         </div>
       ) : null}
-      {mode.kind === "confirm" ? (
-        <div className="quick-input-actions">
-          <button
-            type="button"
-            onClick={cancel}
-            disabled={cancel_disabled}
-            autoFocus
-          >
-            {cancel_label}
-          </button>
-          <button
-            type="button"
-            className={
-              mode.destructive ? "quick-input-danger" : "button-primary"
-            }
-            disabled={mode.disabled}
-            onClick={() => submit("confirm")}
-          >
-            {mode.confirm_label}
-          </button>
-        </div>
-      ) : null}
+      {mode.kind === "confirm" && <ConfirmationActions mode={mode} cancel_label={cancel_label}
+        cancel_disabled={cancel_disabled} cancel={cancel} confirm={() => submit("confirm")} />}
       {mode.kind === "progress" ? (
         <div className="quick-input-progress">
           <p className="quick-input-description" role="status">

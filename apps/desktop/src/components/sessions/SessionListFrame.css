@@ -364,6 +364,10 @@
   flex-shrink: 0;
 }
 
+.task-session-row[data-compact] .session-details {
+  text-transform: capitalize;
+}
+
 @container session-summary (max-width: 170px) {
   .session-activity { display: none; }
 }

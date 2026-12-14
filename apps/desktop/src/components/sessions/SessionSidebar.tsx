@@ -144,10 +144,11 @@ export function SessionSidebar({
   const [query, setQuery] = useState("");
   const [compact, setCompact] = useState(() => readPreference(compact_key) === "true");
   const filtering = !!query.trim();
+  const compact_rows = compact && !filtering;
   // Share tab disambiguation, but compare all sessions on a host, even
   // those without open tabs. Search needs the full path for highlighting.
   const summaries = useMemo(() => {
-    if (!compact || filtering) return null;
+    if (!compact_rows) return null;
     const rows = sessions.map((session) => {
       const key = sessionKey(session);
       const shell = shellStates.get(key);
@@ -155,7 +156,7 @@ export function SessionSidebar({
     });
     const labels = tabDirectoryLabels(rows);
     return new Map(rows.map((row, index) => [row.key, { folder: labels[index] }]));
-  }, [compact, filtering, sessions, shellStates]);
+  }, [compact_rows, sessions, shellStates]);
   const { task_sessions: taskSessions, groups: sessionGroups, selection } = useMemo(() => {
     const sidebar = buildSidebarSessions({
       targets, hosts, sessions, interactive_tasks: interactiveTasks, shell_states: shellStates, query, locale,
@@ -260,6 +261,7 @@ export function SessionSidebar({
               task={task}
               name_offset={task_offsets.get(task.definition.name)}
               tab_key={tab_key}
+              compact={compact_rows && !closing}
               closing={closing}
               {...tabProps(tab_key)}
               selected={selectedSessionKey === tab_key}

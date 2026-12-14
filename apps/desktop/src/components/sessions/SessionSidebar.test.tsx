@@ -414,6 +414,55 @@ describe("SessionSidebar", () => {
       expect(toggle().getAttribute("aria-checked")).toBe("true");
     });
 
+    it("keeps a compact task's state, markers and keyboard actions when switching density", async () => {
+      const key = "task:local:task-1";
+      const props = renderHostConnection(undefined, {
+        interactiveTasks: [interactiveTask()], openTabKeys: new Set([key]), pinned_tab_keys: new Set([key]),
+        unseen_output_keys: new Set([key]), onSelectTask: vi.fn(), onCloseTaskTab: vi.fn(),
+      });
+      const row = screen.getByRole("button", { name: "Dev server — interactive task" });
+      const details = () => row.querySelector("small")?.textContent;
+      expect(details()).toBe("Interactive · running");
+      expect(row.querySelector('.task-state-icon.running[aria-hidden="true"]')).toBeTruthy();
+      fireEvent.click(toggle());
+      expect(row.closest("[data-compact]")).toBeTruthy();
+      expect(details()).toBe("running");
+      expect(row.querySelector(".session-pin")).toBeTruthy();
+      expect(row.querySelector(".session-unseen")).toBeTruthy();
+      expect(row.title).toContain("running");
+      expect(row.getAttribute("aria-description")).toContain("running");
+
+      const user = userEvent.setup();
+      row.focus();
+      await user.keyboard("{Shift>}{F10}{/Shift}");
+      expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Close tab" }));
+      await user.keyboard("{Escape}/Dev");
+      expect(row.closest("[data-compact]")).toBeNull();
+      expect(details()).toBe("Interactive · running");
+      await user.keyboard("{Escape}{Escape}");
+      expect(document.activeElement).toBe(row);
+      expect(row.closest("[data-compact]")).toBeTruthy();
+      props.update({ closingTabKeys: new Set([key]) });
+      expect(row.closest("[data-compact]")).toBeNull();
+      expect(details()).toBe("Closing tab…");
+      expect(row.getAttribute("aria-description")).toContain("running");
+      expect(props.onSelectTask).not.toHaveBeenCalled();
+      expect(props.onCloseTaskTab).not.toHaveBeenCalled();
+    });
+
+    it("updates the compact task icon and text together when a run fails", () => {
+      localStorage.setItem(preference, "true");
+      const task = interactiveTask();
+      const props = renderHostConnection(undefined, { interactiveTasks: [task] });
+      const row = screen.getByRole("button", { name: "Dev server — interactive task" });
+      props.update({ interactiveTasks: [{ ...task, active_run: { ...task.active_run!, state: "failed" } }] });
+      expect(row.querySelector(".task-state-icon.failed svg")).toBeTruthy();
+      expect(row.querySelector("small")?.textContent).toBe("failed");
+      expect(row.getAttribute("aria-description")).toContain("failed");
+      expect(row.title).toContain("failed");
+      expect(row.title).not.toContain("running");
+    });
+
     it("keeps the distinct part of each session name visible within its host at both densities", () => {
       renderHostConnection(undefined, {
         sessions: [

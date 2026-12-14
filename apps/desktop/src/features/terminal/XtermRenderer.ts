@@ -74,6 +74,11 @@ interface CachedTerminal {
   terminal_id?: string;
 }
 
+function visibleInPane(element: HTMLElement): boolean {
+  return element.isConnected && !element.closest("[hidden], [inert]") &&
+    element.closest<HTMLElement>(".view-pane")?.style.visibility !== "hidden";
+}
+
 function validDimensions(
   dimensions: ProposedDimensions | null,
 ): dimensions is ProposedDimensions {
@@ -177,6 +182,30 @@ export class XtermRenderer {
   selectAllOutput(): void {
     if (this.active) this.adapters.get(this.active.container)?.selectAll();
   }
+
+  private activeInput() {
+    if (this.disposed || !this.active) return;
+    const terminal = this.adapters.get(this.active.container);
+    const input = terminal?.textarea;
+    if (!terminal || !input || !this.active.container.contains(input) || !visibleInPane(input)) return;
+    return { terminal, input };
+  }
+
+  contextMenuTarget(): { input: HTMLTextAreaElement; mouse_tracking: boolean } | undefined {
+    const target = this.activeInput();
+    if (!target) return;
+    return { input: target.input, mouse_tracking: target.terminal.modes.mouseTrackingMode !== "none" };
+  }
+
+  pasteText(text: string, input: HTMLTextAreaElement): boolean {
+    // Reading the clipboard can outlive focus, a session switch or a history replay.
+    const target = this.activeInput();
+    if (!text || !target || target.input !== input || input.ownerDocument.activeElement !== input ||
+      target.terminal.options.disableStdin) return false;
+    target.terminal.paste(text);
+    return true;
+  }
+
   canCopySelection = (): boolean => this.selection_terminal?.hasSelection() ?? false;
   subscribeSelection = (listener: () => void): (() => void) => {
     if (this.disposed || !this.on_copy_text) return () => undefined;
@@ -818,9 +847,7 @@ export class XtermRenderer {
     terminal.onBinary((data) => {
       if (this.active?.container === container && mount.parentElement === container) this.onInput(encodeTerminalBinary(data));
     });
-    const visible = () => this.active?.container === container && mount.parentElement === container &&
-      mount.isConnected && !mount.closest("[hidden], [inert]") &&
-      mount.closest<HTMLElement>(".view-pane")?.style.visibility !== "hidden";
+    const visible = () => this.active?.container === container && mount.parentElement === container && visibleInPane(mount);
 
     return {
       activate,

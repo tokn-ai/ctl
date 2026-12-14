@@ -245,7 +245,7 @@ export function TerminalSurface({
       if (can_reconnect && !event.repeat) requestReconnect(on_reconnect_interaction);
     }}>
       <div className="terminal-scroll-region">
-        <div ref={containerRef} className="terminal-container"
+        <div ref={containerRef} className="terminal-container" data-read-only={!live || !input_owned || undefined}
           onBlurCapture={() => { if (blocked) setBlocked(null); }}
           onPasteCapture={(event) => {
             // xterm clears selection and scrolls before it calls onInput.

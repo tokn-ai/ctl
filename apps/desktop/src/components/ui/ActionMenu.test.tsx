@@ -1,0 +1,83 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ActionMenu } from "./ActionMenu";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("action menu", () => {
+  beforeEach(() => {
+    vi.stubGlobal("innerWidth", 800);
+    vi.stubGlobal("innerHeight", 600);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(230);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(180);
+  });
+
+  it.each([
+    { x: 120, y: 90, left: 124, top: 94 },
+    { x: 790, y: 90, left: 556, top: 94 },
+    { x: 120, y: 590, left: 124, top: 406 },
+    { x: 790, y: 590, left: 556, top: 406 },
+    { x: 0, y: 0, left: 4, top: 4 },
+  ])("positions a context menu beside client point ($x, $y)", ({ x, y, left, top }) => {
+    const trigger = render(<textarea />).getByRole("textbox");
+    trigger.getBoundingClientRect = () => new DOMRect(400, 300, 8, 16);
+    const close = vi.fn();
+    render(<ActionMenu label="Pane" trigger={trigger} point={{ x, y }} on_close={close}
+      actions={[{ title: "Copy", run: vi.fn() }]} />);
+    const menu = screen.getByRole("menu");
+    expect(menu.style.left).toContain(`clamp(8px, ${left}px,`);
+    expect(menu.style.top).toContain(`clamp(8px, ${top}px,`);
+    fireEvent.keyDown(screen.getByRole("menuitem"), { key: "Escape" });
+    expect(close).toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("still aligns a button menu with the end of its owning row", () => {
+    const trigger = render(<div><button>Actions</button></div>).getByRole("button");
+    const row = trigger.parentElement!;
+    row.getBoundingClientRect = () => new DOMRect(300, 540, 250, 40);
+    render(<ActionMenu label="Row" trigger={trigger} anchor={row} align="end" on_close={vi.fn()}
+      actions={[{ title: "Rename", run: vi.fn() }]} />);
+    const menu = screen.getByRole("menu");
+    expect(menu.style.left).toContain("320px");
+    expect(menu.style.top).toContain("356px");
+  });
+
+  it("keeps display hints separate from active menu shortcuts across live updates", () => {
+    const trigger = render(<textarea />).getByRole("textbox");
+    const split = vi.fn();
+    const copy = vi.fn();
+    const rename = vi.fn();
+    const close = vi.fn();
+    const menu = () => <ActionMenu label="Pane" trigger={trigger} point={{ x: 100, y: 200 }} on_close={close}
+      actions={[
+        { title: "Split", shortcut_label: "Ctrl+B %", run: split },
+        { title: "Copy", shortcut_label: "⌘C", run: copy },
+        { title: "Rename", shortcut: { label: "R", aria: "R", local_key: "r" }, run: rename },
+      ]} />;
+    const { rerender } = render(menu());
+    const [first, second, third] = screen.getAllByRole("menuitem");
+    expect(first.querySelector("kbd")?.textContent).toBe("Ctrl+B %");
+    expect(first.hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(second.querySelector("kbd")?.textContent).toBe("⌘C");
+    expect(second.hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(third.querySelector("kbd")?.textContent).toBe("R");
+    expect(third.getAttribute("aria-keyshortcuts")).toBe("R");
+    expect(fireEvent.keyDown(first, { key: "%" })).toBe(true);
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    rerender(menu());
+    expect(document.activeElement).toBe(second);
+    expect(fireEvent.keyDown(second, { key: "c", metaKey: true })).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    expect(split).not.toHaveBeenCalled();
+    expect(copy).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(second, { key: "r" })).toBe(false);
+    expect(rename).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(trigger);
+  });
+});

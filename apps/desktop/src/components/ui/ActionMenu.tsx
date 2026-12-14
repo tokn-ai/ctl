@@ -17,6 +17,8 @@ export interface MenuAction {
   directory?: string;
   tooltip?: string;
   shortcut?: MenuShortcut;
+  /** Display-only hint for native shortcuts and multi-key sequences. */
+  shortcut_label?: string;
   disabled?: boolean;
   checked?: boolean;
   controls?: string;
@@ -25,6 +27,8 @@ export interface MenuAction {
   run(): void;
 }
 
+type MenuPoint = { x: number; y: number };
+
 type ActionMenuProps = {
   id?: string;
   label: string;
@@ -32,8 +36,10 @@ type ActionMenuProps = {
   trigger: HTMLElement;
   /** Keep the entire owning row visible even if its button occupies just the title line. */
   anchor?: HTMLElement | null;
+  /** Client coordinates of a pointer or caret. The trigger still owns focus. */
+  point?: MenuPoint;
   align?: "start" | "end";
-  initial_focus?: "first" | "last";
+  initial_focus?: "first" | "last" | "menu";
   on_close(): void;
 } & ({ children: ReactNode; actions?: never } | { actions: readonly MenuAction[]; children?: never });
 
@@ -46,14 +52,18 @@ function availableTrigger(trigger: HTMLElement) {
   return trigger.isConnected && availableControl(trigger) && trigger.getAttribute("aria-disabled") !== "true";
 }
 
-function placeMenu(element: HTMLElement, rect: DOMRect, align: "start" | "end") {
+function placeMenu(element: HTMLElement, rect: DOMRect, align: "start" | "end", point?: MenuPoint) {
   const width = element.offsetWidth;
   const height = element.offsetHeight;
   const below = rect.bottom + 4;
   const above = rect.top - height - 4;
   let left = align === "start" ? rect.left : rect.right - width;
   let top = below;
-  if (below + height > window.innerHeight - 8) {
+  if (point) {
+    // Flip before clamping so a menu near an edge stays clear of the cursor.
+    left = point.x + 4 + width <= window.innerWidth - 8 ? point.x + 4 : point.x - width - 4;
+    top = point.y + 4 + height <= window.innerHeight - 8 ? point.y + 4 : point.y - height - 4;
+  } else if (below + height > window.innerHeight - 8) {
     if (above >= 8) {
       top = above;
     } else {
@@ -71,7 +81,7 @@ function placeMenu(element: HTMLElement, rect: DOMRect, align: "start" | "end") 
 }
 
 /** Keep menus on screen, including actions for the last visible row. */
-export function ActionMenu({ id, label, class_name, trigger, anchor, align = "start", initial_focus = "first", on_close, actions, children }: ActionMenuProps) {
+export function ActionMenu({ id, label, class_name, trigger, anchor, point, align = "start", initial_focus = "first", on_close, actions, children }: ActionMenuProps) {
   const menu = useRef<HTMLDivElement>(null);
   function activate(action: MenuAction) {
     on_close();
@@ -84,9 +94,9 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
     const unregister = registerMenuTrigger(element, trigger);
     const owner = anchor ?? trigger;
     const rect = owner.getBoundingClientRect();
-    placeMenu(element, rect, align);
+    placeMenu(element, rect, align, point);
     const items = enabledItems(element);
-    const item = items[initial_focus === "last" ? items.length - 1 : 0];
+    const item = initial_focus === "menu" ? null : items[initial_focus === "last" ? items.length - 1 : 0];
     // Opening from ArrowUp can target the last row of a scrollable group.
     (item ?? element).focus();
 
@@ -124,7 +134,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
       document.removeEventListener("scroll", closeOnScroll, true);
       window.removeEventListener("resize", closeOnLayoutChange);
     };
-  }, [trigger, anchor, align, initial_focus, id, on_close]);
+  }, [trigger, anchor, point?.x, point?.y, align, initial_focus, id, on_close]);
 
   useLayoutEffect(() => {
     if (!availableTrigger(trigger)) return on_close();
@@ -181,7 +191,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
             {action.detail && <small>{action.detail}</small>}
             {action.directory && <small><DirectoryLabel directory={action.directory} /></small>}
           </span>
-          {action.shortcut && !action.disabled && <kbd>{action.shortcut.label}</kbd>}
+          {!action.disabled && (action.shortcut_label || action.shortcut) && <kbd>{action.shortcut_label ?? action.shortcut?.label}</kbd>}
           {action.count !== undefined && <span className="menu-count" aria-hidden="true">{action.count}</span>}
           {action.checked && <Icon class_name="menu-check" name="check" size={15} />}
         </button>

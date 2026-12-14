@@ -53,6 +53,14 @@
   }
 }
 
+.action-menu.action-list.terminal-context-menu {
+  width: min(264px, calc(100vw - 16px));
+}
+
+.terminal-context-menu.from-pointer:focus {
+  outline: none;
+}
+
 /* Keep selections and overlays at full contrast. Disconnected terminals
    already have a separate treatment for their retained screen. */
 .view-panes[data-dim-inactive="true"] > .view-pane[data-active="false"]:not([hidden])

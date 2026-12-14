@@ -34,6 +34,7 @@ import { PaneTerminationDialog, type PaneTerminationControl } from "./PaneTermin
 import { Icon } from "../ui/Icon";
 import { focusMovedFrom } from "../ui/controlFocus";
 import { TerminalSurface } from "./TerminalSurface";
+import { useTerminalContextMenu } from "./TerminalContextMenu";
 import { suppressPaneKeyRepeats } from "./paneKeyRelease";
 import { TerminalFind } from "./TerminalFind";
 import { PaneOverlays } from "./PaneOverlays";
@@ -941,9 +942,29 @@ export function SessionViewSurface({
     const shortcut = prefix_map.stroke && prefix_map.bindings.get(action);
     return shortcut ? `${prefix_map.label} ${shortcut}` : undefined;
   }
+  const output = input_enabled ? visible_renderer : undefined;
+  function selectAllOutput() {
+    if (!output) return;
+    if (active_find) {
+      find.close();
+      output.clearFind();
+    }
+    output.selectAllOutput();
+    schedulePaneFocus();
+  }
+  const splitPane = (axis: "horizontal" | "vertical") => void split_focused.current(axis);
+  const showLatest = can_jump ? () => jump_latest.current() : undefined;
+  const context_menu = useTerminalContextMenu({
+    session_key: key, view_id: current_view?.view_id, terminal_id: focused,
+    enabled: !!key && selected_key === key && pane_visible && input_enabled && !input_blocked && !takeover_id,
+    renderer: output, resolve: paneRenderer,
+    writable: input_ready && !focused_ended && !!lease?.owned && lease.request?.status !== "pending",
+    shortcut: paneShortcut, on_select_all: selectAllOutput, on_latest: showLatest,
+    on_split: can_split && layout_ready ? splitPane : undefined,
+    on_paste_error: () => notifyActionFailure(message("terminal.paste_hint"), "terminal.paste_failed"),
+  });
   function controls(terminal_id: string, state?: ShellStateSummary | null, input_control?: ReactNode) {
     const index = ordered.findIndex((pane) => pane.terminal_id === terminal_id);
-    const output = input_enabled ? visible_renderer : undefined;
     return <PaneActions key={terminal_id}
       position={view && layout_ready && ordered.length > 1 && index >= 0
         ? { layout: view.layout, terminal_id, index: index + 1, count: ordered.length } : undefined}
@@ -956,22 +977,15 @@ export function SessionViewSurface({
       can_zoom={can_zoom} can_find={can_find} can_change={can_split}
       on_find={() => open_find.current()}
       copy_source={output}
-      on_select_all={output ? () => {
-        if (active_find) {
-          find.close();
-          output.clearFind();
-        }
-        output.selectAllOutput();
-        schedulePaneFocus();
-      } : undefined}
-      on_latest={can_jump ? () => jump_latest.current() : undefined}
+      on_select_all={output ? selectAllOutput : undefined}
+      on_latest={showLatest}
       on_resume={() => schedulePaneFocus()}
       on_take_resize={can_take_resize && key ? () => {
         schedulePaneFocus(terminal_id);
         on_command(COMMAND_IDS.toggleResizeControl, { session_key: key, acquire_resize_control: true });
       } : undefined}
       on_zoom={() => void toggle_zoom.current()}
-      on_split={(axis) => void split_focused.current(axis)}
+      on_split={splitPane}
       on_promote={moveToNewSession}
       on_terminate={requestTermination}
     />;
@@ -998,6 +1012,7 @@ export function SessionViewSurface({
     if (!(event.relatedTarget instanceof Element) || !event.currentTarget.contains(event.relatedTarget) || !event.relatedTarget.closest(".terminal-container")) prefix.cancel();
   }}>
     {picker}
+    {context_menu.menu}
     {pane_termination && pending && valid_target && session && view && <PaneTerminationDialog
       target={pending} session={session} view={view}
       pane_number={ordered.findIndex((pane) => pane.terminal_id === pending.terminal_id) + 1}
@@ -1024,7 +1039,7 @@ export function SessionViewSurface({
         can_begin={() => !busy_ref.current}
         on_busy={(next) => { busy_ref.current = next; setBusy(next); if (next) { ++sequence.current; prefix.cancel(); } }}
         on_error={(message) => { if (message) notifyActionFailure(message, "pane.resize_failed"); }} on_confirm={(next) => { ++sequence.current; storeView(next); }} />
-      <div className="view-pane" hidden={primary_hidden} data-active={focused === primary_id} tabIndex={-1} ref={(element) => {
+      <div className="view-pane" {...context_menu.handlers(primary_id)} hidden={primary_hidden} data-active={focused === primary_id} tabIndex={-1} ref={(element) => {
         primary_element.current = element;
         paneRef(primary_id)(element);
       }} onFocusCapture={() => setFocusedId(primary_id ?? null)} style={paneStyle(primary_rect)}>
@@ -1039,7 +1054,7 @@ export function SessionViewSurface({
         return cached.view.panes.filter((pane) => pane.terminal_id !== owner_primary && (!visible || pane.terminal_id !== takeover_id)).map((pane) => {
           const terminal = cached.view.terminals.find((candidate) => candidate.terminal_id === pane.terminal_id)!;
           const rect = paneRect(pane);
-          return <div className="view-pane" hidden={!visible} data-active={visible && focused === pane.terminal_id} key={paneKey(owner_key, pane.terminal_id)} tabIndex={-1} ref={visible ? paneRef(pane.terminal_id) : undefined} onFocusCapture={() => setFocusedId(pane.terminal_id)} style={paneStyle(rect)}>
+          return <div className="view-pane" {...(visible && context_menu.handlers(pane.terminal_id))} hidden={!visible} data-active={visible && focused === pane.terminal_id} key={paneKey(owner_key, pane.terminal_id)} tabIndex={-1} ref={visible ? paneRef(pane.terminal_id) : undefined} onFocusCapture={() => setFocusedId(pane.terminal_id)} style={paneStyle(rect)}>
             <AdditionalTerminal
               visible={visible}
               fitted_size={visible ? surface.fitted_size : undefined}

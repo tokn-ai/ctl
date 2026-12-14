@@ -481,6 +481,89 @@ describe("terminal links", () => {
   });
 });
 
+describe("terminal context menu", () => {
+  it("reports the active input and current mouse mode without disturbing a selection", async () => {
+    await renderer.write(encoder.encode("selected"), "1", "0");
+    const terminal = activeTerminal();
+    terminal.select(0, 0, 8);
+    expect(renderer.contextMenuTarget()?.input).toBe(terminal.textarea);
+    expect(renderer.contextMenuTarget()?.mouse_tracking).toBe(false);
+    expect(terminal.getSelection()).toBe("selected");
+    await renderer.write(encoder.encode("\u001b[?1002h"), "2", "1");
+    expect(renderer.contextMenuTarget()?.mouse_tracking).toBe(true);
+    await renderer.write(encoder.encode("\u001b[?1002l"), "3", "2");
+    expect(renderer.contextMenuTarget()?.mouse_tracking).toBe(false);
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("lets xterm normalize newlines and honor bracketed paste mode", async () => {
+    const input = renderer.contextMenuTarget()!.input;
+    renderer.focus();
+    expect(renderer.pasteText("one\ntwo\r\n", input)).toBe(true);
+    await renderer.write(encoder.encode("\u001b[?2004h"), "1", "0");
+    expect(renderer.pasteText("three\n四", input)).toBe(true);
+    expect(on_input.mock.calls.map(([data]) => new TextDecoder().decode(data))).toEqual([
+      "one\rtwo\r", "\u001b[200~three\r四\u001b[201~",
+    ]);
+  });
+
+  it("keeps a cached tab's mouse mode and pending paste out of the newly focused tab", async () => {
+    const session: SessionSummary = { target: { kind: "local" }, session_id: "one", name: "one",
+      status: "running", terminal_size: size, next_sequence: "0" };
+    renderer.selectSession(session);
+    await renderer.write(encoder.encode("\u001b[?1003h"), "1", "0");
+    renderer.focus();
+    const input = renderer.contextMenuTarget()!.input;
+    renderer.selectSession({ ...session, session_id: "two", name: "two" });
+    renderer.focus();
+    expect(input.isConnected).toBe(true);
+    expect(renderer.contextMenuTarget()?.input).toBe(document.activeElement);
+    expect(renderer.contextMenuTarget()?.mouse_tracking).toBe(false);
+    expect(renderer.pasteText("stale", input)).toBe(false);
+    expect(on_input).not.toHaveBeenCalled();
+    renderer.selectSession(session);
+    expect(renderer.contextMenuTarget()?.input).toBe(input);
+    expect(renderer.contextMenuTarget()?.mouse_tracking).toBe(true);
+  });
+
+  it("rejects a stale paste when history replay replaces the focused input", async () => {
+    const payload = encoder.encode("live");
+    const input_prefix = new Uint8Array();
+    await renderer.restoreCheckpoint(size, [], payload, input_prefix, "0", "snapshot");
+    renderer.focus();
+    const input = renderer.contextMenuTarget()!.input;
+    const pending = renderer.syncHistory({
+      terminal_size: size, rows: [{ text: "history", wrapped: false }],
+      payload, input_prefix, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "128",
+    });
+    expect(renderer.contextMenuTarget()?.input).toBe(input);
+    expect(await pending).toBe(true);
+    const replacement = renderer.contextMenuTarget()!.input;
+    expect(replacement).not.toBe(input);
+    expect(document.activeElement).toBe(replacement);
+    expect(renderer.pasteText("stale", input)).toBe(false);
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("declines empty input and paste into unfocused, disabled, hidden or disposed terminals", () => {
+    const input = renderer.contextMenuTarget()!.input;
+    expect(renderer.pasteText("unfocused", input)).toBe(false);
+    renderer.focus();
+    expect(renderer.pasteText("", input)).toBe(false);
+    activeTerminal().options.disableStdin = true;
+    expect(renderer.pasteText("disabled", input)).toBe(false);
+    activeTerminal().options.disableStdin = false;
+    container.hidden = true;
+    expect(renderer.contextMenuTarget()).toBeUndefined();
+    expect(renderer.pasteText("hidden", input)).toBe(false);
+    container.hidden = false;
+    renderer.dispose();
+    expect(renderer.contextMenuTarget()).toBeUndefined();
+    expect(renderer.pasteText("disposed", input)).toBe(false);
+    expect(on_input).not.toHaveBeenCalled();
+  });
+});
+
 describe("copying a native terminal selection", () => {
   it("publishes availability without reading selected text, even on a click after Select All", async () => {
     await renderer.write(encoder.encode("first\r\nsecond"), "1", "0");

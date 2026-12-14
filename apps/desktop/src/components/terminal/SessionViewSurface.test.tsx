@@ -37,6 +37,8 @@ const secondary_renderer = vi.hoisted(() => {
     canCopySelection: vi.fn(() => false),
     subscribeSelection: vi.fn((_listener: () => void) => () => {}),
     copySelection: vi.fn(),
+    contextMenuTarget: vi.fn<XtermRenderer["contextMenuTarget"]>(),
+    pasteText: vi.fn<XtermRenderer["pasteText"]>(),
     find: vi.fn(),
     navigateFind: vi.fn(),
     clearFind: vi.fn(),
@@ -66,14 +68,15 @@ vi.mock("../../features/attachment/useAttachment", () => ({
 vi.mock("./TerminalSurface", async () => {
   const { useEffect } = await import("react");
   const renderer = secondary_renderer;
-  return { TerminalSurface: ({ onReady, onInput, ended_message, phase, on_reconnect }: { onReady(renderer: unknown): void; onInput(data: Uint8Array): void; ended_message?: string | null; phase: string; on_reconnect?(): Promise<void> | void }) => {
+  return { TerminalSurface: ({ onReady, onInput, ended_message, phase, input_owned, on_reconnect }: { onReady(renderer: unknown): void; onInput(data: Uint8Array): void; ended_message?: string | null; phase: string; input_owned?: boolean; on_reconnect?(): Promise<void> | void }) => {
     useEffect(() => {
       mocks.mount();
       mocks.mounted_inputs.push(onInput);
       onReady(renderer);
       return () => { mocks.unmount(); onReady(null); };
     }, []);
-    return <div data-testid="terminal-surface" className="terminal-container"><textarea aria-label="Terminal input" />
+    return <div data-testid="terminal-surface" className="terminal-container" data-read-only={phase !== "attached" || !input_owned || undefined}>
+      <div className="terminal-session"><textarea aria-label="Terminal input" /></div>
       {!ended_message && on_reconnect && ["disconnected", "error", "retry_wait"].includes(phase) && <div className="session-banner"><button onClick={on_reconnect}>Reconnect terminal</button></div>}
     </div>;
   } };
@@ -129,6 +132,7 @@ afterEach(() => {
   vi.unstubAllGlobals(); vi.clearAllMocks(); mocks.attachment_state = null; mocks.mounted_inputs = []; vi.useRealTimers();
   Object.assign(secondary_renderer.latest, { above_latest: false, new_output: false });
   secondary_renderer.canCopySelection.mockReturnValue(false);
+  secondary_renderer.contextMenuTarget.mockReset();
 });
 
 function paneAction(name: string): HTMLButtonElement {
@@ -310,6 +314,171 @@ describe("pane action order and shortcut hints", () => {
     expect(paneAction("Split below").querySelector("kbd")).toBeNull();
     expect(paneAction("Terminate pane…").querySelector("kbd")).toBeNull();
     expect(paneAction("Find in terminal").getAttribute("aria-description")).toBe("Ctrl+Shift+F");
+  });
+});
+
+describe("terminal context menu", () => {
+  const pointer = { button: 2, clientX: 420, clientY: 120 };
+  const menu = () => screen.getByRole("menu", { name: "Pane actions" });
+  const item = (name: string) => within(menu()).getByRole<HTMLButtonElement>("menuitem", { name });
+
+  async function mount(mode: "live" | "read-only" | "retained" = "live") {
+    mocks.attachment_state = {
+      ...initialAttachmentState(), session: { ...session, terminal_id: "b" },
+      phase: mode === "retained" ? "ended" : "attached",
+      input_lease: { held: true, owned_by_client: mode === "live" },
+    };
+    mocks.request.mockResolvedValue(split);
+    const actions = { ...props(), input_owned: true };
+    const mounted = render(<SessionViewSurface {...actions} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const [first, second] = screen.getAllByLabelText<HTMLTextAreaElement>("Terminal input");
+    secondary_renderer.contextMenuTarget.mockReturnValue({ input: second, mouse_tracking: false });
+    act(() => first.focus());
+    return { first, second, actions, mounted };
+  }
+
+  function open(target: HTMLElement) {
+    fireEvent.mouseDown(target, pointer);
+    expect(fireEvent.contextMenu(target, pointer)).toBe(false);
+    expect(menu().contains(document.activeElement)).toBe(true);
+  }
+
+  it("targets the inactive split under the pointer and returns there on Escape", async () => {
+    const { second, actions } = await mount();
+    open(screen.getAllByTestId("terminal-surface")[1]);
+    expect(screen.getByRole("button", { name: "Pane actions" }).getAttribute("aria-description")).toBe("Pane 2 of 2");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(second);
+    expect(mocks.request).toHaveBeenCalledOnce();
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(actions.onInput).not.toHaveBeenCalled();
+  });
+
+  it.each(["read-only", "retained"] as const)("copies the %s pane's selection without allowing paste", async (mode) => {
+    const { second, actions } = await mount(mode);
+    secondary_renderer.contextMenuTarget.mockReturnValue({ input: second, mouse_tracking: true });
+    secondary_renderer.canCopySelection.mockReturnValue(true);
+    open(second);
+    expect(item("Paste").disabled).toBe(true);
+    fireEvent.click(item("Copy selection"));
+    expect(secondary_renderer.copySelection).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(second);
+    expect(secondary_renderer.pasteText).not.toHaveBeenCalled();
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(actions.onInput).not.toHaveBeenCalled();
+    expect(mocks.unmount).not.toHaveBeenCalled();
+  });
+
+  it("reads the clipboard only after choosing Paste and returns to the same input", async () => {
+    const { second } = await mount();
+    const readText = vi.fn(async () => "one\ntwo");
+    vi.stubGlobal("navigator", { clipboard: { readText } });
+    open(second);
+    expect(document.activeElement).toBe(menu());
+    expect(item("Copy selection").disabled).toBe(true);
+    expect(item("Paste").disabled).toBe(false);
+    fireEvent.keyDown(menu(), { key: "Enter" });
+    fireEvent.keyUp(menu(), { key: "Enter" });
+    expect(readText).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(item("Paste")));
+    expect(readText).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(second);
+    expect(secondary_renderer.pasteText).toHaveBeenCalledExactlyOnceWith("one\ntwo", second);
+  });
+
+  it.each(["focus", "ownership", "typing", "tab", "unmount"])("drops a pending clipboard read after a change in %s", async (change) => {
+    const { first, second, actions, mounted } = await mount();
+    let finish!: (text: string) => void;
+    const readText = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+    vi.stubGlobal("navigator", { clipboard: { readText } });
+    open(second);
+    fireEvent.click(item("Paste"));
+    expect(readText).toHaveBeenCalledOnce();
+    if (change === "focus") act(() => { first.focus(); second.focus(); });
+    if (change === "typing") fireEvent.keyDown(second, { key: "a" });
+    if (change === "ownership") {
+      mocks.attachment_state!.input_lease = { held: true, owned_by_client: false };
+      mounted.rerender(<SessionViewSurface {...actions} />);
+    }
+    if (change === "tab") mounted.rerender(<SessionViewSurface {...actions} selected_session_key="another" />);
+    if (change === "unmount") mounted.unmount();
+    await act(async () => finish("stale"));
+    expect(secondary_renderer.pasteText).not.toHaveBeenCalled();
+    expect(notifications.snapshot().entries).toEqual([]);
+  });
+
+  it("suggests a native paste after clipboard access fails without exposing permission details", async () => {
+    const { second } = await mount();
+    vi.stubGlobal("navigator", { clipboard: { readText: async () => { throw Error("permission details"); } } });
+    open(second);
+    await act(async () => fireEvent.click(item("Paste")));
+    expect(secondary_renderer.pasteText).not.toHaveBeenCalled();
+    expect(notifications.snapshot().entries).toMatchObject([
+      { title: { id: "terminal.paste_failed" }, message: { id: "terminal.paste_hint" } },
+    ]);
+  });
+
+  it("dismisses stale actions and restores focus when history replaces the active xterm", async () => {
+    const { second } = await mount();
+    open(second);
+    const replacement = document.createElement("textarea");
+    secondary_renderer.contextMenuTarget.mockReturnValue({ input: replacement, mouse_tracking: false });
+    await act(async () => second.replaceWith(replacement));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(replacement);
+  });
+
+  it.each([
+    ["Split right", "horizontal"],
+    ["Split below", "vertical"],
+  ] as const)("applies %s to the clicked pane instead of the previously active pane", async (label, axis) => {
+    const { second } = await mount();
+    open(second);
+    mocks.request.mockResolvedValue(three);
+    await act(async () => { fireEvent.click(item(label)); });
+    expect(mocks.request).toHaveBeenLastCalledWith(session.target, expect.objectContaining({ kind: "split", terminal_id: "b", axis }));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("leaves mouse tracking to the terminal and ignores a missing or foreign renderer input", async () => {
+    const { first, second } = await mount();
+    secondary_renderer.contextMenuTarget.mockReturnValue({ input: second, mouse_tracking: true });
+    expect(fireEvent.mouseDown(second, pointer)).toBe(true);
+    fireEvent.contextMenu(second, pointer);
+    expect(screen.queryByRole("menu")).toBeNull();
+    for (const target of [undefined, { input: first, mouse_tracking: false }]) {
+      secondary_renderer.contextMenuTarget.mockReturnValue(target);
+      fireEvent.mouseDown(second, pointer);
+      fireEvent.contextMenu(second, pointer);
+      expect(screen.queryByRole("menu")).toBeNull();
+    }
+  });
+
+  it.each([
+    { key: "F10", shiftKey: true },
+    { key: "ContextMenu", shiftKey: false },
+  ])("opens with $key and selects output without sending input", async ({ key, shiftKey }) => {
+    const { second, actions } = await mount();
+    act(() => second.focus());
+    expect(fireEvent.keyDown(second, { key, code: key, shiftKey })).toBe(false);
+    fireEvent.click(item("Select all output"));
+    expect(secondary_renderer.selectAllOutput).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(second);
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(actions.onInput).not.toHaveBeenCalled();
+  });
+
+  it("discards an open menu when switching away, even if the pane remains mounted", async () => {
+    const { second, mounted, actions } = await mount();
+    open(second);
+    mounted.rerender(<SessionViewSurface {...actions} selected_session_key="other" />);
+    expect(screen.queryByRole("menu")).toBeNull();
+    mounted.rerender(<SessionViewSurface {...actions} />);
+    expect(second.isConnected).toBe(true);
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 });
 

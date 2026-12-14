@@ -938,6 +938,13 @@ tabs or focus another control while waiting, your newer choice wins.
 Hold **⌘** on macOS or **Ctrl** on Linux and Windows while dragging
 to copy terminal text on release. If you release outside the window,
 moving back with the button up cancels the selection and restores scrolling.
+Right-click the output to copy a selection, paste, select all output, or split
+that pane. A live program using mouse tracking keeps its right-clicks when
+you have input control. Press **Shift+F10** or the **Menu** key to open
+the same actions from the keyboard. **Escape** returns to the pane.
+**Paste** reads the clipboard only when chosen. Switching panes, typing,
+or losing input control cancels a pending clipboard read. If clipboard
+access is unavailable, use the system paste shortcut.
 Choose **Pane actions → Select all output** or press **⌘A** on macOS or
 **Ctrl+Shift+A** on Linux and Windows to select the focused pane’s loaded
 output, including scrollback. In a full-screen program using the alternate

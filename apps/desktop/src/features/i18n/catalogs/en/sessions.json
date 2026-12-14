@@ -861,6 +861,7 @@
   "terminal.find_close": "Close find",
   "terminal.find_go_to": "Go to match",
   "terminal.find_label": "Find in terminal",
+  "terminal.copy_selection": "Copy selection",
   "terminal.select_all": "Select all output",
   "terminal.find_map": "Find matches in scrollback",
   "terminal.find_match_case": "Match case",

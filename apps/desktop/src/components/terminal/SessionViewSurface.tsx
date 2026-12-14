@@ -442,7 +442,8 @@ export function SessionViewSurface({
   const active_renderer = paneRenderer(focused);
   const active_renderer_ref = useRef(active_renderer);
   active_renderer_ref.current = active_renderer;
-  const can_find = pane_visible && !!active_renderer && !!session && selected_key === key;
+  const visible_renderer = pane_visible && session && selected_key === key ? active_renderer ?? undefined : undefined;
+  const can_find = !!visible_renderer;
   const latest_output = useSyncExternalStore(
     active_renderer?.subscribeLatestOutput ?? noLatestOutputSubscription,
     active_renderer?.getLatestOutputStatus ?? atLatestOutput,
@@ -928,9 +929,10 @@ export function SessionViewSurface({
   } : { inset: 0 };
 
   function paneShortcut(action: string) {
-    if (action === "terminal.select_all" && prefix_settings) {
+    if ((action === "terminal.select_all" || action === "terminal.copy_selection") && prefix_settings) {
       const { platform, bindings } = prefix_settings;
-      const label = formatKeybinding(terminalEditBinding("KeyA", platform), platform);
+      const code = action === "terminal.select_all" ? "KeyA" : "KeyC";
+      const label = formatKeybinding(terminalEditBinding(code, platform), platform);
       // An app command assigned to this key takes priority over pane-local editing.
       return [...bindings.values()].some((binding) => formatKeybinding(binding, platform) === label) ? undefined : label;
     }
@@ -941,6 +943,7 @@ export function SessionViewSurface({
   }
   function controls(terminal_id: string, state?: ShellStateSummary | null, input_control?: ReactNode) {
     const index = ordered.findIndex((pane) => pane.terminal_id === terminal_id);
+    const output = input_enabled ? visible_renderer : undefined;
     return <PaneActions key={terminal_id}
       position={view && layout_ready && ordered.length > 1 && index >= 0
         ? { layout: view.layout, terminal_id, index: index + 1, count: ordered.length } : undefined}
@@ -952,12 +955,13 @@ export function SessionViewSurface({
       multiple={panes.length > 1} zoomed={!!active_zoom} zoom_hint={zoom_hint}
       can_zoom={can_zoom} can_find={can_find} can_change={can_split}
       on_find={() => open_find.current()}
-      on_select_all={can_find && active_renderer && input_enabled ? () => {
+      copy_source={output}
+      on_select_all={output ? () => {
         if (active_find) {
           find.close();
-          active_renderer.clearFind();
+          output.clearFind();
         }
-        active_renderer.selectAllOutput();
+        output.selectAllOutput();
         schedulePaneFocus();
       } : undefined}
       on_latest={can_jump ? () => jump_latest.current() : undefined}

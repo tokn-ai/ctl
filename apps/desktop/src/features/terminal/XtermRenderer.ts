@@ -1,5 +1,5 @@
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal, type IBufferRange } from "@xterm/xterm";
+import { Terminal, type IBufferRange, type IDisposable } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { encodeTerminalBinary, encodeTerminalText } from "../../lib/bytes";
 import type { FileLink, SessionSummary, TerminalSize } from "../../lib/types";
@@ -114,6 +114,10 @@ export class XtermRenderer {
   private readonly stopDimensionObservers = new Set<() => void>();
   private readonly terminalFind = new TerminalFind();
   private readonly adapters = new WeakMap<HTMLElement, Terminal>();
+  private readonly selection_listeners = new Set<() => void>();
+  private selection_available = false;
+  private selection_terminal?: Terminal;
+  private selection_change?: IDisposable;
   private latest_output_status = AT_LATEST_OUTPUT;
   private readonly latest_output_listeners = new Set<() => void>();
   private review_distance = 0;
@@ -172,6 +176,33 @@ export class XtermRenderer {
   }
   selectAllOutput(): void {
     if (this.active) this.adapters.get(this.active.container)?.selectAll();
+  }
+  canCopySelection = (): boolean => this.selection_terminal?.hasSelection() ?? false;
+  subscribeSelection = (listener: () => void): (() => void) => {
+    if (this.disposed || !this.on_copy_text) return () => undefined;
+    this.selection_listeners.add(listener);
+    return () => this.selection_listeners.delete(listener);
+  };
+  private publishSelection = () => {
+    const available = this.canCopySelection();
+    if (available === this.selection_available) return;
+    this.selection_available = available;
+    this.selection_listeners.forEach((listener) => listener());
+  };
+  private bindActiveAdapter(): void {
+    const terminal = this.active ? this.adapters.get(this.active.container) : undefined;
+    this.watchSelection(terminal);
+    this.terminalFind.setTerminal(terminal ?? null);
+  }
+  private watchSelection(terminal?: Terminal): void {
+    if (!this.on_copy_text || this.selection_terminal === terminal) return;
+    this.selection_change?.dispose();
+    this.selection_terminal?.element?.removeEventListener("mouseup", this.publishSelection);
+    this.selection_terminal = terminal;
+    this.selection_change = terminal?.onSelectionChange(this.publishSelection);
+    // xterm can omit the change event when a click clears Select All.
+    terminal?.element?.addEventListener("mouseup", this.publishSelection);
+    this.publishSelection();
   }
   copySelection(): boolean {
     if (!this.active || !this.on_copy_text) return false;
@@ -283,6 +314,7 @@ export class XtermRenderer {
   ) {
     this.locale = locale;
     this.active = this.createTerminal(initialSize);
+    this.bindActiveAdapter();
     XtermRenderer.renderers.add(this);
   }
 
@@ -430,7 +462,7 @@ export class XtermRenderer {
       if (![...this.sessions.values()].includes(this.active)) this.disposeTerminal(this.active);
     }
     this.active = terminal;
-    this.terminalFind.setTerminal(this.adapters.get(terminal.container) ?? null);
+    this.bindActiveAdapter();
     terminal.container.hidden = false;
     this.publishLatestOutput();
     // Cached checkpoints can paint while hidden. Refresh after showing so
@@ -460,7 +492,7 @@ export class XtermRenderer {
         if (terminal === this.active) {
           this.active = null;
           this.clearFind();
-          this.terminalFind.setTerminal(null);
+          this.bindActiveAdapter();
           this.publishLatestOutput();
         }
         this.disposeTerminal(terminal);
@@ -606,6 +638,8 @@ export class XtermRenderer {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.watchSelection(undefined);
+    this.selection_listeners.clear();
     this.terminalFind.dispose();
     this.latest_output_listeners.clear();
     this.latest_output_status = AT_LATEST_OUTPUT;
@@ -729,7 +763,7 @@ export class XtermRenderer {
         if (screen) this.cellObserver?.observe(screen);
       }
       this.adapters.set(container, terminal);
-      if (this.active?.container === container) this.terminalFind.setTerminal(terminal);
+      if (this.active?.container === container) this.bindActiveAdapter();
       if (scrollback_offset > 0) terminal.scrollToLine(Math.max(0, terminal.buffer.active.baseY - scrollback_offset));
       latest_output.attach(terminal);
       this.scheduleCellMeasurement();
@@ -819,6 +853,8 @@ export class XtermRenderer {
         terminal.write(data, () => {
           history_dirty = true;
           latest_output.afterWrite(terminal, snapshot, snapshot !== undefined && visible());
+          // Trimming selected scrollback can clear it without a change event.
+          if (this.selection_available && this.selection_terminal === terminal) this.publishSelection();
           this.terminalFind.changed(terminal);
           callback();
         });
@@ -836,7 +872,7 @@ export class XtermRenderer {
         latest_output.detach(terminal);
         if (this.adapters.get(container) === terminal) {
           this.adapters.delete(container);
-          if (this.active?.container === container) this.terminalFind.setTerminal(null);
+          if (this.active?.container === container) this.bindActiveAdapter();
         }
         mount.querySelectorAll(".xterm-screen").forEach((screen) => this.cellObserver?.unobserve(screen));
         links.dispose();

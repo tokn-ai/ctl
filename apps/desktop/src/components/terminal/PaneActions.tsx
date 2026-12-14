@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { displayWorkingDirectory, shellActivity, terminalPaneTitle } from "../../lib/shellState";
 import type { ShellStateSummary, ViewLayout } from "../../lib/types";
 import { SessionIcon } from "../sessions/SessionIcon";
@@ -24,6 +25,7 @@ interface PaneActionsProps {
   shortcut(action: string): string | undefined;
   can_change: boolean;
   on_find(): void;
+  copy_source?: Pick<XtermRenderer, "canCopySelection" | "subscribeSelection" | "copySelection">;
   on_select_all?(): void;
   on_latest?(): void;
   on_resume(): void;
@@ -53,11 +55,18 @@ function PaneAction({ icon, label, shortcut, hint, disabled, on_click, terminate
   </button>;
 }
 
+const noSelection = () => false;
+const noSubscription = () => () => {};
+
 export function PaneActions({
   shell_state, input_control, multiple, position, zoomed, zoom_hint, can_zoom, can_find, can_change,
-  on_find, on_select_all, on_latest, on_resume, on_select, on_switch_zoom, on_previous, shortcut, on_take_resize, on_zoom, on_split, on_promote, on_terminate,
+  on_find, copy_source, on_select_all, on_latest, on_resume, on_select, on_switch_zoom, on_previous, shortcut, on_take_resize, on_zoom, on_split, on_promote, on_terminate,
 }: PaneActionsProps) {
   const { t, locale } = useLocale();
+  const can_copy = useSyncExternalStore(
+    copy_source?.subscribeSelection ?? noSubscription,
+    copy_source?.canCopySelection ?? noSelection,
+  );
   const label = terminalPaneTitle(shell_state, locale);
   const directory = shell_state && displayWorkingDirectory(shell_state);
   const zoom_status = zoomed && !can_zoom ? t("pane.zoomed") : undefined;
@@ -105,6 +114,11 @@ export function PaneActions({
           disabled={!can_change} on_click={on_promote} />}
         {on_latest && <PaneAction icon="locate" label={t("terminal.return_to_latest_output")}
           shortcut={shortcut(COMMAND_IDS.latestOutput)} on_click={on_latest} />}
+        {can_copy && copy_source && <PaneAction icon="copy" label={t("terminal.copy_selection")}
+          shortcut={shortcut("terminal.copy_selection")} on_click={() => {
+            copy_source.copySelection();
+            on_resume();
+          }} />}
         {on_select_all && <PaneAction icon="select_all" label={t("terminal.select_all")}
           shortcut={shortcut("terminal.select_all")} on_click={on_select_all} />}
         <PaneAction icon="search" label={t("terminal.find_label")} shortcut={shortcut(COMMAND_IDS.findTerminal)}

@@ -861,6 +861,7 @@
   "terminal.find_close": "关闭查找",
   "terminal.find_go_to": "跳转到匹配项",
   "terminal.find_label": "在终端中查找",
+  "terminal.copy_selection": "复制选中内容",
   "terminal.select_all": "全选输出",
   "terminal.find_map": "在回滚历史中定位匹配项",
   "terminal.find_match_case": "区分大小写",

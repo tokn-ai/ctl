@@ -932,9 +932,9 @@ moving back with the button up cancels the selection and restores scrolling.
 Choose **Pane actions → Select all output** or press **⌘A** on macOS or
 **Ctrl+Shift+A** on Linux and Windows to select the focused pane’s loaded
 output, including scrollback. In a full-screen program using the alternate
-screen, this selects only that screen. Copying is a separate step.
-Select terminal text and press **⌘C** on macOS or **Ctrl+Shift+C** on
-Linux and Windows. In read-only panes and after a process exits, use
+screen, this selects only that screen. While text is selected, choose
+**Pane actions → Copy selection** or press **⌘C** on macOS or **Ctrl+Shift+C**
+on Linux and Windows. In read-only panes and after a process exits, use
 **↑**, **↓**, **Page Up**, **Page Down**, **Home**, and **End** to scroll
 without clearing the selection. You can still copy text. In a writable
 pane these keys go to the shell and **Ctrl+C** interrupts a running command.

@@ -34,6 +34,9 @@ const secondary_renderer = vi.hoisted(() => {
     latest,
     getFindSelection: vi.fn(() => ""),
     selectAllOutput: vi.fn(),
+    canCopySelection: vi.fn(() => false),
+    subscribeSelection: vi.fn((_listener: () => void) => () => {}),
+    copySelection: vi.fn(),
     find: vi.fn(),
     navigateFind: vi.fn(),
     clearFind: vi.fn(),
@@ -125,6 +128,7 @@ afterEach(() => {
   for (const method of ["setPointerCapture", "hasPointerCapture", "releasePointerCapture"]) Reflect.deleteProperty(HTMLElement.prototype, method);
   vi.unstubAllGlobals(); vi.clearAllMocks(); mocks.attachment_state = null; mocks.mounted_inputs = []; vi.useRealTimers();
   Object.assign(secondary_renderer.latest, { above_latest: false, new_output: false });
+  secondary_renderer.canCopySelection.mockReturnValue(false);
 });
 
 function paneAction(name: string): HTMLButtonElement {
@@ -230,6 +234,40 @@ describe("pane action order and shortcut hints", () => {
     expect(mocks.input).not.toHaveBeenCalled();
     expect(actions.onInput).not.toHaveBeenCalled();
     expect(mocks.request).toHaveBeenCalledOnce();
+  });
+
+  it.each(["macos", "other", "rebound"] as const)("offers Copy only for a current selection and respects %s shortcuts", async (mode) => {
+    mocks.request.mockResolvedValue(split);
+    const actions = props();
+    render(<PickerSurface {...actions} prefix_settings={{
+      platform: mode === "macos" ? "macos" : "other",
+      document: { schema_version: 1, overrides: [] },
+      bindings: mode === "rebound" ? new Map([[COMMAND_IDS.newTab, { code: "KeyC", primary: true, shift: true }]]) : new Map(),
+    }} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    act(() => second.focus());
+    const select = paneAction("Select all output");
+    const copy = () => screen.queryByRole("button", { name: "Copy selection" });
+    expect(copy()).toBeNull();
+    const change = (selected: boolean) => act(() => {
+      secondary_renderer.canCopySelection.mockReturnValue(selected);
+      secondary_renderer.subscribeSelection.mock.lastCall![0]();
+    });
+    change(true);
+    expect(copy()?.getAttribute("aria-description")).toBe(mode === "macos" ? "⌘C" : mode === "other" ? "Ctrl+Shift+C" : null);
+    act(() => copy()!.focus());
+    change(false);
+    expect(copy()).toBeNull();
+    expect(document.activeElement).toBe(select.closest('[role="group"]'));
+    expect(secondary_renderer.copySelection).not.toHaveBeenCalled();
+    change(true);
+    fireEvent.click(copy()!);
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(secondary_renderer.copySelection).toHaveBeenCalledOnce();
+    expect(secondary_renderer.selectAllOutput).not.toHaveBeenCalled();
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(actions.onInput).not.toHaveBeenCalled();
   });
 
   it("puts both splits first and shows the configured keys without changing button names", async () => {

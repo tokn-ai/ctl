@@ -482,6 +482,84 @@ describe("terminal links", () => {
 });
 
 describe("copying a native terminal selection", () => {
+  it("publishes availability without reading selected text, even on a click after Select All", async () => {
+    await renderer.write(encoder.encode("first\r\nsecond"), "1", "0");
+    const terminal = activeTerminal();
+    const read = vi.spyOn(terminal, "getSelection");
+    const { subscribeSelection, canCopySelection } = renderer;
+    const changes: boolean[] = [];
+    const stop = subscribeSelection(() => changes.push(canCopySelection()));
+    expect(canCopySelection()).toBe(false);
+    renderer.selectAllOutput();
+    renderer.selectAllOutput();
+    expect(changes).toEqual([true]);
+    expect(read).not.toHaveBeenCalled();
+    const mouse = terminalMouse(terminal);
+    mouse("mousedown", 1, 1, { buttons: 1, detail: 1 });
+    mouse("mouseup", 1);
+    expect(changes).toEqual([true, false]);
+    stop();
+    terminal.select(0, 0, 2);
+    expect(canCopySelection()).toBe(true);
+    expect(changes).toEqual([true, false]);
+    expect(on_copy_text).not.toHaveBeenCalled();
+  });
+
+  it("follows the selected session and ignores changes in cached terminals", async () => {
+    const session: SessionSummary = { target: { kind: "local" }, session_id: "one", name: "one",
+      status: "running", terminal_size: size, next_sequence: "0" };
+    renderer.selectSession(session);
+    await renderer.write(encoder.encode("first"), "1", "0");
+    const first = activeTerminal();
+    const changes: boolean[] = [];
+    renderer.subscribeSelection(() => changes.push(renderer.canCopySelection()));
+    first.select(0, 0, 2);
+    first.select(0, 0, 4);
+    renderer.selectSession({ ...session, session_id: "two", name: "two" });
+    const check = vi.spyOn(first, "hasSelection");
+    first.clearSelection();
+    first.selectAll();
+    expect(check).not.toHaveBeenCalled();
+    expect(changes).toEqual([true, false]);
+    renderer.selectSession(session);
+    renderer.retainSessions(new Set());
+    expect(changes).toEqual([true, false, true, false]);
+  });
+
+  it("drops a preview selection when history replaces xterm and clears availability on disposal", async () => {
+    const payload = encoder.encode("live");
+    const input_prefix = new Uint8Array();
+    await renderer.restoreCheckpoint(size, [], payload, input_prefix, "0", "snapshot");
+    const changes: boolean[] = [];
+    renderer.subscribeSelection(() => changes.push(renderer.canCopySelection()));
+    renderer.selectAllOutput();
+    expect(await renderer.syncHistory({
+      terminal_size: size, rows: [{ text: "history", wrapped: false }],
+      payload, input_prefix, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "128",
+    })).toBe(true);
+    expect(changes).toEqual([true, false]);
+    renderer.selectAllOutput();
+    renderer.dispose();
+    expect(renderer.canCopySelection()).toBe(false);
+    expect(changes).toEqual([true, false, true, false]);
+  });
+
+  it("notices when new output trims the selected line from scrollback", async () => {
+    await renderer.write(encoder.encode("first\r\nsecond\r\nthird"), "1", "0");
+    const terminal = activeTerminal();
+    terminal.options.scrollback = 1;
+    terminal.selectLines(0, 0);
+    const changed = vi.fn();
+    renderer.subscribeSelection(changed);
+    expect(renderer.canCopySelection()).toBe(true);
+    await renderer.write(encoder.encode("\r\nlast"), "2", "1");
+    expect(renderer.canCopySelection()).toBe(false);
+    expect(changed).toHaveBeenCalledOnce();
+    const check = vi.spyOn(terminal, "hasSelection");
+    await renderer.write(encoder.encode("\r\nmore"), "3", "2");
+    expect(check).not.toHaveBeenCalled();
+  });
+
   it("selects the active terminal including scrollback without scrolling, copying or touching a cached tab", async () => {
     const session: SessionSummary = { target: { kind: "local" }, session_id: "one", name: "one",
       status: "running", terminal_size: size, next_sequence: "0" };
@@ -543,7 +621,11 @@ describe("copying a native terminal selection", () => {
     renderer.dispose();
     renderer = new XtermRenderer(container, on_input, size);
     await renderer.write(encoder.encode("selected"), "1", "0");
+    const changed = vi.fn();
+    renderer.subscribeSelection(changed);
     activeTerminal().select(0, 0, 8);
+    expect(renderer.canCopySelection()).toBe(false);
+    expect(changed).not.toHaveBeenCalled();
     expect(renderer.copySelection()).toBe(false);
   });
 });

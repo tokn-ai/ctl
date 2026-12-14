@@ -76,6 +76,14 @@ describe("sidebar sessions", () => {
     },
   );
 
+  it("matches a foreground process when the command summary is unavailable", () => {
+    const shell_states = new Map([[sessionKey(editor), {
+      ...shell, prompt_phase: "unknown" as const, running_command: null, foreground_process_name: "nvim",
+    }]]);
+    expect(buildSidebarSessions({ ...data, shell_states, query: "nvim" }).groups)
+      .toEqual([{ target: remote, host, sessions: [editor] }]);
+  });
+
   it("finds a saved session by ID and ignores stale commands at the prompt", () => {
     expect(buildSidebarSessions({ ...data, query: "two" }).groups).toEqual([{ target: remote, host, sessions: [saved] }]);
     const shell_states = new Map([[sessionKey(editor), { ...shell, prompt_phase: "at_prompt" as const }]]);

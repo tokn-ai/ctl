@@ -889,6 +889,7 @@ export interface ShellStateSummary {
   cwd: string | null;
   cwd_display?: string | null;
   running_command: string | null;
+  foreground_process_name?: string | null;
   prompt_phase: PromptPhase;
   tui_hint: TuiHint;
   revision: Sequence;

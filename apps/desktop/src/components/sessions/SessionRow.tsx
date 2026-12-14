@@ -6,7 +6,7 @@ import { isObservationTime, lastSeenAge } from "../../features/sessions/lastSeen
 import { hasKnownTerminalSize, sessionHasEnded, sessionNeedsConnection } from "../../features/sessions/sessionObservation";
 import { commandBesideName, formatTerminalTitle } from "../../features/tabs/terminalTitle";
 import type { TabDirectoryLabel } from "../../features/tabs/tabDirectories";
-import { displayWorkingDirectory } from "../../lib/shellState";
+import { displayWorkingDirectory, runningActivity } from "../../lib/shellState";
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, ViewLayout } from "../../lib/types";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { SearchLabel } from "../ui/SearchLabel";
@@ -53,13 +53,13 @@ function sidebarTitle(
 ) {
   const title = formatTerminalTitle(session, shell_state);
   const directory = shell_state ? displayWorkingDirectory(shell_state) : null;
-  const command = shell_state?.prompt_phase === "running" ? shell_state.running_command?.trim() : null;
+  const command = runningActivity(shell_state);
   const command_is_directory = command && (command === directory || command === shell_state?.cwd);
   const full_title = directory ? title.text : title.command ?? translate(locale, "sidebar.shell");
   return {
     full_title: command_is_directory && directory ? directory : full_title,
     show_name: session.name !== full_title && session.name !== command && session.name !== directory,
-    activity: commandBesideName(session.name, command_is_directory ? null : command ?? null),
+    activity: commandBesideName(session.name, command_is_directory ? null : command),
     directory: directory !== session.name ? directory : null,
   };
 }

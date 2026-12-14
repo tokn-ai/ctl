@@ -269,6 +269,7 @@ describe("workspace model", () => {
           cwd: "/new",
           cwd_display: "~/new",
           running_command: "sensitive argument",
+          foreground_process_name: "private-program",
           prompt_phase: "running",
           tui_hint: "unknown",
           revision: "8",
@@ -284,6 +285,8 @@ describe("workspace model", () => {
       "next_sequence",
       "9999999",
       "sensitive",
+      "private-program",
+      "foreground_process_name",
       "password",
       "attachment_token",
     ]) {

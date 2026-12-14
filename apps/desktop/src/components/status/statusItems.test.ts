@@ -53,6 +53,24 @@ function labels(items: ReturnType<typeof createStatusGroups>) {
 }
 
 describe("createStatusGroups", () => {
+  it("labels a native process separately from command text and hides it when detached", () => {
+    const shell_state = { ...state().shell_state!, foreground_process_name: "sleep" };
+    const live = createStatusGroups(state({ shell_state }));
+    expect(live.fields).toEqual([{ name: "Process", value: "sleep", copy_label: "Copy process name", raw: "sleep" }]);
+    expect(live.activity).toBeNull();
+    expect(createStatusGroups(state({ shell_state, phase: "reconnecting" })).fields).toEqual([]);
+  });
+
+  it("keeps distinct command and process values without repeating identical labels", () => {
+    const fields = (running_command: string) => createStatusGroups(state({
+      shell_state: { ...state().shell_state!, prompt_phase: "running", running_command, foreground_process_name: "node" },
+    })).fields;
+    expect(fields("pnpm dev").map(({ name, value }) => [name, value])).toEqual([
+      ["Command", "pnpm dev"], ["Process", "node"],
+    ]);
+    expect(fields("  node  ")).toEqual([{ name: "Command", value: "  node  ", copy_label: "Copy command", raw: "  node  " }]);
+  });
+
   it("reports focus-specific input, history and size with the shared resize mode", () => {
     const groups = createStatusGroups(state({
       resize_with_window: true, layout_lease: { held: true, owned_by_client: true },

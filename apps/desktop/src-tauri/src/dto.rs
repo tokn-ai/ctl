@@ -5,8 +5,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use ctmux_client::{AttachExit, AttachExitReason, AttachedSession, AttachmentControl};
 use ctmux_proto::{
-  ErrorCode, LeaseKind, LeaseStatus, PromptPhase, SessionInfo, SessionStatus, ShellState,
-  ShellType, TerminalCheckpoint, TerminalHistoryManifest, TerminalHistoryRow,
+  ErrorCode, ForegroundProcess, LeaseKind, LeaseStatus, PromptPhase, SessionInfo, SessionStatus,
+  ShellState, ShellType, TerminalCheckpoint, TerminalHistoryManifest, TerminalHistoryRow,
   TerminalHistorySnapshot, TerminalSize, TuiHint,
 };
 use serde::{Deserialize, Serialize};
@@ -356,6 +356,9 @@ pub struct ShellStateDto {
   pub cwd_display: Option<String>,
   pub prompt_phase: PromptPhaseDto,
   pub running_command: Option<String>,
+  /// An OS-observed child name is independent of shell hooks and command visibility.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub foreground_process_name: Option<String>,
   pub tui_hint: TuiHintDto,
 }
 
@@ -369,6 +372,10 @@ impl From<ShellState> for ShellStateDto {
       cwd_display: value.cwd_display,
       prompt_phase: value.prompt_phase.into(),
       running_command: value.running_command,
+      foreground_process_name: value.process.and_then(|process| match process.foreground {
+        ForegroundProcess::Child { name, .. } => name,
+        ForegroundProcess::Shell | ForegroundProcess::Unknown => None,
+      }),
       tui_hint: value.tui_hint.into(),
     }
   }
@@ -1228,6 +1235,45 @@ mod tests {
     let json = serde_json::to_string(&ShellStateDto::from(state)).unwrap();
     assert!(!json.contains("secret"));
     assert!(!json.contains("current_command_line"));
+  }
+
+  #[test]
+  fn shell_state_dto_exposes_only_the_observed_foreground_child_name() {
+    use ctmux_proto::ShellProcessState;
+
+    for (foreground, expected) in [
+      (
+        ForegroundProcess::Child {
+          pid: 42,
+          name: Some("sleep".into()),
+        },
+        Some("sleep"),
+      ),
+      (
+        ForegroundProcess::Child {
+          pid: 42,
+          name: None,
+        },
+        None,
+      ),
+      (ForegroundProcess::Shell, None),
+      (ForegroundProcess::Unknown, None),
+    ] {
+      let state = ShellState {
+        process: Some(ShellProcessState {
+          pid: 21,
+          name: Some("sh".into()),
+          foreground,
+        }),
+        ..ShellState::default()
+      };
+      assert!(state.has_valid_metadata());
+      let json = serde_json::to_value(ShellStateDto::from(state)).unwrap();
+      assert_eq!(json["foreground_process_name"].as_str(), expected);
+      assert_eq!(json["prompt_phase"], "unknown");
+      assert!(json["running_command"].is_null());
+      assert!(json.get("process").is_none());
+    }
   }
 
   #[test]

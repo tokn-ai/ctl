@@ -892,6 +892,13 @@ default prefix, press **Ctrl+B** then **V** for right or **S** for below.
 Press **?** after the prefix to see every assigned key. Press a listed key
 to run it, **?** again for the short hints, or **Esc** to cancel.
 
+Session rows and tabs prefer the running command reported by the shell.
+When that summary is unavailable, they can show the foreground program
+name supplied by ctmuxd, even without shell integration. **Session details**
+shows **Process** separately when it differs from **Command**. The process
+name contains no arguments and is never saved in the workspace. If the
+daemon cannot identify a foreground child, the app leaves this field out.
+
 The focused pane keeps its usual background. Its selection stays blue while
 you use **Pane actions**. Selections in other panes turn gray and remain
 available when you return. Other panes have a darker

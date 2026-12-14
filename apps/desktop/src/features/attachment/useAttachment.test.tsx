@@ -2735,6 +2735,98 @@ describe("durable terminal previews", () => {
 });
 
 describe("opened session channels", () => {
+  describe("restoring background tabs", () => {
+    let attachments: ReturnType<typeof useSessionAttachments>;
+
+    beforeEach(() => {
+      function TestComponent() {
+        attachments = useSessionAttachments(renderer);
+        return <><button type="button" role="tab">Workspace</button>{attachments.controllers}</>;
+      }
+      render(<TestComponent />);
+    });
+
+    it("keeps selection and focus while recovering a fixed-size tab and its free leases", async () => {
+      act(() => { void attachments.connect(first, { resize_with_window: false }); });
+      await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+      const active = visibleTerminal();
+      const selected = vi.spyOn(renderer, "selectSession");
+      const focus = vi.spyOn(renderer, "focus");
+      const tab = screen.getByRole("tab");
+      tab.focus();
+      const restore = attachments.restoreBackground;
+      act(() => {
+        void restore(second, { resize_with_window: false, resize_control: true, focus_on_connect: true });
+        void restore(second, { resize_with_window: true });
+      });
+      await waitFor(() => expect(attachments.states[1]?.phase).toBe("attached"));
+      const background = attachments.states[1];
+      expect(attachments.restoreBackground).toBe(restore);
+      expect(api.openAttachment.mock.lastCall?.[0]).toMatchObject({
+        session: second.session_id, request_input_lease: true, request_layout_lease: false,
+      });
+      await waitFor(() => expect(api.acquireAttachmentLease).toHaveBeenCalledExactlyOnceWith({
+        attachment_id: background.attachment_id, lease: "layout",
+      }));
+      await emit(checkpoint(background.attachment_id!, "background output"));
+      await act(async () => restore(first, { terminal_id: sibling.terminal_id }));
+      expect(attachments.selected_session_key).toBe(sessionKey(first));
+      expect(attachments.state.session).toMatchObject(first);
+      expect(visibleTerminal() === active).toBe(true);
+      expect(document.activeElement).toBe(tab);
+      expect(selected).not.toHaveBeenCalled();
+      expect(focus).not.toHaveBeenCalled();
+      expect(api.detachAttachment).not.toHaveBeenCalled();
+      act(() => { attachments.selectExisting(sessionKey(second)); });
+      expect(line(visibleTerminal().terminal)).toBe("background output");
+      expect(api.openAttachment).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps a background attachment read-only when another client owns both leases", async () => {
+      const open = api.openAttachment.getMockImplementation()!;
+      const held = { held: true, owned_by_client: false };
+      api.openAttachment.mockImplementationOnce(async (...args) => {
+        const response = await open(...args);
+        response.attached.input_lease = held;
+        response.attached.layout_lease = held;
+        return response;
+      });
+      act(() => { void attachments.restoreBackground(first, { resize_with_window: true }); });
+      await waitFor(() => expect(attachments.states[0]).toMatchObject({
+        phase: "attached", input_lease: held, layout_lease: held, resize_with_window: false,
+      }));
+      expect(attachments.selected_session_key).toBeNull();
+      expect(api.acquireAttachmentLease).not.toHaveBeenCalled();
+      expect(api.releaseAttachmentLease).not.toHaveBeenCalled();
+      expect(api.resizeAttachment).not.toHaveBeenCalled();
+    });
+
+    it("rejects a different session resolved by name without selecting it", async () => {
+      const open = api.openAttachment.getMockImplementation()!;
+      api.openAttachment.mockImplementationOnce(async (...args) => {
+        const response = await open(...args);
+        response.attached.session = second;
+        return response;
+      });
+      act(() => { void attachments.restoreBackground(first, { exact_session_id: false }); });
+      await waitFor(() => expect(attachments.states[0]?.error_code).toBe("session_not_found"));
+      expect(api.detachAttachment).toHaveBeenCalledExactlyOnceWith({ attachment_id: "attachment-0" });
+      expect(attachments.selected_session_key).toBeNull();
+    });
+
+    it.each(["close", "reset", "forget"])("settles a pending restore on %s before its controller mounts", async (action) => {
+      await act(async () => {
+        const pending = attachments.restoreBackground(second, {});
+        if (action === "close") await attachments.closeSession(second);
+        else if (action === "reset") attachments.resetAfterDaemonRestart();
+        else attachments.forgetRestartedSessions(new Set([sessionKey(second)]));
+        await pending;
+      });
+      expect(attachments.session_keys.size).toBe(0);
+      expect(api.openAttachment).not.toHaveBeenCalled();
+    });
+  });
+
   describe("replacing the primary pane", () => {
     let attachments: ReturnType<typeof useSessionAttachments>;
     let unmount: () => void;

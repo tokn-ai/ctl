@@ -101,6 +101,7 @@ export function closeWorkspaceTabs(
     tabs: view.tabs.filter((tab) => !removed.has(sessionKey(tab))),
     task_tabs: view.task_tabs.filter((tab) => !removed.has(workspaceTabKey(tab))),
     pinned_tab_keys: view.pinned_tab_keys.filter((key) => !removed.has(key)),
+    attached_tabs: view.attached_tabs.filter((tab) => !removed.has(workspaceTabKey(tab))),
     closed_tabs: historyAfterClose(view, order, history),
     tab_order,
     active_tab_key,

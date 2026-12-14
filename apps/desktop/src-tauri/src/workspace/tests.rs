@@ -71,6 +71,16 @@ fn populated() -> WorkspaceDocument {
   document
 }
 
+fn with_local_and_remote_tabs() -> WorkspaceDocument {
+  let mut document = populated();
+  let mut local = document.sessions[0].clone();
+  local.host_id = "local".into();
+  document.tabs.push(local.reference().into());
+  document.active_tab = document.tabs.last().cloned();
+  document.sessions.push(local);
+  document
+}
+
 #[test]
 fn previous_workspace_sessions_remain_readable_without_observation_metadata() {
   let mut value = serde_json::to_value(populated()).unwrap();
@@ -273,6 +283,115 @@ fn pins_must_be_distinct_open_shells_or_tasks_in_the_current_schema() {
       .message
       .contains("pinned_tabs")
   );
+}
+
+#[test]
+fn attachments_round_trip_by_host_and_detaching_leaves_the_active_tab_open() {
+  let fixture = Fixture::new();
+  let mut document = with_local_and_remote_tabs();
+  let local = serde_json::json!({"host_id": "local", "session_id": "session-id"});
+  document.attached_tabs = vec![
+    serde_json::from_value(local.clone()).unwrap(),
+    AttachedTab {
+      host_id: "remote-id".into(),
+      session_id: "session-id".into(),
+      resize_with_window: true,
+    },
+  ];
+  assert!(!document.attached_tabs[0].resize_with_window);
+  let mut unknown = local;
+  unknown["attachment_token"] = "unexpected".into();
+  assert!(serde_json::from_value::<AttachedTab>(unknown).is_err());
+  let saved = fixture
+    .repository()
+    .update(UpdateWorkspaceRequest {
+      expected_revision: None,
+      document: document.clone(),
+    })
+    .unwrap();
+  assert_eq!(fixture.repository().load().unwrap().document, document);
+
+  document.attached_tabs.clear();
+  fixture
+    .repository()
+    .update(UpdateWorkspaceRequest {
+      expected_revision: saved.revision,
+      document: document.clone(),
+    })
+    .unwrap();
+  assert_eq!(fixture.repository().load().unwrap().document, document);
+  let value = serde_json::to_value(document).unwrap();
+  assert!(value.get("attached_tabs").is_none());
+}
+
+#[test]
+fn attachments_require_distinct_open_sessions_in_schema_10() {
+  let mut document = with_local_and_remote_tabs();
+  let tab = AttachedTab {
+    host_id: "local".into(),
+    session_id: "session-id".into(),
+    resize_with_window: false,
+  };
+  let rejected = |document: &WorkspaceDocument| {
+    assert!(
+      document
+        .validate()
+        .unwrap_err()
+        .message
+        .contains("attached_tabs")
+    );
+  };
+  document.attached_tabs.push(tab.clone());
+  document.schema_version = 9;
+  rejected(&document);
+  document.schema_version = WORKSPACE_SCHEMA_VERSION;
+  document.attached_tabs.push(AttachedTab {
+    resize_with_window: true,
+    ..tab
+  });
+  rejected(&document);
+  document.attached_tabs.pop();
+  document.tabs.pop();
+  document.active_tab = document.tabs.first().cloned();
+  rejected(&document);
+}
+
+#[test]
+fn v9_migration_keeps_pins_and_reattaches_only_the_selected_local_tab() {
+  let mut document = with_local_and_remote_tabs();
+  document.schema_version = 9;
+  document.pinned_tabs.clone_from(&document.tabs);
+  for selected in [
+    document.active_tab.clone(),
+    document.tabs.first().cloned(),
+    None,
+  ] {
+    let fixture = Fixture::new();
+    fs::create_dir_all(&fixture.0).unwrap();
+    document.active_tab = selected;
+    let bytes = serde_json::to_vec(&WorkspaceSnapshot {
+      revision: Some("old".into()),
+      document: document.clone(),
+    })
+    .unwrap();
+    fs::write(fixture.0.join("workspace.json"), &bytes).unwrap();
+    let mut expected = document.clone();
+    expected.schema_version = WORKSPACE_SCHEMA_VERSION;
+    if expected.active_tab.as_ref() == expected.tabs.last() {
+      expected.attached_tabs.push(AttachedTab {
+        host_id: "local".into(),
+        session_id: "session-id".into(),
+        resize_with_window: false,
+      });
+    }
+    let loaded = fixture.repository().load().unwrap();
+    assert_eq!(loaded.document, expected);
+    assert_eq!(fixture.repository().load().unwrap(), loaded);
+    assert_eq!(
+      fs::read(fixture.0.join("workspace-v9.backup.json")).unwrap(),
+      bytes
+    );
+  }
 }
 
 #[test]

@@ -64,6 +64,21 @@ function closeWithHistory(view: WorkspaceView, ...keys: string[]): WorkspaceView
 }
 
 describe("workspace session tab opening", () => {
+  it("forgets a closed tab's attachment even if the same tab is reopened offline", () => {
+    const view = workspace();
+    const [first, second] = view.tabs;
+    const keep = { host_id: "local", session_id: second.session_id, resize_with_window: true };
+    view.attached_tabs = [
+      { host_id: "local", session_id: first.session_id, resize_with_window: false },
+      keep,
+    ];
+    const closed = closeWorkspaceTabs(view, [sessionKey(first)]);
+    const reopened = openWorkspaceSessionTab(closed, first);
+    const saved = workspaceDocument(reopened);
+    expect(saved.attached_tabs).toEqual([keep]);
+    expect(restoreWorkspace(saved).attached_tabs).toEqual([keep]);
+  });
+
   it("inserts after the source across interleaved tasks and persists that order", () => {
     const before = workspace();
     const created = before.sessions[3];

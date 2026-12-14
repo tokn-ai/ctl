@@ -174,7 +174,8 @@ export function previewWorkspace(view: WorkspaceSidebarView, show_staging_tab = 
     session_id: session.session_id,
   }));
   return {
-    schema_version: 9,
+    schema_version: 10,
+    attached_tabs: view === "tasks" ? [] : [{ host_id: "local", session_id: split_session.session_id, resize_with_window: false }],
     host_identities: previewTargets.flatMap((target) => target.kind === "ssh" && target.remote_info
       ? [{ host_id: target.host_id!, remote_info: target.remote_info }] : []),
     workspace_id: "sample-workspace",

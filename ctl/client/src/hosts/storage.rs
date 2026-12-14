@@ -88,7 +88,7 @@ pub fn update(
         "Open the desktop app to resolve the workspace before editing hosts.",
       )
     })?;
-    if !matches!(value["document"]["schema_version"].as_u64(), Some(8 | 9)) {
+    if !matches!(value["document"]["schema_version"].as_u64(), Some(8..=10)) {
       return Err(HostError::new(
         "hosts_migration_required",
         "Open the desktop app to migrate the workspace before editing hosts.",

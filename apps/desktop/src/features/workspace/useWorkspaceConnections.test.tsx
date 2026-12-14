@@ -4,6 +4,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionTarget, SessionSummary } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
+import { sessionReference } from "./workspaceModel";
 import { useWorkspaceConnections } from "./useWorkspaceConnections";
 
 const local: ConnectionTarget = { kind: "local" };
@@ -34,14 +35,18 @@ function session(target: ConnectionTarget, session_id: string): SessionSummary {
   };
 }
 
-function setup(tabs: SessionSummary[], active = tabs[0]) {
+function setup(tabs: SessionSummary[], active = tabs[0], options: Partial<Parameters<typeof useWorkspaceConnections>[0]> = {}) {
   const initial: Parameters<typeof useWorkspaceConnections>[0] = {
     ready: true,
     closing: false,
     tabs,
+    attached_tabs: [],
+    startupStatus: () => "ready",
+    restoreTab: vi.fn(),
     active_tab_key: active ? sessionKey(active) : null,
     activateTab: vi.fn(async () => undefined),
     refreshHost: vi.fn(async () => undefined),
+    ...options,
   };
   const hook = renderHook(useWorkspaceConnections, {
     initialProps: initial,
@@ -63,28 +68,64 @@ afterEach(cleanup);
 describe("workspace connection policy", () => {
   it("waits for hydration and attempts local restoration only once", () => {
     const tab = session(local, "local");
-    const initial = {
+    const { initial, rerender } = setup([tab], tab, {
       ready: false,
-      closing: false,
-      tabs: [tab],
-      active_tab_key: sessionKey(tab),
-      activateTab: vi.fn(async () => undefined),
-      refreshHost: vi.fn(async () => undefined),
-    };
-    const { rerender } = renderHook(useWorkspaceConnections, {
-      initialProps: initial,
-      wrapper: StrictMode,
+      attached_tabs: [{ ...sessionReference(tab), resize_with_window: false }],
     });
-    expect(initial.activateTab).not.toHaveBeenCalled();
+    expect(initial.restoreTab).not.toHaveBeenCalled();
     rerender({ ...initial, ready: true });
-    expect(initial.activateTab).toHaveBeenCalledExactlyOnceWith(tab);
+    expect(initial.restoreTab).toHaveBeenCalledExactlyOnceWith(tab, false, true);
     rerender({
       ...initial,
       ready: true,
       tabs: [{ ...tab, status: "missing" }],
     });
     rerender({ ...initial, ready: true, tabs: [] });
-    expect(initial.activateTab).toHaveBeenCalledOnce();
+    expect(initial.restoreTab).toHaveBeenCalledOnce();
+    expect(initial.refreshHost).not.toHaveBeenCalled();
+  });
+
+  it("restores a delayed attachment in the background after a selection change", () => {
+    const tab = session(remote, "same");
+    const next = session(local, "same");
+    const { initial, rerender } = setup([tab, next], tab, {
+      attached_tabs: [{ ...sessionReference(tab), resize_with_window: true }],
+      startupStatus: () => "pending",
+    });
+    expect(initial.restoreTab).not.toHaveBeenCalled();
+    const ready = { ...initial, active_tab_key: sessionKey(next), startupStatus: () => "ready" as const };
+    rerender(ready);
+    rerender({ ...ready, attached_tabs: [...initial.attached_tabs, { ...sessionReference(next), resize_with_window: false }] });
+    expect(initial.restoreTab).toHaveBeenCalledExactlyOnceWith(tab, true, false);
+    expect(initial.activateTab).not.toHaveBeenCalled();
+    expect(initial.refreshHost).not.toHaveBeenCalled();
+  });
+
+  it.each(["closed", "detached", "missing", "exited", "edited", "paused", "offline"])(
+    "drops the pending startup request when the tab is %s", (change) => {
+      const tab = session(remote, "remote");
+      const { initial, rerender } = setup([tab], tab, {
+        attached_tabs: [{ ...sessionReference(tab), resize_with_window: false }],
+        startupStatus: () => "pending",
+      });
+      rerender({
+        ...initial,
+        tabs: change === "closed" ? []
+          : change === "edited" ? [session({ ...remote, kind: "ssh", destination: "changed" }, "remote")]
+          : change === "missing" || change === "exited" ? [{ ...tab, status: change }] : [tab],
+        attached_tabs: change === "detached" ? [] : initial.attached_tabs,
+        canConnect: () => change !== "paused",
+        startupStatus: () => change === "offline" ? "offline" : "ready",
+      });
+      rerender({ ...initial, startupStatus: () => "ready" });
+      expect(initial.restoreTab).not.toHaveBeenCalled();
+      expect(initial.activateTab).not.toHaveBeenCalled();
+    },
+  );
+
+  it("leaves an explicitly detached local selection offline", () => {
+    const { initial } = setup([session(local, "detached")]);
+    expect(initial.restoreTab).not.toHaveBeenCalled();
     expect(initial.refreshHost).not.toHaveBeenCalled();
   });
 

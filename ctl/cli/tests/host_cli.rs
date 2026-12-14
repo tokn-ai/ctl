@@ -409,7 +409,7 @@ fn corrupt_catalog_and_pending_migrations_are_preserved() {
 
 #[test]
 fn host_edits_leave_workspaces_with_separate_host_storage_untouched() {
-  for version in [8, 9] {
+  for version in [8, 9, 10] {
     let fixture = Fixture::new();
     let path = fixture.0.join("workspace.json");
     let bytes = serde_json::to_vec(&json!({"document": {"schema_version": version}})).unwrap();

@@ -403,7 +403,7 @@ describe("workspace lifecycle", () => {
       ][1];
     expect(saved.sessions).toHaveLength(1);
     expect(saved.tabs).toEqual([]);
-    expect(saved.schema_version).toBe(9);
+    expect(saved.schema_version).toBe(10);
     expect(saved.hosts).toBeUndefined();
     expect(saved.ssh_gateways).toBeUndefined();
     expect(api.updateHosts).not.toHaveBeenCalled();

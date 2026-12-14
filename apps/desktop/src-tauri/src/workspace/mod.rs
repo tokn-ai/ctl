@@ -28,7 +28,7 @@ use crate::error::{CommandErrorDto, CommandResult};
 pub use ctl_client::hosts::WorkspaceSshGateway;
 use ctl_client::hosts::validated_gateway_ids;
 
-const WORKSPACE_SCHEMA_VERSION: u32 = 9;
+const WORKSPACE_SCHEMA_VERSION: u32 = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +50,16 @@ pub struct WorkspacePortForward {
 pub struct SessionReference {
   pub host_id: String,
   pub session_id: String,
+}
+
+/// Restart intent only. Lease ownership and attachment tokens stay with the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachedTab {
+  pub host_id: String,
+  pub session_id: String,
+  #[serde(default)]
+  pub resize_with_window: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +195,8 @@ pub struct WorkspaceDocument {
   pub tabs: Vec<WorkspaceTab>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub pinned_tabs: Vec<WorkspaceTab>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub attached_tabs: Vec<AttachedTab>,
   pub active_tab: Option<WorkspaceTab>,
   #[serde(default)]
   pub task_definitions: Vec<SavedTaskDefinition>,
@@ -242,6 +254,7 @@ impl Default for WorkspaceDocument {
       ssh_gateways: Vec::new(),
       tabs: Vec::new(),
       pinned_tabs: Vec::new(),
+      attached_tabs: Vec::new(),
       active_tab: None,
     }
   }
@@ -366,6 +379,26 @@ impl WorkspaceDocument {
       if !pins.insert(tab) {
         return Err(invalid_workspace_field(&format!(
           "pinned_tabs[{index}]: duplicate"
+        )));
+      }
+    }
+    if self.schema_version < 10 && !self.attached_tabs.is_empty() {
+      return Err(invalid_workspace_field("attached_tabs: requires schema 10"));
+    }
+    let mut attached = HashSet::new();
+    for (index, tab) in self.attached_tabs.iter().enumerate() {
+      let session = WorkspaceTab::Session {
+        host_id: tab.host_id.clone(),
+        session_id: tab.session_id.clone(),
+      };
+      if !tabs.contains(&session) {
+        return Err(invalid_workspace_field(&format!(
+          "attached_tabs[{index}]: expected an open session"
+        )));
+      }
+      if !attached.insert(session) {
+        return Err(invalid_workspace_field(&format!(
+          "attached_tabs[{index}]: duplicate"
         )));
       }
     }

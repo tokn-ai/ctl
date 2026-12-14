@@ -38,7 +38,7 @@ import { RenameSessionDialog } from "../components/sessions/RenameSessionDialog"
 import { SessionActionDialog, type SessionAction } from "../components/sessions/SessionActionDialog";
 import { HostPicker, type HostSelection } from "../components/sessions/HostPicker";
 import { useWorkspace } from "../features/workspace/useWorkspace";
-import { useWorkspaceConnections } from "../features/workspace/useWorkspaceConnections";
+import { rememberAttachedTabs, useWorkspaceConnections } from "../features/workspace/useWorkspaceConnections";
 import { useHostConnections } from "../features/workspace/useHostConnections";
 import { usePortForwarding, type PortForwardFeedbackOptions } from "../features/portForwarding/usePortForwarding";
 import { useVpn } from "../features/vpn/useVpn";
@@ -498,6 +498,8 @@ function TerminalWorkbench() {
     vpn_status_stale: vpn.status_stale,
     onPause: async (host_id) => {
       refreshGuardRef.current.recordMutation();
+      workspace.update("attached_tabs", (saved) =>
+        saved.some((tab) => tab.host_id === host_id) ? saved.filter((tab) => tab.host_id !== host_id) : saved);
       for (const session of sessionsRef.current) {
         if (session.target.kind === "ssh" && session.target.host_id === host_id) attachment.cancelPendingConnection(session);
       }
@@ -1000,7 +1002,24 @@ function TerminalWorkbench() {
     ready: workspace.ready,
     closing: workspace.closing,
     tabs,
+    attached_tabs: workspace.attached_tabs,
     active_tab_key: activeTabKey,
+    startupStatus: (target) => {
+      if (target.kind === "local") return "ready";
+      if (!target.host_id || target.unavailable || !target.remote_info) return "offline";
+      const status = hostConnections.statuses.get(target.host_id);
+      if (!status || status.observation?.completeness === "pending") return "pending";
+      return hostConnections.isConnected(target) ? "ready" : "offline";
+    },
+    restoreTab: (session, resize_with_window, active) => {
+      const key = sessionKey(session);
+      if (workspace.isClosing() || daemonRestartBlocksInteractions() || isClosingTab(key) ||
+          attachment.session_keys.has(key) ||
+          (session.target.kind === "local" && managed_session_ids.has(session.session_id))) return;
+      const options = { resize_with_window, resize_control: true, exact_session_id: true };
+      if (active) void attachment.connect(session, options);
+      else void attachment.restoreBackground(session, options);
+    },
     activateTab: (session) => activateTab(session, { exact_session_id: true }),
     refreshHost: refresh,
     canConnect: (target) => !hostConnections.isPaused(target),
@@ -1505,9 +1524,16 @@ function TerminalWorkbench() {
     refresh_guard: refreshGuardRef.current,
   });
 
-  const attachment_states = new Map(attachment.states.flatMap((state) =>
+  const attachment_states = useMemo(() => new Map(attachment.states.flatMap((state) =>
     state.session ? [[sessionKey(state.session), state] as const] : [],
-  ));
+  )), [attachment.states]);
+  useEffect(() => {
+    if (!workspace.ready || workspace.isClosing()) return;
+    workspace.update("attached_tabs", () =>
+      rememberAttachedTabs(workspace.viewRef.current, attachment_states, hostConnections.isPaused));
+  }, [workspace.ready, workspace.isClosing, workspace.update, workspace.viewRef, tabs,
+    attachment_states, hostConnections.isPaused]);
+
   const activeTab = tabs.find((tab) => sessionKey(tab) === activeTabKey) ?? null;
   const { session: observed_session, shell_state: observed_shell } = attachment.state;
   const {

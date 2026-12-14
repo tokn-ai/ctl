@@ -134,7 +134,7 @@ describe("workspace model", () => {
     expect(view.active_tab_key).toBe(sessionKey(view.sessions[0]));
     expect(workspaceDocument(view)).toEqual({
       ...snapshot.document,
-      schema_version: 9,
+      schema_version: 10,
       hosts: undefined,
       host_identities: [],
       port_forwards: [],

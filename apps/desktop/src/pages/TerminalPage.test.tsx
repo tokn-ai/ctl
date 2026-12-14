@@ -155,6 +155,7 @@ const attachment = vi.hoisted(() => ({
     message: null,
   },
   connect: vi.fn(),
+  restoreBackground: vi.fn(),
   reconnect: vi.fn(),
   detach: vi.fn(),
   closeSession: vi.fn(),
@@ -415,6 +416,7 @@ function newTabWorkspace() {
     },
   };
   api.loadWorkspace.mockResolvedValue(saved);
+  attachment.session_keys.add(sessionKey(source));
   Object.assign(attachment.state, {
     phase: "attached", session: source,
     shell_state: {
@@ -5453,7 +5455,64 @@ describe("workspace-backed terminal page", () => {
     }
   });
 
-  it("automatically attaches only the selected local tab once across rerenders", async () => {
+  it("restores only attached sessions and requests free controls without prompting or selecting a background tab", async () => {
+    const hosts = hostSnapshot();
+    hosts.document.hosts[0].remote_info = remoteInfo;
+    api.loadHosts.mockResolvedValue(hosts);
+    const saved = snapshot();
+    saved.document.schema_version = 10;
+    saved.document.host_identities = [{ host_id: "test-id", remote_info: remoteInfo }];
+    for (const session_id of ["fixed", "offline"]) {
+      const tab = { host_id: "local", session_id };
+      saved.document.tabs.push(tab);
+      saved.document.sessions.push({ ...tab, name: session_id, last_known_cwd: null, last_known_cwd_display: null });
+    }
+    saved.document.attached_tabs = [
+      { host_id: "test-id", session_id: "known-id", resize_with_window: true },
+      { host_id: "local", session_id: "fixed", resize_with_window: false },
+    ];
+    api.loadWorkspace.mockResolvedValue(saved);
+    render(<StrictMode><TerminalPage /></StrictMode>);
+    await waitFor(() => expect(attachment.connect).toHaveBeenCalledOnce());
+    expect(attachment.connect).toHaveBeenCalledWith(
+      expect.objectContaining({ session_id: "known-id", target: expect.objectContaining({ host_id: "test-id" }) }),
+      { resize_with_window: true, resize_control: true, exact_session_id: true },
+    );
+    expect(attachment.restoreBackground).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ session_id: "fixed", target: { kind: "local" } }),
+      { resize_with_window: false, resize_control: true, exact_session_id: true },
+    );
+    expect(screen.getByRole("tab", { name: "remembered on test" }).getAttribute("aria-selected")).toBe("true");
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.listSessions).not.toHaveBeenCalled();
+    expect(api.inspectKnownSessions).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("leaves the attached SSH tab saved if no master is available (paused %s)", async (paused) => {
+    const hosts = hostSnapshot();
+    hosts.document.hosts[0].remote_info = remoteInfo;
+    api.loadHosts.mockResolvedValue(hosts);
+    const saved = snapshot();
+    saved.document.schema_version = 10;
+    saved.document.host_identities = [{ host_id: "test-id", remote_info: remoteInfo }];
+    saved.document.attached_tabs = [{ host_id: "test-id", session_id: "known-id", resize_with_window: false }];
+    api.loadWorkspace.mockResolvedValue(saved);
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: paused });
+    render(<TerminalPage />);
+    await screen.findByRole("button", { name: "Connect host" });
+    await waitFor(() => expect(api.sshConnectionStatus).toHaveBeenCalled());
+    if (paused) {
+      await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1]).toMatchObject({ schema_version: 10 }));
+      expect(api.updateWorkspace.mock.lastCall?.[1].attached_tabs).toBeUndefined();
+    } else {
+      expect(api.updateWorkspace).not.toHaveBeenCalled();
+    }
+    expectNoSshActivation();
+    expect(attachment.restoreBackground).not.toHaveBeenCalled();
+  });
+
+  it("automatically attaches only the selected local tab once for a legacy workspace", async () => {
     const saved = snapshot();
     saved.document.sessions.push({
       host_id: "local",
@@ -5476,7 +5535,7 @@ describe("workspace-backed terminal page", () => {
         session_id: "local-id",
         target: { kind: "local" },
       }),
-      { resize_with_window: false, exact_session_id: true },
+      { resize_with_window: false, resize_control: true, exact_session_id: true },
     ]);
     page.rerender(
       <StrictMode>
@@ -5637,6 +5696,15 @@ describe("workspace-backed terminal page", () => {
       last_known_terminal_size: terminal_size, last_seen_at_ms,
     }));
     expect(api.updateWorkspace.mock.calls.slice(-1)[0]?.[1].active_tab).toMatchObject({ session_id: "known-id" });
+    const savedAttachment = { host_id: "test-id", session_id: "background-id", resize_with_window: false };
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1].attached_tabs).toEqual([savedAttachment]));
+    attachment.states = [{ ...attachment.states[0], resize_with_window: true }];
+    rerender(<TerminalPage />);
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1].attached_tabs)
+      .toEqual([{ ...savedAttachment, resize_with_window: true }]));
+    attachment.states = [{ ...attachment.states[0], phase: "ended" }];
+    rerender(<TerminalPage />);
+    await waitFor(() => expect(api.updateWorkspace.mock.lastCall?.[1].attached_tabs).toBeUndefined());
     expect(attachment.connect).not.toHaveBeenCalled();
   });
 
@@ -6104,7 +6172,16 @@ describe("workspace-backed terminal page", () => {
         session_id: "new-local",
       }),
     );
+    expect(disk.document.attached_tabs).toBeUndefined();
+    attachment.states = [{
+      ...attachment.state, phase: "attached", session: created, resize_with_window: true,
+    } as AttachmentViewState];
+    first.rerender(<TerminalPage />);
+    await waitFor(() => expect(disk.document.attached_tabs).toEqual([
+      { host_id: "local", session_id: "new-local", resize_with_window: true },
+    ]));
     first.unmount();
+    attachment.states = [];
     attachment.connect.mockClear();
     api.loadWorkspace.mockResolvedValue(disk);
     render(<TerminalPage />);
@@ -6115,6 +6192,9 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect.mock.calls[0][0]).toMatchObject({
       session_id: "new-local",
       target: { kind: "local" },
+    });
+    expect(attachment.connect.mock.calls[0][1]).toEqual({
+      resize_with_window: true, resize_control: true, exact_session_id: true,
     });
     expect(api.listSessions).not.toHaveBeenCalled();
   });

@@ -520,6 +520,11 @@ export interface SessionReference {
   session_id: string;
 }
 
+/** A fresh attachment request, never a stored connection or lease. */
+export interface AttachedTab extends SessionReference {
+  resize_with_window: boolean;
+}
+
 /** Remembered presentation metadata, never authoritative runtime state. */
 export interface WorkspaceSession extends SessionReference {
   name: string;
@@ -530,7 +535,7 @@ export interface WorkspaceSession extends SessionReference {
 }
 
 export interface WorkspaceDocument {
-  schema_version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+  schema_version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
   workspace_id: string;
   /** Legacy definitions, migrated to hosts.json in schema 8. */
   hosts?: (WorkspaceHost | LegacyWorkspaceHost)[];
@@ -538,6 +543,7 @@ export interface WorkspaceDocument {
   sessions: WorkspaceSession[];
   tabs: WorkspaceTab[];
   pinned_tabs?: WorkspaceTab[];
+  attached_tabs?: AttachedTab[];
   active_tab: WorkspaceTab | null;
   task_definitions?: SavedTaskDefinition[];
   task_drafts?: TaskDefinitionDraft[];

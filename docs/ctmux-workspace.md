@@ -11,7 +11,7 @@ The native backend keeps two files under `~/.tokn/ctl` on every platform:
 
 - `hosts.json` (schemas 1 and 2) owns saved remote hosts, reusable gateways, and
   optional host color preferences.
-- `workspace.json` (schema 9) owns session membership and presentation state.
+- `workspace.json` (schema 10) owns session membership and presentation state.
 
 Their shared lock file and schema backups live alongside them. The app reads
 only this location; old `rmux`, `ctmux`, and Tauri app-data locations are not
@@ -47,6 +47,8 @@ The workspace contains:
   `last_known_terminal_size` and `last_seen_at_ms` observations;
 - ordered `tabs`, optional `active_tab`, and optional `pinned_tabs`, referencing
   sessions or managed tasks;
+- optional `attached_tabs` recording which open sessions to reattach on restart
+  and whether each should resize with the window.
 - task references, sidebar selection, and task drafts with source scopes and
   original saved-definition revisions;
 - loopback-only port-forward definitions and whether each should be restored;
@@ -56,7 +58,20 @@ The workspace contains:
   host IDs must be nonempty, unique, and remote. These observations are not host
   definitions.
 
-Schema 9 stores each pinned tab as a typed reference to an open tab. The tab
+Schema 10 stores each attached tab once by `host_id` and `session_id`. The
+`resize_with_window` flag defaults to `false` (fixed size). An absent or empty
+`attached_tabs` list leaves all tabs detached, including the selected tab.
+This is a local workspace change. The daemon protocol is unchanged.
+
+Migration from schema 9 saves the original file as `workspace-v9.backup.json`
+and preserves tab order, pins, and selection. Older desktop versions cannot
+read schema 10. The updated `ctl host` accepts workspace schemas 8 through 10.
+Older workspaces did not record attachments, so migration marks only the
+selected local session for reattachment, initially at fixed size. If a remote
+tab was selected, all tabs stay offline. Open other tabs once to establish
+their attachments for subsequent restarts.
+
+Schema 9 introduced typed references to pinned open tabs. The tab
 strip displays pinned tabs first and preserves the order from `tabs` within
 each group. Migration saves the original schema 8 file as
 `workspace-v8.backup.json`. Existing tabs start unpinned.
@@ -276,7 +291,7 @@ restart action.
 
 | Action | Workspace effect | Remote effect |
 | --- | --- | --- |
-| Launch/restart app | Restore entries, tabs, selection as unverified; select each host's preferred method | Attach the selected tab automatically if local; remote terminal tabs remain disconnected; enabled forwards restore separately |
+| Launch/restart app | Restore tabs and selection with session status unverified | Reattach previously attached sessions by ID. Remote tabs require an existing verified SSH connection. Enabled forwards restore separately. |
 | Add host | Save the verified named host in the catalog | Verify the candidate via SSH |
 | Discover SSH config aliases | Project hosts in memory; retain existing references | No connection or write |
 | Save projected host settings | Persist a host with the existing projected ID | No connection for metadata-only changes |
@@ -354,10 +369,28 @@ or a changed layout/canvas. Mouse release keeps the final requested position;
 already confirmed movement remains applied. Each confirmed resize is visible
 to desktop and TUI clients sharing the view.
 
- Local startup attachment is a
-one-shot intent and uses the normal connection/error handling once the renderer
-is ready. Background local tabs do not replace a selected remote tab. Remote
-tabs remain disconnected until opened explicitly or their host is connected.
+Closing a tab, ending a session, or disconnecting its host removes the
+corresponding attachment from `attached_tabs`. A temporary connection loss
+preserves the last successful attachment for the next launch.
+
+On normal quit, the app waits up to five seconds for the daemon to confirm
+detachment so that a quick relaunch can reacquire control. After a crash or
+an interrupted detach, the daemon can reserve controls during its reconnect
+grace period. A new attachment respects those reservations.
+
+At startup, the app makes one attempt per previously attached open session
+using its exact ID. Background tabs keep their place without taking focus.
+Remote tabs wait for the initial host status check. The preferred method must
+have a live SSH connection matching the expected remote identity. Otherwise
+the tab stays offline until you connect explicitly. Startup never prompts for
+SSH credentials or switches to another method.
+
+The app requests input and resize control independently. The daemon grants
+each lease only if free. If another client owns input, the tab stays read-only.
+If another client owns resize control, the tab follows the shared canvas.
+With resize control, **Fixed size** preserves the daemon's current grid and
+**Auto resize** follows the measured viewport.
+
 Connecting a host with no open tabs only refreshes its known entries; it does
 not reopen detached tabs or import sessions. A late host inspection cannot
 override a newer tab selection, reopen a closed tab, or attach after window close.

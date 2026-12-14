@@ -563,6 +563,11 @@ connecting. If only a short label is available or the folder is unknown,
 the picker opens with a blank path. Opening or cancelling the picker
 leaves the saved session offline.
 You can also copy the full path beside **Last known folder** while offline.
+After a pane exits, **+** and New Tab let you review its last folder if
+the full path is available. This also works on a saved session marked
+exited or missing. Confirm to start a fresh shell beside the old tab.
+The old output stays available, and the previous command never runs again
+automatically. In a split, each pane uses its own folder.
 With no tabs open, choose a host first. Escape returns to the pane, tab,
 or button that opened the chooser without starting a shell.
 

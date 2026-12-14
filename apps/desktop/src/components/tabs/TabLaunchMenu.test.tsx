@@ -123,7 +123,7 @@ it("sends every launch through New Tab and displays its configured shortcut", as
   expect(document.activeElement).toBe(plus);
   expect(tab.run).toHaveBeenCalledTimes(2);
 
-  rerender(launch({ kind: "saved", display: "~/project", session_key: "saved", host: "Development" }));
+  rerender(launch({ kind: "folder", origin: "saved", display: "~/project", session_key: "saved", host: "Development" }));
   expect(screen.getByRole("button", { name: "New shell in saved folder…" })).toBe(plus);
   expect(plus.getAttribute("aria-description")).toBe("Development · ~/project");
   expect(plus.getAttribute("aria-haspopup")).toBe("dialog");

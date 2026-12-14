@@ -1539,14 +1539,16 @@ function TerminalWorkbench() {
     attachedSessionKey === attachment.selected_session_key ? attachedSessionKey : null;
   const live_grid_size = visible_grid_key ? session_layouts.canvasSize(observed_session) : null;
   const grid_fit = useGridFit(renderer, visible_grid_key, live_grid_size, open_session_keys, resize_with_window);
-  const shell_tab = !utility_page && !taskWorkspace.active && activeTab && !sessionHasEnded(activeTab) &&
+  const shell_tab = !utility_page && !taskWorkspace.active && activeTab &&
     !(activeTab.target.kind === "local" && managed_session_ids.has(activeTab.session_id))
     ? activeTab : null;
-  const new_tab_source = shell_visible && shell_tab ? directory : null;
+  const pane_phase = secondary?.phase ?? attachment.state.phase;
+  const pane_ended = shell_visible && (focused_exit || pane_phase === "ended");
+  const new_tab_source = shell_visible && shell_tab && !sessionHasEnded(shell_tab) && pane_phase === "attached"
+    ? directory : null;
   const folder_sources = {
     sessions, shell_states: displayedSessionShellStates, active_key: activeTabKey,
-    current_folder: activeTab && new_tab_source && (secondary?.phase ?? attachment.state.phase) === "attached"
-      ? { target: activeTab.target, cwd: new_tab_source.cwd } : null,
+    current_folder: activeTab && new_tab_source ? { target: activeTab.target, cwd: new_tab_source.cwd } : null,
     recent_keys: recent_tab_keys, managed_ids: managed_session_ids,
   };
 
@@ -1560,18 +1562,17 @@ function TerminalWorkbench() {
   function folderForSession(session: SessionSummary) {
     const key = sessionKey(session);
     const focused = shell_visible && key === activeTabKey;
-    const exited = focused && (focused_exit || (secondary?.phase ?? attachment.state.phase) === "ended");
     // A retained split can supply its own last path, never its sibling's.
-    if (focused && (!has_focused_pane || (!exited && new_tab_source?.session_key !== key))) return null;
+    if (focused && (!has_focused_pane || (!pane_ended && new_tab_source?.session_key !== key))) return null;
     const shell = focused ? status_shell
       : saved_tab && key === activeTabKey ? activeShellState
       : displayedSessionShellStates.get(key);
     const folder = sessionFolder(session, shell, managed_session_ids);
     if (!folder) return null;
-    const ended = exited || sessionHasEnded(session);
+    const ended = (focused && pane_ended) || sessionHasEnded(session);
     return {
       ...folder, ended, can_review: canLaunchInFolder(session.target),
-      focused: focused && !ended && (secondary?.phase ?? attachment.state.phase) === "attached",
+      focused: focused && !ended && pane_phase === "attached",
     };
   }
 
@@ -1587,16 +1588,18 @@ function TerminalWorkbench() {
     if (!shell_tab || !canLaunchInFolder(shell_tab.target)) return null;
     const host = shell_tab.target.kind === "local" ? t("new_shell.local") : targetLabel(shell_tab.target, locale);
     const tab_key = sessionKey(shell_tab);
-    if (saved_tab) {
-      const folder = folderForSession(saved_tab);
-      return folder
-        ? { kind: "saved", display: folder.display, session_key: tab_key, host }
-        : { kind: "host", origin: "saved", tab_key, host };
+    if (saved_tab || pane_ended || sessionHasEnded(shell_tab)) {
+      const folder = folderForSession(shell_tab);
+      if (folder) return {
+        kind: "folder", origin: folder.ended ? "ended" : "saved", display: folder.display, session_key: tab_key, host,
+      };
+      // Only an ordinary saved tab can start at the host without a known path.
+      return saved_tab && !sessionHasEnded(saved_tab) ? { kind: "host", origin: "saved", tab_key, host } : null;
     }
     // Wait for the selected pane before offering a host when its shell
     // integration doesn't supply a folder.
     if (shell_visible && observed_session && has_focused_pane &&
-        (secondary?.phase ?? attachment.state.phase) === "attached" &&
+        pane_phase === "attached" &&
         directoryDraftKey(shell_tab.target) === directoryDraftKey(observed_session.target)) {
       return { kind: "host", origin: "live", tab_key, host };
     }

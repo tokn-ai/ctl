@@ -115,9 +115,9 @@ function LaunchButton({ launch_source: source, environment }: LaunchButtonProps 
   const opens_dialog = !!source && source.kind !== "current";
   const label = source?.kind === "empty" ? t("sidebar.new_shell")
     : source?.kind === "host" ? t("tabs.new_shell_on_host", { host: source.host })
-    : source?.kind === "saved" ? t("tabs.new_shell_saved_folder")
+    : source?.kind === "folder" ? t(source.origin === "ended" ? "new_shell.in_last_folder" : "tabs.new_shell_saved_folder")
     : t("tabs.new_tab");
-  const detail = source?.kind === "saved" ? `${source.host} · ${source.display}`
+  const detail = source?.kind === "folder" ? `${source.host} · ${source.display}`
     : source?.kind === "current" ? source.display : undefined;
   const hint = !source ? t("command.working_dir_unknown")
     : source.kind === "empty" ? t("new_shell.pick_host")

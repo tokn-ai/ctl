@@ -405,7 +405,7 @@ describe("terminal commands", () => {
     ]) {
       dispatcher.update(buildTerminalCommands({
         ...context, sessionDirectory: () => "/second", ...blocked,
-        tabLaunchSource: { kind: "saved", session_key, host: "Local", display: "~/second" },
+        tabLaunchSource: { kind: "folder", origin: "saved", session_key, host: "Local", display: "~/second" },
       }, actions), true, vi.fn());
       expect(dispatcher.execute(COMMAND_IDS.newShell, { session_key })).toBe(false);
       expect(dispatcher.execute(COMMAND_IDS.newTab)).toBe(false);
@@ -421,7 +421,7 @@ describe("terminal commands", () => {
       { kind: "empty" },
       { kind: "host", origin: "live", tab_key: other, host: "Local" },
       { kind: "host", origin: "saved", tab_key: other, host: "Local" },
-      { kind: "saved", session_key: other, host: "Local", display: "~/second" },
+      { kind: "folder", origin: "saved", session_key: other, host: "Local", display: "~/second" },
     ] as const) {
       const command = findCommand(buildTerminalCommands({
         ...context, tabLaunchSource: source, sessionDirectory: () => "/second",

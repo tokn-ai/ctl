@@ -5692,23 +5692,33 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.reconnect).not.toHaveBeenCalled();
   });
 
-  it("reviews a retained pane's own folder before starting a fresh shell in a separate tab", async () => {
+  it.each(["context menu", "button", "shortcut"])("reviews a retained pane's own folder before starting a fresh shell in a separate tab (%s)", async (trigger) => {
     const { saved } = newTabWorkspace();
     saved.document.sessions[1].last_known_cwd = "/old";
     Object.assign(attachment.state, { phase: "ended", message: "Process exited" });
     api.createSession.mockResolvedValue(newSession());
     render(<TerminalPage />);
     const tab = await screen.findByRole("tab", { name: "source on local", selected: true });
-    fireEvent.contextMenu(tab);
-    fireEvent.click(screen.getByRole("menuitem", { name: "New shell in last folder…" }));
+    const connections = attachment.connect.mock.calls.length;
+    const name = "New shell in last folder…";
+    if (trigger === "context menu") {
+      fireEvent.contextMenu(tab);
+      fireEvent.click(screen.getByRole("menuitem", { name }));
+    } else if (trigger === "button") {
+      const strip = within(screen.getByRole("navigation", { name: "Workspace tabs" }));
+      fireEvent.click(strip.getByRole("button", { name }));
+    } else nativeCommand(COMMAND_IDS.newTab);
     const dialog = within(screen.getByRole("dialog", { name: "New shell on Local" }));
     const directory = dialog.getByLabelText("Working directory");
     expect(directory).toHaveProperty("value", "/source");
     expect(api.createSession).not.toHaveBeenCalled();
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.reconnect).not.toHaveBeenCalled();
+    expect(attachment.handleInput).not.toHaveBeenCalled();
     fireEvent.change(directory, { target: { value: "/source/docs" } });
     fireEvent.click(dialog.getByRole("button", { name: "Create shell" }));
-    await screen.findByRole("tab", { name: "created-shell on local", selected: true });
-    expect(screen.getByRole("tab", { name: "source on local" })).toBeTruthy();
+    const created = await screen.findByRole("tab", { name: "created-shell on local", selected: true });
+    expect(screen.getAllByRole("tab").slice(1, 3)).toEqual([tab, created]);
     expect(api.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       target: { kind: "local" }, working_directory: "/source/docs",
     }));
@@ -5759,7 +5769,6 @@ describe("workspace-backed terminal page", () => {
     }
     expect(write.mock.calls).toEqual([[cwd], [cwd], [cwd]]);
     expect(screen.getByRole("tab", { selected: true })).toBe(tab);
-    expect(screen.getByRole("button", { name: "New tab in current folder" })).toHaveProperty("disabled", true);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(api.inspectKnownSessions).toHaveBeenCalledOnce();
     expect(api.probeSshHost).not.toHaveBeenCalled();
@@ -5790,11 +5799,50 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.reconnect).not.toHaveBeenCalled();
   });
 
-  it("does not copy a stale path after an exited shell reports only a folder label", async () => {
+  it.each([
+    { status: "missing", cwd: "/work", trigger: "button" },
+    { status: "exited", cwd: "/work/Release notes", trigger: "shortcut" },
+  ] as const)("reviews the $status SSH tab's last folder through New Tab and restores focus on Escape ($trigger)", async ({ status, cwd, trigger }) => {
+    const user = userEvent.setup();
+    await inspectEndedSession(status, cwd);
+    const strip = within(screen.getByRole("navigation", { name: "Workspace tabs" }));
+    const tab = strip.getByRole("tab", { selected: true });
+    const plus = strip.getByRole("button", { name: "New shell in last folder…" });
+    expect(plus.getAttribute("aria-haspopup")).toBe("dialog");
+    if (trigger === "shortcut") {
+      tab.focus();
+      nativeCommand(COMMAND_IDS.newTab);
+    } else await user.click(plus);
+    const dialog = within(screen.getByRole("dialog", { name: "New shell on test" }));
+    const directory = dialog.getByLabelText("Working directory");
+    expect(directory).toHaveProperty("value", cwd);
+    await user.keyboard("{End}/draft");
+    expect(directory).toHaveProperty("value", cwd + "/draft");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(trigger === "shortcut" ? tab : plus));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(strip.getByRole("tab", { selected: true })).toBe(tab);
+    expect(api.inspectKnownSessions).toHaveBeenCalledOnce();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(attachment.reconnect).not.toHaveBeenCalled();
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it("does not copy or launch from a stale path after an exited shell reports only a folder label", async () => {
     const card = await inspectEndedSession("exited", null);
     expect(card.getByText("~/Release notes")).toBeTruthy();
     expect(card.queryByRole("button", { name: /Copy .*folder path/ })).toBeNull();
     expect(card.queryByRole("button", { name: "New shell in last folder…" })).toBeNull();
+    const strip = within(screen.getByRole("navigation", { name: "Workspace tabs" }));
+    expect(strip.queryByRole("button", { name: "New shell in last folder…" })).toBeNull();
+    nativeCommand(COMMAND_IDS.newTab);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(attachment.reconnect).not.toHaveBeenCalled();
     fireEvent.contextMenu(screen.getByRole("tab", { selected: true }));
     expect(screen.queryByRole("menuitem", { name: "New shell in last folder…" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: /Copy .*folder path/ })).toBeNull();

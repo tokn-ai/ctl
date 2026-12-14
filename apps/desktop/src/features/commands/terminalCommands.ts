@@ -47,7 +47,7 @@ export type TabLaunchSource =
   | { kind: "empty" }
   | { kind: "current"; display: string }
   | { kind: "host"; origin: "live" | "saved"; tab_key: string; host: string }
-  | { kind: "saved"; display: string; session_key: string; host: string };
+  | { kind: "folder"; origin: "saved" | "ended"; display: string; session_key: string; host: string };
 
 export interface NewShellRequest {
   target?: ConnectionTarget;
@@ -195,7 +195,7 @@ export function buildTerminalCommands(
     switch (source?.kind) {
       case "empty": return context.tab_order.length === 0 ? shellRequest() : null;
       case "host": return shellRequest({ tab_key: source.tab_key });
-      case "saved": return source.session_key === context.activeSessionKey
+      case "folder": return source.session_key === context.activeSessionKey && context.tab_order.includes(source.session_key)
         ? shellRequest({ session_key: source.session_key }) : null;
       default: return null;
     }
@@ -292,7 +292,7 @@ export function buildTerminalCommands(
       id: COMMAND_IDS.newTab,
       category: message("command.category_terminal"),
       title: message(tab_dialog ? "command.new_tab" : "command.new_tab_here"),
-      detail: source?.kind === "saved" ? `${source.host} · ${source.display}`
+      detail: source?.kind === "folder" ? `${source.host} · ${source.display}`
         : source?.kind === "host" ? source.host
         : source?.kind === "current" ? source.display : undefined,
       keywords: ["shell", "terminal", "cwd", "folder"],

@@ -21,6 +21,7 @@ import type { MenuAction } from "../ui/ActionMenu";
 interface SessionRowProps extends SessionTabProps {
   session: SessionSummary;
   session_key: string;
+  name_offset?: number;
   summary?: { folder: TabDirectoryLabel | null };
   query: string;
   shell_state?: ShellStateSummary | null;
@@ -56,6 +57,7 @@ function sidebarTitle(
   const full_title = shell_state?.cwd ? title.text : title.command ?? translate(locale, "sidebar.shell");
   return {
     full_title: command_is_directory && directory ? directory : full_title,
+    show_name: session.name !== full_title && session.name !== command && session.name !== directory,
     activity: commandBesideName(session.name, command_is_directory ? null : command ?? null),
     directory: directory !== session.name ? directory : null,
   };
@@ -64,6 +66,7 @@ function sidebarTitle(
 export function SessionRow({
   session,
   session_key,
+  name_offset,
   summary,
   query,
   shell_state = null,
@@ -95,7 +98,7 @@ export function SessionRow({
   const busy = closing || disconnecting;
   const menu = useSidebarMenu(busy);
   const ended = sessionHasEnded(session);
-  const { full_title, activity, directory } = sidebarTitle(session, shell_state, locale);
+  const { full_title, show_name, activity, directory } = sidebarTitle(session, shell_state, locale);
   const saved = session.status === "unknown" && (!attachment || attachment.phase === "idle");
   const attached = attachment?.phase === "attached";
   const last_running = !attachment && session.status === "running";
@@ -225,14 +228,14 @@ export function SessionRow({
         aria-current={selected ? "true" : undefined}
         aria-label={t("sidebar.session_label", { title: full_title, name: session.name })}
         aria-description={description}
-        title={[full_title, output_hint, busy ? status : tab_status, pin_status, close_hint].filter(Boolean).join("\n")}
+        title={[show_name && session.name, full_title, output_hint, busy ? status : tab_status, pin_status, close_hint].filter(Boolean).join("\n")}
       >
         <span aria-label={status} title={details_title}>
           <SessionIcon shell_type={shell_state?.shell_type} layout={layout} class_name="session-icon" />
         </span>
         <span className="session-copy">
           <span className="session-title">
-            <strong><SearchLabel text={session.name} query={query} /></strong>
+            <strong><SearchLabel text={session.name} offset={name_offset} query={query} /></strong>
             {activity ? <span className="session-activity">
               {!activity.arguments_only && <span aria-hidden="true">· </span>}
               <SearchLabel text={activity.text} query={query} />

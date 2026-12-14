@@ -414,6 +414,28 @@ describe("SessionSidebar", () => {
       expect(toggle().getAttribute("aria-checked")).toBe("true");
     });
 
+    it("keeps the distinct part of each session name visible within its host at both densities", () => {
+      renderHostConnection(undefined, {
+        sessions: [
+          { ...session, name: "Build 0" },
+          { ...secondSession, name: "Build 1" },
+          { ...session, name: "Build 7", target: remoteHost },
+        ],
+      });
+      for (const compact of [false, true]) {
+        if (compact) fireEvent.click(toggle());
+        for (const suffix of ["0", "1", "7"]) {
+          const name = `Build ${suffix}`;
+          const row = screen.getByRole("button", { name: `Shell — ${name}` });
+          expect(!!row.closest("[data-compact]")).toBe(compact);
+          expect(row.querySelector("strong")?.textContent).toBe(name);
+          expect(row.querySelector("strong .distinct-label > bdi")?.textContent?.trim())
+            .toBe(suffix === "7" ? undefined : suffix);
+          expect(row.title).toBe(`${name}\nShell`);
+        }
+      }
+    });
+
     it("distinguishes matching folder names and restores full search results without changing preference", async () => {
       const saved: SessionSummary = { ...secondSession, status: "unknown" };
       const props = renderHostConnection(undefined, {
@@ -931,6 +953,31 @@ describe("SessionSidebar", () => {
     expect(props.onConnectHost).not.toHaveBeenCalled();
   });
 
+  it("distinguishes host headings and interactive task names while keeping full labels", () => {
+    const builder = { ...remoteHost, host_id: "builder", host_name: "Builder" };
+    const task = interactiveTask();
+    task.definition.name = "cargo test";
+    const other = interactiveTask();
+    other.task_id = "task-2";
+    other.definition.name = "cargo-watch";
+    other.active_run!.interactive!.session_id = "task-session-2";
+    renderHostConnection(undefined, {
+      targets: [remoteHost, builder],
+      sessions: [{ ...session, target: remoteHost }, { ...secondSession, target: builder }],
+      interactiveTasks: [task, other],
+    });
+    for (const [label, name, suffix] of [
+      ["Collapse Build machine", "Build machine", "machine"],
+      ["Collapse Builder", "Builder", "er"],
+      ["cargo test — interactive task", "cargo test", "test"],
+      ["cargo-watch — interactive task", "cargo-watch", "-watch"],
+    ]) {
+      const row = screen.getByRole("button", { name: label });
+      expect(row.querySelector(".host-group-name, strong")?.textContent).toBe(name);
+      expect(row.querySelector(".distinct-label > bdi")?.textContent?.trim()).toBe(suffix);
+    }
+  });
+
   it("highlights matching terms in each visible label with their original spelling", async () => {
     const name = "Cafe\u0301 logs";
     const remote = { ...session, target: remoteHost, name };
@@ -947,7 +994,7 @@ describe("SessionSidebar", () => {
     expect(row.querySelector("strong mark")?.textContent).toBe("Cafe\u0301");
     expect(Array.from(row.querySelectorAll(".session-activity mark"), (mark) => mark.textContent))
       .toEqual(["test", "ctmux"]);
-    expect(row.title).toBe(`${shellState.cwd} — ${shellState.running_command}`);
+    expect(row.title).toBe(`${name}\n${shellState.cwd} — ${shellState.running_command}`);
 
     await user.clear(filter);
     expect(document.querySelector(".session-list mark")).toBeNull();
@@ -2094,7 +2141,7 @@ describe("SessionSidebar", () => {
     });
     const fullTitle = "/workspace/project/apps/desktop — cargo test -p ctmux-app";
     const row = screen.getByRole("button", { name: `${fullTitle} — first` });
-    expect(row.title).toBe(fullTitle);
+    expect(row.title).toBe(`first\n${fullTitle}`);
     expect(row.querySelector("strong")?.textContent).toBe("first");
     expect(within(row).getByText("cargo test -p ctmux-app")).toBeTruthy();
     expect(row.querySelector(".session-directory")?.textContent).toContain("/apps/desktop");
@@ -2129,7 +2176,7 @@ describe("SessionSidebar", () => {
       }]]),
     });
     const row = screen.getByRole("button", { name: "~/desktop — first" });
-    expect(row.title).toBe("~/desktop");
+    expect(row.title).toBe("first\n~/desktop");
     expect(row.querySelector("strong")?.textContent).toBe("first");
     expect(row.textContent?.match(/~\/desktop/g)).toHaveLength(1);
     expect(row.querySelector(".session-activity")).toBeNull();

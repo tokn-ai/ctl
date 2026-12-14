@@ -18,18 +18,18 @@ export function sharedPrefixes(labels: Iterable<string>): Map<string, number> {
 let graphemes: Intl.Segmenter | undefined;
 
 /** Keep the first different character whole, even for emoji or combining marks. */
-export function hostLabelOffsets(hosts: Iterable<string>) {
-  const offsets = sharedPrefixes(hosts);
-  for (const [host, offset] of offsets) {
-    if (!offset || offset === host.length) continue;
+export function labelOffsets(labels: Iterable<string>) {
+  const offsets = sharedPrefixes(labels);
+  for (const [label, offset] of offsets) {
+    if (!offset || offset === label.length) continue;
     let start = offset;
-    if (/[^\x00-\x7f]/.test(host)) {
+    if (/[^\x00-\x7f]/.test(label)) {
       graphemes ??= new Intl.Segmenter();
-      start = graphemes.segment(host).containing(offset)!.index;
+      start = graphemes.segment(label).containing(offset)!.index;
     }
     // Trailing whitespace in a right-to-left box can appear at its left edge.
-    while (start && /\s/.test(host[start - 1])) start--;
-    offsets.set(host, start);
+    while (start && /\s/.test(label[start - 1])) start--;
+    offsets.set(label, start);
   }
   return offsets;
 }

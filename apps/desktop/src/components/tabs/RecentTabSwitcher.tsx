@@ -1,12 +1,11 @@
 import { useMemo, useState, type CSSProperties } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { filterRecentTabs, type RecentTabOption } from "../../features/tabs/recentTabs";
-import { hostLabelOffsets } from "../../features/tabs/sharedPrefixes";
+import { labelOffsets } from "../../features/tabs/sharedPrefixes";
 import { SearchPicker } from "../commands/SearchPicker";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { SearchLabel } from "../ui/SearchLabel";
 import { Icon } from "../ui/Icon";
-import { TabHostLabel } from "./TabHostLabel";
 import "./RecentTabSwitcher.css";
 
 interface RecentTabSwitcherProps {
@@ -24,7 +23,8 @@ export function RecentTabSwitcher({
   const { t, locale } = useLocale();
   const [query, setQuery] = useState("");
   const [unseen_only, setUnseenOnly] = useState(false);
-  const host_offsets = useMemo(() => hostLabelOffsets(tabs.map((tab) => tab.host)), [tabs]);
+  const name_offsets = useMemo(() => labelOffsets(tabs.map((tab) => tab.title)), [tabs]);
+  const host_offsets = useMemo(() => labelOffsets(tabs.map((tab) => tab.host)), [tabs]);
   const unseen = tabs.filter((tab) => unseen_output_keys?.has(tab.tab_key));
   const filtered = filterRecentTabs(unseen_only ? unseen : tabs, query, locale);
   const previous = query.trim() ? null : filtered.find((tab) => tab.tab_key !== active_key);
@@ -70,14 +70,14 @@ export function RecentTabSwitcher({
             <Icon name={tab.kind === "task" ? "tasks" : "terminal"} class_name="recent-tab-icon" />
             <span className="recent-tab-copy">
               <span className="recent-tab-title-row">
-                <strong className="recent-tab-title" title={tab.title}><SearchLabel text={tab.title} query={query} /></strong>
+                <strong className="recent-tab-title" title={tab.title}><SearchLabel text={tab.title} offset={name_offsets.get(tab.title)} query={query} /></strong>
                 {pinned && <Icon name="pin" size={13} class_name="recent-tab-pin" />}
                 {activity && <span className="recent-tab-activity">{activity}</span>}
                 {current ? <span className="recent-tab-current">{t("tabs.switcher_active")}</span> : null}
               </span>
               <span className="recent-tab-detail">
                 <span className="recent-tab-host" style={{ "--recent-tab-host-color": tab.host_color } as CSSProperties} title={tab.host}>
-                  <TabHostLabel host={tab.host} offset={host_offsets.get(tab.host)} query={query} />
+                  <SearchLabel text={tab.host} offset={host_offsets.get(tab.host)} query={query} />
                 </span>
                 {tab.status ? <>
                   <span aria-hidden="true">·</span>

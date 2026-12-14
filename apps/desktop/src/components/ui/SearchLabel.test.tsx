@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { TabHostLabel } from "../tabs/TabHostLabel";
 import { DirectoryLabel } from "./DirectoryLabel";
 import { SearchLabel } from "./SearchLabel";
 
@@ -36,7 +35,7 @@ it("preserves folder separators when one term spans folders and another matches 
 
 it("highlights both sides of a split host label and keeps a match crossing the split whole", () => {
   const host = "Build-West region";
-  const label = (query: string) => <TabHostLabel host={host} offset={5} query={query} />;
+  const label = (query: string) => <SearchLabel text={host} offset={5} query={query} />;
   const { container, rerender } = render(label("REGION buIld saved"));
   expectHighlights(container, host, "Build", "region");
   rerender(label("REGION ld-We"));

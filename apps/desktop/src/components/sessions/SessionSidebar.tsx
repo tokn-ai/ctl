@@ -3,6 +3,7 @@ import { useId, useMemo, useRef, useState, type Ref } from "react";
 import { TaskSessionRow } from "./TaskSessionRow";
 import { buildSidebarSessions, sidebarTaskKey } from "../../features/sessions/sidebarSessions";
 import { readCollapsedHosts, rememberHostDisclosure, withHostDisclosure } from "../../features/sessions/collapsedHosts";
+import { labelOffsets } from "../../features/tabs/sharedPrefixes";
 import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
 import { readPreference, savePreference } from "../../lib/displayPreferences";
 import { displayWorkingDirectory } from "../../lib/shellState";
@@ -155,10 +156,24 @@ export function SessionSidebar({
     const labels = tabDirectoryLabels(rows);
     return new Map(rows.map((row, index) => [row.key, { folder: labels[index] }]));
   }, [compact, filtering, sessions, shellStates]);
-  const { task_sessions: taskSessions, groups: sessionGroups, selection } = buildSidebarSessions({
-    targets, hosts, sessions, interactive_tasks: interactiveTasks, shell_states: shellStates, query, locale,
-    selected_key: selectedSessionKey,
-  });
+  const { task_sessions: taskSessions, groups: sessionGroups, selection } = useMemo(() => {
+    const sidebar = buildSidebarSessions({
+      targets, hosts, sessions, interactive_tasks: interactiveTasks, shell_states: shellStates, query, locale,
+      selected_key: selectedSessionKey,
+    });
+    // Compare host names across the list, session names within each host.
+    const host_names = sidebar.groups.map(({ target }) =>
+      target.kind === "local" ? t("sidebar.local") : targetLabel(target, locale));
+    const host_offsets = labelOffsets(host_names);
+    const groups = sidebar.groups.map((group, index) => ({
+      ...group,
+      host_name: host_names[index],
+      host_offset: host_offsets.get(host_names[index]),
+      offsets: labelOffsets(group.sessions.map(({ name }) => name)),
+    }));
+    return { ...sidebar, groups };
+  }, [targets, hosts, sessions, interactiveTasks, shellStates, query, locale, t, selectedSessionKey]);
+  const task_offsets = useMemo(() => labelOffsets(taskSessions.map(({ definition }) => definition.name)), [taskSessions]);
   const now_ms = useLastSeenClock(sessionGroups.some((group) => group.sessions.some((session) =>
     isObservationTime(session.last_seen_at_ms) && attachmentStates?.get(sessionKey(session))?.phase !== "attached",
   )));
@@ -243,6 +258,7 @@ export function SessionSidebar({
             return <TaskSessionRow
               key={JSON.stringify([task.task_id, task.active_run?.run_id])}
               task={task}
+              name_offset={task_offsets.get(task.definition.name)}
               tab_key={tab_key}
               closing={closing}
               {...tabProps(tab_key)}
@@ -257,7 +273,7 @@ export function SessionSidebar({
           })}
         </section>
       ) : null}
-      {sessionGroups.map(({ target, host, sessions: groupSessions }) => {
+      {sessionGroups.map(({ target, host, sessions: groupSessions, host_name, host_offset, offsets }) => {
         const key = targetKey(target);
         const host_id = target.kind === "local" ? "local" : target.host_id ?? key;
         const can_expand = groupSessions.length > 0;
@@ -281,6 +297,8 @@ export function SessionSidebar({
           >
             <HostHeader
               target={target}
+              host_name={host_name}
+              name_offset={host_offset}
               source_kind={host?.source}
               connection={connection}
               error={host_error}
@@ -313,6 +331,7 @@ export function SessionSidebar({
                   <SessionRow
                     key={identity}
                     session_key={identity}
+                    name_offset={offsets.get(session.name)}
                     summary={summaries?.get(identity)}
                     query={query}
                     active_row={expanded ? active_row : undefined}

@@ -739,6 +739,9 @@ An open menu or session filter closes first.
 Use the row background alone to mark the current session, task, or collapsed
 host. Keep the left edge clear and reserve outlines for keyboard focus and
 forced colors. Open tabs have brighter icons. A dot indicates unseen output.
+When session names share a long prefix, the sidebar keeps the differing
+part visible within each host. Tabs and the tab switcher compare all open
+titles. Hover over a shortened name to see it in full.
 When you scroll past your active session, its name and an arrow replace
 **Hosts** in the header. Click the name to bring the row back into view
 without switching tabs or connecting. Resizing keeps a visible keyboard

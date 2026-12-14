@@ -15,6 +15,8 @@ import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
 
 interface Props {
   target: ConnectionTarget;
+  host_name: string;
+  name_offset?: number;
   source_kind?: WorkspaceHost["source"];
   connection?: HostConnectionStatus;
   error?: ErrorDetails;
@@ -56,7 +58,7 @@ function hostTitle(target: ConnectionTarget, locale: Locale): string {
 }
 
 export function HostHeader({
-  target, source_kind, connection, error, connectable, session_count, unseen_count,
+  target, host_name, name_offset, source_kind, connection, error, connectable, session_count, unseen_count,
   active_session, active_row, children_id, expanded, query, color, color_picker_disabled,
   creating, on_toggle, on_color_change, on_new_shell, on_connect, on_disconnect, on_forward, on_settings,
 }: Props) {
@@ -64,7 +66,6 @@ export function HostHeader({
   const menu = useSidebarMenu();
   const key = targetKey(target);
   const label = targetLabel(target, locale);
-  const host_name = target.kind === "local" ? t("sidebar.local") : label;
   const new_shell = t("new_shell.on_host", { host: label });
   const unavailable = target.kind === "ssh" && !!target.unavailable;
   const can_expand = session_count > 0;
@@ -121,7 +122,7 @@ export function HostHeader({
         aria-description={details_description}
         data-tone={presentation.tone}
         data-connected={presentation.connected}
-      ><SearchLabel text={host_name} query={query} /></span>
+      ><SearchLabel text={host_name} offset={name_offset} query={query} /></span>
       {source && <span className="host-config-source" title={source.hint}>{source.label}</span>}
       {unseen_count > 0 && <span className="host-group-unseen" aria-hidden="true">
         <span>{t("sidebar.unseen_count", { count: unseen_count })}</span>

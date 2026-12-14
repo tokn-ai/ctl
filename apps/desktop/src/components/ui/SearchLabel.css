@@ -1,7 +1,20 @@
+.distinct-label,
 .search-label {
   display: flex;
   min-width: 0;
   white-space: pre;
+}
+
+.distinct-label > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Prefer clipping the repeated prefix when both parts compete for space. */
+.distinct-label > bdi {
+  flex: 1 0 55%;
+  max-width: max-content;
 }
 
 .search-label > span,

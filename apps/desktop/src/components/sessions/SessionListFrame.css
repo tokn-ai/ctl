@@ -322,6 +322,16 @@
   margin-inline-end: 8px;
 }
 
+/* Similar names get more space, but a short name leaves the rest for the command. */
+.session-list .session-title:has(.distinct-label) {
+  display: flex;
+}
+
+.session-title > strong:has(.distinct-label) {
+  flex: 1 0 66%;
+  max-width: max-content;
+}
+
 /* A filter match or a connection problem keeps the full second line.
    Routine rows share the main column, leaving actions their own hit area. */
 .session-list .session-row[data-compact] {

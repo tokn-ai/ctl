@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, TaskRun, ViewLayout } from "../../lib/types";
 import { terminalTabStatus } from "../../features/tabs/terminalTabStatus";
 import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
-import { hostLabelOffsets } from "../../features/tabs/sharedPrefixes";
+import { labelOffsets } from "../../features/tabs/sharedPrefixes";
 import { commandBesideName, formatTerminalTitle } from "../../features/tabs/terminalTitle";
 import {
   adjacentTabKey, renderedTabOrder, reorderTab, tabCloseTargets, tabMovePlacement, type TabCloseScope, type TabPlacement,
@@ -17,7 +17,7 @@ import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { Icon } from "../ui/Icon";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { TabViewport, focusTabTitle, revealTab } from "./TabViewport";
-import { TabHostLabel } from "./TabHostLabel";
+import { SearchLabel } from "../ui/SearchLabel";
 import { closeOnMiddleClick } from "./closeOnMiddleClick";
 import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
 import { ActionMenu, type MenuAction } from "../ui/ActionMenu";
@@ -159,7 +159,7 @@ function WorkspaceTab({
             {children}
           </span>
           <span className="terminal-tab-detail">
-            <span className="terminal-tab-host"><TabHostLabel host={host_label} offset={host_offset} /></span>
+            <span className="terminal-tab-host"><SearchLabel text={host_label} offset={host_offset} /></span>
             {show_status && <>
               <span aria-hidden="true">·</span>
               <span className="terminal-tab-status" aria-hidden="true">
@@ -470,7 +470,10 @@ export function TerminalTabs({
   const hosts = useMemo(() => tabs.map(({ target }) => (
     target.kind === "local" ? t("shell.local") : targetLabel(target, locale)
   )), [tabs, locale, t]);
-  const host_offsets = useMemo(() => hostLabelOffsets([
+  const name_offsets = useMemo(() => labelOffsets([
+    ...titles.map(({ name }) => name), ...extra_tabs.map((tab) => tab.title),
+  ]), [titles, extra_tabs]);
+  const host_offsets = useMemo(() => labelOffsets([
     ...hosts, ...extra_tabs.map((tab) => tab.host),
   ]), [hosts, extra_tabs]);
   const ordered_keys = renderedTabOrder(tab_order, [...titles.map(({ key }) => key), ...extra_tabs.map((tab) => tab.tab_key)], pinned_tab_keys);
@@ -529,7 +532,9 @@ export function TerminalTabs({
           actions_open={actions?.tab_key === key}
           {...dragProps(key)}
         >
-          <span className="terminal-tab-name"><bdi>{name}</bdi></span>
+          <span className="terminal-tab-name">
+            <bdi><SearchLabel text={name} offset={name_offsets.get(name)} /></bdi>
+          </span>
           {command ? (
             <>
               {!command.arguments_only && <span className="terminal-tab-separator" aria-hidden="true">—</span>}
@@ -575,7 +580,7 @@ export function TerminalTabs({
           actions_open={actions?.tab_key === tab.tab_key}
           {...dragProps(tab.tab_key)}
         >
-          <span className="terminal-tab-command">{tab.title}</span>
+          <span className="terminal-tab-name"><SearchLabel text={tab.title} offset={name_offsets.get(tab.title)} /></span>
         </WorkspaceTab>
       ),
     };

@@ -11,6 +11,7 @@ import { closeOnMiddleClick } from "../tabs/closeOnMiddleClick";
 
 interface Props extends SessionTabProps {
   task: ManagedTask;
+  name_offset?: number;
   tab_key: string;
   closing: boolean;
   selected: boolean;
@@ -23,7 +24,7 @@ interface Props extends SessionTabProps {
 }
 
 export function TaskSessionRow({
-  task, tab_key, tab_open, pin_status, pin_action, closing, selected, unseen, query, active_row,
+  task, name_offset, tab_key, tab_open, pin_status, pin_action, closing, selected, unseen, query, active_row,
   on_select, on_close_tab, on_stop,
 }: Props) {
   const { t } = useLocale();
@@ -79,7 +80,7 @@ export function TaskSessionRow({
       >
         <Icon name="tasks" class_name="session-icon" />
         <span className="session-copy">
-          <strong><SearchLabel text={name} query={query} /></strong>
+          <strong><SearchLabel text={name} offset={name_offset} query={query} /></strong>
           <small>{closing ? tab_status : t("sidebar.task_status", { status: t(`tasks.state_${run.state}`) })}</small>
         </span>
         <SessionTabMarkers pinned={!!pin_status} unseen={unseen} />

@@ -312,6 +312,29 @@ describe("TerminalTabs", () => {
     expect(tab.querySelector('.task-state-icon.completed[aria-hidden="true"] svg')).not.toBeNull();
   });
 
+  it("keeps a shell and a task with similar names distinguishable until one closes", () => {
+    const prefix = "Development environment • ";
+    const shell = { ...session("dev"), name: prefix + "web" };
+    const task = { tab_key: "task:local:build", title: prefix + "worker", host: "Local", status: "running" } as const;
+    const strip = (open: boolean) => <TerminalTabs
+      tabs={[shell]} extra_tabs={open ? [task] : []} activeSessionKey={sessionKey(shell)}
+      attachment_states={new Map()} shellStates={new Map([[sessionKey(shell), shellState()]])}
+      onSelect={vi.fn()} onClose={vi.fn()} on_browse={vi.fn()}
+    />;
+    const { rerender } = render(strip(true));
+    const active = screen.getByRole("tab", { name: shell.name + " on local" });
+    const background = screen.getByRole("tab", { name: task.title + " on Local" });
+    for (const [tab, name] of [[active, shell.name], [background, task.title]] as const) {
+      const title = tab.querySelector(".terminal-tab-title .distinct-label");
+      expect(title?.textContent).toBe(name);
+      expect(title?.querySelector(":scope > bdi")?.textContent).toBe(name.slice(prefix.length + 1));
+      expect(tab.title).toContain(name);
+    }
+    rerender(strip(false));
+    expect(active.querySelector(".distinct-label")).toBeNull();
+    expect(active.querySelector(".terminal-tab-name")?.textContent).toBe(shell.name);
+  });
+
   it("retains complete host labels when similar names belong to a task and a shell", () => {
     const remote: SessionSummary = {
       ...session("build"),
@@ -329,11 +352,11 @@ describe("TerminalTabs", () => {
       const tab = screen.getByRole("tab", { name: `build on ${host}` });
       expect(tab.title).toContain(host);
       expect(tab.querySelector(".terminal-tab-host")?.textContent).toBe(host);
-      expect(tab.querySelector(".tab-host-label > bdi")?.textContent).toBe(number);
+      expect(tab.querySelector(".distinct-label > bdi")?.textContent).toBe(number);
     }
     rerender(tabs(false));
     const remaining = screen.getByRole("tab", { name: "build on Build pool 01", selected: true });
-    expect(remaining.querySelector(".tab-host-label")).toBeNull();
+    expect(remaining.querySelector(".distinct-label")).toBeNull();
     expect(within(remaining).getByText("Build pool 01")).toBeTruthy();
   });
 

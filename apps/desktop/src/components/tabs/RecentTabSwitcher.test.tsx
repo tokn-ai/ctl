@@ -51,6 +51,20 @@ describe("RecentTabSwitcher", () => {
     expect(select).toHaveBeenCalledExactlyOnceWith(tabs[1].tab_key);
   });
 
+  it("keeps the distinct part of long tab names visible with exact filter matches", async () => {
+    const prefix = "Background integration tests · ";
+    const options = [tabs[0], tabs[2]].map((tab, i) => ({ ...tab, title: prefix + (i ? "west" : "east") }));
+    const user = userEvent.setup();
+    render(<RecentTabSwitcher tabs={options} active_key={null} on_select={vi.fn()} on_dismiss={vi.fn()} />);
+    const title = screen.getByTitle(options[1].title);
+    expect(title.querySelector(".distinct-label > bdi")?.textContent).toBe(" west");
+    await user.type(screen.getByRole("combobox"), "WEST");
+    const filtered = screen.getByTitle(options[1].title);
+    expect(filtered.textContent).toBe(options[1].title);
+    expect(filtered.querySelector(".distinct-label > bdi mark")?.textContent).toBe("west");
+    expect(screen.getByRole("option").getAttribute("aria-label")).toContain(options[1].title);
+  });
+
   it("keeps the distinguishing host text stable while filtering a group of similar hosts", async () => {
     const options = ["Build west region", "Build east region"].map((host) => ({
       ...tabs[1], tab_key: host, host,
@@ -59,17 +73,17 @@ describe("RecentTabSwitcher", () => {
     render(<RecentTabSwitcher tabs={options} active_key={null} on_select={vi.fn()} on_dismiss={vi.fn()} />);
     const host = screen.getByTitle("Build west region");
     expect(host.textContent).toBe("Build west region");
-    expect(host.querySelector(".tab-host-label > bdi")?.textContent).toBe(" west region");
+    expect(host.querySelector(".distinct-label > bdi")?.textContent).toBe(" west region");
     await user.type(screen.getByRole("combobox"), "WEst");
     const selected = screen.getByRole("option", { name: "Build Build west region Saved /srv/deploy" });
-    expect(selected.querySelector(".tab-host-label > bdi")?.textContent).toBe(" west region");
+    expect(selected.querySelector(".distinct-label > bdi")?.textContent).toBe(" west region");
     expect(selected.querySelector(".recent-tab-host mark")?.textContent).toBe("west");
     const search = screen.getByRole("combobox");
     await user.clear(search);
     await user.type(search, "build");
     expect(host.textContent).toBe("Build west region");
     expect(host.querySelector("mark")?.textContent).toBe("Build");
-    expect(host.querySelector(".tab-host-label > bdi")?.textContent).toBe(" west region");
+    expect(host.querySelector(".distinct-label > bdi")?.textContent).toBe(" west region");
     await user.type(search, " west");
     expect(host.textContent).toBe("Build west region");
     expect(host.querySelector("mark")?.textContent).toBe("Build west");

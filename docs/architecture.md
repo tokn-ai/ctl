@@ -127,9 +127,9 @@ Closing the window drops its attachment and leases while the daemon-owned
 session continues.
 
 The app persists session/workspace state separately from saved host definitions.
-Schema 8 of `~/.tokn/ctl/workspace.json` contains session references, cached cwd
+Schema 9 of `~/.tokn/ctl/workspace.json` contains session references, cached cwd
 labels, last observed terminal dimensions and times, task references, forwards,
-tab order, selection, and observed remote
+tab order, pinned tabs, selection, and observed remote
 identities for referenced hosts. Schemas 1 and 2 of `~/.tokn/ctl/hosts.json` contain
 remote hosts with stable IDs, named connection methods and preferred method IDs,
 and reusable gateways. Schema 2 adds optional host color preferences keyed by
@@ -586,11 +586,10 @@ See `docs/ctmux-workspace.md` for the lifecycle and migration contract.
 The GUI omits a name when it creates a shell, so `ctmuxd` applies the same
 collision-safe `session-N` allocation used by every unnamed client. Its session
 list merges authoritative geometry changes from the active attachment into the
-matching row. **Disconnect** removes a selected open tab and preserves the
-PTY; for the active tab it detaches the attachment, while an inactive tab is
-already detached and is removed only from this window. **Remove from workspace**
-also forgets membership without terminating the shell. **Terminate session** is the
-explicit one-shot kill operation and terminates the session for all attachments.
+matching row. **Close tab** detaches the selected tab's pane channels and keeps
+the session in the workspace. **Remove from workspace** also forgets membership.
+Both leave the PTY running. **Terminate session** stops the session for all
+clients after confirmation.
 
 `Restart ctmuxd` is a command-palette-only, destructive maintenance action. It
 first preflights a separate owner-only local-control endpoint beside the normal
@@ -624,29 +623,23 @@ candidate. Candidates serialize stale-socket inspection and replacement with
 an owner-only endpoint lock, so a losing candidate cannot unlink a socket that
 another candidate has just bound.
 
-The backend exposes one window-scoped attachment actor through a Tauri channel.
-Each presentation event has an opaque event ID, and only one checkpoint,
-output, or geometry event crosses the webview bridge without an acknowledgement.
+Each attachment actor in a window sends events through a Tauri channel.
+Each presentation event has an opaque event ID. Each actor allows only one
+unacknowledged checkpoint, output, or geometry event across the WebView bridge.
 The frontend acknowledges output only after xterm's asynchronous write callback
 and acknowledges checkpoints only after recreating a clean renderer and
 feeding the normalized history and both checkpoint byte fields. This keeps the
 bridge bounded without tying attachment heartbeats to webview rendering speed.
 
-Attachment transitions are serialized per window by the backend. Opening a
-different session detaches and awaits the previous actor before reserving its
-replacement, which releases the previous attachment's leases without ending
-its persistent shell session. The frontend therefore never asks a user to
-manually detach before switching sessions.
+The desktop normally uses one native window and one WebView. The frontend
+tracks open sessions by host and session ID. Selecting an already attached
+session switches the renderer to that session. Other open sessions can keep
+receiving output in the background. Closing a tab releases only its channels.
 
-The desktop normally uses one native window and one WebView. Its terminal tabs
-are client-owned presentation state over a single window-scoped attachment
-actor, so only the active tab is attached. Switching tabs atomically replaces
-that attachment; inactive daemon-owned sessions continue running. **New Tab in
-Current Folder** creates and attaches an auto-named persistent session without
-reloading the WebView. The cwd is used only after an explicit user command and
-only when shell awareness has a reported or OS-observed cwd; clients never infer
-a directory from rendered terminal output. Closing a tab detaches its view without ending its
-shell session. If the renderer is still starting, the GUI retains only the
+**New Tab in Current Folder** creates and attaches an auto-named persistent
+session without reloading the WebView. The command uses the working directory
+reported by the shell or observed by the OS. Clients never infer a directory
+from rendered terminal output. If the renderer is still starting, the GUI retains only the
 latest selected attachment intent and connects it once the renderer is ready.
 A failed attachment leaves the selected tab retryable rather than treating
 local tab selection as proof that a daemon attachment exists.
@@ -707,10 +700,10 @@ The new-tab command uses `Cmd-T` on macOS and `Ctrl-Shift-T` on
 Windows/Linux. It remains disabled with an explanatory palette reason until a
 current shell-reported cwd is available.
 
-On macOS, the native application menu routes `Cmd-W` to the shared detach-tab
-command and `Cmd-E` to the shared close-session confirmation command. The
-WebView does not also process those accelerators, preventing one keystroke from
-dispatching twice. `Cmd-Q` remains the standard application quit and therefore
+On macOS, the native application menu routes `Cmd-W` to **Close tab**
+(`session.disconnect`) and `Cmd-E` to the **Terminate Active Session**
+confirmation (`session.close`). The WebView skips those accelerators to prevent
+one keystroke from dispatching twice. `Cmd-Q` remains the standard application quit and therefore
 detaches without killing daemon-owned sessions. Windows and Linux use
 `Ctrl-Shift-W` and `Ctrl-Shift-E` in the WebView so terminal `Ctrl-W` and
 `Ctrl-E` remain PTY input.

@@ -1,10 +1,11 @@
 import { LocalizedError } from "../i18n/messages";
-import type { ComponentReconnectResult, ComponentSessionsReset, DividerResize, LeaseStatus, ResizeDirection, SessionSummary, SessionView, TerminalSize } from "../../lib/types";
+import type { AttachmentViewState, ComponentReconnectResult, ComponentSessionsReset, DividerResize, LeaseStatus, ResizeDirection, SessionSummary, SessionView, TerminalSize } from "../../lib/types";
 import { sameTarget } from "../targets/targets";
 
 interface AttachmentControl {
   attachmentId(): string | null;
   session(): SessionSummary | null;
+  connection(): Pick<AttachmentViewState, "phase" | "error_code">;
   reconnect(expected_id: string): Promise<string | null>;
   reset(): void;
   layoutOwned(): boolean;
@@ -40,6 +41,29 @@ function sameAttachedView(left: SessionSummary | null | undefined, right: Sessio
 
 function attachedControls(session: SessionSummary): AttachmentControl[] {
   return [...controls].filter((control) => control.attachmentId() && control.layoutLease() && sameAttachedView(control.session(), session));
+}
+
+/** An alias can share resize control, but its stream belongs to another tab. */
+export function siblingConnectionPhase(session: SessionSummary) {
+  if (!session.view_id || !session.terminal_id) return null;
+  let pending: "connecting" | "reconnecting" | "disconnected" | null = null;
+  for (const control of controls) {
+    const other = control.session();
+    if (!other?.terminal_id || other.terminal_id === session.terminal_id ||
+        other.view_id !== session.view_id || other.session_id !== session.session_id ||
+        !sameTarget(other.target, session.target)) continue;
+    if (session.target.kind === "ssh" && (!session.target.remote_info?.remote_id ||
+        other.target.kind !== "ssh" || other.target.remote_info?.remote_id !== session.target.remote_info.remote_id)) continue;
+    const { phase, error_code } = control.connection();
+    if (phase === "attached" && control.attachmentId()) return "attached";
+    if (error_code === "session_not_found") continue;
+    // A lost stream doesn't establish that its process exited. Prefer a
+    // retry in progress over a disconnected sibling, and any live pane over both.
+    if (phase === "reconnecting" || phase === "retry_wait") pending = "reconnecting";
+    else if (phase === "connecting" && pending !== "reconnecting") pending = "connecting";
+    else if (phase === "disconnected" || phase === "error") pending ??= "disconnected";
+  }
+  return pending;
 }
 
 type SessionViewChange = {

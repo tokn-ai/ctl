@@ -64,6 +64,78 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("saved session routes", () => {
+  const remote_info = { remote_id: "verified", agent_version: "1" };
+  const saved = { ...host, expected_remote_info: remote_info };
+  const direct = { ...target, remote_info };
+  const backup = { ...direct, method_id: "backup", destination: "backup" };
+
+  it("uses a fresh observation of the exact verified method without another SSH request", async () => {
+    vi.useFakeTimers();
+    vi.mocked(sshConnectionStatus).mockResolvedValue(connected);
+    const { result } = setup({ hosts: [saved], targets: [direct] });
+    const { isConnected } = result.current;
+    expect(isConnected(direct)).toBe(false);
+    await act(async () => undefined);
+    expect(isConnected(direct)).toBe(true);
+    expect(isConnected({ ...direct, remote_info: { ...remote_info, agent_version: "2" } })).toBe(true);
+    expect(isConnected({ ...direct, remote_info: undefined })).toBe(false);
+    expect(isConnected({ ...direct, remote_info: { ...remote_info, remote_id: "other" } })).toBe(false);
+    expect(isConnected({ ...direct, method_id: "other" })).toBe(false);
+    expect(isConnected({ ...direct, host_id: "other" })).toBe(false);
+    expect(isConnected({ ...direct, port: 2222 })).toBe(false);
+    expect(isConnected({ ...direct, unavailable: "Route missing" })).toBe(false);
+    expect(isConnected({ kind: "local" })).toBe(false);
+    vi.setSystemTime(Date.now() + HOST_STATUS_INTERVAL_MS + HOST_STATUS_TIMEOUT_MS + 1);
+    expect(isConnected(direct)).toBe(false);
+    expect(sshConnectionStatus).toHaveBeenCalledOnce();
+    expect(probeSshHost).not.toHaveBeenCalled();
+  });
+
+  it("does not infer a trusted host from a runtime target", async () => {
+    vi.mocked(sshConnectionStatus).mockResolvedValue(connected);
+    const { result } = setup({ hosts: [host], targets: [direct] });
+    await waitFor(() => expect(result.current.statuses.get(host.host_id)?.state).toBe("connected"));
+    expect(result.current.isConnected(direct)).toBe(false);
+  });
+
+  it("distinguishes a usable backup from a paused namesake and a historical endpoint", async () => {
+    const previous = { ...direct, destination: "previous" };
+    const multiple: WorkspaceHost = {
+      ...saved, connection_methods: [
+        ...saved.connection_methods,
+        { method_id: "backup", name: "Direct", target: { kind: "ssh", destination: "backup" } },
+      ],
+    };
+    vi.mocked(sshConnectionStatus).mockImplementation(async (candidate) =>
+      candidate.kind === "ssh" && candidate.destination === "direct"
+        ? { connected: true, manually_disconnected: true } : connected);
+    const { result } = setup({ hosts: [multiple], targets: [direct, previous] });
+    await waitFor(() => expect(result.current.isConnected(backup)).toBe(true));
+    expect(result.current.isPaused(direct)).toBe(false);
+    expect(result.current.isConnected(direct)).toBe(false);
+    expect(result.current.isConnected(previous)).toBe(false);
+  });
+
+  it("waits for a new observation after a pending or failed operation", async () => {
+    vi.mocked(sshConnectionStatus).mockResolvedValue(connected);
+    const { result } = setup({ hosts: [saved] });
+    await waitFor(() => expect(result.current.isConnected(direct)).toBe(true));
+    act(() => result.current.connectionChanged(direct, "connecting"));
+    expect(result.current.isConnected(direct)).toBe(false);
+    act(() => result.current.connectionChanged(direct, "error", "Connection lost"));
+    expect(result.current.isConnected(direct)).toBe(false);
+    const poll = deferred<SshConnectionStatus>();
+    vi.mocked(sshConnectionStatus).mockReturnValueOnce(poll.promise);
+    act(() => result.current.connectionChanged(direct, "connected"));
+    expect(result.current.isConnected(direct)).toBe(false);
+    await act(async () => poll.resolve(connected));
+    expect(result.current.isConnected(direct)).toBe(true);
+    await act(async () => result.current.disconnect(direct));
+    expect(result.current.isConnected(direct)).toBe(false);
+  });
+});
+
 describe("live host connections", () => {
   it("keeps a manually disconnected host paused even when its SSH greeting is available", async () => {
     vi.mocked(sshConnectionStatus).mockResolvedValue(manuallyDisconnected);
@@ -439,26 +511,35 @@ describe("separate SSH observations and connection attempts", () => {
 
   it("clears already published evidence while new settings await an observation", async () => {
     vi.mocked(sshConnectionStatus).mockResolvedValueOnce(connected);
-    const { result, rerender, initial } = setup();
+    const remote_info = { remote_id: "verified", agent_version: "1" };
+    const original = { ...target, remote_info };
+    const updated = { ...original, destination: "replacement" };
+    const { result, rerender, initial } = setup({ hosts: [{ ...host, remote_info }], targets: [original] });
     await waitFor(() => expect(result.current.statuses.get(host.host_id)?.state).toBe("connected"));
+    expect(result.current.isConnected(original)).toBe(true);
     const previousPoll = deferred<SshConnectionStatus>();
     const currentPoll = deferred<SshConnectionStatus>();
     vi.mocked(sshConnectionStatus).mockReturnValueOnce(previousPoll.promise).mockReturnValueOnce(currentPoll.promise);
     let refresh!: Promise<void>;
     act(() => { refresh = result.current.refresh(); });
     const replacement: WorkspaceHost = {
-      ...host, connection_methods: [{
+      ...host, remote_info, connection_methods: [{
         method_id: "direct", name: "Updated route", target: { kind: "ssh", destination: "replacement" },
       }],
     };
-    rerender({ ...initial, hosts: [replacement], targets: [{ ...target, destination: "replacement" }] });
+    rerender({ ...initial, hosts: [replacement], targets: [updated] });
+    expect(result.current.isConnected(original)).toBe(false);
+    expect(result.current.isConnected(updated)).toBe(false);
     expect(result.current.statuses.get(host.host_id)).toMatchObject({
       state: "checking", method_names: [],
       observation: { availability: "unknown", completeness: "pending", checked_at_ms: null, stale: true },
     });
     await act(async () => { previousPoll.resolve(connected); await refresh; });
     expect(result.current.statuses.get(host.host_id)?.observation?.availability).toBe("unknown");
+    expect(result.current.isConnected(updated)).toBe(false);
     await act(async () => { currentPoll.resolve(connected); });
+    expect(result.current.isConnected(original)).toBe(false);
+    expect(result.current.isConnected(updated)).toBe(true);
     expect(result.current.statuses.get(host.host_id)).toMatchObject({
       state: "connected", method_names: ["Updated route"],
       observation: { availability: "available", completeness: "complete", stale: false },

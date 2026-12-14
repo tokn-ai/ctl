@@ -1664,16 +1664,43 @@ struct SessionRegistry {
   terminals: HashMap<String, Arc<Terminal>>,
   sessions: HashMap<String, Session>,
   pending_names: HashSet<String>,
-  next_automatic_name: Option<u64>,
+  next_automatic_name: u64,
 }
 
 impl Default for SessionRegistry {
   fn default() -> Self {
+    Self::new(HashMap::new(), HashMap::new(), None)
+  }
+}
+
+impl SessionRegistry {
+  fn new(
+    sessions: HashMap<String, Session>,
+    terminals: HashMap<String, Arc<Terminal>>,
+    next_automatic_name: Option<u64>,
+  ) -> Self {
     Self {
-      sessions: HashMap::new(),
-      terminals: HashMap::new(),
+      sessions,
+      terminals,
       pending_names: HashSet::new(),
-      next_automatic_name: Some(1),
+      // Saved workspaces and handoffs can omit the counter or store null.
+      // It only hints where to start looking. Live and pending names decide availability.
+      next_automatic_name: next_automatic_name.unwrap_or(1),
+    }
+  }
+
+  fn name_in_use(&self, name: &str) -> bool {
+    self.pending_names.contains(name) || self.sessions.values().any(|session| session.name == name)
+  }
+
+  fn next_available_name(&mut self) -> String {
+    loop {
+      let sequence = self.next_automatic_name;
+      self.next_automatic_name = sequence.checked_add(1).unwrap_or(1);
+      let candidate = format!("session-{sequence}");
+      if !self.name_in_use(&candidate) {
+        return candidate;
+      }
     }
   }
 }
@@ -1734,15 +1761,25 @@ impl SessionManager {
     &self,
     requested_name: Option<String>,
   ) -> Result<NameReservation, SessionManagerError> {
-    match requested_name {
+    let mut registry = lock(&self.inner.registry);
+    let name = match requested_name {
       Some(name) => {
         validate_session_name(&name).map_err(|message| SessionManagerError::InvalidName {
           message: message.into(),
         })?;
-        NameReservation::acquire(Arc::clone(&self.inner), name)
+        if registry.name_in_use(&name) {
+          return Err(SessionManagerError::AlreadyExists { name });
+        }
+        name
       }
-      None => NameReservation::acquire_automatic(Arc::clone(&self.inner)),
-    }
+      None => registry.next_available_name(),
+    };
+    registry.pending_names.insert(name.clone());
+    Ok(NameReservation {
+      manager: Arc::clone(&self.inner),
+      name,
+      active: true,
+    })
   }
 
   pub fn create(
@@ -2073,55 +2110,6 @@ struct NameReservation {
 }
 
 impl NameReservation {
-  fn acquire(manager: Arc<SessionManagerInner>, name: String) -> Result<Self, SessionManagerError> {
-    {
-      let mut registry = lock(&manager.registry);
-      let exists = registry.pending_names.contains(&name)
-        || registry
-          .sessions
-          .values()
-          .any(|session| session.name == name);
-      if exists {
-        return Err(SessionManagerError::AlreadyExists { name });
-      }
-      registry.pending_names.insert(name.clone());
-    }
-
-    Ok(Self {
-      manager,
-      name,
-      active: true,
-    })
-  }
-
-  fn acquire_automatic(manager: Arc<SessionManagerInner>) -> Result<Self, SessionManagerError> {
-    let name = {
-      let mut registry = lock(&manager.registry);
-      loop {
-        let sequence = registry
-          .next_automatic_name
-          .ok_or(SessionManagerError::AutomaticNameExhausted)?;
-        registry.next_automatic_name = sequence.checked_add(1);
-        let candidate = format!("session-{sequence}");
-        let exists = registry.pending_names.contains(&candidate)
-          || registry
-            .sessions
-            .values()
-            .any(|session| session.name == candidate);
-        if !exists {
-          registry.pending_names.insert(candidate.clone());
-          break candidate;
-        }
-      }
-    };
-
-    Ok(Self {
-      manager,
-      name,
-      active: true,
-    })
-  }
-
   fn name(&self) -> &str {
     &self.name
   }
@@ -2305,8 +2293,6 @@ pub enum SessionManagerError {
   InvalidName { message: String },
   #[error("a session named '{name}' already exists")]
   AlreadyExists { name: String },
-  #[error("automatic session name sequence is exhausted")]
-  AutomaticNameExhausted,
   #[error("session '{selector}' was not found")]
   NotFound { selector: String },
   #[error("could not create PTY: {0}")]
@@ -3634,7 +3620,8 @@ mod tests {
     const AUTOMATIC_RESERVATIONS: u64 = 16;
 
     let manager = SessionManager::new(std::path::PathBuf::new(), 1, 1);
-    let explicit = NameReservation::acquire(Arc::clone(&manager.inner), "session-7".into())
+    let explicit = manager
+      .reserve_name(Some("session-7".into()))
       .expect("the explicit name should be reserved");
     let barrier = Arc::new(Barrier::new(
       usize::try_from(AUTOMATIC_RESERVATIONS).expect("test count fits in usize") + 1,
@@ -3642,10 +3629,11 @@ mod tests {
     let mut handles = Vec::new();
 
     for _ in 0..AUTOMATIC_RESERVATIONS {
-      let inner = Arc::clone(&manager.inner);
+      let manager = manager.clone();
       let barrier = Arc::clone(&barrier);
       handles.push(thread::spawn(move || {
-        let reservation = NameReservation::acquire_automatic(inner)
+        let reservation = manager
+          .reserve_name(None)
           .expect("automatic names should remain available");
         barrier.wait();
         reservation
@@ -3669,25 +3657,24 @@ mod tests {
     assert_eq!(names, expected);
 
     drop(explicit);
-    let next = NameReservation::acquire_automatic(Arc::clone(&manager.inner))
+    let next = manager
+      .reserve_name(None)
       .expect("released names must not rewind the automatic sequence");
     assert_eq!(next.name(), "session-18");
   }
 
   #[test]
-  fn automatic_names_use_the_final_sequence_before_exhaustion() {
-    let manager = SessionManager::new(std::path::PathBuf::new(), 1, 1);
-    lock(&manager.inner.registry).next_automatic_name = Some(u64::MAX);
+  fn automatic_names_wrap_and_skip_live_and_pending_names() {
+    let fixture = PtyViewFixture::new();
+    let manager = &fixture.manager;
+    manager.rename("rollback", "session-1".into()).unwrap();
+    let _pending = manager.reserve_name(Some("session-2".into())).unwrap();
+    lock(&manager.inner.registry).next_automatic_name = u64::MAX;
 
-    let final_name = NameReservation::acquire_automatic(Arc::clone(&manager.inner))
-      .expect("the final automatic name should remain usable");
-    assert_eq!(final_name.name(), format!("session-{}", u64::MAX));
-    drop(final_name);
-
-    assert!(matches!(
-      NameReservation::acquire_automatic(Arc::clone(&manager.inner)),
-      Err(SessionManagerError::AutomaticNameExhausted)
-    ));
+    let last = manager.reserve_name(None).unwrap();
+    assert_eq!(last.name(), format!("session-{}", u64::MAX));
+    assert_eq!(lock(&manager.inner.registry).next_automatic_name, 1);
+    assert_eq!(manager.reserve_name(None).unwrap().name(), "session-3");
   }
 
   #[test]

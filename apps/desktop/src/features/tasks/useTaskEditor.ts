@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { onWindowFocus } from "../window/windowActivity";
 import type { TaskDefinition, SavedTaskDefinition, TaskDefinitionScope, TaskDefinitionDraft } from "../../lib/types";
 import type { useWorkspace } from "../workspace/useWorkspace";
 import { generateTaskName } from "./taskName";
@@ -59,8 +60,7 @@ export function useTaskEditor(workspace: Workspace, catalog: TaskDefinitions) {
     const refresh = () => { void catalog.load(scope).catch(() => undefined); };
     if (!sourceCatalog) refresh();
     if (definitionScopeKey(scope) === definitionScopeKey(catalog.scope)) return;
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
+    return onWindowFocus(refresh);
   }, [selection?.definition_id, definitionScopeKey(scope), definitionScopeKey(catalog.scope), catalog.load]);
 
   function replaceDraft(value: TaskDefinitionDraft) {

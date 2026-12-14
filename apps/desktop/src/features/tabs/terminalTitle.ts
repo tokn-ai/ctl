@@ -1,5 +1,5 @@
 import type { SessionSummary, ShellStateSummary } from "../../lib/types";
-import { displayWorkingDirectory } from "../../lib/shellState";
+import { displayWorkingDirectory, shellActivity } from "../../lib/shellState";
 
 /**
  * Native title bars have a finite visual width. Keep this comfortably below a
@@ -14,14 +14,14 @@ export interface TerminalTitle {
   text: string;
 }
 
-function displayShell(shellState: ShellStateSummary): string | null {
-  if (shellState.prompt_phase === "running") {
-    const command = shellState.running_command?.trim();
-    if (command) {
-      return command;
-    }
+/** Only shorten the visible command beside a name. Search and tooltips keep the full text. */
+export function commandBesideName(name: string, command: string | null) {
+  if (!command || command === name) return null;
+  const suffix = command.slice(name.length);
+  if (name && command.startsWith(name) && /^[ \t]/.test(suffix)) {
+    return { text: suffix.trimStart(), arguments_only: true };
   }
-  return shellState.shell_type === "unknown" ? null : shellState.shell_type;
+  return { text: command, arguments_only: false };
 }
 
 /**
@@ -117,7 +117,7 @@ export function formatTerminalTitle(
   const path = shellState
     ? displayWorkingDirectory(shellState) || session?.name || "ctmux"
     : session?.name || "ctmux";
-  const command = shellState ? displayShell(shellState) : null;
+  const command = shellActivity(shellState);
 
   return {
     path,

@@ -1,13 +1,17 @@
 import { createRoot } from "react-dom/client";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { Channel, InvokeArgs } from "@tauri-apps/api/core";
+import { targetKey } from "../src/features/targets/targets";
 import type {
+  AttachmentDividerResizeRequest,
   AttachmentEvent,
   AttachmentIdRequest,
   AttachmentInputRequest,
   AttachmentLeaseRequest,
   AttachmentResizeRequest,
+  AttachmentViewZoomRequest,
   BundleChannel,
+  CheckpointEvent,
   ConnectionTarget,
   ComponentBundleSelection,
   ComponentBundlePhase,
@@ -20,12 +24,16 @@ import type {
   LocalPortForward,
   OpenAttachmentRequest,
   PortForwardStatus,
+  RenameSessionRequest,
   SavedTaskDefinition,
   SessionSummary,
+  SessionView,
   TaskDefinition,
   TaskDefinitionScope,
   TaskLogEvent,
   TaskRequest,
+  TerminalSize,
+  ViewAction,
   WorkspaceDocument,
   WorkspaceSnapshot,
   VpnConnectionInput,
@@ -38,10 +46,12 @@ import type {
 } from "../src/lib/types";
 import {
   previewDefinitions,
+  previewFindContent,
   previewHostCatalog,
   previewOutput,
   previewSessions,
   previewShell,
+  previewSplitView,
   previewTasks,
   previewTargets,
   previewWorkspace,
@@ -49,14 +59,18 @@ import {
 import { previewComponentVersions, previewComponentBundles, previewReplacementStatus } from "./aboutFixtures";
 import { previewRuntime, previewUpdateCatalog, sample_builds } from "./runtimeFixtures";
 import { previewCredentials, previewIdentityFiles } from "./credentialsFixtures";
+import { previewVpnSummary } from "./vpnFixtures";
 
 // This entry is intentionally absent from index.html and the production build.
 // The official Tauri mocks intercept every IPC call; nothing reaches a daemon,
 // SSH connection, shell process, or the real persisted workspace.
 if (!import.meta.env.DEV) throw new Error("The sample workspace is development-only.");
 
-const view_param = new URLSearchParams(location.search).get("view");
+const params = new URLSearchParams(location.search);
+const view_param = params.get("view");
 const initial_view = view_param === "tasks" || view_param === "ports" || view_param === "vpn" ? view_param : "sessions";
+const workbench = params.get("workbench");
+let split_view = workbench === "notifications" || workbench === "find" ? previewSplitView : null;
 const about_param = new URLSearchParams(location.search).get("about");
 const credentials_param = new URLSearchParams(location.search).get("credentials");
 let credentials = previewCredentials();
@@ -104,7 +118,10 @@ if (about_param === "legacy") {
   agent.status = "unknown";
   agent.restart_required = false;
 }
-let workspace: WorkspaceSnapshot = { revision: "preview-1", document: previewWorkspace(initial_view) };
+let workspace: WorkspaceSnapshot = {
+  revision: "preview-1",
+  document: previewWorkspace(initial_view, workbench === "orientation"),
+};
 const connectedHosts = new Set(["dev-server"]);
 const pausedHosts = new Set<string>();
 const connectionKey = (target: ConnectionTarget) => target.kind === "ssh" ? target.destination : "local";
@@ -117,6 +134,7 @@ let definitions = structuredClone(previewDefinitions);
 let keybindings: KeybindingsDocument = { schema_version: 1, overrides: [] };
 const attachments = new Map<string, {
   channel: Channel<AttachmentEvent>;
+  owns_layout: boolean;
   sequence: number;
   session: SessionSummary;
   uploaded_bytes: number;
@@ -140,7 +158,12 @@ const stopped_vpn: VpnStatus = {
   vpn_url: null, username: null,
 };
 const vpn_param = new URLSearchParams(location.search).get("vpn");
-let vpn_snapshot: VpnSnapshot = { supports_multiple: vpn_param !== "legacy", supports_tailscale_enrollment: vpn_param !== "legacy", supported_providers: vpn_param === "legacy" ? ["openconnect"] : ["openconnect", "tailscale"], connections: [] };
+const vpn_snapshot: VpnSnapshot = {
+  supports_multiple: vpn_param !== "legacy",
+  supports_tailscale_enrollment: vpn_param !== "legacy",
+  supported_providers: vpn_param === "legacy" ? ["openconnect"] : ["openconnect", "tailscale", "openvpn"],
+  connections: [],
+};
 const signed_in_tailnets = new Set<string>();
 const vpn_enrollments = new Map<string, { connection: TailscaleVpnConnection; created_at: number; adopted: boolean }>();
 const enrollment_param = new URLSearchParams(location.search).get("enrollment");
@@ -188,6 +211,10 @@ function sameTarget(left: ConnectionTarget, right: ConnectionTarget): boolean {
     : right.kind === "ssh" && left.destination === right.destination;
 }
 
+function encodeOutput(bytes: Uint8Array): string {
+  return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
+}
+
 function emitOutput(attachment_id: string, text: string): void {
   const attachment = attachments.get(attachment_id);
   if (!attachment) return;
@@ -201,7 +228,56 @@ function emitOutput(attachment_id: string, text: string): void {
     event_id: `${attachment_id}:${attachment.sequence}`,
     sequence_start: String(start),
     sequence_end: String(attachment.sequence),
-    data_base64: btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join("")),
+    data_base64: encodeOutput(bytes),
+  });
+}
+
+function emitSplitCheckpoint(
+  on_event: Channel<AttachmentEvent>, attachment_id: string, session: SessionSummary,
+  terminal_size: TerminalSize, secondary: boolean,
+): void {
+  const find_content = workbench === "find" ? previewFindContent(secondary) : null;
+  const output = find_content?.screen ?? (secondary ? "Build log\r\n\r\nBuild finished successfully.\r\n" : previewOutput(session));
+  const lines = find_content?.rows.map((row) => row.text) ?? [];
+  const retained_bytes = String(new TextEncoder().encode(lines.join("\n")).length);
+  const snapshot_id = `sample-history-${attachment_id}`;
+  const scrollback_limit = "10000";
+  const checkpoint_event: CheckpointEvent = {
+    event_type: "checkpoint", attachment_id, event_id: `sample-checkpoint-${attachment_id}`,
+    checkpoint: {
+      format: "vt", format_version: 1, terminal_size, sequence: "0",
+      payload_base64: encodeOutput(new TextEncoder().encode(output)), input_prefix_base64: "",
+    },
+    history: {
+      format: "lines", format_version: 1, sequence: "0", generation: "0", revision: "0",
+      retained_bytes, lines: [], truncated: !find_content && secondary,
+    },
+    history_gap: false,
+  };
+  if (find_content) checkpoint_event.history_manifest = {
+    snapshot_id, sequence: "0", generation: "0", revision: "0",
+    total_rows: String(lines.length), total_bytes: retained_bytes, total_lines: String(lines.length),
+    first_line: "0", truncated: false, content_hash: "sample-history", scrollback_limit,
+  };
+  on_event.onmessage(checkpoint_event);
+  if (find_content) on_event.onmessage({
+    event_type: "history_synced", attachment_id, snapshot_id, scrollback_limit,
+    checkpoint: checkpoint_event.checkpoint, history: { ...checkpoint_event.history, lines },
+    rows: find_content.rows, history_gap: false,
+  });
+}
+
+if (workbench === "find") {
+  window.addEventListener("ctmux-preview:append-find-output", (event) => {
+    const append_latest = event instanceof CustomEvent && event.detail === "latest";
+    const output = append_latest
+      ? Array.from({ length: previewSplitView.canvas_size.rows }, (_, index) => `Build result ${index + 1}: passed\r\n`).join("") +
+        "\x1b[32mPreview build complete.\x1b[0m\r\n"
+      : "\x1b[33mcache miss\x1b[0m: live rebuild\r\n";
+    const build_log_id = previewSplitView.terminals[1].terminal_id;
+    for (const [attachment_id, { session }] of attachments) {
+      if (session.terminal_id === build_log_id) emitOutput(attachment_id, output);
+    }
   });
 }
 
@@ -209,6 +285,35 @@ function requireSession(session_id: string): SessionSummary {
   const session = sessions.find((item) => item.session_id === session_id);
   if (!session) throw new Error("This sample session no longer exists. Reload to reset the preview.");
   return session;
+}
+
+function publishSplitView(view: SessionView, resize?: AttachmentDividerResizeRequest) {
+  const { panes, canvas_size, zoomed_terminal_id } = view;
+  const terminals = view.terminals.map((terminal) => {
+    const pane = panes.find((item) => item.terminal_id === terminal.terminal_id)!;
+    const terminal_size = terminal.terminal_id === zoomed_terminal_id
+      ? canvas_size : { ...canvas_size, columns: pane.columns, rows: pane.rows };
+    return { ...terminal, terminal_size };
+  });
+  split_view = { ...view, terminals, revision: String(++revision) };
+  if (resize) {
+    const { attachment_id, request_id } = resize;
+    attachments.get(attachment_id)?.channel.onmessage({
+      event_type: "pane_resize_result", attachment_id, request_id, view: split_view, error: null,
+    });
+  }
+  for (const [id, attachment] of attachments) {
+    if (attachment.session.view_id !== split_view.view_id) continue;
+    attachment.channel.onmessage({ event_type: "view_changed", attachment_id: id, view: split_view });
+    const next = terminals.find((item) => item.terminal_id === attachment.session.terminal_id)?.terminal_size;
+    const old = attachment.session.terminal_size;
+    if (!next || (old.columns === next.columns && old.rows === next.rows)) continue;
+    attachment.session = { ...attachment.session, terminal_size: next };
+    attachment.channel.onmessage({
+      event_type: "pty_geometry_changed", attachment_id: id, event_id: `geometry-${++revision}`,
+      terminal_size: next, observed_sequence: String(attachment.sequence),
+    });
+  }
 }
 
 mockWindows("main");
@@ -371,11 +476,7 @@ mockIPC((command, payload) => {
     }
     case "save_vpn_connection": {
       const { connection } = request<{ connection: VpnConnectionInput }>(payload);
-      const prior = vpn_connections.connections.find((item) => item.connection_id === connection.connection_id);
-      const summary = connection.provider === "tailscale" ? connection : (() => {
-        const { password, ...settings } = connection;
-        return { ...settings, has_password: password !== null || (prior?.provider !== "tailscale" && prior?.has_password === true) };
-      })();
+      const summary = previewVpnSummary(connection, vpn_connections.connections);
       vpn_connections = {
         revision: `preview-vpn-${++revision}`,
         connections: [
@@ -403,8 +504,8 @@ mockIPC((command, payload) => {
       const status: VpnStatus = {
         provider: connection.provider ?? "openconnect",
         vpn_id: connection_id, state: connected ? "connected" : "starting", running: connected, connection_id,
-        ...(tailscale ? { hostname: connection.hostname, auth_url: connected ? null : "https://login.tailscale.com/a/examplePreview" }
-          : { vpn_url: connection.url, username: connection.username }),
+        ...(tailscale && { hostname: connection.hostname, auth_url: connected ? null : "https://login.tailscale.com/a/examplePreview" }),
+        ...("url" in connection && { vpn_url: connection.url, username: connection.username }),
         endpoint: connected ? `socks5h://127.0.0.1:${next_vpn_port++}` : null, container_name: `preview-${connection_id}`,
       };
       vpn_snapshot.connections = [...vpn_snapshot.connections.filter((item) => item.vpn_id !== connection_id), status];
@@ -453,8 +554,11 @@ mockIPC((command, payload) => {
       return request<{ action: { kind: string } }>(payload).action.kind === "load"
         ? { kind: "loaded", cache: null }
         : { kind: "archived" };
-    case "session_view":
-      return null;
+    case "session_view": {
+      const { target, action } = request<{ target: ConnectionTarget; action: ViewAction }>(payload);
+      return target.kind === "local" && action.kind === "get" && action.session_id === split_view?.session_id
+        ? split_view : null;
+    }
     case "list_ssh_config_hosts":
       return { hosts: structuredClone(ssh_config_hosts), warnings: [] };
     case "list_ssh_identity_files":
@@ -494,9 +598,36 @@ mockIPC((command, payload) => {
     }
     case "create_session": {
       const { target, terminal_size } = request<CreateSessionRequest>(payload);
-      const session: SessionSummary = { target, terminal_size, session_id: `sample-shell-${++revision}`, name: "zsh", status: "running", next_sequence: "0" };
+      const session: SessionSummary = {
+        target, terminal_size, session_id: `sample-shell-${++revision}`, name: "zsh",
+        status: "running", next_sequence: "0", last_seen_at_ms: Date.now(),
+      };
       sessions.push(session);
       return session;
+    }
+    case "rename_session": {
+      const { target, session_id, name } = request<RenameSessionRequest>(payload);
+      const host_key = targetKey(target);
+      const host_sessions = sessions.filter((session) => targetKey(session.target) === host_key);
+      const session = host_sessions.find((candidate) => candidate.session_id === session_id);
+      if (!session) throw { code: "session_not_found", message: "No sample session matches that ID on this host." };
+      if (!name.length || name.length > 64) throw {
+        code: "invalid_session_name", message: "Session names must contain between 1 and 64 bytes.",
+      };
+      if (/[^A-Za-z0-9_.-]/.test(name)) throw {
+        code: "invalid_session_name", message: "Session names may contain only ASCII letters, digits, '-', '_', and '.'.",
+      };
+      if (host_sessions.some((candidate) => candidate.session_id !== session_id && candidate.name === name)) throw {
+        code: "session_already_exists", message: `A session named ${name} already exists on this host.`,
+      };
+      session.name = name;
+      for (const { session: attached } of attachments.values()) {
+        if (attached.session_id === session_id && targetKey(attached.target) === host_key) attached.name = name;
+      }
+      if (host_key === "local" && split_view?.session_id === session_id && split_view.session_name !== name) {
+        split_view = { ...split_view, session_name: name, revision: String(++revision) };
+      }
+      return structuredClone(session);
     }
     case "kill_session": {
       const { session_id } = request<{ session_id: string }>(payload);
@@ -505,16 +636,26 @@ mockIPC((command, payload) => {
     }
     case "open_attachment": {
       const data = request<OpenAttachmentRequest>(payload);
-      const session = requireSession(data.session);
+      const view = data.target.kind === "local" ? split_view : null;
+      const pane = view?.session_id === data.session ? view.terminals[0]
+        : view?.terminals.find(({ terminal_id }) => terminal_id === data.session);
+      const session = view && pane
+        ? { ...requireSession(view.session_id), ...pane, view_id: view.view_id }
+        : requireSession(data.session);
+      const terminal_size = pane?.terminal_size ?? data.terminal_size;
       const attachment_id = `sample-attachment-${++revision}`;
       const on_event = channel<AttachmentEvent>(payload, "on_event");
       channel<string>(payload, "on_opening").onmessage(attachment_id);
       attachments.set(attachment_id, { channel: on_event, sequence: Number(data.resume_from ?? 0), session,
+        owns_layout: data.request_layout_lease,
         uploaded_bytes: 0, downloaded_bytes: 0 });
-      if (data.resume_from === null) emitOutput(attachment_id, previewOutput(session));
+      if (data.resume_from === null) {
+        if (view && pane) emitSplitCheckpoint(on_event, attachment_id, session, terminal_size, pane !== view.terminals[0]);
+        else emitOutput(attachment_id, previewOutput(session));
+      }
       return {
         attachment_id,
-        session: { ...session, terminal_size: data.terminal_size },
+        session: { ...session, terminal_size },
         replay_from: data.resume_from ?? "0",
         history_gap: false,
         terminal_size_mismatch: false,
@@ -541,11 +682,45 @@ mockIPC((command, payload) => {
       attachment?.channel.onmessage({ event_type: "pty_geometry_changed", attachment_id: data.attachment_id, event_id: `geometry-${++revision}`, terminal_size: data.terminal_size, observed_sequence: String(attachment.sequence) });
       return;
     }
+    case "resize_attachment_divider": {
+      const data = request<AttachmentDividerResizeRequest>(payload);
+      const owner = attachments.get(data.attachment_id);
+      if (!split_view || !owner?.owns_layout || owner.session.view_id !== split_view.view_id) {
+        throw new Error("Take resize control to resize the sample split.");
+      }
+      if (data.view_id !== split_view.view_id || data.expected_revision !== split_view.revision ||
+        data.split_path.length || data.boundary !== 0 || split_view.layout.kind !== "split" || split_view.zoomed_terminal_id) {
+        throw new Error("The sample divider is unavailable.");
+      }
+      const available = split_view.canvas_size.columns - 1;
+      const left = Math.max(1, Math.min(data.position, available - 1));
+      const right = available - left;
+      const panes = [
+        { ...split_view.panes[0], columns: left },
+        { ...split_view.panes[1], left: left + 1, columns: right },
+      ];
+      publishSplitView({ ...split_view, panes, layout: { ...split_view.layout, weights: [left, right] } }, data);
+      return;
+    }
+    case "set_attachment_view_zoom": {
+      const { attachment_id, terminal_id } = request<AttachmentViewZoomRequest>(payload);
+      const owner = attachments.get(attachment_id);
+      if (!split_view || !owner?.owns_layout || owner.session.view_id !== split_view.view_id) {
+        throw new Error("Take resize control to zoom the sample split.");
+      }
+      if (terminal_id !== null && !split_view.panes.some((pane) => pane.terminal_id === terminal_id)) {
+        throw new Error("The sample pane no longer exists.");
+      }
+      publishSplitView({ ...split_view, zoomed_terminal_id: terminal_id });
+      return;
+    }
     case "acquire_attachment_lease":
     case "release_attachment_lease": {
       const data = request<AttachmentLeaseRequest>(payload);
       const owned = command === "acquire_attachment_lease";
-      attachments.get(data.attachment_id)?.channel.onmessage({ event_type: "lease_status", attachment_id: data.attachment_id, lease: data.lease, status: { held: owned, owned_by_client: owned } });
+      const attachment = attachments.get(data.attachment_id);
+      if (attachment && data.lease === "layout") attachment.owns_layout = owned;
+      attachment?.channel.onmessage({ event_type: "lease_status", attachment_id: data.attachment_id, lease: data.lease, status: { held: owned, owned_by_client: owned } });
       return;
     }
     case "load_task_definitions":

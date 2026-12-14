@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import {
   useCommandEnvironment,
@@ -18,9 +18,9 @@ export type QuickInputMode =
   | {
       kind: "pick";
       initial_choice_id?: string;
-      choices: readonly { id: string; label: string; detail?: string; group?: string }[];
+      choices: readonly { id: string; label: string; detail?: string; group?: string; disabled?: boolean }[];
     }
-  | { kind: "confirm"; confirm_label: string; destructive?: boolean }
+  | { kind: "confirm"; confirm_label: string; destructive?: boolean; disabled?: boolean }
   | {
       kind: "progress";
       message?: string;
@@ -30,7 +30,7 @@ export type QuickInputMode =
 
 interface QuickInputProps {
   title: string;
-  description?: string;
+  description?: ReactNode;
   warning?: string | null;
   error?: string | null;
   mode: QuickInputMode;
@@ -42,6 +42,41 @@ interface QuickInputProps {
   cancel_label?: string;
   /** Reuse the initiating command's configured shortcut in this confirmation. */
   confirm_command_id?: string;
+}
+
+function ConfirmationActions({ mode, cancel_label, cancel_disabled, cancel, confirm }: {
+  mode: Extract<QuickInputMode, { kind: "confirm" }>;
+  cancel_label: string;
+  cancel_disabled: boolean;
+  cancel(): void;
+  confirm(): void;
+}) {
+  const cancel_button = useRef<HTMLButtonElement>(null);
+  const confirm_button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    // A live host update can disable the action under keyboard focus. Some
+    // webviews drop focus onto the document when a button becomes disabled.
+    if (mode.disabled && (document.activeElement === confirm_button.current || document.activeElement === document.body)) {
+      cancel_button.current?.focus();
+    }
+  }, [mode.disabled]);
+
+  return <div className="quick-input-actions quick-input-confirm" onKeyDown={(event) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const target = event.key === "ArrowLeft" ? cancel_button.current : confirm_button.current;
+    if (target && !target.disabled) target.focus();
+  }}>
+    <button ref={cancel_button} type="button" onClick={cancel} disabled={cancel_disabled} autoFocus>
+      {cancel_label}
+    </button>
+    <button ref={confirm_button} type="button" onClick={confirm} disabled={mode.disabled}
+      className={mode.destructive ? "quick-input-danger" : undefined}>
+      {mode.confirm_label}
+    </button>
+  </div>;
 }
 
 /** Remount with a step key so secrets and drafts never leak between prompts. */
@@ -60,16 +95,16 @@ export function QuickInput({
   confirm_command_id,
 }: QuickInputProps) {
   const { t } = useLocale();
+  const description_id = useId();
   const cancel_label = provided_cancel_label ?? t("dialog.cancel");
+  const enabledChoices = mode.kind === "pick" ? mode.choices.filter((choice) => !choice.disabled) : [];
   const [selectedId, setSelectedId] = useState(() => mode.kind === "pick"
-    ? mode.initial_choice_id ?? mode.choices[0]?.id
+    ? mode.initial_choice_id ?? enabledChoices[0]?.id
     : undefined);
-  const selectedIndex = mode.kind === "pick"
-    ? mode.choices.findIndex((choice) => choice.id === (selectedId ?? mode.choices[0]?.id))
-    : -1;
-  const selectedChoice = mode.kind === "pick" ? mode.choices[selectedIndex] : undefined;
+  // Never substitute a different choice if the current one disappears or is disabled.
+  const selectedIndex = enabledChoices.findIndex((choice) => choice.id === (selectedId ?? enabledChoices[0]?.id));
+  const selectedChoice = enabledChoices[selectedIndex];
   const inputValue = useRef<() => string>(() => "");
-  const environment = useCommandEnvironment();
   const dispatcher = useCommandScope({
     commands: [
       {
@@ -92,7 +127,9 @@ export function QuickInput({
         title: t("dialog.command_accept"),
         enabled:
           mode.kind !== "progress" &&
-          (mode.kind !== "pick" || mode.choices.length > 0),
+          (mode.kind !== "confirm" || !mode.disabled) &&
+          (mode.kind !== "input" || !mode.submit_disabled) &&
+          (mode.kind !== "pick" || enabledChoices.length > 0),
         run: (args) => {
           const value =
             args?.value ??
@@ -101,6 +138,7 @@ export function QuickInput({
               : mode.kind === "pick"
                 ? selectedChoice?.id
                 : "confirm");
+          if (mode.kind === "pick" && !enabledChoices.some((choice) => choice.id === value)) return;
           if (value !== undefined) return onSubmit(value);
         },
       },
@@ -115,16 +153,13 @@ export function QuickInput({
   const submit = (value: string) => {
     dispatcher.execute(QUICK_INPUT_IDS.accept, { value });
   };
-  const platform = detectShortcutPlatform();
-  const cancelKey = environment
-    ? environment.keybinding(QUICK_INPUT_IDS.cancel)
-    : defaultKeybindings(platform).get(QUICK_INPUT_IDS.cancel);
   return (
     <QuickInputFrame
       title={title}
+      described_by={description ? description_id : undefined}
       onDismiss={cancel}
       onKeyDown={(event) => {
-        if (mode.kind !== "pick" || !mode.choices.length) return;
+        if (mode.kind !== "pick" || !enabledChoices.length) return;
         if (
           !(event.target instanceof Element) ||
           !event.target.closest('[role="listbox"]')
@@ -134,10 +169,10 @@ export function QuickInput({
           event.preventDefault();
           const direction = event.key === "ArrowDown" ? 1 : -1;
           const next = selectedIndex < 0
-            ? direction > 0 ? 0 : mode.choices.length - 1
-            : (selectedIndex + direction + mode.choices.length) % mode.choices.length;
+            ? direction > 0 ? 0 : enabledChoices.length - 1
+            : (selectedIndex + direction + enabledChoices.length) % enabledChoices.length;
           event.currentTarget
-            .querySelectorAll<HTMLElement>('[role="option"]')
+            .querySelectorAll<HTMLElement>('[role="option"]:enabled')
             [next]?.focus();
         } else if (event.key === "Enter") {
           event.preventDefault();
@@ -145,28 +180,10 @@ export function QuickInput({
         }
       }}
     >
-      <header className="quick-input-heading">
-        {onBack ? (
-          <button
-            type="button"
-            aria-label={t("dialog.previous")}
-            onClick={() => dispatcher.execute(QUICK_INPUT_IDS.back)}
-          >
-            ←
-          </button>
-        ) : null}
-        <strong>{title}</strong>
-        <button
-          type="button"
-          onClick={cancel}
-          disabled={cancel_disabled}
-          aria-label={t("dialog.cancel_input")}
-        >
-          {cancelKey ? formatKeybinding(cancelKey, platform) : t("dialog.cancel")}
-        </button>
-      </header>
+      <QuickInputHeading title={title} onCancel={cancel} cancel_disabled={cancel_disabled}
+        onBack={onBack ? () => dispatcher.execute(QUICK_INPUT_IDS.back) : undefined} />
       {description ? (
-        <p className="quick-input-description">{description}</p>
+        <p id={description_id} className="quick-input-description">{description}</p>
       ) : null}
       {warning ? (
         <p className="quick-input-warning" role="status">{warning}</p>
@@ -190,6 +207,7 @@ export function QuickInput({
               type="button"
               key={choice.id}
               role="option"
+              disabled={choice.disabled}
               aria-selected={choice.id === selectedChoice?.id}
               className={`command-palette-option ${choice.id === selectedChoice?.id ? "selected" : ""}`}
               autoFocus={choice.id === selectedChoice?.id}
@@ -206,27 +224,8 @@ export function QuickInput({
           )} />
         </div>
       ) : null}
-      {mode.kind === "confirm" ? (
-        <div className="quick-input-actions">
-          <button
-            type="button"
-            onClick={cancel}
-            disabled={cancel_disabled}
-            autoFocus
-          >
-            {cancel_label}
-          </button>
-          <button
-            type="button"
-            className={
-              mode.destructive ? "quick-input-danger" : "button-primary"
-            }
-            onClick={() => submit("confirm")}
-          >
-            {mode.confirm_label}
-          </button>
-        </div>
-      ) : null}
+      {mode.kind === "confirm" && <ConfirmationActions mode={mode} cancel_label={cancel_label}
+        cancel_disabled={cancel_disabled} cancel={cancel} confirm={() => submit("confirm")} />}
       {mode.kind === "progress" ? (
         <div className="quick-input-progress">
           <p className="quick-input-description" role="status">
@@ -252,5 +251,38 @@ export function QuickInput({
         </p>
       ) : null}
     </QuickInputFrame>
+  );
+}
+
+export function QuickInputHeading({ title, onBack, onCancel, cancel_disabled, children }:
+  Pick<QuickInputProps, "title" | "onBack" | "onCancel" | "cancel_disabled"> & { children?: ReactNode }) {
+  const { t } = useLocale();
+  const environment = useCommandEnvironment();
+  const platform = detectShortcutPlatform();
+  const cancelKey = environment
+    ? environment.keybinding(QUICK_INPUT_IDS.cancel)
+    : defaultKeybindings(platform).get(QUICK_INPUT_IDS.cancel);
+  return (
+    <header className="quick-input-heading">
+      {onBack ? (
+        <button
+          type="button"
+          aria-label={t("dialog.previous")}
+          onClick={onBack}
+        >
+          ←
+        </button>
+      ) : null}
+      <strong>{title}</strong>
+      {children}
+      <button
+        type="button"
+        onClick={onCancel}
+        disabled={cancel_disabled}
+        aria-label={t("dialog.cancel_input")}
+      >
+        {cancelKey ? formatKeybinding(cancelKey, platform) : t("dialog.cancel")}
+      </button>
+    </header>
   );
 }

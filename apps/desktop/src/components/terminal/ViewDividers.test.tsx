@@ -31,16 +31,20 @@ const resized = (position = 45, revision = "2"): SessionView => ({ ...initial, r
 });
 const resize = vi.fn(async (_divider: DividerResize, _request_id: string) => {});
 const confirm = vi.fn();
+const resume = vi.fn();
 const errors = vi.fn();
 const stops: (() => void)[] = [];
 let owned = true;
+let held_elsewhere = false;
+const request_control = vi.fn(async () => {});
 let captured: WeakMap<HTMLElement, number>;
 let frames: Map<number, FrameRequestCallback>;
 let next_frame: number;
 let viewport_holds: number;
 
-function Fixture({ view = initial, cell = { width: 8, height: 16 }, enabled = true, current_session = session }: {
+function Fixture({ view = initial, cell = { width: 8, height: 16 }, enabled = true, current_session = session, current_view }: {
   view?: SessionView; cell?: { width: number; height: number }; enabled?: boolean; current_session?: SessionSummary;
+  current_view?(): SessionView | null;
 }) {
   const [current, setCurrent] = useState(view);
   const [busy, setBusy] = useState(false);
@@ -53,8 +57,8 @@ function Fixture({ view = initial, cell = { width: 8, height: 16 }, enabled = tr
   return <div>
     <output data-testid="busy">{String(busy)}</output>
     <output data-testid="geometry">{current.panes[0].columns}</output>
-    <ViewDividers session={current_session} view={current} cell={cell} enabled={enabled} can_begin={() => !busy_ref.current}
-      on_busy={(next) => { busy_ref.current = next; setBusy(next); }} on_error={errors}
+    <ViewDividers session={current_session} view={current} current_view={current_view} cell={cell} enabled={enabled} can_begin={() => !busy_ref.current}
+      on_busy={(next) => { busy_ref.current = next; setBusy(next); }} on_error={errors} on_resume={resume}
       on_confirm={(next) => { confirm(next); setCurrent(next); }} />
   </div>;
 }
@@ -78,6 +82,7 @@ async function acknowledge(view: SessionView, index = resize.mock.calls.length -
 
 beforeEach(() => {
   owned = true;
+  held_elsewhere = false;
   captured = new WeakMap();
   frames = new Map();
   next_frame = 0;
@@ -92,8 +97,8 @@ beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, "setPointerCapture", { configurable: true, value(this: HTMLElement, pointer_id: number) { captured.set(this, pointer_id); } });
   Object.defineProperty(HTMLElement.prototype, "hasPointerCapture", { configurable: true, value(this: HTMLElement, pointer_id: number) { return captured.get(this) === pointer_id; } });
   Object.defineProperty(HTMLElement.prototype, "releasePointerCapture", { configurable: true, value(this: HTMLElement) { captured.delete(this); } });
-  stops.push(registerAttachmentControl({ attachmentId: () => "owner", session: () => session, layoutOwned: () => owned,
-    layoutLease: () => ({ held: owned, owned_by_client: owned }), requestResizeControl: async () => {},
+  stops.push(registerAttachmentControl({ attachmentId: () => "owner", session: () => session, connection: () => ({ phase: "attached", error_code: null }), layoutOwned: () => owned,
+    layoutLease: () => ({ held: owned || held_elsewhere, owned_by_client: owned }), requestResizeControl: request_control,
     resizeWithWindow: () => false, toggleResizeWithWindow: async () => {},
     suspendViewportResize: () => { viewport_holds++; return () => { viewport_holds--; }; },
     enqueueViewportResize: () => {}, proposeViewportSize: () => null,
@@ -104,6 +109,95 @@ afterEach(() => {
   expect(viewport_holds).toBe(0);
   for (const method of ["setPointerCapture", "hasPointerCapture", "releasePointerCapture"]) Reflect.deleteProperty(HTMLElement.prototype, method);
   vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.clearAllMocks();
+});
+
+describe("equalizing adjacent panes", () => {
+  it("sends one resize on double-click and waits for confirmed geometry", async () => {
+    render(<Fixture view={resized(45)} />);
+    const handle = screen.getByRole("separator");
+    expect(handle.getAttribute("aria-valuetext")).toBe("45 and 34 columns");
+    expect(handle.getAttribute("aria-keyshortcuts")).toBe("Enter");
+    expect(handle.getAttribute("aria-description")).toContain("Enter to balance");
+    expect(screen.getByText(/Double-click/)).toBeTruthy();
+    for (const detail of [1, 2]) {
+      down(handle, 364);
+      fireEvent.pointerUp(handle, { pointerId: 1, clientX: 364, clientY: 100 });
+      fireEvent.click(handle, { detail });
+    }
+    expect(resize).not.toHaveBeenCalled();
+    fireEvent.doubleClick(handle, { button: 0 });
+    expect(resize).toHaveBeenCalledExactlyOnceWith({
+      view_id: "view", expected_revision: "2", split_path: [], boundary: 0, position: 40,
+    }, expect.any(String));
+    expect(screen.getByTestId("geometry").textContent).toBe("45");
+    expect(screen.getByTestId("busy").textContent).toBe("true");
+    fireEvent.keyDown(handle, { key: "Enter" });
+    fireEvent.doubleClick(handle);
+    await acknowledge(resized(40, "3"));
+    expect(handle.getAttribute("aria-valuetext")).toBe("40 and 39 columns");
+    expect(handle.hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(resize).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("geometry").textContent).toBe("40");
+    expect(screen.getByTestId("busy").textContent).toBe("false");
+  });
+
+  it("uses plain Enter to equalize only the panes below the first separator", async () => {
+    const vertical = (middle: number, revision: string): SessionView => ({ ...initial, revision,
+      layout: { kind: "split", axis: "vertical", children: [leaf("a"), leaf("b"), leaf("c")] },
+      panes: [
+        { terminal_id: "a", left: 0, top: 0, columns: 80, rows: 5 },
+        { terminal_id: "b", left: 0, top: 6, columns: 80, rows: middle },
+        { terminal_id: "c", left: 0, top: 7 + middle, columns: 80, rows: 17 - middle },
+      ],
+      terminals: [...initial.terminals, { ...initial.terminals[0], terminal_id: "c", name: "c" }],
+    });
+    render(<Fixture view={vertical(4, "1")} />);
+    const handle = screen.getAllByRole("separator")[1];
+    expect(handle.getAttribute("aria-valuetext")).toBe("4 and 13 rows");
+    expect(handle.getAttribute("aria-description")).toContain("Up or Down · Alt for 5 rows");
+    for (const modifier of ["shiftKey", "altKey", "ctrlKey", "metaKey"]) {
+      fireEvent.keyDown(handle, { key: "Enter", [modifier]: true });
+    }
+    expect(resize).not.toHaveBeenCalled();
+    fireEvent.keyDown(handle, { key: "Enter" });
+    expect(resize).toHaveBeenCalledExactlyOnceWith({
+      view_id: "view", expected_revision: "1", split_path: [], boundary: 1, position: 15,
+    }, expect.any(String));
+    await acknowledge(vertical(9, "2"));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(vertical(9, "2"));
+  });
+
+  it.each([39, 40])("keeps an already balanced divider at column %i", (position) => {
+    render(<Fixture view={resized(position)} />);
+    const handle = screen.getByRole("separator");
+    fireEvent.doubleClick(handle);
+    fireEvent.keyDown(handle, { key: "Enter" });
+    expect(resize).not.toHaveBeenCalled();
+    expect(screen.getByTestId("busy").textContent).toBe("false");
+    expect(viewport_holds).toBe(0);
+  });
+
+  it("does not queue equalization behind an outstanding keyboard resize", async () => {
+    render(<Fixture view={resized(45)} />);
+    const handle = screen.getByRole("separator");
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    fireEvent.keyDown(handle, { key: "Enter" });
+    fireEvent.doubleClick(handle);
+    await acknowledge(resized(46, "3"));
+    expect(resize).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("busy").textContent).toBe("false");
+  });
+
+  it.each(["unowned", "disabled", "stale"])("ignores gestures when the divider is %s", (reason) => {
+    owned = reason !== "unowned";
+    const view = resized(45);
+    render(<Fixture view={view} enabled={reason !== "disabled"} current_view={() => reason === "stale" ? resized(50, "3") : view} />);
+    const handle = screen.getByRole("separator");
+    fireEvent.doubleClick(handle);
+    fireEvent.keyDown(handle, { key: "Enter" });
+    expect(resize).not.toHaveBeenCalled();
+    expect(screen.getByTestId("busy").textContent).toBe("false");
+  });
 });
 
 describe("GUI divider dragging", () => {
@@ -240,6 +334,14 @@ describe("GUI divider dragging", () => {
     if (reason !== "unmount") expect(screen.getByTestId("busy").textContent).toBe("false");
   });
 
+  it.each([4.75, 6, 8, 12])("keeps the divider hit area inside the gap at %s px per cell", (width) => {
+    render(<Fixture cell={{ width, height: 14 }} />);
+    const { style } = screen.getByRole("separator");
+    expect(parseFloat(style.left)).toBeGreaterThanOrEqual(40 * width);
+    expect(parseFloat(style.left) + parseFloat(style.width)).toBeLessThanOrEqual(41 * width);
+    expect(parseFloat(style.width)).toBe(Math.min(width, 8));
+  });
+
   it("captures the pointer, snaps without a grab jump, and renders only confirmed geometry", async () => {
     render(<Fixture />);
     const handle = down(undefined, 321);
@@ -357,17 +459,66 @@ describe("GUI divider dragging", () => {
     expect(resize).toHaveBeenCalledTimes(1);
   });
 
-  it("reports ownership and capability errors without taking a lease", async () => {
+  it("explains inactive dividers without taking control or reporting a failure on click", async () => {
     owned = false;
-    render(<Fixture />);
-    const handle = down();
+    render(<Fixture view={resized(45)} />);
+    const handle = screen.getByRole("separator");
     expect(handle.getAttribute("aria-disabled")).toBe("true");
-    expect(errors).toHaveBeenLastCalledWith({ id: "pane.resize_control_required" });
+    expect(handle.tabIndex).toBe(-1);
+    expect(handle.getAttribute("aria-description")).toContain("Take resize control");
+    expect(screen.getByText("Layout → Take resize control")).toBeTruthy();
+    expect(handle.hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(fireEvent.pointerDown(handle, { button: 0, pointerId: 1 })).toBe(false);
+    move(handle, 380);
+    fireEvent.doubleClick(handle);
+    held_elsewhere = true;
+    act(() => publishLayoutOwnerChange());
+    expect(handle.getAttribute("aria-description")).toContain("current owner must release");
+    expect(screen.queryByText(/Layout →/)).toBeNull();
+    down(handle);
+    expect(request_control).not.toHaveBeenCalled();
+    expect(errors).not.toHaveBeenCalled();
     expect(resize).not.toHaveBeenCalled();
     owned = true; await act(async () => publishLayoutOwnerChange());
+    expect(handle.getAttribute("aria-description")).toContain("Enter to balance");
+    expect(handle.getAttribute("aria-keyshortcuts")).toBe("Enter");
+    expect(handle.tabIndex).toBe(0);
+    expect(screen.queryByText(/current owner must release/)).toBeNull();
+  });
+
+  it("reports server capability errors for the current owner", async () => {
+    render(<Fixture />);
     resize.mockRejectedValueOnce(new Error("This server does not support pane resizing."));
-    down(handle); move(handle, 332);
+    move(down(), 332);
     await waitFor(() => expect(errors).toHaveBeenLastCalledWith("This server does not support pane resizing."));
+    expect(screen.getByTestId("busy").textContent).toBe("false");
+  });
+
+  it("offers the relevant keys and resumes the terminal on plain Escape", () => {
+    render(<Fixture />);
+    const handle = screen.getByRole("separator");
+    handle.focus();
+    expect(handle.getAttribute("aria-description")).toBe("Left or Right · Alt for 5 columns · Esc to resume");
+    fireEvent.keyDown(handle, { key: "Escape", shiftKey: true });
+    fireEvent.keyDown(handle, { key: "Escape", repeat: true });
+    expect(resume).not.toHaveBeenCalled();
+    fireEvent.keyDown(handle, { key: "Escape" });
+    expect(resume).toHaveBeenCalledOnce();
+    expect(resize).not.toHaveBeenCalled();
+  });
+
+  it("returns to the terminal before a keyboard resize reply and still applies it once", async () => {
+    render(<Fixture />);
+    const handle = screen.getByRole("separator");
+    handle.focus();
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(resize).toHaveBeenCalledOnce();
+    fireEvent.keyDown(handle, { key: "Escape" });
+    expect(resume).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("busy").textContent).toBe("true");
+    await acknowledge(resized(41));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(resized(41));
+    expect(resume).toHaveBeenCalledOnce();
     expect(screen.getByTestId("busy").textContent).toBe("false");
   });
 

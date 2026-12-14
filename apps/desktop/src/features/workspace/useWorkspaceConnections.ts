@@ -40,16 +40,18 @@ export function useWorkspaceConnections(options: WorkspaceConnections) {
     if (selected?.target.kind === "local") void options.activateTab(selected);
   }, [options]);
 
-  return useCallback(async (target: ConnectionTarget) => {
+  return useCallback(async (target: ConnectionTarget, resume_session_key?: string) => {
     const before = { ...current.current, ...current.current.getView?.() };
     if (!before.ready || before.closing || before.canConnect?.(target) === false) return;
     const attempt = ++hostConnection.current;
     const hostTabs = before.tabs.filter((tab) =>
       sameTarget(tab.target, target),
     );
-    const selected =
-      hostTabs.find((tab) => sessionKey(tab) === before.active_tab_key) ??
-      hostTabs[0];
+    const active = hostTabs.find((tab) => sessionKey(tab) === before.active_tab_key);
+    // A tab-specific request must never fall back to a different tab, even if
+    // the original was closed during host verification.
+    const selected = resume_session_key === undefined ? active ?? hostTabs[0]
+      : before.active_tab_key === resume_session_key ? active : undefined;
 
     // Finish inspection first so attaching cannot invalidate its observations.
     await before.refreshHost(target);

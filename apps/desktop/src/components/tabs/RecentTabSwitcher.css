@@ -1,0 +1,107 @@
+.recent-tab-icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.recent-tab-option.selected .recent-tab-icon {
+  color: var(--accent-strong);
+}
+
+.recent-tab-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.recent-tab-title-row,
+.recent-tab-detail {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.recent-tab-title-row {
+  justify-content: space-between;
+}
+
+.recent-tab-title {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.recent-tab-pin {
+  flex: none;
+  align-self: center;
+  margin-inline-end: auto;
+  color: var(--muted);
+}
+
+.recent-tab-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline-start: auto;
+  color: var(--accent-strong);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.recent-tab-activity::before {
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+  content: "";
+}
+
+.recent-tab-detail,
+.recent-tab-current {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.recent-tab-host {
+  flex: none;
+  max-width: 37%;
+  color: var(--recent-tab-host-color, var(--text));
+}
+
+.recent-tab-status {
+  flex: none;
+  max-width: 40%;
+}
+
+.recent-tab-matches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 14px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.recent-tab-match {
+  display: flex;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.recent-tab-match bdi {
+  color: var(--accent-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent-tab-title,
+.recent-tab-host,
+.recent-tab-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

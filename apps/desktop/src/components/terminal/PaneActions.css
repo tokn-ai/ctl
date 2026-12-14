@@ -1,0 +1,77 @@
+.view-pane-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.view-pane-toolbar .restore-panes {
+  background: var(--selection);
+  color: var(--accent-strong);
+  white-space: nowrap;
+}
+
+.view-pane-toolbar .pane-zoomed {
+  white-space: nowrap;
+}
+
+.view-pane-toolbar .control-popover-content {
+  width: min(296px, calc(100vw - 120px));
+  gap: 2px;
+}
+
+.view-pane-toolbar .pane-action-context {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: none;
+}
+
+.view-pane-toolbar .pane-action-context > bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.view-pane-toolbar [role="separator"] {
+  flex: none;
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--border);
+}
+
+.view-pane-toolbar .control-popover-content > button {
+  flex: none;
+  gap: 9px;
+  color: var(--text);
+}
+
+.view-pane-toolbar .control-popover-content > .terminate-pane {
+  color: var(--danger);
+}
+
+.view-pane-toolbar .control-popover-content > button:focus-visible {
+  background: var(--surface-3);
+  outline: 1px solid var(--muted);
+  outline-offset: -1px;
+}
+
+.view-pane-toolbar .control-popover-content kbd {
+  margin-inline-start: auto;
+  font: inherit;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.view-pane-toolbar .control-popover-content > button:disabled {
+  color: var(--muted);
+  background: transparent;
+  opacity: .65;
+  cursor: default;
+}
+
+.view-pane-toolbar .control-popover-content > .pane-zoom-hint {
+  padding: 0 7px 5px 31px;
+  font-size: 11px;
+}

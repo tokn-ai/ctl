@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use ctmux_ipc::{control_socket_path, request_local_daemon_restart};
 use ctmux_proto::{
   ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, ErrorCode, LeaseKind, LeaseStatus,
@@ -12,6 +14,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
+use support::TestDirectory;
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, MutexGuard};
 use tokio::time::{Instant, sleep, timeout};
@@ -3290,27 +3293,6 @@ async fn wait_for_geometry_change(
   }
 }
 
-struct TestDirectory {
-  path: std::path::PathBuf,
-}
-
-impl TestDirectory {
-  fn new() -> Self {
-    Self {
-      path: std::path::PathBuf::from("/tmp").join(format!(
-        "ctmux-t-{}",
-        &Uuid::new_v4().simple().to_string()[..8]
-      )),
-    }
-  }
-}
-
-impl Drop for TestDirectory {
-  fn drop(&mut self) {
-    let _ignored = std::fs::remove_dir_all(&self.path);
-  }
-}
-
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
   haystack
     .windows(needle.len())
@@ -3471,6 +3453,124 @@ async fn assert_renamed_snapshot(
   })
   .await??;
   Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pane_promotion_preserves_both_shells_when_view_updates_precede_the_reply() -> TestResult {
+  let _guard = pty_test_lock().await;
+  let directory = TestDirectory::new();
+  let socket = directory.path.join("ctmux.sock");
+  let control_path = control_socket_path(&socket)?;
+  let daemon = spawn_daemon(&socket, 64 * 1024, 4 * 1024);
+
+  // Keep shutdown outside the task so even an assertion failure drains the PTYs.
+  let checks = tokio::spawn(async move {
+    for move_primary in [true, false] {
+      timeout(
+        Duration::from_secs(10),
+        check_pane_promotion(&socket, move_primary),
+      )
+      .await??;
+    }
+    Ok::<_, Box<dyn Error + Send + Sync>>(())
+  })
+  .await;
+  let shutdown = timeout(Duration::from_secs(4), async {
+    let control = connect_when_ready(&control_path).await?;
+    Ok::<_, Box<dyn Error + Send + Sync>>(request_local_daemon_restart(control).await?)
+  })
+  .await;
+  let joined = wait_for_daemon_exit(daemon, "ctmuxd did not exit after pane promotion").await;
+  checks??;
+  assert_eq!(shutdown??, 4);
+  joined
+}
+
+async fn check_pane_promotion(socket: &Path, move_primary: bool) -> TestResult {
+  let root = create_shell_session(
+    socket,
+    if move_primary { "primary" } else { "secondary" },
+    "while IFS= read -r line; do printf 'root:%s\\n' \"$line\"; done",
+  )
+  .await?;
+  let split = split_topology_shell(socket, &root).await?;
+  let child_id = &split.terminals[1].terminal_id;
+  let (mut primary, _) = attach_session(socket, &root.session_id, None, true, true).await?;
+  let (mut secondary, _) = attach_session(socket, child_id, None, true, false).await?;
+  let (moved, survivor, moved_id, survivor_id) = if move_primary {
+    (&mut primary, &mut secondary, &root.terminal_id, child_id)
+  } else {
+    (&mut secondary, &mut primary, child_id, &root.terminal_id)
+  };
+
+  let mut command = connect_when_ready(socket).await?;
+  handshake(&mut command).await?;
+  write_frame(
+    &mut command,
+    &ClientMessage::PromoteTerminal {
+      terminal_id: moved_id.clone(),
+      name: None,
+    },
+  )
+  .await?;
+  // The desktop can process both attachment updates before its command resolves.
+  let promoted = single_terminal_push(moved).await?;
+  let remaining = single_terminal_push(survivor).await?;
+  let ServerMessage::ViewSnapshot { view } = required_message(&mut command).await? else {
+    return Err("expected promoted view".into());
+  };
+  assert_eq!(promoted, view);
+  assert_ne!(promoted.session_id, root.session_id);
+  assert_ne!(promoted.view_id, root.view_id);
+  assert_eq!(&promoted.terminals[0].terminal_id, moved_id);
+  assert_eq!(remaining, topology_view(socket, &root.session_id).await?);
+  assert_eq!(remaining.session_id, root.session_id);
+  assert_eq!(remaining.view_id, root.view_id);
+  assert!(remaining.revision > split.revision);
+  assert_eq!(&remaining.terminals[0].terminal_id, survivor_id);
+
+  if move_primary {
+    // The surviving secondary becomes the original tab's layout owner.
+    write_frame(survivor, &ClientMessage::Detach).await?;
+    wait_for_detached(survivor).await?;
+    let (replacement, attached) = attach_session(socket, survivor_id, None, true, true).await?;
+    let ServerMessage::Attached {
+      session,
+      input_lease,
+      layout_lease,
+      ..
+    } = attached
+    else {
+      return Err("expected survivor attachment".into());
+    };
+    assert_eq!(session.session_id, root.session_id);
+    assert_eq!(&session.terminal_id, survivor_id);
+    assert_lease_status(&input_lease, true, true);
+    assert_lease_status(&layout_lease, true, true);
+    *survivor = replacement;
+  }
+
+  for (stream, tag) in [(&mut primary, "root"), (&mut secondary, "child")] {
+    write_frame(
+      stream,
+      &ClientMessage::Input {
+        data: format!("probe-{tag}\n").into_bytes(),
+      },
+    )
+    .await?;
+    read_output_until(stream, format!("{tag}:probe-{tag}").as_bytes()).await?;
+  }
+  Ok(())
+}
+
+async fn single_terminal_push(stream: &mut UnixStream) -> TestResult<ctmux_proto::ViewInfo> {
+  loop {
+    if let ServerMessage::ViewSnapshot { view } = presented_message(stream).await?
+      && view.terminals.len() == 1
+    {
+      return Ok(view);
+    }
+  }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

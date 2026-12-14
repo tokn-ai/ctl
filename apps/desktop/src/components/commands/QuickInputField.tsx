@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 
 export interface QuickInputSuggestions {
@@ -15,9 +15,13 @@ export interface QuickInputFieldMode {
   kind: "input";
   label: string;
   initial_value?: string;
+  select_initial?: boolean;
   placeholder?: string;
   secret?: boolean;
   submit_label?: string;
+  submit_disabled?: boolean;
+  described_by?: string;
+  invalid?: boolean;
   suggestions?: QuickInputSuggestions;
   additional_field?: ReactNode;
 }
@@ -68,6 +72,9 @@ export function QuickInputField({
   const listId = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (mode.select_initial && !mode.secret) inputRef.current?.select();
+  }, [mode.select_initial, mode.secret]);
   const suggestions = mode.secret ? undefined : mode.suggestions;
   const query = mode.secret ? "" : value.trim().toLocaleLowerCase(locale);
   const items =
@@ -102,6 +109,7 @@ export function QuickInputField({
       <form
         onSubmit={(event) => {
           event.preventDefault();
+          if (mode.submit_disabled) return;
           const submitted = mode.secret
             ? (inputRef.current?.value ?? "")
             : (selected?.id ?? value);
@@ -114,6 +122,8 @@ export function QuickInputField({
           <input
             ref={inputRef}
             aria-label={mode.label}
+            aria-describedby={mode.described_by}
+            aria-invalid={mode.invalid || undefined}
             type={mode.secret ? "password" : "text"}
             role={suggestions ? "combobox" : undefined}
             aria-autocomplete={suggestions ? "list" : undefined}
@@ -161,7 +171,7 @@ export function QuickInputField({
             autoComplete="off"
             spellCheck={false}
           />
-          <button type="submit">{mode.submit_label ?? t("dialog.continue")}</button>
+          <button type="submit" disabled={mode.submit_disabled}>{mode.submit_label ?? t("dialog.continue")}</button>
         </div>
         {mode.additional_field}
       </form>

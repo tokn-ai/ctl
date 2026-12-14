@@ -47,6 +47,7 @@
 
 .host-details-description {
   margin: 8px 0 0;
+  white-space: pre-line;
   color: var(--muted);
   font-size: 11px;
   line-height: 1.5;

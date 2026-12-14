@@ -13,6 +13,7 @@ import type {
   SessionView,
 } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
+import { decodeBase64 } from "../../lib/bytes";
 import { XtermRenderer } from "../terminal/XtermRenderer";
 import { useAttachment, type AttachmentActions } from "./useAttachment";
 import { useSessionAttachments } from "./useSessionAttachments";
@@ -47,6 +48,7 @@ vi.mock("@xterm/xterm", async () => {
         const dispose = vi.fn(() => terminal.dispose());
         let input: HTMLTextAreaElement | null = null;
         return {
+          get options() { return terminal.options; },
           get buffer() { return terminal.buffer; },
           get cols() { return terminal.cols; },
           get rows() { return terminal.rows; },
@@ -54,6 +56,10 @@ vi.mock("@xterm/xterm", async () => {
           resize: (columns: number, rows: number) => terminal.resize(columns, rows),
           reset: () => terminal.reset(),
           refresh: () => undefined,
+          onScroll: terminal.onScroll,
+          scrollToLine: (line: number) => terminal.scrollToLine(line),
+          scrollToBottom: () => terminal.scrollToBottom(),
+          registerMarker: (offset: number) => terminal.registerMarker(offset),
           dispose,
           open: (container: HTMLElement) => {
             input = document.createElement("textarea");
@@ -183,6 +189,18 @@ async function emit(event: AttachmentEvent) {
   }
 }
 
+function output(attachment_id: string, sequence_start: number, text: string): AttachmentEvent {
+  const sequence_end = sequence_start + text.length;
+  return {
+    event_type: "output",
+    attachment_id,
+    event_id: `output-${attachment_id}-${sequence_start}-${sequence_end}`,
+    sequence_start: String(sequence_start),
+    sequence_end: String(sequence_end),
+    data_base64: btoa(text),
+  };
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -233,6 +251,217 @@ afterEach(async () => {
   renderer.dispose();
   container.remove();
   await Promise.resolve();
+});
+
+describe("terminal input delivery", () => {
+  const encoder = new TextEncoder();
+  async function mountInput() {
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    const input = (text: string) => result.current.handleInput(encoder.encode(text));
+    const lease = (owned: boolean, notification = false) => emit({
+      event_type: "lease_status", attachment_id, lease: "input", notification,
+      status: { held: true, owned_by_client: owned },
+    });
+    const sent = () => api.sendInput.mock.calls.map(([request]) => new TextDecoder().decode(decodeBase64(request.data_base64)));
+    return { result, attachment_id, input, lease, sent };
+  }
+
+  it("keeps a bracketed UTF-8 paste intact, reports busy or oversized input, and preserves later typing", async () => {
+    const { result, input, lease, sent } = await mountInput();
+    let finish!: () => void;
+    api.sendInput.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    const paste = "\x1b[200~" + "界".repeat(24_000) + "\x1b[201~";
+    act(() => {
+      input(paste);
+      input(paste);
+      input("x");
+    });
+    expect(result.current.state).toMatchObject({ phase: "attached", message: { id: "attachment.input_queue_full" } });
+    await lease(true, true);
+    // The UTF-8 bytes of the text alone fit, the two delimiters put it over.
+    act(() => input("\x1b[200~" + "é".repeat(512 * 1024) + "\x1b[201~"));
+    expect(result.current.state).toMatchObject({ phase: "attached", message: { id: "attachment.input_too_large" } });
+    expect(api.sendInput).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    expect(sent()).toEqual([paste, "x"]);
+    expect(api.detachAttachment).not.toHaveBeenCalled();
+  });
+
+  it.each(["completed", "rejected"])("retires unsent input across lease loss even with a late %s send", async (outcome) => {
+    const { result, input, lease, sent } = await mountInput();
+    let finish!: () => void;
+    api.sendInput.mockReturnValueOnce(new Promise<void>((resolve, reject) => {
+      finish = outcome === "completed" ? resolve : () => reject(new Error("old input failed"));
+    }));
+    input("before");
+    input("p".repeat(70_000));
+    await lease(false, true);
+    input("while read only");
+    await lease(true, true);
+    input("after");
+    expect(sent()).toEqual(["before", "after"]);
+    await act(async () => finish());
+    await act(async () => input("next"));
+    expect(sent()).toEqual(["before", "after", "next"]);
+    expect(result.current.state.phase).toBe("attached");
+    expect(api.detachAttachment).not.toHaveBeenCalled();
+  });
+
+  it("stops admitting input at release and ignores an obsolete rejection after reacquiring", async () => {
+    const { result, input, lease, sent } = await mountInput();
+    let finish!: () => void;
+    api.sendInput.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    input("before");
+    input("queued");
+    let rejectRelease!: (error: unknown) => void;
+    api.releaseAttachmentLease.mockReturnValueOnce(new Promise<void>((_, reject) => { rejectRelease = reject; }));
+    let release!: Promise<void>;
+    act(() => { release = result.current.toggleInputLease(); });
+    input("during release");
+    await lease(true, true);
+    await act(async () => finish());
+    input("still releasing");
+    expect(result.current.state.input_lease.owned_by_client).toBe(false);
+    await lease(false);
+    await act(async () => result.current.toggleInputLease());
+    await lease(true);
+    await act(async () => {
+      rejectRelease(new Error("old release failed"));
+      await release;
+    });
+    await act(async () => input("after"));
+    expect(sent()).toEqual(["before", "after"]);
+    expect(result.current.state.phase).toBe("attached");
+    expect(api.detachAttachment).not.toHaveBeenCalled();
+  });
+
+  it("keeps a release pending when an earlier keystroke fails and handles the release rejection", async () => {
+    const { result, attachment_id, input } = await mountInput();
+    await act(async () => input("x"));
+    let rejectRelease!: (error: unknown) => void;
+    api.releaseAttachmentLease.mockReturnValueOnce(new Promise<void>((_, reject) => { rejectRelease = reject; }));
+    let release!: Promise<void>;
+    act(() => { release = result.current.toggleInputLease(); });
+    await emit({ event_type: "server_error", attachment_id, code: "input_lease_required", message: "Input unavailable" });
+    expect(result.current.state.input_lease_request).toEqual({ status: "pending", acquire: false });
+    await act(async () => result.current.toggleInputLease());
+    expect(api.acquireAttachmentLease).not.toHaveBeenCalled();
+    await act(async () => {
+      rejectRelease({ code: "protocol_version_mismatch", message: "Update required" });
+      await release;
+    });
+    expect(result.current.state).toMatchObject({ phase: "error", error_code: "protocol_version_mismatch", attachment_id: null });
+    expect(api.detachAttachment).toHaveBeenCalledWith({ attachment_id });
+  });
+
+  it("discards queued input after a process exits without blocking the replacement attachment", async () => {
+    const { result, attachment_id, input, sent } = await mountInput();
+    let finish!: () => void;
+    api.sendInput.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    input("before");
+    input("old paste");
+    await emit({ event_type: "session_ended", attachment_id, session_id: first.session_id, exit_code: 0 });
+    input("after exit");
+    await act(async () => result.current.connect(second));
+    input("new");
+    expect(sent()).toEqual(["before", "new"]);
+    expect(api.sendInput.mock.lastCall![0].attachment_id).toBe(result.current.state.attachment_id);
+    await act(async () => finish());
+    expect(sent()).toEqual(["before", "new"]);
+  });
+});
+
+describe("live output observation", () => {
+  it("skips queued raw replay and history while reporting new output past the attach head", async () => {
+    const original_open = api.openAttachment.getMockImplementation()!;
+    let initial!: CheckpointEvent;
+    api.openAttachment.mockImplementationOnce(async (request: OpenAttachmentRequest, on_event: (event: AttachmentEvent) => void) => {
+      const response = await original_open(request, on_event);
+      const { attached } = response;
+      initial = withHistoryManifest(checkpoint(attached.attachment_id, "screen"));
+      on_event(initial);
+      on_event(output(attached.attachment_id, 0, "startup"));
+      return { ...response, attached: { ...attached, session: { ...attached.session, next_sequence: "7" } } };
+    });
+    const on_live_output = vi.fn();
+    const { result } = renderHook(() => useAttachment(renderer, false, on_live_output));
+    await act(async () => { await result.current.connect(first); });
+    await waitFor(() => expect(result.current.state.applied_sequence).toBe("7"));
+    expect(on_live_output).not.toHaveBeenCalled();
+
+    await emit(syncedHistory(initial));
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+    const { attachment_id } = initial;
+    await emit({ event_type: "lease_status", attachment_id, lease: "input", status: { held: true, owned_by_client: true } });
+    expect(on_live_output).not.toHaveBeenCalled();
+
+    await emit(output(attachment_id, 7, "fresh"));
+    expect(on_live_output).toHaveBeenCalledOnce();
+    await emit(output(attachment_id, 12, ""));
+    expect(on_live_output).toHaveBeenCalledOnce();
+  });
+
+  it("sets a new raw-replay fence on reconnect and uses the latest observer", async () => {
+    const original_open = api.openAttachment.getMockImplementation()!;
+    const original_observer = vi.fn();
+    const observer = vi.fn();
+    const { result, rerender } = renderHook(({ notify }) => useAttachment(renderer, false, notify), {
+      initialProps: { notify: original_observer },
+    });
+    await act(async () => { await result.current.connect(first); });
+    const original_id = result.current.state.attachment_id!;
+    await emit(output(original_id, 0, "old"));
+    expect(original_observer).toHaveBeenCalledOnce();
+    rerender({ notify: observer });
+
+    api.openAttachment.mockImplementationOnce(async (...args) => {
+      const response = await original_open(...args);
+      return {
+        ...response,
+        attached: { ...response.attached, session: { ...response.attached.session, next_sequence: "6" } },
+      };
+    });
+    await act(async () => { await result.current.reconnect(); });
+    const { attachment_id } = result.current.state;
+    expect(attachment_id).not.toBe(original_id);
+    expect(api.openAttachment).toHaveBeenCalledTimes(2);
+    await emit(output(attachment_id!, 3, "old"));
+    expect(observer).not.toHaveBeenCalled();
+    await emit(output(attachment_id!, 6, "new"));
+    expect(observer).toHaveBeenCalledOnce();
+    expect(original_observer).toHaveBeenCalledOnce();
+  });
+
+  it("allows acknowledgements to complete even if the output observer throws", async () => {
+    const on_live_output = vi.fn(() => { throw new Error("Tab indicator failed"); });
+    const { result } = renderHook(() => useAttachment(renderer, false, on_live_output));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    await emit(output(attachment_id, 0, "new"));
+    expect(result.current.state).toMatchObject({ phase: "attached", applied_sequence: "3" });
+    await emit(output(attachment_id, 3, "er"));
+    expect(result.current.state).toMatchObject({ phase: "attached", applied_sequence: "5" });
+    expect(on_live_output).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not report an output write that finishes after its attachment is retired", async () => {
+    let finish!: () => void;
+    const write = vi.spyOn(renderer, "write").mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finish = resolve; }),
+    );
+    const on_live_output = vi.fn();
+    const { result } = renderHook(() => useAttachment(renderer, false, on_live_output));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    await act(async () => { channels.get(attachment_id)!(output(attachment_id, 0, "old")); });
+    expect(write).toHaveBeenCalledOnce();
+    await act(async () => { await result.current.detach(); });
+    await act(async () => { finish(); });
+    expect(on_live_output).not.toHaveBeenCalled();
+    expect(api.acknowledgeAttachmentEvent).not.toHaveBeenCalled();
+  });
 });
 
 it("records primary and secondary pane receipt and statistics while rendering acknowledgements are stalled", async () => {
@@ -350,6 +579,7 @@ function DividerAttachmentFixture({ actions, observer_renderer }: {
     <output data-testid="divider-geometry">{view.panes[0].columns}</output>
     {error && <div role="alert">{formatText("en", error)}</div>}
     <ViewDividers session={owner.state.session} view={view} cell={{ width: 8, height: 16 }}
+      on_resume={() => {}}
       enabled={owner.state.phase === "attached"} can_begin={() => !busy_ref.current}
       on_busy={(next) => { busy_ref.current = next; setBusy(next); }} on_error={setError} on_confirm={setView} />
   </div>;
@@ -489,7 +719,10 @@ describe("divider ownership through live attachments", () => {
     fireEvent.pointerDown(handle, { pointerId: 1, button: 0, clientX: 324, clientY: 100 });
     fireEvent.pointerMove(handle, { pointerId: 1, clientX: 364, clientY: 100 });
     fireEvent.pointerUp(handle, { pointerId: 1, clientX: 364, clientY: 100 });
-    expect(screen.getByRole("alert").textContent).toBe("Take resize control to resize panes.");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(handle.getAttribute("aria-description")).toBe(held
+      ? "The current owner must release resize control first."
+      : "Layout → Take resize control");
     expect(captured.has(handle)).toBe(false);
     expect(screen.getByTestId("divider-busy").textContent).toBe("false");
     expect(actions.owner!.state).toMatchObject({ phase: "attached", attachment_id: owner_id,
@@ -1571,6 +1804,59 @@ describe("interaction recovery", () => {
 });
 
 describe("connection evidence and transitions", () => {
+  it.each([false, true])("rejects a different workspace session before adopting it (recovery: %s)", async (recover) => {
+    const original_open = api.openAttachment.getMockImplementation()!;
+    const close = vi.fn();
+    const adopt = vi.spyOn(renderer, "adoptSession");
+    if (recover) {
+      vi.useFakeTimers();
+      api.openAttachment.mockRejectedValueOnce({ code: "transport_error", message: "Connection unavailable" });
+    }
+    api.openAttachment.mockImplementationOnce(async (request, on_event, ...rest) => {
+      const response = await original_open(request, on_event, ...rest);
+      const { attachment_id } = response.attached;
+      on_event(checkpoint(attachment_id, "another workspace session"));
+      return { attached: { ...response.attached, session: second }, close };
+    });
+
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first, { exact_session_id: true }); });
+    if (recover) {
+      expect(result.current.state.phase).toBe("retry_wait");
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    }
+
+    expect(result.current.state).toMatchObject({
+      phase: "error", error_code: "session_not_found", attachment_id: null, session: { session_id: first.session_id },
+    });
+    expect(formatText("en", result.current.state.message!)).toBe("Session no longer exists");
+    expect(api.openAttachment).toHaveBeenCalledTimes(recover ? 2 : 1);
+    expect(adopt).not.toHaveBeenCalled();
+    expect(api.acknowledgeAttachmentEvent).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    expect(api.detachAttachment).toHaveBeenCalledExactlyOnceWith({ attachment_id: "attachment-0" });
+    adopt.mockRestore();
+  });
+
+  it("accepts a resolved leaf of the same workspace session and resumes normal migration after attachment", async () => {
+    const original_open = api.openAttachment.getMockImplementation()!;
+    api.openAttachment.mockImplementationOnce(async (...args) => {
+      const response = await original_open(...args);
+      return { ...response, attached: { ...response.attached, session: { ...first, terminal_id: second.terminal_id } } };
+    });
+
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first, { exact_session_id: true }); });
+    expect(result.current.state).toMatchObject({
+      phase: "attached", session: { session_id: first.session_id, terminal_id: second.terminal_id },
+    });
+    expect(api.openAttachment.mock.lastCall?.[0].session).toBe(first.session_id);
+
+    await act(async () => { await result.current.reconnect(); });
+    expect(api.openAttachment.mock.lastCall?.[0].session).toBe(second.terminal_id);
+    expect(result.current.state).toMatchObject({ phase: "attached", session: { session_id: second.session_id } });
+  });
+
   it("resumes the original attachment after transport loss, even without a replay cursor", async () => {
     const { result } = renderHook(() => useAttachment(renderer));
     await act(async () => { await result.current.connect(first); });
@@ -1765,6 +2051,22 @@ describe("connection evidence and transitions", () => {
     await emit({ event_type: "server_error", attachment_id: result.current.state.attachment_id!, code, message });
     expect(result.current.state).toMatchObject({ phase: "attached", message, message_kind });
     expect(store.snapshot().entries).toEqual([]);
+  });
+
+  it("ignores a stale input action after ownership or the attachment changes", async () => {
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const release = result.current.toggleInputLease;
+    const attachment_id = result.current.state.attachment_id!;
+    await emit({ event_type: "lease_status", attachment_id, lease: "input",
+      status: { held: false, owned_by_client: false }, notification: true });
+    await act(async () => { await release(); });
+    expect(api.acquireAttachmentLease).not.toHaveBeenCalled();
+    await act(async () => { await result.current.connect(second); });
+    expect(result.current.state.input_lease.owned_by_client).toBe(true);
+    await act(async () => { await release(); });
+    expect(api.releaseAttachmentLease).not.toHaveBeenCalled();
+    expect(result.current.state.input_lease_request).toBeUndefined();
   });
 
   it("clears pending input requests on release and attachment replacement", async () => {
@@ -2433,6 +2735,297 @@ describe("durable terminal previews", () => {
 });
 
 describe("opened session channels", () => {
+  describe("replacing the primary pane", () => {
+    let attachments: ReturnType<typeof useSessionAttachments>;
+    let unmount: () => void;
+
+    beforeEach(async () => {
+      const open = api.openAttachment.getMockImplementation()!;
+      api.openAttachment.mockImplementation(async (...args) => {
+        const response = await open(...args);
+        if (args[0].session === sibling.terminal_id) response.attached.session = sibling;
+        return response;
+      });
+      function TestComponent() {
+        attachments = useSessionAttachments(renderer);
+        return <><button type="button" role="tab">Workspace</button>{attachments.controllers}</>;
+      }
+      unmount = render(<TestComponent />).unmount;
+      act(() => { void attachments.connect(first, { resize_with_window: false }); });
+      await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    });
+
+    it.each([true, false])("rebinds the original tab after the moved pane reports its new owner (focus=%s)", async (focus) => {
+      const replace = attachments.replacePrimary;
+      const attachment_id = attachments.state.attachment_id!;
+      await emit({ event_type: "view_changed", attachment_id, view: {
+        session_id: "moved", session_name: "Moved", view_id: "moved-view", revision: "0",
+        canvas_size: size, zoomed_terminal_id: null, panes: [], terminals: [],
+        layout: { kind: "terminal", terminal_id: first.terminal_id! },
+      } });
+      expect(attachments.state.session?.session_id).toBe("moved");
+      const tab = screen.getByRole("tab");
+      tab.focus();
+      await act(async () => replace(sibling, focus));
+      expect(api.detachAttachment).toHaveBeenCalledExactlyOnceWith({ attachment_id });
+      expect(api.openAttachment.mock.lastCall?.[0].session).toBe(sibling.terminal_id);
+      expect(attachments.selected_session_key).toBe(sessionKey(first));
+      expect(attachments.state).toMatchObject({ phase: "attached", session: sibling, resize_with_window: true });
+      expect(document.activeElement).toBe(focus ? visibleTerminal().container.querySelector("textarea") : tab);
+    });
+
+    it("transfers an exited primary after its attachment has closed", async () => {
+      const attachment_id = attachments.state.attachment_id!;
+      await emit({ event_type: "session_ended", attachment_id, session_id: first.session_id, exit_code: 0 });
+      await emit({ event_type: "attachment_exited", attachment_id, reason: "session_ended", exit_code: 0,
+        next_sequence: "0", received_sequence: "0" });
+      expect(attachments.state).toMatchObject({ phase: "ended", attachment_id: null });
+      await act(async () => attachments.replacePrimary(sibling));
+      expect(attachments.state).toMatchObject({ phase: "attached", session: sibling });
+      expect(document.activeElement).toBe(visibleTerminal().container.querySelector("textarea"));
+    });
+
+    it("rebinds a background tab without selecting it or moving keyboard focus", async () => {
+      const replace = attachments.replacePrimary;
+      act(() => { void attachments.connect(second); });
+      await waitFor(() => expect(attachments.state).toMatchObject({ phase: "attached", session: second }));
+      const foreground = visibleTerminal();
+      const selected = vi.spyOn(renderer, "selectSession");
+      const focus = vi.spyOn(renderer, "focus");
+      const tab = screen.getByRole("tab");
+      tab.focus();
+      await act(async () => replace(sibling));
+      const survivor = attachments.states.find((state) => state.session?.terminal_id === sibling.terminal_id)!;
+      expect(survivor.phase).toBe("attached");
+      await emit(checkpoint(survivor.attachment_id!, "surviving shell"));
+      expect(attachments.selected_session_key).toBe(sessionKey(second));
+      expect(attachments.state.session).toMatchObject(second);
+      expect(selected).not.toHaveBeenCalled();
+      expect(focus).not.toHaveBeenCalled();
+      expect(visibleTerminal() === foreground).toBe(true);
+      expect(document.activeElement).toBe(tab);
+
+      await act(async () => attachments.connect(first, { terminal_id: sibling.terminal_id }));
+      expect(api.openAttachment).toHaveBeenCalledTimes(3);
+      expect(line(visibleTerminal().terminal)).toBe("surviving shell");
+    });
+
+    it.each(["unmount", "close", "reopen", "replace", "reconnect", "automatic recovery"])("ignores a stale handoff after %s", async (change) => {
+      const replace = attachments.replacePrimary;
+      if (change === "unmount") unmount();
+      if (change === "close" || change === "reopen") await act(async () => attachments.closeSession(first));
+      if (change === "reopen") {
+        act(() => { void attachments.connect(first); });
+        await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+      }
+      if (change === "replace") await act(async () => attachments.replacePrimary(sibling));
+      if (change === "reconnect") await act(async () => attachments.reconnect());
+      if (change === "automatic recovery") {
+        await emit({ event_type: "attachment_exited", attachment_id: attachments.state.attachment_id!,
+          reason: "connection_closed", exit_code: null, next_sequence: "0", received_sequence: "0" });
+        await waitFor(() => expect(attachments.state).toMatchObject({ phase: "attached", attachment_id: "attachment-1" }));
+      }
+      const current = attachments.state.attachment_id;
+      api.openAttachment.mockClear();
+      api.detachAttachment.mockClear();
+      await act(async () => replace(sibling));
+      expect(api.openAttachment).not.toHaveBeenCalled();
+      expect(api.detachAttachment).not.toHaveBeenCalled();
+      expect(attachments.state.attachment_id).toBe(current);
+    });
+
+    it("rejects an old handoff while reconnect is still detaching the original stream", async () => {
+      const replace = attachments.replacePrimary;
+      const attachment_id = attachments.state.attachment_id;
+      let finish!: () => void;
+      api.detachAttachment.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+      let reconnecting!: Promise<void>;
+      await act(async () => { reconnecting = attachments.reconnect(); });
+      expect(attachments.state.attachment_id).toBe(attachment_id);
+      await act(async () => replace(sibling));
+      await act(async () => { finish(); await reconnecting; });
+      expect(api.openAttachment).toHaveBeenCalledTimes(2);
+      expect(attachments.state).toMatchObject({ phase: "attached", session: first });
+    });
+  });
+
+  it("does not redirect an input action when another tab becomes active", async () => {
+    let attachments!: ReturnType<typeof useSessionAttachments>;
+    function TestComponent() {
+      attachments = useSessionAttachments(renderer);
+      return <>{attachments.controllers}</>;
+    }
+    render(<TestComponent />);
+    act(() => { void attachments.connect(first); });
+    await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    const release = attachments.toggleInputLease;
+    act(() => { void attachments.connect(second); });
+    await waitFor(() => expect(attachments.state).toMatchObject({ phase: "attached", session: { session_id: second.session_id } }));
+    await act(async () => { await release(); });
+    expect(api.releaseAttachmentLease).not.toHaveBeenCalled();
+    await act(async () => { await attachments.toggleInputLease(); });
+    expect(api.releaseAttachmentLease).toHaveBeenCalledExactlyOnceWith({ attachment_id: attachments.state.attachment_id, lease: "input" });
+  });
+
+  it.each([
+    ["exit", "unmount"], ["exit", "connection loss"], ["missing", "unmount"], ["missing", "connection loss"],
+  ] as const)("tracks the last split when the primary reports %s in the background (%s)", async (cause, change) => {
+    let attachments!: ReturnType<typeof useSessionAttachments>;
+    function TestComponent() {
+      attachments = useSessionAttachments(renderer);
+      return <>{attachments.controllers}</>;
+    }
+    render(<TestComponent />);
+    act(() => { void attachments.connect(first); });
+    await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    const attachment_id = attachments.state.attachment_id!;
+    const firstState = () => attachments.states.find((state) => state.session?.session_id === first.session_id);
+
+    const split_renderer = new XtermRenderer(document.createElement("div"), () => undefined, size);
+    pane_renderers.push(split_renderer);
+    const split = renderHook(() => useAttachment(split_renderer, false));
+    const open = api.openAttachment.getMockImplementation()!;
+    api.openAttachment.mockImplementationOnce(async (...args) => {
+      const response = await open(...args);
+      response.attached.session = sibling;
+      return response;
+    });
+    await act(async () => { await split.result.current.connect(sibling, { terminal_id: sibling.terminal_id, resize_with_window: false }); });
+    expect(split.result.current.state.phase).toBe("attached");
+    if (cause === "missing") {
+      await emit({ event_type: "attachment_error", attachment_id, code: "session_not_found", message: "Missing" });
+    } else {
+      await emit({ event_type: "session_ended", attachment_id, session_id: first.session_id, exit_code: 7 });
+      await emit({ event_type: "attachment_exited", attachment_id, reason: "session_ended", exit_code: 7,
+        next_sequence: "0", received_sequence: "0" });
+    }
+    const retained = cause === "missing" ? { phase: "error", error_code: "session_not_found" }
+      : { phase: "ended", message: { id: "attachment.exit_code", values: { code: 7 } } };
+    const live = { phase: "attached", message: null, error_code: null };
+    expect(attachments.state).toMatchObject(retained);
+    expect(attachments.session_state).toMatchObject(live);
+    expect(firstState()).toMatchObject(live);
+
+    act(() => { void attachments.connect(second); });
+    await waitFor(() => expect(attachments.state).toMatchObject({ phase: "attached", session: { session_id: second.session_id } }));
+    expect(firstState()).toMatchObject(live);
+    // Clicking the tab or sidebar row uses connect even when another split
+    // is still attached. Do not replace the retained primary on the way back.
+    const opens = api.openAttachment.mock.calls.length;
+    const sibling_id = split.result.current.state.attachment_id;
+    await act(async () => { await attachments.connect(first, { focus_on_connect: false, exact_session_id: true }); });
+    expect(attachments.state).toMatchObject(retained);
+    expect(attachments.session_state).toMatchObject(live);
+    expect(split.result.current.state.attachment_id).toBe(sibling_id);
+    expect(api.openAttachment).toHaveBeenCalledTimes(opens);
+    act(() => { attachments.selectExisting(sessionKey(second)); });
+    if (change === "connection loss") {
+      await emit({ event_type: "attachment_exited", attachment_id: split.result.current.state.attachment_id!,
+        reason: "connection_closed", exit_code: null, next_sequence: null, received_sequence: "0" });
+      expect(firstState()).toMatchObject({ phase: "reconnecting", message: null, error_code: null });
+      expect(attachments.session_state.session?.session_id).toBe(second.session_id);
+    }
+    split.unmount();
+    await waitFor(() => expect(firstState()).toMatchObject(retained));
+    expect(attachments.session_state).toMatchObject({ phase: "attached", session: { session_id: second.session_id } });
+    act(() => { attachments.selectExisting(sessionKey(first)); });
+    expect(attachments.session_state).toMatchObject(retained);
+    expect(attachments.state).toMatchObject(retained);
+  });
+
+  it("waits for the first attachment before moving focus from the previous session", async () => {
+    let attachments!: ReturnType<typeof useSessionAttachments>;
+    function TestComponent() {
+      attachments = useSessionAttachments(renderer);
+      return <><button type="button" role="tab">New session</button>{attachments.controllers}</>;
+    }
+    render(<TestComponent />);
+    const tab = screen.getByRole("tab");
+    tab.focus();
+    const focus = vi.spyOn(renderer, "focus");
+    act(() => { void attachments.connect(first); });
+    expect(focus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(tab);
+    await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    expect(focus).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(visibleTerminal().container.querySelector("textarea"));
+  });
+
+  it("leaves focus on the tab during a background open and restores normal focus for explicit activation", async () => {
+    let attachments!: ReturnType<typeof useSessionAttachments>;
+    function TestComponent() {
+      attachments = useSessionAttachments(renderer);
+      return <><button type="button" role="tab">Task</button>{attachments.controllers}</>;
+    }
+    render(<TestComponent />);
+    const tab = screen.getByRole("tab");
+    tab.focus();
+    const focus = vi.spyOn(renderer, "focus");
+    act(() => { void attachments.connect(first, { focus_on_connect: false }); });
+    expect(document.activeElement).toBe(tab);
+    await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    expect(document.activeElement).toBe(tab);
+    expect(focus).not.toHaveBeenCalled();
+    expect(api.openAttachment.mock.lastCall?.[0]).not.toHaveProperty("focus_on_connect");
+
+    // Opening a specific pane reuses the same entry and merges its options.
+    await act(async () => { await attachments.connect(first, { terminal_id: first.terminal_id }); });
+    expect(api.openAttachment).toHaveBeenCalledTimes(2);
+    expect(focus).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(visibleTerminal().container.querySelector("textarea"));
+  });
+
+  it("leaves a missing SSH tab offline on selection but honors a changed route and explicit reconnect", async () => {
+    const remote: SessionSummary = { ...first, target: { kind: "ssh", host_id: "fixture", destination: "direct" } };
+    const backup: SessionSummary = { ...first, target: { kind: "ssh", host_id: "fixture", destination: "backup" } };
+    const open = api.openAttachment.getMockImplementation()!;
+    api.openAttachment.mockImplementation(async (...args) => {
+      const response = await open(...args);
+      response.attached.session = { ...first, target: args[0].target };
+      return response;
+    });
+    let attachments!: ReturnType<typeof useSessionAttachments>;
+    function TestComponent() {
+      attachments = useSessionAttachments(renderer);
+      return <>{attachments.controllers}</>;
+    }
+    render(<TestComponent />);
+    act(() => { void attachments.connect(remote); });
+    await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    const missing = () => emit({ event_type: "attachment_error", attachment_id: attachments.state.attachment_id!,
+      code: "session_not_found", message: "Missing" });
+    await missing();
+    await act(async () => { await attachments.connect(remote); });
+    expect(api.openAttachment).toHaveBeenCalledOnce();
+    expect(attachments.state.error_code).toBe("session_not_found");
+    await act(async () => { await attachments.connect(backup); });
+    expect(api.openAttachment).toHaveBeenCalledTimes(2);
+    expect(attachments.state).toMatchObject({ phase: "attached", session: backup });
+    await missing();
+    await act(async () => { await attachments.reconnect(); });
+    expect(api.openAttachment).toHaveBeenCalledTimes(3);
+    expect(attachments.state).toMatchObject({ phase: "attached", session: backup });
+  });
+
+  it("preserves tab focus when browsing an existing channel that needs a retry", async () => {
+    let attachments!: ReturnType<typeof useSessionAttachments>;
+    function TestComponent() {
+      attachments = useSessionAttachments(renderer);
+      return <><button type="button" role="tab">Task</button>{attachments.controllers}</>;
+    }
+    render(<TestComponent />);
+    act(() => { void attachments.connect(first); });
+    await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    const attachment_id = attachments.state.attachment_id!;
+    await emit({ event_type: "attachment_error", attachment_id, code: "invalid_request", message: "Stopped" });
+    const tab = screen.getByRole("tab");
+    tab.focus();
+    await act(async () => { await attachments.connect(first, { focus_on_connect: false }); });
+    expect(attachments.state.phase).toBe("attached");
+    expect(api.openAttachment).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(tab);
+  });
+
   it("does not reclaim focus after a selected tab finishes reconnecting", async () => {
     let attachments!: ReturnType<typeof useSessionAttachments>;
     function TestComponent() {

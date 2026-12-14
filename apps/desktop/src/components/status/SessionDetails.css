@@ -1,0 +1,105 @@
+.status-session .control-popover-content {
+  left: 0;
+  right: auto;
+  width: min(350px, calc(100vw - 24px));
+  padding: 0;
+  overscroll-behavior: contain;
+}
+
+.status-session-details {
+  padding: 0 14px;
+  user-select: text;
+  font-size: 12px;
+}
+
+.status-session-details header,
+.status-detail-rows > div,
+.status-detail-fields dt,
+.status-detail-fields dd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.status-session-details header {
+  padding-block: 12px;
+}
+
+.status-session-details header > svg {
+  color: var(--accent-strong);
+  flex: none;
+}
+
+.status-session-details header strong,
+.status-session-details-host {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-session-details header strong {
+  font-size: 13px;
+}
+
+.status-session-details-activity {
+  margin-inline-start: auto;
+  flex: none;
+}
+
+.status-session-details-activity.status-tone-normal,
+.status-session-details .copied {
+  color: var(--success);
+}
+
+.status-session-details p {
+  margin: 0 0 10px;
+}
+
+.status-session-details dl {
+  margin: 0;
+  padding-block: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.status-session-details dd {
+  margin: 0;
+}
+
+.status-session-details-host,
+.status-session-details dt {
+  color: var(--muted);
+}
+
+.status-detail-fields > div + div {
+  margin-top: 10px;
+}
+
+.status-detail-fields dt {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.status-detail-fields dd {
+  align-items: start;
+}
+
+.status-detail-fields code {
+  min-width: 0;
+  flex: 1;
+  padding-block: 3px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, monospace;
+}
+
+.status-bar .status-detail-fields button {
+  min-width: 26px;
+  padding: 4px;
+}
+
+.status-detail-rows > div {
+  justify-content: space-between;
+  min-height: 24px;
+  font-variant-numeric: tabular-nums;
+}

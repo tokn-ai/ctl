@@ -2,7 +2,7 @@ import type { ShellStateSummary } from "../../lib/types";
 
 export type ShellStateCache = ReadonlyMap<string, ShellStateSummary>;
 
-function hasNewerRevision(
+export function hasNewerRevision(
   candidate: ShellStateSummary,
   current: ShellStateSummary,
 ): boolean {

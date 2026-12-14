@@ -15,13 +15,31 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   BracketLeft: "[",
   BracketRight: "]",
   Comma: ",",
+  Equal: "=",
+  Minus: "-",
   Period: ".",
   Slash: "/",
   Space: "Space",
 };
 
+const arrow_symbols = new Map([["left", "←"], ["up", "↑"], ["right", "→"], ["down", "↓"]]);
+
+export function arrowKeySymbol(key: string): string | undefined {
+  return arrow_symbols.get(key.toLowerCase().replace(/^arrow/, ""));
+}
+
+/** Only abbreviate the final key. Prefix sequences can include literal Ctrl or Alt. */
+export function shortcutHint(text: string): string {
+  return text.replace(/[^+⌘⌥⇧\s]+$/u, (key) => arrowKeySymbol(key) ?? key);
+}
+
 export function detectShortcutPlatform(): ShortcutPlatform {
   return /Mac|iPhone|iPad/.test(navigator.platform) ? "macos" : "other";
+}
+
+/** Keep unshifted Ctrl+A and Ctrl+C available to programs in a terminal. */
+export function terminalEditBinding(code: "KeyA" | "KeyC", platform: ShortcutPlatform): Keybinding {
+  return { code, primary: true, shift: platform !== "macos" };
 }
 
 export function matchesKeybinding(
@@ -46,6 +64,14 @@ export function formatKeybinding(
   keybinding: Keybinding,
   platform: ShortcutPlatform,
 ): string {
+  return shortcutHint(keybindingText(keybinding, platform));
+}
+
+/** Keep names for the settings editor, shortcut identities and spoken descriptions. */
+export function keybindingText(
+  keybinding: Keybinding,
+  platform: ShortcutPlatform,
+): string {
   const key = keyLabel(keybinding.code);
   if (platform === "macos") {
     return [
@@ -64,6 +90,13 @@ export function formatKeybinding(
   ]
     .filter((part): part is string => part !== null)
     .join("+");
+}
+
+export function ariaKeybinding(binding: Keybinding, platform: ShortcutPlatform): string {
+  return [
+    binding.primary && (platform === "macos" ? "Meta" : "Control"),
+    binding.alt && "Alt", binding.shift && "Shift", keyLabel(binding.code),
+  ].filter(Boolean).join("+");
 }
 
 function keyLabel(code: string): string {

@@ -6,6 +6,8 @@ import type { ShellType, ViewLayout } from "../../lib/types";
 interface Props {
   shell_type?: ShellType;
   layout?: ViewLayout | null;
+  focused_terminal_id?: string;
+  decorative?: boolean;
   size?: number;
   class_name?: string;
 }
@@ -28,7 +30,7 @@ const shell_glyphs: Record<ShellType, ReactNode> = {
   unknown: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="m7 9 3 3-3 3m6 0h4" /></>,
 };
 
-function paneCount(layout: ViewLayout): number {
+export function paneCount(layout: ViewLayout): number {
   return layout.kind === "terminal"
     ? 1
     : layout.children.reduce((total, child) => total + paneCount(child), 0);
@@ -73,8 +75,8 @@ function visibleLengths(weights: number[], span: number): number[] {
 }
 
 /** Subdivide the full layout, independent of the currently zoomed terminal. */
-function layoutDividers(layout: ViewLayout, region: Region, paths: string[]): void {
-  if (layout.kind === "terminal") return;
+function layoutDividers(layout: ViewLayout, region: Region, paths: string[], focused?: string): Region | undefined {
+  if (layout.kind === "terminal") return focused === layout.terminal_id ? region : undefined;
 
   const valid_weights = layout.weights?.length === layout.children.length
     && layout.weights.every((weight) => Number.isFinite(weight) && weight > 0);
@@ -87,6 +89,7 @@ function layoutDividers(layout: ViewLayout, region: Region, paths: string[]): vo
   const span = horizontal ? region.width : region.height;
   const lengths = visibleLengths(children.map(({ weight }) => weight), span);
   let offset = 0;
+  let active: Region | undefined;
 
   children.forEach(({ child }, index) => {
     const length = index === children.length - 1
@@ -95,7 +98,8 @@ function layoutDividers(layout: ViewLayout, region: Region, paths: string[]): vo
     const child_region = horizontal
       ? { ...region, x: region.x + offset, width: length }
       : { ...region, y: region.y + offset, height: length };
-    layoutDividers(child, child_region, paths);
+    const match = layoutDividers(child, child_region, paths, focused);
+    if (match) active = match;
     offset += length;
     if (index === children.length - 1) return;
 
@@ -103,18 +107,19 @@ function layoutDividers(layout: ViewLayout, region: Region, paths: string[]): vo
       ? `M${region.x + offset} ${region.y}v${region.height}`
       : `M${region.x} ${region.y + offset}h${region.width}`);
   });
+  return active;
 }
 
 /** The shell for one terminal, or a miniature of the session's split layout. */
-export function SessionIcon({ shell_type = "unknown", layout, size = 16, class_name }: Props) {
+export function SessionIcon({ shell_type = "unknown", layout, focused_terminal_id, decorative, size = 16, class_name }: Props) {
   const pane_count = layout ? paneCount(layout) : 0;
   const is_split = pane_count > 1;
   const { locale } = useLocale();
-  const label = sessionIconLabel(shell_type, layout, locale);
+  const label = decorative ? undefined : sessionIconLabel(shell_type, layout, locale);
   const dividers: string[] = [];
-  if (layout && is_split) {
-    layoutDividers(layout, { x: 3, y: 4, width: 18, height: 16 }, dividers);
-  }
+  const active = layout && is_split
+    ? layoutDividers(layout, { x: 3, y: 4, width: 18, height: 16 }, dividers, focused_terminal_id)
+    : undefined;
 
   return (
     <svg
@@ -127,12 +132,14 @@ export function SessionIcon({ shell_type = "unknown", layout, size = 16, class_n
       strokeWidth={is_split ? "1.4" : "1.6"}
       strokeLinecap="round"
       strokeLinejoin="round"
-      role="img"
+      role={decorative ? undefined : "img"}
+      aria-hidden={decorative}
       aria-label={label}
       focusable="false"
     >
-      <title>{label}</title>
+      {label && <title>{label}</title>}
       {is_split ? <>
+        {active && <rect {...active} fill="currentColor" fillOpacity="0.8" stroke="none" rx="0.7" />}
         <rect x="3" y="4" width="18" height="16" rx="1" />
         <path d={dividers.join(" ")} />
       </> : shell_glyphs[shell_type]}

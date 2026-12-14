@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { onWindowFocus } from "../window/windowActivity";
 import { message, type DisplayText } from "../i18n/messages";
 import { errorCode, errorMessage, localizedErrorText } from "../../lib/errors";
 import { beginVpnEnrollment, cancelVpnEnrollment, openVpnSignIn, vpnEnrollmentStatus } from "../../lib/tauri";
@@ -101,9 +102,8 @@ export function useVpnEnrollment(options: Options) {
       if (!disposed) timer = setTimeout(() => void tick(), VPN_ENROLLMENT_INTERVAL_MS);
     };
     timer = setTimeout(() => void tick(), VPN_ENROLLMENT_INTERVAL_MS);
-    const focus = () => void refresh();
-    window.addEventListener("focus", focus);
-    return () => { disposed = true; clearTimeout(timer); window.removeEventListener("focus", focus); };
+    const unsubscribe = onWindowFocus(refresh);
+    return () => { disposed = true; clearTimeout(timer); unsubscribe(); };
   }, [snapshot?.enrollment_id, Boolean(snapshot?.error), cancelling, refresh]);
 
   const openBrowser = useCallback(async () => {

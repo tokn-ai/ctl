@@ -116,6 +116,14 @@ describe("workspace connection policy", () => {
     expect(initial.refreshHost).toHaveBeenCalledExactlyOnceWith(remote);
   });
 
+  it("does not substitute a sibling tab if the requested session closed before verification", async () => {
+    const requested = session(remote, "closed");
+    const { result, initial } = setup([session(remote, "sibling")]);
+    await act(async () => result.current(remote, sessionKey(requested)));
+    expect(initial.refreshHost).toHaveBeenCalledExactlyOnceWith(remote);
+    expect(initial.activateTab).not.toHaveBeenCalled();
+  });
+
   it("resumes the first open tab of the connected host when another host was selected", async () => {
     const active = session(other, "same-id");
     const first = session(remote, "same-id");

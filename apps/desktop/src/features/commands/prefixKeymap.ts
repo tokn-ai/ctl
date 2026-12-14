@@ -19,14 +19,18 @@ export const PREFIX_ACTIONS = [
   { id: "pane.resize_up_large", title_id: "prefix_action.pane.resize_up_large", key: "Alt+Up" },
   { id: "pane.resize_down_large", title_id: "prefix_action.pane.resize_down_large", key: "Alt+Down" },
   { id: "pane.zoom", title_id: "prefix_action.pane.zoom", key: "Z" },
+  { id: "pane.select", title_id: "prefix_action.pane.select", key: "Q" },
+  { id: "pane.previous", title_id: "prefix_action.pane.previous", key: "L" },
   { id: "pane.move", title_id: "prefix_action.pane.move", key: "M" },
   { id: "pane.move_left", title_id: "prefix_action.pane.move_left", key: "Left" },
   { id: "pane.move_right", title_id: "prefix_action.pane.move_right", key: "Right" },
   { id: "pane.move_up", title_id: "prefix_action.pane.move_up", key: "Up" },
   { id: "pane.move_down", title_id: "prefix_action.pane.move_down", key: "Down" },
   { id: "pane.promote", title_id: "prefix_action.pane.promote", key: "!" },
+  { id: "pane.terminate", title_id: "prefix_action.pane.terminate", key: "X" },
   { id: "tab.next", title_id: "prefix_action.tab.next", key: "N" },
   { id: "tab.previous", title_id: "prefix_action.tab.previous", key: "P" },
+  { id: "tab.last_used", title_id: "prefix_action.tab.last_used", key: "B" },
   { id: "tab.new_shell_here", title_id: "prefix_action.tab.new_shell_here", key: "C" },
   { id: "view.show_command_palette", title_id: "prefix_action.view.show_command_palette", key: ":" },
 ] as const;
@@ -88,6 +92,15 @@ export function resolvePrefix(document: KeybindingsDocument, direct: ReadonlyMap
     seen.add(entry.command_id);
     if (entry.key === null) bindings.delete(entry.command_id);
     else { prefixActionKey(entry.key); bindings.set(entry.command_id, entry.key); }
+  }
+  // New defaults yield to explicit shortcuts in the same prefix mode.
+  for (const id of ["pane.select", "pane.previous", "pane.terminate", "tab.last_used"]) {
+    if (seen.has(id)) continue;
+    const shortcut = prefixActionKey(bindings.get(id)!);
+    if (settings.bindings.some(({ command_id, key }) =>
+      prefixActionMode(command_id) === "prefix" && key && prefixActionKey(key) === shortcut)) {
+      bindings.delete(id);
+    }
   }
   const occupied = new Set<string>();
   for (const [id, key] of bindings) {

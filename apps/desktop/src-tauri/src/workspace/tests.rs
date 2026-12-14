@@ -66,7 +66,7 @@ fn legacy_populated() -> WorkspaceDocument {
 
 fn populated() -> WorkspaceDocument {
   let mut document = legacy_populated();
-  document.schema_version = 8;
+  document.schema_version = WORKSPACE_SCHEMA_VERSION;
   document.hosts.clear();
   document
 }
@@ -192,6 +192,86 @@ fn validation_errors_identify_session_metadata_and_duplicate_references() {
       .unwrap_err()
       .message
       .contains("active_tab: absent from tabs")
+  );
+}
+
+#[test]
+fn pins_round_trip_by_tab_kind_and_host_identity() {
+  let fixture = Fixture::new();
+  let mut document = populated();
+  let task_id = uuid::Uuid::new_v4().to_string();
+  document.task_references.push(TaskReference {
+    host_id: "local".into(),
+    task_id: task_id.clone(),
+    definition_id: None,
+    definition_scope: None,
+    applied_revision: None,
+    is_default: false,
+  });
+  document.tabs.insert(
+    0,
+    WorkspaceTab::Task {
+      host_id: "local".into(),
+      task_id,
+    },
+  );
+  document.pinned_tabs.clone_from(&document.tabs);
+  let saved = fixture
+    .repository()
+    .update(UpdateWorkspaceRequest {
+      expected_revision: None,
+      document: document.clone(),
+    })
+    .unwrap();
+  assert_eq!(fixture.repository().load().unwrap().document, document);
+  document.pinned_tabs.clear();
+  let unpinned = fixture
+    .repository()
+    .update(UpdateWorkspaceRequest {
+      expected_revision: saved.revision.clone(),
+      document,
+    })
+    .unwrap();
+  assert_ne!(unpinned.revision, saved.revision);
+  assert_eq!(fixture.repository().load().unwrap(), unpinned);
+  let value = serde_json::to_value(unpinned.document).unwrap();
+  assert!(value.get("pinned_tabs").is_none());
+}
+
+#[test]
+fn pins_must_be_distinct_open_shells_or_tasks_in_the_current_schema() {
+  let mut document = populated();
+  let shell = document.tabs[0].clone();
+  let definition = WorkspaceTab::TaskDefinition {
+    definition_id: "build".into(),
+  };
+  document.tabs.push(definition.clone());
+  let closed = WorkspaceTab::Session {
+    host_id: "local".into(),
+    session_id: "closed".into(),
+  };
+  for pins in [
+    vec![shell.clone(), shell.clone()],
+    vec![closed],
+    vec![definition],
+  ] {
+    document.pinned_tabs = pins;
+    assert!(
+      document
+        .validate()
+        .unwrap_err()
+        .message
+        .contains("pinned_tabs")
+    );
+  }
+  document.pinned_tabs = vec![shell];
+  document.schema_version = 8;
+  assert!(
+    document
+      .validate()
+      .unwrap_err()
+      .message
+      .contains("pinned_tabs")
   );
 }
 
@@ -402,7 +482,7 @@ fn migrates_legacy_tabs_without_losing_order_and_preserves_a_backup() {
     .unwrap();
   assert_eq!(
     fixture.repository().load().unwrap().document.schema_version,
-    8
+    WORKSPACE_SCHEMA_VERSION
   );
 }
 
@@ -421,7 +501,7 @@ fn migrates_v3_workspace_to_current_schema() {
 
   let loaded = fixture.repository().load().unwrap();
 
-  assert_eq!(loaded.document.schema_version, 8);
+  assert_eq!(loaded.document.schema_version, WORKSPACE_SCHEMA_VERSION);
   assert_eq!(
     loaded.document.port_forwards,
     Vec::<WorkspacePortForward>::new()
@@ -458,7 +538,7 @@ fn migrates_v4_workspace_to_sidebar_schema() {
 
   let loaded = fixture.repository().load().unwrap();
 
-  assert_eq!(loaded.document.schema_version, 8);
+  assert_eq!(loaded.document.schema_version, WORKSPACE_SCHEMA_VERSION);
   assert_eq!(loaded.document.sidebar_view, SidebarView::Sessions);
   assert_eq!(loaded.document.port_forwards.len(), 1);
   assert_eq!(
@@ -509,7 +589,7 @@ fn migrates_v5_workspace_to_gateway_schema_and_preserves_a_backup() {
 
   let loaded = fixture.repository().load().unwrap();
 
-  assert_eq!(loaded.document.schema_version, 8);
+  assert_eq!(loaded.document.schema_version, WORKSPACE_SCHEMA_VERSION);
   assert_eq!(
     loaded.document.ssh_gateways,
     Vec::<WorkspaceSshGateway>::new()
@@ -702,7 +782,7 @@ fn imports_definitions_once_and_preserves_refs_and_legacy_directory_semantics() 
   // Simulate a crash after import but before the workspace migration commits.
   store.import_legacy(std::slice::from_ref(&saved)).unwrap();
   let snapshot = fixture.repository().load().unwrap();
-  assert_eq!(snapshot.document.schema_version, 8);
+  assert_eq!(snapshot.document.schema_version, WORKSPACE_SCHEMA_VERSION);
   assert_eq!(
     snapshot.document.task_definitions,
     Vec::<SavedTaskDefinition>::new()

@@ -272,7 +272,7 @@ policy. For
 `ControlMaster ask` or `autoask`, start the alias in a terminal first so its
 master retains a working helper for sharing confirmations; ctmux can then reuse it.
 
-Open **Host settings** from the host row to rename the machine or its methods,
+Open **… → Host settings** on the host row to rename the machine or its methods,
 add or edit a connection, remove a method while retaining at least one, or
 **Make preferred**. **Connect host**, **New shell**, and **Add existing session** use
 the current saved preferred method. **Connect using**
@@ -283,8 +283,8 @@ does not switch an existing session's transport. Use an explicit connection to
 apply that route to the host's remembered sessions.
 
 Remote host rows show live **Connected**, **Connecting**, **Disconnected**, or
-**Error** status; hover the status to see active connection methods or diagnostics.
-**Disconnect host** closes ctmux's channels for the host's saved and active
+**Error** status. Hover the status to see active connection methods or diagnostics.
+**… → Disconnect** closes ctmux's channels for the host's saved and active
 methods and pauses its forwards. It stops private masters, but leaves configured
 masters and other applications' channels under OpenSSH's lifetime policy. Port
 forwards through a configured master use local listeners owned by ctmux, so
@@ -335,9 +335,9 @@ hover shows the exact observation time. Startup
 restores those entries as unverified and automatically connects the selected
 local tab. Remote terminal tabs stay disconnected until explicitly opened; **Connect
 host** resumes that host's selected tab, or its first open tab if another host
-was selected. No daemon inventory is discovered automatically. Use **Attach session** in the sidebar **+** menu, or **Add existing session**
-in the command palette, to discover one host's
-inventory and explicitly remember sessions without attaching. **Refresh Known
+was selected. Choose **Add existing session** from the **…** menu beside Hosts
+or from the command palette to list sessions on one host. Adding a session
+remembers it in the sidebar without opening a tab. **Refresh Known
 Sessions** inspects only remembered IDs; it does not adopt other apps' sessions.
 **New shell** and **Add existing session** authenticate the selected SSH host
 before creating or discovering sessions, reusing its connection when available.
@@ -504,32 +504,31 @@ Main and version-tag builds refresh the app version's draft release only
 after every desktop target and remote bundle succeeds; releases are published
 manually. Manual branch builds upload artifacts without changing the draft.
 
-GUI-created shells receive an automatic `session-N` name. **Disconnect**
-removes an open tab while leaving its shell running. For the active tab it also
-detaches the live view; inactive tabs have no live attachment to detach.
-**Terminate session** is deliberately destructive: after confirmation it terminates the
-session for all clients. **Remove from workspace** forgets an entry and closes
-its tab without terminating its shell. Closing the app itself only detaches its
-active view. Normal window close waits for pending workspace saves; save failures
+GUI-created shells receive an automatic `session-N` name. **Close tab**
+detaches that tab's live view and leaves its shell running and listed.
+**Remove from workspace** also forgets the sidebar entry and leaves the shell
+running. **Terminate session** stops all its panes for everyone after confirmation.
+Closing the app detaches its views and leaves the sessions running.
+Normal window close waits for pending workspace saves. Save failures
 remain visible with a retry action.
 
 The desktop normally has one native window and one WebView. A session and tab
 are identified by both host and daemon session ID, so equal IDs from different
-daemons remain distinct. Only the active tab holds an attachment.
+daemons remain distinct. Open tabs can keep their attachments in the background.
 Switching or closing tabs does not terminate their daemon-owned sessions.
 The active tab and native window title show the last observed `path — command`
-(or shell name while idle). Inactive tabs retain their last title snapshot in
-this window until they are selected again, when they receive a fresh attachment.
+(or shell name while idle). Returning to a live tab reuses its attachment.
 If xterm is still starting, the latest selected tab remains in an attaching
 state and is connected as soon as the renderer is ready. A failed attachment
 leaves its tab selected and can be retried from the session list or command
 palette.
 
 Open the command palette with `Cmd-Shift-P` on macOS or `Ctrl-Shift-P` on
-Windows/Linux. It exposes session creation, refresh, switching, disconnect and
-close, plus terminal input, layout, reconnect, focus, and a destructive
-`Restart ctmuxd` maintenance action. Restart has no default shortcut or permanent
-button: selecting it opens a quick-input confirmation, with Cancel focused.
+Windows/Linux. It offers session creation, refresh, switching, **Close tab**
+and **Terminate Active Session**, as well as terminal input, layout, reconnect
+and focus controls. The destructive `Restart ctmuxd` maintenance action has no
+default shortcut or permanent button. Selecting it opens a confirmation with
+**Cancel** focused.
 It first verifies the running daemon's separate local-control
 endpoint; an older daemon that lacks it leaves the active tab attached and
 reports that restart is unavailable. Once accepted, it terminates every local
@@ -542,19 +541,64 @@ version-mismatch escape hatch: protocol upgrades must remain compatible. Default
 terminal shortcuts are:
 
 - new shell: `Cmd/Ctrl-Shift-N`
-- new tab in the current shell-reported directory: `Cmd-T` on macOS or
-  `Ctrl-Shift-T` on Windows/Linux
-- detach active tab: `Cmd-W` on macOS or `Ctrl-Shift-W` on Windows/Linux
-- close active session after confirmation: `Cmd-E` on macOS or `Ctrl-Shift-E`
-  on Windows/Linux
+- new tab: `Cmd-T` on macOS or `Ctrl-Shift-T` on Windows/Linux
+- **Close tab** with `Cmd-W` on macOS or `Ctrl-Shift-W` on Windows/Linux
+- **Terminate Active Session** with `Cmd-E` on macOS or `Ctrl-Shift-E` on
+  Windows/Linux, followed by confirmation
 - next tab: `Cmd/Ctrl-Shift-]`
 - previous tab: `Cmd/Ctrl-Shift-[`
+- last used tab: `Cmd/Ctrl-Shift-B`, or `Ctrl+B` then `B` in a terminal
 
-New tabs open immediately after the session where the command was invoked,
-including when task tabs follow it. This order is saved with the workspace.
+**Switch to Last Used Tab** alternates between the two tabs you most recently
+visited in this window. It skips closing tabs and works across pins, tasks,
+and split sessions. Returning to a saved SSH tab leaves it offline. The
+command becomes available once you have visited a second tab.
 
-The close shortcut opens a quick-input confirmation with **Cancel** focused.
-Press the close shortcut again (`Cmd-E` on macOS, `Ctrl-Shift-E` on Windows/Linux)
+**+** and the New Tab shortcut follow the same rules. In a terminal you
+can also press **Ctrl+B** then **C**. A live pane opens a new tab in its
+current folder. If the shell hasn't reported a folder, choose a path on
+the same host or leave it blank for your home folder. On a saved local tab
+or a verified SSH host, you can review the last known folder before
+connecting. If only a short label is available or the folder is unknown,
+the picker opens with a blank path. Opening or cancelling the picker
+leaves the saved session offline.
+You can also copy the full path beside **Last known folder** while offline.
+After a pane exits, press **Ctrl+B** then **C** in its output to review
+its last folder if the full path is available. **+** and New Tab also
+offer this review, including on a saved session marked
+exited or missing. Confirm to start a fresh shell beside the old tab.
+The old output stays available, and the previous command never runs again
+automatically. In a split, each pane uses its own folder.
+With no tabs open, choose a host first. Escape returns to the pane, tab,
+or button that opened the chooser without starting a shell.
+
+During tab switches, New Tab waits for the selected pane. The new tab opens
+immediately after its source, including when task tabs follow it. The
+workspace saves this order. If you switch tabs while the shell starts,
+the new tab opens in the background. If you close its source, it opens
+at the end of the strip. Select the new tab to attach to the shell.
+For a shell started with a full path, the sidebar and saved tab show
+the starting folder before the first connection. Once attached, the
+focused pane supplies its own working directory.
+
+To reuse a folder without switching tabs, open a session's **…** menu or
+right-click its tab and choose **New shell in this folder…**. Review the host
+and edit the path before choosing **Create shell**. Escape returns to the
+original control without connecting. The active terminal uses its focused
+pane's folder. Other sessions use their last known folder. The action needs
+a full path and, for SSH, a verified host identity. Click the folder icon or
+press ↑ or ↓ to browse session folders on that host. When the typed path
+matches none of them, ↓ starts at the first folder and ↑ at the last.
+Escape closes the list and preserves the path you typed. Click a folder or
+press Enter on the highlighted row to fill the path. Press Enter again to
+create the shell. **Current** marks the focused live pane’s folder on that
+host. The label leaves the path field unchanged. A blank field still starts
+the shell in your home directory.
+
+Confirmations open with **Cancel** focused. Use **←** and **→** to move
+between the buttons and **Enter** to activate the focused button.
+The termination shortcut also works while the confirmation is open.
+Press the same shortcut again (`Cmd-E` on macOS, `Ctrl-Shift-E` on Windows/Linux)
 or choose **Terminate session** to terminate the session named in the prompt.
 Press `Esc` to cancel. Other commands remain blocked while confirmation is open.
 
@@ -571,13 +615,22 @@ workspace/session recovery rather than inviting duplicate creation.
 Workspace, connection, shortcut, and task notifications appear as cards at the
 bottom right. Use the down chevron to hide a card and keep it for review, or
 the × to dismiss it. The bell in the bottom status bar opens the notification
-center from either Sessions or Tasks; **Show Notifications** is also available
-in the command palette. The center supports dismissing individual entries or
-clearing all, and Escape hides it. Retry actions use the current workspace state.
+center from either Sessions or Tasks. **Show Notifications** is also available
+in the command palette. Click the bell again or press Escape to resume typing
+in the same pane. When you open the bell by keyboard, Escape returns to the
+bell. Click another pane or choose **Show pane** to focus it instead. You can
+dismiss individual entries or clear all. Retry actions use the current workspace state.
 Info and success cards hide automatically after eight seconds, paused while
 hovered or focused; warnings and errors stay visible until hidden, dismissed,
 or their attachment/session inspection confirms recovery. Recovered connection
 errors stay in the notification center with a **Resolved** label.
+If a connected pane drops, its banner shows the automatic retry and the bell
+keeps a single entry with **Show pane**. A failed initial connection, failed
+manual retry, or exhausted recovery still shows an error card. Dismissing an
+interruption in the notification center silences that automatic retry cycle.
+**Waiting to retry…** lets you choose **Reconnect** to try immediately.
+During the attempt a small **Reconnecting…** label leaves the output
+available for selection and copying.
 Retained terminal history loads quietly in the background. Warnings about
 unavailable earlier output hide while recovery is loading and become resolved
 once the history is restored.
@@ -685,23 +738,308 @@ unavailable until their components are updated. See the
 [file-service proposal](../../docs/proposals/0019-file-service-previews.md).
 
 The workbench keeps a collapsible host/session tree beside compact terminal tabs.
-Icon buttons in the tab row toggle the sidebar and open the command palette. **Tasks** switches the
-sidebar to definitions, drafts, and managed runs, leaving the active terminal
-unchanged. Selecting a task opens its existing task detail tab. **Ports**
-and **VPN** in the left icon rail open connection tools; **Sessions** returns to
-the host tree. Every rail icon has a tooltip and accessible name. The rail's
+You can keep typing in the same pane while clicking **Sessions**, **Tasks**,
+**Ports**, or **VPN** or while expanding and collapsing hosts.
+From a tool button or the
+Sessions header, press **Escape** to return to the pane or saved tab.
+An open menu or session filter closes first.
+Use the row background alone to mark the current session, task, or collapsed
+host. Keep the left edge clear and reserve outlines for keyboard focus and
+forced colors. Open tabs have brighter icons. A dot indicates unseen output.
+When session names share a long prefix, the sidebar keeps the differing
+part visible within each host. Tabs and the tab switcher compare all open
+titles. Hover over a shortened name to see it in full.
+When you scroll past your active session, its name and an arrow replace
+**Hosts** in the header. Click the name to bring the row back into view
+without switching tabs or connecting. Resizing keeps a visible keyboard
+target in view first, then the selected row if you were looking at it.
+Live tabs show the host and the shortest folder suffix that distinguishes
+the session. If there is no useful folder, the tab says **Live**. Saved
+sessions and connection warnings keep their status visible. Narrow tabs
+use short labels such as **Retrying**, **Offline**, or **Missing** and
+extend the second line under the icon to leave room for the host.
+Hover over a tab for the full folder and connection state.
+**Tab** and **Shift+Tab** enter the tab list at the selected title. Use
+Left, Right, Home, or End to browse, **Enter** to activate, and **Shift+F10**
+for actions such as **Close tab**. Browsing a saved tab leaves SSH disconnected.
+When tabs overflow, roll the mouse wheel over the titles or use the scroll
+buttons to see more tabs without switching terminals. A dot on an arrow
+means tabs out of view on that side have new output. Hover for the count.
+Only hidden tabs count. Each tab keeps its own dot until you select it.
+Scroll down for tabs to the right
+and up for tabs to the left. When the window grows to fit
+every tab, focus moves from the scroll button to the selected title.
+From the tab strip, press **Escape** to reveal the selected tab and resume
+its live pane. A menu or tab drag closes first. This leaves any other tab
+you were inspecting untouched.
+For a split session, the selected row, tab, and footer follow the focused
+pane. After a pane exits, the row and tab keep its last folder and drop
+the finished command. If that pane never reported a folder, the other
+pane's folder stays hidden. Changing focus leaves the session's saved
+folder unchanged.
+Select the current tab or its sidebar row to return focus to the same pane,
+including from About or Credentials. For a running interactive task, either
+the Sessions row or the Tasks row returns to its terminal.
+The active tab keeps its close button visible. With a mouse, hover or focus
+a background tab to reveal its close button. Touch screens keep the buttons
+visible. Middle-click a tab or its row in Sessions to close the tab. You can also choose
+**Close tab** from the right-click menu (**Shift+F10**). The shortcut
+(`Cmd-W` on macOS, `Ctrl-Shift-W` on Windows/Linux) targets the focused tab
+or Sessions row, including while its menu is open. From a terminal it closes
+the active tab. Closing a background tab leaves the current terminal selected.
+The session or task keeps running and stays in the sidebar. The shortcut and
+middle-click both leave rows without an open tab alone.
+To keep an open shell or interactive task at the front of the tab strip,
+choose **Pin tab** from its tab or Sessions row menu. A pin appears in both
+places and in **Switch tab**, including in Focus Mode. The switcher keeps
+recent tabs first. **Unpin tab** returns the tab to the regular group.
+Pinning a background tab keeps the active pane, sidebar order, and
+connection state unchanged.
+While a tab is closing, the tab switcher and next, previous, and unseen tab
+shortcuts skip it. Numbered shortcuts keep their positions until it closes.
+If the close fails, the tab and its unseen output marker are available again.
+**Close other tabs** keeps the tab you clicked and all pinned tabs.
+**Close tabs to the right** appears when it closes a smaller group.
+Both actions show how many tabs will close. A tab whose history cannot
+be saved stays open for another try.
+Closing a saved or disconnected SSH tab archives the history available on
+this device without starting an SSH login. A connected tab can also request
+the latest history from its daemon.
+Select a recently closed session or task in the sidebar to restore its pin
+and position when possible. Other recently closed tabs remain available.
+Selecting a session requests a connection unless the host was manually
+disconnected. The menu beside **+** reopens a tab that was offline when
+you closed it without connecting. With several tabs closed, **Recently closed** lists
+them newest first by name and host. You can reopen neighboring tabs in
+either order, even if you closed them one at a time. Each tab returns
+beside its closest remaining neighbor when possible. Selecting an older one leaves newer
+entries available for the **Reopen Closed Tab** shortcut. With no tabs open,
+you can also choose a session or task on the start screen. The start screen
+shows this list first when the Sessions sidebar is visible. Otherwise it
+shows **Remembered sessions** first. The workbench keeps up to 20 closed
+tabs in memory until the window closes.
+Icon buttons in the tab row toggle the sidebar and open the command palette.
+Use **Cmd+Shift+S** on macOS or **Ctrl+Shift+S** on Windows and Linux to
+hide or show the sidebar. The current tool and focused pane stay selected.
+The window remembers your choice on this device. Entering Focus Mode or
+using **Show active session** leaves that startup preference unchanged.
+If the sidebar has keyboard focus when you hide it, focus returns to the
+pane or saved tab. **Show sidebar** also leaves Focus Mode.
+**Tasks** shows definitions, drafts, and managed runs in the sidebar.
+In the sidebar and tabs, a solid green dot marks a running task, a check
+marks a completed run, and a red cross marks a failure. Selecting a task
+opens its detail tab. Choose **Start** for an idle task or **Stop** or
+**Restart** during a run. If the saved definition has changed, starting
+or restarting still uses the registered command until you apply the change.
+**Ports** and **VPN** open connection tools.
+**Sessions** returns to the host tree. The
 **Settings** menu contains labeled entries for credentials, shortcuts, and About.
-The **+** beside Hosts offers New shell, Attach session, Add host, Connect host,
-and Archives. These occasional actions no longer occupy a sidebar footer.
+**New shell** beside Hosts opens the host chooser. The **+** on an individual
+host goes directly to its folder picker. Escape returns to the same button.
+Choose **New shell in this folder…** on a session row or tab to review or
+edit the path. On the same host, the new tab opens beside the source, after
+any pinned tabs. Switching hosts or starting from a session without an open
+tab puts the new tab at the end.
+The **…** beside Hosts opens session and host commands, including **Add existing
+session**, **Archived sessions**, **Add host**, and **Connect host**. Use the
+same menu to show the active session, refresh sessions, or toggle compact rows.
+If you already know the host, open **…** beside its name or right-click the
+heading and choose **Add existing session**. SSH hosts still verify the
+connection before listing sessions. **Back** lets you choose another host.
+Adding sessions keeps your current tab open and leaves the new entries in
+the sidebar until you choose one.
+Compact rows also show interactive tasks on a single line with their run
+state. Filtering or closing a task tab restores the full row.
+When multiple hosts have sessions, **Collapse all hosts** shows their headings
+and counts. **Expand all hosts** shows the session rows again. Both commands
+leave tasks and connections alone. The sidebar remembers which hosts you
+collapse on this device, including the local group. A collapsed host shows
+the active session name when space allows. Filtering and
+revealing a session leave the saved choices intact.
+**Show active session** in Commands opens the Sessions sidebar and focuses
+the current shell or interactive task, even in Focus Mode. It expands the
+host and clears a filter only if it hides the row. You can assign a shortcut
+in Settings. Press **Escape** to return to the active pane or saved tab.
+The **…** menu on a remote host offers
+Connect or Disconnect, Port forwarding, and Host settings. Right-click a host
+name or focus it and press Shift+F10 to open the same menu.
+After disconnecting a host manually, select a saved session from its tab,
+the sidebar, or the start screen to see its last known folder. The session
+stays offline until you choose **Connect host**. Rename and termination
+require a connection. **Remove from workspace** still works offline and
+archives the history on this device. Press Escape on a saved
+session’s controls or in the footer to reveal and focus its tab without
+connecting.
+From a session row, press Left to focus its host. Up and Down move between
+hosts, including collapsed and empty hosts. Home and End jump to the first
+or last host. Left collapses a group. Right expands it, then moves into its
+first available session. On an empty host, Right focuses **New shell**.
+Press Enter to choose a folder or Left to return to the heading.
+Expanding or collapsing a host keeps its heading
+in view, even partway down a long list. **Page Up** and **Page Down** browse
+one screen of session rows or host headings at a time. The active tab stays
+put until you press Enter on a session to open it.
+Pause on a host name to see its connection details. Escape dismisses open
+details, menus, or the color picker first. From any host control, Escape
+returns to the current pane or saved tab when no filter is open.
 
 One workspace footer shows the selected host and actionable connection/history
 warnings. Its controls open session details, diagnostics, pane actions, and layout
 settings on demand. Input control follows the focused pane and remains independent
-of resize ownership. Read-only panes retain a visible label. Popovers close on
-Escape or outside interaction. Routine metrics and repeated host labels are kept
+of resize ownership. **Pane actions** starts with **Split right** and **Split below**.
+Use the shortcuts shown beside each action while typing in the terminal. With the
+default prefix, press **Ctrl+B** then **V** for right or **S** for below.
+Press **?** after the prefix to see every assigned key. Press a listed key
+to run it, **?** again for the short hints, or **Esc** to cancel.
+
+The focused pane keeps its usual background. Its selection stays blue while
+you use **Pane actions**. Selections in other panes turn gray and remain
+available when you return. Other panes have a darker
+background where the application leaves cells uncolored. To soften their
+text too, turn on **Layout → Dim text in inactive panes**. Increased
+contrast uses a brighter divider cue and keeps each pane at full brightness.
+
+Press **Ctrl+B** then an arrow to focus the pane across that divider.
+When two panes share an edge, the longer shared section wins. With a tie,
+the nearer center wins, then the upper or left pane. The spatial pane picker
+uses the same directions. For a single keystroke, assign **Focus pane to the
+left**, **Focus pane to the right**, **Focus pane above**, or **Focus pane
+below** in Keyboard shortcuts. These commands have no default binding and
+work locally in a visible split, even while disconnected. If a process
+exits, use **Ctrl+B** then **Q** to pick a pane or **L** to return to the
+previous one. Each pane shows its command or shell and folder when available.
+If a pane is offscreen or too small for its label, the same details appear
+in a list. The picker marks the current pane and highlights the number
+that **Enter** will select. Select the current pane again to bring a clipped
+live cursor back into view. **Escape** leaves the grid where you panned it.
+You can keep the final output open while you work in another pane. If
+several panes exit, **Close** or **Enter** dismisses only the focused one.
+The other screens stay available for reading and copying. Dismiss all
+exited panes before changing the layout.
+While another pane remains attached, the tab and sidebar still show a live
+session. A dropped connection on the remaining pane shows its recovery
+status. The footer shows the exit code of the pane you're viewing.
+You can keep using **Fit** and check the shared grid size in **Layout**
+as long as a pane is still attached, even if the original shell exited first.
+If the host reports a missing terminal, the footer and **Session details**
+identify it and keep its last known folder available to copy. While a
+sibling is still connected, the session stays live in the tab and sidebar.
+Selecting the tab or its sidebar row returns to the same pane, including
+its last screen if it has exited. This leaves the other panes connected
+and skips reconnecting a terminal the host has reported missing.
+While **Closing…** is visible, the app is checking which panes remain.
+You can switch tabs without a late reply pulling you back. If the check
+fails, the output stays available and you can try **Close** again.
+In a split session, the **Pane actions** icon shows the whole layout with
+the focused pane filled in, even while zoomed. Hover to see its number.
+In **Pane actions** and the sidebar, tab, and terminal menus, use Up and Down
+to move between available actions. **Page Up** and **Page Down** move focus
+one page at a time. **Home** and **End** jump to either end.
+In **Pane actions**, **Session details**,
+**Terminal statistics**, and **Layout**, click the same button again or press
+**Escape** to close a popover opened by mouse and resume typing. A
+keyboard-opened popover returns focus to its button on **Escape**.
+Press Escape on a footer button to return to the focused pane. Tab and
+Shift+Tab move between footer controls, including the focused pane’s actions.
+**Terminal statistics** shows incoming events, downloads, and uploads across
+all tabs in the window. Rates use the time between samples. Totals reset
+when the window reloads. The session section shows history, timing, and
+pending events for the selected session. Expand **How these are measured**
+for details.
+After a split, focus moves to the new pane when it connects. **Previous pane**
+returns to the original. Typing or moving focus while waiting keeps your
+selection. Splits made by another client leave your focus alone.
+**Move to new session** in **Pane actions** moves the focused pane into
+its own session in the sidebar with its last known folder, if available.
+With the default prefix, press **Ctrl+B**
+then **!**. The original tab stays open on a remaining pane. If you switch
+tabs or focus another control while waiting, your newer choice wins.
+Hold **⌘** on macOS or **Ctrl** on Linux and Windows while dragging
+to copy terminal text on release. If you release outside the window,
+moving back with the button up cancels the selection and restores scrolling.
+Right-click the output to copy a selection, paste, select all output, or split
+that pane. **New tab here** starts a shell in the folder shown under the
+action, even if you right-click a different split. After a pane exits,
+**New shell in last folder…** lets you review its path first.
+A live program using mouse tracking keeps its right-clicks when
+you have input control. Press **Shift+F10** or the **Menu** key to open
+the same actions from the keyboard. **Escape** returns to the pane.
+**Paste** reads the clipboard only when chosen. Switching panes, typing,
+or losing input control cancels a pending clipboard read. If clipboard
+access is unavailable, use the system paste shortcut.
+Choose **Pane actions → Select all output** or press **⌘A** on macOS or
+**Ctrl+Shift+A** on Linux and Windows to select the focused pane’s loaded
+output, including scrollback. In a full-screen program using the alternate
+screen, this selects only that screen. While text is selected, choose
+**Pane actions → Copy selection** or press **⌘C** on macOS or **Ctrl+Shift+C**
+on Linux and Windows. These Copy and Select All shortcuts also work while
+either pane menu is open, unless you assigned the keys to another command.
+In read-only panes and after a process exits, use
+**↑**, **↓**, **Page Up**, **Page Down**, **Home**, and **End** to scroll
+without clearing the selection. You can still copy text. In a writable
+pane these keys go to the shell and **Ctrl+C** interrupts a running command.
+After exit, a hollow dot and the exit reason identify the focused pane.
+Click its last known folder in the footer to copy the path.
+Press **Enter** or choose **Close** in the footer when you're done.
+A single paste can send up to **1 MiB** of UTF-8, including any bracketed
+paste markers added by the terminal. One large paste can be pending alongside
+64 KiB of ordinary input. Input is sent in order. If a paste exceeds the limit
+or the queue is full, a warning appears and the entire paste is rejected.
+Losing or releasing input control discards input still waiting in the app.
+Pasting into a read-only pane leaves the selection and scroll position intact.
+Click **Read only** or choose **Take input** in the command palette. Focus
+returns to that pane immediately. Once control is granted, paste again.
+The app does not queue a blocked paste. To give up control, click the
+keyboard icon or choose **Release input**. These actions work in a live
+pane even after a neighboring process has exited. Click the focused pane’s
+folder in the footer to copy its full path and keep typing in the terminal.
+Right-click the folder or focus it and press **Shift+F10** to review a new
+shell in that directory, even in Focus Mode. The menu closes if the folder
+changes. When only the display name is available, the folder is plain text.
+Routine metrics and repeated host labels are kept
 out of the terminal and tab strip. The native window title is the only title bar.
-Host and session row actions appear on hover or keyboard focus. Closing a tab
-keeps its session running; **Terminate session** is the separate destructive action.
+The current session’s **…** menu stays visible while you type in the terminal.
+Hover or focus any other session to reveal its menu. Right-click a row or
+press **Shift+F10** to open the same menu.
+For an interactive task, **Close tab** leaves the task running. Use **Open tab**
+to return to it or **Stop task** to stop the task and its terminal.
+If a focused row disappears, focus moves to the next available row or back
+to the previous one at the end of the list. Press **Escape** on a row to
+return to your terminal or saved tab without opening the highlighted session.
+An open menu or filter closes first.
+Press **F2** on a focused session row or tab to rename that session.
+If you assign a shortcut to **Rename session**, the row and tab menus show
+it. The shortcut targets the focused session even with its menu open.
+If that session can't be renamed, the active tab stays untouched.
+Choose **Copy folder path** from the same row or tab menu to copy the full
+path without switching tabs or connecting to the host. The active session uses
+the focused pane's folder. Other sessions use the last known folder. The action
+is hidden when only a display label is available.
+The terminal keeps its own F2 input, and custom shortcuts take precedence.
+**Rename session…** changes the name for everyone using the session. The dialog
+checks the name as you type. Use 1–64 ASCII letters, digits, dots, underscores
+or hyphens. You can rename a saved session without opening a tab or switching panes.
+**Close tab** keeps the session listed and running. **Remove from workspace** drops the entry
+and leaves the shell running. **Terminate session** stops all its panes for everyone.
+The rename dialog and both confirmations show the focused pane’s folder for
+the active shell or the session’s last known folder when available.
+Both confirmations show the last known split layout and pane count when available,
+including panes hidden by zoom. Opening the confirmation does not query the host.
+To stop just the focused pane, press **Ctrl+B** then **X** or choose
+**Terminate pane…** in the footer’s **Pane actions**. Both open the same
+confirmation with **Cancel** selected. The filled part of the layout icon
+marks the pane that would stop, even when zoomed. Terminating the only pane
+ends the session for everyone. Other panes in a split keep running.
+The prompt closes if the target or layout changes. Escape returns to the pane.
+When a session exits or the host reports it missing, use **Copy last known
+folder path** on the saved session, sidebar row, or tab to recover its path
+without connecting. Choose **New shell in last folder…** to review the path
+and host before starting a fresh shell in a separate tab. This requires a
+full path and a matching host identity for SSH. It leaves the old entry in
+place and does not replay the last command. The menu also offers **Close tab** if it is open and
+**Remove from workspace** to clear the saved entry. An abbreviated folder
+label alone cannot be copied or used to start a shell.
+A connection failure alone does not mean the session has ended.
 
 For a browser preview with sample data, run `pnpm desktop:preview`
 and open `/preview.html` at the URL Vite prints. This development-only entry renders
@@ -741,10 +1079,60 @@ CTMUX_TEST_SSH_FINGERPRINT=SHA256:verified-container-fingerprint \
 cargo test -p ctmux-app ssh_auth::tests -- --ignored
 ```
 
-The GUI never resizes an existing PTY merely because it was selected. **Resize
-with window** explicitly acquires layout ownership and then keeps the PTY grid
-matched to this window; turning it off releases layout ownership. Sessions
+Selecting an existing session leaves its terminal size unchanged. Hover over
+a pane divider to see the sizes on both sides. If the divider is inactive,
+choose **Take resize control** in **Pane actions** or **Layout**. This enables
+resizing and zoom without changing the current layout or input control.
+Another client that holds resize control must release it first.
+When another client zooms a pane, click **Pane zoomed** in the footer
+to see how to restore the layout. If control is available, choose
+**Take resize control**. Once this window has control, **Restore panes**
+shows all panes for everyone sharing the session.
+To keep the grid zoomed, open **Pane actions → Switch zoomed pane…**.
+Choose a pane by number or click its row. Everyone sharing the session
+sees that pane fill the grid. **Escape** leaves the current zoom unchanged.
+
+When a history refresh briefly shows only recent output, the pane returns
+to your previous scroll position as older rows arrive. Scrolling elsewhere
+or jumping to the latest output while it loads takes precedence.
+While you read history, the down arrow shows how many screen rows a click
+will skip to reach live output. Wrapped lines can span several rows. The
+label changes to **New output** when fresh text arrives.
+If you scroll into history or pan away from a prompt on a large shared grid,
+choose **Return to latest output** in **Pane actions**. The default shortcut
+is **Command+Down** on macOS and **Ctrl+Shift+End** elsewhere. This window
+shows the focused pane, or its cursor if the pane is too large, without
+changing the shared layout or taking control.
+Opening the sidebar or narrowing the window also keeps a visible live pane
+or prompt in view. Each open tab remembers where you panned its grid.
+Switching tabs restores that position, even after visiting a smaller grid.
+Choosing a different pane explicitly brings it into view. Reading history
+and Find keep their own scroll positions.
+Clicking another split brings its full width or height into view where it
+fits. Dragging to select text or double-clicking a word keeps the grid still.
+Zooming or restoring a split keeps its live cursor in view, including
+when another client changes the zoom.
+
+With resize control, focus a divider with **Tab**. Use the arrow keys along
+its resize axis to move one cell, or hold **Alt** to move five. **Enter** or
+a double-click balances the two sides. **Esc** returns to the active pane.
+
+**Resize with window** requests control and keeps the shared terminal grid
+matched to this window. **Fixed size** stops automatic resizing and keeps
+manual control of the dividers and zoom. Choose **Release resize control**
+to let another client take over. Sessions
 created by this GUI start in resize-with-window mode because this window
 establishes their initial layout. Authoritative geometry changes update the
-active session's size in the sidebar immediately; inactive rows refresh from
+active session's size in the sidebar immediately. Inactive rows refresh from
 the daemon when the session list is refreshed.
+
+When a **Fixed size** grid is too large, click **Fit** beside the pane size
+in the footer. The button shows the local text size while fit is on.
+Click it again to restore your preferred size. In very narrow windows,
+use **Layout → Fit text to window**. All panes shrink together down to
+8 px and grow back up to your preferred text size as space allows. If the
+grid still overflows, scroll to see the remaining cells. Each open tab remembers
+whether you enabled fit and measures the window again when you return.
+Closing the tab, selecting **Resize with window**, or changing the text size
+manually turns off fit for that tab. Manual changes save your preferred size.
+Fitting leaves the shared grid and other clients unchanged.

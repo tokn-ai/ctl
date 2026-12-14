@@ -24,6 +24,11 @@
   font-size: 12px;
 }
 
+.control-popover-content:focus-visible {
+  outline: 1px solid var(--accent-strong);
+  outline-offset: -1px;
+}
+
 .control-popover-content > span {
   padding: 4px 6px;
   color: var(--muted);

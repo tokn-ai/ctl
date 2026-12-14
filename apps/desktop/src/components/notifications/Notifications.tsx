@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import type { AppNotification, NotificationAction } from "../../lib/types";
 import type { NotificationStore } from "../../features/notifications/NotificationStore";
 import { useCommandEnvironment, useCommandScope, useEffectiveCommands } from "../../features/commands/CommandContext";
 import { QUICK_INPUT_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { onVisibilityChange } from "../../features/window/windowActivity";
+import { availableControl, tabThroughControls } from "../ui/controlFocus";
 import "./notifications.css";
 
 export function NotificationIcon({ kind }: { kind: string }) {
@@ -16,6 +18,12 @@ export function NotificationIcon({ kind }: { kind: string }) {
       : kind === "warning" ? <><path d="m12 3 10 18H2L12 3Z" /><path d="M12 9v5m0 3v.1" /></>
       : <><circle cx="12" cy="12" r="9" /><path d={kind === "error" ? "m9 9 6 6m-6 0 6-6" : "M12 11v6m0-10v.1"} /></>}
   </svg>;
+}
+
+// A click on the bell or a toast's close controls must not blur the input
+// the user was typing in. Keyboard activation keeps its regular focus path.
+function keepPointerOrigin(event: MouseEvent<HTMLElement>) {
+  if (event.button === 0) event.preventDefault();
 }
 
 export function NotificationBell({ store, disabled = false }: { store: NotificationStore; disabled?: boolean }) {
@@ -31,6 +39,7 @@ export function NotificationBell({ store, disabled = false }: { store: Notificat
     aria-expanded={state.center_open}
     aria-controls={state.center_open ? "notification-center" : undefined}
     disabled={disabled}
+    onMouseDown={keepPointerOrigin}
     onClick={() => store.setCenterOpen(!state.center_open)}
   >
     <NotificationIcon kind="bell" />
@@ -61,9 +70,7 @@ function NotificationCard({ entry, store, toast, execute, canExecute }: {
   };
   useEffect(() => {
     if (!toast) return;
-    const visibility = () => setVisible(document.visibilityState !== "hidden");
-    document.addEventListener("visibilitychange", visibility);
-    return () => document.removeEventListener("visibilitychange", visibility);
+    return onVisibilityChange(setVisible);
   }, [toast]);
   useEffect(() => { remaining.current = 8000; }, [entry.updated_at]);
   useEffect(() => {
@@ -86,7 +93,7 @@ function NotificationCard({ entry, store, toast, execute, canExecute }: {
     <div className="notification-card-heading">
       <span className="notification-severity" title={t(`notifications.severity_${entry.severity}`)}><NotificationIcon kind={entry.severity} /></span>
       <strong>{title}</strong>
-      <div className="notification-controls">
+      <div className="notification-controls" onMouseDown={toast ? keepPointerOrigin : undefined}>
         {toast ? <button type="button" aria-label={t("notifications.hide_named", { title })} title={t("notifications.hide_hint")} onClick={(event) => remove(event.currentTarget, true)}><NotificationIcon kind="hide" /></button> : null}
         <button type="button" aria-label={t("notifications.dismiss_named", { title })} title={t("notifications.dismiss")} onClick={(event) => remove(event.currentTarget, false)}><NotificationIcon kind="close" /></button>
       </div>
@@ -116,15 +123,36 @@ function NotificationCenter({ store, children, count }: { store: NotificationSto
   useEffect(() => {
     const previous = document.activeElement;
     const current = panel.current;
-    current?.focus();
-    return () => {
-      if ((current?.contains(document.activeElement) || document.activeElement === document.body) && previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    let restore = true;
+    const dismissOutside = (event: PointerEvent | FocusEvent) => {
+      if (!(event.target instanceof Element) || current?.contains(event.target)) return;
+      // The bell's own click toggles the center. Closing it here would reopen it.
+      if (event.type === "pointerdown" && event.target.closest("#notification-bell")) return;
+      restore = false;
+      store.setCenterOpen(false);
     };
-  }, []);
-  return <section id="notification-center" className="notification-center" aria-label={t("notifications.center")} ref={panel} tabIndex={-1}>
+    current?.focus({ preventScroll: true });
+    document.addEventListener("pointerdown", dismissOutside, true);
+    document.addEventListener("focusin", dismissOutside);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside, true);
+      document.removeEventListener("focusin", dismissOutside);
+      if (restore && (current?.contains(document.activeElement) || document.activeElement === document.body) &&
+          previous instanceof HTMLElement && previous.isConnected && availableControl(previous)) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [store]);
+  return <section id="notification-center" className="notification-center" aria-label={t("notifications.center")} ref={panel} tabIndex={-1}
+    onKeyDown={(event) => {
+      if (event.key === "Tab" && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        tabThroughControls(event, "leave");
+      }
+    }}>
     <header className="notification-center-heading">
       <strong>{t("notifications.title")} <span>{intl.formatNumber(count)}</span></strong>
-      <button type="button" aria-label={t("notifications.dismiss_all")} title={t("notifications.dismiss_all")} disabled={count === 0} onClick={() => store.clear()}><NotificationIcon kind="clear" /></button>
+      <button type="button" aria-label={t("notifications.dismiss_all")} title={t("notifications.dismiss_all")} disabled={count === 0}
+        onClick={() => { panel.current?.focus({ preventScroll: true }); store.clear(); }}><NotificationIcon kind="clear" /></button>
       <button type="button" aria-label={t("notifications.hide_center")} title={t("notifications.hide_center")} onClick={dismiss}><NotificationIcon kind="hide" /></button>
     </header>
     <div className="notification-history">{count ? children : <div className="notification-empty"><NotificationIcon kind="bell" /><strong>{t("notifications.empty")}</strong><p>{t("notifications.empty_hint")}</p></div>}</div>

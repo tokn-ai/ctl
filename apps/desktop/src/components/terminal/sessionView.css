@@ -2,26 +2,106 @@
 .view-panes { position: relative; flex: none; min-height: 0; background: var(--surface-0); }
 .view-pane { position: absolute; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border: 0; }
 .view-pane[hidden] { display: none; }
-.view-pane-toolbar { display: flex; align-items: center; gap: 4px; }
-.view-pane-toolbar button { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 11px; color: inherit; background: transparent; border: 0; border-radius: 4px; padding: 3px 7px; cursor: pointer; }
-
-.terminal-prefix-hints { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 5; pointer-events: none; display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 10px; background: var(--surface-2, #222); border: 1px solid var(--accent, #7897c5); font-size: 12px; }
-.terminal-prefix-hints kbd { font-weight: 600; }
 
 .view-viewport { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: auto; }
+.pane-overlays {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 8px;
+  pointer-events: none;
+  overflow: clip;
+}
+.pane-overlays[data-avoid="top"] { justify-content: flex-end; }
+.pane-overlays[data-avoid] .terminal-latest-output { margin-block-start: 0; }
 .view-pane .terminal-scroll-region { padding: 0; overflow: hidden; }
-.view-controls { flex-shrink: 0; }
-.pane-message { position: absolute; top: 0; left: 0; right: 0; z-index: 2; padding: 4px; background: var(--surface-2, #222); }
-.view-pane[data-active="true"]::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 3; box-shadow: inset 0 0 0 1px var(--accent, #7897c5); }
+.view-controls { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+
+/* Shade behind the rows so application colors and the cursor stay intact.
+   A small divider cue still works when every cell has its own fill. */
+.view-panes[data-split] { overflow: clip; }
+.view-viewport:has(> .view-panes[data-split]),
+.view-panes[data-split] > .view-pane[data-active="false"]:not([hidden]) .xterm-screen {
+  background-color: rgb(0 0 0 / 32%);
+}
+.view-panes[data-split] > .view-pane[data-active="true"] {
+  outline: 2px solid rgb(160 165 173 / 36%);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .view-viewport:has(> .view-panes[data-split]),
+  .view-panes[data-split] > .view-pane[data-active="false"]:not([hidden]) .xterm-screen {
+    background-color: transparent;
+  }
+  .view-panes[data-split] > .view-pane[data-active="true"] { outline-color: var(--text); }
+  .view-panes { --inactive-pane-opacity: 1; }
+}
+@media (forced-colors: active) {
+  .view-panes[data-split] > .view-pane[data-active="true"] { outline-color: Highlight; }
+}
+
+/* Follow pane focus even when the footer has keyboard focus. xterm 6 paints
+   blank cells on the selection layer and gives selected text an inline fill.
+   Selection is the only top-layer decoration we use. */
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  .view-panes[data-split] > .view-pane[data-active="false"]:not([hidden]) .xterm-selection > div,
+  .view-panes[data-split] > .view-pane[data-active="false"]:not([hidden])
+  .xterm-screen:has(> .xterm-selection > div) > .xterm-rows .xterm-decoration-top {
+    background-color: #41464d !important;
+  }
+}
+
+.action-menu.action-list.terminal-context-menu {
+  width: min(264px, calc(100vw - 16px));
+}
+
+.terminal-context-menu.from-pointer:focus {
+  outline: none;
+}
+
+/* Keep selections and overlays at full contrast. Disconnected terminals
+   already have a separate treatment for their retained screen. */
+.view-panes[data-dim-inactive="true"] > .view-pane[data-active="false"]:not([hidden])
+.terminal-shell:not(.terminal-disconnected) .xterm-screen:has(> .xterm-selection:empty) > .xterm-rows {
+  opacity: var(--inactive-pane-opacity, 0.8);
+}
+
 .view-pane .xterm-viewport { scrollbar-width: none; }
 .view-pane .xterm-viewport::-webkit-scrollbar { display: none; }
 /* xterm 6 uses an overlay instead of the legacy native viewport scrollbar. */
 .view-pane .xterm-scrollable-element > .scrollbar { display: none; }
 
-.view-divider-handle { position: absolute; z-index: 4; touch-action: none; user-select: none; cursor: row-resize; outline: none; }
+/* A hint near an edge must not extend the scrollable terminal canvas. */
+.view-divider-layer { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
+.view-divider-handle { position: absolute; z-index: 4; pointer-events: auto; touch-action: none; user-select: none; cursor: row-resize; outline: none; }
 .view-divider-handle[data-vertical="true"] { cursor: col-resize; }
 .view-divider-handle::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--border-subtle, #333); }
 .view-divider-handle[data-vertical="true"]::after { top: 0; bottom: 0; left: 50%; width: 1px; height: auto; }
-.view-divider-handle:hover::after, .view-divider-handle:focus-visible::after, .view-divider-handle[data-active="true"]::after { background: var(--accent, #7897c5); }
 .view-divider-handle[aria-disabled="true"] { cursor: default; }
-.view-divider-preview { position: absolute; z-index: 4; pointer-events: none; background: var(--accent, #7897c5); }
+.view-divider-hint {
+  position: absolute;
+  z-index: 5;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  user-select: none;
+  width: max-content;
+  max-width: min(244px, 100%);
+  padding: 6px 10px;
+  border: 1px solid var(--notification-border);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--surface-2);
+  box-shadow: 0 3px 12px #0004;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  visibility: hidden;
+}
+.view-divider-hint span { display: block; margin-top: 2px; text-wrap: balance; color: var(--muted); }
+.view-divider-handle:not(:focus) + .view-divider-hint .divider-key-hint,
+.view-divider-handle[aria-disabled="false"]:focus + .view-divider-hint .divider-pointer-hint { display: none; }
+.view-divider-handle:hover + .view-divider-hint { visibility: visible; transition: visibility 0s 450ms; }
+.view-divider-handle:focus + .view-divider-hint { visibility: visible; transition: none; }
+.view-divider-preview { position: absolute; z-index: 4; pointer-events: none; background: var(--muted); }

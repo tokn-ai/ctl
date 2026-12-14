@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ComponentSessionsReset, DividerResize, LeaseStatus, SessionSummary, SessionView, TerminalSize } from "../../lib/types";
-import { componentResetMatches, proposeSessionViewportSize, publishLayoutOwnerChange, publishPaneResizeResult, publishSessionView, reconnectComponentAttachments, registerAttachmentControl, requestSessionResizeControl, resetComponentAttachments, resizeSessionDivider, resizeSessionPane, resizeSessionViewport, sessionResizeControlStatus, sessionResizeWithWindow, setSessionViewZoom, suspendSessionViewportResize, toggleSessionResizeWithWindow } from "./componentActions";
+import type { AttachmentViewState, ComponentSessionsReset, DividerResize, LeaseStatus, SessionSummary, SessionView, TerminalSize } from "../../lib/types";
+import { componentResetMatches, siblingConnectionPhase, proposeSessionViewportSize, publishLayoutOwnerChange, publishPaneResizeResult, publishSessionView, reconnectComponentAttachments, registerAttachmentControl, requestSessionResizeControl, resetComponentAttachments, resizeSessionDivider, resizeSessionPane, resizeSessionViewport, sessionResizeControlStatus, sessionResizeWithWindow, setSessionViewZoom, suspendSessionViewportResize, toggleSessionResizeWithWindow } from "./componentActions";
 
 const stops: (() => void)[] = [];
 afterEach(() => { for (const stop of stops.splice(0)) stop(); });
@@ -12,6 +12,7 @@ function register(id: string, current: SessionSummary) {
   const control = {
     resizeDivider: vi.fn(async (_divider: DividerResize, _request_id: string) => {}),
     attachmentId: () => id, session: () => current,
+    connection: vi.fn((): Pick<AttachmentViewState, "phase" | "error_code"> => ({ phase: "attached", error_code: null })),
     reconnect: vi.fn(async (): Promise<string | null> => `${id}-replacement`), reset: vi.fn(),
     layoutOwned: vi.fn(() => false), layoutLease: vi.fn((): LeaseStatus | null => ({ held: false, owned_by_client: false })),
     requestResizeControl: vi.fn(async (_acquire: boolean) => {}),
@@ -25,6 +26,50 @@ function register(id: string, current: SessionSummary) {
   return control;
 }
 const baseline = { view_id: "view", revision: "1", zoomed_terminal_id: null };
+
+describe("attached sibling panes", () => {
+  const root = { ...session(), view_id: "view", terminal_id: "primary" };
+  const sibling = { ...root, terminal_id: "secondary" };
+
+  it("prefers a live pane, then a retry, then a disconnected pane until the last exit", () => {
+    register("primary", root);
+    expect(siblingConnectionPhase(root)).toBeNull();
+    const second = register("second", sibling);
+    expect(siblingConnectionPhase(root)).toBe("attached");
+    const third = register("third", { ...sibling, terminal_id: "third" });
+    third.layoutOwned.mockReturnValue(true);
+    second.connection.mockReturnValue({ phase: "disconnected", error_code: null });
+    expect(siblingConnectionPhase(root)).toBe("attached");
+    third.connection.mockReturnValue({ phase: "retry_wait", error_code: null });
+    expect(siblingConnectionPhase(root)).toBe("reconnecting");
+    third.connection.mockReturnValue({ phase: "ended", error_code: null });
+    expect(siblingConnectionPhase(root)).toBe("disconnected");
+    second.connection.mockReturnValue({ phase: "error", error_code: "session_not_found" });
+    expect(siblingConnectionPhase(root)).toBeNull();
+  });
+
+  it("requires known, distinct terminals in the same session and view", () => {
+    register("other-session", { ...sibling, session_id: "different" });
+    register("other-view", { ...sibling, view_id: "different" });
+    register("missing-view", { ...sibling, view_id: undefined });
+    register("missing-terminal", { ...sibling, terminal_id: undefined });
+    expect(siblingConnectionPhase(root)).toBeNull();
+    register("second", sibling);
+    expect(siblingConnectionPhase({ ...root, view_id: undefined })).toBeNull();
+    expect(siblingConnectionPhase({ ...root, terminal_id: undefined })).toBeNull();
+  });
+
+  it("keeps an SSH tab separate from verified aliases and replacement environments", () => {
+    const remote = { ...root, target: session("first", "original").target };
+    register("alias", { ...sibling, target: session("alias", "original").target });
+    register("replacement", { ...sibling, target: session("first", "replacement").target });
+    register("unverified", { ...sibling, target: session("first").target });
+    expect(siblingConnectionPhase(remote)).toBeNull();
+    register("second", { ...sibling, target: session("first", "original").target });
+    expect(siblingConnectionPhase(remote)).toBe("attached");
+    expect(siblingConnectionPhase({ ...root, target: session("first").target })).toBeNull();
+  });
+});
 
 describe("component attachment actions", () => {
   it("keeps verified alias owners suspended through a local transfer until the gesture ends", () => {

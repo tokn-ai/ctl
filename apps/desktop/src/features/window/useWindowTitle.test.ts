@@ -51,6 +51,45 @@ describe("WindowTitleWriter", () => {
     await flushMicrotasks();
   });
 
+  it("restores the previous pane title when focus returns during a native write", async () => {
+    const pending = deferred();
+    const setDocumentTitle = vi.fn();
+    const setNativeTitle = vi.fn((title: string) =>
+      title === "Build" ? pending.promise : Promise.resolve(),
+    );
+    const writer = new WindowTitleWriter({ setDocumentTitle, setNativeTitle });
+
+    writer.setTitle("Editor");
+    await flushMicrotasks();
+    writer.setTitle("Build");
+    writer.setTitle("Editor");
+    expect(setDocumentTitle).toHaveBeenLastCalledWith("Editor");
+    expect(setNativeTitle.mock.calls).toEqual([["Editor"], ["Build"]]);
+
+    pending.resolve();
+    await flushMicrotasks();
+    expect(setNativeTitle.mock.calls).toEqual([["Editor"], ["Build"], ["Editor"]]);
+  });
+
+  it("keeps the last successful native title when a pending write fails", async () => {
+    const setNativeTitle = vi.fn<WindowTitleTarget["setNativeTitle"]>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("Window unavailable"))
+      .mockResolvedValue(undefined);
+    const writer = new WindowTitleWriter({ setDocumentTitle: vi.fn(), setNativeTitle });
+
+    writer.setTitle("Editor");
+    await flushMicrotasks();
+    writer.setTitle("Build");
+    writer.setTitle("Editor");
+    await flushMicrotasks();
+    expect(setNativeTitle.mock.calls).toEqual([["Editor"], ["Build"]]);
+
+    writer.setTitle("Logs");
+    await flushMicrotasks();
+    expect(setNativeTitle).toHaveBeenLastCalledWith("Logs");
+  });
+
   it("does not enqueue a newer native write after disposal", async () => {
     const first = deferred();
     const nativeTitles: string[] = [];

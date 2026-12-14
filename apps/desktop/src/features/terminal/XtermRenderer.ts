@@ -1,5 +1,5 @@
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type IBufferRange, type IDisposable } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { encodeTerminalBinary, encodeTerminalText } from "../../lib/bytes";
 import type { FileLink, SessionSummary, TerminalSize } from "../../lib/types";
@@ -8,6 +8,10 @@ import { captureHistoryRow } from "./historyStyle";
 import { terminalHistoryBytes } from "./historyBytes";
 import { translate, type Locale } from "../i18n/messages";
 import { installTerminalLinks } from "./terminalLinks";
+import { AT_LATEST_OUTPUT, LatestOutput, type LatestOutputStatus } from "./latestOutput";
+import { TerminalFind, type TerminalFindQuery } from "./terminalFind";
+import { DEFAULT_TEXT_SIZE, validTextSize } from "./terminalTextSize";
+import { gridTextFit, type GridTextFit } from "./gridTextFit";
 import {
   TerminalPresenter,
   type ProposedDimensions,
@@ -16,17 +20,63 @@ import {
   type HistoryPresentation,
 } from "./TerminalPresenter";
 
+export type { TerminalFindStatus } from "./terminalFind";
+export type { LatestOutputStatus } from "./latestOutput";
+
 const DEFAULT_SCROLLBACK_LINES = 10_000;
 const MAX_TERMINAL_DIMENSION = 65_535;
+
+// xterm 6 rounds the entire canvas to CSS pixels. Its CSS cell width is
+// then derived from that rounded canvas, so it depends on the old grid.
+// As in addon-fit, isolate the private renderer lookup here. Keep using
+// measured bounds if the renderer changes or a DPI update is in flight.
+function measureCell(terminal: Terminal | undefined, cell: { width: number; height: number }) {
+  type RendererMetrics = {
+    _core?: { _renderService?: { dimensions?: { device?: { cell?: { width: number; height: number } } } } };
+  };
+  const device = (terminal as RendererMetrics | undefined)?._core?._renderService?.dimensions?.device?.cell;
+  const ratio = window.devicePixelRatio;
+  function axis(measured: number, pixels?: number, count?: number) {
+    if (!pixels || !count || !ratio || Math.round(pixels * count / ratio) !== Math.round(measured * count)) {
+      return { measured };
+    }
+    return { measured, pixels, ratio };
+  }
+  return {
+    width: axis(cell.width, device?.width, terminal?.cols),
+    height: axis(cell.height, device?.height, terminal?.rows),
+  };
+}
+
+type CellMetrics = ReturnType<typeof measureCell>;
+
+function fitViewport(viewport: HTMLElement, cell: CellMetrics) {
+  function fit(available: number, { measured, pixels, ratio }: CellMetrics["width"]) {
+    if (!pixels || !ratio) return Math.floor(available / measured);
+    const whole = Math.floor(available * ratio / pixels);
+    // A fractional last cell fits if its painted edge rounds inside the viewport.
+    return Math.round(pixels * (whole + 1) / ratio) <= available ? whole + 1 : whole;
+  }
+  return {
+    columns: fit(viewport.clientWidth, cell.width),
+    rows: fit(viewport.clientHeight, cell.height),
+  };
+}
 
 interface CachedTerminal {
   identity: symbol;
   container: HTMLElement;
   presenter: TerminalPresenter;
+  latest_output: LatestOutput;
   resume_from: string | null;
   presentation_version: number;
   is_local: boolean;
   terminal_id?: string;
+}
+
+function visibleInPane(element: HTMLElement): boolean {
+  return element.isConnected && !element.closest("[hidden], [inert]") &&
+    element.closest<HTMLElement>(".view-pane")?.style.visibility !== "hidden";
 }
 
 function validDimensions(
@@ -67,6 +117,16 @@ export class XtermRenderer {
   private cellFrame: number | null = null;
   private readonly cellListeners = new Set<(cell: { width: number; height: number }) => void>();
   private readonly stopDimensionObservers = new Set<() => void>();
+  private readonly terminalFind = new TerminalFind();
+  private readonly adapters = new WeakMap<HTMLElement, Terminal>();
+  private readonly selection_listeners = new Set<() => void>();
+  private selection_available = false;
+  private selection_terminal?: Terminal;
+  private selection_change?: IDisposable;
+  private latest_output_status = AT_LATEST_OUTPUT;
+  private readonly latest_output_listeners = new Set<() => void>();
+  private review_distance = 0;
+  private readonly review_distance_listeners = new Set<() => void>();
   private disposed = false;
 
   observeCellDimensions(listener: (cell: { width: number; height: number }) => void): () => void {
@@ -102,23 +162,209 @@ export class XtermRenderer {
   historyBytes(): number | null { return this.active?.presenter.historyBytes() ?? null; }
   hasContent(): boolean { return this.active?.presenter.hasContent() ?? false; }
   isFocused(): boolean { return this.active?.container.contains(document.activeElement) ?? false; }
+  scrollOutput(key: string): boolean {
+    const terminal = this.active && this.adapters.get(this.active.container);
+    if (!terminal) return false;
+    const before = terminal.buffer.active.viewportY;
+    switch (key) {
+      case "ArrowUp": terminal.scrollLines(-1); break;
+      case "ArrowDown": terminal.scrollLines(1); break;
+      case "PageUp": terminal.scrollPages(-1); break;
+      case "PageDown": terminal.scrollPages(1); break;
+      case "Home": terminal.scrollToTop(); break;
+      case "End": terminal.scrollToBottom(); break;
+      default: return false;
+    }
+    // End can request live output even if a loading preview has no rows to scroll.
+    if (key === "End" || before !== terminal.buffer.active.viewportY) this.active?.presenter.discardPreviewPosition();
+    return true;
+  }
+  selectAllOutput(): void {
+    if (this.active) this.adapters.get(this.active.container)?.selectAll();
+  }
+
+  private activeInput() {
+    if (this.disposed || !this.active) return;
+    const terminal = this.adapters.get(this.active.container);
+    const input = terminal?.textarea;
+    if (!terminal || !input || !this.active.container.contains(input) || !visibleInPane(input)) return;
+    return { terminal, input };
+  }
+
+  contextMenuTarget(): { input: HTMLTextAreaElement; mouse_tracking: boolean } | undefined {
+    const target = this.activeInput();
+    if (!target) return;
+    return { input: target.input, mouse_tracking: target.terminal.modes.mouseTrackingMode !== "none" };
+  }
+
+  pasteText(text: string, input: HTMLTextAreaElement): boolean {
+    // Reading the clipboard can outlive focus, a session switch or a history replay.
+    const target = this.activeInput();
+    if (!text || !target || target.input !== input || input.ownerDocument.activeElement !== input ||
+      target.terminal.options.disableStdin) return false;
+    target.terminal.paste(text);
+    return true;
+  }
+
+  canCopySelection = (): boolean => this.selection_terminal?.hasSelection() ?? false;
+  subscribeSelection = (listener: () => void): (() => void) => {
+    if (this.disposed || !this.on_copy_text) return () => undefined;
+    this.selection_listeners.add(listener);
+    return () => this.selection_listeners.delete(listener);
+  };
+  private publishSelection = () => {
+    const available = this.canCopySelection();
+    if (available === this.selection_available) return;
+    this.selection_available = available;
+    this.selection_listeners.forEach((listener) => listener());
+  };
+  private bindActiveAdapter(): void {
+    const terminal = this.active ? this.adapters.get(this.active.container) : undefined;
+    this.watchSelection(terminal);
+    this.terminalFind.setTerminal(terminal ?? null);
+  }
+  private watchSelection(terminal?: Terminal): void {
+    if (!this.on_copy_text || this.selection_terminal === terminal) return;
+    this.selection_change?.dispose();
+    this.selection_terminal?.element?.removeEventListener("mouseup", this.publishSelection);
+    this.selection_terminal = terminal;
+    this.selection_change = terminal?.onSelectionChange(this.publishSelection);
+    // xterm can omit the change event when a click clears Select All.
+    terminal?.element?.addEventListener("mouseup", this.publishSelection);
+    this.publishSelection();
+  }
+  copySelection(): boolean {
+    if (!this.active || !this.on_copy_text) return false;
+    const text = this.adapters.get(this.active.container)?.getSelection();
+    if (!text) return false;
+    this.on_copy_text(text);
+    return true;
+  }
+  getFindStatus = this.terminalFind.getStatus;
+  subscribeFind = this.terminalFind.subscribe;
+  getFindSelection(): string {
+    const terminal = this.active && this.adapters.get(this.active.container);
+    const range = terminal?.getSelectionPosition();
+    if (!terminal || !range) return "";
+    // Reject hard breaks before xterm copies a potentially large scrollback.
+    for (let row = range.start.y + 1; row <= range.end.y; row++) {
+      if (!terminal.buffer.active.getLine(row)?.isWrapped) return "";
+    }
+    const text = terminal.getSelection();
+    // Rectangular selections can include line breaks even across soft wraps.
+    return /[\r\n]/.test(text) ? "" : text;
+  }
+  getFindRange(): IBufferRange | undefined { return this.terminalFind.selectedRange(); }
+  find(query: TerminalFindQuery, resume_range?: IBufferRange): void {
+    if (this.disposed) return;
+    this.terminalFind.setTerminal(this.active ? this.adapters.get(this.active.container) ?? null : null);
+    this.terminalFind.find(query, resume_range);
+  }
+  navigateFind(direction: 1 | -1): void { this.terminalFind.navigate(direction); }
+  jumpToFindMatch(position: number): void { this.terminalFind.jumpToMatch(position); }
+  seekFind(position: number): void { this.terminalFind.seek(position); }
+  clearFind(): void { this.terminalFind.find({ term: "" }); }
+  getLatestOutputStatus = (): LatestOutputStatus => this.latest_output_status;
+  subscribeLatestOutput = (listener: () => void): (() => void) => {
+    if (this.disposed) return () => undefined;
+    this.latest_output_listeners.add(listener);
+    return () => this.latest_output_listeners.delete(listener);
+  };
+  getReviewDistance = (): number => this.review_distance;
+  subscribeReviewDistance = (listener: () => void): (() => void) => {
+    if (this.disposed) return () => undefined;
+    this.review_distance_listeners.add(listener);
+    return () => this.review_distance_listeners.delete(listener);
+  };
+  jumpToLatestOutput(): DOMRect | undefined {
+    if (!this.active) return;
+    this.active.presenter.discardPreviewPosition();
+    if (!this.latest_output_status.above_latest) return;
+    this.active.latest_output.jump();
+    return this.liveCursorRect();
+  }
+
+  /** Leave history, selection and application-owned mouse gestures alone. */
+  canRevealOnClick(): boolean {
+    const terminal = this.active && this.adapters.get(this.active.container);
+    if (!terminal || terminal.hasSelection() || terminal.modes.mouseTrackingMode !== "none") return false;
+    const buffer = terminal.buffer.active;
+    return buffer.type === "normal" && buffer.viewportY === buffer.baseY;
+  }
+
+  /** Locate the live cell for local panning without moving xterm's scrollback. */
+  liveCursorRect(): DOMRect | undefined {
+    const terminal = this.active && this.adapters.get(this.active.container);
+    if (!terminal) return;
+    const buffer = terminal.buffer.active;
+    // Blank scrollback can be above the live screen without a latest-output badge.
+    if (buffer.viewportY !== buffer.baseY) return;
+    const screen = terminal.element?.querySelector(".xterm-screen")?.getBoundingClientRect();
+    if (!screen?.width || !screen.height) return;
+    const width = screen.width / terminal.cols;
+    const height = screen.height / terminal.rows;
+    const { cursorX, cursorY } = buffer;
+    return new DOMRect(
+      screen.left + Math.min(cursorX, terminal.cols - 1) * width,
+      screen.top + cursorY * height,
+      width, height,
+    );
+  }
+
+  private publishLatestOutput(): void {
+    const output = this.active?.latest_output;
+    const status = output?.getStatus() ?? AT_LATEST_OUTPUT;
+    const distance = output?.getReviewDistance() ?? 0;
+    const status_changed = status !== this.latest_output_status;
+    const distance_changed = distance !== this.review_distance;
+    // Both snapshots must agree before either subscriber reads them.
+    this.latest_output_status = status;
+    this.review_distance = distance;
+    if (status_changed) this.latest_output_listeners.forEach((listener) => listener());
+    if (distance_changed) this.review_distance_listeners.forEach((listener) => listener());
+  }
+
   private readonly sessions = new Map<string, CachedTerminal>();
   private active: CachedTerminal | null;
   private selected_key: string | null = null;
   private locale: Locale;
+  private font_size = DEFAULT_TEXT_SIZE;
+  // A temporary local font must never change the geometry proposed to the daemon.
+  private preferred_cell: CellMetrics | null | undefined;
 
   constructor(
     private readonly container: HTMLElement,
     private readonly onInput: (data: Uint8Array) => void,
     initialSize: TerminalSize,
     private readonly on_open_link: (url: string) => void = () => {},
-    private readonly on_copy_text: (text: string) => void = () => {},
+    private readonly on_copy_text?: (text: string) => void,
     private readonly on_open_file?: (file: FileLink) => void,
     locale: Locale = "en",
   ) {
     this.locale = locale;
     this.active = this.createTerminal(initialSize);
+    this.bindActiveAdapter();
     XtermRenderer.renderers.add(this);
+  }
+
+  private measuredCell() {
+    const cell = this.cellDimensions();
+    const terminal = this.active ? this.adapters.get(this.active.container) : undefined;
+    return cell && measureCell(terminal, cell);
+  }
+
+  setFontSize(preferred: number, fitted_size?: number): void {
+    if (this.disposed || !validTextSize(preferred)) return;
+    const size = fitted_size && validTextSize(fitted_size) ? Math.min(preferred, fitted_size) : preferred;
+    if (size === preferred) this.preferred_cell = undefined;
+    else if (this.preferred_cell === undefined) {
+      this.preferred_cell = this.font_size === preferred ? this.measuredCell() : null;
+    }
+    if (size === this.font_size) return;
+    this.font_size = size;
+    // Cached tabs refresh after becoming visible in showTerminal.
+    this.active?.presenter.refresh();
+    this.scheduleCellMeasurement();
   }
 
   setLocale(locale: Locale): void {
@@ -173,7 +419,8 @@ export class XtermRenderer {
       },
       write: (data, sequence, sequence_start) => this.applyToTerminal(terminal(), sequence, (presenter) => presenter.write(data, sequence, sequence_start)),
       restoreCheckpoint: (size, history, payload, prefix, sequence, snapshot_id) =>
-        this.applyToTerminal(terminal(), sequence, (presenter) => presenter.restoreCheckpoint(size, history, payload, prefix, sequence, snapshot_id)),
+        this.applyToTerminal(terminal(), sequence, (presenter, cached) => cached.latest_output.restore(() =>
+          presenter.restoreCheckpoint(size, history, payload, prefix, sequence, snapshot_id))),
       syncHistory: (snapshot) => current()?.presenter.syncHistory(snapshot) ?? Promise.resolve(false),
       pendingHistory: () => current()?.presenter.pendingHistory() ?? null,
       historyBytes: () => current()?.presenter.historyBytes() ?? null,
@@ -238,12 +485,15 @@ export class XtermRenderer {
   private showTerminal(key: string, terminal: CachedTerminal): void {
     this.selected_key = key;
     if (terminal === this.active) return;
+    this.clearFind();
     if (this.active) {
       this.active.container.hidden = true;
       if (![...this.sessions.values()].includes(this.active)) this.disposeTerminal(this.active);
     }
     this.active = terminal;
+    this.bindActiveAdapter();
     terminal.container.hidden = false;
+    this.publishLatestOutput();
     // Cached checkpoints can paint while hidden. Refresh after showing so
     // widths unavailable under display:none are measured with the real font.
     terminal.presenter.refresh();
@@ -268,7 +518,12 @@ export class XtermRenderer {
     for (const [key, terminal] of this.sessions) {
       if (!session_keys.has(key)) {
         this.sessions.delete(key);
-        if (terminal === this.active) this.active = null;
+        if (terminal === this.active) {
+          this.active = null;
+          this.clearFind();
+          this.bindActiveAdapter();
+          this.publishLatestOutput();
+        }
         this.disposeTerminal(terminal);
       }
     }
@@ -316,9 +571,8 @@ export class XtermRenderer {
     sequence: string,
     snapshot_id: string | null = null,
   ): Promise<void> {
-    return this.applyPresentation(sequence, (presenter) =>
-      presenter.restoreCheckpoint(terminalSize, historyLines, payload, inputPrefix, sequence, snapshot_id),
-    );
+    return this.applyPresentation(sequence, (presenter, cached) => cached.latest_output.restore(() =>
+      presenter.restoreCheckpoint(terminalSize, historyLines, payload, inputPrefix, sequence, snapshot_id)));
   }
 
   syncHistory(snapshot: HistoryPresentation): Promise<boolean> {
@@ -343,11 +597,12 @@ export class XtermRenderer {
 
   proposeDimensions(): ProposedDimensions | null {
     if (this.viewport) {
-      const cell = this.cellDimensions();
+      const cell = this.preferred_cell === undefined ? this.measuredCell() : this.preferred_cell;
       if (!cell) return null;
-      const dimensions = { columns: Math.floor(this.viewport.clientWidth / cell.width), rows: Math.floor(this.viewport.clientHeight / cell.height) };
+      const dimensions = fitViewport(this.viewport, cell);
       return validDimensions(dimensions) ? dimensions : null;
     }
+    if (this.preferred_cell !== undefined) return null;
     const dimensions = this.active?.presenter.proposeDimensions() ?? null;
     return validDimensions(dimensions) ? dimensions : null;
   }
@@ -355,14 +610,32 @@ export class XtermRenderer {
   observeDimensions(
     onDimensions: (dimensions: ProposedDimensions) => void,
   ): () => void {
+    return this.observeViewport(() => {
+      const dimensions = this.proposeDimensions();
+      if (dimensions) onDimensions(dimensions);
+    });
+  }
+
+  observeGridFit(grid: ProposedDimensions, preferred: number, change: (fit: GridTextFit) => void) {
+    const measured = new Map<number, { width: number; height: number }>();
+    return this.observeViewport(() => {
+      const viewport = this.viewport;
+      const cell = this.cellDimensions();
+      if (!viewport?.clientWidth || !viewport.clientHeight || !cell) return;
+      measured.set(this.font_size, cell);
+      const natural = this.preferred_cell;
+      if (natural) measured.set(preferred, { width: natural.width.measured, height: natural.height.measured });
+      const fit = gridTextFit(grid, viewport.clientWidth, viewport.clientHeight, preferred, measured);
+      if (fit) change(fit);
+    });
+  }
+
+  private observeViewport(change: () => void): () => void {
     if (this.disposed) return () => undefined;
     let animationFrame: number | null = null;
     const publish = () => {
       animationFrame = null;
-      const dimensions = this.proposeDimensions();
-      if (dimensions) {
-        onDimensions(dimensions);
-      }
+      change();
     };
     const schedule = () => {
       if (animationFrame !== null) {
@@ -394,6 +667,13 @@ export class XtermRenderer {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.watchSelection(undefined);
+    this.selection_listeners.clear();
+    this.terminalFind.dispose();
+    this.latest_output_listeners.clear();
+    this.latest_output_status = AT_LATEST_OUTPUT;
+    this.review_distance_listeners.clear();
+    this.review_distance = 0;
     XtermRenderer.renderers.delete(this);
     for (const stop of this.stopDimensionObservers) stop();
     this.viewport = null;
@@ -414,11 +694,15 @@ export class XtermRenderer {
     const container = document.createElement("div");
     container.className = "terminal-session";
     this.container.append(container);
+    const latest_output = new LatestOutput(() => {
+      if (this.active?.container === container) this.publishLatestOutput();
+    });
     return {
       identity: Symbol(),
       container,
+      latest_output,
       presenter: new TerminalPresenter(
-        (size, options) => this.createAdapter(container, size, options),
+        (size, options) => this.createAdapter(container, latest_output, size, options),
         terminalSize,
       ),
       resume_from: null,
@@ -435,7 +719,7 @@ export class XtermRenderer {
 
   private async applyPresentation(
     sequence: string | null,
-    operation: (presenter: TerminalPresenter) => Promise<void>,
+    operation: (presenter: TerminalPresenter, cached: CachedTerminal) => Promise<void>,
   ): Promise<void> {
     // Capture the view before awaiting: activation may change while xterm is
     // parsing bytes. Only a fully applied presentation is safe to resume.
@@ -445,17 +729,18 @@ export class XtermRenderer {
   private async applyToTerminal(
     terminal: CachedTerminal | null,
     sequence: string | null,
-    operation: (presenter: TerminalPresenter) => Promise<void>,
+    operation: (presenter: TerminalPresenter, cached: CachedTerminal) => Promise<void>,
   ): Promise<void> {
     if (!terminal) return;
     const version = ++terminal.presentation_version;
     terminal.resume_from = null;
-    await operation(terminal.presenter);
+    await operation(terminal.presenter, terminal);
     if (terminal.presentation_version === version) terminal.resume_from = sequence;
   }
 
   private createAdapter(
     container: HTMLElement,
+    latest_output: LatestOutput,
     terminalSize: TerminalSize,
     options: TerminalAdapterOptions = {},
   ): TerminalAdapter {
@@ -476,7 +761,27 @@ export class XtermRenderer {
     });
     measurement_host.append(mount);
     document.body.append(measurement_host);
+    const applyFontSize = () => {
+      if (terminal.options.fontSize === this.font_size) return;
+      // A split can still be hidden by its parent even when this adapter
+      // is active. xterm measures glyphs synchronously on a font change.
+      const hidden = mount.closest("[hidden]");
+      if (hidden) {
+        document.body.append(measurement_host);
+        measurement_host.append(mount);
+      }
+      try {
+        terminal.options.fontSize = this.font_size;
+      } finally {
+        if (hidden) {
+          container.append(mount);
+          measurement_host.remove();
+        }
+      }
+    };
     const activate = (scrollback_offset = 0) => {
+      // The user may have changed size while this history was replaying.
+      applyFontSize();
       const restore_focus = container.contains(document.activeElement);
       if (mount.parentElement !== container) {
         container.querySelectorAll(".xterm-screen").forEach((screen) => this.cellObserver?.unobserve(screen));
@@ -486,7 +791,10 @@ export class XtermRenderer {
         const screen = mount.querySelector(".xterm-screen");
         if (screen) this.cellObserver?.observe(screen);
       }
+      this.adapters.set(container, terminal);
+      if (this.active?.container === container) this.bindActiveAdapter();
       if (scrollback_offset > 0) terminal.scrollToLine(Math.max(0, terminal.buffer.active.baseY - scrollback_offset));
+      latest_output.attach(terminal);
       this.scheduleCellMeasurement();
       if (restore_focus) terminal.focus();
     };
@@ -498,7 +806,7 @@ export class XtermRenderer {
       cursorBlink: true,
       cursorStyle: "bar",
       fontFamily: '"Berkeley Mono", "SFMono-Regular", Consolas, monospace',
-      fontSize: 13,
+      fontSize: this.font_size,
       lineHeight: 1.18,
       scrollback: options.scrollback_limit ?? DEFAULT_SCROLLBACK_LINES,
       theme: {
@@ -507,6 +815,7 @@ export class XtermRenderer {
         cursor: "#aeafad",
         cursorAccent: "#17191b",
         selectionBackground: "#264f78",
+        selectionForeground: "#ffffff",
         black: "#20242b",
         red: "#ff6b6b",
         green: "#8ee39d",
@@ -538,11 +847,16 @@ export class XtermRenderer {
     terminal.onBinary((data) => {
       if (this.active?.container === container && mount.parentElement === container) this.onInput(encodeTerminalBinary(data));
     });
+    const visible = () => this.active?.container === container && mount.parentElement === container && visibleInPane(mount);
 
     return {
       activate,
-      refresh: () => terminal.refresh(0, terminal.rows - 1),
+      refresh: () => {
+        applyFontSize();
+        terminal.refresh(0, terminal.rows - 1);
+      },
       viewportOffset: () => terminal.buffer.active.baseY - terminal.buffer.active.viewportY,
+      scrollbackDepth: () => terminal.buffer.active.type === "normal" ? terminal.buffer.active.baseY : null,
       copyPrimaryRows: () => {
         const buffer = terminal.buffer.normal;
         return Array.from({ length: terminal.rows }, (_, index) => {
@@ -561,15 +875,32 @@ export class XtermRenderer {
         }
         return history_bytes;
       },
-      write: (data, callback) => terminal.write(data, () => {
-        history_dirty = true;
-        callback();
-      }),
+      write: (data, callback, live_output) => {
+        const snapshot = live_output ? latest_output.beforeLiveWrite(terminal, visible) : undefined;
+        terminal.write(data, () => {
+          history_dirty = true;
+          latest_output.afterWrite(terminal, snapshot, snapshot !== undefined && visible());
+          // Trimming selected scrollback can clear it without a change event.
+          if (this.selection_available && this.selection_terminal === terminal) this.publishSelection();
+          this.terminalFind.changed(terminal);
+          callback();
+        });
+      },
       resize: (columns, rows) => {
+        const resized = terminal.cols !== columns || terminal.rows !== rows;
         terminal.resize(columns, rows);
         history_dirty = true;
+        if (resized) {
+          latest_output.afterWrite(terminal, undefined, false);
+          this.terminalFind.changed(terminal, true);
+        }
       },
       dispose: () => {
+        latest_output.detach(terminal);
+        if (this.adapters.get(container) === terminal) {
+          this.adapters.delete(container);
+          if (this.active?.container === container) this.bindActiveAdapter();
+        }
         mount.querySelectorAll(".xterm-screen").forEach((screen) => this.cellObserver?.unobserve(screen));
         links.dispose();
         // xterm removes document-level PTY mouse listeners when its protocol

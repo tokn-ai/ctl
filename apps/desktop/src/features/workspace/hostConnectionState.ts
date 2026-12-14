@@ -4,25 +4,29 @@ import type {
   HostConnectionOperation,
   HostConnectionStatus,
   SshConnectionStatus,
+  SshConnectionTarget,
 } from "../../lib/types";
 
-export interface HostConnectionModel {
+interface HostObservation {
   observation: HostConnectionObservation;
-  operation: HostConnectionOperation;
+  /** Only configured routes with a usable master qualify for direct attachment. */
+  connected_methods: readonly SshConnectionTarget[];
   manually_disconnected: boolean;
   disconnect_incomplete: boolean;
+}
+
+export interface HostConnectionModel extends HostObservation {
+  operation: HostConnectionOperation;
 }
 
 export interface MethodObservation {
   name: DisplayText;
+  saved_target?: SshConnectionTarget;
   status: SshConnectionStatus | null;
   error: DisplayText | null;
 }
 
-export interface HostObservationResult {
-  observation: HostConnectionObservation;
-  manually_disconnected: boolean;
-  disconnect_incomplete: boolean;
+export interface HostObservationResult extends HostObservation {
   usable_connection: boolean;
 }
 
@@ -37,6 +41,7 @@ export function emptyHostConnection(stale = false): HostConnectionModel {
       failed_method_names: [], message: null, checked_at_ms: null, stale,
     },
     operation: idleOperation(),
+    connected_methods: [],
     manually_disconnected: false,
     disconnect_incomplete: false,
   };
@@ -46,7 +51,8 @@ export function emptyHostConnection(stale = false): HostConnectionModel {
 export function aggregateHostObservations(methods: readonly MethodObservation[], checked_at_ms: number): HostObservationResult {
   const connected = methods.filter((method) => method.status?.connected);
   const failures = methods.filter((method) => !method.status);
-  const usable_connection = connected.some((method) => !method.status?.manually_disconnected);
+  const usable = connected.filter((method) => !method.status?.manually_disconnected);
+  const usable_connection = usable.length > 0;
   const complete = methods.length > 0 && failures.length === 0;
   const manually_disconnected = complete && !usable_connection &&
     methods.some((method) => method.status?.manually_disconnected);
@@ -66,6 +72,7 @@ export function aggregateHostObservations(methods: readonly MethodObservation[],
       checked_at_ms,
       stale: false,
     },
+    connected_methods: usable.flatMap(({ saved_target }) => saved_target ? [saved_target] : []),
     manually_disconnected,
     disconnect_incomplete: manually_disconnected && connected.length > 0,
     usable_connection,
@@ -76,6 +83,7 @@ export function observeHostConnection(model: HostConnectionModel, result: HostOb
   return {
     ...model,
     observation: result.observation,
+    connected_methods: result.connected_methods,
     manually_disconnected: result.manually_disconnected,
     disconnect_incomplete: result.disconnect_incomplete,
   };
@@ -93,6 +101,8 @@ export function finishHostConnection(model: HostConnectionModel, connected: bool
   return {
     ...model,
     operation: idleOperation(),
+    // Wait for the post-operation poll before using a previously observed route.
+    connected_methods: [],
     ...(connected ? { manually_disconnected: false, disconnect_incomplete: false } : {}),
   };
 }

@@ -1,9 +1,11 @@
 import { type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { useEffect, useRef, useState } from "react";
+import { directoryDraftKey, type ShellFolderSources } from "../../features/sessions/shellFolders";
+import { ShellDirectoryPicker, type DirectoryDraft } from "./ShellDirectoryPicker";
 import { QuickInput } from "../commands/QuickInput";
 import { ConnectHostFlow } from "./ConnectHostFlow";
-import { hostSelectorChoices } from "./hostChoices";
+import { HostPicker, type HostSelection } from "./HostPicker";
 import {
   LOCAL_TARGET,
   targetKey,
@@ -14,7 +16,9 @@ import type { ConnectionTarget, HostConnectionChange, RemoteIdentity, WorkspaceH
 
 interface NewShellFlowProps {
   targets: readonly ConnectionTarget[];
-  initial_target_key?: string;
+  folders?: ShellFolderSources;
+  initial_target?: ConnectionTarget;
+  initial_directory?: string;
   hosts?: readonly WorkspaceHost[];
   gateways?: readonly WorkspaceSshGateway[];
   discoveryMessage?: string | null;
@@ -28,13 +32,19 @@ interface NewShellFlowProps {
     target: ConnectionTarget,
     working_directory: string | null,
   ): Promise<void>;
-  onClose(): void;
+  onClose(outcome: "cancelled" | "created"): void;
 }
+
+type ShellStep =
+  | { kind: "host"; previous?: HostSelection }
+  | { kind: "directory"; choice: HostSelection };
 
 /** Collect inputs without contacting any host until the final submission. */
 export function NewShellFlow({
   targets,
-  initial_target_key,
+  folders,
+  initial_target,
+  initial_directory,
   hosts,
   gateways,
   discoveryMessage,
@@ -44,10 +54,26 @@ export function NewShellFlow({
   onClose,
 }: NewShellFlowProps) {
   const { t, locale, formatText } = useLocale();
-  const [selectedTargetKey, setSelectedTargetKey] = useState<string | null>(
-    initial_target_key ?? null,
-  );
-  const [workingDirectory, setWorkingDirectory] = useState("");
+  const [step, setStep] = useState<ShellStep>(() => initial_target
+    ? { kind: "directory", choice: { target_key: targetKey(initial_target), query: "" } }
+    : { kind: "host" });
+  // Local is always first, regardless of the active tab or stored host order.
+  const choices = [
+    targets.find((target) => target.kind === "local") ?? LOCAL_TARGET,
+    ...targets.filter((target) => target.kind === "ssh"),
+  ];
+  const target = step.kind === "directory"
+    ? choices.find((candidate) => targetKey(candidate) === step.choice.target_key)
+    : undefined;
+
+  const [drafts, setDrafts] = useState(() => {
+    const initial = new Map<string, DirectoryDraft>();
+    // The host list can change between the menu action and the dialog mounting.
+    if (initial_target && initial_directory) {
+      initial.set(directoryDraftKey(initial_target), { value: initial_directory, from_folder: true });
+    }
+    return initial;
+  });
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<DisplayText | null>(null);
   const [connecting, setConnecting] = useState<ConnectionTarget | null>(null);
@@ -62,27 +88,16 @@ export function NewShellFlow({
     };
   }, []);
 
-  // Local is always first, regardless of the active tab or stored host order.
-  const choices = [
-    targets.find((target) => target.kind === "local") ?? LOCAL_TARGET,
-    ...targets.filter((target) => target.kind === "ssh"),
-  ];
-  const target = choices.find(
-    (candidate) => targetKey(candidate) === selectedTargetKey,
-  );
-
   function close() {
     if (busyRef.current || closedRef.current) return;
     closedRef.current = true;
-    onClose();
+    onClose("cancelled");
   }
 
-  function submit(value: string) {
+  function submit(working_directory: string | null) {
     if (!target || busyRef.current || closedRef.current) return;
     busyRef.current = true;
-    setWorkingDirectory(value);
     setError(null);
-    const working_directory = value.trim() || null;
     if (target.kind === "ssh") {
       pendingDirectoryRef.current = { working_directory };
       setConnecting(target);
@@ -97,7 +112,7 @@ export function NewShellFlow({
       await onCreate(verified, working_directory);
       if (!closedRef.current) {
         closedRef.current = true;
-        onClose();
+        onClose("created");
       }
     } catch (failure) {
       if (!closedRef.current) setError(localizedErrorText(failure));
@@ -113,6 +128,8 @@ export function NewShellFlow({
         suggestions={[]}
         warning={null}
         target={connecting}
+        expectedIdentity={connecting.kind === "ssh" ? connecting.remote_info : undefined}
+        method_query={step.kind === "directory" ? step.choice.method_query : undefined}
         host={connecting.kind === "ssh" ? hosts?.find((host) => host.host_id === connecting.host_id) : undefined}
         gateways={gateways}
         hosts={hosts}
@@ -153,52 +170,44 @@ export function NewShellFlow({
     );
   }
 
-  if (!target) {
+  if (step.kind === "host") {
     return (
-      <QuickInput
+      <HostPicker
         key="host"
         title={t("new_shell.pick_host")}
         description={`${t("new_shell.pick_host_hint")}${discoveryMessage ? `\n${discoveryMessage}` : ""}`}
-        error={
-          selectedTargetKey
-            ? t("new_shell.host_unavailable")
-            : null
-        }
-        mode={{
-          kind: "pick",
-          choices: hostSelectorChoices(choices, hosts, t("new_shell.local"), locale),
-        }}
-        onSubmit={(key) => {
+        previous={step.previous}
+        targets={choices}
+        hosts={hosts}
+        local_label={t("new_shell.local")}
+        onSelect={(choice) => {
           if (closedRef.current) return;
           setError(null);
-          setSelectedTargetKey(key);
+          setStep({ kind: "directory", choice });
         }}
         onCancel={close}
       />
     );
   }
 
-  return (
-    <QuickInput
-      key={`directory:${targetKey(target)}`}
-      title={t("new_shell.directory")}
-      description={t("new_shell.directory_hint", { host: targetLabel(target, locale), ssh: String(target.kind === "ssh") })}
-      error={error ? formatText(error) : null}
-      mode={{
-        kind: "input",
-        label: t("new_shell.working_directory"),
-        initial_value: workingDirectory,
-        placeholder: t("new_shell.home_directory"),
-        submit_label: t("new_shell.create"),
-      }}
-      onChange={setWorkingDirectory}
-      onSubmit={submit}
-      onBack={() => {
-        if (busyRef.current) return;
-        setSelectedTargetKey(null);
-        setError(null);
-      }}
-      onCancel={close}
-    />
-  );
+  if (!target) {
+    // Rediscovery must not advance the dialog while the user is choosing again.
+    setStep({ kind: "host", previous: step.choice });
+    return null;
+  }
+  const draft_key = directoryDraftKey(target);
+  return <ShellDirectoryPicker key={draft_key} target={target} folders={folders}
+    draft={drafts.get(draft_key)} error={error ? formatText(error) : null}
+    onChange={(draft) => {
+      setDrafts((previous) => new Map(previous).set(draft_key, draft));
+      setError(null);
+    }}
+    onSubmit={submit}
+    onBack={() => {
+      if (busyRef.current) return;
+      setStep({ kind: "host", previous: step.choice });
+      setError(null);
+    }}
+    onCancel={close}
+  />;
 }

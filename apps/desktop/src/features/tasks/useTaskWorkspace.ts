@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { onWindowFocus } from "../window/windowActivity";
 import type {
   ManagedTask,
   SavedTaskDefinition,
@@ -17,8 +18,9 @@ import { LocalizedError, message, type DisplayText, type LocalizedMessage } from
 import { useLocale } from "../i18n/LocaleContext";
 import type { useWorkspace } from "../workspace/useWorkspace";
 import { workspaceTabKey } from "../workspace/workspaceModel";
+import { captureClosedWorkspaceTab, type ClosedTabPosition } from "../workspace/workspaceTabs";
 import { sessionKey } from "../targets/targets";
-import { sameDefinition, TaskDefinitionValidationError } from "./taskModel";
+import { managedTaskFor, matchesLocalTask, sameDefinition, TaskDefinitionValidationError } from "./taskModel";
 import { useNotificationEnvironment } from "../notifications/NotificationContext";
 import { COMMAND_IDS } from "../commands/commandIds";
 import { persistTaskWorkspace, TaskWorkspaceSaveError } from "./taskWorkspacePersistence";
@@ -31,6 +33,7 @@ export function useTaskWorkspace(
   workspace: Workspace,
   connect: (session: SessionSummary) => Promise<void>,
   detach: () => Promise<void>,
+  onTaskRemoved: (key: string) => Promise<void>,
 ) {
   const { formatText } = useLocale();
   const [tasks, setTasks] = useState<ManagedTask[]>([]);
@@ -68,13 +71,7 @@ export function useTaskWorkspace(
     workspace.task_tabs.find(
       (tab) => workspaceTabKey(tab) === workspace.active_tab_key,
     ) ?? null;
-  const activeTask =
-    active?.kind === "task"
-      ? (tasks.find(
-          (task) =>
-            task.task_id === active.task_id && active.host_id === "local",
-        ) ?? null)
-      : null;
+  const activeTask = managedTaskFor(tasks, active) ?? null;
   const activeReference = active?.kind === "task" ? workspace.task_references.find((item) =>
     item.host_id === active.host_id && item.task_id === active.task_id) : undefined;
   const activeSaved = activeReference ? catalog.get(activeReference.definition_scope ?? GLOBAL_DEFINITION_SCOPE)?.definitions.find((item) =>
@@ -85,8 +82,7 @@ export function useTaskWorkspace(
     if (definitionScopeKey(source) === definitionScopeKey(catalog.scope)) return;
     const refresh = () => { void catalog.load(source).catch(() => undefined); };
     refresh();
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
+    return onWindowFocus(refresh);
   }, [activeReference?.definition_id, definitionScopeKey(activeReference?.definition_scope), definitionScopeKey(catalog.scope), catalog.load]);
 
   const refresh = useCallback(async (background = false) => {
@@ -183,26 +179,11 @@ export function useTaskWorkspace(
       return false;
     }
   };
-  const open = (tab: TaskTab) => {
-    const view = workspaceRef.current;
-    const key = workspaceTabKey(tab);
-    view.update("task_tabs", (tabs) =>
-      tabs.some((existing) => workspaceTabKey(existing) === key)
-        ? tabs
-        : [...tabs, tab],
-    );
-    view.update("tab_order", (order) =>
-      order.includes(key) ? order : [...order, key],
-    );
-    view.setActiveTabKey(key);
-  };
+  const open = (tab: TaskTab, position?: ClosedTabPosition) => workspaceRef.current.openTaskTab(tab, position);
   const remember = (task: ManagedTask) => {
     const view = workspaceRef.current;
     view.update("task_references", (references) =>
-      references.some(
-        (reference) =>
-          reference.task_id === task.task_id && reference.host_id === "local",
-      )
+      references.some((reference) => matchesLocalTask(reference, task.task_id))
         ? references
         : [
             ...references,
@@ -220,24 +201,19 @@ export function useTaskWorkspace(
     remember(task);
     const sessionId = task.active_run?.interactive?.session_id;
     const view = workspaceRef.current;
-    const reference = view.task_references.find((item) => item.host_id === "local" && item.task_id === task.task_id);
+    const reference = view.task_references.find((item) => matchesLocalTask(item, task.task_id));
     const source = reference?.definition_scope ?? GLOBAL_DEFINITION_SCOPE;
     if (reference?.definition_id && !catalog.get(source))
       void catalog.load(source).catch(() => undefined);
     const oldTab = view.tabs.find(
       (tab) => tab.target.kind === "local" && tab.session_id === sessionId,
     );
-    if (oldTab) {
-      view.setTabs((tabs) =>
-        tabs.filter((tab) => sessionKey(tab) !== sessionKey(oldTab)),
-      );
-      view.update("tab_order", (order) =>
-        order.map((key) =>
-          key === sessionKey(oldTab) ? `task:local:${task.task_id}` : key,
-        ),
-      );
-    }
-    open({ kind: "task", host_id: "local", task_id: task.task_id });
+    const task_tab = { kind: "task", host_id: "local", task_id: task.task_id } as const;
+    if (!oldTab) return open(task_tab);
+    const shell_key = sessionKey(oldTab);
+    const position = captureClosedWorkspaceTab(view.viewRef.current, shell_key)?.position;
+    view.setTabs((tabs) => tabs.filter((tab) => sessionKey(tab) !== shell_key));
+    open(task_tab, position);
   };
   const startSaved = async (
     definition: SavedTaskDefinition,
@@ -330,27 +306,14 @@ export function useTaskWorkspace(
         );
       if (response.type === "task_removed") {
         workspace.update("task_references", (references) =>
-          references.filter((item) => item.task_id !== task.task_id),
+          references.filter((item) => !matchesLocalTask(item, task.task_id)),
         );
-        closeNow(`task:local:${task.task_id}`);
         setTasks((current) =>
           current.filter((item) => item.task_id !== task.task_id),
         );
+        await onTaskRemoved(`task:local:${task.task_id}`);
       }
     }, `task_action:${type}:${task.task_id}`, message("tasks.action_failed"), task.task_id);
-  const closeNow = (key: string) => {
-    const view = workspaceRef.current;
-    view.update("task_tabs", (tabs) =>
-      tabs.filter((tab) => workspaceTabKey(tab) !== key),
-    );
-    view.update("tab_order", (order) => order.filter((item) => item !== key));
-    if (view.active_tab_key === key) {
-      view.setActiveTabKey(null);
-      void detachRef
-        .current()
-        .catch((failure: unknown) => notifyFailure("task_terminal:detach", message("tasks.detach_failed"), failure));
-    }
-  };
   const attachmentVersion = useRef(0);
   const desiredSession =
     activeTask?.active_run?.interactive?.session_id ?? null;
@@ -451,8 +414,6 @@ export function useTaskWorkspace(
     openTask,
     newDefinition: () => editor.create(),
     action,
-    close: closeNow,
-    closeNow,
     edit: editor.edit,
     editCommand: editor.editCommand,
     save: (run = false) =>
@@ -476,7 +437,7 @@ export function useTaskWorkspace(
         });
         workspace.update("task_references", (references) =>
           references.map((item) =>
-            item.task_id === task.task_id
+            matchesLocalTask(item, task.task_id)
               ? { ...item, applied_revision: definition.revision }
               : item,
           ),
@@ -507,9 +468,7 @@ export function useTaskWorkspace(
       }),
     recreate: (task_id: string) =>
       perform(async () => {
-        const reference = workspace.task_references.find(
-          (item) => item.task_id === task_id,
-        );
+        const reference = workspace.task_references.find((item) => matchesLocalTask(item, task_id));
         const source = reference?.definition_scope ?? GLOBAL_DEFINITION_SCOPE;
         const latest = await catalog.load(source);
         const definition = latest.definitions.find(

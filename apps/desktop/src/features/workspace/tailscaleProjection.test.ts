@@ -36,7 +36,7 @@ const remote_info: RemoteIdentity = { remote_id: "verified-builder", agent_versi
 
 function document(host_id?: string): WorkspaceDocument {
   return {
-    schema_version: 8,
+    schema_version: 9,
     workspace_id: "default",
     sessions: host_id ? [{ host_id, session_id: "shell", name: "Shell", last_known_cwd: null, last_known_cwd_display: null }] : [],
     tabs: host_id ? [{ kind: "session", host_id, session_id: "shell" }] : [],

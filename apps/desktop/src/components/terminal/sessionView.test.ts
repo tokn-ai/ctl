@@ -69,6 +69,64 @@ function expectVisibleRows(): void {
   );
 }
 
+it("distinguishes a retained selection across text and blank cells without changing application colors", async () => {
+  // jsdom applies screen media rules but doesn't evaluate contrast preferences.
+  styles.textContent = styles.textContent!.replace(
+    "@media (forced-colors: none) and (prefers-contrast: no-preference)", "@media screen",
+  );
+  const viewport = document.createElement("div");
+  viewport.className = "view-viewport";
+  const layout = document.createElement("div");
+  layout.className = "view-panes";
+  pane.before(viewport);
+  viewport.append(layout);
+  layout.append(pane);
+  try {
+    await new Promise<void>((resolve) => terminal.write("\x1b[?25l\x1b[48;2;14;62;92mtest\x1b[0m plain", resolve));
+    await vi.waitFor(expectVisibleRows);
+    const screen = pane.querySelector<HTMLElement>(".xterm-screen")!;
+    const rows = screen.querySelector<HTMLElement>(".xterm-rows")!;
+    const cell = rows.querySelector<HTMLElement>("span")!;
+    const fill = (node: HTMLElement) => getComputedStyle(node).backgroundColor;
+    const normal = fill(screen);
+    const opacity = getComputedStyle(rows).opacity;
+    expect(fill(cell)).toBe("rgb(14, 62, 92)");
+    pane.dataset.active = "false";
+    expect(fill(screen)).toBe(normal);
+    expect(fill(viewport)).toBe(normal);
+    layout.dataset.split = "true";
+    expect(fill(screen)).not.toBe(normal);
+    expect(fill(viewport)).toBe(fill(screen));
+    expect(fill(cell)).toBe("rgb(14, 62, 92)");
+    expect(getComputedStyle(rows).opacity).toBe(opacity);
+    terminal.select(5, 0, 9);
+    await vi.waitFor(() => expect(rows.querySelector(".xterm-decoration-top")).not.toBeNull());
+    const selection = screen.querySelector<HTMLElement>(".xterm-selection div")!;
+    const text = rows.querySelector<HTMLElement>(".xterm-decoration-top")!;
+    const retained = fill(selection);
+    expect(fill(text)).toBe(retained);
+    const foreground = getComputedStyle(text).color;
+    expect(fill(rows.querySelector<HTMLElement>("span")!)).toBe("rgb(14, 62, 92)");
+    pane.dataset.active = "true";
+    expect(fill(screen)).toBe(normal);
+    expect(fill(selection)).not.toBe(retained);
+    expect(fill(text)).toBe(fill(selection));
+    expect(getComputedStyle(text).color).toBe(foreground);
+    expect(terminal.getSelection()).toBe("plain");
+    pane.dataset.active = "false";
+    expect(fill(selection)).toBe(retained);
+    delete layout.dataset.split;
+    expect(fill(selection)).not.toBe(retained);
+    layout.dataset.split = "true";
+    pane.hidden = true;
+    expect(fill(screen)).toBe(normal);
+    expect(fill(selection)).not.toBe(retained);
+    expect(on_input).not.toHaveBeenCalled();
+  } finally {
+    viewport.replaceWith(pane);
+  }
+});
+
 it("hides the xterm 6 pane overlay after resizing while wheel scrolling retains correct rows", async () => {
   await new Promise<void>((resolve) => terminal.write(Array.from({ length: 30 }, (_, index) => `row ${index}`).join("\r\n"), resolve));
   terminal.resize(18, 4);

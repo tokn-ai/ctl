@@ -5,6 +5,16 @@ import { sameSession } from "../targets/targets";
 
 export type ConnectionIntent = "attach" | "reconnect";
 
+/** Supplying a target asks the cache service to contact the daemon. A saved
+ * SSH tab must close using its local history without starting a login. */
+export function tabCloseSource(session: SessionSummary, states: readonly AttachmentViewState[]) {
+  const live = states.find((state) => state.phase === "attached" && sameSession(state.session, session));
+  return {
+    was_attached: !!live,
+    target: live?.session?.target ?? (session.target.kind === "local" ? session.target : undefined),
+  };
+}
+
 export type AttachmentTransition =
   | { type: "begin"; intent: ConnectionIntent; session: SessionSummary; resume_from: string | null; resize_with_window: boolean; resize_control_desired?: boolean }
   | { type: "attached"; response: OpenAttachmentResponse; resize_with_window: boolean; layout_request_pending?: boolean; history_loading?: boolean }
@@ -16,6 +26,32 @@ export type AttachmentTransition =
   | { type: "reset" };
 
 const EMPTY_LEASE = { held: false, owned_by_client: false };
+
+function exitedShell(shell: AttachmentViewState["shell_state"]): AttachmentViewState["shell_state"] {
+  return shell && { ...shell, running_command: null, prompt_phase: "unknown", tui_hint: "unknown" };
+}
+
+type PaneConnection = Pick<AttachmentViewState, "phase" | "error_code">;
+
+function isMissingAttachment(state: PaneConnection) {
+  return state.error_code === "session_not_found" && (state.phase === "error" || state.phase === "disconnected");
+}
+
+/** Selecting a retained screen restores focus without opening another stream. */
+export function isRetainedPane(state: PaneConnection) {
+  return state.phase === "ended" || isMissingAttachment(state);
+}
+
+// A primary terminal can disappear while another pane still owns a stream.
+// Only the session summary knows whether the whole session is missing.
+export function missingAttachmentMessage(
+  primary: PaneConnection,
+  session: Pick<AttachmentViewState, "error_code"> = primary,
+) {
+  if (!isMissingAttachment(primary)) return null;
+  return session.error_code === "session_not_found" ? "shell.session_missing" : "pane.missing";
+}
+
 const RESIZE_CONTROL_HELD = "attachment.resize_held";
 const RESIZE_CONTROL_AVAILABLE = "attachment.resize_available";
 
@@ -81,18 +117,24 @@ export function transitionAttachment(state: AttachmentViewState, event: Attachme
     case "ended":
       if (state.phase !== "attached") return state;
       return {
-      ...offline, phase: "ended", error_code: null, resize_with_window: false, resize_control_desired: false,
-      message_kind: null, message: event.exit_code === null ? message("attachment.ended") : message("attachment.exit_code", { code: event.exit_code }),
-    };
+        ...offline, phase: "ended", error_code: null, resize_with_window: false, resize_control_desired: false,
+        shell_state: exitedShell(state.shell_state),
+        message_kind: null, message: event.exit_code === null ? message("attachment.ended") : message("attachment.exit_code", { code: event.exit_code }),
+      };
     case "failed":
       if (state.phase === "ended" || state.phase === "idle") return state;
-      return { ...offline, phase: "error", error_code: event.code, message_kind: null, message: event.message, reconnect_sequence: event.resume_from, history_loading: false };
+      return {
+        ...offline, phase: "error", error_code: event.code, message_kind: null, message: event.message,
+        shell_state: event.code === "session_not_found" ? exitedShell(state.shell_state) : state.shell_state,
+        reconnect_sequence: event.resume_from, history_loading: false,
+      };
     case "closed":
       if (state.phase === "ended") return offline;
       if (state.phase !== "attached") return state;
       return {
         ...offline,
         phase: event.reason === "session_ended" ? "ended" : event.reason === "detached" ? "idle" : "disconnected",
+        shell_state: event.reason === "session_ended" ? exitedShell(state.shell_state) : state.shell_state,
         error_code: null, reconnect_sequence: event.next_sequence,
         history_loading: event.reason === "session_ended" && state.history_loading,
         resize_with_window: event.reason === "connection_closed" && state.resize_with_window,

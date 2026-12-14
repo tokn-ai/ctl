@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ArchiveBrowser } from "./ArchiveBrowser";
 import type { ArchiveResponse, SessionArchive } from "../../lib/types";
@@ -16,12 +17,198 @@ it("reads local retained output even without any configured or reachable hosts",
   fireEvent.click(await screen.findByRole("button", { name: /old shell/ }));
   expect(screen.getByLabelText("Archived terminal output").textContent).toBe("previous output\nfinal output");
   expect(mocks.request).toHaveBeenCalledExactlyOnceWith({ kind: "list" });
-  expect(screen.getByText(/until deleted/)).toBeTruthy();
-  mocks.request.mockResolvedValue({ kind: "deleted" });
-  fireEvent.click(screen.getByRole("button", { name: "Delete archive" }));
-  await waitFor(() => expect(screen.queryByRole("button", { name: /old shell/ })).toBeNull());
-  expect(mocks.request).toHaveBeenLastCalledWith({ kind: "delete", host_key: "removed-host", session_id: "root" });
+  expect(screen.getByText(/Stored on this device/)).toBeTruthy();
 });
+
+const neighbor = { ...retainedArchive(["other output"]), name: "other shell" };
+
+it("pages through variable-height archive cards without opening them or taking keys from the filter", async () => {
+  const archives = [0, 1, 2, 3].map((index) => ({ ...retainedArchive([]), session_id: String(index) }));
+  mocks.request.mockResolvedValueOnce({ kind: "list", archives });
+  render(<ArchiveBrowser targets={[]} on_close={vi.fn()} />);
+  const filter = await screen.findByRole("searchbox");
+  const user = userEvent.setup();
+  expect(fireEvent.keyDown(filter, { key: "PageDown" })).toBe(true);
+  const list = screen.getByRole("navigation");
+  list.getBoundingClientRect = () => new DOMRect(0, 0, 200, 200);
+  const cards = within(list).getAllByRole("button");
+  const tops = [0, 72, 174, 246];
+  cards.forEach((card, index) => {
+    card.getBoundingClientRect = () => new DOMRect(0, tops[index] - list.scrollTop, 200, 72);
+  });
+  cards[0].focus();
+  await user.keyboard("{PageDown}");
+  expect(document.activeElement).toBe(cards[2]);
+  await user.keyboard("{PageUp}");
+  expect(document.activeElement).toBe(cards[0]);
+  expect(mocks.request).toHaveBeenCalledExactlyOnceWith({ kind: "list" });
+});
+
+async function filterArchives() {
+  const release = { ...retainedArchive([]), name: "Release logs", host_key: "host:ci", archived_at_ms: Date.UTC(2025, 4, 8) };
+  const others = Array.from({ length: 4 }, (_, index) => ({ ...retainedArchive(["hidden text"]), session_id: String(index) }));
+  mocks.request.mockResolvedValueOnce({ kind: "list", archives: [release, ...others] })
+    .mockResolvedValueOnce({ kind: "output", lines: ["preview"], next_offset: null, history_gap: false });
+  const on_close = vi.fn();
+  render(<ArchiveBrowser targets={[{ kind: "ssh", host_id: "ci", host_name: "Build machine", destination: "ci" }]} on_close={on_close} />);
+  const filter = await screen.findByRole<HTMLInputElement>("searchbox");
+  const user = userEvent.setup();
+  await user.type(filter, "2025 BUILD release{ArrowDown}");
+  const cards = document.querySelectorAll(".archive-card-select");
+  expect(cards).toHaveLength(1);
+  expect(document.activeElement).toBe(cards[0]);
+  expect(Array.from(cards[0].querySelectorAll("mark"), (mark) => mark.textContent)).toEqual(["Release", "Build", "2025"]);
+  expect(mocks.request).toHaveBeenCalledExactlyOnceWith({ kind: "list" });
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText("preview")).toBeTruthy();
+  return { filter, on_close, user };
+}
+
+it("filters archive metadata, preserving a matching preview and clearing a hidden deletion target", async () => {
+  const { filter, on_close, user } = await filterArchives();
+  fireEvent.change(filter, { target: { value: "Build" } });
+  expect(screen.getByText("preview")).toBeTruthy();
+  const confirm = () => fireEvent.click(screen.getByRole("button", { name: "Delete archive" }));
+  confirm();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("button", { name: "Delete permanently" })).toBeNull();
+  expect(filter.value).toBe("Build");
+  confirm();
+  fireEvent.change(filter, { target: { value: "hidden text" } });
+  expect(screen.getByText("No matching archives.")).toBeTruthy();
+  expect(screen.queryByText("preview")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
+  await user.click(filter);
+  expect(fireEvent.keyDown(filter, { key: "Escape" })).toBe(false);
+  expect(filter.value).toBe("");
+  expect(document.querySelectorAll(".archive-card-select")).toHaveLength(5);
+  expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
+  expect(on_close).not.toHaveBeenCalled();
+  expect(mocks.request).toHaveBeenCalledTimes(2);
+});
+
+it("locks the filter during deletion and returns focus there after deleting the only match", async () => {
+  const { filter } = await filterArchives();
+  let finish!: (response: ArchiveResponse) => void;
+  mocks.request.mockReturnValueOnce(new Promise<ArchiveResponse>((resolve) => { finish = resolve; }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete archive" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
+  expect(filter.disabled).toBe(true);
+  await act(async () => finish({ kind: "deleted" }));
+  await waitFor(() => expect(document.activeElement).toBe(filter));
+  expect(filter.disabled).toBe(false);
+  expect(screen.getByText("No matching archives.")).toBeTruthy();
+  fireEvent.change(filter, { target: { value: "" } });
+  expect(document.querySelectorAll(".archive-card-select")).toHaveLength(4);
+});
+
+async function confirmDeletion(...others: SessionArchive[]) {
+  const archive = { ...retainedArchive(["retained output"]), host_key: "removed-host", archived_at_ms: Date.UTC(2025, 3, 2, 12, 34) };
+  archive.terminals.push({ terminal_id: "second", reason: "Closed", lines: ["second output"] });
+  const on_close = vi.fn();
+  mocks.request.mockResolvedValueOnce({ kind: "list", archives: [archive, ...others] });
+  render(<ArchiveBrowser targets={[]} on_close={on_close} />);
+  fireEvent.click(await screen.findByRole("button", { name: /retained shell/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete archive" }));
+  const cancel = screen.getByRole("button", { name: "Cancel" });
+  const group = cancel.closest<HTMLElement>('.archive-confirm[role="group"]')!;
+  const remove = within(group).getByRole("button", { name: "Delete permanently" });
+  expect(within(group).getAllByRole("button", { description: /retained shell.*removed-host.*2 panes.*cannot be undone/ })).toHaveLength(2);
+  expect(screen.getByLabelText("Archived terminal output").tabIndex).toBe(0);
+  await waitFor(() => expect(document.activeElement).toBe(cancel));
+  expect(mocks.request).toHaveBeenCalledExactlyOnceWith({ kind: "list" });
+  return { archive, group, remove, on_close };
+}
+
+it("identifies the entire archive and restores focus when Escape or Cancel dismisses the prompt", async () => {
+  const { archive, group, on_close } = await confirmDeletion();
+  for (const detail of [archive.name, archive.host_key, new Date(archive.archived_at_ms).toLocaleString("en"), "2 panes"]) {
+    expect(group.textContent).toContain(detail);
+  }
+  expect(group.textContent).toMatch(/cannot be undone|can[’']t be undone/i);
+  const escape = new Event("cancel", { cancelable: true });
+  fireEvent(screen.getByRole("dialog"), escape);
+  expect(escape.defaultPrevented).toBe(true);
+  expect(on_close).not.toHaveBeenCalled();
+  const trigger = () => screen.getByRole("button", { name: "Delete archive" });
+  await waitFor(() => expect(document.activeElement).toBe(trigger()));
+  fireEvent.click(trigger());
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(document.activeElement).toBe(trigger()));
+  expect(screen.getByLabelText("Archived terminal output").textContent).toBe("retained output");
+  expect(mocks.request).toHaveBeenCalledOnce();
+});
+
+it("cancels confirmation when another archive is selected", async () => {
+  await confirmDeletion(neighbor);
+  fireEvent.click(screen.getByRole("button", { name: /other shell/ }));
+  expect(screen.queryByRole("button", { name: "Delete permanently" })).toBeNull();
+  expect(screen.getByLabelText("Archived terminal output").textContent).toBe("other output");
+  expect(mocks.request).toHaveBeenCalledOnce();
+});
+
+it("locks selection during deletion and focuses the neighboring archive without selecting it", async () => {
+  const { remove, on_close } = await confirmDeletion(neighbor);
+  let finish!: (response: ArchiveResponse) => void;
+  mocks.request.mockReturnValueOnce(new Promise<ArchiveResponse>((resolve) => { finish = resolve; }));
+  const other = screen.getByRole<HTMLButtonElement>("button", { name: /other shell/ });
+  fireEvent.click(remove);
+  const deleting = screen.getByRole<HTMLButtonElement>("button", { name: "Deleting…" });
+  expect(deleting.disabled).toBe(true);
+  expect(screen.getByRole("status").textContent).toBe("Deleting…");
+  expect(document.activeElement?.matches(".archive-confirm")).toBe(true);
+  expect(fireEvent.keyDown(document.activeElement!, { key: "Escape" })).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  expect(on_close).not.toHaveBeenCalled();
+  expect(other.disabled).toBe(true);
+  fireEvent.click(other);
+  fireEvent.click(deleting);
+  expect(mocks.request).toHaveBeenCalledTimes(2);
+  expect(mocks.request).toHaveBeenLastCalledWith({ kind: "delete", host_key: "removed-host", session_id: "root" });
+  expect(screen.getByLabelText("Archived terminal output").textContent).toBe("retained output");
+  await act(async () => finish({ kind: "deleted" }));
+  await waitFor(() => expect(document.activeElement).toBe(other));
+  expect(screen.queryByRole("button", { name: /retained shell/ })).toBeNull();
+  expect(screen.getByLabelText("Archived terminal output").textContent).toBe("Select an archived session.");
+});
+
+it.each(["storage error", "unexpected response"])("allows retry after deletion fails with %s", async (failure) => {
+  const { remove } = await confirmDeletion();
+  if (failure === "storage error") mocks.request.mockRejectedValueOnce(new Error("Storage unavailable"));
+  else mocks.request.mockResolvedValueOnce({ kind: "saved" });
+  act(() => remove.focus());
+  fireEvent.click(remove);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toMatch(failure === "storage error" ? /Storage unavailable/ : /unexpected/i);
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" })));
+  expect(screen.getByLabelText("Archived terminal output").textContent).toBe("retained output");
+  mocks.request.mockResolvedValueOnce({ kind: "deleted" });
+  fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" })));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText("No retained archives on this device.")).toBeTruthy();
+});
+
+it("keeps a late read from another pane out of a retried preview", async () => {
+  const archive = retainedArchive([]);
+  archive.terminals.push({ terminal_id: "tests", reason: "Closed", lines: [] });
+  let finish!: (response: ArchiveResponse) => void;
+  mocks.request.mockResolvedValueOnce({ kind: "list", archives: [archive] })
+    .mockReturnValueOnce(new Promise<ArchiveResponse>((resolve) => { finish = resolve; }))
+    .mockRejectedValueOnce(new Error("Read failed"))
+    .mockResolvedValueOnce({ kind: "output", lines: ["tests passed"], next_offset: null, history_gap: false });
+  render(<ArchiveBrowser targets={[]} on_close={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: /retained shell/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Pane 2/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("tests passed")).toBeTruthy();
+  await act(async () => finish({ kind: "output", lines: ["old"], next_offset: null, history_gap: true }));
+  expect(screen.getByLabelText("Archived terminal output").textContent).toBe("tests passed");
+  expect(screen.queryByText(/Earlier output is unavailable/)).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("shows local storage failures without pretending the inventory is empty", async () => {
   mocks.request.mockRejectedValue(new Error("Storage unavailable"));
   render(<ArchiveBrowser targets={[]} on_close={vi.fn()} />);

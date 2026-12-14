@@ -1,24 +1,532 @@
-.terminal-tabs .terminal-tab {
+.terminal-tabs {
+  container: tab-bar / inline-size;
+  display: flex;
+  min-width: 0;
+  height: var(--workspace-header-height);
+  padding: 4px 8px;
+  gap: 4px;
+  flex-shrink: 0;
+  align-items: stretch;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.terminal-tab-viewport,
+.terminal-tab-list {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.terminal-tab-viewport {
+  container-type: inline-size;
+}
+
+.terminal-tab-list {
+  gap: var(--tab-gap);
+  overflow-x: auto;
+  /* The scroll buttons expose overflow. A native overlay scrollbar would
+     intercept clicks on the lower line of each tab just after scrolling. */
+  scrollbar-width: none;
+}
+
+.terminal-tab-list::-webkit-scrollbar {
+  display: none;
+}
+
+.terminal-tab-list[data-overflow]:not([data-dragging]) {
+  scroll-snap-type: x mandatory;
+}
+
+.terminal-tab-scroll {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding-inline-start: 3px;
+}
+
+.terminal-tab-scroll button {
   position: relative;
+  width: 24px;
+  height: 30px;
+  border-radius: 4px;
 }
 
-.terminal-tabs .terminal-tab::before {
+.terminal-tab-scroll button:first-child svg {
+  transform: rotate(180deg);
+}
+
+.terminal-tab-scroll button[data-active-offscreen] {
+  color: var(--accent-strong);
+  background: var(--selection);
+  box-shadow: inset 0 -2px var(--accent-strong);
+}
+
+.terminal-tab {
+  --tab-close-width: 25px;
+  container: tab-content / inline-size;
+  position: relative;
+  display: flex;
+  /* A command changing in one tab must not move the other tabs' close buttons. */
+  flex: 0 1 248px;
+  min-width: min(100%, var(--tab-min-width));
+  max-width: min(248px, 100%);
+  align-items: stretch;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--surface-1);
+}
+
+.terminal-tab.active {
+  color: var(--text);
+  background: var(--selection);
+}
+
+/* Mark the menu's owner without implying it has become the active tab. */
+.terminal-tab:not(.active):has(> .terminal-tab-select[aria-expanded="true"]) {
+  color: var(--text);
+  background: var(--surface-2);
+  box-shadow: inset 0 -2px var(--muted);
+}
+
+@media (forced-colors: active) {
+  .terminal-tab.active { border-color: Highlight; }
+}
+
+.terminal-tab-scroll button[data-unseen-output]::before,
+.terminal-tab[data-unseen-output]::before {
   position: absolute;
-  top: 0;
-  right: 8px;
-  left: 8px;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--host-color);
-  content: "";
+  z-index: 1;
   pointer-events: none;
+  border: 3px solid var(--accent-strong);
+  border-radius: 50%;
+  content: "";
 }
 
-.terminal-tabs .terminal-tab.active {
+.terminal-tab[data-unseen-output]::before {
+  inset-block-start: 8px;
+  inset-inline-end: calc(var(--tab-close-width) - 4px);
+}
+
+.terminal-tab-scroll button[data-unseen-output]::before {
+  inset-block-start: 2px;
+  inset-inline-end: 2px;
+}
+
+.terminal-tab-list[data-dragging] .terminal-tab-select {
+  cursor: grabbing;
+}
+
+.terminal-tab[data-dragging] {
+  opacity: 0.65;
+}
+
+.terminal-tab[data-drop-placement]::after {
+  position: absolute;
+  z-index: 1;
+  inset-block: 3px;
+  width: 3px;
+  pointer-events: none;
+  border-radius: 2px;
+  background: var(--accent-strong);
+  content: "";
+}
+
+.terminal-tab[data-drop-placement="before"]::after { inset-inline-start: 0; }
+.terminal-tab[data-drop-placement="after"]::after { inset-inline-end: 0; }
+
+.terminal-tab-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.terminal-tab-select {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 7px;
+  padding: 0 4px 0 8px;
+  overflow: hidden;
+  color: inherit;
+  border: 0;
+  border-radius: 4px 0 0 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.terminal-tab-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  text-align: start;
+}
+
+.terminal-tab-title,
+.terminal-tab-detail {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.terminal-tab-title {
+  font-size: 12px;
+  line-height: 14px;
+}
+
+.terminal-tab.active .terminal-tab-title {
+  font-weight: 600;
+}
+
+.terminal-tab-pin {
+  color: var(--accent-strong);
+  stroke-width: 2;
+}
+
+.terminal-tab-detail {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 13px;
+}
+
+.terminal-tab-host,
+.terminal-tab-name,
+.terminal-tab-command {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.terminal-tab-host {
+  color: var(--host-color);
+  opacity: 0.86;
+}
+
+.terminal-tab-status {
+  flex-shrink: 0;
+}
+
+.tab-status-short {
+  display: none;
+}
+
+[data-attachment-status="connecting"] .terminal-tab-status,
+[data-attachment-status="reconnecting"] .terminal-tab-status {
+  color: var(--warning);
+}
+
+[data-attachment-status="missing"] .terminal-tab-status,
+[data-attachment-status="error"] .terminal-tab-status {
+  color: var(--danger);
+}
+
+.terminal-tab-path {
+  /* Keep both ends readable and give unused space to the longer label. */
+  flex: 1 0 44%;
+  max-width: max-content;
+}
+
+.terminal-tab-status ~ .terminal-tab-path {
+  flex-basis: 32%;
+}
+
+/* Use the space left by scroll controls for whole tabs. Include the final
+   gutter in the division, then take it off each tab. */
+.terminal-tab-list[data-overflow] .terminal-tab {
+  flex: 0 0 calc((100% + var(--tab-gap)) / var(--tabs-in-view) - var(--tab-gap));
+  min-width: 0;
+  max-width: none;
+  scroll-snap-align: start;
+}
+
+/* Let the host and status use the space under the icon before short names
+   start clipping. Leave the close button and shortcut target intact. */
+@container tab-content (width < 166px) {
+  .terminal-tab-select {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    align-content: center;
+    gap: 0 4px;
+    padding-inline: 5px 2px;
+  }
+
+  .terminal-tab-copy {
+    display: contents;
+  }
+
+  .terminal-tab-detail {
+    grid-column: 1 / -1;
+    gap: 2px;
+  }
+}
+
+/* A live tab has room for the folder even when the command no longer fits.
+   Saved tabs need the second line for their host and attachment state. */
+@container tab-content (width < 202px) {
+  /* Reserve room for a recognizable host suffix while keeping the state
+     readable even at the minimum width of a pair of tabs. */
+  .terminal-tab-status {
+    max-width: 65%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tab-status-short {
+    display: inline;
+  }
+
+  .tab-status-full,
+  .terminal-tab-name ~ .terminal-tab-separator,
+  .terminal-tab-name ~ .terminal-tab-command,
+  .terminal-tab-status ~ * {
+    display: none;
+  }
+}
+
+@container tab-content (width < 112px) {
+  .terminal-tab-path-separator,
+  .terminal-tab-path {
+    display: none;
+  }
+}
+
+.terminal-tab-separator {
+  color: var(--muted);
+}
+
+.terminal-tab-scroll button,
+.terminal-tab-close,
+.terminal-tab-new {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: var(--muted);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.terminal-tab-zoom {
+  color: var(--accent-strong);
+}
+
+.terminal-tab-symbol {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+
+.terminal-tab-symbol:has(.terminal-tab-shortcut) > :first-child {
+  visibility: hidden;
+}
+
+.terminal-tab-shortcut {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.terminal-tab.active .terminal-tab-shortcut {
+  color: var(--surface-0);
+  background: var(--accent-strong);
   box-shadow: none;
 }
 
-.terminal-tabs .terminal-tab .tab-icon {
-  flex-shrink: 0;
-  color: inherit;
+.terminal-tab-close {
+  width: var(--tab-close-width);
+  flex: 0 0 var(--tab-close-width);
+  border-radius: 0 4px 4px 0;
+}
+
+/* Keep tab positions fixed while lending the close button's space to the
+   title. The whole resting tab selects it, including the trailing edge. */
+@media (hover: hover) and (pointer: fine) {
+  .terminal-tab:not(.active, :hover, :focus-within, :has(> .terminal-tab-select[aria-expanded="true"])) {
+    & > .terminal-tab-close {
+      position: absolute;
+      inset-block: 0;
+      inset-inline-end: 0;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    & > .terminal-tab-select {
+      padding-inline-end: 8px;
+      border-radius: 4px;
+    }
+
+    &[data-unseen-output]::before { inset-inline-end: 8px; }
+    &[data-unseen-output] > .terminal-tab-select { padding-inline-end: 19px; }
+  }
+}
+
+.terminal-tab-new {
+  width: 34px;
+  flex: 0 0 34px;
+  border-radius: 4px;
+  font-size: 17px;
+}
+
+/* Two regular tabs, their gap, both arrows and the full toolbar need 510px.
+   Trim the four 34px buttons before shortening the neighboring title. */
+@container tab-bar (width < 510px) {
+  .terminal-tab-new {
+    flex-basis: 28px;
+    width: 28px;
+  }
+}
+
+.terminal-tabs .terminal-tab-launch-menu {
+  width: min(292px, calc(100vw - 16px));
+  gap: 2px;
+  padding: 5px;
+}
+
+.terminal-tab-launch-menu .terminal-tab-launch-item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 9px;
+  min-height: 34px;
+  width: 100%;
+  text-align: start;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.terminal-tab-launch-menu .terminal-tab-launch-item:enabled:is(:hover, :focus) {
+  background: var(--surface-3);
+  box-shadow: none;
+}
+
+.terminal-tab-history-title {
+  margin: 3px 6px 0;
+  padding: 9px 4px 4px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.terminal-tab-history {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: 320px;
+}
+
+.terminal-tab-launch-item:has(small) > svg {
+  grid-row: 1 / 3;
+}
+
+.terminal-tab-history-name,
+.terminal-tab-history small > span:first-child {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.terminal-tab-history-name svg {
+  margin-right: 5px;
+  vertical-align: -2px;
+}
+
+.terminal-tab-history .terminal-tab-launch-item small {
+  display: flex;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.terminal-tab-history small > span:first-child:not(:last-child) {
+  flex: none;
+  max-width: 50%;
+}
+
+.terminal-tab-launch-item :is(svg, kbd, small) {
+  color: var(--muted);
+}
+
+.terminal-tab-launch-item kbd {
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.terminal-tab-launch-item small {
+  grid-column: 2 / -1;
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.terminal-tab-scroll button[aria-disabled="true"] {
+  color: color-mix(in srgb, var(--muted) 45%, transparent);
+  cursor: default;
+}
+
+.terminal-tabs button:hover:not(:disabled, [aria-disabled="true"]) {
+  color: var(--text);
+  background: #ffffff0d;
+}
+
+.terminal-tabs button:focus-visible {
+  outline-color: var(--muted);
+  outline-offset: -2px;
+}
+
+.terminal-tab-create {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  border-radius: 5px;
+}
+
+.terminal-tab-create:is(:hover, :focus-within) {
+  background: var(--surface-2);
+}
+
+.terminal-tab-create .terminal-tab-launch {
+  position: relative;
+  width: 24px;
+  flex-basis: 24px;
+}
+
+.terminal-tab-launch::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  height: 14px;
+  border-left: 1px solid var(--border);
+}
+
+.terminal-tab-launch[aria-expanded="true"] {
+  color: var(--text);
+  background: var(--surface-3);
 }

@@ -54,6 +54,10 @@ function setup(overrides: Partial<Parameters<typeof ConnectHostFlow>[0]> = {}) {
   return { ...view, props, onClose, onConnected, user: userEvent.setup() };
 }
 
+function methodFilter() {
+  return screen.getByRole("combobox", { name: "Filter connection methods" });
+}
+
 async function installAndReconnect(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "Update" }));
   await user.click(await screen.findByRole("button", { name: "Done" }));
@@ -71,10 +75,14 @@ describe("connection method selection", () => {
     expect(onConnected).toHaveBeenCalledExactlyOnceWith(hostTarget(onlyHost, []));
   });
 
-  it("focuses the preferred method even when the last used route was different", async () => {
+  it("selects the preferred method first even when the last used route was different", async () => {
     const { user, onClose } = setup();
     expect(probeSshHost).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(screen.getByRole("option", { name: /Office.*Preferred/ }));
+    const preferred = screen.getByRole("option", { name: /Office/, selected: true });
+    expect(screen.getAllByRole("option")[0]).toBe(preferred);
+    expect(preferred.textContent).toContain("Preferred");
+    expect(document.activeElement).toBe(methodFilter());
+    expect(methodFilter().getAttribute("aria-activedescendant")).toBe(preferred.id);
     await user.keyboard("{Enter}");
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(probeSshHost).toHaveBeenCalledExactlyOnceWith(hostTarget(host, []), expect.any(String), expect.any(Function));
@@ -87,6 +95,80 @@ describe("connection method selection", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(probeSshHost).toHaveBeenCalledExactlyOnceWith(target, expect.any(String), expect.any(Function));
     expect(host).toEqual(before);
+  });
+
+  it("moves the selection with arrows and connects the highlighted method on Enter", async () => {
+    const { user, onClose } = setup();
+    await user.keyboard("{ArrowDown}");
+    const alternate = screen.getByRole("option", { name: /Home/, selected: true });
+    expect(document.activeElement).toBe(methodFilter());
+    expect(methodFilter().getAttribute("aria-activedescendant")).toBe(alternate.id);
+    expect(probeSshHost).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(probeSshHost).toHaveBeenCalledExactlyOnceWith(target, expect.any(String), expect.any(Function));
+  });
+
+  it("filters by method name and endpoint together before connecting the matching route", async () => {
+    const { user, onClose } = setup();
+    await user.type(methodFilter(), "0.2 HoMe");
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByRole("option", { name: /Home/, selected: true })).toBeTruthy();
+    expect(probeSshHost).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(probeSshHost).toHaveBeenCalledExactlyOnceWith(target, expect.any(String), expect.any(Function));
+  });
+
+  it("matches the resolved gateway label without displaying its endpoint", async () => {
+    const [home, office] = host.connection_methods;
+    const { user } = setup({
+      host: { ...host, connection_methods: [
+        home,
+        { ...office, target: { ...office.target, gateway_route: [{ gateway_id: "edge", mode: "automatic" }] } },
+      ] },
+      gateways: [{ gateway_id: "edge", name: "North edge", destination: "private-hop.invalid" }],
+    });
+    await user.type(methodFilter(), "North Office");
+    const option = screen.getByRole("option", { name: /Office.*Via North edge/, selected: true });
+    expect(option.outerHTML).not.toContain("private-hop.invalid");
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(probeSshHost).not.toHaveBeenCalled();
+  });
+
+  it("shows only the requested terms when matching a hidden SSH alias", async () => {
+    const [home, office] = host.connection_methods;
+    const { user } = setup({ host: { ...host, connection_methods: [
+      { ...home, ssh_config_alias: "private-vector-route" }, office,
+    ] } });
+    await user.type(methodFilter(), "VeCtor");
+    const match = screen.getByRole("option", { name: /Home/, selected: true });
+    expect(match.textContent).toContain("VeCtor");
+    expect(match.outerHTML).not.toMatch(/private|vector-route/i);
+    expect(screen.queryByRole("option", { name: /Office/ })).toBeNull();
+    expect(probeSshHost).not.toHaveBeenCalled();
+  });
+
+  it("skips the preferred method when its gateway cannot be resolved", async () => {
+    const [home, office] = host.connection_methods;
+    const { user, onClose } = setup({ host: { ...host, connection_methods: [
+      home,
+      { ...office, target: { ...office.target, gateway_route: [{ gateway_id: "removed", mode: "automatic" }] } },
+    ] } });
+    const disabled = screen.getByRole("option", { name: /Office/ });
+    expect(disabled).toHaveProperty("disabled", true);
+    expect(disabled.textContent).toContain("Unavailable");
+    expect(screen.getByRole("option", { name: /Home/, selected: true })).toBeTruthy();
+    const search = methodFilter();
+    await user.type(search, "Office");
+    expect(search.hasAttribute("aria-activedescendant")).toBe(false);
+    await user.keyboard("{ArrowDown}{Enter}");
+    await user.click(screen.getByRole("option", { name: /Office/ }));
+    expect(probeSshHost).not.toHaveBeenCalled();
+    await user.clear(search);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(probeSshHost).toHaveBeenCalledExactlyOnceWith(target, expect.any(String), expect.any(Function));
   });
 
   it("uses an explicitly selected method without showing another picker", async () => {
@@ -125,6 +207,43 @@ describe("connection method selection", () => {
     expect(screen.queryByRole("option", { name: /Office/ })).toBeNull();
     await user.keyboard("{Enter}");
     expect(probeSshHost).not.toHaveBeenCalled();
+  });
+
+  it.each(["edit", "arrow", "click"])("requires a fresh choice by %s when only a different method remains", async (action) => {
+    const { rerender, props, user, onClose } = setup();
+    const remaining = { ...host, preferred_method_id: "home", connection_methods: [host.connection_methods[0]] };
+    rerender(<StrictMode><ConnectHostFlow {...props} host={remaining} /></StrictMode>);
+    expect(methodFilter().hasAttribute("aria-activedescendant")).toBe(false);
+    await user.keyboard("{Enter}");
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    if (action === "click") await user.click(screen.getByRole("option", { name: /Home/ }));
+    else await user.keyboard(action === "edit" ? "Ho{Enter}" : "{ArrowDown}{Enter}");
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(probeSshHost).toHaveBeenCalledExactlyOnceWith(target, expect.any(String), expect.any(Function));
+  });
+
+  it("waits for a new choice when the selected method becomes unavailable", async () => {
+    const [home, office] = host.connection_methods;
+    const { rerender, props, user } = setup();
+    const updated = { ...host, connection_methods: [
+      home, { ...office, target: { ...office.target, unavailable: "Offline" } },
+    ] };
+    rerender(<StrictMode><ConnectHostFlow {...props} host={updated} /></StrictMode>);
+    expect(methodFilter().hasAttribute("aria-activedescendant")).toBe(false);
+    await user.keyboard("{Enter}");
+    expect(probeSshHost).not.toHaveBeenCalled();
+    await user.keyboard("{ArrowUp}");
+    expect(screen.getByRole("option", { name: /Home/, selected: true })).toBeTruthy();
+  });
+
+  it("does not fall back to the previous target when the host disappears during selection", async () => {
+    const { rerender, props, user, onConnected } = setup();
+    await user.type(methodFilter(), "Office");
+    rerender(<StrictMode><ConnectHostFlow {...props} host={undefined} /></StrictMode>);
+    await user.keyboard("{Enter}");
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(onConnected).not.toHaveBeenCalled();
   });
 
   it("answers authentication and can cancel without accepting a late success", async () => {
@@ -167,10 +286,80 @@ describe("connection method selection", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Connection refused");
     expect(screen.queryByRole("option", { name: /Office/ })).toBeNull();
     expect(screen.queryByRole("option", { name: /Update remote components/ })).toBeNull();
-    await user.click(screen.getByRole("option", { name: "Connect" }));
+    await user.click(screen.getByRole("option", { name: "Retry" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(probeSshHost).toHaveBeenCalledTimes(2);
     expect(vi.mocked(probeSshHost).mock.calls.map(([candidate]) => candidate)).toEqual([target, target]);
+  });
+
+  async function failChosenMethod() {
+    vi.mocked(probeSshHost).mockRejectedValueOnce(new Error("Connection refused"));
+    const flow = setup();
+    await flow.user.type(methodFilter(), "DiReCt");
+    await flow.user.click(screen.getByRole("option", { name: /Home/ }));
+    await screen.findByRole("alert");
+    return flow;
+  }
+
+  it("identifies the failed method and restores the search before connecting a different route", async () => {
+    const { user, onConnected, onClose } = await failChosenMethod();
+    const description = screen.getByRole("dialog").querySelector(".quick-input-description");
+    expect(description?.textContent).toContain("Home");
+    expect(description?.textContent).toContain(target.hostname);
+    await user.click(screen.getByRole("option", { name: /Choose another method/ }));
+    const search = methodFilter();
+    expect(document.activeElement).toBe(search);
+    expect(search).toHaveProperty("value", "DiReCt");
+    const selected = screen.getByRole("option", { name: /Home/, selected: true });
+    expect(search.getAttribute("aria-activedescendant")).toBe(selected.id);
+    expect(probeSshHost).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(host.preferred_method_id).toBe("office");
+    await user.keyboard("{ArrowUp}{Enter}");
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    const office = hostTarget(host, [], "office");
+    expect(vi.mocked(probeSshHost).mock.calls.map(([candidate]) => candidate)).toEqual([target, office]);
+    expect(onConnected).toHaveBeenCalledExactlyOnceWith(office);
+    expect(host.preferred_method_id).toBe("office");
+  });
+
+  it.each(["pinned", "automatic"])("does not offer method switching after a failed %s connection", async (choice) => {
+    vi.mocked(probeSshHost).mockRejectedValueOnce(new Error("Connection refused"));
+    const { rerender, props } = setup(choice === "pinned"
+      ? { selected_method_id: "office" }
+      : { host: { ...host, connection_methods: [host.connection_methods[1]] } });
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("option", { name: /Choose another method/ })).toBeNull();
+    rerender(<StrictMode><ConnectHostFlow {...props} host={host} /></StrictMode>);
+    expect(screen.getByRole("option", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /Choose another method/ })).toBeNull();
+    expect(probeSshHost).toHaveBeenCalledOnce();
+  });
+
+  it("requires a new choice when the failed method disappears before returning to the picker", async () => {
+    const { user, rerender, props, onClose } = await failChosenMethod();
+    const remaining = { ...host, connection_methods: [host.connection_methods[1]] };
+    rerender(<StrictMode><ConnectHostFlow {...props} host={remaining} /></StrictMode>);
+    await user.click(screen.getByRole("option", { name: /Choose another method/ }));
+    expect(methodFilter()).toHaveProperty("value", "DiReCt");
+    expect(methodFilter().hasAttribute("aria-activedescendant")).toBe(false);
+    expect(screen.getByRole("option", { name: /Office/, selected: false })).toBeTruthy();
+    await user.keyboard("{Enter}");
+    expect(probeSshHost).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("does not retry when an interrupted route reappears during a refresh", async () => {
+    const { user, rerender, props } = await failChosenMethod();
+    const remaining = { ...host, connection_methods: [host.connection_methods[1]] };
+    rerender(<StrictMode><ConnectHostFlow {...props} host={remaining} /></StrictMode>);
+    expect(screen.getByRole("dialog", { name: "Connection unavailable" })).toBeTruthy();
+    rerender(<StrictMode><ConnectHostFlow {...props} host={host} /></StrictMode>);
+    await act(async () => { await Promise.resolve(); });
+    expect(probeSshHost).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("option", { name: "Choose another method" }));
+    expect(screen.getByRole("option", { name: /Home/, selected: true })).toBeTruthy();
+    expect(probeSshHost).toHaveBeenCalledOnce();
   });
 
   it("preserves the exact running route for an explicit remote component update", async () => {
@@ -216,7 +405,7 @@ describe("connection method selection", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(onConnected).not.toHaveBeenCalled();
     vi.mocked(probeSshHost).mockResolvedValue(remoteInfo);
-    await user.click(screen.getByRole("option", { name: "Connect" }));
+    await user.click(screen.getByRole("option", { name: "Retry" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(onConnected).toHaveBeenCalledExactlyOnceWith(target);
   });

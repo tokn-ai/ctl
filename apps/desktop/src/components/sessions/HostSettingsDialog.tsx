@@ -1,3 +1,4 @@
+import { methodEndpoint, methodRoute } from "../../features/targets/methodDetails";
 import { localizedErrorText } from "../../lib/errors";
 import { type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
@@ -21,7 +22,7 @@ interface Props {
 }
 
 export function HostSettingsDialog({ host, vpn_connections = [], onSave, onAddMethod, onEditMethod, onConnect, on_update_components, on_remove, onClose }: Props) {
-  const { t, formatText } = useLocale();
+  const { t, locale, formatText } = useLocale();
   const [draft, setDraft] = useState<WorkspaceHost>(() => ({
     ...host,
     connection_methods: host.connection_methods.map((method) => ({ ...method })),
@@ -119,11 +120,10 @@ export function HostSettingsDialog({ host, vpn_connections = [], onSave, onAddMe
         <div className="host-method-list">
           {draft.connection_methods.map((method) => {
             const preferred = method.method_id === draft.preferred_method_id;
-            const steps = method.target.gateway_route?.length ?? 0;
             const vpn = vpn_connections.find((connection) => connection.connection_id === method.target.vpn_connection_id);
             const route = method.target.vpn_connection_id
               ? t("host_settings.vpn", { vpn: vpn?.name ?? t("host_settings.unavailable_vpn") })
-              : steps ? t("host_settings.steps", { count: steps }) : t("host_settings.direct");
+              : methodRoute(method.target, locale);
             return (
               <section className="host-method" key={method.method_id} aria-label={method.name}>
                 <div className="host-method-heading">
@@ -144,7 +144,7 @@ export function HostSettingsDialog({ host, vpn_connections = [], onSave, onAddMe
                   </label>
                   {preferred ? <span className="host-method-preferred"><Icon name="check" size={12} /> {t("host_settings.preferred")}</span> : null}
                 </div>
-                <p className="host-method-endpoint">{endpoint(method)} · {route}</p>
+                <p className="host-method-endpoint">{methodEndpoint(method)} · {route}</p>
                 {method.target.unavailable ? <p className="quick-input-error" role="status">{method.target.unavailable}</p> : null}
                 <div className="host-method-actions">
                   <button type="button" disabled={saving || dirty || unavailable || Boolean(method.target.unavailable)} onClick={() => onConnect(method)}>{t("host_settings.connect_using")}</button>
@@ -190,11 +190,4 @@ export function HostSettingsDialog({ host, vpn_connections = [], onSave, onAddMe
 function validName(value: string): boolean {
   const name = value.trim();
   return name.length > 0 && name.length <= 4096 && !/[\x00-\x1f\x7f-\x9f]/u.test(value);
-}
-
-function endpoint(method: WorkspaceConnectionMethod): string {
-  const target = method.target;
-  const hostname = target.hostname ?? target.destination;
-  const address = hostname.includes(":") ? `[${hostname}]` : hostname;
-  return `${target.user ? `${target.user}@` : ""}${address}${target.port ? `:${target.port}` : ""}`;
 }

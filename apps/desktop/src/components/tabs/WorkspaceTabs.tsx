@@ -1,0 +1,94 @@
+import { useMemo, type ComponentProps } from "react";
+import { COMMAND_IDS } from "../../features/commands/commandIds";
+import { WorkspaceTabActions, type WorkspaceTabActionsProps } from "./WorkspaceTabActions";
+import { useLocale } from "../../features/i18n/LocaleContext";
+import { sessionKey } from "../../features/targets/targets";
+import { managedTaskFor, taskState } from "../../features/tasks/taskModel";
+import { workspaceTabKey } from "../../features/workspace/workspaceModel";
+import type { ManagedTask, TaskTab, WorkspaceHost } from "../../lib/types";
+import { Icon } from "../ui/Icon";
+import { preserveTerminalFocus } from "../ui/controlFocus";
+import { TerminalTabs } from "./TerminalTabs";
+
+interface WorkspaceTabsProps extends Pick<ComponentProps<typeof TerminalTabs>,
+  "tabs" | "tab_order" | "host_colors" | "shellStates" | "session_layouts" | "activeSessionKey" | "attachment_states"
+  | "on_browse" | "on_reorder" | "pinned_tab_keys" | "on_toggle_pin" | "zoomed_session_keys" | "launch_source" | "can_rename"
+  | "get_recently_closed" | "folder_actions" | "on_resume" | "on_close_group" | "closing_tab_keys"
+>, WorkspaceTabActionsProps {
+  hosts: readonly WorkspaceHost[];
+  task_tabs: readonly TaskTab[];
+  tasks: readonly ManagedTask[];
+  sidebar_visible: boolean;
+  sidebar_shortcut_label?: string;
+  on_toggle_sidebar(): void;
+  on_open_task(tab: TaskTab): void;
+  on_close_task(key: string): void;
+}
+
+export function WorkspaceTabs({
+  hosts,
+  task_tabs,
+  tasks,
+  sidebar_visible,
+  sidebar_shortcut_label,
+  palette_shortcut_label,
+  switch_tab_shortcut_label,
+  can_switch_tab,
+  on_toggle_sidebar,
+  on_open_task,
+  on_close_task,
+  execute_command,
+  ...terminal_tabs
+}: WorkspaceTabsProps) {
+  const { t } = useLocale();
+  const sidebar_label = sidebar_visible ? t("shell.hide_sidebar") : t("shell.show_sidebar");
+  const extra_tabs = useMemo(() => task_tabs.map((tab) => {
+    const task = managedTaskFor(tasks, tab);
+    return {
+      tab_key: workspaceTabKey(tab),
+      title: task?.definition.name ?? t("shell.saved_task"),
+      host: tab.host_id === "local"
+        ? t("shell.local")
+        : hosts.find((host) => host.host_id === tab.host_id)?.name ?? tab.host_id,
+      host_id: tab.host_id,
+      status: task ? taskState(task) : "unknown" as const,
+    };
+  }), [task_tabs, tasks, hosts, t]);
+
+  return <TerminalTabs
+    {...terminal_tabs}
+    leading_actions={(
+      <button
+        type="button"
+        id="workspace-sidebar-toggle"
+        className="terminal-tab-new"
+        aria-label={sidebar_label}
+        title={sidebar_shortcut_label
+          ? t("tabs.switcher_shortcut", { title: sidebar_label, shortcut: sidebar_shortcut_label })
+          : sidebar_label}
+        aria-expanded={sidebar_visible}
+        aria-controls="workspace-sidebar"
+        onMouseDown={preserveTerminalFocus}
+        onClick={on_toggle_sidebar}
+      >
+        <Icon name="panel_left" />
+      </button>
+    )}
+    trailing_actions={<WorkspaceTabActions
+      palette_shortcut_label={palette_shortcut_label}
+      switch_tab_shortcut_label={switch_tab_shortcut_label}
+      can_switch_tab={can_switch_tab}
+      unseen_output_keys={terminal_tabs.unseen_output_keys}
+      execute_command={execute_command}
+    />}
+    extra_tabs={extra_tabs}
+    on_select_extra={(key) => {
+      const tab = task_tabs.find((item) => workspaceTabKey(item) === key);
+      if (tab) on_open_task(tab);
+    }}
+    on_close_extra={on_close_task}
+    onSelect={(session) => execute_command(COMMAND_IDS.selectSession, { session_key: sessionKey(session) })}
+    onClose={(session) => execute_command(COMMAND_IDS.disconnect, { session_key: sessionKey(session) })}
+    on_rename={(session) => execute_command(COMMAND_IDS.renameSession, { session_key: sessionKey(session) })}
+  />;
+}

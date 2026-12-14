@@ -570,12 +570,7 @@ impl SessionManager {
     if registry.sessions[&root_id].name == name {
       return Ok(registry.terminals[&terminal_ids[0]].info());
     }
-    if registry.pending_names.contains(&name)
-      || registry
-        .sessions
-        .values()
-        .any(|session| session.id != root_id && session.name == name)
-    {
+    if registry.name_in_use(&name) {
       return Err(SessionManagerError::AlreadyExists { name });
     }
     let root = registry.sessions.get_mut(&root_id).expect("validated root");

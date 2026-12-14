@@ -1,0 +1,343 @@
+.workspace-start {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  padding: clamp(16px, 4vw, 40px);
+  color: var(--text);
+  background: var(--surface-0);
+}
+
+.workspace-start-content {
+  width: min(100%, 400px);
+  margin: auto;
+}
+
+.saved-session .workspace-start-content {
+  width: min(100%, 440px);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.saved-session dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px 20px;
+  margin: 20px 0 0;
+  line-height: 1.5;
+  font-size: 13px;
+}
+
+.saved-session dt {
+  color: var(--muted);
+}
+
+.saved-session [role="status"] {
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.saved-session dd {
+  margin: 0;
+}
+
+.saved-session-connected {
+  color: var(--success);
+}
+
+.saved-session dd [dir="ltr"] {
+  font-family: var(--font-mono, monospace);
+}
+
+.saved-session-folder {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(26px, 1fr);
+  align-items: start;
+  column-gap: 6px;
+  min-width: 0;
+}
+
+.saved-session-folder bdi {
+  min-width: 0;
+  white-space: pre-wrap;
+}
+
+.saved-session-folder button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-block: -3px;
+  color: var(--muted);
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.saved-session-folder button:is(:hover, :focus-visible) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.saved-session-folder [aria-live] {
+  /* Reserve a line so feedback never pushes the path or button sideways. */
+  grid-column: 1 / -1;
+  contain: inline-size;
+  min-height: 1.5em;
+  font-size: 12px;
+  color: var(--warning);
+}
+
+.saved-session-folder [data-copied] {
+  color: var(--success);
+}
+
+.saved-session h2 svg {
+  flex: none;
+}
+
+.workspace-start h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 22px;
+  font-weight: 580;
+  letter-spacing: -0.025em;
+}
+
+.workspace-start h2 svg {
+  color: var(--accent-strong);
+}
+
+.workspace-start-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-start: 18px;
+}
+
+.saved-session:has(.saved-session-folder) .workspace-start-actions {
+  margin-block-start: 8px;
+}
+
+.workspace-start-actions button,
+.empty-workspace-sessions button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.workspace-start button svg {
+  flex: none;
+}
+
+.workspace-start-actions button {
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-weight: 500;
+}
+
+.workspace-start-actions button:hover:enabled {
+  filter: brightness(1.14);
+}
+
+.workspace-start button:focus-visible {
+  outline-color: var(--muted);
+}
+
+.workspace-start button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.workspace-start h3 {
+  margin: 28px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.empty-workspace .workspace-start-content {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  flex: none;
+}
+
+.workspace-start-heading,
+.workspace-archives {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workspace-start-heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.workspace-archives {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.workspace-archives:hover:enabled {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* Keep the launch actions in place when switching lists or filtering sessions. */
+.empty-workspace .workspace-start-content:has(.session-filter, .workspace-list-switch) {
+  width: min(100%, 480px);
+  margin-block: 0 auto;
+}
+
+.workspace-list-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 16px;
+  margin: 18px 0 8px;
+}
+
+.workspace-list-switch button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.workspace-list-switch button span {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.workspace-list-switch button:hover,
+.workspace-list-switch [aria-pressed="true"] {
+  color: var(--text);
+}
+
+.workspace-list-switch [aria-pressed="true"] {
+  border-bottom-color: currentColor;
+}
+
+.workspace-reopen kbd {
+  flex: none;
+  color: var(--muted);
+  font: inherit;
+  max-width: 28%;
+}
+
+.empty-workspace {
+  padding-block: 32px;
+}
+
+@media (max-height: 560px) {
+  .empty-workspace {
+    padding-block: 12px;
+  }
+}
+
+.remembered-sessions {
+  display: flex;
+  flex-direction: column;
+  min-height: 110px;
+}
+
+.remembered-sessions h3 {
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+
+.remembered-sessions .session-filter {
+  margin-bottom: 8px;
+}
+
+.empty-workspace-sessions {
+  min-height: 54px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border-block: 1px solid var(--border);
+}
+
+.empty-workspace-sessions li + li {
+  border-block-start: 1px solid var(--border);
+}
+
+.empty-workspace-sessions button {
+  width: 100%;
+  padding: 9px 8px;
+  gap: 10px;
+  color: var(--muted);
+  text-align: start;
+  border: 0;
+  background: transparent;
+}
+
+.empty-workspace-sessions button:hover:enabled,
+.empty-workspace-sessions button:focus-visible {
+  background: var(--surface-2);
+}
+
+.empty-workspace-sessions button:focus-visible {
+  outline-offset: -2px;
+}
+
+.empty-workspace-session {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  flex: 1;
+  gap: 3px;
+  font-size: 12px;
+}
+
+.empty-workspace-session strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.empty-workspace-session-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.empty-workspace-session-heading > span {
+  margin-left: auto;
+  flex: none;
+  max-width: 50%;
+}
+
+.empty-workspace-session-heading > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

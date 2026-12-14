@@ -131,3 +131,11 @@ export function removeSession(
 ): SessionSummary[] {
   return sessions.filter((session) => sessionKey(session) !== identity);
 }
+
+export function updateSessionName(sessions: SessionSummary[], identity: string, name: string): SessionSummary[] {
+  const index = sessions.findIndex((session) => sessionKey(session) === identity);
+  if (index < 0 || sessions[index].name === name) return sessions;
+  const next = [...sessions];
+  next[index] = { ...next[index], name };
+  return next;
+}

@@ -3,6 +3,10 @@ export const COMMAND_IDS = {
   updateComponents: "app.update_components",
   credentials: "app.credentials",
   showPalette: "view.show_command_palette",
+  toggleSidebar: "view.toggle_sidebar",
+  toggleFocusMode: "view.toggle_focus_mode",
+  sessionDetails: "view.session_details",
+  showActiveSession: "view.show_active_session",
   showNotifications: "view.show_notifications",
   recoverSessionComponents: "session.recover_components",
   reconnectNotificationAttachment: "session.reconnect_notification_attachment",
@@ -11,19 +15,38 @@ export const COMMAND_IDS = {
   addHost: "host.add",
   addRoutedHost: "host.add_with_gateways",
   addExistingSession: "session.add_existing",
+  showArchives: "session.show_archives",
   forgetSession: "session.forget",
+  renameSession: "session.rename",
   newShell: "session.new_shell",
   newTab: "tab.new_shell_here",
+  reopenClosedTab: "tab.reopen_closed",
   refreshSessions: "session.refresh",
+  switchTab: "tab.switch",
   nextTab: "tab.next",
+  nextUnseenTab: "tab.next_unseen_output",
   previousTab: "tab.previous",
+  lastUsedTab: "tab.last_used",
+  moveTabLeft: "tab.move_left",
+  moveTabRight: "tab.move_right",
+  pinTab: "tab.pin",
+  unpinTab: "tab.unpin",
   disconnect: "session.disconnect",
   close: "session.close",
   toggleInput: "terminal.toggle_input",
   toggleResize: "terminal.toggle_resize_with_window",
   toggleResizeControl: "terminal.toggle_resize_control",
   reconnect: "terminal.reconnect",
+  findTerminal: "terminal.find",
+  latestOutput: "terminal.latest_output",
+  increaseTextSize: "terminal.increase_text_size",
+  decreaseTextSize: "terminal.decrease_text_size",
+  resetTextSize: "terminal.reset_text_size",
   focus: "terminal.focus",
+  focusPaneLeft: "pane.focus_left",
+  focusPaneRight: "pane.focus_right",
+  focusPaneUp: "pane.focus_up",
+  focusPaneDown: "pane.focus_down",
   restartDaemon: "daemon.restart",
   restartTaskDaemon: "ctl-taskd.restart",
   selectSession: "session.select",
@@ -36,13 +59,30 @@ export const COMMAND_IDS = {
   reloadKeybindings: "settings.reload_keybindings",
 } as const;
 
+export const NUMBERED_TAB_COMMAND_IDS = [
+  "tab.select_1",
+  "tab.select_2",
+  "tab.select_3",
+  "tab.select_4",
+  "tab.select_5",
+  "tab.select_6",
+  "tab.select_7",
+  "tab.select_8",
+  "tab.select_9",
+] as const;
+
 export const QUICK_INPUT_IDS = {
   accept: "quick_input.accept",
   cancel: "quick_input.cancel",
   back: "quick_input.back",
 } as const;
 
+export const INTERNAL_COMMAND_IDS = {
+  showNotificationPane: "notification.show_pane",
+} as const;
+
 export const CONFIGURABLE_COMMAND_IDS: readonly string[] = [
   ...Object.values(COMMAND_IDS),
+  ...NUMBERED_TAB_COMMAND_IDS,
   ...Object.values(QUICK_INPUT_IDS),
 ];

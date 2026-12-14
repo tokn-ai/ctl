@@ -5,9 +5,19 @@ export type ShortcutPlatform = "macos" | "other";
 
 export type Keybinding = CommandKeybinding;
 
+export interface PaneTarget {
+  session_key: string;
+  view_id?: string | null;
+  terminal_id?: string | null;
+}
+
 /** Explicit targets come from UI selection; omission uses the active context. */
 export interface CommandArguments {
   session_key?: string;
+  /** The same pane may have a different process by the time a shortcut runs. */
+  pane?: PaneTarget & { ended: boolean };
+  acquire_resize_control?: boolean;
+  tab_key?: string;
   target_key?: string;
   value?: string;
 }
@@ -21,6 +31,8 @@ export interface AppCommand {
   detail?: string;
   keywords?: readonly string[];
   keybinding?: Keybinding;
+  /** Handle repeated keydowns when a webview shortcut is held. */
+  repeatable?: boolean;
   /** The native menu dispatches this shortcut on macOS to avoid duplicate handling. */
   macosNativeKeybinding?: boolean;
   enabled: boolean;
@@ -29,6 +41,8 @@ export interface AppCommand {
   isEnabled?(args: CommandArguments): boolean;
   disabledReason?: string;
   visibleInPalette?: boolean;
+  /** Editable even when its target is absent. Do not claim a key or menu entry. */
+  settingsOnly?: boolean;
   /** Keep the palette open when this starts a staged command flow. */
   keepPaletteOpen?: boolean;
   focusTerminalAfterRun?: boolean;

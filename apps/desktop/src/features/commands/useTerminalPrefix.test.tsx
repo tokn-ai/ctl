@@ -7,7 +7,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); });
 const action = vi.fn();
 const input = vi.fn();
 function Fixture({ enabled = true, context = "one", prefix = "Ctrl+B", repeat_context = context }: { enabled?: boolean; context?: string; prefix?: string; repeat_context?: string }) {
-  const state = useTerminalPrefix({ enabled, context, repeat_context, keymap: resolvePrefix({ schema_version: 1, overrides: [], prefix: { key: prefix, bindings: [] } }, new Map(), "macos"), on_action: action, on_input: input });
+  const state = useTerminalPrefix({ enabled, context, repeat_context, keymap: resolvePrefix({ schema_version: 1, overrides: [], prefix: { key: prefix, bindings: [] } }, new Map(), "macos"), on_action: (id) => action(id), on_input: input });
   return <div onKeyDownCapture={state.onKeyDown}><div className="terminal-container"><textarea aria-label="terminal" /></div><input aria-label="dialog" /><output>{state.mode ?? "idle"}</output></div>;
 }
 function key(key: string, code = key, ctrlKey = false, target = screen.getByLabelText("terminal")) {
@@ -24,6 +24,34 @@ it("captures prefix/actions, cancels with Escape, and sends double prefix exactl
   expect(input).toHaveBeenCalledExactlyOnceWith(new Uint8Array([2]));
   expect(action).toHaveBeenCalledTimes(1);
 });
+it("toggles help within a prefix and lets a listed command run without sending bytes", () => {
+  action.mockClear();
+  input.mockClear();
+  render(<Fixture />);
+  const help = (repeat = false) => fireEvent.keyDown(screen.getByLabelText("terminal"),
+    { key: "?", code: "Slash", shiftKey: true, repeat });
+  expect(help()).toBe(true);
+  key("b", "KeyB", true);
+  expect(help()).toBe(false);
+  expect(help(true)).toBe(false);
+  expect(screen.getByText("help")).toBeTruthy();
+  help();
+  expect(screen.getByText("prefix")).toBeTruthy();
+  help();
+  key("s", "KeyS");
+  expect(action).toHaveBeenCalledExactlyOnceWith("pane.split_below");
+  expect(screen.getByText("idle")).toBeTruthy();
+  key("b", "KeyB", true);
+  help();
+  key("Escape");
+  expect(screen.getByText("idle")).toBeTruthy();
+  expect(input).not.toHaveBeenCalled();
+  key("b", "KeyB", true);
+  help();
+  key("b", "KeyB", true);
+  expect(input).toHaveBeenCalledExactlyOnceWith(new Uint8Array([2]));
+});
+
 it("keeps move mode until Escape and cancels on context changes", () => {
   action.mockClear(); const view = render(<Fixture />);
   key("b", "KeyB", true); key("m", "KeyM"); key("ArrowRight"); key("ArrowDown");
@@ -60,6 +88,21 @@ it("resizes with modified arrows, repeats for 500ms, and leaves later arrows to 
   expect(key("x", "KeyX")).toBe(true);
   expect(fireEvent.keyDown(terminal, { key: "ArrowRight", ctrlKey: true })).toBe(true);
 });
+it("keeps a held resize key when the system repeat delay exceeds the fresh-press window", () => {
+  vi.useFakeTimers();
+  action.mockClear();
+  render(<Fixture />);
+  const terminal = screen.getByLabelText("terminal");
+  const arrow = { key: "ArrowRight", altKey: true };
+  key("b", "KeyB", true);
+  fireEvent.keyDown(terminal, arrow);
+  vi.advanceTimersByTime(800);
+  expect(fireEvent.keyDown(terminal, { ...arrow, repeat: true })).toBe(false);
+  expect(action.mock.calls).toEqual([["pane.resize_right_large"], ["pane.resize_right_large"]]);
+  vi.advanceTimersByTime(800);
+  expect(fireEvent.keyDown(terminal, arrow)).toBe(true);
+});
+
 it("cancels resize repeats on context changes, blur, and Escape", () => {
   action.mockClear(); const mounted = render(<Fixture />);
   key("b", "KeyB", true); fireEvent.keyDown(screen.getByLabelText("terminal"), { key: "ArrowUp", ctrlKey: true });

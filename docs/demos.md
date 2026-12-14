@@ -67,7 +67,7 @@ Each call creates a fresh directory under `/tmp` and prints the exact command to
 create **demo-local**. Run that command off camera, using the same ctmux daemon as
 the desktop. If `demo-local` already exists, reuse it or explicitly terminate that
 demo session before creating its replacement; the kit never terminates sessions.
-In the app choose **+ → Attach session → Local**, import **demo-local**, and open it.
+Beside Hosts, choose **… → Add existing session → Local**, import **demo-local**, and open it.
 The prompt should read `orbit $` with no personal startup output.
 
 Prepare the remote fixture with the VPN connected. These commands use the existing
@@ -79,7 +79,7 @@ ctl scp -r demos/workspace/. "demo-remote:$demo_remote_dir/"
 ctl -H demo-remote ctmux new -ds demo-remote -c "$demo_remote_dir" -- /bin/sh "$demo_remote_dir/launch.sh"
 ```
 
-Import **demo-remote** through **Attach session**, choosing the saved remote host.
+Import **demo-remote** through **Add existing session**, choosing the saved remote host.
 Confirm `sh inspect.sh` prints a clickable README link and that Cmd-click opens
 the Markdown preview from the remote host. Keep the local and remote sessions
 visible in the sidebar. Clear both terminals with `clear` after rehearsal.

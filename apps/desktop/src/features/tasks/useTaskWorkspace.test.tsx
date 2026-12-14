@@ -8,8 +8,9 @@ import { TaskSidebar } from "../../components/tasks/TaskSidebar";
 import { TaskEditor } from "../../components/tasks/TaskEditor";
 import userEvent from "@testing-library/user-event";
 import { emptyWorkspaceView, type WorkspaceView } from "../workspace/workspaceModel";
+import { openWorkspaceTaskTab } from "../workspace/workspaceTabs";
 import type { useWorkspace } from "../workspace/useWorkspace";
-import type { ManagedTask, TaskDefinition, TaskDefinitionCatalog, TaskDefinitionScope, TaskRequest } from "../../lib/types";
+import type { ManagedTask, TaskDefinition, TaskDefinitionCatalog, TaskDefinitionScope, TaskRequest, TaskTab } from "../../lib/types";
 import { NotificationProvider } from "../notifications/NotificationContext";
 import { NotificationStore } from "../notifications/NotificationStore";
 const api = vi.hoisted(() => ({ taskRequest: vi.fn(), loadTaskDefinitions: vi.fn(), saveTaskDefinition: vi.fn(), removeTaskDefinition: vi.fn(), restartTaskDaemon: vi.fn() }));
@@ -28,13 +29,18 @@ function useTestWorkspace(initial: WorkspaceView, persist_failure?: Error) {
   }
   const workspace = {
     ...view, viewRef, ready: true, update,
+    openTaskTab: (tab: TaskTab) => {
+      viewRef.current = openWorkspaceTaskTab(viewRef.current, tab);
+      setView(viewRef.current);
+      return true;
+    },
     persist: async () => {
       persisted.current.push(viewRef.current);
       if (persist_failure) throw persist_failure;
     },
     setActiveTabKey: (key: string | null) => update("active_tab_key", key),
   } as unknown as ReturnType<typeof useWorkspace>;
-  return { model: useTaskWorkspace(workspace, async () => {}, async () => {}), view, persisted };
+  return { model: useTaskWorkspace(workspace, async () => {}, async () => {}, async () => {}), view, persisted };
 }
 
 const alias: TaskDefinitionScope = { kind: "project", project_root: "/work/link" };
@@ -106,8 +112,8 @@ describe("task background refresh", () => {
     let resolvePoll!: (value: { type: string; tasks: never[] }) => void;
     api.taskRequest.mockResolvedValueOnce({ type: "task_list", tasks: [] }).mockImplementationOnce(() => new Promise((resolve) => { resolvePoll = resolve; }));
     function TestView() {
-      const model = useTaskWorkspace(workspace, async () => {}, async () => {});
-      return <TaskSidebar model={model} definitions={[]} references={[]} />;
+      const model = useTaskWorkspace(workspace, async () => {}, async () => {}, async () => {});
+      return <TaskSidebar model={model} on_select={model.open} hosts={[]} definitions={[]} references={[]} />;
     }
     await act(async () => { render(<TestView />); });
     const empty = screen.getByText("Run a saved definition, or create a task with ctl.");
@@ -242,7 +248,7 @@ describe("task message ownership", () => {
     const store = new NotificationStore();
     function TestView() {
       const { model } = useTestWorkspace(emptyWorkspaceView());
-      return <TaskSidebar model={model} definitions={model.definitions} references={[]} />;
+      return <TaskSidebar model={model} on_select={model.open} hosts={[]} definitions={model.definitions} references={[]} />;
     }
     render(<TestView />, { wrapper: notificationWrapper(store) });
     await screen.findByText("Could not refresh task definitions: Definitions are unavailable.");
@@ -291,6 +297,69 @@ describe("task message ownership", () => {
 });
 
 describe("task definition source identity", () => {
+  const local = {
+    host_id: "local", task_id: task.task_id, definition_id: "build", definition_scope: canonical,
+    applied_revision: "r1", is_default: true,
+  };
+  const remote = {
+    ...local, host_id: "development", definition_scope: { kind: "global" } as const, applied_revision: "remote-r1",
+  };
+
+  it("only highlights the selected host when the saved and running task IDs match", async () => {
+    mockAvailableTasks();
+    api.taskRequest.mockResolvedValue({ type: "task_list", tasks: [task] });
+    const host = { host_id: remote.host_id, name: "Development Lab", preferred_method_id: null, connection_methods: [] };
+    function TestView() {
+      const { model, view } = useTestWorkspace({ ...emptyWorkspaceView(), task_references: [remote, local] });
+      return <TaskSidebar model={model} on_select={model.open} hosts={[host]} definitions={[]} references={view.task_references} />;
+    }
+    render(<TestView />);
+    const user = userEvent.setup();
+    const live = await screen.findByRole("button", { name: "Build stopped" });
+    expect(screen.getByRole("heading", { name: "Remote tasks Unsupported" })).toBeTruthy();
+    const saved = screen.getByRole("button", { name: "Saved task Development Lab" });
+    await user.click(saved);
+    expect(screen.getByRole("button", { current: true })).toBe(saved);
+    await user.click(live);
+    expect(screen.getByRole("button", { current: true })).toBe(live);
+  });
+
+  it("applies a local revision without updating the matching remote task reference", async () => {
+    const saved = { definition_id: "build", revision: "r2", definition: { ...definition, arguments: ["test"] } };
+    mockAvailableTasks();
+    api.taskRequest.mockImplementation(async (request: TaskRequest) => request.type === "update_task"
+      ? { type: "task_status", task: { ...task, definition: request.definition } }
+      : { type: "task_list", tasks: [task] });
+    const { result } = renderHook(() => useTestWorkspace({
+      ...emptyWorkspaceView(), task_references: [{ ...remote }, { ...local }],
+    }));
+    await waitFor(() => expect(result.current.model.hasLoaded).toBe(true));
+    await act(async () => { await result.current.model.apply(task, saved); });
+
+    expect(api.taskRequest).toHaveBeenCalledWith({ type: "update_task", task: task.task_id, definition: saved.definition });
+    const expected = [remote, { ...local, applied_revision: saved.revision }];
+    expect(result.current.view.task_references).toEqual(expected);
+    expect(result.current.persisted.current.slice(-1)[0]?.task_references).toEqual(expected);
+  });
+
+  it("recreates the local task from its own definition when the matching remote reference comes first", async () => {
+    const other = { ...definition, name: "Remote checks", arguments: ["check"] };
+    api.loadTaskDefinitions.mockImplementation(async (scope: TaskDefinitionScope) => ({
+      scope, path: "/test/definitions.json",
+      definitions: [{ definition_id: "build", revision: "r2", definition: scope.kind === "project" ? definition : other }],
+    }));
+    mockTaskRegistration();
+    const { result } = renderHook(() => useTestWorkspace({
+      ...emptyWorkspaceView(), task_references: [{ ...remote }, { ...local }],
+    }));
+    await waitFor(() => expect(result.current.model.definitions_loaded).toBe(true));
+    await act(async () => { await result.current.model.recreate(task.task_id); });
+
+    expect(api.loadTaskDefinitions).toHaveBeenCalledWith(canonical);
+    expect(api.taskRequest).toHaveBeenCalledWith({ type: "register_task", task_id: task.task_id, definition });
+    expect(api.taskRequest).not.toHaveBeenCalledWith({ type: "register_task", task_id: task.task_id, definition: other });
+  });
+
   it("canonicalizes saving and running a draft opened before its alias catalog loads", async () => {
     const catalog: TaskDefinitionCatalog = { scope: canonical, path: "/work/project/.ctl/tasks.json", definitions: [] };
     let currentCatalog = catalog;

@@ -11,7 +11,7 @@ The native backend keeps two files under `~/.tokn/ctl` on every platform:
 
 - `hosts.json` (schemas 1 and 2) owns saved remote hosts, reusable gateways, and
   optional host color preferences.
-- `workspace.json` (schema 8) owns session membership and presentation state.
+- `workspace.json` (schema 9) owns session membership and presentation state.
 
 Their shared lock file and schema backups live alongside them. The app reads
 only this location; old `rmux`, `ctmux`, and Tauri app-data locations are not
@@ -37,15 +37,16 @@ The host catalog contains:
 Color overrides use catalog schema 2; catalogs without overrides retain schema 1.
 Updated clients read both formats, and resetting every override permits schema-1
 output again. Older clients reject schema-2 catalogs and preserve the file rather
-than discarding unfamiliar preferences. This storage extension does not change
-workspace schema 8, named IPC protocol versions, or product release versions.
+than discarding unfamiliar preferences. Host color preferences are independent
+of the workspace schema.
 
 The workspace contains:
 
 - `workspace_id`, `schema_version`;
 - `sessions`: `(host_id, session_id)`, name, last-known cwd/display cwd, and optional
   `last_known_terminal_size` and `last_seen_at_ms` observations;
-- ordered `tabs` and optional `active_tab`, referencing sessions or managed tasks;
+- ordered `tabs`, optional `active_tab`, and optional `pinned_tabs`, referencing
+  sessions or managed tasks;
 - task references, sidebar selection, and task drafts with source scopes and
   original saved-definition revisions;
 - loopback-only port-forward definitions and whether each should be restored;
@@ -54,6 +55,11 @@ The workspace contains:
   remain valid without direct workspace references or an available catalog;
   host IDs must be nonempty, unique, and remote. These observations are not host
   definitions.
+
+Schema 9 stores each pinned tab as a typed reference to an open tab. The tab
+strip displays pinned tabs first and preserves the order from `tabs` within
+each group. Migration saves the original schema 8 file as
+`workspace-v8.backup.json`. Existing tabs start unpinned.
 
 Schema 8 imports existing saved hosts and gateways into the catalog before
 removing them from the workspace. Import is idempotent across a crash between
@@ -282,9 +288,9 @@ restart action.
 | Create shell | Persist new membership before attaching | Authenticate and verify the selected SSH host if remote, then create one session |
 | Add existing session | Remember selected entries | Authenticate and verify the selected host, then enumerate its sessions; no attachment |
 | Refresh known sessions | Update observations; retain missing/unreachable entries | Inspect known IDs only, not full inventory |
-| Close/detach tab | Remove tab, retain membership | Detach its view; shell continues |
-| Remove from workspace | Remove membership and its tab | No kill |
-| Terminate session | Remove membership after accepted kill or not-found | Explicitly terminate the session |
+| Close tab | Close the tab and keep the sidebar entry | Detach this tab's pane channels and leave the session running |
+| Remove from workspace | Forget the sidebar entry and close its tab | Leave the session running |
+| Terminate session | Remove the entry after termination succeeds or the host reports it missing | Stop all panes in the session for everyone |
 | Restart local ctmuxd | Mark local entries missing | Terminate all local sessions, including other apps' sessions |
 
 An unreachable host is not evidence of a missing session. Successful inspection
@@ -313,10 +319,11 @@ into PTY rectangles with one-cell dividers. Secondary panes never resize from
 their own DOM bounds. Other clients display the same geometry through a scrollable
 viewport. Input leases and active pane focus stay independent.
 
-Pane controls sit above the canvas. Pane interiors contain only terminal cells,
-so side-by-side panes have equal height. An outline marks the active pane. Pane
-labels use live command/shell and directory metadata instead of generated session
-names. If the viewport is too small for the split tree, the daemon preserves the
+Pane controls sit in the workspace footer. Side-by-side panes have equal height.
+The desktop shades inactive pane backgrounds and marks the focused side of each
+adjacent divider. These cues leave cell positions and application colors intact.
+The selected tab and session row follow the focused pane's shell and directory.
+If the viewport is too small for the split tree, the daemon preserves the
 minimum valid grid and the client scrolls it. New splits use equal proportions.
 The daemon retains resized proportions in its shared layout, so the TUI and
 desktop render the same unequal rectangles. Resizing uses the actual layout-owner

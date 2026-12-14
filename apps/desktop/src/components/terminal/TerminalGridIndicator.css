@@ -1,0 +1,19 @@
+.terminal-grid-indicator {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  padding: 8px 14px;
+  border: 1px solid var(--notification-border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  box-shadow: 0 4px 16px #0004;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

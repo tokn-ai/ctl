@@ -8,26 +8,29 @@ import {
 } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { closeAttachmentWindow, loadHosts, loadWorkspace, listSshConfigHosts, listTailscaleDevices, updateHosts, updateWorkspace } from "../../lib/tauri";
-import type { HostCatalogDocument, SessionSummary, SshConfigHost, TailscaleDeviceCatalog, WorkspaceDocument } from "../../lib/types";
+import type { HostCatalogDocument, SessionSummary, SshConfigHost, TailscaleDeviceCatalog, TaskTab, WorkspaceDocument } from "../../lib/types";
 import { errorMessage, localizedErrorText } from "../../lib/errors";
 import {
   browserStorage,
   clearLegacyRemoteTargets,
   readLegacyRemoteTargets,
 } from "../targets/targets";
-import { sessionKey } from "../targets/targets";
 import { WorkspaceWriter } from "./WorkspaceWriter";
-import { openWorkspaceSessionTab } from "./workspaceTabs";
+import { addWorkspaceSessions, type SessionImport } from "./sessionImport";
+import {
+  closeWorkspaceTabs, openWorkspaceSessionTab, openWorkspaceTaskTab, setWorkspaceTabPinned, workspaceTabOrder,
+  type ClosedTabPosition, type ClosedWorkspaceTab,
+} from "./workspaceTabs";
 import { sameSshEndpoint } from "./remoteRecovery";
 import {
   emptyWorkspaceView,
   restoreWorkspace,
+  withCreatedSession,
   withHostId,
   hostFromTarget,
   hostCatalogDocument,
   refreshHostCatalog,
   workspaceDocument,
-  workspaceTabKey,
   type WorkspaceView,
 } from "./workspaceModel";
 
@@ -173,14 +176,39 @@ export function useWorkspace() {
       await writer.write(workspaceDocument(viewRef.current, workspaceIdRef.current), retry);
     }, mode), [queueOperation, persistCatalog]);
 
-  const openSessionTab = useCallback((session: SessionSummary, after_tab_key?: string): boolean => {
+  // Publish related fields in one render and queue a single snapshot.
+  const commitChange = useCallback((change: (view: WorkspaceView) => WorkspaceView) => {
     if (!mounted.current || !writerRef.current || closingRef.current) return false;
-    const next = openWorkspaceSessionTab(viewRef.current, session, after_tab_key);
+    const next = change(viewRef.current);
+    if (next === viewRef.current) return Promise.resolve();
     viewRef.current = next;
     setView(next);
-    void persist().catch(() => undefined);
-    return true;
+    return persist();
   }, [persist]);
+
+  const importSessions = useCallback((entries: readonly SessionImport[]) =>
+    commitChange((view) => addWorkspaceSessions(view, entries)), [commitChange]);
+
+  const rememberSession = useCallback((session: SessionSummary, cwd?: string | null, display?: string) =>
+    commitChange((view) => withCreatedSession(view, session, cwd, display)), [commitChange]);
+
+  const commitTabChange = useCallback((change: (view: WorkspaceView) => WorkspaceView): boolean => {
+    const write = commitChange(change);
+    if (!write) return false;
+    void write.catch(() => undefined);
+    return true;
+  }, [commitChange]);
+  const openSessionTab = useCallback((
+    session: SessionSummary,
+    position?: string | ClosedTabPosition,
+    selection?: "activate" | "preserve",
+  ) => commitTabChange((view) => openWorkspaceSessionTab(view, session, position, selection)), [commitTabChange]);
+  const openTaskTab = useCallback((tab: TaskTab, position?: ClosedTabPosition) =>
+    commitTabChange((view) => openWorkspaceTaskTab(view, tab, position)), [commitTabChange]);
+  const setTabPinned = useCallback((key: string, pinned: boolean) =>
+    commitTabChange((view) => setWorkspaceTabPinned(view, key, pinned)), [commitTabChange]);
+  const closeTabs = useCallback((keys: readonly string[], anchor_key?: string, history?: readonly ClosedWorkspaceTab[]) =>
+    commitTabChange((view) => closeWorkspaceTabs(view, keys, anchor_key, history)), [commitTabChange]);
 
   const replaceView = useCallback((replace: (current: WorkspaceView) => WorkspaceView) => {
     if (!writerRef.current || closingRef.current) throw new LocalizedError("workspace.not_available");
@@ -264,14 +292,10 @@ export function useWorkspace() {
         });
       }
       if (key === "tabs" || key === "task_tabs") {
-        const keys = [
-          ...next.tabs.map(sessionKey),
-          ...next.task_tabs.map(workspaceTabKey),
-        ];
-        next.tab_order = [
-          ...previous.tab_order.filter((item) => keys.includes(item)),
-          ...keys.filter((item) => !previous.tab_order.includes(item)),
-        ];
+        next.tab_order = workspaceTabOrder(next);
+        if (next.tab_order !== previous.tab_order && previous.pinned_tab_keys.length > 0) {
+          next.pinned_tab_keys = previous.pinned_tab_keys.filter((item) => next.tab_order.includes(item));
+        }
       }
       viewRef.current = next;
       setView(next);
@@ -367,7 +391,12 @@ export function useWorkspace() {
   return {
     ...view,
     viewRef,
+    importSessions,
+    rememberSession,
     openSessionTab,
+    openTaskTab,
+    setTabPinned,
+    closeTabs,
     replaceView,
     sshConfigHosts,
     sshConfigWarning,

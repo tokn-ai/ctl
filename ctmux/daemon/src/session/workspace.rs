@@ -93,7 +93,7 @@ impl SessionManager {
         .filter(|session| !session.closing)
         .filter_map(|session| WorkspaceSource::capture(session, &registry))
         .collect::<Vec<_>>();
-      (registry.next_automatic_name, sources)
+      (Some(registry.next_automatic_name), sources)
     };
     sources.sort_unstable_by(|a, b| a.session.id.cmp(&b.session.id));
     let pane_count: usize = sources.iter().map(|source| source.terminals.len()).sum();
@@ -160,12 +160,11 @@ impl SessionManager {
     {
       return Err(invalid("workspace restoration requires an empty daemon"));
     }
-    let mut restored = SessionRegistry {
+    let mut restored = SessionRegistry::new(
       sessions,
-      terminals: std::mem::take(&mut started.0),
-      pending_names: HashSet::new(),
-      next_automatic_name: workspace.next_automatic_name,
-    };
+      std::mem::take(&mut started.0),
+      workspace.next_automatic_name,
+    );
     // A shell can legitimately exit before it is published (for example, in
     // its startup file). A worker that already finished could not remove the
     // pane from the unpublished registry itself.
@@ -640,6 +639,32 @@ fn invalid(message: impl Into<String>) -> io::Error {
 mod tests {
   use super::*;
   use ctmux_proto::{TerminalHistoryStyleSpan, TerminalStyle};
+
+  #[test]
+  fn automatic_names_resume_after_workspace_restore() -> io::Result<()> {
+    for (json, expected) in [
+      (r#"{"version":1,"sessions":[]}"#, 1),
+      (
+        r#"{"version":2,"next_automatic_name":null,"sessions":[]}"#,
+        1,
+      ),
+      (
+        r#"{"version":2,"next_automatic_name":42,"sessions":[]}"#,
+        42,
+      ),
+    ] {
+      let manager = SessionManager::new(std::path::PathBuf::new(), 1, 1);
+      manager.restore_workspace(serde_json::from_str(json)?, |_, _| Ok(None))?;
+      let reservation = manager.reserve_name(None).unwrap();
+      assert_eq!(reservation.name(), format!("session-{expected}"));
+      drop(reservation);
+      assert_eq!(
+        manager.capture_workspace()?.next_automatic_name,
+        Some(expected + 1)
+      );
+    }
+    Ok(())
+  }
 
   #[test]
   fn recovery_reopens_styled_scrollback_under_a_fresh_screen() -> io::Result<()> {

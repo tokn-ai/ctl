@@ -5,7 +5,8 @@ import { StrictMode, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentViewState, SessionSummary } from "../../lib/types";
 import { initialAttachmentState, transitionAttachment } from "../attachment/attachmentState";
-import { COMMAND_IDS } from "../commands/commandIds";
+import { COMMAND_IDS, INTERNAL_COMMAND_IDS } from "../commands/commandIds";
+import { sessionKey } from "../targets/targets";
 import { AttachmentNotifications } from "./AttachmentNotifications";
 import { NotificationProvider, useNotificationEnvironment } from "./NotificationContext";
 import { NotificationStore } from "./NotificationStore";
@@ -36,7 +37,58 @@ function setup(windows_client = false) {
   return { store, registry, owner, reconnect, report };
 }
 
+function showPane(owner: string) {
+  return { label: { id: "notifications.show_pane" }, command_id: INTERNAL_COMMAND_IDS.showNotificationPane, args: { value: owner } };
+}
+
 describe("attachment notification lifecycle", () => {
+  const interrupted = transitionAttachment(history_ready, { type: "closed", reason: "connection_closed", next_sequence: "0" });
+  const waiting = transitionAttachment(interrupted, { type: "retry_scheduled", retry_at_ms: 1000 });
+
+  it("keeps one quiet, actionable history entry for a previously live pane during automatic retries", () => {
+    const { store, owner, report } = setup();
+    report(history_ready);
+    report(interrupted);
+    const { id } = store.snapshot().entries[0];
+    report(waiting);
+    expect(store.snapshot().entries).toMatchObject([{
+      id, severity: "warning", title: { id: "session.disconnected" }, toast_visible: false,
+      actions: [{ command_id: COMMAND_IDS.reconnectNotificationAttachment }, showPane(owner)],
+    }]);
+    report({ ...connecting, phase: "reconnecting" });
+    expect(store.snapshot().entries).toMatchObject([{ id, toast_visible: false, actions: [showPane(owner)] }]);
+    report(failed);
+    expect(store.snapshot().entries).toMatchObject([{ id, severity: "warning", occurrence_count: 1, toast_visible: false }]);
+    report(history_ready);
+    expect(store.snapshot().entries).toMatchObject([{ id, resolved_at: expect.any(Number), toast_visible: false, actions: [] }]);
+  });
+
+  it.each(["timeout", "incompatible", "manual"])("surfaces a failed recovery once (%s)", (outcome) => {
+    const { registry, owner, reconnect, report, store } = setup();
+    report(history_ready);
+    report(waiting);
+    const { id } = store.snapshot().entries[0];
+    expect(store.snapshot().entries[0].toast_visible).toBe(false);
+    const result = outcome === "timeout" ? transitionAttachment(waiting, { type: "retry_exhausted" })
+      : outcome === "incompatible" ? { ...failed, error_code: "protocol_version_mismatch" } : failed;
+    const attempt = outcome === "manual" ? 1 : 0;
+    registry.report(owner, result, reconnect, attempt);
+    registry.report(owner, result, reconnect, attempt);
+    expect(store.snapshot().entries).toMatchObject([{
+      id, severity: "error", title: { id: "attachment.connection_failed" }, occurrence_count: 1, toast_visible: true,
+    }]);
+  });
+
+  it("respects dismissal during an automatic interruption even if the retries expire", () => {
+    const { store, report } = setup();
+    report(history_ready);
+    report(interrupted);
+    store.dismiss(store.snapshot().entries[0].id);
+    report(waiting);
+    report(transitionAttachment(waiting, { type: "retry_exhausted" }));
+    expect(store.snapshot().entries).toEqual([]);
+  });
+
   it.each(["hide", "dismiss"] as const)("preserves %s through real automatic retry transitions", (dismiss) => {
     const { store, report } = setup();
     report(failed);
@@ -61,7 +113,7 @@ describe("attachment notification lifecycle", () => {
     const { store, report, registry, owner, reconnect } = setup();
     report(transitionAttachment(failed, { type: "retry_scheduled", retry_at_ms: 1000 }));
     expect(store.snapshot().entries).toMatchObject([{ severity: "error", title: { id: "attachment.connection_failed" },
-      actions: [{ label: { id: "session.reconnect" }, command_id: COMMAND_IDS.reconnectNotificationAttachment, args: { value: owner } }],
+      actions: [{ label: { id: "session.reconnect" }, command_id: COMMAND_IDS.reconnectNotificationAttachment, args: { value: owner } }, showPane(owner)],
     }]);
     expect(registry.canReconnect(owner)).toBe(true);
     await registry.reconnect(owner);
@@ -69,15 +121,17 @@ describe("attachment notification lifecycle", () => {
   });
 
   it("resolves an error only after attachment succeeds, then reports a later recurrence", () => {
-    const { store, report } = setup();
+    const { store, report, owner } = setup();
     report(failed);
     report(transitionAttachment(failed, { type: "retry_scheduled", retry_at_ms: 1000 }));
     report({ ...connecting, phase: "reconnecting" });
-    expect(store.snapshot().entries).toMatchObject([{ resolved_at: null, toast_visible: true, occurrence_count: 1 }]);
+    expect(store.snapshot().entries).toMatchObject([{ resolved_at: null, toast_visible: true, occurrence_count: 1, actions: [showPane(owner)] }]);
     report({ ...failed, phase: "attached", error_code: null, message: null });
     expect(store.snapshot().entries).toMatchObject([{
       resolved_at: expect.any(Number), toast_visible: false, actions: [], occurrence_count: 1,
     }]);
+    report({ ...connecting, phase: "reconnecting" });
+    expect(store.snapshot().entries[0].actions).toEqual([]);
     report(failed);
     expect(store.snapshot().entries).toMatchObject([{ resolved_at: null, toast_visible: true, occurrence_count: 2 }]);
   });
@@ -102,21 +156,21 @@ describe("attachment notification lifecycle", () => {
   });
 
   it("does not resolve errors on explicit retry or source removal", async () => {
-    const { store, registry, owner, report } = setup();
+    const { store, registry, owner, report, reconnect } = setup();
     report(failed);
     await registry.reconnect(owner);
-    report({ ...connecting, phase: "reconnecting" });
-    expect(store.snapshot().entries).toMatchObject([{ resolved_at: null, toast_visible: true }]);
+    registry.report(owner, { ...connecting, phase: "reconnecting" }, reconnect, 1);
+    expect(store.snapshot().entries).toMatchObject([{ resolved_at: null, toast_visible: true, actions: [showPane(owner)] }]);
     registry.remove(owner);
     expect(store.snapshot().entries).toMatchObject([{ resolved_at: null, toast_visible: true, actions: [] }]);
   });
 
   it("keeps attached warnings deduplicated instead of resolving them on every report", () => {
-    const { store, report } = setup();
+    const { store, report, owner } = setup();
     const warning = { ...failed, phase: "attached" as const, error_code: null, message: "Another client controls this session's terminal size." };
     report(warning);
     report(warning);
-    expect(store.snapshot().entries).toMatchObject([{ resolved_at: null, occurrence_count: 1 }]);
+    expect(store.snapshot().entries).toMatchObject([{ resolved_at: null, occurrence_count: 1, actions: [showPane(owner)] }]);
   });
 
   it("resets deduplication when an attachment is closed and reopened", () => {
@@ -127,7 +181,7 @@ describe("attachment notification lifecycle", () => {
     const replacement = registry.createOwner();
     registry.report(replacement, connecting, reconnect);
     registry.report(replacement, failed, reconnect);
-    expect(store.snapshot().entries).toMatchObject([{ toast_visible: true, actions: [{ args: { value: replacement } }] }]);
+    expect(store.snapshot().entries).toMatchObject([{ toast_visible: true, actions: [{ args: { value: replacement } }, showPane(replacement)] }]);
     expect(registry.canReconnect(owner)).toBe(false);
   });
 
@@ -178,6 +232,19 @@ describe("attachment notification lifecycle", () => {
     }]);
   });
 
+  it("shows a new warning only for a fresh rejected input after dismissal", () => {
+    const { store, report } = setup();
+    const rejected = { ...history_ready, message_kind: "input_rejected" as const, message: { id: "attachment.input_too_large" } };
+    report(rejected);
+    const warning = store.snapshot().entries[0];
+    expect(warning).toMatchObject({ title: { id: "attachment.input_rejected" }, toast_visible: true });
+    store.dismiss(warning.id);
+    report({ ...rejected });
+    expect(store.snapshot().entries).toEqual([]);
+    report({ ...rejected, message: { ...rejected.message } });
+    expect(store.snapshot().entries).toMatchObject([{ toast_visible: true, message: rejected.message }]);
+  });
+
   it("preserves read state when automatic retry diagnostics change", () => {
     const { store, report } = setup();
     report(failed);
@@ -211,6 +278,30 @@ describe("attachment notification lifecycle", () => {
     expect(latest).toHaveBeenCalledOnce();
     expect(registry.canReconnect(owner)).toBe(true);
     expect(store.snapshot().entries[0].actions).toEqual([]);
+  });
+
+  it("looks up the live pane without reconnecting it", () => {
+    const { store, registry, owner, reconnect, report } = setup();
+    report(failed);
+    const pane_owner = registry.createOwner();
+    const pane = { ...failed, session: { ...session, terminal_id: "secondary" } };
+    registry.report(pane_owner, pane, reconnect);
+    const jump = store.snapshot().entries[0].actions?.[1];
+    expect(jump).toEqual(showPane(pane_owner));
+    expect(registry.location(jump?.args?.value)).toEqual({ session_key: sessionKey(session), terminal_id: "secondary" });
+    expect(registry.location(owner)?.terminal_id).toBe("primary");
+    expect(reconnect).not.toHaveBeenCalled();
+    registry.remove(pane_owner);
+    expect(registry.location(jump?.args?.value)).toBeNull();
+    expect(store.snapshot().entries[0].actions).toEqual([]);
+  });
+
+  it("uses the controller scope when a pane resolution belongs to the primary attachment", () => {
+    const { store, registry, owner, reconnect } = setup();
+    const primary = { session_key: sessionKey(session), terminal_id: null };
+    registry.report(owner, failed, reconnect, 0, primary);
+    expect(registry.location(owner)).toEqual(primary);
+    expect(formatText("en", store.snapshot().entries[0].source)).toBe("local · shell");
   });
 
   it("reports identical failures from an explicit retry or after recovery", async () => {
@@ -256,12 +347,12 @@ describe("attachment notification lifecycle", () => {
   });
 
   it.each(["attached", "ended"] as const)("hides a warning during loading and resolves only confirmed %s recovery", (phase) => {
-    const { store, report } = setup();
+    const { store, report, owner } = setup();
     report({ ...history_ready, history_gap: true });
     const id = store.snapshot().entries[0].id;
     expect(store.snapshot().entries).toMatchObject([{
       id, title: { id: "attachment.earlier_output" }, toast_visible: false, resolved_at: null,
-      message: { id: "attachment.earlier_output_detail" },
+      message: { id: "attachment.earlier_output_detail" }, actions: [showPane(owner)],
     }]);
 
     report({ ...history_ready, history_gap: true, history_loading: true });
@@ -270,7 +361,7 @@ describe("attachment notification lifecycle", () => {
     expect(store.snapshot().entries[0].resolved_at).toBeNull();
 
     report({ ...history_ready, phase, history_gap: false });
-    expect(store.snapshot().entries).toMatchObject([{ id, toast_visible: false, resolved_at: expect.any(Number), occurrence_count: 1 }]);
+    expect(store.snapshot().entries).toMatchObject([{ id, toast_visible: false, resolved_at: expect.any(Number), occurrence_count: 1, actions: [] }]);
 
     report({ ...history_ready, phase, history_gap: true });
     expect(store.snapshot().entries).toMatchObject([{ id, toast_visible: false, resolved_at: null, occurrence_count: 2 }]);
@@ -300,7 +391,7 @@ describe("attachment notification lifecycle", () => {
     "retains confirmed component recovery for $target.kind panes", (session) => {
       const { store, registry, owner, report } = setup();
       report({ ...failed, session, error_code: "protocol_version_mismatch" });
-      expect(store.snapshot().entries[0].actions).toMatchObject([{ command_id: COMMAND_IDS.recoverSessionComponents }]);
+      expect(store.snapshot().entries[0].actions).toMatchObject([{ command_id: COMMAND_IDS.recoverSessionComponents }, showPane(owner)]);
       expect(registry.recoverySession(owner)).toBe(session);
       expect(registry.canReconnect(owner)).toBe(false);
       report({ ...failed, session, phase: "attached", error_code: null, message: null });
@@ -320,7 +411,7 @@ describe("attachment notification lifecycle", () => {
       title: { id: "attachment.connection_failed" }, toast_visible: true,
       message: { id: remote_platform === "windows" ? "attachment.windows_guidance" : "attachment.remote_guidance",
         values: { detail: "The daemon protocol does not match this app." } },
-      actions: [{ label: { id: "attachment.connect_host" }, command_id: COMMAND_IDS.connectHost, args: { target_key: "host:remote" } }],
+      actions: [{ label: { id: "attachment.connect_host" }, command_id: COMMAND_IDS.connectHost, args: { target_key: "host:remote" } }, showPane(owner)],
     }]);
     const original = store.snapshot().entries[0];
     expect(formatText("en", original.message)).toBe(`The daemon protocol does not match this app. ${guidance}`);
@@ -343,7 +434,7 @@ describe("attachment notification lifecycle", () => {
     });
     expect(store.snapshot().entries).toMatchObject([{
       message: { id: "attachment.windows_setup_required" },
-      actions: [{ label: { id: "attachment.connect_host" }, command_id: COMMAND_IDS.connectHost, args: { target_key: "host:remote" } }],
+      actions: [{ label: { id: "attachment.connect_host" }, command_id: COMMAND_IDS.connectHost, args: { target_key: "host:remote" } }, showPane(owner)],
     }]);
     expect(registry.recoverySession(owner)).toBeNull();
     expect(registry.canReconnect(owner)).toBe(false);
@@ -358,13 +449,13 @@ describe("attachment notification lifecycle", () => {
     const reconnect = vi.fn(async () => {});
     registry.report(owner, { ...failed, error_code: "protocol_version_mismatch" }, reconnect);
     expect(registry.recoverySession(owner)).toBe(session);
-    expect(store.snapshot().entries[0].actions).toMatchObject([{ label: { id: "attachment.restart_local" }, command_id: COMMAND_IDS.recoverSessionComponents }]);
+    expect(store.snapshot().entries[0].actions).toMatchObject([{ label: { id: "attachment.restart_local" }, command_id: COMMAND_IDS.recoverSessionComponents }, showPane(owner)]);
     registry.report(owner, {
       ...failed, error_code: "protocol_version_mismatch",
       session: { ...session, target: { kind: "ssh", host_id: "remote", destination: "workstation" } },
     }, reconnect);
     expect(registry.recoverySession(owner)).toBeNull();
-    expect(store.snapshot().entries[0].actions).toMatchObject([{ label: { id: "attachment.connect_host" }, command_id: COMMAND_IDS.connectHost }]);
+    expect(store.snapshot().entries[0].actions).toMatchObject([{ label: { id: "attachment.connect_host" }, command_id: COMMAND_IDS.connectHost }, showPane(owner)]);
   });
 
   it("does not let a retiring owner clear a replacement pane's failure", () => {
@@ -372,9 +463,11 @@ describe("attachment notification lifecycle", () => {
     report(failed);
     const replacement = registry.createOwner();
     registry.report(replacement, failed, reconnect);
+    expect(registry.location(owner)).toBeNull();
     registry.remove(owner);
     expect(registry.canReconnect(replacement)).toBe(true);
-    expect(store.snapshot().entries[0].actions).toMatchObject([{ args: { value: replacement } }]);
+    expect(registry.location(replacement)?.terminal_id).toBe("primary");
+    expect(store.snapshot().entries[0].actions).toMatchObject([{ args: { value: replacement } }, showPane(replacement)]);
     expect(store.snapshot().entries[0].resolved_at).toBeNull();
   });
 
@@ -386,8 +479,20 @@ describe("attachment notification lifecycle", () => {
     report({ ...failed, phase: "attached", error_code: null, message: null });
     expect(registry.canReconnect(replacement)).toBe(true);
     expect(store.snapshot().entries).toMatchObject([{
-      resolved_at: null, toast_visible: true, actions: [{ args: { value: replacement } }],
+      resolved_at: null, toast_visible: true, actions: [{ args: { value: replacement } }, showPane(replacement)],
     }]);
+  });
+
+  it("retires the prior source when an older owner moves to a pane with a newer owner", () => {
+    const { store, registry, owner, report, reconnect } = setup();
+    const secondary = { ...failed, session: { ...session, terminal_id: "secondary" } };
+    report(failed);
+    const newer_owner = registry.createOwner();
+    registry.report(newer_owner, secondary, reconnect);
+    report({ ...secondary, phase: "attached" });
+    expect(registry.location(owner)).toBeNull();
+    expect(registry.location(newer_owner)?.terminal_id).toBe("secondary");
+    expect(store.snapshot().entries[1].actions).toEqual([]);
   });
 
   it("survives StrictMode effect replay and releases actions on real unmount", async () => {

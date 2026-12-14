@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { onWindowFocus } from "../window/windowActivity";
 import { sshReachability } from "../../lib/tauri";
 import { localizedErrorText } from "../../lib/errors";
 import { message, type DisplayText } from "../i18n/messages";
@@ -168,9 +169,8 @@ export function useHostReachability(options: Options) {
   useEffect(() => {
     mounted.current = true;
     const timer = setInterval(() => { void refresh(); }, 5_000);
-    const onFocus = () => { void refresh(true); };
-    window.addEventListener("focus", onFocus);
-    return () => { mounted.current = false; clearInterval(timer); window.removeEventListener("focus", onFocus); };
+    const unsubscribe = onWindowFocus(() => void refresh(true));
+    return () => { mounted.current = false; clearInterval(timer); unsubscribe(); };
   }, [refresh]);
 
   useEffect(() => {

@@ -25,7 +25,7 @@ describe("shared resize control subscription", () => {
     expect(screen.getByRole("status").textContent).toBe("unavailable:false");
     const alias: SessionSummary = { ...session, target: { kind: "ssh", host_id: "alias", destination: "another-route",
       remote_info: { remote_id: "same-daemon", agent_version: "0.1.0" } } };
-    act(() => { stops.push(registerAttachmentControl({ attachmentId: () => "alias-owner", session: () => alias,
+    act(() => { stops.push(registerAttachmentControl({ attachmentId: () => "alias-owner", session: () => alias, connection: () => ({ phase: "attached", error_code: null }),
       layoutOwned: () => owned, layoutLease: () => ({ held: owned, owned_by_client: owned }), resizeWithWindow: () => automatic,
       requestResizeControl: async () => {}, toggleResizeWithWindow: async () => {}, enqueueViewportResize: () => {}, proposeViewportSize: () => null,
       reconnect: async () => null, reset: () => {}, setViewZoom: async () => {}, resizeDivider: async () => {}, resizePane: async () => {} })); });

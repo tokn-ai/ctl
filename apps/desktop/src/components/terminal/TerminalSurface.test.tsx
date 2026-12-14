@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
   input: null as null | ((data: Uint8Array) => void),
   open_link: null as null | ((url: string) => void),
   copy_text: null as null | ((text: string) => void),
+  copy_selection: vi.fn(() => true),
+  select_all_output: vi.fn(),
+  scroll: vi.fn(),
   open_file: null as null | ((file: FileLink) => void),
   preview: vi.fn(),
   open_external_url: vi.fn<(_: string) => Promise<void>>(),
@@ -28,6 +31,10 @@ vi.mock("../../features/terminal/XtermRenderer", () => ({ XtermRenderer: class {
     mocks.open_file = open_file;
   }
   setLocale() {}
+  setFontSize() {}
+  copySelection = mocks.copy_selection;
+  selectAllOutput = mocks.select_all_output;
+  scrollOutput = mocks.scroll;
   dispose = mocks.dispose;
 } }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
@@ -68,7 +75,7 @@ describe("terminal language changes", () => {
 });
 
 describe("terminal exit acknowledgement", () => {
-  it("retains the renderer, blocks PTY input, and consumes the dismissal key", () => {
+  it("keeps the final rows clear and waits for a fresh Enter before dismissal", () => {
     const input = vi.fn(), dismiss = vi.fn(), ready = vi.fn(), parent = vi.fn();
     const props = { hasSession: true, has_cached_content: true, onInput: input, onReady: ready, on_dismiss: dismiss };
     const mounted = render(<div onKeyDown={parent}><TerminalSurface {...props} phase="attached" /></div>);
@@ -76,10 +83,57 @@ describe("terminal exit acknowledgement", () => {
     expect(mocks.dispose).not.toHaveBeenCalled();
     mocks.input?.(new Uint8Array([65]));
     expect(input).not.toHaveBeenCalled();
-    fireEvent.keyDown(screen.getByRole("button", { name: "Close" }), { key: "a" });
+    const terminal = mounted.container.querySelector(".terminal-container")!;
+    expect(screen.queryByText(/code 7/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    expect(fireEvent.keyDown(terminal, { key: "PageUp", shiftKey: true })).toBe(false);
+    expect(mocks.scroll).toHaveBeenCalledWith("PageUp");
+    expect(fireEvent.keyDown(terminal, { key: "Tab" })).toBe(true);
+    fireEvent.keyDown(terminal, { key: "Enter", isComposing: true });
+    parent.mockClear();
+    fireEvent.keyDown(terminal, { key: "a" });
+    fireEvent.keyDown(terminal, { key: "Enter", repeat: true });
+    fireEvent.keyDown(terminal, { key: "Enter", shiftKey: true });
+    expect(dismiss).not.toHaveBeenCalled();
+    fireEvent.keyDown(terminal, { key: "Enter" });
+    fireEvent.keyUp(terminal, { key: "Enter" });
     expect(dismiss).toHaveBeenCalledOnce();
     expect(parent).not.toHaveBeenCalled();
-    expect(screen.getByRole("status").textContent).toContain("code 7");
+  });
+
+  it("scrolls locally and keeps Tab and native shortcuts away from xterm after exit", () => {
+    const dismiss = vi.fn();
+    const mounted = render(<TerminalSurface phase="ended" ended_message="Exited" hasSession has_cached_content
+      onInput={vi.fn()} onReady={vi.fn()} on_dismiss={dismiss} />);
+    const terminal = mounted.container.querySelector(".terminal-container")!;
+    const native = vi.fn();
+    terminal.addEventListener("keydown", native);
+    for (const key of ["PageUp", "ArrowUp", "Home", "PageDown", "ArrowDown", "End"]) {
+      expect(fireEvent.keyDown(terminal, { key })).toBe(false);
+      expect(mocks.scroll).toHaveBeenLastCalledWith(key);
+    }
+    expect(fireEvent.keyDown(terminal, { key: "Tab", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(terminal, { key: "c", ctrlKey: true })).toBe(true);
+    expect(native).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  it.each(["keyup", "blur", "new press"])("stops repeats across pane removal until %s", (release) => {
+    const props = { hasSession: true, has_cached_content: true, onInput: vi.fn(), onReady: vi.fn() };
+    const exit = render(<TerminalSurface {...props} phase="ended" ended_message="Exited" on_dismiss={vi.fn()} />);
+    fireEvent.keyDown(exit.container.querySelector(".terminal-container")!, { key: "Enter" });
+    exit.unmount();
+    const live = render(<TerminalSurface {...props} phase="attached" input_owned />);
+    const next = live.container.querySelector(".terminal-container")!;
+    const native = vi.fn();
+    next.addEventListener("keydown", native);
+    expect(fireEvent.keyDown(next, { key: "Enter", repeat: true })).toBe(false);
+    expect(native).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(next, { key: "x" })).toBe(true);
+    if (release === "keyup") fireEvent.keyUp(next, { key: "Enter" });
+    if (release === "blur") fireEvent(window, new Event("blur"));
+    if (release === "new press") expect(fireEvent.keyDown(next, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(next, { key: "Enter", repeat: true })).toBe(true);
   });
   it("does not treat a reconnecting transport as an exited session", () => {
     const dismiss = vi.fn();
@@ -109,7 +163,7 @@ describe("disconnected terminal recovery", () => {
   }
 
   it.each([
-    ["disconnected", "Disconnected"], ["error", "Disconnected"], ["retry_wait", "Reconnecting…"], ["reconnecting", "Reconnecting…"], ["connecting", "Connecting…"],
+    ["disconnected", "Disconnected"], ["error", "Disconnected"], ["retry_wait", "Waiting to retry…"], ["reconnecting", "Reconnecting…"], ["connecting", "Connecting…"],
   ] as const)("shows %s beside cached output without a blocking overlay", (phase, label) => {
     const { container } = offline({ phase });
     expect(screen.getByRole("status").textContent).toContain(label);
@@ -155,6 +209,7 @@ describe("disconnected terminal recovery", () => {
 
   it.each([
     { key: "a" }, { key: "A", shiftKey: true }, { key: "Enter" }, { key: "ArrowUp" }, { key: "Backspace" },
+    { key: "PageDown" }, { key: "Home" },
   ])("consumes $key to request quiet recovery without forwarding the key", async (key) => {
     const { terminal_input, interaction, reconnect, parent, input } = offline();
     const terminal_key = vi.fn();
@@ -164,23 +219,38 @@ describe("disconnected terminal recovery", () => {
     expect(allowed).toBe(false);
     expect(interaction).toHaveBeenCalledOnce();
     expect(reconnect).not.toHaveBeenCalled();
+    expect(mocks.scroll).not.toHaveBeenCalled();
     expect(terminal_key).not.toHaveBeenCalled();
     expect(parent).not.toHaveBeenCalled();
     mocks.input?.(new Uint8Array([65]));
     expect(input).not.toHaveBeenCalled();
   });
 
-  it("does not retry repeatedly while a key is held or a connection is already opening", () => {
+  it.each(["connecting", "reconnecting"] as const)("leaves no disabled retry target over the output while %s", (phase) => {
     const { terminal_input, interaction, reconnect, props, rerender } = offline();
     expect(fireEvent.keyDown(terminal_input, { key: "a", repeat: true })).toBe(false);
     expect(interaction).not.toHaveBeenCalled();
-    rerender(<TerminalSurface {...props} phase="reconnecting" />);
+    rerender(<TerminalSurface {...props} phase={phase} />);
     const target = document.createElement("textarea");
     document.querySelector(".terminal-container")!.append(target);
     expect(fireEvent.keyDown(target, { key: "a" })).toBe(false);
-    expect((screen.getByRole("button", { name: "Reconnect" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+    expect(screen.getByRole("status", { name: "Session connection" }).hasAttribute("data-compact")).toBe(true);
     expect(interaction).not.toHaveBeenCalled();
     expect(reconnect).not.toHaveBeenCalled();
+  });
+
+  it("retains manual recovery in a short retry wait and expands for a specific diagnostic", () => {
+    const { props, rerender, reconnect } = offline({ phase: "retry_wait", reconnect_error: message("attachment.connection_interrupted") });
+    const notice = screen.getByRole("status", { name: "Session connection" });
+    expect(notice.hasAttribute("data-compact")).toBe(true);
+    expect(within(notice).getByText("Waiting to retry…")).toBeTruthy();
+    fireEvent.click(within(notice).getByRole("button", { name: "Reconnect" }));
+    expect(reconnect).toHaveBeenCalledOnce();
+    rerender(<div><TerminalSurface {...props} reconnect_error="Could not reach the host." /></div>);
+    expect(notice.hasAttribute("data-compact")).toBe(false);
+    expect(within(notice).getByText("Could not reach the host.")).toBeTruthy();
+    expect(within(notice).getByRole("button", { name: "Reconnect" })).toBeTruthy();
   });
 
   it.each([
@@ -231,14 +301,213 @@ describe("disconnected terminal recovery", () => {
 
   it("leaves ended and empty terminals outside connection recovery", () => {
     const dismiss = vi.fn();
-    const { props, interaction, reconnect, rerender } = offline({ phase: "ended", ended_message: "Terminal exited", on_dismiss: dismiss });
+    const { props, terminal_input, interaction, reconnect, rerender } = offline({ phase: "ended", ended_message: "Terminal exited", on_dismiss: dismiss });
     expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
-    fireEvent.keyDown(screen.getByRole("button", { name: "Close" }), { key: "a" });
+    fireEvent.keyDown(terminal_input, { key: "Enter" });
     expect(dismiss).toHaveBeenCalledOnce();
     rerender(<TerminalSurface {...props} phase="error" hasSession={false} ended_message={null} />);
     expect(screen.queryByRole("status")).toBeNull();
     expect(interaction).not.toHaveBeenCalled();
     expect(reconnect).not.toHaveBeenCalled();
+  });
+});
+
+describe("terminal keyboard navigation and copy shortcuts", () => {
+  const copy = { key: "C", code: "KeyC", ctrlKey: true, shiftKey: true };
+  function pane(platform: string, overrides: Partial<ComponentProps<typeof TerminalSurface>> = {}) {
+    vi.stubGlobal("navigator", { platform });
+    const dismiss = vi.fn(), reconnect = vi.fn(), onInput = vi.fn();
+    const props = {
+      phase: "attached" as const, hasSession: true, has_cached_content: true, input_owned: false,
+      onReady: vi.fn(), onInput, on_reconnect_interaction: reconnect, on_dismiss: dismiss, ...overrides,
+    };
+    const mounted = render(<TerminalSurface {...props} />);
+    const input = document.createElement("textarea");
+    mounted.container.querySelector(".terminal-container")!.append(input);
+    input.focus();
+    const native = vi.fn();
+    input.addEventListener("keydown", native);
+    return { input, native, dismiss, reconnect, onInput, props, rerender: mounted.rerender };
+  }
+
+  it.each([
+    { platform: "Linux", phase: "attached", input_owned: true },
+    { platform: "Win32", phase: "attached", input_owned: false },
+    { platform: "Linux", phase: "disconnected", input_owned: false },
+    { platform: "MacIntel", phase: "attached", input_owned: false },
+    { platform: "MacIntel", phase: "ended", input_owned: false },
+    { platform: "Linux", phase: "ended", input_owned: false },
+  ] as const)("selects only the focused output on $platform in $phase without copying", ({ platform, phase, input_owned }) => {
+    const { input, native, onInput, dismiss, reconnect } = pane(platform, {
+      phase, input_owned, ended_message: phase === "ended" ? "Process exited" : null,
+    });
+    const mac = platform === "MacIntel";
+    const key = { key: "a", code: "KeyA", ctrlKey: !mac, shiftKey: !mac, metaKey: mac };
+    expect(fireEvent.keyDown(input, key)).toBe(false);
+    expect(fireEvent.keyDown(input, { ...key, repeat: true })).toBe(false);
+    expect(mocks.select_all_output).toHaveBeenCalledOnce();
+    expect(mocks.copy_selection).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(reconnect).not.toHaveBeenCalled();
+    expect(onInput).not.toHaveBeenCalled();
+    expect(native).not.toHaveBeenCalled();
+  });
+
+  it("respects Ctrl+A, composition and other modifiers, and ignores hidden or disabled terminals", () => {
+    const { input, props, rerender, native } = pane("Linux", { input_owned: true });
+    const key = { code: "KeyA", key: "A", ctrlKey: true, shiftKey: true };
+    for (const change of [{ shiftKey: false }, { isComposing: true }, { keyCode: 229 }, { altKey: true }]) {
+      expect(fireEvent.keyDown(input, { ...key, ...change })).toBe(true);
+    }
+    expect(native).toHaveBeenCalledTimes(4);
+    input.parentElement!.hidden = true;
+    expect(fireEvent.keyDown(input, key)).toBe(false);
+    input.parentElement!.hidden = false;
+    rerender(<TerminalSurface {...props} interaction_enabled={false} />);
+    expect(fireEvent.keyDown(input, key)).toBe(false);
+    expect(mocks.select_all_output).not.toHaveBeenCalled();
+  });
+
+  it("scrolls a read-only terminal locally until the user gains input", () => {
+    const { input, native, dismiss, reconnect, onInput, props, rerender } = pane("MacIntel");
+    const keys = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"];
+    for (const key of keys) expect(fireEvent.keyDown(input, { key })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: "ArrowUp", repeat: true })).toBe(false);
+    expect(mocks.scroll.mock.calls).toEqual([...keys, "ArrowUp"].map(key => [key]));
+    expect(native).not.toHaveBeenCalled();
+    expect(onInput).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(reconnect).not.toHaveBeenCalled();
+
+    rerender(<TerminalSurface {...props} input_owned />);
+    expect(document.activeElement).toBe(input);
+    expect(mocks.dispose).not.toHaveBeenCalled();
+    for (const key of keys) expect(fireEvent.keyDown(input, { key })).toBe(true);
+    expect(native).toHaveBeenCalledTimes(keys.length);
+    expect(mocks.scroll).toHaveBeenCalledTimes(keys.length + 1);
+  });
+
+  it("leaves modified keys, composition and unrelated keys alone in a read-only terminal", () => {
+    const { input, native } = pane("Linux");
+    const keys = [
+      { key: "PageUp", shiftKey: true }, { key: "Home", ctrlKey: true },
+      { key: "ArrowDown", metaKey: true }, { key: "ArrowUp", altKey: true },
+      { key: "End", isComposing: true }, { key: "ArrowUp", keyCode: 229 },
+      { key: "Enter" }, { key: "Tab" }, { key: "ArrowLeft" }, { key: "x" },
+    ];
+    for (const key of keys) expect(fireEvent.keyDown(input, key)).toBe(true);
+    expect(native).toHaveBeenCalledTimes(keys.length);
+    expect(mocks.scroll).not.toHaveBeenCalled();
+  });
+
+  it("keeps hidden or disabled read-only terminals still", () => {
+    const { input, native, props, rerender } = pane("Linux");
+    input.parentElement!.hidden = true;
+    expect(fireEvent.keyDown(input, { key: "Home" })).toBe(false);
+    input.parentElement!.hidden = false;
+    rerender(<TerminalSurface {...props} interaction_enabled={false} />);
+    expect(fireEvent.keyDown(input, { key: "End" })).toBe(false);
+    expect(native).not.toHaveBeenCalled();
+    expect(mocks.scroll).not.toHaveBeenCalled();
+  });
+
+  it.each(["Linux", "Win32"])("copies once in a read-only %s pane and leaves Ctrl+C to the shell", (platform) => {
+    const { input, native } = pane(platform);
+    expect(fireEvent.keyDown(input, copy)).toBe(false);
+    fireEvent.keyDown(input, { ...copy, repeat: true });
+    expect(native).not.toHaveBeenCalled();
+    expect(mocks.copy_selection).toHaveBeenCalledOnce();
+    for (const override of [{ shiftKey: false }, { altKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+      expect(fireEvent.keyDown(input, { ...copy, ...override })).toBe(true);
+    }
+    expect(native).toHaveBeenCalledTimes(4);
+    expect(mocks.copy_selection).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { phase: "ended", ended_message: "Process exited" },
+    { phase: "disconnected" },
+  ] as const)("copies retained output without dismissal or reconnect in $phase", (props) => {
+    const { input, dismiss, reconnect, onInput } = pane("Linux", props);
+    expect(fireEvent.keyDown(input, copy)).toBe(false);
+    expect(mocks.copy_selection).toHaveBeenCalledOnce();
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(reconnect).not.toHaveBeenCalled();
+    expect(onInput).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(props.phase === "ended" ? dismiss : reconnect).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the exited screen available to native macOS Copy", () => {
+    const { input, native, dismiss } = pane("MacIntel", { phase: "ended", ended_message: "Process exited" });
+    expect(fireEvent.keyDown(input, { key: "c", code: "KeyC", metaKey: true })).toBe(true);
+    expect(native).toHaveBeenCalledOnce();
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(mocks.copy_selection).not.toHaveBeenCalled();
+  });
+
+  it("ignores a shortcut sent to a hidden terminal", () => {
+    const { input } = pane("Linux");
+    input.parentElement!.hidden = true;
+    expect(fireEvent.keyDown(input, copy)).toBe(false);
+    expect(mocks.copy_selection).not.toHaveBeenCalled();
+  });
+});
+
+describe("native terminal paste", () => {
+  function pane(overrides: Partial<ComponentProps<typeof TerminalSurface>>) {
+    const props = {
+      phase: "attached" as const, hasSession: true, has_cached_content: true, input_owned: true,
+      onReady: vi.fn(), onInput: vi.fn(), on_dismiss: vi.fn(),
+      on_reconnect: vi.fn(), on_reconnect_interaction: vi.fn(), ...overrides,
+    };
+    const mounted = render(<TerminalSurface {...props} />);
+    const input = document.createElement("textarea");
+    mounted.container.querySelector(".terminal-container")!.append(input);
+    input.focus();
+    // xterm handles paste directly on the textarea, before React's bubble phase.
+    const native = vi.fn((event: ClipboardEvent) => event.clipboardData?.getData("text/plain"));
+    input.addEventListener("paste", native);
+    const getData = vi.fn<(format: string) => string>(() => "  first\r\nsecond  ");
+    const paste = () => fireEvent.paste(input, { clipboardData: { getData } });
+    return { props, input, paste, native, getData, rerender: mounted.rerender };
+  }
+
+  it("blocks a read-only paste before xterm reads it and clears the hint on blur or gaining input", () => {
+    const { props, input, paste, native, getData, rerender } = pane({ input_owned: false });
+    expect(paste()).toBe(false);
+    expect(native).not.toHaveBeenCalled();
+    expect(getData).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByRole("status").textContent).toContain("Paste blocked");
+    act(() => input.blur());
+    expect(screen.queryByRole("status")).toBeNull();
+
+    input.focus();
+    expect(paste()).toBe(false);
+    expect(screen.getByRole("status").textContent).toContain("Paste blocked");
+    rerender(<TerminalSurface {...props} input_owned />);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(native).not.toHaveBeenCalled();
+    expect(props.onInput).not.toHaveBeenCalled();
+    expect(paste()).toBe(true);
+    expect(native).toHaveReturnedWith("  first\r\nsecond  ");
+    expect(getData).toHaveBeenCalledExactlyOnceWith("text/plain");
+  });
+
+  it.each([
+    { phase: "disconnected" },
+    { phase: "attached", interaction_enabled: false },
+    { phase: "ended", ended_message: "Terminal exited" },
+  ] as const)("consumes paste without forwarding, reconnecting or dismissing in %j", (overrides) => {
+    const { props, paste, native, getData } = pane(overrides);
+    expect(paste()).toBe(false);
+    expect(native).not.toHaveBeenCalled();
+    expect(getData).not.toHaveBeenCalled();
+    expect(props.onInput).not.toHaveBeenCalled();
+    expect(props.on_reconnect).not.toHaveBeenCalled();
+    expect(props.on_reconnect_interaction).not.toHaveBeenCalled();
+    expect(props.on_dismiss).not.toHaveBeenCalled();
   });
 });
 

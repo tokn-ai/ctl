@@ -8,6 +8,38 @@ import { QuickInput } from "./QuickInput";
 afterEach(cleanup);
 
 describe("QuickInput interactions", () => {
+  it("skips unavailable choices on focus, wraparound, and submit", async () => {
+    const submit = vi.fn();
+    const choices = [
+      { id: "offline", label: "Offline", disabled: true },
+      { id: "direct", label: "Direct" },
+      { id: "removed", label: "Removed", disabled: true },
+      { id: "via", label: "Gateway" },
+    ];
+    render(<QuickInput title="Route" mode={{ kind: "pick", choices }} onSubmit={submit} onCancel={vi.fn()} />);
+    const user = userEvent.setup();
+    expect(document.activeElement).toBe(screen.getByRole("option", { name: "Direct" }));
+    await user.click(screen.getByRole("option", { name: "Offline" }));
+    expect(submit).not.toHaveBeenCalled();
+    screen.getByRole("option", { name: "Direct" }).focus();
+    await user.keyboard("{ArrowUp}{ArrowDown}{ArrowDown}{Enter}");
+    expect(submit).toHaveBeenCalledExactlyOnceWith("via");
+  });
+
+  it("does not silently switch when an option becomes unavailable", () => {
+    const onSubmit = vi.fn();
+    const direct = { id: "direct", label: "Direct" };
+    const fallback = { id: "other", label: "Other" };
+    const props = { title: "Route", onSubmit, onCancel: vi.fn() };
+    const { rerender } = render(<QuickInput {...props} mode={{ kind: "pick", choices: [direct, fallback] }} />);
+    rerender(<QuickInput {...props} mode={{ kind: "pick", choices: [{ ...direct, disabled: true }, fallback] }} />);
+    expect(screen.queryByRole("option", { selected: true })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("option", { name: "Other" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("other");
+  });
+
   it("keeps the selected gateway when asynchronous VPN choices are inserted or reordered", async () => {
     const submit = vi.fn();
     const cancel = vi.fn();
@@ -125,6 +157,50 @@ describe("QuickInput interactions", () => {
     await userEvent.setup().keyboard("{Enter}");
     expect(cancel).toHaveBeenCalledOnce();
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("moves confirmation focus without wrapping or running an action (destructive %s)", async (destructive) => {
+    const submit = vi.fn();
+    const cancel = vi.fn();
+    const user = userEvent.setup();
+    render(<QuickInput title="Session" mode={{ kind: "confirm", confirm_label: "Proceed", destructive }}
+      onSubmit={submit} onCancel={cancel} />);
+    const back = screen.getByRole("button", { name: "Cancel" });
+    const proceed = screen.getByRole("button", { name: "Proceed" });
+    await user.keyboard("{ArrowLeft}");
+    expect(document.activeElement).toBe(back);
+    for (const modifier of ["ctrlKey", "metaKey", "altKey", "shiftKey", "isComposing"]) {
+      fireEvent.keyDown(back, { key: "ArrowRight", [modifier]: true });
+      expect(document.activeElement).toBe(back);
+    }
+    await user.keyboard("{ArrowRight}{ArrowRight}");
+    expect(document.activeElement).toBe(proceed);
+    await user.keyboard("{ArrowLeft}");
+    expect(document.activeElement).toBe(back);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    await user.keyboard("{ArrowRight}{Enter}");
+    expect(submit).toHaveBeenCalledExactlyOnceWith("confirm");
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("returns to Cancel if an action becomes unavailable and stays there after recovery", async () => {
+    const props = { title: "Session", onSubmit: vi.fn(), onCancel: vi.fn() };
+    const mode = { kind: "confirm", confirm_label: "Proceed" } as const;
+    const { rerender } = render(<QuickInput {...props} mode={mode} />);
+    const back = screen.getByRole("button", { name: "Cancel" });
+    const user = userEvent.setup();
+    await user.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Proceed" }));
+    rerender(<QuickInput {...props} mode={{ ...mode, disabled: true }} />);
+    expect(document.activeElement).toBe(back);
+    await user.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(back);
+    rerender(<QuickInput {...props} mode={mode} />);
+    expect(document.activeElement).toBe(back);
+    await user.keyboard("{Enter}");
+    expect(props.onCancel).toHaveBeenCalledOnce();
+    expect(props.onSubmit).not.toHaveBeenCalled();
   });
 
   it("does not select an option when Enter is pressed on the header cancel button", async () => {

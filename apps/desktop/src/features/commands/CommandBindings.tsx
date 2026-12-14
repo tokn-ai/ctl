@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { syncCommandMenu, type NativeMenuLabels } from "../../lib/tauri";
 import { localizedErrorText } from "../../lib/errors";
 import { CONFIGURABLE_COMMAND_IDS } from "./commandIds";
+import { focusedCommandArgs, restoreCommandFocus, useFocusedCommandKeys } from "./commandFocus";
 import { useCommandEnvironment, useEffectiveCommands } from "./CommandContext";
 import { useCommandShortcuts } from "./useCommandShortcuts";
 import { useNativeCommandEvents } from "./useNativeCommandEvents";
@@ -16,18 +17,23 @@ import type { NativeCommandBinding, NativeCommandMenuResult, NotificationInput }
 export function CommandBindings({ platform }: { platform: ShortcutPlatform }) {
   const { locale } = useLocale();
   const environment = useCommandEnvironment()!;
+  const focused = useFocusedCommandKeys();
   const commands = useEffectiveCommands(environment.dispatcher).map(
-    (command) => ({
-      ...command,
-      keybinding: environment.keybinding(command.id),
-      // Command-modified keys need AppKit ownership. Plain dialog keys (Escape,
-      // Enter) and Alt/function keys stay in the webview, including in Tauri.
-      macosNativeKeybinding:
-        platform === "macos" &&
-        environment.keybinding(command.id)?.primary === true &&
-        CONFIGURABLE_COMMAND_IDS.includes(command.id) &&
-        "__TAURI_INTERNALS__" in window,
-    }),
+    (command) => {
+      const args = focusedCommandArgs(command.id, focused);
+      return {
+        ...command,
+        enabled: args === undefined ? command.enabled : !!args && environment.dispatcher.canExecute(command.id, args),
+        keybinding: environment.keybinding(command.id),
+        // Command-modified keys need AppKit ownership. Plain dialog keys (Escape,
+        // Enter) and Alt/function keys stay in the webview, including in Tauri.
+        macosNativeKeybinding:
+          platform === "macos" &&
+          environment.keybinding(command.id)?.primary === true &&
+          CONFIGURABLE_COMMAND_IDS.includes(command.id) &&
+          "__TAURI_INTERNALS__" in window,
+      };
+    },
   );
   const [notification, setNotification] = useState<NotificationInput | null>(null);
   useNotificationSource("native_shortcuts", notification);
@@ -84,7 +90,10 @@ export function CommandBindings({ platform }: { platform: ShortcutPlatform }) {
     };
   }, [locale, payload]);
   const execute = (command: { id: string }) => {
-    environment.dispatcher.execute(command.id);
+    const args = focusedCommandArgs(command.id);
+    if (args === null) return;
+    if (args) restoreCommandFocus(command.id);
+    environment.dispatcher.execute(command.id, args);
   };
   useCommandShortcuts(commands, platform, execute);
   useNativeCommandEvents(commands, execute);

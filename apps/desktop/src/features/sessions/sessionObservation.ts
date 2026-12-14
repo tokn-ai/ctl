@@ -1,6 +1,21 @@
 import type { SessionSummary, TerminalSize } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
 
+/** A host being unreachable tells us nothing about whether its shells are still running. */
+export function sessionHasEnded(session: Pick<SessionSummary, "status">): boolean {
+  return session.status === "missing" || session.status === "exited";
+}
+
+/** Remote edits need the session's own route, even if another route is available for opening a tab. */
+export function sessionNeedsConnection(session: SessionSummary, paused = false): boolean {
+  return session.target.kind === "ssh" && (paused || !!session.target.unavailable);
+}
+
+export function terminationBlockReason(session: SessionSummary, paused = false) {
+  if (sessionHasEnded(session)) return "command.session_ended";
+  if (sessionNeedsConnection(session, paused)) return "session.connect_host_first";
+}
+
 /** Only native observations establish evidence; restore/retry never stamp now. */
 export function observedAt(session: Pick<SessionSummary, "last_seen_at_ms">): number | null {
   const value = session.last_seen_at_ms;

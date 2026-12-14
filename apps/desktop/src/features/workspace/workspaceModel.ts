@@ -23,7 +23,12 @@ import type {
   TailscaleDevice,
   RemoteIdentity,
 } from "../../lib/types";
+import { folderState } from "../../lib/shellState";
 import { LOCAL_TARGET, sessionKey, targetKey } from "../targets/targets";
+import { renderedTabOrder } from "../tabs/tabState";
+import { rememberShellState } from "../shell/shellStateCache";
+import { prependSession } from "../sessions/sessionListState";
+import type { ClosedWorkspaceTab } from "./workspaceTabs";
 import { expandSshRoute, hasVpnRoute, isHostRouteStep } from "./sshRoute";
 import { hasKnownTerminalSize, knownTerminalSize, observedAt } from "../sessions/sessionObservation";
 import { normalizeHostColor } from "./hostColor";
@@ -44,6 +49,9 @@ export interface WorkspaceView {
   task_references: TaskReference[];
   task_tabs: TaskTab[];
   tab_order: string[];
+  pinned_tab_keys: string[];
+  /** Window-local undo history. Only open tabs are written to the workspace. */
+  closed_tabs: readonly ClosedWorkspaceTab[];
   targets: ConnectionTarget[];
   hosts: WorkspaceHost[];
   host_colors: Record<string, string>;
@@ -64,6 +72,8 @@ export function emptyWorkspaceView(): WorkspaceView {
     task_references: [],
     task_tabs: [],
     tab_order: [],
+    pinned_tab_keys: [],
+    closed_tabs: [],
     targets: [LOCAL_TARGET],
     hosts: [hostFromTarget(LOCAL_TARGET)],
     host_colors: {},
@@ -442,15 +452,33 @@ export function updateHostSettings(view: WorkspaceView, host: WorkspaceHost): Wo
   };
 }
 
+// Match the workspace writer's byte limit and control character check.
+function validWorkspaceText(value: string): boolean {
+  return !!value && !/[\u0000-\u001f\u007f-\u009f]/.test(value) && new TextEncoder().encode(value).length <= 4096;
+}
+
 /** Appearance does not claim a discovered host or rewrite its connection settings. */
 export function updateHostColor(view: WorkspaceView, host_id: string, color: string | undefined): WorkspaceView {
-  if (!host_id || host_id.length > 4096 || /[\u0000-\u001f\u007f-\u009f]/.test(host_id))
-    throw new LocalizedError("workspace.invalid_identity");
+  if (!validWorkspaceText(host_id)) throw new LocalizedError("workspace.invalid_identity");
   const normalized = normalizeHostColor(color);
   if (color !== undefined && !normalized) throw new LocalizedError("workspace.invalid_color");
   const host_colors = normalized ? { ...view.host_colors, [host_id]: normalized } : { ...view.host_colors };
   if (!normalized) delete host_colors[host_id];
   return { ...view, host_colors };
+}
+
+export function withCreatedSession(
+  view: WorkspaceView,
+  session: SessionSummary,
+  cwd: string | null = null,
+  display?: string,
+): WorkspaceView {
+  const sessions = prependSession(view.sessions, session);
+  // Only the host can resolve a relative path or the default home directory.
+  const absolute = cwd && (cwd.startsWith("/") || /^[A-Za-z]:[\\/]/.test(cwd) || /^\\\\[^\\]+\\[^\\]+/.test(cwd));
+  if (!absolute || !validWorkspaceText(cwd)) return { ...view, sessions };
+  const folder = folderState(cwd, display && display !== cwd && validWorkspaceText(display) ? display : null);
+  return { ...view, sessions, shell_states: rememberShellState(view.shell_states, sessionKey(session), folder) };
 }
 
 export function resolveSshGateways(
@@ -519,22 +547,24 @@ export function restoreWorkspace(
       ...(observedAt(saved) !== null ? { last_seen_at_ms: observedAt(saved) } : {}),
     };
     if (saved.last_known_cwd) {
-      shell_states.set(sessionKey(session), {
-        shell_type: "unknown",
-        cwd: saved.last_known_cwd,
-        cwd_display: saved.last_known_cwd_display,
-        running_command: null,
-        prompt_phase: "unknown",
-        tui_hint: "unknown",
-        revision: "0",
-        observed_sequence: "0",
-      });
+      shell_states.set(sessionKey(session), folderState(saved.last_known_cwd, saved.last_known_cwd_display));
     }
     return session;
   });
   const byKey = new Map(
     sessions.map((session) => [sessionKey(session), session]),
   );
+  const task_tabs = document.tabs.filter((tab): tab is TaskTab => tab.kind === "task");
+  const tabs = document.tabs
+    .filter((tab): tab is SessionReference => !tab.kind || tab.kind === "session")
+    .flatMap((reference) => {
+      const session = byKey.get(workspaceTabKey(reference));
+      return session ? [session] : [];
+    });
+  const open_keys = [...tabs.map(sessionKey), ...task_tabs.map(workspaceTabKey)];
+  const saved_pins = document.pinned_tabs?.map(workspaceTabKey) ?? [];
+  const tab_order = renderedTabOrder(document.tabs.map(workspaceTabKey), open_keys, saved_pins);
+  const pinned_keys = new Set(saved_pins);
   return {
     targets,
     hosts,
@@ -550,23 +580,14 @@ export function restoreWorkspace(
     task_definitions: document.task_definitions ?? [],
     task_definition_scope: document.task_definition_scope ?? { kind: "global" },
     task_references: document.task_references ?? [],
-    task_tabs: document.tabs.filter(
-      (tab): tab is TaskTab => tab.kind === "task",
-    ),
-    tab_order: document.tabs
-      .filter((tab) => tab.kind !== "task_definition")
-      .map(workspaceTabKey),
-    tabs: document.tabs
-      .filter(
-        (tab): tab is SessionReference => !tab.kind || tab.kind === "session",
-      )
-      .map((reference) => byKey.get(workspaceTabKey(reference))!)
-      .filter(Boolean),
+    task_tabs,
+    pinned_tab_keys: tab_order.filter((key) => pinned_keys.has(key)),
+    closed_tabs: [],
+    tab_order,
+    tabs,
     active_tab_key:
       document.active_tab?.kind === "task_definition"
-        ? (document.tabs
-            .filter((tab) => tab.kind !== "task_definition")
-            .map(workspaceTabKey)[0] ?? null)
+        ? (tab_order[0] ?? null)
         : document.active_tab
           ? workspaceTabKey(document.active_tab)
           : null,
@@ -592,14 +613,12 @@ export function workspaceDocument(
       ),
     ),
   ];
-  allTabs.sort((left, right) => {
-    const a = view.tab_order.indexOf(workspaceTabKey(left));
-    const b = view.tab_order.indexOf(workspaceTabKey(right));
-    return (a < 0 ? Infinity : a) - (b < 0 ? Infinity : b);
-  });
-  const active = allTabs.find(
-    (tab) => workspaceTabKey(tab) === view.active_tab_key,
-  );
+  const by_key = new Map(allTabs.map((tab) => [workspaceTabKey(tab), tab]));
+  const order = renderedTabOrder(view.tab_order, [...by_key.keys()], view.pinned_tab_keys);
+  const ordered_tabs = order.map((key) => by_key.get(key)!);
+  const pinned_keys = new Set(view.pinned_tab_keys);
+  const pinned_tabs = ordered_tabs.filter((tab) => pinned_keys.has(workspaceTabKey(tab)));
+  const active = view.active_tab_key === null ? null : by_key.get(view.active_tab_key);
   const referenced = new Set([
     ...sessions.map((session) => sessionReference(session).host_id),
     ...view.task_references.map((task) => task.host_id),
@@ -607,7 +626,7 @@ export function workspaceDocument(
     ...linkedHostIds(view.hosts),
   ]);
   return {
-    schema_version: 8,
+    schema_version: 9,
     host_identities: view.hosts.flatMap((host) => host.host_id !== "local" &&
       referenced.has(host.host_id) && expectedHostIdentity(host)
       ? [{ host_id: host.host_id, remote_info: expectedHostIdentity(host)! }] : []),
@@ -630,7 +649,8 @@ export function workspaceDocument(
         ...(hasKnownTerminalSize(session) ? { last_known_terminal_size: session.terminal_size } : {}),
       };
     }),
-    tabs: allTabs,
+    tabs: ordered_tabs,
+    ...(pinned_tabs.length > 0 ? { pinned_tabs } : {}),
     active_tab: active ?? null,
   };
 }

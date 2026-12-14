@@ -57,6 +57,8 @@ export interface SshHostFlowProps {
   target?: ConnectionTarget;
   /** Begin verification on mount when a target was already selected. */
   autoConnect?: boolean;
+  /** Only a connection started from the method picker can return to it. */
+  retry_method?: { label: string; onChange(): void };
   onConnectionChange?: HostConnectionChange;
   updateRequired?: boolean;
   complex?: boolean;
@@ -102,7 +104,7 @@ export interface SshHostFlowProps {
     remote_info: RemoteIdentity,
   ): Promise<void>;
   onConnected?(target: ConnectionTarget): void;
-  onClose(): void;
+  onClose(outcome?: "connected"): void;
 }
 
 type Step =
@@ -131,6 +133,7 @@ export function SshHostFlow({
   warning,
   target,
   autoConnect = false,
+  retry_method,
   onConnectionChange,
   updateRequired = false,
   complex = false,
@@ -332,7 +335,7 @@ export function SshHostFlow({
       } else if (recovered || target) {
         uncommittedTargetRef.current = null;
         onConnected?.(recovered ?? candidate);
-        onClose();
+        onClose("connected");
       } else if (configuredRef.current && candidate.kind === "ssh") {
         if (!(await onActivateHost?.(candidate.destination, remote_info)))
           throw new LocalizedError("ssh_flow.already_active");
@@ -898,8 +901,12 @@ export function SshHostFlow({
               : t("ssh_flow.install_remote_description"))
             : needsUpdate && candidateRef.current?.kind === "ssh" && candidateRef.current.remote_platform === "windows"
               ? t("ssh_flow.update_windows")
-              : windows_client ? t("ssh_flow.trusted_keys")
-                : t("ssh_flow.ssh_prompts");
+              : step === "retry" && retry_method ? undefined
+                : windows_client ? t("ssh_flow.trusted_keys")
+                  : t("ssh_flow.ssh_prompts");
+      if (step === "retry" && retry_method) {
+        description = [retry_method.label, description].filter(Boolean).join("\n");
+      }
       mode = opening_vpn_sign_in ? { kind: "progress", message: t("ssh_flow.opening_sign_in") } : {
         kind: "pick",
         choices: [
@@ -916,7 +923,11 @@ export function SshHostFlow({
               ]
             : []),
           ...(needsDaemonRestart ? [{ id: "restart_ctmux", label: t("ssh_flow.restart_remote") }] : []),
-          ...(step === "update" ? [] : [{ id: "retry", label: component_mode ? t("ssh_flow.check_host") : t("ssh_flow.connect") }]),
+          ...(step === "update" ? [] : [{
+            id: "retry",
+            label: component_mode ? t("ssh_flow.check_host") : t(step === "retry" ? "ssh_flow.retry" : "ssh_flow.connect"),
+          }]),
+          ...(step === "retry" && retry_method ? [{ id: "change_method", label: t("host_connect.change_method") }] : []),
         ],
       };
       if (target && needsSshUser) onBack = back("ssh_user");
@@ -1099,7 +1110,9 @@ export function SshHostFlow({
       (step === "retry" || step === "update" || step === "reconnect") &&
       candidateRef.current
     ) {
-      if (value === "vpn_sign_in") {
+      if (value === "change_method") {
+        retry_method?.onChange();
+      } else if (value === "vpn_sign_in") {
         const candidate = candidateRef.current;
         if (candidate.kind !== "ssh" || opening_vpn_sign_in) return;
         const vpn_id = localVpnConnectionId(candidate);

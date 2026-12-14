@@ -138,7 +138,7 @@ describe("Tailscale account recovery", () => {
   function virtualWorkspace() {
     const host_id = tailscaleHostId(device.node_id);
     return restoreWorkspace({
-      schema_version: 8,
+      schema_version: 9,
       workspace_id: "default",
       sessions: [{ host_id, session_id: "shell", name: "Shell", last_known_cwd: null, last_known_cwd_display: null }],
       tabs: [{ kind: "session", host_id, session_id: "shell" }],

@@ -60,7 +60,7 @@ command registry/parser; related UI flows may still use the operation.
 | `vpn_profile.list/create/update/remove` | `vpn list/create/remove`; no update command | VPN profile settings | No direct command | Client catalog |
 | `session.list` | `ctmux list` | `session.refresh` | `list-sessions` opens session selection | ctmuxd |
 | `session.create` | `ctmux new`; `shell` composition | `session.new_shell`; `tab.new_shell_here` | `new-session` | ctmuxd |
-| `session.rename` | `ctmux rename-session` | No direct command | `rename-session`; session manager | ctmuxd |
+| `session.rename` | `ctmux rename-session` | `session.rename`; session tab menu | `rename-session`; session manager | ctmuxd |
 | `session.terminate` | `ctmux kill` | `session.close` | `kill-session`; session manager | ctmuxd |
 | `archive.list/read` | `ctmux archives/archive` | Retained session views | Archive picker via TUI controls | Client archive store; passive |
 | `layout.get` | `ctmux view`; archive capture before `ctmux kill` | View inspection | Session selection and refresh | ctmuxd |

@@ -1,0 +1,49 @@
+.distinct-label,
+.search-label {
+  display: flex;
+  min-width: 0;
+  white-space: pre;
+}
+
+.distinct-label > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Prefer clipping the repeated prefix when both parts compete for space. */
+.distinct-label > bdi {
+  flex: 1 0 55%;
+  max-width: max-content;
+}
+
+.search-label > span,
+.search-match {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Keep a trailing space next to the match when the prefix clips from the left. */
+.search-label > span[dir="rtl"] > bdi::after {
+  content: "";
+  display: inline-block;
+}
+
+.search-label[data-multiple] > span {
+  flex: 1 1 1em;
+  max-width: max-content;
+  min-width: 0;
+}
+
+.search-label[data-multiple] > mark {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.search-match {
+  flex: none;
+  max-width: 100%;
+  border-radius: 2px;
+  background: var(--accent-strong);
+  color: var(--surface-0);
+}

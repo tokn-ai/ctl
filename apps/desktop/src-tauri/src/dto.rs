@@ -389,6 +389,14 @@ pub struct KillSessionRequestDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct RenameSessionRequestDto {
+  pub target: ConnectionTargetDto,
+  pub session_id: String,
+  pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct OpenAttachmentRequestDto {
   #[serde(default)]
   pub cache_host_key: Option<String>,
@@ -1102,6 +1110,27 @@ mod tests {
     assert!(
       serde_json::from_value::<KillSessionRequestDto>(serde_json::json!({
         "sessionId": "unstable-name"
+      }))
+      .is_err()
+    );
+  }
+
+  #[test]
+  fn rename_session_request_requires_a_snake_case_session_id_and_name() {
+    let request: RenameSessionRequestDto = serde_json::from_value(serde_json::json!({
+      "target": { "kind": "local" },
+      "session_id": "stable-id",
+      "name": "release-shell"
+    }))
+    .unwrap();
+    assert_eq!(request.target, ConnectionTargetDto::Local);
+    assert_eq!(request.session_id, "stable-id");
+    assert_eq!(request.name, "release-shell");
+    assert!(
+      serde_json::from_value::<RenameSessionRequestDto>(serde_json::json!({
+        "target": { "kind": "local" },
+        "sessionId": "stable-id",
+        "name": "release-shell"
       }))
       .is_err()
     );

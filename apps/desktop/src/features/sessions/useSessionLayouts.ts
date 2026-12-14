@@ -4,7 +4,7 @@ import type { HostConnectionStatus, SessionSummary, SessionView, ViewLayout } fr
 import { subscribeSessionViews } from "../attachment/componentActions";
 import { sameTarget, sessionKey } from "../targets/targets";
 import { sameSshEndpoint } from "../workspace/remoteRecovery";
-import { observedAt } from "./sessionObservation";
+import { knownTerminalSize, observedAt } from "./sessionObservation";
 
 interface Options {
   sessions: readonly SessionSummary[];
@@ -151,9 +151,21 @@ export function useSessionLayouts(options: Options) {
   });
 
   const layouts = new Map<string, ViewLayout>();
+  const zoomed_session_keys = new Set<string>();
   for (const [key, entry] of observations) {
     const session = sources.current.get(key)?.session;
-    if (session && observationMatches(entry, session)) layouts.set(key, entry.view.layout);
+    if (!session || !observationMatches(entry, session)) continue;
+    layouts.set(key, entry.view.layout);
+    if (entry.view.zoomed_terminal_id) zoomed_session_keys.add(key);
   }
-  return { layouts, observeView };
+  // A pane's PTY size is only part of a split. Read the whole grid from
+  // the same confirmed revision that supplies the tab's layout icon.
+  function canvasSize(session: SessionSummary | null) {
+    if (!session) return null;
+    const entry = observations.get(sessionKey(session));
+    if (entry && observationMatches(entry, session)) return entry.view.canvas_size;
+    if (session.view_id || session.terminal_size_known === false) return null;
+    return knownTerminalSize(session.terminal_size) ? session.terminal_size : null;
+  }
+  return { layouts, zoomed_session_keys, observeView, canvasSize };
 }

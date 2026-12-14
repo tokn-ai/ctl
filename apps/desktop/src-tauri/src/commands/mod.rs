@@ -1,4 +1,5 @@
 use ctmux_client::session::{CreateSessionRequest, SessionClient, SessionId};
+use ctmux_client::view::ViewClient;
 pub mod archives;
 pub mod cache;
 pub mod inspection;
@@ -22,11 +23,11 @@ use crate::dto::{
   AcknowledgeAttachmentEventRequestDto, AttachmentEventDto, AttachmentLeaseRequestDto,
   AttachmentRequestDto, CachePreviewCursorDto, ConnectionTargetDto, CreateSessionRequestDto,
   KillSessionRequestDto, OpenAttachmentRequestDto, OpenAttachmentResponseDto,
-  ResizeAttachmentDividerRequestDto, ResizeAttachmentPaneRequestDto, ResizeAttachmentRequestDto,
-  RestartLocalDaemonResponseDto, SaveSshConfigHostRequestDto, SaveSshConfigHostResponseDto,
-  SendInputRequestDto, SessionDto, SessionListDto, SetAttachmentViewZoomRequestDto, ShellStateDto,
-  SshConfigHostCatalogDto, SshConfigHostDto, TargetRequestDto, decode_input,
-  observation_timestamp_ms, parse_sequence,
+  RenameSessionRequestDto, ResizeAttachmentDividerRequestDto, ResizeAttachmentPaneRequestDto,
+  ResizeAttachmentRequestDto, RestartLocalDaemonResponseDto, SaveSshConfigHostRequestDto,
+  SaveSshConfigHostResponseDto, SendInputRequestDto, SessionDto, SessionListDto,
+  SetAttachmentViewZoomRequestDto, ShellStateDto, SshConfigHostCatalogDto, SshConfigHostDto,
+  TargetRequestDto, decode_input, observation_timestamp_ms, parse_sequence,
 };
 use crate::error::{CommandErrorDto, CommandResult};
 use crate::local_transport;
@@ -221,6 +222,59 @@ pub async fn kill_session(request: KillSessionRequestDto) -> CommandResult<()> {
     .terminate(SessionId(request.session_id))
     .await
     .map_err(CommandErrorDto::client)
+}
+
+#[tauri::command]
+pub async fn rename_session(request: RenameSessionRequestDto) -> CommandResult<SessionDto> {
+  if request.session_id.trim().is_empty() {
+    return Err(CommandErrorDto::new(
+      "invalid_request",
+      "A session ID is required to rename a session.",
+    ));
+  }
+  let identity = client_identity();
+  let stream = transport::connect(&request.target).await?;
+  let selected = ViewClient::new(stream, identity.clone())
+    .get(SessionId(request.session_id.clone()))
+    .await
+    .map_err(CommandErrorDto::client)?;
+  // GetView accepts a display name as a fallback. Treat the desktop request
+  // as stale if that resolved to any root other than the selected ID.
+  require_rename_session_identity(&request.session_id, &selected.session_id)?;
+
+  let stream = transport::connect(&request.target).await?;
+  let session = SessionClient::new(stream, identity)
+    .rename(SessionId(request.session_id.clone()), request.name)
+    .await
+    .map_err(rename_session_error)?;
+  require_rename_session_identity(&request.session_id, &session.session_id)?;
+  Ok(SessionDto::new(session, request.target))
+}
+
+fn require_rename_session_identity(expected_id: &str, resolved_id: &str) -> CommandResult<()> {
+  if expected_id == resolved_id {
+    return Ok(());
+  }
+  Err(CommandErrorDto::new(
+    "session_not_found",
+    "The daemon did not identify the selected session.",
+  ))
+}
+
+fn rename_session_error(error: ClientError) -> CommandErrorDto {
+  match error {
+    ClientError::UnsupportedOperation {
+      operation: "session.rename",
+      ..
+    } => CommandErrorDto::new("session_rename_unsupported", error.to_string()),
+    ClientError::Server {
+      code: ErrorCode::InvalidRequest,
+      ref message,
+    } if message == "managed task sessions cannot be renamed" => {
+      CommandErrorDto::new("session_rename_managed", message.clone())
+    }
+    error => CommandErrorDto::client(error),
+  }
 }
 
 /// Gracefully replaces the local `ctmuxd` process after terminating all of its
@@ -651,6 +705,50 @@ mod tests {
   use super::*;
   use crate::dto::{ConnectionTargetDto, TerminalSizeDto};
 
+  #[tokio::test]
+  async fn rename_session_rejects_an_empty_id_before_connecting() {
+    let result = rename_session(RenameSessionRequestDto {
+      target: ConnectionTargetDto::Local,
+      session_id: " ".into(),
+      name: "renamed".into(),
+    })
+    .await;
+    assert_eq!(result.unwrap_err().code, "invalid_request");
+  }
+
+  #[test]
+  fn rename_session_rejects_a_selector_resolved_to_a_different_id() {
+    assert!(require_rename_session_identity("selected-id", "selected-id").is_ok());
+    let error = require_rename_session_identity("selected-id", "namesake-id").unwrap_err();
+    assert_eq!(error.code, "session_not_found");
+  }
+
+  #[test]
+  fn rename_session_preserves_domain_errors_and_identifies_an_older_daemon() {
+    let unsupported = rename_session_error(ClientError::UnsupportedOperation {
+      operation: "session.rename",
+      protocol_version: ctmux_proto::CONTRACT_V1_1_19,
+    });
+    assert_eq!(unsupported.code, "session_rename_unsupported");
+    let managed = rename_session_error(ClientError::Server {
+      code: ErrorCode::InvalidRequest,
+      message: "managed task sessions cannot be renamed".into(),
+    });
+    assert_eq!(managed.code, "session_rename_managed");
+    for (code, expected) in [
+      (ErrorCode::InvalidSessionName, "invalid_session_name"),
+      (ErrorCode::SessionAlreadyExists, "session_already_exists"),
+      (ErrorCode::SessionNotFound, "session_not_found"),
+      (ErrorCode::InvalidRequest, "invalid_request"),
+    ] {
+      let error = rename_session_error(ClientError::Server {
+        code,
+        message: "Rename failed.".into(),
+      });
+      assert_eq!(error.code, expected);
+      assert_eq!(error.message, "Rename failed.");
+    }
+  }
   #[test]
   fn attachment_targets_preserve_the_route_and_publish_the_verified_environment() {
     let identity = ctl_proto::RemoteIdentity {

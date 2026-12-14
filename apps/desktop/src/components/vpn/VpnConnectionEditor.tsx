@@ -1,6 +1,6 @@
 import { formatText as formatMessageText, message, type DisplayText, type Locale } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { VpnConnection, VpnConnectionInput, VpnProvider } from "../../lib/types";
 import { useVpnEnrollment } from "../../features/vpn/useVpnEnrollment";
 import { vpn_provider_labels } from "../../features/vpn/status";
@@ -183,6 +183,7 @@ export function VpnConnectionEditor({ connection, saving, error, on_save, on_clo
         <label>{t("vpn.provider")}
           <select value={provider} disabled={locked || Boolean(connection)} onChange={(event) => {
             clearPassword();
+            setPasswordRetry(false);
             setConfigFile(null);
             setValidationError(null);
             setProvider(event.target.value as VpnProvider);
@@ -195,7 +196,7 @@ export function VpnConnectionEditor({ connection, saving, error, on_save, on_clo
           <input autoFocus aria-label={t("vpn.name")} value={name} onChange={(event) => setName(event.target.value)} disabled={locked} autoComplete="off" placeholder={t("vpn.work_vpn")} {...fieldAttributes("name")} />
           {fieldError("name")}
         </label>
-        {provider === "openconnect" ? <>
+        {provider === "openconnect" ? <Fragment key="openconnect">
           <label>{t("vpn.server")}
             <input aria-label={t("vpn.server")} value={url} onChange={(event) => setUrl(event.target.value)} disabled={locked} autoComplete="off" spellCheck={false} placeholder="https://vpn.example.test" {...fieldAttributes("url")} />
             {fieldError("url")}
@@ -227,7 +228,7 @@ export function VpnConnectionEditor({ connection, saving, error, on_save, on_clo
               </label>
             </div>
           ) : null}
-        </> : provider === "openvpn" ? <>
+        </Fragment> : provider === "openvpn" ? <Fragment key="openvpn">
           <label>{t("vpn.config_label")}
             <input type="file" accept=".ovpn" disabled={locked} onChange={(event) => {
               setConfigFile(event.currentTarget.files?.[0] ?? null);
@@ -256,7 +257,7 @@ export function VpnConnectionEditor({ connection, saving, error, on_save, on_clo
               {password_retry ? <small>{t("vpn.reenter_password")}</small> : null}
             </label>
           </> : null}
-        </> : <>
+        </Fragment> : <Fragment key="tailscale">
           <p className="vpn-editor-note">{t("vpn.tailscale_login_hint")}</p>
           <button type="button" className="vpn-advanced-toggle" aria-expanded={advanced} aria-controls="tailscale-advanced-fields" onClick={() => setAdvanced((current) => !current)} disabled={saving}>
             {advanced ? t("vpn.hide_advanced") : t("vpn.advanced")}
@@ -275,7 +276,7 @@ export function VpnConnectionEditor({ connection, saving, error, on_save, on_clo
           </div> : null}
           {enrolling && enrollment.started ? <VpnEnrollmentProgress enrollment={enrollment} /> : null}
           {enrolling && !enrollment_supported ? <InlineFeedback>{t("vpn.enrollment_requires_update")}</InlineFeedback> : null}
-        </>}
+        </Fragment>}
         <p className="vpn-editor-note">{enrolling ? t("vpn.save_enrollment_hint") : t("vpn.settings_privacy")}</p>
         {form_error ? <InlineFeedback>{formatText(form_error)}</InlineFeedback> : null}
         <footer className="vpn-editor-actions">

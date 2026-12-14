@@ -4,10 +4,11 @@ import type { KeybindingsDocument } from "../../lib/types";
 import {
   COMMAND_IDS,
   CONFIGURABLE_COMMAND_IDS,
+  NUMBERED_TAB_COMMAND_IDS,
   QUICK_INPUT_IDS,
 } from "./commandIds";
 import type { Keybinding, ShortcutPlatform } from "./types";
-import { formatKeybinding } from "./keybindings";
+import { formatKeybinding, keybindingText } from "./keybindings";
 
 export const EMPTY_KEYBINDINGS: KeybindingsDocument = {
   schema_version: 1,
@@ -18,8 +19,9 @@ export function defaultKeybindings(
   platform: ShortcutPlatform,
 ): ReadonlyMap<string, Keybinding> {
   const nativeShift = platform === "other";
-  return new Map([
+  const bindings = new Map<string, Keybinding>([
     [COMMAND_IDS.showPalette, { code: "KeyP", primary: true, shift: true }],
+    [COMMAND_IDS.toggleSidebar, { code: "KeyS", primary: true, shift: true }],
     [COMMAND_IDS.newShell, { code: "KeyN", primary: true, shift: true }],
     [COMMAND_IDS.newTab, { code: "KeyT", primary: true, shift: nativeShift }],
     [
@@ -27,6 +29,13 @@ export function defaultKeybindings(
       { code: "KeyW", primary: true, shift: nativeShift },
     ],
     [COMMAND_IDS.close, { code: "KeyE", primary: true, shift: nativeShift }],
+    [COMMAND_IDS.switchTab, { code: "KeyO", primary: true, shift: true }],
+    [COMMAND_IDS.lastUsedTab, { code: "KeyB", primary: true, shift: true }],
+    [COMMAND_IDS.findTerminal, { code: "KeyF", primary: true, shift: nativeShift }],
+    [COMMAND_IDS.increaseTextSize, { code: "Equal", primary: true }],
+    [COMMAND_IDS.decreaseTextSize, { code: "Minus", primary: true }],
+    [COMMAND_IDS.resetTextSize, { code: "Digit0", primary: true }],
+    [COMMAND_IDS.latestOutput, { code: nativeShift ? "End" : "ArrowDown", primary: true, shift: nativeShift }],
     [COMMAND_IDS.nextTab, { code: "BracketRight", primary: true, shift: true }],
     [
       COMMAND_IDS.previousTab,
@@ -34,6 +43,13 @@ export function defaultKeybindings(
     ],
     [QUICK_INPUT_IDS.cancel, { code: "Escape", primary: false }],
   ]);
+  if (platform === "macos") {
+    bindings.set(COMMAND_IDS.reopenClosedTab, { code: "KeyT", primary: true, shift: true });
+  }
+  NUMBERED_TAB_COMMAND_IDS.forEach((id, index) => {
+    bindings.set(id, { code: `Digit${index + 1}`, primary: true, shift: nativeShift });
+  });
+  return bindings;
 }
 
 const SPECIAL_KEYS: Readonly<Record<string, string>> = {
@@ -116,7 +132,7 @@ export function parseKeybinding(text: string): Keybinding | null {
 
 export function editableKeybinding(binding: Keybinding | undefined): string {
   if (!binding) return "";
-  return formatKeybinding(binding, "other").replace(/^Ctrl/, "Primary");
+  return keybindingText(binding, "other").replace(/^Ctrl/, "Primary");
 }
 
 export function resolveKeymap(
@@ -131,6 +147,7 @@ export function resolveKeymap(
     throw new LocalizedError("shortcuts.unsupported_settings");
   const bindings = new Map(defaultKeybindings(platform));
   const seen = new Set<string>();
+  const assigned = new Set<string>();
   for (const override of document.overrides) {
     if (
       !CONFIGURABLE_COMMAND_IDS.includes(override.command_id) ||
@@ -147,8 +164,28 @@ export function resolveKeymap(
         (key.alt !== undefined && typeof key.alt !== "boolean"))
     )
       throw new LocalizedError("shortcuts.invalid_for_command", { command: override.command_id });
-    if (key) bindings.set(override.command_id, key);
-    else bindings.delete(override.command_id);
+    if (key) {
+      bindings.set(override.command_id, key);
+      assigned.add(keybindingText(key, "other"));
+    } else bindings.delete(override.command_id);
+  }
+  // These defaults are suggestions when a user has already assigned their keys.
+  for (const id of [
+    COMMAND_IDS.toggleSidebar,
+    COMMAND_IDS.switchTab,
+    COMMAND_IDS.lastUsedTab,
+    COMMAND_IDS.findTerminal,
+    COMMAND_IDS.latestOutput,
+    COMMAND_IDS.increaseTextSize,
+    COMMAND_IDS.decreaseTextSize,
+    COMMAND_IDS.resetTextSize,
+    COMMAND_IDS.reopenClosedTab,
+    ...NUMBERED_TAB_COMMAND_IDS,
+  ]) {
+    const binding = bindings.get(id);
+    if (binding && !seen.has(id) && assigned.has(keybindingText(binding, "other"))) {
+      bindings.delete(id);
+    }
   }
   const occupied = new Map<string, string>();
   for (const [id, binding] of bindings) {
@@ -181,7 +218,7 @@ export function resolveKeymap(
     )
       throw new LocalizedError("shortcuts.reserved_binding", { key: formatKeybinding(binding, platform) });
     // Keep native menu equivalents unambiguous, including dialog redirects.
-    const signature = formatKeybinding(binding, "other");
+    const signature = keybindingText(binding, "other");
     const other = occupied.get(signature);
     if (other)
       throw new LocalizedError("shortcuts.occupied_binding", { key: formatKeybinding(binding, platform), command: other });

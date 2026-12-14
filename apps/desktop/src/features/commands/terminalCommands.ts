@@ -3,11 +3,12 @@ import type {
   ConnectionTarget,
   SessionSummary,
 } from "../../lib/types";
-import { localizeCommand, type AppCommand, type CommandArguments, type LocalizedCommand, type ShortcutPlatform } from "./types";
+import { localizeCommand, type AppCommand, type CommandArguments, type LocalizedCommand, type PaneTarget, type ShortcutPlatform } from "./types";
 import { formatter, message, translate, type Locale, type MessageValues } from "../i18n/messages";
 import { sessionKey, targetKey, targetLabel } from "../targets/targets";
+import { sessionHasEnded, terminationBlockReason } from "../sessions/sessionObservation";
 
-import { COMMAND_IDS } from "./commandIds";
+import { COMMAND_IDS, NUMBERED_TAB_COMMAND_IDS } from "./commandIds";
 import { defaultKeybindings } from "./keymap";
 import type { ResizeControlStatus } from "../attachment/componentActions";
 export { COMMAND_IDS } from "./commandIds";
@@ -16,11 +17,14 @@ interface TerminalCommandContext {
   targets: readonly ConnectionTarget[];
   /** Host-level availability can include an alternate to the target's method. */
   connectableHostKeys?: ReadonlySet<string>;
+  isHostPaused?(target: ConnectionTarget): boolean;
   sessions: readonly SessionSummary[];
-  tabs: readonly SessionSummary[];
+  tab_order: readonly string[];
+  unseen_output_keys: ReadonlySet<string>;
   activeSessionKey: string | null;
   attachmentSessionKey: string | null;
   phase: ConnectionPhase;
+  sessionPhase?: ConnectionPhase;
   inputOwned: boolean;
   resizeWithWindow: boolean;
   resizeControlStatus: ResizeControlStatus;
@@ -29,13 +33,27 @@ interface TerminalCommandContext {
   newShellOpen: boolean;
   pendingCloseSessionKey: string | null;
   closingSessionKeys: ReadonlySet<string>;
-  disconnectingSessionKey: string | null;
+  closingTabKeys: ReadonlySet<string>;
   terminalReady: boolean;
-  currentWorkingDirectory: string | null;
-  currentWorkingDirectoryDisplay: string | null;
+  tabLaunchSource: TabLaunchSource | null;
+  focusedPane?: PaneTarget | null;
+  sessionDirectory?(session: SessionSummary): string | undefined;
   daemonRestartConfirmationPending: boolean;
   restartingDaemon: boolean;
   shortcutPlatform: ShortcutPlatform;
+}
+
+/** A null source means the current tab is not a safe launch target. */
+export type TabLaunchSource =
+  | { kind: "empty" }
+  | { kind: "current"; display: string }
+  | { kind: "host"; origin: "live" | "saved"; tab_key: string; host: string }
+  | { kind: "folder"; origin: "saved" | "ended"; display: string; session_key: string; host: string };
+
+export interface NewShellRequest {
+  target?: ConnectionTarget;
+  directory?: string;
+  after_tab_key?: string;
 }
 
 interface TerminalCommandActions {
@@ -43,13 +61,15 @@ interface TerminalCommandActions {
   showAddHost(): void;
   showConnectHost(): void;
   showAddRoutedHost(): void;
-  showAddExistingSession(): void;
+  showAddExistingSession(target?: ConnectionTarget): void;
   forgetSession(session: SessionSummary): void;
-  showNewShell(target?: ConnectionTarget): void;
+  showNewShell(request: NewShellRequest): void;
   openShellTab(): void;
   refreshSessions(): void;
   selectSession(session: SessionSummary): void | Promise<void>;
-  disconnectSession(session: SessionSummary): void | Promise<void>;
+  browseAdjacentTab(direction: -1 | 1, eligible?: ReadonlySet<string>): void;
+  browseTabAt(index: number): void;
+  closeTab(key: string): void | Promise<void>;
   requestCloseSession(session: SessionSummary): void;
   confirmCloseSession(session: SessionSummary): void | Promise<void>;
   toggleInput(): void;
@@ -84,30 +104,21 @@ export function buildTerminalCommands(
         (session) => sessionKey(session) === context.pendingCloseSessionKey,
       ) ?? null)
     : activeSession;
-  const closeSessionBusy =
-    closeSession !== null &&
-    (context.closingSessionKeys.has(sessionKey(closeSession)) ||
-      context.disconnectingSessionKey === sessionKey(closeSession));
-  const nextTab = adjacentSession(context.tabs, context.activeSessionKey, 1);
-  const previousTab = adjacentSession(
-    context.tabs,
-    context.activeSessionKey,
-    -1,
-  );
+  const sessionBusy = (key: string) =>
+    context.closingSessionKeys.has(key) || context.closingTabKeys.has(key);
+  const hasOtherTab = context.tab_order.length > 1 &&
+    context.tab_order.some((key) => key !== context.activeSessionKey && !sessionBusy(key));
+  const hasUnseenTab = context.tab_order.some((key) => context.unseen_output_keys.has(key) && !sessionBusy(key));
+  const activeBusy = activeSession !== null && sessionBusy(sessionKey(activeSession));
   const activeAttachmentMatchesTab =
-    activeSession !== null &&
+    activeSession !== null && !activeBusy &&
     sessionKey(activeSession) === context.attachmentSessionKey;
   const activeTabAttached =
     activeAttachmentMatchesTab && context.phase === "attached";
+  const sessionPhase = context.sessionPhase ?? context.phase;
   const canReconnect =
     activeAttachmentMatchesTab &&
     (context.phase === "disconnected" || context.phase === "error" || context.phase === "retry_wait");
-  const closingActive =
-    activeSession !== null &&
-    context.closingSessionKeys.has(sessionKey(activeSession));
-  const disconnectingActive =
-    activeSession !== null &&
-    context.disconnectingSessionKey === sessionKey(activeSession);
   const daemonRestartInteractionBlocked =
     context.daemonRestartConfirmationPending || context.restartingDaemon;
   const daemonRestartInteractionDisabledReason = context.restartingDaemon
@@ -119,6 +130,13 @@ export function buildTerminalCommands(
       : (context.sessions.find(
           (session) => sessionKey(session) === args.session_key,
         ) ?? null);
+  // Shells and interactive tasks share a workspace tab order. An explicit
+  // target that is gone or closing must never fall back to the active tab.
+  function closableTab(args: CommandArguments = {}) {
+    const key = args.tab_key ?? args.session_key ?? context.activeSessionKey;
+    if (!key || daemonRestartInteractionBlocked || sessionBusy(key) || !context.tab_order.includes(key)) return null;
+    return key;
+  }
   const targetFor = (args: CommandArguments = {}) =>
     args.target_key === undefined
       ? (activeSession?.target ?? null)
@@ -129,13 +147,72 @@ export function buildTerminalCommands(
     target?.kind === "ssh" && !daemonRestartInteractionBlocked &&
     (context.connectableHostKeys?.has(targetKey(target)) ?? !target.unavailable);
   const hasConnectableHost = context.targets.some(canConnectHost);
-  const sessionAvailable = (session: SessionSummary | null) =>
-    session !== null &&
-    !daemonRestartInteractionBlocked &&
-    !context.closingSessionKeys.has(sessionKey(session)) &&
-    context.disconnectingSessionKey !== sessionKey(session);
-  const daemonRestartBlocked =
+  function importRequest(args: CommandArguments = {}) {
+    if (daemonRestartInteractionBlocked) return null;
+    if (args.target_key === undefined) return {};
+    const target = targetFor(args);
+    if (!target || (target.kind === "ssh" && !canConnectHost(target))) return null;
+    return { target };
+  }
+  const sessionAvailable = (session: SessionSummary | null): session is SessionSummary =>
+    session !== null && !daemonRestartInteractionBlocked && !sessionBusy(sessionKey(session));
+  const terminateReason = (session: SessionSummary) =>
+    terminationBlockReason(session, context.isHostPaused?.(session.target));
+  const canTerminate = (session: SessionSummary | null): session is SessionSummary =>
+    sessionAvailable(session) && !terminateReason(session);
+  const terminationTarget = (args?: CommandArguments) =>
+    closeConfirmationPending ? closeSession : sessionFor(args);
+  const shellOrRestartBlocked =
     context.creating || context.newShellOpen || daemonRestartInteractionBlocked;
+  const source = context.tabLaunchSource;
+  function shellRequest(args: CommandArguments = {}): NewShellRequest | null {
+    if (shellOrRestartBlocked) return null;
+    if (args.tab_key !== undefined) {
+      if (args.session_key !== undefined || args.target_key !== undefined ||
+          source?.kind !== "host" || args.tab_key !== source.tab_key || args.tab_key !== context.activeSessionKey ||
+          !sessionAvailable(activeSession) || sessionHasEnded(activeSession)) return null;
+      // A saved tab has no attachment. Never reuse a previous pane's path
+      // or turn a stale request into a launch while the tab is changing.
+      if (source.origin === "saved") {
+        if (context.phase !== "idle" || context.attachmentSessionKey !== null || !context.tab_order.includes(args.tab_key)) return null;
+        if (activeSession.target.kind === "ssh" && (!activeSession.target.remote_info?.remote_id || !canConnectHost(activeSession.target))) return null;
+      } else if (!activeAttachmentMatchesTab) return null;
+      return { target: activeSession.target, after_tab_key: args.tab_key };
+    }
+    if (args.session_key !== undefined) {
+      const session = sessionFor(args);
+      if (args.target_key !== undefined || !sessionAvailable(session)) return null;
+      const directory = context.sessionDirectory?.(session);
+      return directory ? { target: session.target, directory, after_tab_key: args.session_key } : null;
+    }
+    if (args.target_key === undefined) return {};
+    const target = targetFor(args);
+    return target && !(target.kind === "ssh" && target.unavailable) ? { target } : null;
+  }
+
+  // Only a live pane with a reported directory creates a shell immediately.
+  // A saved path always goes through the same checks as the row's folder action.
+  function tabDialog(): NewShellRequest | null {
+    switch (source?.kind) {
+      case "empty": return context.tab_order.length === 0 ? shellRequest() : null;
+      case "host": return shellRequest({ tab_key: source.tab_key });
+      case "folder": return source.session_key === context.activeSessionKey && context.tab_order.includes(source.session_key)
+        ? shellRequest({ session_key: source.session_key }) : null;
+      default: return null;
+    }
+  }
+  const open_directly = source?.kind === "current" && activeAttachmentMatchesTab && !shellOrRestartBlocked;
+  const tab_dialog = tabDialog();
+  function canOpenTab({ pane }: CommandArguments = {}) {
+    if (!pane) return open_directly || !!tab_dialog;
+    // Right-click can move focus before that split reports its folder.
+    // Never offer the previous split's path or fall back to a host chooser.
+    const focused = context.focusedPane;
+    if (!focused || pane.session_key !== context.activeSessionKey || pane.session_key !== focused.session_key ||
+        pane.view_id !== focused.view_id || pane.terminal_id !== focused.terminal_id) return false;
+    // A review action must never start a replacement shell immediately.
+    return pane.ended ? !!tab_dialog && source?.kind === "folder" && source.origin === "ended" : open_directly;
+  }
   const daemonRestartDisabledReason = context.restartingDaemon
     ? t("command.already_restarting")
     : context.daemonRestartConfirmationPending
@@ -151,25 +228,25 @@ export function buildTerminalCommands(
       title: message("command.add_existing"),
       keywords: ["import", "discover", "known", "workspace"],
       enabled: !daemonRestartInteractionBlocked,
+      isEnabled: (args) => !!importRequest(args),
       focusTerminalAfterRun: false,
-      run: actions.showAddExistingSession,
+      run: (args) => {
+        const request = importRequest(args);
+        if (request) actions.showAddExistingSession(request.target);
+      },
     },
     {
       id: COMMAND_IDS.forgetSession,
       category: message("command.category_workspace"),
       title: message("command.forget_active"),
-      detail: t("command.forget_detail"),
+      detail: t(activeSession && sessionHasEnded(activeSession) ? "sidebar.remove_ended_hint" : "command.forget_detail"),
       keywords: ["forget", "remove"],
-      enabled:
-        activeSession !== null &&
-        !daemonRestartInteractionBlocked &&
-        !closingActive &&
-        !disconnectingActive,
+      enabled: sessionAvailable(activeSession),
       focusTerminalAfterRun: false,
       isEnabled: (args) => sessionAvailable(sessionFor(args)),
       run: (args) => {
         const session = sessionFor(args);
-        if (session) actions.forgetSession(session);
+        if (sessionAvailable(session)) actions.forgetSession(session);
       },
     },
     {
@@ -207,11 +284,8 @@ export function buildTerminalCommands(
       category: message("command.category_session"),
       title: message("command.new_shell"),
       keywords: ["create", "start"],
-      enabled:
-        !context.creating &&
-        !context.newShellOpen &&
-        !context.daemonRestartConfirmationPending &&
-        !context.restartingDaemon,
+      enabled: !shellOrRestartBlocked,
+      isEnabled: (args) => !!shellRequest(args),
       disabledReason: context.restartingDaemon
         ? t("command.daemon_restarting")
         : context.daemonRestartConfirmationPending
@@ -221,33 +295,34 @@ export function buildTerminalCommands(
             : t("command.new_shell_open"),
       focusTerminalAfterRun: false,
       run: (args) => {
-        if (args?.target_key) {
-          const target = targetFor(args);
-          if (!target || (target.kind === "ssh" && target.unavailable)) return;
-          actions.showNewShell(target);
-        } else actions.showNewShell();
+        const request = shellRequest(args);
+        if (request) actions.showNewShell(request);
       },
     },
     {
       id: COMMAND_IDS.newTab,
       category: message("command.category_terminal"),
-      title: message("command.new_tab_here"),
-      detail: context.currentWorkingDirectoryDisplay ?? undefined,
+      title: message(tab_dialog ? "command.new_tab" : "command.new_tab_here"),
+      detail: source?.kind === "folder" ? `${source.host} · ${source.display}`
+        : source?.kind === "host" ? source.host
+        : source?.kind === "current" ? source.display : undefined,
       keywords: ["shell", "terminal", "cwd", "folder"],
-      enabled:
-        context.currentWorkingDirectory !== null &&
-        !context.creating &&
-        !context.daemonRestartConfirmationPending &&
-        !context.restartingDaemon,
+      enabled: canOpenTab(),
+      isEnabled: canOpenTab,
       disabledReason: context.restartingDaemon
         ? t("command.daemon_restarting")
         : context.daemonRestartConfirmationPending
           ? t("command.confirm_daemon_restart")
           : context.creating
             ? t("command.tab_creating")
-            : t("command.working_dir_unknown"),
+            : context.newShellOpen ? t("command.new_shell_open")
+            : t(activeBusy ? "command.session_changing" : "command.working_dir_unknown"),
       focusTerminalAfterRun: false,
-      run: actions.openShellTab,
+      run: (args) => {
+        if (!canOpenTab(args)) return;
+        if (open_directly) actions.openShellTab();
+        else if (tab_dialog) actions.showNewShell(tab_dialog);
+      },
     },
     {
       id: COMMAND_IDS.refreshSessions,
@@ -265,63 +340,72 @@ export function buildTerminalCommands(
       allow_concurrent: true,
       category: message("command.category_terminal"),
       title: message("command.next_tab"),
-      enabled: nextTab !== null && !daemonRestartInteractionBlocked,
+      enabled: hasOtherTab && !daemonRestartInteractionBlocked,
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : t("command.no_other_tabs"),
-      run: () => {
-        if (nextTab) {
-          return actions.selectSession(nextTab);
-        }
-      },
+      focusTerminalAfterRun: false,
+      run: () => actions.browseAdjacentTab(1),
+    },
+    {
+      id: COMMAND_IDS.nextUnseenTab,
+      allow_concurrent: true,
+      category: message("command.category_view"),
+      title: message("command.next_unseen_tab"),
+      keywords: ["tab", "activity", "unread", "background"],
+      enabled: hasUnseenTab && !daemonRestartInteractionBlocked,
+      disabledReason: daemonRestartInteractionBlocked
+        ? daemonRestartInteractionDisabledReason
+        : t("command.no_unseen_tabs"),
+      focusTerminalAfterRun: false,
+      run: () => actions.browseAdjacentTab(1, context.unseen_output_keys),
     },
     {
       id: COMMAND_IDS.previousTab,
       allow_concurrent: true,
       category: message("command.category_terminal"),
       title: message("command.previous_tab"),
-      enabled: previousTab !== null && !daemonRestartInteractionBlocked,
+      enabled: hasOtherTab && !daemonRestartInteractionBlocked,
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : t("command.no_other_tabs"),
-      run: () => {
-        if (previousTab) {
-          return actions.selectSession(previousTab);
-        }
-      },
+      focusTerminalAfterRun: false,
+      run: () => actions.browseAdjacentTab(-1),
     },
+    ...NUMBERED_TAB_COMMAND_IDS.map((id, index): LocalizedCommand => ({
+      id,
+      allow_concurrent: true,
+      category: message("command.category_view"),
+      title: message("command.switch_to_tab_number", { number: index + 1 }),
+      enabled: index < context.tab_order.length && !sessionBusy(context.tab_order[index]) && !daemonRestartInteractionBlocked,
+      settingsOnly: index >= context.tab_order.length,
+      // The palette already has a searchable switcher. Keep every position
+      // available in shortcut settings, even with no matching tab open.
+      visibleInPalette: false,
+      focusTerminalAfterRun: false,
+      run: () => actions.browseTabAt(index),
+    })),
     {
       id: COMMAND_IDS.disconnect,
       // Closing may connect a neighboring tab after cleanup.
       // That connection must not block closing another tab.
       allow_concurrent: true,
+      // finishTabClose moves focus only when the active tab changes.
+      focusTerminalAfterRun: false,
       category: message("command.category_session"),
-      title: message("command.detach_active"),
+      title: message("shell.close_tab"),
       detail: activeSession?.name,
       keywords: ["detach", "disconnect"],
-      enabled:
-        activeSession !== null &&
-        context.phase !== "ended" &&
-        !disconnectingActive &&
-        !closingActive &&
-        !daemonRestartInteractionBlocked,
+      enabled: !!closableTab(),
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
-        : activeSession
-          ? t("command.cannot_detach")
+        : context.activeSessionKey
+          ? t("command.cannot_close_tab")
           : t("command.no_active_session"),
-      isEnabled: (args) => {
-        const session = sessionFor(args);
-        return (
-          sessionAvailable(session) &&
-          context.tabs.some((tab) => sessionKey(tab) === sessionKey(session!))
-        );
-      },
+      isEnabled: (args) => !!closableTab(args),
       run: (args) => {
-        const session = sessionFor(args);
-        if (session) {
-          return actions.disconnectSession(session);
-        }
+        const key = closableTab(args);
+        if (key) return actions.closeTab(key);
       },
     },
     {
@@ -332,31 +416,21 @@ export function buildTerminalCommands(
         : message("command.terminate_active"),
       detail: closeSession?.name,
       keywords: ["exit", "kill", "terminate", "close"],
-      enabled:
-        !daemonRestartInteractionBlocked &&
-        closeSession !== null &&
-        !closeSessionBusy,
+      enabled: canTerminate(closeSession),
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : closeSession
-          ? t("command.session_changing")
+          ? t(terminateReason(closeSession) ?? "command.session_changing")
           : closeConfirmationPending
             ? t("command.confirmation_session_gone")
             : t("command.no_active_session"),
       focusTerminalAfterRun: false,
-      isEnabled: (args) =>
-        sessionAvailable(
-          closeConfirmationPending ? closeSession : sessionFor(args),
-        ),
+      isEnabled: (args) => canTerminate(terminationTarget(args)),
       run: (args) => {
-        const requestedSession = closeConfirmationPending
-          ? closeSession
-          : sessionFor(args);
-        if (requestedSession) {
-          if (closeConfirmationPending)
-            return actions.confirmCloseSession(requestedSession);
-          else actions.requestCloseSession(requestedSession);
-        }
+        const session = terminationTarget(args);
+        if (!canTerminate(session)) return;
+        if (closeConfirmationPending) return actions.confirmCloseSession(session);
+        actions.requestCloseSession(session);
       },
     },
     {
@@ -381,7 +455,13 @@ export function buildTerminalCommands(
       disabledReason: daemonRestartInteractionBlocked ? daemonRestartInteractionDisabledReason
         : t("command.attach_first"),
       focusTerminalAfterRun: false,
-      run: () => actions.requestResizeControl(context.resizeControlStatus !== "owned"),
+      run: (args) => {
+        if (args?.session_key !== undefined && args.session_key !== context.activeSessionKey) return;
+        // A labeled menu action must never turn into its opposite after a lease update.
+        const owned = context.resizeControlStatus === "owned";
+        const acquire = args?.acquire_resize_control ?? !owned;
+        if (acquire !== owned) return actions.requestResizeControl(acquire);
+      },
     },
     {
       id: COMMAND_IDS.toggleResize,
@@ -394,6 +474,7 @@ export function buildTerminalCommands(
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
         : t("command.attach_first"),
+      focusTerminalAfterRun: false,
       run: actions.toggleResizeWithWindow,
     },
     {
@@ -415,6 +496,7 @@ export function buildTerminalCommands(
       title: message("command.focus_terminal"),
       enabled: context.terminalReady,
       disabledReason: t("command.renderer_not_ready"),
+      focusTerminalAfterRun: false,
       run: actions.focusTerminal,
     },
     {
@@ -424,7 +506,7 @@ export function buildTerminalCommands(
       detail:
         t("command.restart_daemon_detail"),
       keywords: ["daemon", "restart", "protocol", "version", "recover"],
-      enabled: !daemonRestartBlocked,
+      enabled: !shellOrRestartBlocked,
       disabledReason: daemonRestartDisabledReason,
       keepPaletteOpen: false,
       focusTerminalAfterRun: false,
@@ -449,14 +531,16 @@ export function buildTerminalCommands(
     },
     {
       id: COMMAND_IDS.selectSession,
+      focusTerminalAfterRun: false,
       allow_concurrent: true,
       category: message("command.category_session"),
-      title: message("command.connect_active"),
+      title: activeSession && context.isHostPaused?.(activeSession.target)
+        ? message("command.show_saved_session") : message("command.connect_active"),
       enabled: sessionAvailable(activeSession),
       isEnabled: (args) => sessionAvailable(sessionFor(args)),
       run: (args) => {
         const session = sessionFor(args);
-        if (session) return actions.selectSession(session);
+        if (sessionAvailable(session)) return actions.selectSession(session);
       },
     },
     {
@@ -541,45 +625,48 @@ export function buildTerminalCommands(
     const matchesAttachment = identity === context.attachmentSessionKey;
     const attaching =
       matchesAttachment &&
-      (context.phase === "connecting" || context.phase === "reconnecting");
-    const sessionAttached = matchesAttachment && context.phase === "attached";
-    const ended = matchesAttachment && context.phase === "ended";
-    const retryable = selected && !attaching && !sessionAttached && !ended;
+      (sessionPhase === "connecting" || sessionPhase === "reconnecting");
+    const sessionAttached = matchesAttachment && sessionPhase === "attached";
+    const ended = matchesAttachment && sessionPhase === "ended";
+    // A surviving split owns its own reconnect action. Retrying the primary
+    // here cannot recover that stream.
+    const interruptedSplit = matchesAttachment && context.phase === "ended" && sessionPhase === "disconnected";
+    const paused = context.isHostPaused?.(session.target);
+    const retryable = selected && !paused && !attaching && !sessionAttached && !ended && !interruptedSplit;
     const title = retryable
       ? matchesAttachment
         ? message("command.reconnect_session", { v1: session.name })
         : message("command.attach_session", { v1: session.name })
       : message("command.switch_session", { v1: session.name });
-    const detail = selected
-      ? attaching
-        ? t("command.attaching")
-        : sessionAttached
-          ? t("command.current_session")
-          : ended
-            ? t("command.ended_session")
-            : t("command.retry_attachment")
-      : `${targetLabel(session.target, locale)} · ${intl.formatNumber(session.terminal_size.columns)}×${intl.formatNumber(session.terminal_size.rows)} · ${t(`command.session_status_${session.status}`)}`;
+    const detail = !selected
+      ? `${targetLabel(session.target, locale)} · ${intl.formatNumber(session.terminal_size.columns)}×${intl.formatNumber(session.terminal_size.rows)} · ${t(`command.session_status_${session.status}`)}`
+      : interruptedSplit ? t("attachment_phase.disconnected")
+      : attaching ? t("command.attaching")
+      : sessionAttached ? t("command.current_session")
+      : ended ? t("command.ended_session")
+      : t("command.retry_attachment");
     commands.push({
       id: sessionSwitchCommandId(session),
+      focusTerminalAfterRun: false,
       allow_concurrent: true,
       category: message("command.category_session"),
       title,
-      detail,
-      keywords: ["attach", session.name],
-      enabled:
-        !daemonRestartInteractionBlocked &&
-        !context.closingSessionKeys.has(identity) &&
-        (!selected || retryable),
+      detail: paused ? `${targetLabel(session.target, locale)} · ${t("host_state.manual")}` : detail,
+      keywords: [paused ? "offline" : "attach", session.name],
+      enabled: sessionAvailable(session) && (!selected || retryable),
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
-        : context.closingSessionKeys.has(identity)
-          ? t("command.session_closing")
+        : paused && selected ? t("host_state.manual_hint")
+        : sessionBusy(identity)
+          ? t(context.closingTabKeys.has(identity) ? "command.session_changing" : "command.session_closing")
           : attaching
             ? t("command.session_attaching")
-            : sessionAttached
+            : sessionAttached || interruptedSplit
               ? t("command.session_active")
               : t("command.session_ended"),
-      run: () => actions.selectSession(session),
+      run: () => {
+        if (sessionAvailable(session)) return actions.selectSession(session);
+      },
     });
   }
 
@@ -588,28 +675,6 @@ export function buildTerminalCommands(
     ...localizeCommand(locale, command),
     keybinding: defaults.get(command.id),
   }));
-}
-
-function adjacentSession(
-  sessions: readonly SessionSummary[],
-  activeSessionKey: string | null,
-  direction: 1 | -1,
-): SessionSummary | null {
-  if (sessions.length === 0) {
-    return null;
-  }
-  const activeIndex = sessions.findIndex(
-    (session) => sessionKey(session) === activeSessionKey,
-  );
-  if (activeIndex === -1) {
-    return direction === 1 ? sessions[0] : sessions[sessions.length - 1];
-  }
-  if (sessions.length === 1) {
-    return null;
-  }
-  return sessions[
-    (activeIndex + direction + sessions.length) % sessions.length
-  ];
 }
 
 export function sessionSwitchCommandId(session: SessionSummary): string {

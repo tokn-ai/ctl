@@ -12,9 +12,28 @@ export function displayWorkingDirectory(
   return shellState.cwd_display ?? shellState.cwd;
 }
 
+/** Folder metadata alone says nothing about the current prompt or command. */
+export function folderState(cwd: string | null, cwd_display: string | null = null): ShellStateSummary {
+  return {
+    shell_type: "unknown",
+    cwd,
+    cwd_display,
+    running_command: null,
+    prompt_phase: "unknown",
+    tui_hint: "unknown",
+    revision: "0",
+    observed_sequence: "0",
+  };
+}
+
+export function shellActivity(state: ShellStateSummary | null | undefined): string | null {
+  if (!state) return null;
+  const command = state.prompt_phase === "running" && state.running_command?.trim();
+  return command || (state.shell_type === "unknown" ? null : state.shell_type);
+}
+
 export function terminalPaneTitle(state: ShellStateSummary | null | undefined, locale: Locale = "en"): string {
-  const activity = state?.running_command?.trim() ||
-    (state?.shell_type && state.shell_type !== "unknown" ? state.shell_type : translate(locale, "session.terminal"));
+  const activity = shellActivity(state) ?? translate(locale, "session.terminal");
   const directory = state ? displayWorkingDirectory(state) : null;
   return directory ? `${activity} · ${directory}` : activity;
 }

@@ -128,6 +128,58 @@ function expectNoSelection(terminal: Terminal): void {
 }
 
 describe("retained terminal content", () => {
+  it("scrolls by line, page and boundary without losing a selection or sending input", async () => {
+    await renderer.resize({ ...size, rows: 4 });
+    const lines = Array.from({ length: 12 }, (_, index) => `line ${index}`);
+    await renderer.write(encoder.encode(lines.join("\r\n")), "1", "0");
+    const terminal = activeTerminal();
+    terminal.select(0, 8, 6);
+    expect(terminal.buffer.active.viewportY).toBe(8);
+
+    // A page in xterm keeps one row of context.
+    for (const [key, row] of [
+      ["ArrowUp", 7], ["PageUp", 4], ["Home", 0], ["ArrowUp", 0],
+      ["ArrowDown", 1], ["PageDown", 4], ["End", 8], ["ArrowDown", 8],
+    ] as const) {
+      expect(renderer.scrollOutput(key)).toBe(true);
+      expect(terminal.buffer.active.viewportY).toBe(row);
+      expect(terminal.getSelection()).toBe("line 8");
+    }
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it.each(["End", "jump", "scroll back"])("keeps a deliberate %s during a clipped preview", async (action) => {
+    const history = Array.from({ length: 12 }, (_, index) => `line ${index}`);
+    const payload = encoder.encode("live");
+    const empty = new Uint8Array();
+    await renderer.restoreCheckpoint(size, history, payload, empty, "0");
+    activeTerminal().scrollToTop();
+    const preview = action === "scroll back" ? history.slice(-3) : [];
+    await renderer.restoreCheckpoint(size, preview, payload, empty, "0", "snapshot");
+    if (action === "jump") renderer.jumpToLatestOutput();
+    else if (action === "End") renderer.scrollOutput("End");
+    else {
+      renderer.scrollOutput("ArrowDown");
+      renderer.scrollOutput("ArrowUp");
+    }
+    expect(await renderer.syncHistory({
+      terminal_size: size, rows: history.map((text) => ({ text, wrapped: false })),
+      payload, input_prefix: empty, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "128",
+    })).toBe(true);
+    const buffer = activeTerminal().buffer.active;
+    expect(buffer.viewportY).toBe(history.length - preview.length);
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("declines unrelated keys and scrolling without an active adapter", async () => {
+    await renderer.write(encoder.encode("first\r\nsecond\r\nthird"), "1", "0");
+    expect(renderer.scrollOutput("Enter")).toBe(false);
+    expect(activeTerminal().buffer.active.viewportY).toBe(1);
+    renderer.dispose();
+    expect(renderer.scrollOutput("Home")).toBe(false);
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
   it("retains readable content after the safe replay cursor is invalidated", async () => {
     expect(renderer.hasContent()).toBe(false);
     await renderer.resize(size);
@@ -429,6 +481,238 @@ describe("terminal links", () => {
   });
 });
 
+describe("terminal context menu", () => {
+  it("reports the active input and current mouse mode without disturbing a selection", async () => {
+    await renderer.write(encoder.encode("selected"), "1", "0");
+    const terminal = activeTerminal();
+    terminal.select(0, 0, 8);
+    expect(renderer.contextMenuTarget()?.input).toBe(terminal.textarea);
+    expect(renderer.contextMenuTarget()?.mouse_tracking).toBe(false);
+    expect(terminal.getSelection()).toBe("selected");
+    await renderer.write(encoder.encode("\u001b[?1002h"), "2", "1");
+    expect(renderer.contextMenuTarget()?.mouse_tracking).toBe(true);
+    await renderer.write(encoder.encode("\u001b[?1002l"), "3", "2");
+    expect(renderer.contextMenuTarget()?.mouse_tracking).toBe(false);
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("lets xterm normalize newlines and honor bracketed paste mode", async () => {
+    const input = renderer.contextMenuTarget()!.input;
+    renderer.focus();
+    expect(renderer.pasteText("one\ntwo\r\n", input)).toBe(true);
+    await renderer.write(encoder.encode("\u001b[?2004h"), "1", "0");
+    expect(renderer.pasteText("three\n四", input)).toBe(true);
+    expect(on_input.mock.calls.map(([data]) => new TextDecoder().decode(data))).toEqual([
+      "one\rtwo\r", "\u001b[200~three\r四\u001b[201~",
+    ]);
+  });
+
+  it("keeps a cached tab's mouse mode and pending paste out of the newly focused tab", async () => {
+    const session: SessionSummary = { target: { kind: "local" }, session_id: "one", name: "one",
+      status: "running", terminal_size: size, next_sequence: "0" };
+    renderer.selectSession(session);
+    await renderer.write(encoder.encode("\u001b[?1003h"), "1", "0");
+    renderer.focus();
+    const input = renderer.contextMenuTarget()!.input;
+    renderer.selectSession({ ...session, session_id: "two", name: "two" });
+    renderer.focus();
+    expect(input.isConnected).toBe(true);
+    expect(renderer.contextMenuTarget()?.input).toBe(document.activeElement);
+    expect(renderer.contextMenuTarget()?.mouse_tracking).toBe(false);
+    expect(renderer.pasteText("stale", input)).toBe(false);
+    expect(on_input).not.toHaveBeenCalled();
+    renderer.selectSession(session);
+    expect(renderer.contextMenuTarget()?.input).toBe(input);
+    expect(renderer.contextMenuTarget()?.mouse_tracking).toBe(true);
+  });
+
+  it("rejects a stale paste when history replay replaces the focused input", async () => {
+    const payload = encoder.encode("live");
+    const input_prefix = new Uint8Array();
+    await renderer.restoreCheckpoint(size, [], payload, input_prefix, "0", "snapshot");
+    renderer.focus();
+    const input = renderer.contextMenuTarget()!.input;
+    const pending = renderer.syncHistory({
+      terminal_size: size, rows: [{ text: "history", wrapped: false }],
+      payload, input_prefix, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "128",
+    });
+    expect(renderer.contextMenuTarget()?.input).toBe(input);
+    expect(await pending).toBe(true);
+    const replacement = renderer.contextMenuTarget()!.input;
+    expect(replacement).not.toBe(input);
+    expect(document.activeElement).toBe(replacement);
+    expect(renderer.pasteText("stale", input)).toBe(false);
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("declines empty input and paste into unfocused, disabled, hidden or disposed terminals", () => {
+    const input = renderer.contextMenuTarget()!.input;
+    expect(renderer.pasteText("unfocused", input)).toBe(false);
+    renderer.focus();
+    expect(renderer.pasteText("", input)).toBe(false);
+    activeTerminal().options.disableStdin = true;
+    expect(renderer.pasteText("disabled", input)).toBe(false);
+    activeTerminal().options.disableStdin = false;
+    container.hidden = true;
+    expect(renderer.contextMenuTarget()).toBeUndefined();
+    expect(renderer.pasteText("hidden", input)).toBe(false);
+    container.hidden = false;
+    renderer.dispose();
+    expect(renderer.contextMenuTarget()).toBeUndefined();
+    expect(renderer.pasteText("disposed", input)).toBe(false);
+    expect(on_input).not.toHaveBeenCalled();
+  });
+});
+
+describe("copying a native terminal selection", () => {
+  it("publishes availability without reading selected text, even on a click after Select All", async () => {
+    await renderer.write(encoder.encode("first\r\nsecond"), "1", "0");
+    const terminal = activeTerminal();
+    const read = vi.spyOn(terminal, "getSelection");
+    const { subscribeSelection, canCopySelection } = renderer;
+    const changes: boolean[] = [];
+    const stop = subscribeSelection(() => changes.push(canCopySelection()));
+    expect(canCopySelection()).toBe(false);
+    renderer.selectAllOutput();
+    renderer.selectAllOutput();
+    expect(changes).toEqual([true]);
+    expect(read).not.toHaveBeenCalled();
+    const mouse = terminalMouse(terminal);
+    mouse("mousedown", 1, 1, { buttons: 1, detail: 1 });
+    mouse("mouseup", 1);
+    expect(changes).toEqual([true, false]);
+    stop();
+    terminal.select(0, 0, 2);
+    expect(canCopySelection()).toBe(true);
+    expect(changes).toEqual([true, false]);
+    expect(on_copy_text).not.toHaveBeenCalled();
+  });
+
+  it("follows the selected session and ignores changes in cached terminals", async () => {
+    const session: SessionSummary = { target: { kind: "local" }, session_id: "one", name: "one",
+      status: "running", terminal_size: size, next_sequence: "0" };
+    renderer.selectSession(session);
+    await renderer.write(encoder.encode("first"), "1", "0");
+    const first = activeTerminal();
+    const changes: boolean[] = [];
+    renderer.subscribeSelection(() => changes.push(renderer.canCopySelection()));
+    first.select(0, 0, 2);
+    first.select(0, 0, 4);
+    renderer.selectSession({ ...session, session_id: "two", name: "two" });
+    const check = vi.spyOn(first, "hasSelection");
+    first.clearSelection();
+    first.selectAll();
+    expect(check).not.toHaveBeenCalled();
+    expect(changes).toEqual([true, false]);
+    renderer.selectSession(session);
+    renderer.retainSessions(new Set());
+    expect(changes).toEqual([true, false, true, false]);
+  });
+
+  it("drops a preview selection when history replaces xterm and clears availability on disposal", async () => {
+    const payload = encoder.encode("live");
+    const input_prefix = new Uint8Array();
+    await renderer.restoreCheckpoint(size, [], payload, input_prefix, "0", "snapshot");
+    const changes: boolean[] = [];
+    renderer.subscribeSelection(() => changes.push(renderer.canCopySelection()));
+    renderer.selectAllOutput();
+    expect(await renderer.syncHistory({
+      terminal_size: size, rows: [{ text: "history", wrapped: false }],
+      payload, input_prefix, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "128",
+    })).toBe(true);
+    expect(changes).toEqual([true, false]);
+    renderer.selectAllOutput();
+    renderer.dispose();
+    expect(renderer.canCopySelection()).toBe(false);
+    expect(changes).toEqual([true, false, true, false]);
+  });
+
+  it("notices when new output trims the selected line from scrollback", async () => {
+    await renderer.write(encoder.encode("first\r\nsecond\r\nthird"), "1", "0");
+    const terminal = activeTerminal();
+    terminal.options.scrollback = 1;
+    terminal.selectLines(0, 0);
+    const changed = vi.fn();
+    renderer.subscribeSelection(changed);
+    expect(renderer.canCopySelection()).toBe(true);
+    await renderer.write(encoder.encode("\r\nlast"), "2", "1");
+    expect(renderer.canCopySelection()).toBe(false);
+    expect(changed).toHaveBeenCalledOnce();
+    const check = vi.spyOn(terminal, "hasSelection");
+    await renderer.write(encoder.encode("\r\nmore"), "3", "2");
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it("selects the active terminal including scrollback without scrolling, copying or touching a cached tab", async () => {
+    const session: SessionSummary = { target: { kind: "local" }, session_id: "one", name: "one",
+      status: "running", terminal_size: size, next_sequence: "0" };
+    renderer.selectSession(session);
+    await renderer.write(encoder.encode("background"), "1", "0");
+    const cached = activeTerminal();
+    renderer.selectSession({ ...session, session_id: "two", name: "two" });
+    const lines = Array.from({ length: size.rows + 6 }, (_, index) => `line ${index}`);
+    await renderer.write(encoder.encode(lines.join("\r\n")), "1", "0");
+    const current = terminals.find((terminal) => terminal.element && measurable(terminal.element))!;
+    expect(current).not.toBe(cached);
+    current.scrollLines(-2);
+    const position = current.buffer.active.viewportY;
+    expect(position).toBeGreaterThan(0);
+    renderer.selectAllOutput();
+    expect(current.buffer.active.viewportY).toBe(position);
+    expect(current.getSelection()).toBe(lines.join("\n"));
+    expect(cached.hasSelection()).toBe(false);
+    expect(on_copy_text).not.toHaveBeenCalled();
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("selects only the foreground program when it uses the alternate screen", async () => {
+    await renderer.write(encoder.encode("shell\r\n\x1b[?1049h\x1b[Heditor"), "1", "0");
+    renderer.selectAllOutput();
+    expect(activeTerminal().getSelection().trim()).toBe("editor");
+    expect(on_copy_text).not.toHaveBeenCalled();
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("copies multiline text with indentation and keeps the selection", async () => {
+    await renderer.write(encoder.encode("  first\r\nsecond line"), "1", "0");
+    const terminal = activeTerminal();
+    terminal.select(0, 0, terminal.cols + 6);
+
+    expect(renderer.copySelection()).toBe(true);
+    expect(on_copy_text).toHaveBeenCalledExactlyOnceWith("  first\nsecond");
+    expect(terminal.hasSelection()).toBe(true);
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("leaves the clipboard alone when only a background tab has a selection", async () => {
+    const session: SessionSummary = { target: { kind: "local" }, session_id: "one", name: "one",
+      status: "running", terminal_size: size, next_sequence: "0" };
+    renderer.selectSession(session);
+    await renderer.write(encoder.encode("first"), "1", "0");
+    const first = activeTerminal();
+    first.select(0, 0, 5);
+    renderer.selectSession({ ...session, session_id: "two", name: "two" });
+    await renderer.write(encoder.encode("second"), "1", "0");
+
+    expect(first.hasSelection()).toBe(true);
+    expect(renderer.copySelection()).toBe(false);
+    expect(on_copy_text).not.toHaveBeenCalled();
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("reports that copy was unavailable without a clipboard handler", async () => {
+    renderer.dispose();
+    renderer = new XtermRenderer(container, on_input, size);
+    await renderer.write(encoder.encode("selected"), "1", "0");
+    const changed = vi.fn();
+    renderer.subscribeSelection(changed);
+    activeTerminal().select(0, 0, 8);
+    expect(renderer.canCopySelection()).toBe(false);
+    expect(changed).not.toHaveBeenCalled();
+    expect(renderer.copySelection()).toBe(false);
+  });
+});
+
 describe("modified terminal selection", () => {
   beforeEach(() => {
     // Exercise the Ctrl gesture here; the separate browser-bundle suite covers
@@ -681,6 +965,47 @@ describe("modified terminal selection", () => {
     mouse("mousedown", 1, 1, { buttons: 1 });
     mouse("mouseup", 1);
     expect(on_input).toHaveBeenCalled();
+  });
+
+  it.each(["active", "cancelled"])("restores sidebar scrolling after a missed mouseup (%s selection)", async (state) => {
+    await renderer.write(encoder.encode("alpha beta gamma\u001b[?1003h\u001b[?1006h"), "1", "0");
+    const terminal = activeTerminal();
+    const mouse = terminalMouse(terminal);
+    // An earlier release outside the window left xterm listening on the document.
+    mouse("mousedown", 1, 1, { buttons: 1 });
+    window.dispatchEvent(new Event("blur"));
+    on_input.mockClear();
+    mouse("mousedown", 1, 1, { ctrlKey: true, buttons: 1 });
+    mouse("mousemove", 11, 1, { buttons: 1 });
+    expectLocalSelection(terminal);
+    if (state === "cancelled") window.dispatchEvent(new Event("blur"));
+
+    const sidebar = document.createElement("aside");
+    document.body.append(sidebar);
+    const scroll = () => sidebar.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 30 }));
+    try {
+      // A wheel event can omit the held buttons even when the drag continues.
+      expect(scroll()).toBe(false);
+      mouse("mousemove", 12, 1, { buttons: 1 });
+      if (state === "active") expectLocalSelection(terminal);
+      expect(on_input).not.toHaveBeenCalled();
+
+      mouse("mousemove", 13, 1, { buttons: 0 });
+      expectNoSelection(terminal);
+      expect(scroll()).toBe(true);
+      // Some drags get a late mouseup. Others go straight to a new press.
+      if (state === "cancelled") mouse("mouseup", 13);
+      expect(on_input).not.toHaveBeenCalled();
+      expect(on_copy_text).not.toHaveBeenCalled();
+      expect(on_open_link).not.toHaveBeenCalled();
+      mouse("mousemove", 14);
+      expect(on_input).toHaveBeenCalledOnce();
+      mouse("mousedown", 1, 1, { buttons: 1 });
+      mouse("mouseup", 1);
+      expect(on_input).toHaveBeenCalledTimes(3);
+    } finally {
+      sidebar.remove();
+    }
   });
 
   it("ends cancelled ownership on the next primary press outside the terminal", async () => {
@@ -970,6 +1295,152 @@ describe("resizing with history", () => {
 });
 
 describe("terminal font measurement", () => {
+  async function measuredViewport(ratio: number) {
+    vi.stubGlobal("devicePixelRatio", ratio);
+    vi.stubGlobal("OffscreenCanvas", class {
+      getContext() {
+        return {
+          font: "",
+          measureText() {
+            return this.font.startsWith("10px ")
+              ? { width: 6, fontBoundingBoxAscent: 11, fontBoundingBoxDescent: 2 }
+              : { width: 752 / 96, fontBoundingBoxAscent: 14, fontBoundingBoxDescent: 3 };
+          },
+        };
+      }
+    });
+    const viewport = document.createElement("div");
+    const width = vi.spyOn(viewport, "clientWidth", "get").mockReturnValue(752);
+    const height = vi.spyOn(viewport, "clientHeight", "get").mockReturnValue(618);
+    await renderer.recreate(size);
+    renderer.setViewport(viewport);
+    const screen = container.querySelector<HTMLElement>(".xterm-screen")!;
+    vi.spyOn(screen, "getBoundingClientRect").mockImplementation(() =>
+      new DOMRect(0, 0, parseFloat(screen.style.width), parseFloat(screen.style.height)));
+    return { screen, width, height };
+  }
+
+  it.each([1, 1.25, 2])("fits the same viewport from full and split grids at pixel ratio %s", async (ratio) => {
+    const { screen, width } = await measuredViewport(ratio);
+    for (const [columns, pixels] of [[128, 1003], [95, 744], [96, 752], [39, 306]]) {
+      await renderer.resize({ ...size, columns, rows: 30 });
+      expect(screen.style.width).toBe(`${pixels}px`);
+      expect(renderer.proposeDimensions()).toEqual({ columns: 96, rows: 30 });
+    }
+    width.mockReturnValue(751);
+    expect(renderer.proposeDimensions()).toEqual({ columns: 95, rows: 30 });
+    width.mockReturnValue(0);
+    expect(renderer.proposeDimensions()).toBeNull();
+  });
+
+  it("fits a split locally while proposing the shared grid at the preferred font size", async () => {
+    const { screen, width, height } = await measuredViewport(1.25);
+    await renderer.resize({ ...size, columns: 39, rows: 30 });
+    const terminal = activeTerminal();
+    renderer.focus();
+    const textarea = container.querySelector("textarea")!;
+    expect(screen.style.width).toBe("306px");
+    expect(renderer.proposeDimensions()).toEqual({ columns: 96, rows: 30 });
+
+    renderer.setFontSize(13, 10);
+    expect(terminal.options.fontSize).toBe(10);
+    expect(screen.style.width).toBe("234px");
+    expect(renderer.cellDimensions()?.width).toBe(6);
+    expect(renderer.proposeDimensions()).toEqual({ columns: 96, rows: 30 });
+    width.mockReturnValue(751);
+    height.mockReturnValue(480);
+    expect(renderer.proposeDimensions()).toEqual({ columns: 95, rows: 24 });
+    expect([terminal.cols, terminal.rows]).toEqual([39, 30]);
+    expect(document.activeElement).toBe(textarea);
+
+    renderer.setFontSize(13);
+    expect(terminal.options.fontSize).toBe(13);
+    expect(screen.style.width).toBe("306px");
+    expect(renderer.proposeDimensions()).toEqual({ columns: 95, rows: 24 });
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  it("uses measured bounds when the painted cells disagree with the renderer metrics", () => {
+    const viewport = document.createElement("div");
+    vi.spyOn(viewport, "clientWidth", "get").mockReturnValue(720);
+    vi.spyOn(viewport, "clientHeight", "get").mockReturnValue(480);
+    const screen = container.querySelector<HTMLElement>(".xterm-screen")!;
+    vi.spyOn(screen, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, size.columns * 9, size.rows * 20));
+    renderer.setViewport(viewport);
+    expect(renderer.proposeDimensions()).toEqual({ columns: 80, rows: 24 });
+  });
+
+  it("changes the live font in place without disturbing input focus, scrollback or the replay cursor", async () => {
+    const output = encoder.encode("older\r\ncurrent\r\nlast");
+    await renderer.write(output, String(output.length), "0");
+    const terminal = activeTerminal();
+    expect(terminal.options.fontSize).toBe(13);
+    renderer.focus();
+    const textarea = container.querySelector("textarea")!;
+    terminal.scrollToTop();
+
+    for (const font_size of [17, 13]) {
+      renderer.setFontSize(font_size);
+      expect(activeTerminal()).toBe(terminal);
+      expect(terminal.options.fontSize).toBe(font_size);
+      expect(document.activeElement).toBe(textarea);
+      expect(terminal.buffer.active.viewportY).toBe(0);
+      expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("older");
+      expect(terminal.buffer.active.getLine(2)?.translateToString(true)).toBe("last");
+      expect(renderer.resumeSequence()).toBe(String(output.length));
+    }
+    expect(on_input).not.toHaveBeenCalled();
+  });
+
+  it("uses the selected font when showing earlier and newly cached sessions", async () => {
+    const first: SessionSummary = { target: { kind: "local" }, session_id: "first", name: "first",
+      status: "running", terminal_size: size, next_sequence: "0" };
+    const visible = () => activeTerminal(container.querySelector<HTMLElement>(".terminal-session:not([hidden])")!);
+    renderer.selectSession(first);
+    await renderer.write(encoder.encode("first"), "5", "0");
+    const cached = visible();
+    renderer.selectSession({ ...first, session_id: "other" });
+    renderer.setFontSize(16);
+    const later = { ...first, session_id: "later" };
+    await renderer.sessionRenderer(later).write(encoder.encode("new"), "3", "0");
+
+    renderer.selectSession(first);
+    expect(visible()).toBe(cached);
+    expect(cached.options.fontSize).toBe(16);
+    expect(cached.element?.querySelector<HTMLElement>(".xterm-rows")?.style.letterSpacing).toBe("0px");
+    expect(cached.buffer.active.getLine(0)?.translateToString(true)).toBe("first");
+    expect(renderer.resumeSequence()).toBe("5");
+    renderer.selectSession(later);
+    expect(visible().options.fontSize).toBe(16);
+    expect(visible().buffer.active.getLine(0)?.translateToString(true)).toBe("new");
+    expect(renderer.resumeSequence()).toBe("3");
+  });
+
+  it("keeps the latest font when a history replay started at the old size becomes visible", async () => {
+    const payload = encoder.encode("live");
+    await renderer.restoreCheckpoint(size, [], payload, new Uint8Array(), "4", "snapshot");
+    const pending = renderer.syncHistory({ terminal_size: size, rows: [{ text: "older", wrapped: false }],
+      payload, input_prefix: new Uint8Array(), sequence: "4", snapshot_id: "snapshot", scrollback_limit: "10000" });
+    expect(document.querySelector(".terminal-measurement")).not.toBeNull();
+    renderer.setFontSize(15);
+    expect(await pending).toBe(true);
+    expect(activeTerminal().options.fontSize).toBe(15);
+    expect(activeTerminal().buffer.normal.getLine(0)?.translateToString(true)).toBe("older");
+    expect(renderer.resumeSequence()).toBe("4");
+  });
+
+  it("measures a font change in a hidden split without leaving its contents offscreen", async () => {
+    await renderer.write(encoder.encode("split"), "5", "0");
+    const rows = rowContainer();
+    container.hidden = true;
+    renderer.setFontSize(18);
+    container.hidden = false;
+    expect(activeTerminal().options.fontSize).toBe(18);
+    expect(rowContainer()).toBe(rows);
+    expect(rows.style.letterSpacing).toBe("0px");
+    expect(document.querySelector(".terminal-measurement")).toBeNull();
+  });
+
   it("opens the live terminal with measurable glyph widths", async () => {
     await renderer.write(encoder.encode("compact"), "7", "0");
     expect(rowContainer().style.letterSpacing).toBe("0px");

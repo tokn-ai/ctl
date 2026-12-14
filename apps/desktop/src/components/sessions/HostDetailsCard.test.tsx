@@ -88,10 +88,13 @@ describe("HostDetailsCard", () => {
     expect(Number.parseInt(tooltip.style.left)).toBeGreaterThan(anchor_bounds.right);
   });
 
-  it("opens immediately for a focused static host and closes when focus moves to color controls", () => {
+  it("opens after a pause on a static host and closes when focus moves to color controls", () => {
     render(<>{card(true, true)}<button>Change color</button></>);
     const trigger = screen.getByText("Build");
     act(() => trigger.focus());
+    act(() => vi.advanceTimersByTime(399));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
     expect(screen.getByRole("tooltip")).toBeTruthy();
     expect(document.activeElement).toBe(trigger);
     const color_button = screen.getByRole("button", { name: "Change color" });
@@ -99,6 +102,58 @@ describe("HostDetailsCard", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(document.activeElement).toBe(color_button);
     expect(trigger.hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("cancels an unseen card on quick focus changes or Escape without consuming the key", () => {
+    render(<>{card()}<button>Session</button></>);
+    const trigger = screen.getByRole("button", { name: "Build" });
+    const session = screen.getByRole("button", { name: "Session" });
+    act(() => trigger.focus());
+    act(() => vi.advanceTimersByTime(200));
+    act(() => session.focus());
+    act(() => vi.advanceTimersByTime(500));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => trigger.focus());
+    expect(fireEvent.keyDown(trigger, { key: "Escape" })).toBe(true);
+    act(() => vi.advanceTimersByTime(500));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(trigger.hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("waits for a pause after a key that keeps focus on the same host", () => {
+    render(card());
+    const trigger = screen.getByRole("button", { name: "Build" });
+    act(() => trigger.focus());
+    act(() => vi.advanceTimersByTime(250));
+    expect(fireEvent.keyDown(trigger, { key: "ArrowLeft" })).toBe(true);
+    act(() => vi.advanceTimersByTime(399));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+  });
+
+  it("releases a keyboard card after clicking the focused heading and moving away", () => {
+    render(card());
+    const trigger = screen.getByRole("button", { name: "Build" });
+    act(() => trigger.focus());
+    act(() => vi.advanceTimersByTime(400));
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    fireEvent.pointerOver(trigger);
+    fireEvent.pointerDown(trigger);
+    fireEvent.pointerOut(trigger, { relatedTarget: document.body });
+    act(() => vi.advanceTimersByTime(150));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("keeps the delay for keyboard focus when the pointer moves away", () => {
+    render(card());
+    const trigger = screen.getByRole("button", { name: "Build" });
+    fireEvent.pointerOver(trigger);
+    act(() => trigger.focus());
+    fireEvent.pointerOut(trigger, { relatedTarget: document.body });
+    act(() => vi.advanceTimersByTime(400));
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    expect(fireEvent.keyDown(trigger, { key: "Escape" })).toBe(false);
   });
 
   it("allows a new hover after an outside click during the pointer leave delay", () => {
@@ -129,6 +184,7 @@ describe("HostDetailsCard", () => {
     fireEvent.keyDown(trigger, { key: "Escape" });
     expect(screen.queryByRole("tooltip")).toBeNull();
     act(() => trigger.focus());
+    act(() => vi.advanceTimersByTime(400));
     expect(screen.getByRole("tooltip")).toBeTruthy();
     expect(document.activeElement).toBe(trigger);
   });

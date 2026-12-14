@@ -34,6 +34,7 @@ function headlessFactory(instances: Terminal[]) {
     return {
       activate: (offset = 0) => terminal.scrollToLine(Math.max(0, terminal.buffer.active.baseY - offset)),
       viewportOffset: () => terminal.buffer.active.baseY - terminal.buffer.active.viewportY,
+      scrollbackDepth: () => terminal.buffer.active.type === "normal" ? terminal.buffer.active.baseY : null,
       copyLines: () => Array.from({ length: terminal.buffer.active.length }, (_, index) => visibleLine(terminal, index)),
       copyPrimaryRows: () => Array.from({ length: terminal.rows }, (_, index) => {
         const buffer = terminal.buffer.normal;
@@ -58,6 +59,24 @@ function historySnapshot(payload: string, overrides: Partial<HistoryPresentation
     scrollback_limit: "10000",
     ...overrides,
   };
+}
+
+async function reviewingDeepHistory() {
+  const instances: Terminal[] = [];
+  const history = Array.from({ length: 180 }, (_, index) => `history ${index}`);
+  const snapshot = historySnapshot("live\r\nend", {
+    rows: history.map((text) => ({ text, wrapped: false, styles: [
+      { start: 0, length: 7, style: { foreground: { kind: "indexed", index: 5 } } },
+    ] })),
+  });
+  const presenter = new TerminalPresenter(headlessFactory(instances), snapshot.terminal_size);
+  await presenter.write(new TextEncoder().encode([...history, "live", "end"].join("\r\n")));
+  const preview = instances[0];
+  preview.scrollToLine(4);
+  expect(visibleLine(preview, preview.buffer.active.viewportY)).toBe("history 4");
+  const restore = (lines: string[], id: string | null = snapshot.snapshot_id) =>
+    presenter.restoreCheckpoint(snapshot.terminal_size, lines, snapshot.payload, snapshot.input_prefix, snapshot.sequence, id);
+  return { presenter, preview, history, snapshot, restore, current: () => instances[instances.length - 1] };
 }
 
 describe("TerminalPresenter", () => {
@@ -269,6 +288,91 @@ describe("TerminalPresenter", () => {
     const restored = instances[instances.length - 1];
     expect(restored.buffer.active.viewportY).toBe(83);
     expect(visibleLine(restored, restored.buffer.active.viewportY)).toBe("history 83");
+    presenter.dispose();
+  });
+
+  it.each(["inline", "styled", "empty"])("restores a position beyond the %s preview as live rows arrive", async (kind) => {
+    const { presenter, history, preview, snapshot, restore, current } = await reviewingDeepHistory();
+    if (kind === "inline") await restore(history, null);
+    else await restore(kind === "empty" ? [] : history.slice(-12));
+    expect(preview.buffer.active.viewportY).toBe(0);
+    expect(preview.buffer.active.baseY).toBe(kind === "inline" ? 64 : kind === "empty" ? 0 : 12);
+    const pending = kind === "inline" ? presenter.pendingHistory() : presenter.syncHistory(snapshot);
+    await presenter.write(new TextEncoder().encode("\r\none\r\ntwo"), "10", "0");
+    expect(visibleLine(preview, preview.buffer.active.baseY + 1)).toBe("two");
+    expect(await pending).toBe(true);
+    const restored = current();
+    const buffer = restored.buffer.active;
+    expect(visibleLine(restored, buffer.viewportY)).toBe("history 4");
+    expect(visibleLine(restored, buffer.baseY + 1)).toBe("two");
+    if (kind !== "inline") expect(buffer.getLine(buffer.viewportY)?.getCell(0)?.getFgColor()).toBe(5);
+    presenter.dispose();
+  });
+
+  it.each(["scroll", "latest", "latest after empty preview"])("honors a newer %s while deep history stages", async (action) => {
+    const { presenter, history, preview, snapshot, restore, current } = await reviewingDeepHistory();
+    await restore(action === "latest after empty preview" ? [] : history.slice(-12));
+    const pending = presenter.syncHistory(snapshot);
+    await presenter.write(new TextEncoder().encode("\r\none\r\ntwo"), "10", "0");
+    expect(preview.buffer.active.viewportY).toBe(0);
+    if (action === "scroll") preview.scrollToLine(3);
+    else preview.scrollToBottom();
+    const selected = visibleLine(preview, preview.buffer.active.viewportY);
+    expect(await pending).toBe(true);
+    const restored = current();
+    expect(visibleLine(restored, restored.buffer.active.viewportY)).toBe(selected);
+    presenter.dispose();
+  });
+
+  it("passes the deep position through superseding checkpoints without publishing the obsolete stage", async () => {
+    const { presenter, history, snapshot, restore, current } = await reviewingDeepHistory();
+    await restore(history.slice(-12));
+    const pending = presenter.syncHistory(snapshot);
+    await Promise.all([restore([], "intermediate"), restore(history.slice(-8), "newest")]);
+    expect(await pending).toBe(false);
+    expect(await presenter.syncHistory({ ...snapshot, snapshot_id: "newest" })).toBe(true);
+    expect(visibleLine(current(), current().buffer.active.viewportY)).toBe("history 4");
+    presenter.dispose();
+  });
+
+  it("counts output queued between an empty preview and its replacement", async () => {
+    const { presenter, snapshot, restore, current } = await reviewingDeepHistory();
+    await restore([]);
+    const next = historySnapshot("one\r\ntwo", {
+      rows: [...snapshot.rows, { text: "live", wrapped: false }, { text: "end", wrapped: false }],
+      sequence: "10", snapshot_id: "next",
+    });
+    await Promise.all([
+      presenter.write(new TextEncoder().encode("\r\none\r\ntwo"), "10", "0"),
+      presenter.restoreCheckpoint(next.terminal_size, [], next.payload, next.input_prefix, next.sequence, next.snapshot_id),
+    ]);
+    expect(await presenter.syncHistory(next)).toBe(true);
+    expect(visibleLine(current(), current().buffer.active.viewportY)).toBe("history 4");
+    presenter.dispose();
+  });
+
+  it("drops the clipped position when the history request is cancelled", async () => {
+    const { presenter, history, snapshot, restore, current } = await reviewingDeepHistory();
+    await restore(history.slice(-12));
+    const pending = presenter.syncHistory(snapshot);
+    presenter.cancelHistory();
+    expect(await pending).toBe(false);
+    await restore(history.slice(-12), "new");
+    expect(await presenter.syncHistory({ ...snapshot, snapshot_id: "new" })).toBe(true);
+    expect(visibleLine(current(), current().buffer.active.viewportY)).toBe("history 168");
+    presenter.dispose();
+  });
+
+  it("honors End in an empty preview without stopping the history load", async () => {
+    const { presenter, snapshot, restore, current } = await reviewingDeepHistory();
+    await restore([]);
+    const pending = presenter.syncHistory(snapshot);
+    presenter.discardPreviewPosition();
+    await presenter.write(new TextEncoder().encode("\r\none\r\ntwo"), "10", "0");
+    expect(await pending).toBe(true);
+    const restored = current();
+    expect(visibleLine(restored, restored.buffer.active.viewportY)).toBe("one");
+    expect(visibleLine(restored, 4)).toBe("history 4");
     presenter.dispose();
   });
 

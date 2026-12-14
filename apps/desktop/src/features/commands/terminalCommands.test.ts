@@ -6,6 +6,8 @@ import {
   sessionSwitchCommandId,
 } from "./terminalCommands";
 import { sessionKey } from "../targets/targets";
+import { NUMBERED_TAB_COMMAND_IDS } from "./commandIds";
+import { CommandDispatcher } from "./CommandDispatcher";
 
 function session(id: string): SessionSummary {
   return {
@@ -35,7 +37,7 @@ function setup(
   restartingDaemon = false,
   currentWorkingDirectoryDisplay = currentWorkingDirectory,
   closingSessionIds: readonly string[] = [],
-  disconnectingSessionId: string | null = null,
+  closingTabIds: readonly string[] = [],
 ) {
   const sessions = [session("first"), session("second"), session("third")];
   const tabs = sessions.filter((candidate) =>
@@ -54,7 +56,9 @@ function setup(
     openShellTab: vi.fn(),
     refreshSessions: vi.fn(),
     selectSession: vi.fn(),
-    disconnectSession: vi.fn(),
+    browseAdjacentTab: vi.fn(),
+    browseTabAt: vi.fn(),
+    closeTab: vi.fn(),
     requestCloseSession: vi.fn(),
     confirmCloseSession: vi.fn(),
     toggleInput: vi.fn(),
@@ -74,7 +78,8 @@ function setup(
   const context: Parameters<typeof buildTerminalCommands>[0] = {
     targets: [{ kind: "local" }],
     sessions,
-    tabs,
+    tab_order: tabs.map(sessionKey),
+    unseen_output_keys: new Set<string>(),
     activeSessionKey: identityFor(activeSessionId),
     attachmentSessionKey: identityFor(attachmentSessionId),
     phase,
@@ -88,10 +93,10 @@ function setup(
     closingSessionKeys: new Set(
       closingSessionIds.map((id) => sessionKey(session(id))),
     ),
-    disconnectingSessionKey: identityFor(disconnectingSessionId),
+    closingTabKeys: new Set(closingTabIds.map((id) => sessionKey(session(id)))),
     terminalReady: true,
-    currentWorkingDirectory,
-    currentWorkingDirectoryDisplay,
+    tabLaunchSource: currentWorkingDirectory
+      ? { kind: "current", display: currentWorkingDirectoryDisplay ?? currentWorkingDirectory } : null,
     daemonRestartConfirmationPending,
     restartingDaemon,
     shortcutPlatform,
@@ -110,6 +115,85 @@ function findCommand(
 }
 
 describe("terminal commands", () => {
+  it("opens the global import picker unless the user chose a specific host", () => {
+    const { context, actions } = setup();
+    const remote: ConnectionTarget = { kind: "ssh", host_id: "build", destination: "builder", unavailable: "Preferred method missing" };
+    const command = findCommand(buildTerminalCommands({
+      ...context, targets: [...context.targets, remote], connectableHostKeys: new Set(["host:build"]),
+    }, actions), COMMAND_IDS.addExistingSession);
+    expect(command.focusTerminalAfterRun).toBe(false);
+    for (const args of [{}, { target_key: "local" }, { target_key: "host:build" }]) {
+      expect(command.isEnabled?.(args)).toBe(true);
+      command.run(args);
+    }
+    expect(actions.showAddExistingSession.mock.calls).toEqual([[undefined], [{ kind: "local" }], [remote]]);
+  });
+
+  it.each(["missing", "unavailable", "restarting"] as const)("does not open another host for a %s import target", (reason) => {
+    const { context, actions } = setup();
+    const command = findCommand(buildTerminalCommands({
+      ...context, targets: [...context.targets, { kind: "ssh", host_id: "build", destination: "builder" }],
+      connectableHostKeys: new Set(reason === "unavailable" ? [] : ["host:build"]),
+      restartingDaemon: reason === "restarting",
+    }, actions), COMMAND_IDS.addExistingSession);
+    const args = { target_key: reason === "missing" ? "host:removed" : "host:build" };
+    expect(command.isEnabled?.(args)).toBe(false);
+    command.run(args);
+    if (reason === "restarting") {
+      command.run({ target_key: "local" });
+      command.run();
+    }
+    expect(actions.showAddExistingSession).not.toHaveBeenCalled();
+  });
+
+  it("closes exactly the targeted shell or task even when another task is active", () => {
+    const { context, actions, sessions } = setup();
+    const remote = { ...sessions[0], target: { kind: "ssh" as const, host_id: "build", destination: "builder" } };
+    const [local_key, closing_key, busy_key] = context.tab_order;
+    const remote_key = sessionKey(remote);
+    const task_key = "task:local:build";
+    const dispatcher = new CommandDispatcher();
+    dispatcher.update(buildTerminalCommands({
+      ...context, sessions: [...sessions, remote], activeSessionKey: task_key,
+      tab_order: [...context.tab_order, task_key, remote_key],
+      closingTabKeys: new Set([closing_key]), closingSessionKeys: new Set([busy_key]),
+    }, actions), true, vi.fn());
+    const close = COMMAND_IDS.disconnect;
+    for (const tab_key of [closing_key, busy_key, "", "gone"]) {
+      expect(dispatcher.execute(close, { tab_key })).toBe(false);
+    }
+    expect(dispatcher.execute(close, { tab_key: remote_key })).toBe(true);
+    expect(dispatcher.execute(close, { session_key: local_key })).toBe(true);
+    expect(dispatcher.execute(close)).toBe(true);
+    expect(actions.closeTab.mock.calls).toEqual([[remote_key], [local_key], [task_key]]);
+    expect(actions.requestCloseSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps session commands available without enabling input on an exited primary", () => {
+    const { context, actions, sessions } = setup();
+    const commands = buildTerminalCommands({ ...context, phase: "ended", sessionPhase: "attached" }, actions);
+    expect(findCommand(commands, COMMAND_IDS.disconnect).enabled).toBe(true);
+    expect(findCommand(commands, sessionSwitchCommandId(sessions[0])).detail).toBe("Current session");
+    expect(findCommand(commands, COMMAND_IDS.toggleInput).enabled).toBe(false);
+    expect(findCommand(commands, COMMAND_IDS.reconnect).enabled).toBe(false);
+  });
+
+  it.each(["connecting", "reconnecting", "disconnected"] as const)("leaves recovery to the surviving pane while %s", (sessionPhase) => {
+    const { context, actions, sessions } = setup();
+    const commands = buildTerminalCommands({ ...context, phase: "ended", sessionPhase }, actions);
+    expect(findCommand(commands, sessionSwitchCommandId(sessions[0]))).toMatchObject({
+      enabled: false, detail: sessionPhase === "disconnected" ? "Disconnected" : "Attaching…",
+    });
+    expect(findCommand(commands, COMMAND_IDS.reconnect).enabled).toBe(false);
+  });
+
+  it("lets the selected view restore its pane without a second focus on the primary renderer", () => {
+    const { commands, sessions } = setup();
+    for (const id of [COMMAND_IDS.selectSession, COMMAND_IDS.focus, sessionSwitchCommandId(sessions[1])]) {
+      expect(findCommand(commands, id).focusTerminalAfterRun).toBe(false);
+    }
+  });
+
   it.each([
     ["available", "Take Resize Control", true, true],
     ["owned", "Release Resize Control", true, false],
@@ -125,8 +209,19 @@ describe("terminal commands", () => {
       expect(actions.requestResizeControl).toHaveBeenCalledExactlyOnceWith(acquire);
       expect(actions.toggleResizeWithWindow).not.toHaveBeenCalled();
     }
-    expect(findCommand(commands, COMMAND_IDS.toggleResize).enabled).toBe(true);
+    expect(findCommand(commands, COMMAND_IDS.toggleResize)).toMatchObject({ enabled: true, focusTerminalAfterRun: false });
   });
+  it.each(["available", "owned"] as const)("preserves the menu action and its target when control becomes %s", (status) => {
+    const { context, actions } = setup();
+    const control = findCommand(buildTerminalCommands({ ...context, resizeControlStatus: status }, actions), COMMAND_IDS.toggleResizeControl);
+    const acquire = status === "available";
+    control.run({ session_key: "other", acquire_resize_control: acquire });
+    control.run({ acquire_resize_control: !acquire });
+    expect(actions.requestResizeControl).not.toHaveBeenCalled();
+    control.run({ session_key: context.activeSessionKey!, acquire_resize_control: acquire });
+    expect(actions.requestResizeControl).toHaveBeenCalledExactlyOnceWith(acquire);
+  });
+
   it.each(["first", null])("offers the host picker when %s is active and an SSH target is available", (activeSessionId) => {
     const { actions, context } = setup(activeSessionId);
     const commands = buildTerminalCommands({ ...context, targets: [
@@ -230,22 +325,217 @@ describe("terminal commands", () => {
       shift: true,
     });
     command.run();
-    expect(actions.showNewShell).toHaveBeenCalledOnce();
+    expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith({});
     command.run({ target_key: "local" });
-    expect(actions.showNewShell).toHaveBeenLastCalledWith({ kind: "local" });
+    expect(actions.showNewShell).toHaveBeenLastCalledWith({ target: { kind: "local" } });
   });
 
-  it("cycles through open tabs and wraps around", () => {
-    const { tabs, actions, commands } = setup("first", "macos", "/work/ctmux", [
-      "first",
-      "third",
-    ]);
+  it("rechecks the source tab before opening its host without a directory", () => {
+    const { actions, context, sessions } = setup("first", "other", null);
+    const tab_key = sessionKey(sessions[0]);
+    const command = findCommand(buildTerminalCommands({
+      ...context, tabLaunchSource: { kind: "host", origin: "live", tab_key, host: "Local" }, sessionDirectory: () => "/stale",
+    }, actions), COMMAND_IDS.newShell);
+    for (const args of [{ tab_key: sessionKey(sessions[1]) }, { tab_key, session_key: tab_key }, { tab_key, target_key: "local" }]) {
+      expect(command.isEnabled?.(args)).toBe(false);
+      command.run(args);
+    }
+    expect(command.isEnabled?.({ tab_key })).toBe(true);
+    command.run({ tab_key });
+    expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith({ target: sessions[0].target, after_tab_key: tab_key });
+  });
 
-    findCommand(commands, COMMAND_IDS.nextTab).run();
-    findCommand(commands, COMMAND_IDS.previousTab).run();
+  it("never falls back to a generic shell or the active folder for an invalid session request", () => {
+    const { actions, context, sessions } = setup();
+    const session_key = sessionKey(sessions[1]);
+    const command = findCommand(buildTerminalCommands({
+      ...context, sessionDirectory: (item) => item === sessions[1] ? "/second" : undefined,
+    }, actions), COMMAND_IDS.newShell);
+    expect(command.isEnabled?.({ session_key })).toBe(true);
+    expect(command.isEnabled?.({ session_key: "gone" })).toBe(false);
+    expect(command.isEnabled?.({ session_key: sessionKey(sessions[2]) })).toBe(false);
+    expect(command.isEnabled?.({ session_key, target_key: "local" })).toBe(false);
+    command.run({ session_key: "gone" });
+    command.run({ session_key: sessionKey(sessions[2]) });
+    command.run({ session_key, target_key: "local" });
+    expect(actions.showNewShell).not.toHaveBeenCalled();
+    command.run({ session_key });
+    expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith({
+      target: sessions[1].target, directory: "/second", after_tab_key: session_key,
+    });
+  });
 
-    expect(actions.selectSession).toHaveBeenNthCalledWith(1, tabs[1]);
-    expect(actions.selectSession).toHaveBeenNthCalledWith(2, tabs[1]);
+  it("uses only the saved tab's host and rejects stale or busy launch requests", () => {
+    const { actions, context, sessions } = setup("first", "other", null, ["first"], "idle", null);
+    const tab_key = sessionKey(sessions[0]);
+    const saved = { ...context, tabLaunchSource: { kind: "host", origin: "saved", tab_key, host: "Local" } as const,
+      sessionDirectory: () => "/unrelated" };
+    for (const blocked of [
+      { phase: "connecting" as const }, { attachmentSessionKey: tab_key }, { tab_order: [] },
+      { sessions: [{ ...sessions[0], status: "missing" as const }] },
+      { sessions: [{ ...sessions[0], status: "exited" as const }] },
+      { creating: true }, { newShellOpen: true }, { restartingDaemon: true },
+      { daemonRestartConfirmationPending: true }, { closingSessionKeys: new Set([tab_key]) },
+      { closingTabKeys: new Set([tab_key]) },
+    ]) {
+      const commands = buildTerminalCommands({ ...saved, ...blocked }, actions);
+      const tab = findCommand(commands, COMMAND_IDS.newTab);
+      expect(tab.enabled).toBe(false);
+      tab.run();
+      const shell = findCommand(commands, COMMAND_IDS.newShell);
+      expect(shell.isEnabled?.({ tab_key })).toBe(false);
+      shell.run({ tab_key });
+    }
+    expect(actions.showNewShell).not.toHaveBeenCalled();
+    const tab = findCommand(buildTerminalCommands(saved, actions), COMMAND_IDS.newTab);
+    expect(tab.enabled).toBe(true);
+    tab.run();
+    expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith({ target: sessions[0].target, after_tab_key: tab_key });
+    expect(actions.openShellTab).not.toHaveBeenCalled();
+  });
+
+  it("keeps shell creation and session guards when launching from a saved folder", () => {
+    const { actions, context, sessions } = setup("second", "other", null);
+    const session_key = sessionKey(sessions[1]);
+    const dispatcher = new CommandDispatcher();
+    for (const blocked of [
+      { creating: true }, { newShellOpen: true }, { restartingDaemon: true },
+      { daemonRestartConfirmationPending: true }, { closingSessionKeys: new Set([session_key]) },
+      { closingTabKeys: new Set([session_key]) },
+    ]) {
+      dispatcher.update(buildTerminalCommands({
+        ...context, sessionDirectory: () => "/second", ...blocked,
+        tabLaunchSource: { kind: "folder", origin: "saved", session_key, host: "Local", display: "~/second" },
+      }, actions), true, vi.fn());
+      expect(dispatcher.execute(COMMAND_IDS.newShell, { session_key })).toBe(false);
+      expect(dispatcher.execute(COMMAND_IDS.newTab)).toBe(false);
+    }
+    expect(actions.showNewShell).not.toHaveBeenCalled();
+    expect(actions.openShellTab).not.toHaveBeenCalled();
+  });
+
+  it("does not open a generic chooser or start a shell for a stale New Tab target", () => {
+    const { actions, context, sessions } = setup("first", "other", null);
+    const other = sessionKey(sessions[1]);
+    for (const source of [
+      { kind: "empty" },
+      { kind: "host", origin: "live", tab_key: other, host: "Local" },
+      { kind: "host", origin: "saved", tab_key: other, host: "Local" },
+      { kind: "folder", origin: "saved", session_key: other, host: "Local", display: "~/second" },
+    ] as const) {
+      const command = findCommand(buildTerminalCommands({
+        ...context, tabLaunchSource: source, sessionDirectory: () => "/second",
+      }, actions), COMMAND_IDS.newTab);
+      expect(command.enabled).toBe(false);
+      command.run();
+    }
+    expect(actions.showNewShell).not.toHaveBeenCalled();
+    expect(actions.openShellTab).not.toHaveBeenCalled();
+  });
+
+  it("only browses tabs with unseen output when navigation is available", () => {
+    const { actions, context } = setup();
+    const id = COMMAND_IDS.nextUnseenTab;
+    const empty = findCommand(buildTerminalCommands(context, actions), id);
+    expect(empty.enabled).toBe(false);
+    expect(empty.disabledReason).toBe("No tabs have unseen output.");
+    const active = { ...context, unseen_output_keys: new Set([context.tab_order[1]]) };
+    const jump = findCommand(buildTerminalCommands(active, actions), id);
+    expect(jump.enabled).toBe(true);
+    expect(jump.focusTerminalAfterRun).toBe(false);
+    jump.run();
+    expect(actions.browseAdjacentTab).toHaveBeenCalledExactlyOnceWith(1, active.unseen_output_keys);
+    expect(actions.selectSession).not.toHaveBeenCalled();
+    expect(findCommand(buildTerminalCommands({ ...active, restartingDaemon: true }, actions), id).enabled).toBe(false);
+  });
+
+  it("browses mixed tabs without invoking session activation or forcing terminal focus", () => {
+    const { actions, context } = setup();
+    const mixed = { ...context, tab_order: [context.tab_order[0], "task:local:build"] };
+    const commands = buildTerminalCommands(mixed, actions);
+    for (const id of [COMMAND_IDS.nextTab, COMMAND_IDS.previousTab]) {
+      const command = findCommand(commands, id);
+      expect(command.enabled).toBe(true);
+      expect(command.focusTerminalAfterRun).toBe(false);
+      command.run();
+      expect(findCommand(buildTerminalCommands({ ...mixed, restartingDaemon: true }, actions), id).enabled).toBe(false);
+      expect(findCommand(buildTerminalCommands({ ...mixed, tab_order: ["one"] }, actions), id).enabled).toBe(false);
+    }
+    expect(actions.browseAdjacentTab.mock.calls).toEqual([[1], [-1]]);
+    expect(actions.selectSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps numbered positions stable and disables navigation with no available destination", () => {
+    const { context, actions } = setup();
+    const [, closing, terminating] = context.tab_order;
+    const busy = {
+      ...context, closingTabKeys: new Set([closing]), closingSessionKeys: new Set([terminating]),
+      unseen_output_keys: new Set([closing, terminating]),
+    };
+    const commands = buildTerminalCommands(busy, actions);
+    for (const id of [COMMAND_IDS.nextTab, COMMAND_IDS.previousTab, COMMAND_IDS.nextUnseenTab,
+      NUMBERED_TAB_COMMAND_IDS[1], NUMBERED_TAB_COMMAND_IDS[2]]) {
+      expect(findCommand(commands, id).enabled).toBe(false);
+    }
+    const restored = buildTerminalCommands({ ...busy, closingSessionKeys: new Set() }, actions);
+    expect(findCommand(restored, COMMAND_IDS.nextUnseenTab).enabled).toBe(true);
+    expect(findCommand(restored, NUMBERED_TAB_COMMAND_IDS[1]).enabled).toBe(false);
+    expect(findCommand(restored, NUMBERED_TAB_COMMAND_IDS[2]).enabled).toBe(true);
+  });
+
+  it("exposes all nine positions to settings but only enables occupied positions", () => {
+    const { actions, context } = setup();
+    const order = ["task:local:build", ...context.tab_order];
+    const commands = buildTerminalCommands({ ...context, tab_order: order }, actions);
+    const dispatcher = new CommandDispatcher();
+    dispatcher.update(commands, true, vi.fn());
+    const effective = dispatcher.effectiveCommands().map(({ id }) => id);
+    const restarting = buildTerminalCommands({ ...context, restartingDaemon: true, tab_order: order }, actions);
+    NUMBERED_TAB_COMMAND_IDS.forEach((id, index) => {
+      const command = findCommand(commands, id);
+      expect(command).toMatchObject({
+        title: `Switch to Tab ${index + 1}`, visibleInPalette: false, focusTerminalAfterRun: false,
+        enabled: index < order.length,
+      });
+      expect(findCommand(restarting, id).enabled).toBe(false);
+      expect(effective.includes(id)).toBe(index < order.length);
+      if (command.enabled) command.run();
+    });
+    expect(actions.browseTabAt.mock.calls).toEqual([[0], [1], [2], [3]]);
+    expect(actions.selectSession).not.toHaveBeenCalled();
+  });
+
+  it.each(["missing", "exited"] as const)("blocks termination of a %s session without blocking local cleanup", (status) => {
+    const { context, sessions, actions } = setup();
+    sessions[0].status = status;
+    const commands = buildTerminalCommands(context, actions);
+    const dispatcher = new CommandDispatcher();
+    dispatcher.update(commands, true, vi.fn());
+    const ended = { session_key: sessionKey(sessions[0]) };
+    const live = { session_key: sessionKey(sessions[1]) };
+    expect(findCommand(commands, COMMAND_IDS.close).enabled).toBe(false);
+    expect(dispatcher.canExecute(COMMAND_IDS.close)).toBe(false);
+    expect(dispatcher.canExecute(COMMAND_IDS.close, ended)).toBe(false);
+    expect(dispatcher.canExecute(COMMAND_IDS.close, live)).toBe(true);
+    expect(dispatcher.canExecute(COMMAND_IDS.disconnect, ended)).toBe(true);
+    expect(dispatcher.canExecute(COMMAND_IDS.forgetSession, ended)).toBe(true);
+    const pending = buildTerminalCommands({
+      ...context, activeSessionKey: live.session_key, pendingCloseSessionKey: ended.session_key,
+    }, actions);
+    dispatcher.update(pending, true, vi.fn());
+    expect(dispatcher.canExecute(COMMAND_IDS.close, live)).toBe(false);
+    findCommand(pending, COMMAND_IDS.close).run(live);
+    expect(actions.requestCloseSession).not.toHaveBeenCalled();
+    expect(actions.confirmCloseSession).not.toHaveBeenCalled();
+  });
+
+  it.each(["unknown", "unreachable"] as const)("keeps termination available when status is %s", (status) => {
+    const { context, sessions, actions } = setup();
+    sessions[0].status = status;
+    const close = findCommand(buildTerminalCommands(context, actions), COMMAND_IDS.close);
+    expect(close.enabled).toBe(true);
+    close.run();
+    expect(actions.requestCloseSession).toHaveBeenCalledWith(sessions[0]);
   });
 
   it("uses the existing confirmation flow for close", () => {
@@ -305,7 +595,7 @@ describe("terminal commands", () => {
     expect(actions.requestCloseSession).not.toHaveBeenCalled();
   });
 
-  it.each(["closing", "disconnecting", "restart-confirmation", "restarting"])(
+  it.each(["terminating", "closing a tab", "restart-confirmation", "restarting"])(
     "disables confirmation while its target is %s",
     (state) => {
       const { commands } = setup(
@@ -319,12 +609,40 @@ describe("terminal commands", () => {
         state === "restart-confirmation",
         state === "restarting",
         "/work/ctmux",
-        state === "closing" ? ["second"] : [],
-        state === "disconnecting" ? "second" : null,
+        state === "terminating" ? ["second"] : [],
+        state === "closing a tab" ? ["second"] : [],
       );
       expect(findCommand(commands, COMMAND_IDS.close).enabled).toBe(false);
     },
   );
+
+  it.each(["attached", "disconnected"] as const)("guards only the tabs being closed while the active shell is %s", (phase) => {
+    const { context, actions, sessions } = setup();
+    const [first, second, third] = sessions.map(sessionKey);
+    const commands = buildTerminalCommands({
+      ...context, phase, closingTabKeys: new Set([first, second]), sessionDirectory: () => "/work",
+    }, actions);
+    const dispatcher = new CommandDispatcher();
+    dispatcher.update(commands, true, vi.fn());
+    for (const id of [COMMAND_IDS.selectSession, COMMAND_IDS.disconnect, COMMAND_IDS.close,
+      COMMAND_IDS.forgetSession, COMMAND_IDS.newShell]) {
+      expect(dispatcher.execute(id, { session_key: first })).toBe(false);
+      expect(dispatcher.execute(id, { session_key: second })).toBe(false);
+      expect(dispatcher.canExecute(id, { session_key: third })).toBe(true);
+    }
+    for (const id of [COMMAND_IDS.reconnect, COMMAND_IDS.newTab, COMMAND_IDS.toggleInput,
+      COMMAND_IDS.toggleResize, COMMAND_IDS.toggleResizeControl]) {
+      expect(dispatcher.execute(id)).toBe(false);
+    }
+    for (const closing of sessions.slice(0, 2)) {
+      const id = sessionSwitchCommandId(closing);
+      expect(dispatcher.execute(id)).toBe(false);
+      findCommand(commands, id).run();
+    }
+    expect(actions.selectSession).not.toHaveBeenCalled();
+    expect(dispatcher.execute(sessionSwitchCommandId(sessions[2]))).toBe(true);
+    expect(actions.selectSession).toHaveBeenCalledExactlyOnceWith(sessions[2]);
+  });
 
   it("does not let the active tab's in-flight operation disable a different pending close", () => {
     const { commands } = setup(
@@ -348,6 +666,8 @@ describe("terminal commands", () => {
     const other = setup("first", "other");
 
     expect(findCommand(macos.commands, COMMAND_IDS.disconnect)).toMatchObject({
+      title: "Close tab",
+      focusTerminalAfterRun: false,
       keybinding: { code: "KeyW", primary: true, shift: false },
     });
     expect(findCommand(macos.commands, COMMAND_IDS.close)).toMatchObject({
@@ -388,7 +708,47 @@ describe("terminal commands", () => {
     expect(macos.actions.openShellTab).toHaveBeenCalledOnce();
   });
 
-  it("requires a shell-reported cwd before opening a tab", () => {
+  it("rechecks the session, view, split and exit state before opening a tab", () => {
+    const { context, actions } = setup();
+    const [session_key, other] = context.tab_order;
+    const pane = { session_key, view_id: "grid", terminal_id: "right", ended: false };
+    const retained = { ...pane, ended: true };
+    const dispatcher = new CommandDispatcher();
+    const id = COMMAND_IDS.newTab;
+    function update(patch: Partial<typeof context>) {
+      dispatcher.update(buildTerminalCommands({ ...context, focusedPane: pane, ...patch }, actions), true, vi.fn());
+    }
+    update({});
+    expect(dispatcher.enabledCommand(id, { pane })?.detail).toBe("/work/ctmux");
+    expect(dispatcher.execute(id, { pane: retained })).toBe(false);
+    for (const patch of [
+      { focusedPane: null }, { focusedPane: { ...pane, terminal_id: "left" } },
+      { focusedPane: { ...pane, view_id: "other" } }, { focusedPane: { ...pane, session_key: other } },
+      { creating: true }, { restartingDaemon: true },
+      { tabLaunchSource: { kind: "host", origin: "live", tab_key: session_key, host: "Local" } as const },
+    ]) {
+      update(patch);
+      expect(dispatcher.enabledCommand(id, { pane })).toBeUndefined();
+      expect(dispatcher.execute(id, { pane })).toBe(false);
+    }
+    expect(actions.openShellTab).not.toHaveBeenCalled();
+    expect(actions.showNewShell).not.toHaveBeenCalled();
+    update({});
+    expect(dispatcher.execute(id, { pane })).toBe(true);
+    expect(actions.openShellTab).toHaveBeenCalledOnce();
+    update({
+      tabLaunchSource: { kind: "folder", origin: "ended", display: "~/last", host: "Local", session_key },
+      sessionDirectory: () => "/last", phase: "ended",
+    });
+    expect(dispatcher.execute(id, { pane })).toBe(false);
+    expect(dispatcher.execute(id, { pane: retained })).toBe(true);
+    expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith({
+      target: { kind: "local" }, directory: "/last", after_tab_key: session_key,
+    });
+    expect(actions.openShellTab).toHaveBeenCalledOnce();
+  });
+
+  it("requires an available launch source before opening a tab", () => {
     const { commands } = setup("first", "macos", null);
     const command = findCommand(commands, COMMAND_IDS.newTab);
 
@@ -426,6 +786,41 @@ describe("terminal commands", () => {
       detail: "Retry attachment",
       enabled: true,
     });
+  });
+
+  it("describes offline selection instead of offering an attachment retry for a paused host", () => {
+    const { actions, context } = setup();
+    const remote: SessionSummary = {
+      ...session("build"), target: { kind: "ssh", host_id: "remote", destination: "remote.invalid" },
+    };
+    const commands = buildTerminalCommands({
+      ...context, isHostPaused: (target) => target.kind === "ssh",
+      sessions: [remote], activeSessionKey: sessionKey(remote), attachmentSessionKey: null, phase: "idle",
+    }, actions);
+    expect(findCommand(commands, COMMAND_IDS.selectSession)).toMatchObject({ title: "Show Saved Session", enabled: true });
+    expect(findCommand(commands, sessionSwitchCommandId(remote))).toMatchObject({
+      title: "Switch to build", detail: expect.stringContaining("Disconnected manually"), enabled: false,
+    });
+  });
+
+  it.each([false, true])("checks host availability before termination with confirmation pending=%s", (pending) => {
+    const { actions, context } = setup();
+    const remote: SessionSummary = {
+      ...session("build"), target: { kind: "ssh", host_id: "remote", destination: "remote.invalid" },
+    };
+    const close = (paused: boolean) => findCommand(buildTerminalCommands({
+      ...context, isHostPaused: () => paused, sessions: [remote], activeSessionKey: sessionKey(remote),
+      pendingCloseSessionKey: pending ? sessionKey(remote) : null,
+    }, actions), COMMAND_IDS.close);
+    const blocked = close(true);
+    expect(blocked).toMatchObject({ enabled: false, disabledReason: "Connect host first" });
+    blocked.run();
+    expect(actions.requestCloseSession).not.toHaveBeenCalled();
+    expect(actions.confirmCloseSession).not.toHaveBeenCalled();
+    const available = close(false);
+    expect(available.enabled).toBe(true);
+    available.run();
+    expect(pending ? actions.confirmCloseSession : actions.requestCloseSession).toHaveBeenCalledExactlyOnceWith(remote);
   });
 
   it("keeps a selected tab attachable when no attachment exists", () => {

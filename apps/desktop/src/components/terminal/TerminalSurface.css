@@ -1,20 +1,33 @@
-.terminal-shell > .terminal-scroll-region {
-  opacity: 1;
-  /* Briefly successful retries must not flash the retained screen. */
-  transition: opacity 120ms ease-out 500ms;
+.terminal-disconnected:has(.xterm-selection > div) .session-banner[data-compact]:not(:has(button)) {
+  opacity: 0;
 }
 
-.terminal-disconnected {
-  box-shadow: inset 0 0 0 1px var(--warning, #d7b46a);
-}
-
-.terminal-disconnected > .terminal-scroll-region {
-  opacity: 0.55;
-  transition: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .terminal-shell > .terminal-scroll-region {
-    transition-duration: 0s;
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  .terminal-disconnected .xterm-screen:has(> .xterm-selection:empty) > .xterm-rows {
+    opacity: 0.75;
   }
+}
+
+.terminal-paste-notice {
+  position: absolute;
+  inset: auto 10px 10px auto;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 20px);
+  padding: 8px 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--notification-border);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px #0005;
+  color: var(--text);
+  font-size: 12px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.terminal-paste-notice svg {
+  color: var(--warning);
+  flex: none;
 }

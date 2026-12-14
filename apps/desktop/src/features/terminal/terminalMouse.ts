@@ -40,16 +40,29 @@ function mouseDocument(document: Document): MouseDocument {
     shared.gesture?.cancel();
   };
   const visibility = () => { if (document.hidden) reset(); };
+  let missed_release = false;
   const newPress = (event: MouseEvent) => {
     // A new physical press ends a lost gesture, including presses in controls
     // outside the terminal. It must remain available to its actual target.
-    if (!shared.forwarding && event.button === 0) shared.gesture?.finish();
+    if (shared.forwarding || event.button !== 0) return;
+    missed_release = false;
+    shared.gesture?.finish();
   };
-  const cancelledInput = (event: MouseEvent) => {
-    if (shared.forwarding || !shared.gesture?.cancelled || event.type === "mouseup" && event.button !== 0) return;
+  const guardGesture = (event: MouseEvent) => {
+    if (shared.forwarding) return;
+    if (event.type === "mouseup") {
+      // Keep a late release away from stale xterm document listeners.
+      if (event.button !== 0 || (!missed_release && !shared.gesture?.cancelled)) return;
+      missed_release = false;
+      shared.gesture?.finish();
+    } else if (event.type === "mousemove" && shared.gesture && !(event.buttons & 1)) {
+      // Returning with the button up ends even a cancelled drag. Wheel events
+      // can omit the button mask while a drag is still in progress.
+      missed_release = true;
+      shared.gesture.finish();
+    } else if (!shared.gesture?.cancelled) return;
     event.preventDefault();
     event.stopPropagation();
-    if (event.type === "mouseup") shared.gesture.finish();
   };
   const shared: MouseDocument = {
     terminals: new Set(), forwarding: false, gesture: null,
@@ -60,9 +73,9 @@ function mouseDocument(document: Document): MouseDocument {
       window.removeEventListener("blur", reset);
       document.removeEventListener("visibilitychange", visibility);
       document.removeEventListener("mousedown", newPress, true);
-      document.removeEventListener("mousemove", cancelledInput, true);
-      document.removeEventListener("mouseup", cancelledInput, true);
-      document.removeEventListener("wheel", cancelledInput, true);
+      document.removeEventListener("mousemove", guardGesture, true);
+      document.removeEventListener("mouseup", guardGesture, true);
+      document.removeEventListener("wheel", guardGesture, true);
       shared.gesture?.finish();
       mouse_documents.delete(document);
     },
@@ -72,9 +85,9 @@ function mouseDocument(document: Document): MouseDocument {
   window.addEventListener("blur", reset);
   document.addEventListener("visibilitychange", visibility);
   document.addEventListener("mousedown", newPress, true);
-  document.addEventListener("mousemove", cancelledInput, true);
-  document.addEventListener("mouseup", cancelledInput, true);
-  document.addEventListener("wheel", cancelledInput, { capture: true, passive: false });
+  document.addEventListener("mousemove", guardGesture, true);
+  document.addEventListener("mouseup", guardGesture, true);
+  document.addEventListener("wheel", guardGesture, { capture: true, passive: false });
   mouse_documents.set(document, shared);
   return shared;
 }
@@ -206,7 +219,7 @@ export function installTerminalMouse(terminal: Terminal, is_mac: boolean, action
     }
     consume(event);
     if (gesture.cancelled) return;
-    if (!(event.buttons & 1) || !visible()) {
+    if (!visible()) {
       cancel();
       return;
     }

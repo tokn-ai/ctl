@@ -1,0 +1,141 @@
+.command-palette.shortcut-picker {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  width: min(590px, 100%);
+}
+
+.shortcut-picker .search-picker-heading,
+.shortcut-picker .search-picker-search,
+.shortcut-picker .shortcut-picker-footer {
+  flex: none;
+}
+
+.shortcut-picker .command-palette-option {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+.shortcut-picker .shortcut-action {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.shortcut-picker .command-palette-option small {
+  color: var(--muted);
+  font-size: 12px;
+  text-align: end;
+  max-width: 52%;
+}
+
+.shortcut-picker .command-palette-option kbd {
+  flex: none;
+  color: var(--text);
+}
+
+.shortcut-picker-footer {
+  padding: 9px 13px;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--muted);
+  font-size: 11px;
+  border-top: 1px solid var(--border);
+}
+
+.shortcut-picker-footer bdi {
+  max-width: 43%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-palette.shortcut-editor {
+  width: min(590px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  border-radius: 7px;
+}
+
+.shortcut-editor .quick-input-heading button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+}
+
+.shortcut-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+  padding: 0 12px 10px;
+}
+
+.shortcut-entry .shortcut-value {
+  flex: 1 1 260px;
+  min-width: 0;
+  padding: 4px 10px;
+  color: var(--muted);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.shortcut-value:focus-within {
+  border-color: var(--accent);
+}
+
+.shortcut-entry .shortcut-value:has(input[aria-invalid="true"]) {
+  border-color: var(--danger);
+}
+
+.shortcut-value input {
+  font-family: "SFMono-Regular", Consolas, monospace;
+}
+
+.shortcut-value input:read-only::placeholder {
+  color: var(--text);
+  opacity: 1;
+}
+
+.shortcut-editor .shortcut-entry kbd {
+  display: block;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.shortcut-entry button {
+  padding: 6px 12px;
+  cursor: pointer;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.shortcut-entry button[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+.shortcut-editor .quick-input-error {
+  padding-top: 0;
+}
+
+.shortcut-editor .quick-input-actions {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border);
+}
+
+.shortcut-editor .button-primary {
+  margin-inline-start: auto;
+}
+
+.shortcut-editor button:enabled:hover {
+  border-color: var(--accent);
+  background: var(--surface-1);
+}

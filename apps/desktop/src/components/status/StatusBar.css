@@ -1,0 +1,374 @@
+.status-bar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  height: var(--workspace-status-height);
+  flex-shrink: 0;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  overflow: visible;
+  border-top: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.status-item {
+  display: flex;
+  flex: 0 0 auto;
+  height: 100%;
+  align-items: center;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+
+.status-bar .control-popover-content:focus-visible {
+  outline-color: var(--muted);
+}
+
+.status-tone-warning {
+  color: var(--warning);
+}
+
+.status-tone-danger {
+  color: var(--danger);
+}
+
+.connection-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #858585;
+}
+
+.connection-dot.attached {
+  background: var(--success);
+}
+
+.connection-dot.connecting,
+.connection-dot.reconnecting,
+.connection-dot.retry_wait {
+  background: var(--warning);
+}
+
+.connection-dot.error {
+  background: var(--danger);
+}
+
+.connection-dot.ended {
+  background: transparent;
+  border: 1px solid var(--muted);
+}
+
+.connection-dot.missing {
+  background: transparent;
+  border: 1px solid var(--warning);
+}
+
+.status-terminal-controls,
+.terminal-controls,
+.status-terminal-controls > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.status-terminal-controls {
+  flex: none;
+  gap: 0;
+}
+
+.status-terminal-controls::before,
+.status-bar .notification-bell::before {
+  content: "";
+  flex: none;
+  height: 15px;
+  width: 1px;
+  background: var(--border);
+}
+
+.status-terminal-controls::before {
+  margin-inline: 6px;
+}
+
+.status-bar .notification-bell::before {
+  position: absolute;
+  left: -6px;
+}
+
+.status-bar .notification-bell {
+  position: relative;
+  margin-left: 12px;
+  align-self: center;
+}
+
+.status-bar .pane-input {
+  white-space: nowrap;
+}
+
+.status-bar .pane-input[data-read-only] {
+  color: var(--warning);
+}
+
+/* The focused pane supplies a more specific exit reason beside Close. */
+.status-bar:has(.pane-exit-reason) [data-alert="connection"] {
+  display: none;
+}
+
+.pane-exit-reason {
+  max-width: min(28vw, 260px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--warning);
+  line-height: 1.4;
+}
+
+.pane-exit-reason[data-success],
+.status-bar .pane-exit-close {
+  color: var(--text);
+}
+
+.pane-exit-close span {
+  color: var(--muted);
+}
+
+.status-bar .pane-exit-close[aria-busy="true"],
+.status-bar .pane-input[aria-busy="true"] {
+  color: var(--muted);
+  cursor: progress;
+  opacity: 1;
+}
+
+.status-context {
+  container: status-context / inline-size;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+
+.status-alerts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  overflow: hidden;
+}
+
+/* Share the remaining width between the host, session and folder.
+   Short labels keep their natural width even beside a long path. */
+.status-session {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, max-content);
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.status-session-location {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  padding-inline-end: 10px;
+  line-height: 1.4;
+}
+
+.status-session-location > svg {
+  flex: none;
+}
+
+.status-session-location > * {
+  pointer-events: none;
+}
+
+.status-session .status-session-location:focus-visible {
+  outline-color: var(--muted);
+}
+
+.status-session-location:not(:hover, :focus-visible) .status-folder-copy,
+.status-session-location:is(:hover, :focus-visible) .status-folder-icon {
+  display: none;
+}
+
+.status-folder-copied {
+  color: var(--success);
+}
+
+/* Announce success alongside the checkmark. Give failures room above the bar. */
+.status-folder-feedback {
+  position: absolute;
+  inset-inline-start: 0;
+  bottom: calc(100% + 6px);
+}
+
+.status-folder-feedback[data-copied] {
+  clip-path: inset(50%);
+}
+
+/* A result from a tab or row menu must not move the active pane's path or controls. */
+.status-menu-feedback {
+  position: fixed;
+  inset-inline-start: 10px;
+  bottom: calc(var(--workspace-status-height) + 6px);
+  z-index: 12;
+  pointer-events: none;
+}
+
+.status-folder-feedback:not([data-copied]):not(:empty),
+.status-menu-feedback:not(:empty) {
+  width: max-content;
+  max-width: min(220px, 60vw);
+  padding: 6px 9px;
+  line-height: 1.4;
+  text-align: start;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--warning);
+  background: var(--surface-2);
+}
+
+.status-menu-feedback[data-copied] {
+  color: var(--success);
+}
+
+/* Clip long parent names one character at a time here so the ellipsis
+   stays beside the folder icon when an entire parent would not fit. */
+.directory-label.status-session-folder > bdi > span {
+  display: inline;
+}
+
+.status-session > .control-popover {
+  min-width: 0;
+}
+
+.status-session > .control-popover > button {
+  width: 100%;
+  max-width: 220px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.status-pane-size {
+  flex: none;
+  padding-inline: 10px;
+  border-inline-start: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.status-session button > bdi,
+.status-session-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.status-session-name {
+  min-width: 0;
+  max-width: min(22vw, 280px);
+  padding-inline: 10px;
+  border-inline-start: 1px solid var(--border);
+  color: var(--text);
+}
+
+.status-focus-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.status-bar .exit-focus-mode {
+  margin-inline: 4px;
+  background: var(--selection);
+  color: var(--accent-strong);
+  white-space: nowrap;
+}
+
+.status-bar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 26px;
+  outline-offset: -2px;
+  padding: 3px 7px;
+  color: var(--muted);
+  font: inherit;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.status-bar button[aria-expanded="true"],
+.status-bar button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-3);
+}
+
+.status-bar .status-fit {
+  flex: none;
+  min-height: 22px;
+  gap: 5px;
+  color: var(--text);
+  background: var(--surface-2);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-fit[aria-pressed="true"] {
+  background: var(--selection);
+}
+
+.status-fit span { color: var(--muted); }
+
+.status-bar .control-popover-content > button {
+  justify-content: flex-start;
+  padding: 7px;
+  line-height: 1.5;
+}
+
+.status-bar .control-popover-content {
+  line-height: 1.5;
+}
+
+/* Measure what the pane controls and warnings leave for the session.
+   The size and name remain available in Session details. */
+@container status-context (max-width: 335px) {
+  .status-pane-size { display: none; }
+}
+
+@container status-context (max-width: 225px) {
+  .status-bar .status-fit:not(:focus) { display: none; }
+  .status-session-name:has(+ .status-session-location) { display: none; }
+}
+
+@container status-context (max-width: 125px) {
+  /* Keep the copy icon until focus leaves the button. */
+  .status-session .status-session-location:not(:focus, [aria-expanded="true"]),
+  .status-session-folder,
+  .status-session-name { display: none; }
+}
+
+@media (max-width: 900px) {
+  .status-bar:has(.restore-panes, .pane-zoomed, .status-alerts:not(:empty)) .exit-focus-mode > span {
+    display: none;
+  }
+
+  .status-session {
+    gap: 4px;
+  }
+
+  .status-session-name {
+    padding-inline: 6px;
+  }
+
+  .status-bar button:not(.control-popover-content button) {
+    padding-inline: 5px;
+  }
+}

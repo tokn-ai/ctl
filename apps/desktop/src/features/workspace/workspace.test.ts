@@ -4,11 +4,14 @@ import {
   emptyWorkspaceView,
   hostCatalogDocument,
   restoreWorkspace,
+  withCreatedSession,
   withHostId,
   workspaceDocument,
+  workspaceTabKey,
 } from "./workspaceModel";
 import { sessionKey, targetKey } from "../targets/targets";
-import type { LegacyWorkspaceDocument, WorkspaceDocument, WorkspaceSnapshot } from "../../lib/types";
+import { rememberShellState } from "../shell/shellStateCache";
+import type { LegacyWorkspaceDocument, TaskTab, WorkspaceDocument, WorkspaceSnapshot } from "../../lib/types";
 
 export function savedWorkspace(): WorkspaceSnapshot & { document: LegacyWorkspaceDocument } {
   return {
@@ -47,6 +50,41 @@ export function savedWorkspace(): WorkspaceSnapshot & { document: LegacyWorkspac
 }
 
 describe("workspace model", () => {
+  it.each(["/project folder ", "D:\\work tree", "\\\\server\\share\\work", "/" + "文".repeat(1365)])(
+    "remembers an explicit starting folder without copying activity", (cwd) => {
+      const session = restoreWorkspace(savedWorkspace().document).sessions[1];
+      const view = withCreatedSession(emptyWorkspaceView(), session, cwd, "~/project");
+      const key = sessionKey(session);
+      const hint = view.shell_states.get(key)!;
+      expect(hint).toMatchObject({
+        cwd, cwd_display: "~/project", revision: "0", running_command: null, prompt_phase: "unknown", shell_type: "unknown",
+      });
+      expect(restoreWorkspace(workspaceDocument(view)).shell_states.get(key)).toEqual(hint);
+      const live = { ...hint, cwd: "/actual", cwd_display: null, revision: "1" };
+      const shell_states = rememberShellState(view.shell_states, key, live);
+      expect(withCreatedSession({ ...view, shell_states }, session, cwd).shell_states.get(key)).toBe(live);
+    },
+  );
+
+  it.each([null, "", "~", "work", "C:work", "/a\tb", "/a\u0085b", "/x" + "文".repeat(1365)])(
+    "saves the shell even when its starting folder is unresolved or invalid", (cwd) => {
+      const session = restoreWorkspace(savedWorkspace().document).sessions[1];
+      const view = withCreatedSession(emptyWorkspaceView(), session, cwd, "~/project");
+      expect(view.shell_states.size).toBe(0);
+      expect(workspaceDocument(view).sessions[0]).toMatchObject({
+        session_id: session.session_id, last_known_cwd: null, last_known_cwd_display: null,
+      });
+    },
+  );
+
+  it("keeps a usable starting folder if only its display label is invalid", () => {
+    const session = restoreWorkspace(savedWorkspace().document).sessions[1];
+    const view = withCreatedSession(emptyWorkspaceView(), session, "/project", "~\nproject");
+    expect(workspaceDocument(view).sessions[0]).toMatchObject({
+      last_known_cwd: "/project", last_known_cwd_display: null,
+    });
+  });
+
   it("roundtrips observed dimensions and time without restoring live status", () => {
     const document = savedWorkspace().document;
     document.sessions[0].last_known_terminal_size = { columns: 140, rows: 38, pixel_width: null, pixel_height: null };
@@ -96,7 +134,7 @@ describe("workspace model", () => {
     expect(view.active_tab_key).toBe(sessionKey(view.sessions[0]));
     expect(workspaceDocument(view)).toEqual({
       ...snapshot.document,
-      schema_version: 8,
+      schema_version: 9,
       hosts: undefined,
       host_identities: [],
       port_forwards: [],
@@ -107,6 +145,32 @@ describe("workspace model", () => {
       tabs: snapshot.document.tabs.map((tab) => ({ ...tab, kind: "session" })),
       active_tab: { ...snapshot.document.active_tab, kind: "session" },
     });
+  });
+
+  it("restores pin membership in strip order and drops pins for closed tabs when saving", () => {
+    const document = workspaceDocument(restoreWorkspace(savedWorkspace().document));
+    const [local, remote] = document.tabs;
+    const task: TaskTab = { kind: "task", host_id: "local", task_id: "test-task" };
+    document.task_references = [{
+      host_id: task.host_id, task_id: task.task_id, definition_id: null, applied_revision: null, is_default: false,
+    }];
+    document.tabs = [local, task, remote];
+    document.pinned_tabs = [remote, task];
+    document.active_tab = local;
+
+    const view = restoreWorkspace(document);
+    expect(view.tab_order).toEqual([task, remote, local].map(workspaceTabKey));
+    expect(view.pinned_tab_keys).toEqual([task, remote].map(workspaceTabKey));
+    expect(view.active_tab_key).toBe(workspaceTabKey(local));
+    const saved = workspaceDocument(view);
+    expect(saved.pinned_tabs).toEqual([task, remote]);
+    expect(saved.tabs).toEqual([task, remote, local]);
+    expect(restoreWorkspace(saved).tab_order).toEqual(view.tab_order);
+
+    const closed = workspaceDocument({ ...view, task_tabs: [] });
+    expect(closed.tabs).toEqual([remote, local]);
+    expect(closed.pinned_tabs).toEqual([remote]);
+    expect(workspaceDocument({ ...view, pinned_tab_keys: [] }).pinned_tabs).toBeUndefined();
   });
 
   it("retains incomplete drafts and sidebar selection while migrating definition tabs", () => {

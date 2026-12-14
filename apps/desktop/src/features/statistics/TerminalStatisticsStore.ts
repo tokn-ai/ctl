@@ -20,6 +20,7 @@ interface Stream {
 
 export interface TerminalStatisticsSnapshot {
   events_received: bigint;
+  events_per_second: number;
   uploaded_bytes: bigint;
   downloaded_bytes: bigint;
   upload_bytes_per_second: number;
@@ -45,6 +46,8 @@ export class TerminalStatisticsStore {
   private readonly streams = new Map<symbol, Stream>();
   private readonly listeners = new Set<() => void>();
   private events_received = 0n;
+  private previous_events = 0n;
+  private event_rate = 0;
   private uploaded_bytes = 0n;
   private downloaded_bytes = 0n;
   private previous_upload = 0n;
@@ -104,6 +107,8 @@ export class TerminalStatisticsStore {
     const elapsed = now - this.previous_at;
     const live = [...this.streams.values()].some(({ source }) => source.phase === "attached");
     if (elapsed > 0) {
+      this.event_rate = live ? Number(this.events_received - this.previous_events) * 1000 / elapsed : 0;
+      this.previous_events = this.events_received;
       this.upload_rate = live ? Number(this.uploaded_bytes - this.previous_upload) * 1000 / elapsed : 0;
       this.download_rate = live ? Number(this.downloaded_bytes - this.previous_download) * 1000 / elapsed : 0;
       this.previous_at = now;
@@ -141,6 +146,7 @@ export class TerminalStatisticsStore {
     const full = latest ? bytes(latest.statistics!.history_retained_bytes) : null;
     return {
       events_received: this.events_received,
+      events_per_second: this.event_rate,
       uploaded_bytes: this.uploaded_bytes,
       downloaded_bytes: this.downloaded_bytes,
       upload_bytes_per_second: this.upload_rate,

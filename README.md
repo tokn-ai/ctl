@@ -691,11 +691,16 @@ releases ownership and stops auto resizing. Ownership status includes background
 attachments in the same GUI window, including verified SSH aliases of the same
 remote environment. A session created in the GUI starts with auto resizing enabled
 because that window establishes its initial layout.
-GUI-created shells receive a daemon-assigned name. **Disconnect** closes the
-active tab and detaches its view while leaving the daemon-owned shell running;
-**Terminate session** explicitly terminates the session for every attached client. Closing
-the app itself detaches its active view and does not terminate any sessions.
-**Remove from workspace** forgets an entry without killing its shell. See
+GUI-created shells receive a daemon-assigned name. Use the **…** menu on a
+session row to manage it.
+
+| Action | In this workspace | On the host |
+| --- | --- | --- |
+| **Close tab** | Closes the tab and keeps the sidebar entry | The session keeps running |
+| **Remove from workspace** | Closes the tab and forgets the sidebar entry | The session keeps running |
+| **Terminate session** | Removes the session after confirmation | Stops all its panes for everyone |
+
+Closing the app detaches its views and leaves sessions running. See
 [workspace persistence](docs/ctmux-workspace.md) for disk storage and migration.
 
 The desktop command palette opens with `Cmd-Shift-P` on macOS and
@@ -706,12 +711,11 @@ PTY.
 
 `Cmd-T` on macOS or `Ctrl-Shift-T` on Windows/Linux opens a tab in the existing
 WebView with a new persistent shell in the current observed shell directory.
-Only the active tab is attached through the window's attachment actor. Closing
-a tab detaches its view without terminating the daemon-owned session. The
-command is available only when shell awareness has a reported or OS-observed cwd.
+The command requires a reported or OS-observed working directory. Open tabs
+can keep receiving output in the background. Closing a tab detaches its view.
 
-`Cmd-W` detaches the active tab, while `Cmd-E` opens the existing confirmation
-for terminating its daemon-owned session. The Windows/Linux equivalents are
+`Cmd-W` closes the active tab. `Cmd-E` asks for confirmation before terminating
+the active session for everyone. The Windows/Linux equivalents are
 `Ctrl-Shift-W` and `Ctrl-Shift-E`, leaving ordinary terminal control keys
 untouched. On macOS these are native application-menu accelerators; `Cmd-Q`
 retains its standard meaning and quits the app without terminating sessions.

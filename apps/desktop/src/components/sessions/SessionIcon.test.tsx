@@ -45,6 +45,22 @@ describe("SessionIcon", () => {
     expect(JSON.stringify(layout)).toBe(before);
   });
 
+  it("fills only the focused nested cell and keeps other session icons unmarked", () => {
+    const layout: ViewLayout = {
+      kind: "split", axis: "horizontal", weights: [1, 2], children: [
+        terminal("left"),
+        { kind: "split", axis: "vertical", weights: [3, 1], children: [terminal("top"), terminal("bottom")] },
+      ],
+    };
+    const icon = (focused_terminal_id?: string) =>
+      renderToStaticMarkup(<SessionIcon layout={layout} focused_terminal_id={focused_terminal_id} />);
+    expect(icon("bottom")).toContain('<rect x="9" y="16" width="12" height="4" fill="currentColor"');
+    expect(icon("top")).toContain('<rect x="9" y="4" width="12" height="12" fill="currentColor"');
+    expect(icon("left")).toContain('<rect x="3" y="4" width="6" height="16" fill="currentColor"');
+    expect(icon()).not.toContain('fill="currentColor"');
+    expect(icon("missing")).toBe(icon());
+  });
+
   it.each([
     undefined, [1], [0, 2], [-1, 2], [Number.NaN, 2], [Number.POSITIVE_INFINITY, 2],
   ])("uses equal subdivisions for invalid or missing weights %j", (weights) => {

@@ -73,6 +73,13 @@ export function formatKeybinding(
     .join("+");
 }
 
+export function ariaKeybinding(binding: Keybinding, platform: ShortcutPlatform): string {
+  return [
+    binding.primary && (platform === "macos" ? "Meta" : "Control"),
+    binding.alt && "Alt", binding.shift && "Shift", keyLabel(binding.code),
+  ].filter(Boolean).join("+");
+}
+
 function keyLabel(code: string): string {
   const known = KEY_LABELS[code];
   if (known) {

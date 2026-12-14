@@ -47,6 +47,39 @@ afterEach(() => {
 });
 
 describe("native and webview command adapters", () => {
+  it("routes native Rename to the focused session even when the active tab cannot be renamed", async () => {
+    const dispatcher = new CommandDispatcher();
+    const rename = vi.fn();
+    const id = COMMAND_IDS.renameSession;
+    const binding = { code: "KeyR", primary: true };
+    dispatcher.update([{
+      id, title: "Rename session", category: "Session", enabled: false,
+      isEnabled: ({ session_key }) => session_key === "saved", run: rename,
+    }], true, vi.fn());
+    render(
+      <CommandProvider value={{ dispatcher, keybinding: (command) => command === id ? binding : undefined }}>
+        <CommandBindings platform="macos" />
+        <button data-rename-key="saved">Saved</button>
+        <button data-rename-key="">Task</button>
+      </CommandProvider>,
+    );
+    const expectBinding = (enabled: boolean) => waitFor(() => expect(api.sync).toHaveBeenLastCalledWith([
+      expect.objectContaining({ command_id: id, enabled, keybinding: enabled ? binding : null }),
+    ], expect.anything()));
+    await expectBinding(false);
+    const saved = screen.getByText("Saved");
+    act(() => saved.focus());
+    await expectBinding(true);
+    fireEvent.keyDown(saved, { code: "KeyR", metaKey: true });
+    expect(rename).not.toHaveBeenCalled();
+    act(() => api.listener!({ payload: id }));
+    expect(rename).toHaveBeenCalledExactlyOnceWith({ session_key: "saved" });
+    act(() => screen.getByText("Task").focus());
+    await expectBinding(false);
+    act(() => api.listener!({ payload: id }));
+    expect(rename).toHaveBeenCalledOnce();
+  });
+
   it("reports rejected commands while healthy native shortcuts work once, then clears the warning source on recovery", async () => {
     const dispatcher = new CommandDispatcher();
     const notifications = new NotificationStore();

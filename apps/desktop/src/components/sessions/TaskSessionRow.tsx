@@ -56,6 +56,7 @@ export function TaskSessionRow({
   return (
     <div
       className={`session-row task-session-row ${selected ? "active" : ""}`}
+      data-rename-key=""
       data-tab-open={tab_open || undefined}
       data-unseen-output={unseen || undefined}
       ref={selected ? active_row : undefined}

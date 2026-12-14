@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useCommandEnvironment } from "../../features/commands/CommandContext";
 import { NUMBERED_TAB_COMMAND_IDS } from "../../features/commands/commandIds";
-import { detectShortcutPlatform, formatKeybinding, matchesKeybinding } from "../../features/commands/keybindings";
+import { ariaKeybinding, detectShortcutPlatform, formatKeybinding, matchesKeybinding } from "../../features/commands/keybindings";
 
 export interface TabShortcut {
   label: string;
@@ -65,10 +65,7 @@ export function useTabShortcuts(order: readonly string[], closing?: ReadonlySet<
     const binding = environment.keybinding(id);
     if (!key || !binding || closing?.has(key)) return;
     const cap = formatKeybinding({ code: binding.code, primary: false }, platform);
-    const aria = [
-      binding.primary && (platform === "macos" ? "Meta" : "Control"),
-      binding.alt && "Alt", binding.shift && "Shift", cap,
-    ].filter(Boolean).join("+");
+    const aria = ariaKeybinding(binding, platform);
     const show = cap.length === 1 && held && matchesKeybinding({ ...held, code: binding.code }, binding, platform);
     shortcuts.set(key, { label: formatKeybinding(binding, platform), aria, hint: show ? cap : undefined });
   });

@@ -13,6 +13,7 @@ import { hostColor, hostIdColor } from "../../features/workspace/hostColor";
 import { SessionIcon, sessionIconLabel } from "../sessions/SessionIcon";
 import { TaskStateIcon } from "../tasks/TaskStateIcon";
 import { matchesMenuShortcut, useMenuShortcut } from "../ui/menuShortcut";
+import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { Icon } from "../ui/Icon";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { TabViewport, focusTabTitle, revealTab } from "./TabViewport";
@@ -113,6 +114,7 @@ function WorkspaceTab({
     <div
       className={`terminal-tab ${active ? "active" : ""}`}
       data-tab-key={tab_key}
+      data-rename-key={closing || !attachment_status ? "" : tab_key}
       data-dragging={dragging || undefined}
       data-drop-placement={drop_placement}
       data-unseen-output={unseen_output || undefined}
@@ -176,6 +178,7 @@ function WorkspaceTab({
       </button>
       <button
         className="terminal-tab-close"
+        data-rename-key=""
         type="button"
         tabIndex={-1}
         aria-label={close_label}
@@ -476,7 +479,7 @@ export function TerminalTabs({
   const tab_stop = activeSessionKey && available_keys.includes(activeSessionKey)
     ? activeSessionKey : available_keys[0] ?? ordered_keys[0];
   const shortcuts = useTabShortcuts(ordered_keys, closing_tab_keys);
-  const rename_shortcut = useMenuShortcut("F2");
+  const rename_shortcut = useMenuShortcut("F2", COMMAND_IDS.renameSession);
   const terminalNodes = titles.map(({ tab, key, host_key, shell_state, name, command, title_context, directory }, index) => {
     const label = directories[index];
     const host_id = tab.target.kind === "local" ? "local" : tab.target.host_id ?? host_key;

@@ -1,7 +1,8 @@
 import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
+import { registerMenuTrigger } from "../../features/commands/commandFocus";
 import { Icon, type IconName } from "./Icon";
 import { DirectoryLabel } from "./DirectoryLabel";
-import { matchesMenuShortcut } from "./menuShortcut";
+import { matchesMenuShortcut, type MenuShortcut } from "./menuShortcut";
 import { availableControl, focusActionByKey } from "./controlFocus";
 import "./controlPopover.css";
 import "./ActionMenu.css";
@@ -15,7 +16,7 @@ export interface MenuAction {
   detail?: string;
   directory?: string;
   tooltip?: string;
-  shortcut?: string;
+  shortcut?: MenuShortcut;
   disabled?: boolean;
   checked?: boolean;
   controls?: string;
@@ -81,6 +82,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
 
   useLayoutEffect(() => {
     const element = menu.current!;
+    const unregister = registerMenuTrigger(element, trigger);
     const owner = anchor ?? trigger;
     const rect = owner.getBoundingClientRect();
     placeMenu(element, rect, align);
@@ -108,6 +110,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
     document.addEventListener("scroll", closeOnScroll, true);
     window.addEventListener("resize", on_close);
     return () => {
+      unregister();
       document.removeEventListener("pointerdown", closeOutside);
       document.removeEventListener("focusin", closeOutside);
       document.removeEventListener("scroll", closeOnScroll, true);
@@ -149,7 +152,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
         <button type="button" role={action.checked === undefined ? "menuitem" : "menuitemcheckbox"} tabIndex={-1}
           aria-checked={action.checked} aria-controls={action.controls}
           aria-label={action.label ?? action.title} aria-description={action.description ?? action.detail ?? action.directory}
-          aria-keyshortcuts={action.disabled ? undefined : action.shortcut}
+          aria-keyshortcuts={action.disabled ? undefined : action.shortcut?.aria}
           title={action.tooltip} disabled={action.disabled} data-danger={action.danger || undefined}
           onClick={() => activate(action)}
         >
@@ -159,7 +162,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
             {action.detail && <small>{action.detail}</small>}
             {action.directory && <small><DirectoryLabel directory={action.directory} /></small>}
           </span>
-          {action.shortcut && !action.disabled && <kbd>{action.shortcut}</kbd>}
+          {action.shortcut && !action.disabled && <kbd>{action.shortcut.label}</kbd>}
           {action.count !== undefined && <span className="menu-count" aria-hidden="true">{action.count}</span>}
           {action.checked && <Icon class_name="menu-check" name="check" size={15} />}
         </button>

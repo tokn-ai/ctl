@@ -34,7 +34,7 @@ import type {
 import { projectedHostId, tailscaleHostId, restoreWorkspace } from "../features/workspace/workspaceModel";
 import { TerminalPage } from "./TerminalPage";
 import { NUMBERED_TAB_COMMAND_IDS } from "../features/commands/commandIds";
-import { detectShortcutPlatform } from "../features/commands/keybindings";
+import { detectShortcutPlatform, formatKeybinding } from "../features/commands/keybindings";
 import { COMMAND_IDS } from "../features/commands/terminalCommands";
 import { NATIVE_COMMAND_EVENT } from "../features/commands/useNativeCommandEvents";
 import { COMPONENT_RESET_EVENT } from "../features/about/useComponentActionEvents";
@@ -2411,22 +2411,65 @@ describe("workspace-backed terminal page", () => {
     })));
   });
 
-  it.each(["sidebar", "background tab"])("F2 targets the focused %s without activating its same-ID remote session", async (origin) => {
+  const rename_bindings = {
+    F2: null,
+    "configured F2": { primary: false, code: "F2" },
+    "configured Alt+R": { primary: false, code: "KeyR", alt: true },
+  };
+
+  async function pressRemoteRenameShortcut(origin: string, binding: keyof typeof rename_bindings, paused = false) {
     const { saved, source } = newTabWorkspace();
     const remote = { kind: "session", host_id: "test-id", session_id: source.session_id } as const;
     saved.document.sessions.push({ ...saved.document.sessions[1], host_id: remote.host_id });
-    if (origin === "background tab") saved.document.tabs.push(remote);
-    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+    const sidebar = origin.startsWith("sidebar");
+    if (!sidebar) saved.document.tabs.push(remote);
+    api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: paused });
+    const keybinding = rename_bindings[binding];
+    if (keybinding) api.loadKeybindings.mockResolvedValue({
+      path: "keybindings.json", revision: null, document: { schema_version: 1, overrides: [
+        { command_id: COMMAND_IDS.renameSession, keybinding },
+      ] },
+    });
     render(<TerminalPage />);
     const active = await screen.findByRole("tab", { name: "source on local", selected: true });
+    if (paused) await screen.findByRole("status", { name: "Host connection for test: Disconnected manually" });
+    const shortcut = keybinding ? formatKeybinding(keybinding, detectShortcutPlatform()) : "F2";
+    if (keybinding) {
+      await waitFor(() => expect(api.syncCommandMenu).toHaveBeenLastCalledWith(expect.arrayContaining([
+        expect.objectContaining({ command_id: COMMAND_IDS.renameSession, title: expect.stringContaining(shortcut) }),
+      ]), expect.anything()));
+    }
     const tabs = screen.getAllByRole("tab");
     const connections = attachment.connect.mock.calls.length;
     const inspections = api.inspectKnownSessions.mock.calls.length;
-    const trigger = origin === "sidebar"
+    const trigger = sidebar
       ? within(screen.getByRole("region", { name: "test sessions" })).getByRole("button", { name: /— source$/ })
       : screen.getByRole("tab", { name: "source on test", selected: false });
     trigger.focus();
-    fireEvent.keyDown(trigger, { key: "F2", code: "F2" });
+    if (origin.endsWith("menu")) {
+      fireEvent.keyDown(trigger, { key: "F10", code: "F10", shiftKey: true });
+      expect(screen.getByRole("menu").contains(document.activeElement)).toBe(true);
+      const rename = screen.getByRole("menuitem", { name: "Rename session…" });
+      expect(rename).toHaveProperty("disabled", paused);
+      expect(rename.getAttribute("aria-keyshortcuts")).toBe(paused ? null : keybinding?.code === "KeyR" ? "Alt+R" : "F2");
+      expect(rename.querySelector("kbd")?.textContent).toBe(paused ? undefined : shortcut);
+    }
+    fireEvent.keyDown(document.activeElement!, keybinding?.code === "KeyR"
+      ? { key: "r", code: "KeyR", altKey: true }
+      : { key: "F2", code: "F2" });
+    return { active, source, tabs, connections, inspections, trigger };
+  }
+
+  it.each([
+    { binding: "F2", origin: "sidebar" },
+    { binding: "F2", origin: "background tab" },
+    { binding: "configured F2", origin: "sidebar" },
+    { binding: "configured F2", origin: "background tab" },
+    { binding: "configured F2", origin: "background tab menu" },
+    { binding: "configured Alt+R", origin: "sidebar menu" },
+    { binding: "configured Alt+R", origin: "background tab" },
+  ] as const)("$binding targets the focused $origin without activating its same-ID remote session", async ({ origin, binding }) => {
+    const { active, source, tabs, connections, inspections, trigger } = await pressRemoteRenameShortcut(origin, binding);
     const dialog = screen.getByRole("dialog", { name: "Rename Session", description: /test/ });
     const input = within(dialog).getByRole("textbox", { name: "Session name" });
     expect(document.activeElement).toBe(input);
@@ -2435,6 +2478,20 @@ describe("workspace-backed terminal page", () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getAllByRole("tab")).toEqual(tabs);
+    expect(screen.getByRole("tab", { selected: true })).toBe(active);
+    expect(api.renameSession).not.toHaveBeenCalled();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.inspectKnownSessions).toHaveBeenCalledTimes(inspections);
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { binding: "configured F2", origin: "sidebar" },
+    { binding: "configured Alt+R", origin: "background tab menu" },
+  ] as const)("$binding never renames the active session from a disconnected $origin", async ({ origin, binding }) => {
+    const { active, connections, inspections } = await pressRemoteRenameShortcut(origin, binding, true);
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("tab", { selected: true })).toBe(active);
     expect(api.renameSession).not.toHaveBeenCalled();
     expect(api.probeSshHost).not.toHaveBeenCalled();

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { syncCommandMenu, type NativeMenuLabels } from "../../lib/tauri";
 import { localizedErrorText } from "../../lib/errors";
-import { CONFIGURABLE_COMMAND_IDS } from "./commandIds";
+import { COMMAND_IDS, CONFIGURABLE_COMMAND_IDS } from "./commandIds";
+import { focusedRenameKey, restoreMenuTrigger, useFocusedRenameKey } from "./commandFocus";
 import { useCommandEnvironment, useEffectiveCommands } from "./CommandContext";
 import { useCommandShortcuts } from "./useCommandShortcuts";
 import { useNativeCommandEvents } from "./useNativeCommandEvents";
@@ -16,9 +17,13 @@ import type { NativeCommandBinding, NativeCommandMenuResult, NotificationInput }
 export function CommandBindings({ platform }: { platform: ShortcutPlatform }) {
   const { locale } = useLocale();
   const environment = useCommandEnvironment()!;
+  const rename_key = useFocusedRenameKey();
   const commands = useEffectiveCommands(environment.dispatcher).map(
     (command) => ({
       ...command,
+      enabled: command.id === COMMAND_IDS.renameSession && rename_key !== undefined
+        ? !!rename_key && environment.dispatcher.canExecute(command.id, { session_key: rename_key })
+        : command.enabled,
       keybinding: environment.keybinding(command.id),
       // Command-modified keys need AppKit ownership. Plain dialog keys (Escape,
       // Enter) and Alt/function keys stay in the webview, including in Tauri.
@@ -84,6 +89,15 @@ export function CommandBindings({ platform }: { platform: ShortcutPlatform }) {
     };
   }, [locale, payload]);
   const execute = (command: { id: string }) => {
+    if (command.id === COMMAND_IDS.renameSession) {
+      const session_key = focusedRenameKey();
+      if (session_key !== undefined) {
+        if (!session_key) return;
+        restoreMenuTrigger();
+        environment.dispatcher.execute(command.id, { session_key });
+        return;
+      }
+    }
     environment.dispatcher.execute(command.id);
   };
   useCommandShortcuts(commands, platform, execute);

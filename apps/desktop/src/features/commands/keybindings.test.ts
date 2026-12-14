@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ariaKeybinding,
   formatKeybinding,
   matchesKeybinding,
 } from "./keybindings";
@@ -31,6 +32,7 @@ describe("command keybindings", () => {
       matchesKeybinding(event({ ctrlKey: true }), PALETTE, "macos"),
     ).toBe(false);
     expect(formatKeybinding(PALETTE, "macos")).toBe("⌘⇧P");
+    expect(ariaKeybinding(PALETTE, "macos")).toBe("Meta+Shift+P");
   });
 
   it("uses Control as the primary modifier elsewhere", () => {
@@ -41,6 +43,7 @@ describe("command keybindings", () => {
       matchesKeybinding(event({ metaKey: true }), PALETTE, "other"),
     ).toBe(false);
     expect(formatKeybinding(PALETTE, "other")).toBe("Ctrl+Shift+P");
+    expect(ariaKeybinding(PALETTE, "other")).toBe("Control+Shift+P");
   });
 
   it("requires an exact modifier match", () => {

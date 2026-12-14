@@ -39,7 +39,7 @@ interface SessionRowProps extends SessionTabProps {
   can_rename(key: string): boolean;
   on_rename(session: SessionSummary): void;
   folder_actions?(session: SessionSummary): MenuAction[];
-  rename_shortcut?: string;
+  rename_shortcut?: MenuAction["shortcut"];
   on_disconnect(session: SessionSummary): void;
   on_close(session: SessionSummary): void;
 }
@@ -194,6 +194,7 @@ export function SessionRow({
   return (
     <div
       className={`session-row ${selected ? "active" : ""}`}
+      data-rename-key={busy ? "" : session_key}
       data-compact={compact ? (attached ? "attached" : "observed") : undefined}
       data-tab-open={tab_open || undefined}
       data-unseen-output={unseen_output || undefined}

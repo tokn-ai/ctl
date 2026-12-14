@@ -10,6 +10,7 @@ import { SessionListFrame, type SessionListHandle } from "./SessionListFrame";
 import { SessionRow } from "./SessionRow";
 import type { SessionTabProps } from "./SessionTabMarkers";
 import { useMenuShortcut } from "../ui/menuShortcut";
+import { COMMAND_IDS } from "../../features/commands/commandIds";
 import type { MenuAction } from "../ui/ActionMenu";
 import { HostHeader } from "./HostHeader";
 import { InlineFeedback } from "../feedback/InlineFeedback";
@@ -134,7 +135,7 @@ export function SessionSidebar({
   onStopTask,
 }: SessionSidebarProps) {
   const { t, locale, formatText } = useLocale();
-  const rename_shortcut = useMenuShortcut("F2");
+  const rename_shortcut = useMenuShortcut("F2", COMMAND_IDS.renameSession);
   const groupId = useId();
   const active_row = useRef<HTMLDivElement>(null);
   const [collapsedHosts, setCollapsedHosts] = useState(readCollapsedHosts);

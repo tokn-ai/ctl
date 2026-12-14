@@ -821,6 +821,7 @@
   "tabs.new_shell_saved_folder": "New shell in saved folder…",
   "tabs.new_shell_on_host": "New shell on {host}…",
   "tabs.new_tab": "New tab in current folder",
+  "tabs.new_tab_here": "New tab here",
   "tabs.pinned": "Pinned tab",
   "tabs.select_label": "{title} on {host}",
   "tabs.session_actions": "Actions for {name}",

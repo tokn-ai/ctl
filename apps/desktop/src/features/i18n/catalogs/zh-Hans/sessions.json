@@ -821,6 +821,7 @@
   "tabs.new_shell_saved_folder": "在已保存的文件夹中新建 Shell…",
   "tabs.new_shell_on_host": "在{host}上新建 Shell…",
   "tabs.new_tab": "在当前文件夹中新建标签页",
+  "tabs.new_tab_here": "在此新建标签页",
   "tabs.pinned": "已固定的标签页",
   "tabs.select_label": "{host} 上的 {title}",
   "tabs.session_actions": "{name} 的操作",

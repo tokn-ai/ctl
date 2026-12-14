@@ -952,7 +952,10 @@ Hold **⌘** on macOS or **Ctrl** on Linux and Windows while dragging
 to copy terminal text on release. If you release outside the window,
 moving back with the button up cancels the selection and restores scrolling.
 Right-click the output to copy a selection, paste, select all output, or split
-that pane. A live program using mouse tracking keeps its right-clicks when
+that pane. **New tab here** starts a shell in the folder shown under the
+action, even if you right-click a different split. After a pane exits,
+**New shell in last folder…** lets you review its path first.
+A live program using mouse tracking keeps its right-clicks when
 you have input control. Press **Shift+F10** or the **Menu** key to open
 the same actions from the keyboard. **Escape** returns to the pane.
 **Paste** reads the clipboard only when chosen. Switching panes, typing,

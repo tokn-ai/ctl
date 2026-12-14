@@ -37,6 +37,29 @@ describe("action menu", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("refits a growing menu above the pointer without moving keyboard focus", () => {
+    let resize!: () => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    const trigger = render(<textarea />).getByRole("textbox");
+    const { unmount } = render(<ActionMenu label="Pane" trigger={trigger} point={{ x: 100, y: 380 }}
+      actions={[{ title: "Copy", run: vi.fn() }, { title: "Select all", run: vi.fn() }]} on_close={vi.fn()} />);
+    const menu = screen.getByRole("menu");
+    expect(menu.style.top).toContain("384px");
+    const second = screen.getByRole("menuitem", { name: "Select all" });
+    second.focus();
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(250);
+    resize();
+    expect(menu.style.top).toContain("126px");
+    expect(document.activeElement).toBe(second);
+    unmount();
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
   it("still aligns a button menu with the end of its owning row", () => {
     const trigger = render(<div><button>Actions</button></div>).getByRole("button");
     const row = trigger.parentElement!;

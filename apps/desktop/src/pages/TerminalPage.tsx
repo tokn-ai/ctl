@@ -1672,6 +1672,7 @@ function TerminalWorkbench() {
       closingTabKeys,
       terminalReady: renderer !== null,
       tabLaunchSource: launch_source,
+      focusedPane: has_focused_pane ? focused_pane : null,
       daemonRestartConfirmationPending,
       restartingDaemon,
       shortcutPlatform,

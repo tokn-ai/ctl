@@ -11,6 +11,8 @@ import type { PaneTermination } from "./PaneTerminationDialog";
 import { TerminalAppearanceProvider } from "../../features/terminal/TerminalAppearanceContext";
 import type { AppCommand, ShortcutPlatform } from "../../features/commands/types";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
+import { CommandProvider } from "../../features/commands/CommandContext";
+import { CommandDispatcher } from "../../features/commands/CommandDispatcher";
 import { useCommandShortcuts } from "../../features/commands/useCommandShortcuts";
 import { searchCommands } from "../../features/commands/commandSearch";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
@@ -454,15 +456,22 @@ describe("terminal context menu", () => {
   const menu = () => screen.getByRole("menu", { name: "Pane actions" });
   const item = (name: string) => within(menu()).getByRole<HTMLButtonElement>("menuitem", { name });
 
-  async function mount(mode: "live" | "read-only" | "retained" = "live") {
+  async function mount(mode: "live" | "read-only" | "retained" = "live", dispatcher?: CommandDispatcher) {
     mocks.attachment_state = {
       ...initialAttachmentState(), session: { ...session, terminal_id: "b" },
       phase: mode === "retained" ? "ended" : "attached",
       input_lease: { held: true, owned_by_client: mode === "live" },
+      shell_state: dispatcher ? {
+        shell_type: "zsh", cwd: "/work/build", cwd_display: "~/build", running_command: null,
+        prompt_phase: "at_prompt", tui_hint: "inline", revision: "1", observed_sequence: "0",
+      } : null,
     };
     mocks.request.mockResolvedValue(split);
     const actions = { ...props(), input_owned: true };
-    const mounted = render(<SessionViewSurface {...actions} />);
+    const surface = <SessionViewSurface {...actions} />;
+    const mounted = render(dispatcher
+      ? <CommandProvider value={{ dispatcher, keybinding: () => undefined }}>{surface}</CommandProvider>
+      : surface);
     await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
     const [first, second] = screen.getAllByLabelText<HTMLTextAreaElement>("Terminal input");
     secondary_renderer.contextMenuTarget.mockReturnValue({ input: second, mouse_tracking: false });
@@ -484,6 +493,40 @@ describe("terminal context menu", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(second);
     expect(mocks.request).toHaveBeenCalledOnce();
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(actions.onInput).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["live", "New tab here", "New shell in last folder…"],
+    ["retained", "New shell in last folder…", "New tab here"],
+  ] as const)("offers only the %s split's own folder once the command catches up with focus", async (mode, label, other) => {
+    const dispatcher = new CommandDispatcher();
+    const run = vi.fn();
+    const pane = { session_key: sessionKey(session), view_id: split.view_id, terminal_id: "b" };
+    function command(terminal_id: string, detail: string): AppCommand {
+      return {
+        id: COMMAND_IDS.newTab, category: "Terminal", title: "New Tab", detail, enabled: true, run,
+        isEnabled: (args) => !args.pane || (args.pane.session_key === pane.session_key &&
+          args.pane.view_id === pane.view_id && args.pane.terminal_id === terminal_id),
+      };
+    }
+    dispatcher.update([command("a", "~/source")], true, vi.fn());
+    const { first, second, actions } = await mount(mode, dispatcher);
+    expect(document.activeElement).toBe(first);
+    open(second);
+    expect(within(menu()).queryByRole("menuitem", { name: label })).toBeNull();
+    expect(menu().textContent).not.toContain("~/source");
+    const current = command("b", "~/build");
+    act(() => dispatcher.update([current], false, vi.fn()));
+    expect(within(menu()).queryByRole("menuitem", { name: label })).toBeNull();
+    act(() => dispatcher.update([current], true, vi.fn()));
+    expect(within(menu()).queryByRole("menuitem", { name: other })).toBeNull();
+    expect(item(label).textContent).toContain("~/build");
+    expect(run).not.toHaveBeenCalled();
+    fireEvent.click(item(label));
+    expect(run).toHaveBeenCalledExactlyOnceWith({ pane });
+    expect(screen.queryByRole("menu")).toBeNull();
     expect(mocks.input).not.toHaveBeenCalled();
     expect(actions.onInput).not.toHaveBeenCalled();
   });

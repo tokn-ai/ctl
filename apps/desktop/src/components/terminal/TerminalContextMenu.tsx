@@ -1,25 +1,25 @@
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
+import { useCommandEnvironment } from "../../features/commands/CommandContext";
 import { detectShortcutPlatform } from "../../features/commands/keybindings";
+import type { PaneTarget } from "../../features/commands/types";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { ActionMenu, type MenuAction } from "../ui/ActionMenu";
 import type { PaneEditShortcuts } from "./paneEditShortcuts";
 
-type Context = {
-  session_key: string;
-  view_id?: string | null;
-  terminal_id?: string | null;
-};
-type Anchor = Context & {
+const noCommands = () => () => {};
+
+type Anchor = PaneTarget & {
   renderer: XtermRenderer;
   input: HTMLTextAreaElement;
   point: { x: number; y: number };
   keyboard: boolean;
 };
-type Options = Context & {
+type Options = PaneTarget & {
   enabled: boolean;
+  ended: boolean;
   renderer?: XtermRenderer;
   resolve(id?: string): XtermRenderer | null | undefined;
   writable: boolean;
@@ -136,7 +136,11 @@ function TerminalContextMenu({ anchor, options, close, paste }: {
   paste(input: HTMLTextAreaElement): Promise<void>;
 }) {
   const { t } = useLocale();
-  const { renderer, input } = anchor;
+  const { renderer, input, session_key, view_id, terminal_id } = anchor;
+  const dispatcher = useCommandEnvironment()?.dispatcher;
+  const pane = { session_key, view_id, terminal_id };
+  const directory = useSyncExternalStore(dispatcher?.subscribe ?? noCommands,
+    () => dispatcher?.enabledCommand(COMMAND_IDS.newTab, { pane })?.detail);
   const { shortcut, edit_keys, on_latest, on_select_all, on_split, writable } = options;
   const can_copy = useSyncExternalStore(renderer.subscribeSelection, renderer.canCopySelection);
   const host = useRef<HTMLDivElement>(null);
@@ -170,6 +174,12 @@ function TerminalContextMenu({ anchor, options, close, paste }: {
     { title: t("pane.split_below_button"), icon: "split_below",
       shortcut_label: shortcut("pane.split_below"), run: () => on_split("vertical") },
   );
+  if (directory && dispatcher) actions.push({
+    title: t(options.ended ? "new_shell.in_last_folder" : "tabs.new_tab_here"),
+    icon: "plus", directory, separator: !on_split,
+    shortcut_label: shortcut(COMMAND_IDS.newTab),
+    run: () => { dispatcher.execute(COMMAND_IDS.newTab, { pane }); },
+  });
   // Enter must never default to Paste when Copy is unavailable.
   return createPortal(<div ref={host} onKeyDown={edit_keys?.onKeyDown}>
     <ActionMenu class_name={anchor.keyboard ? "terminal-context-menu" : "terminal-context-menu from-pointer"}

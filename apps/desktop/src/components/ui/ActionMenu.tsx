@@ -95,7 +95,12 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, point, alig
     const element = menu.current!;
     const owner = anchor ?? trigger;
     const rect = owner.getBoundingClientRect();
-    placeMenu(element, rect, align, point);
+    const place = () => placeMenu(element, rect, align, point);
+    place();
+    // Focusing a split can supply its folder after the menu opens. Refit
+    // against the original anchor without re-running the initial focus step.
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    observer?.observe(element);
     const items = enabledItems(element);
     const item = initial_focus === "menu" ? null : items[initial_focus === "last" ? items.length - 1 : 0];
 
@@ -130,6 +135,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, point, alig
     document.addEventListener("scroll", closeOnScroll, true);
     window.addEventListener("resize", dismissAndRestoreFocus);
     return () => {
+      observer?.disconnect();
       unregister();
       document.removeEventListener("pointerdown", closeOutside);
       document.removeEventListener("focusin", closeOutside);

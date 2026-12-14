@@ -5,9 +5,16 @@ export type ShortcutPlatform = "macos" | "other";
 
 export type Keybinding = CommandKeybinding;
 
+export interface PaneTarget {
+  session_key: string;
+  view_id?: string | null;
+  terminal_id?: string | null;
+}
+
 /** Explicit targets come from UI selection; omission uses the active context. */
 export interface CommandArguments {
   session_key?: string;
+  pane?: PaneTarget;
   acquire_resize_control?: boolean;
   tab_key?: string;
   target_key?: string;

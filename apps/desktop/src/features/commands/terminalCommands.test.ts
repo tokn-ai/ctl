@@ -708,6 +708,43 @@ describe("terminal commands", () => {
     expect(macos.actions.openShellTab).toHaveBeenCalledOnce();
   });
 
+  it("rechecks the menu's session, view and split before opening a tab", () => {
+    const { context, actions } = setup();
+    const [session_key, other] = context.tab_order;
+    const pane = { session_key, view_id: "grid", terminal_id: "right" };
+    const dispatcher = new CommandDispatcher();
+    const id = COMMAND_IDS.newTab;
+    function update(patch: Partial<typeof context>) {
+      dispatcher.update(buildTerminalCommands({ ...context, focusedPane: pane, ...patch }, actions), true, vi.fn());
+    }
+    update({});
+    expect(dispatcher.enabledCommand(id, { pane })?.detail).toBe("/work/ctmux");
+    for (const patch of [
+      { focusedPane: null }, { focusedPane: { ...pane, terminal_id: "left" } },
+      { focusedPane: { ...pane, view_id: "other" } }, { focusedPane: { ...pane, session_key: other } },
+      { creating: true }, { restartingDaemon: true },
+      { tabLaunchSource: { kind: "host", origin: "live", tab_key: session_key, host: "Local" } as const },
+    ]) {
+      update(patch);
+      expect(dispatcher.enabledCommand(id, { pane })).toBeUndefined();
+      expect(dispatcher.execute(id, { pane })).toBe(false);
+    }
+    expect(actions.openShellTab).not.toHaveBeenCalled();
+    expect(actions.showNewShell).not.toHaveBeenCalled();
+    update({});
+    expect(dispatcher.execute(id, { pane })).toBe(true);
+    expect(actions.openShellTab).toHaveBeenCalledOnce();
+    update({
+      tabLaunchSource: { kind: "folder", origin: "ended", display: "~/last", host: "Local", session_key },
+      sessionDirectory: () => "/last", phase: "ended",
+    });
+    expect(dispatcher.execute(id, { pane })).toBe(true);
+    expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith({
+      target: { kind: "local" }, directory: "/last", after_tab_key: session_key,
+    });
+    expect(actions.openShellTab).toHaveBeenCalledOnce();
+  });
+
   it("requires an available launch source before opening a tab", () => {
     const { commands } = setup("first", "macos", null);
     const command = findCommand(commands, COMMAND_IDS.newTab);

@@ -36,6 +36,7 @@ interface TerminalCommandContext {
   closingTabKeys: ReadonlySet<string>;
   terminalReady: boolean;
   tabLaunchSource: TabLaunchSource | null;
+  focusedPane?: CommandArguments["pane"] | null;
   sessionDirectory?(session: SessionSummary): string | undefined;
   daemonRestartConfirmationPending: boolean;
   restartingDaemon: boolean;
@@ -202,6 +203,15 @@ export function buildTerminalCommands(
   }
   const open_directly = source?.kind === "current" && activeAttachmentMatchesTab && !shellOrRestartBlocked;
   const tab_dialog = tabDialog();
+  function canOpenTab({ pane }: CommandArguments = {}) {
+    if (!pane) return open_directly || !!tab_dialog;
+    // Right-click can move focus before that split reports its folder.
+    // Never offer the previous split's path or fall back to a host chooser.
+    const focused = context.focusedPane;
+    if (!focused || pane.session_key !== context.activeSessionKey || pane.session_key !== focused.session_key ||
+        pane.view_id !== focused.view_id || pane.terminal_id !== focused.terminal_id) return false;
+    return open_directly || (!!tab_dialog && source?.kind === "folder" && source.origin === "ended");
+  }
   const daemonRestartDisabledReason = context.restartingDaemon
     ? t("command.already_restarting")
     : context.daemonRestartConfirmationPending
@@ -296,7 +306,8 @@ export function buildTerminalCommands(
         : source?.kind === "host" ? source.host
         : source?.kind === "current" ? source.display : undefined,
       keywords: ["shell", "terminal", "cwd", "folder"],
-      enabled: open_directly || !!tab_dialog,
+      enabled: canOpenTab(),
+      isEnabled: canOpenTab,
       disabledReason: context.restartingDaemon
         ? t("command.daemon_restarting")
         : context.daemonRestartConfirmationPending
@@ -306,7 +317,8 @@ export function buildTerminalCommands(
             : context.newShellOpen ? t("command.new_shell_open")
             : t(activeBusy ? "command.session_changing" : "command.working_dir_unknown"),
       focusTerminalAfterRun: false,
-      run: () => {
+      run: (args) => {
+        if (!canOpenTab(args)) return;
         if (open_directly) actions.openShellTab();
         else if (tab_dialog) actions.showNewShell(tab_dialog);
       },

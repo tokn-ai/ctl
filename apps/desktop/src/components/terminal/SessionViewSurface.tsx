@@ -950,7 +950,7 @@ export function SessionViewSurface({
   const splitPane = (axis: "horizontal" | "vertical") => void split_focused.current(axis);
   const showLatest = can_jump ? () => jump_latest.current() : undefined;
   const context_menu = useTerminalContextMenu({
-    session_key: key, view_id: current_view?.view_id, terminal_id: focused,
+    session_key: key, view_id: current_view?.view_id, terminal_id: focused, ended: focused_ended,
     enabled: !!key && selected_key === key && pane_visible && input_enabled && !input_blocked && !takeover_id,
     renderer: output, resolve: paneRenderer,
     writable: input_ready && !focused_ended && !!lease?.owned && lease.request?.status !== "pending",

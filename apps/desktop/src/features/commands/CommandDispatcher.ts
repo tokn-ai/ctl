@@ -66,20 +66,27 @@ export class CommandDispatcher {
     return command ? { owner: this.root, command } : undefined;
   }
 
-  canExecute(id: string, args: CommandArguments = {}): boolean {
+  private resolveEnabled(id: string, args: CommandArguments) {
     const resolved = this.resolve(id);
-    return Boolean(
-      resolved &&
-        (resolved.command.allow_concurrent ||
-          !this.busy.get(resolved.owner)?.has(resolved.command.id)) &&
-        (resolved.command.isEnabled?.(args) ?? resolved.command.enabled),
-    );
+    if (!resolved) return;
+    const { owner, command } = resolved;
+    if (!command.allow_concurrent && this.busy.get(owner)?.has(command.id)) return;
+    if (command.isEnabled?.(args) ?? command.enabled) return resolved;
+  }
+
+  /** Read one action's label and detail only if it applies to this target. */
+  enabledCommand(id: string, args: CommandArguments = {}) {
+    return this.resolveEnabled(id, args)?.command;
+  }
+
+  canExecute(id: string, args: CommandArguments = {}): boolean {
+    return !!this.resolveEnabled(id, args);
   }
 
   /** Resolves again at execution time, never trusts a stale palette descriptor. */
   execute = (id: string, args: CommandArguments = {}): boolean => {
-    const resolved = this.resolve(id);
-    if (!resolved || !this.canExecute(id, args)) return false;
+    const resolved = this.resolveEnabled(id, args);
+    if (!resolved) return false;
     const { command, owner } = resolved;
     const busy = command.allow_concurrent
       ? null

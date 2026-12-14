@@ -3,6 +3,7 @@ import { Icon } from "../ui/Icon";
 
 export interface SessionTabProps {
   tab_open: boolean;
+  close_shortcut?: MenuAction["shortcut"];
   pin_status?: string;
   pin_action?: MenuAction;
 }

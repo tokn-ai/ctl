@@ -77,6 +77,7 @@ export function SessionRow({
   closing,
   disconnecting,
   tab_open,
+  close_shortcut,
   pin_status,
   pin_action,
   host_paused,
@@ -157,7 +158,7 @@ export function SessionRow({
     const open_offline = host_paused || (needs_connection && !host_connectable);
     if (tab_open) {
       actions.push({
-        icon: "close", title: t("shell.close_tab"), detail: t("tabs.close_session_detail"),
+        icon: "close", title: t("shell.close_tab"), shortcut: close_shortcut, detail: t("tabs.close_session_detail"),
         run: () => {
           // The menu button becomes disabled during close. The session stays.
           row_button.current?.focus({ preventScroll: true });
@@ -199,6 +200,7 @@ export function SessionRow({
     <div
       className={`session-row ${selected ? "active" : ""}`}
       data-rename-key={busy ? "" : session_key}
+      data-close-tab-key={tab_open && !busy ? session_key : ""}
       data-compact={compact ? (attached ? "attached" : "observed") : undefined}
       data-tab-open={tab_open || undefined}
       data-unseen-output={unseen_output || undefined}

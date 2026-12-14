@@ -136,7 +136,8 @@ export function SessionSidebar({
   onStopTask,
 }: SessionSidebarProps) {
   const { t, locale, formatText } = useLocale();
-  const rename_shortcut = useMenuShortcut("F2", COMMAND_IDS.renameSession);
+  const rename_shortcut = useMenuShortcut(COMMAND_IDS.renameSession, "F2");
+  const close_shortcut = useMenuShortcut(COMMAND_IDS.disconnect);
   const groupId = useId();
   const active_row = useRef<HTMLDivElement>(null);
   const [collapsedHosts, setCollapsedHosts] = useState(readCollapsedHosts);
@@ -202,6 +203,7 @@ export function SessionSidebar({
     const busy = closingTabKeys.has(key) || closingSessionKeys.has(key);
     return {
       tab_open: true,
+      close_shortcut,
       pin_status: pinned ? t("tabs.pinned") : undefined,
       pin_action: on_set_tab_pinned && !busy ? {
         icon: "pin", title: t(pinned ? "tabs.unpin" : "tabs.pin"),

@@ -16,7 +16,8 @@ import { matchesMenuShortcut, useMenuShortcut } from "../ui/menuShortcut";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { Icon } from "../ui/Icon";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
-import { TabViewport, focusTabTitle, revealTab } from "./TabViewport";
+import { TabViewport } from "./TabViewport";
+import { focusBeforeTabClose, focusTabTitle, revealTab } from "../../features/tabs/tabFocus";
 import { SearchLabel } from "../ui/SearchLabel";
 import { closeOnMiddleClick } from "./closeOnMiddleClick";
 import { useTabShortcuts, type TabShortcut } from "./useTabShortcuts";
@@ -115,6 +116,7 @@ function WorkspaceTab({
     <div
       className={`terminal-tab ${active ? "active" : ""}`}
       data-tab-key={tab_key}
+      data-close-tab-key={on_close ? tab_key : ""}
       data-rename-key={closing || !attachment_status ? "" : tab_key}
       data-dragging={dragging || undefined}
       data-drop-placement={drop_placement}
@@ -223,18 +225,8 @@ function buttonTabKey(trigger: HTMLButtonElement): string | undefined {
   return trigger.closest<HTMLElement>(".terminal-tab")?.dataset.tabKey;
 }
 
-/** The workspace handles active-tab changes once the close commits. Move
- * keyboard focus off a disappearing control, but leave a focused pane alone. */
 function closeFromTab(trigger: HTMLElement, close: () => void) {
-  const tab = trigger.closest(".terminal-tab");
-  const list = tab?.closest('[role="tablist"]');
-  const selected = list?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
-  if (selected && tab?.contains(document.activeElement) && !tab.contains(selected)) {
-    focusTabTitle(selected);
-  } else if (list?.childElementCount === 1) {
-    list.closest(".terminal-tabs")?.querySelector<HTMLButtonElement>(".terminal-tab-launch")
-      ?.focus({ preventScroll: true });
-  }
+  focusBeforeTabClose(trigger);
   close();
 }
 
@@ -483,7 +475,8 @@ export function TerminalTabs({
   const tab_stop = activeSessionKey && available_keys.includes(activeSessionKey)
     ? activeSessionKey : available_keys[0] ?? ordered_keys[0];
   const shortcuts = useTabShortcuts(ordered_keys, closing_tab_keys);
-  const rename_shortcut = useMenuShortcut("F2", COMMAND_IDS.renameSession);
+  const rename_shortcut = useMenuShortcut(COMMAND_IDS.renameSession, "F2");
+  const close_shortcut = useMenuShortcut(COMMAND_IDS.disconnect);
   const terminalNodes = titles.map(({ tab, key, host_key, shell_state, name, command, title_context, directory }, index) => {
     const label = directories[index];
     const host_id = tab.target.kind === "local" ? "local" : tab.target.host_id ?? host_key;
@@ -636,7 +629,7 @@ export function TerminalTabs({
       }
     }
     if (close) items.push({
-      icon: "close", title: t("shell.close_tab"),
+      icon: "close", title: t("shell.close_tab"), shortcut: close_shortcut,
       detail: t(session ? "tabs.close_session_detail" : "tabs.close_task_detail"),
       run: () => closeFromTab(trigger, close),
     });

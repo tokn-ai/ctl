@@ -1715,7 +1715,7 @@ function TerminalWorkbench() {
         const key = workspaceTabOrder(workspace.viewRef.current)[index];
         if (key) browseWorkspaceTab(key, "content");
       },
-      disconnectSession: (session) => closeOpenTabs([sessionKey(session)]),
+      closeTab: (key) => closeOpenTabs([key]),
       requestCloseSession: (session) => requestSessionAction("terminate", session),
       confirmCloseSession: (session) => confirmSessionAction("terminate", session),
       toggleInput: () => {
@@ -1760,23 +1760,10 @@ function TerminalWorkbench() {
       reloadKeybindings: keybindings.reload,
     },
     locale,
-  ).map((command) => {
-    const base = {
-      ...command,
-      keybinding: keybindings.bindings.get(command.id),
-    };
-    if (command.id === COMMAND_IDS.disconnect && taskWorkspace.active) {
-      const active_task_key = workspaceTabKey(taskWorkspace.active);
-      return {
-        ...base,
-        enabled: !closingTabKeys.has(active_task_key),
-        isEnabled: (args) => args.session_key === undefined
-          ? !isClosingTab(active_task_key) : (base.isEnabled?.(args) ?? base.enabled),
-        run: (args) => args?.session_key === undefined ? closeTaskTab(active_task_key) : base.run(args),
-      };
-    }
-    return base;
-  });
+  ).map((command) => ({
+    ...command,
+    keybinding: keybindings.bindings.get(command.id),
+  }));
   for (const pane_command of pane_commands) {
     const command = { ...pane_command, keybinding: keybindings.bindings.get(pane_command.id) };
     const index = commands.findIndex((candidate) => candidate.id === command.id);

@@ -1,25 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { focusTabTitle, revealTab } from "../../features/tabs/tabFocus";
 import { Icon } from "../ui/Icon";
-
-/** Reveal the full tab, including its close button, without moving focus or the page. */
-export function revealTab(tab: HTMLElement | null) {
-  const list = tab?.parentElement;
-  if (!tab || !list || list.dataset.dragging || !list.clientWidth || list.scrollWidth <= list.clientWidth) return;
-  const bounds = list.getBoundingClientRect();
-  const { left, right, width } = tab.getBoundingClientRect();
-  if (left < bounds.left || width > bounds.width) {
-    list.scrollLeft += Math.floor(left - bounds.left);
-  } else if (right > bounds.right) {
-    list.scrollLeft += Math.ceil(right - bounds.right);
-  }
-}
-
-/** Scroll just the strip, keeping the rest of the workspace in place. */
-export function focusTabTitle(button: HTMLButtonElement) {
-  button.focus({ preventScroll: true });
-  revealTab(button.closest(".terminal-tab"));
-}
 
 export function focusSelectedTabTitle() {
   const selected = document.querySelector<HTMLButtonElement>('.terminal-tabs [role="tab"][aria-selected="true"]');

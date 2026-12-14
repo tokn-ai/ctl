@@ -26,7 +26,7 @@ interface Props extends SessionTabProps {
 }
 
 export function TaskSessionRow({
-  task, name_offset, tab_key, tab_open, pin_status, pin_action, compact, closing, selected, unseen, query, active_row,
+  task, name_offset, tab_key, tab_open, close_shortcut, pin_status, pin_action, compact, closing, selected, unseen, query, active_row,
   on_select, on_close_tab, on_stop,
 }: Props) {
   const { t } = useLocale();
@@ -45,7 +45,7 @@ export function TaskSessionRow({
   function actions(): MenuAction[] {
     return [
       tab_open ? {
-        icon: "close", title: t("shell.close_tab"), detail: t("tabs.close_task_detail"),
+        icon: "close", title: t("shell.close_tab"), shortcut: close_shortcut, detail: t("tabs.close_task_detail"),
         disabled: !on_close_tab, run: () => on_close_tab?.(tab_key),
       } : {
         icon: "tasks", title: t("sidebar.open_tab"), run: () => on_select?.(task),
@@ -62,6 +62,7 @@ export function TaskSessionRow({
     <div
       className={`session-row task-session-row ${selected ? "active" : ""}`}
       data-rename-key=""
+      data-close-tab-key={tab_open && on_close_tab ? tab_key : ""}
       data-compact={compact ? "task" : undefined}
       data-tab-open={tab_open || undefined}
       data-unseen-output={unseen || undefined}

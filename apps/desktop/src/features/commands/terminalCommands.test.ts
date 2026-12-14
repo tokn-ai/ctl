@@ -58,7 +58,7 @@ function setup(
     selectSession: vi.fn(),
     browseAdjacentTab: vi.fn(),
     browseTabAt: vi.fn(),
-    disconnectSession: vi.fn(),
+    closeTab: vi.fn(),
     requestCloseSession: vi.fn(),
     confirmCloseSession: vi.fn(),
     toggleInput: vi.fn(),
@@ -144,6 +144,29 @@ describe("terminal commands", () => {
       command.run();
     }
     expect(actions.showAddExistingSession).not.toHaveBeenCalled();
+  });
+
+  it("closes exactly the targeted shell or task even when another task is active", () => {
+    const { context, actions, sessions } = setup();
+    const remote = { ...sessions[0], target: { kind: "ssh" as const, host_id: "build", destination: "builder" } };
+    const [local_key, closing_key, busy_key] = context.tab_order;
+    const remote_key = sessionKey(remote);
+    const task_key = "task:local:build";
+    const dispatcher = new CommandDispatcher();
+    dispatcher.update(buildTerminalCommands({
+      ...context, sessions: [...sessions, remote], activeSessionKey: task_key,
+      tab_order: [...context.tab_order, task_key, remote_key],
+      closingTabKeys: new Set([closing_key]), closingSessionKeys: new Set([busy_key]),
+    }, actions), true, vi.fn());
+    const close = COMMAND_IDS.disconnect;
+    for (const tab_key of [closing_key, busy_key, "", "gone"]) {
+      expect(dispatcher.execute(close, { tab_key })).toBe(false);
+    }
+    expect(dispatcher.execute(close, { tab_key: remote_key })).toBe(true);
+    expect(dispatcher.execute(close, { session_key: local_key })).toBe(true);
+    expect(dispatcher.execute(close)).toBe(true);
+    expect(actions.closeTab.mock.calls).toEqual([[remote_key], [local_key], [task_key]]);
+    expect(actions.requestCloseSession).not.toHaveBeenCalled();
   });
 
   it("keeps session commands available without enabling input on an exited primary", () => {

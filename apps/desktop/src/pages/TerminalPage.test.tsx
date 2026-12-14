@@ -7148,7 +7148,7 @@ describe("workspace-backed terminal page", () => {
     expectNoSshActivation();
   });
 
-  it.each(["menu", "middle click"])("closes a background task tab from the sidebar and reopens its running terminal (%s)", async (method) => {
+  it.each(["menu", "middle click", "shortcut"])("closes a background task tab from the sidebar and reopens its running terminal (%s)", async (method) => {
     const { task_session, saved } = interactiveTaskWorkspace();
     const [first, source, task, last] = saved.document.tabs;
     saved.document.pinned_tabs = [first, task];
@@ -7157,15 +7157,27 @@ describe("workspace-backed terminal page", () => {
     const trigger = await screen.findByRole("button", { name });
     const active = screen.getByRole("tab", { name: "source on local", selected: true });
     const build = screen.getByRole("tab", { name: "Build on Local" });
+    const row = screen.getByRole("button", { name: "Build — interactive task" });
     if (method === "menu") {
       fireEvent.click(trigger);
       const open = within(screen.getByRole("menu", { name }));
       expect(open.getByRole("menuitem", { name: "Stop task" })).toBeTruthy();
       fireEvent.click(open.getByRole("menuitem", { name: "Close tab" }));
+    } else if (method === "shortcut") {
+      fireEvent.contextMenu(row);
+      const item = screen.getByRole("menuitem", { name: "Close tab" });
+      expect(item.getAttribute("aria-keyshortcuts")).toContain("W");
+      nativeCommand(COMMAND_IDS.disconnect);
     } else {
-      middleClickBackgroundTab(screen.getByRole("button", { name: "Build — interactive task" }));
+      middleClickBackgroundTab(row);
     }
     await waitFor(() => expect(build.isConnected).toBe(false));
+    if (method === "shortcut") {
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(row);
+      // The task is still listed, but another press must leave the shell alone.
+      nativeCommand(COMMAND_IDS.disconnect);
+    }
     expect(screen.getByRole("tab", { selected: true })).toBe(active);
     expect(attachment.detach).not.toHaveBeenCalled();
     expect(attachment.selectExisting).not.toHaveBeenCalled();

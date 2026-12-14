@@ -7,6 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { createPortal } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "../i18n/LocaleContext";
 import { message } from "../i18n/messages";
@@ -48,6 +49,66 @@ afterEach(() => {
 });
 
 describe("native and webview command adapters", () => {
+  it("enables native Close tab for a background row's portaled menu when the active tab cannot close", async () => {
+    const dispatcher = new CommandDispatcher();
+    const id = COMMAND_IDS.disconnect;
+    const close = vi.fn();
+    dispatcher.update([{
+      id, title: "Close tab", category: "Session", enabled: false,
+      isEnabled: ({ tab_key }) => tab_key === "background", run: close,
+    }], true, vi.fn());
+    const bindings = defaultKeybindings("macos");
+    const trigger = render(<div data-close-tab-key="background"><button>Row actions</button></div>).getByRole("button");
+    render(
+      <CommandProvider value={{ dispatcher, keybinding: (command) => bindings.get(command) }}>
+        <CommandBindings platform="macos" />
+        {createPortal(<ActionMenu label="Row actions" trigger={trigger} on_close={vi.fn()}
+          actions={[{ title: "Pin tab", run: vi.fn() }]} />, document.body)}
+      </CommandProvider>,
+    );
+    const item = screen.getByRole("menuitem");
+    expect(document.activeElement).toBe(item);
+    await waitFor(() => expect(api.sync).toHaveBeenLastCalledWith([
+      expect.objectContaining({ command_id: id, enabled: true, keybinding: bindings.get(id) }),
+    ], expect.anything()));
+    fireEvent.keyDown(item, { code: "KeyW", metaKey: true });
+    expect(close).not.toHaveBeenCalled();
+    act(() => api.listener!({ payload: id }));
+    expect(close).toHaveBeenCalledExactlyOnceWith({ tab_key: "background" });
+  });
+
+  it("keeps webview Close tab on the focused row and restores the active default outside it", () => {
+    const dispatcher = new CommandDispatcher();
+    const id = COMMAND_IDS.disconnect;
+    const close = vi.fn();
+    dispatcher.update([{
+      id, title: "Close tab", category: "Session", enabled: true,
+      isEnabled: ({ tab_key }) => tab_key !== "unavailable", run: close,
+    }], true, vi.fn());
+    const bindings = defaultKeybindings("other");
+    render(
+      <CommandProvider value={{ dispatcher, keybinding: (command) => bindings.get(command) }}>
+        <CommandBindings platform="other" />
+        <button data-close-tab-key="">No open tab</button>
+        <button data-close-tab-key="unavailable">Closing tab</button>
+        <button data-close-tab-key="task">Task</button>
+        <button>Terminal</button>
+      </CommandProvider>,
+    );
+    function pressClose(label: string) {
+      const target = screen.getByText(label);
+      act(() => target.focus());
+      fireEvent.keyDown(target, { code: "KeyW", ctrlKey: true, shiftKey: true });
+    }
+    pressClose("No open tab");
+    pressClose("Closing tab");
+    expect(close).not.toHaveBeenCalled();
+    pressClose("Task");
+    expect(close).toHaveBeenCalledExactlyOnceWith({ tab_key: "task" });
+    pressClose("Terminal");
+    expect(close).toHaveBeenNthCalledWith(2, {});
+  });
+
   it.each(["disabled", "removed"])("keeps native Rename scoped to the open menu when its focused action is %s", async (change) => {
     const dispatcher = new CommandDispatcher();
     const id = COMMAND_IDS.renameSession;

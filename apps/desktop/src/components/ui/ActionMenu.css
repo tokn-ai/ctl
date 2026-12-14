@@ -84,8 +84,15 @@
   font-size: 12px;
 }
 
-.action-list > button > span {
+.action-list .menu-label {
+  flex: 1;
   min-width: 0;
+}
+
+.action-list .menu-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
 }
 
 .action-list small > .directory-label {

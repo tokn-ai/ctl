@@ -774,9 +774,12 @@ the Sessions row or the Tasks row returns to its terminal.
 The active tab keeps its close button visible. With a mouse, hover or focus
 a background tab to reveal its close button. Touch screens keep the buttons
 visible. Middle-click a tab or its row in Sessions to close the tab. You can also choose
-**Close tab** from the right-click menu (**Shift+F10**). Closing a background
-tab leaves the current terminal selected. The session or task keeps running
-and stays in the sidebar. Middle-clicking a row without an open tab does nothing.
+**Close tab** from the right-click menu (**Shift+F10**). The shortcut
+(`Cmd-W` on macOS, `Ctrl-Shift-W` on Windows/Linux) targets the focused tab
+or Sessions row, including while its menu is open. From a terminal it closes
+the active tab. Closing a background tab leaves the current terminal selected.
+The session or task keeps running and stays in the sidebar. The shortcut and
+middle-click both leave rows without an open tab alone.
 To keep an open shell or interactive task at the front of the tab strip,
 choose **Pin tab** from its tab or Sessions row menu. A pin appears in both
 places and in **Switch tab**, including in Focus Mode. The switcher keeps

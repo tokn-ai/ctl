@@ -1,29 +1,54 @@
 import { useSyncExternalStore } from "react";
+import { focusBeforeTabClose } from "../tabs/tabFocus";
+import { COMMAND_IDS } from "./commandIds";
+import type { CommandArguments } from "./types";
 
 // A menu may be portaled outside its row. Keep the trigger as the command
 // origin so closing a dialog can return focus after the menu disappears.
-const menu_triggers = new WeakMap<Element, HTMLElement>();
+const menus = new WeakMap<Element, { trigger: HTMLElement; dismiss(): void }>();
 
-export function registerMenuTrigger(menu: HTMLElement, trigger: HTMLElement) {
-  menu_triggers.set(menu, trigger);
-  return () => { menu_triggers.delete(menu); };
+export function registerMenuTrigger(menu: HTMLElement, trigger: HTMLElement, dismiss: () => void) {
+  menus.set(menu, { trigger, dismiss });
+  return () => { menus.delete(menu); };
+}
+
+function focusedMenu() {
+  const menu = document.activeElement?.closest('[role="menu"]');
+  return menu ? menus.get(menu) : undefined;
 }
 
 function commandOrigin() {
-  const focused = document.activeElement;
-  const menu = focused?.closest('[role="menu"]');
-  return (menu && menu_triggers.get(menu)) || focused;
+  return focusedMenu()?.trigger ?? document.activeElement;
 }
 
-// An empty key explicitly blocks rename (tasks, closing tabs). Only an
-// absent target permits the command to use the active session.
-export function focusedRenameKey() {
+function focusedRenameKey() {
   return commandOrigin()?.closest<HTMLElement>("[data-rename-key]")?.dataset.renameKey;
 }
 
-export function restoreMenuTrigger() {
-  const origin = commandOrigin();
-  if (origin instanceof HTMLElement && origin !== document.activeElement) origin.focus({ preventScroll: true });
+function focusedCloseTabKey() {
+  return commandOrigin()?.closest<HTMLElement>("[data-close-tab-key]")?.dataset.closeTabKey;
+}
+
+// undefined uses the active command context. An empty row key explicitly
+// blocks the command, for example when a saved session has no open tab.
+export function focusedCommandArgs(id: string, keys = {
+  rename: focusedRenameKey(), close: focusedCloseTabKey(),
+}): CommandArguments | null | undefined {
+  if (id === COMMAND_IDS.renameSession && keys.rename !== undefined)
+    return keys.rename ? { session_key: keys.rename } : null;
+  if (id === COMMAND_IDS.disconnect && keys.close !== undefined)
+    return keys.close ? { tab_key: keys.close } : null;
+}
+
+export function restoreCommandFocus(id: string) {
+  const menu = focusedMenu();
+  const origin = menu?.trigger ?? document.activeElement;
+  menu?.dismiss();
+  if (id !== COMMAND_IDS.disconnect || !(origin instanceof HTMLElement)) return;
+  // The row survives a close, but its menu button becomes disabled.
+  const row = origin.closest(".session-row")?.querySelector<HTMLElement>(".session-select");
+  if (row) row.focus({ preventScroll: true });
+  else focusBeforeTabClose(origin);
 }
 
 function subscribeFocus(listener: () => void) {
@@ -35,6 +60,9 @@ function subscribeFocus(listener: () => void) {
   };
 }
 
-export function useFocusedRenameKey() {
-  return useSyncExternalStore(subscribeFocus, focusedRenameKey);
+export function useFocusedCommandKeys() {
+  return {
+    rename: useSyncExternalStore(subscribeFocus, focusedRenameKey),
+    close: useSyncExternalStore(subscribeFocus, focusedCloseTabKey),
+  };
 }

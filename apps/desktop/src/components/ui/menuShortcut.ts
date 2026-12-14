@@ -10,15 +10,15 @@ export interface MenuShortcut {
 }
 
 /** Local menu shortcuts are single keys. Assigned app commands take precedence. */
-export function useMenuShortcut(key: string, command_id: string): MenuShortcut | undefined {
+export function useMenuShortcut(command_id: string, key?: string): MenuShortcut | undefined {
   const commands = useCommandEnvironment();
-  const assigned = commands && CONFIGURABLE_COMMAND_IDS.some((id) => {
+  const assigned = key && commands && CONFIGURABLE_COMMAND_IDS.some((id) => {
     if (id.startsWith("quick_input.")) return false;
     const binding = commands.keybinding(id);
     return binding?.code === key && !binding.primary && !binding.alt && !binding.shift;
   });
   const binding = commands?.keybinding(command_id);
-  if (!binding) return assigned ? undefined : { label: key, aria: key, local_key: key };
+  if (!binding) return !key || assigned ? undefined : { label: key, aria: key, local_key: key };
   const platform = detectShortcutPlatform();
   return {
     label: formatKeybinding(binding, platform),

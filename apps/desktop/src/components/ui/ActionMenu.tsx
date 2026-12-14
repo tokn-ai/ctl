@@ -93,14 +93,11 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, point, alig
 
   useLayoutEffect(() => {
     const element = menu.current!;
-    const unregister = registerMenuTrigger(element, trigger);
     const owner = anchor ?? trigger;
     const rect = owner.getBoundingClientRect();
     placeMenu(element, rect, align, point);
     const items = enabledItems(element);
     const item = initial_focus === "menu" ? null : items[initial_focus === "last" ? items.length - 1 : 0];
-    // Opening from ArrowUp can target the last row of a scrollable group.
-    (item ?? element).focus();
 
     const closeOutside = (event: Event) => {
       if (!(event.target instanceof Node) || element.contains(event.target)) return;
@@ -108,9 +105,9 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, point, alig
       if (id && trigger.contains(event.target)) return;
       on_close();
     };
-    const closeOnLayoutChange = () => {
-      // The menu has no next pointer or keyboard target on resize or scroll.
-      // Leave the viewport where the user moved it.
+    const dismissAndRestoreFocus = () => {
+      // A layout change or global shortcut dismisses the menu without
+      // clicking an item. Restore its origin without scrolling the page.
       if (element.contains(document.activeElement) && availableTrigger(trigger)) {
         document.removeEventListener("focusin", closeOutside);
         trigger.focus({ preventScroll: true });
@@ -123,18 +120,21 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, point, alig
       // Dismiss only when the menu no longer lines up with that row.
       const current = owner.getBoundingClientRect();
       if (current.top !== rect.top || current.left !== rect.left ||
-        current.bottom !== rect.bottom || current.right !== rect.right) closeOnLayoutChange();
+        current.bottom !== rect.bottom || current.right !== rect.right) dismissAndRestoreFocus();
     };
+    const unregister = registerMenuTrigger(element, trigger, dismissAndRestoreFocus);
+    // Opening from ArrowUp can target the last row of a scrollable group.
+    (item ?? element).focus();
     document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("focusin", closeOutside);
     document.addEventListener("scroll", closeOnScroll, true);
-    window.addEventListener("resize", closeOnLayoutChange);
+    window.addEventListener("resize", dismissAndRestoreFocus);
     return () => {
       unregister();
       document.removeEventListener("pointerdown", closeOutside);
       document.removeEventListener("focusin", closeOutside);
       document.removeEventListener("scroll", closeOnScroll, true);
-      window.removeEventListener("resize", closeOnLayoutChange);
+      window.removeEventListener("resize", dismissAndRestoreFocus);
     };
   }, [trigger, anchor, point?.x, point?.y, align, initial_focus, id, on_close]);
 
@@ -191,12 +191,15 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, point, alig
           onClick={() => activate(action)}
         >
           {action.icon ? <Icon name={action.icon} size={15} /> : <span className="menu-icon-space" aria-hidden="true" />}
-          <span>
-            {action.title}
+          <span className="menu-label">
+            <span className="menu-title">
+              {action.title}
+              {!action.disabled && (action.shortcut_label || action.shortcut) &&
+                <kbd>{action.shortcut_label ? shortcutHint(action.shortcut_label) : action.shortcut?.label}</kbd>}
+            </span>
             {action.detail && <small>{action.detail}</small>}
             {action.directory && <small><DirectoryLabel directory={action.directory} /></small>}
           </span>
-          {!action.disabled && (action.shortcut_label || action.shortcut) && <kbd>{action.shortcut_label ? shortcutHint(action.shortcut_label) : action.shortcut?.label}</kbd>}
           {action.count !== undefined && <span className="menu-count" aria-hidden="true">{action.count}</span>}
           {action.checked && <Icon class_name="menu-check" name="check" size={15} />}
         </button>

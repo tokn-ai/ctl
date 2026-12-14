@@ -68,7 +68,7 @@ interface TerminalCommandActions {
   selectSession(session: SessionSummary): void | Promise<void>;
   browseAdjacentTab(direction: -1 | 1, eligible?: ReadonlySet<string>): void;
   browseTabAt(index: number): void;
-  disconnectSession(session: SessionSummary): void | Promise<void>;
+  closeTab(key: string): void | Promise<void>;
   requestCloseSession(session: SessionSummary): void;
   confirmCloseSession(session: SessionSummary): void | Promise<void>;
   toggleInput(): void;
@@ -129,6 +129,13 @@ export function buildTerminalCommands(
       : (context.sessions.find(
           (session) => sessionKey(session) === args.session_key,
         ) ?? null);
+  // Shells and interactive tasks share a workspace tab order. An explicit
+  // target that is gone or closing must never fall back to the active tab.
+  function closableTab(args: CommandArguments = {}) {
+    const key = args.tab_key ?? args.session_key ?? context.activeSessionKey;
+    if (!key || daemonRestartInteractionBlocked || sessionBusy(key) || !context.tab_order.includes(key)) return null;
+    return key;
+  }
   const targetFor = (args: CommandArguments = {}) =>
     args.target_key === undefined
       ? (activeSession?.target ?? null)
@@ -376,21 +383,16 @@ export function buildTerminalCommands(
       title: message("shell.close_tab"),
       detail: activeSession?.name,
       keywords: ["detach", "disconnect"],
-      enabled: sessionAvailable(activeSession) && sessionPhase !== "ended",
+      enabled: !!closableTab(),
       disabledReason: daemonRestartInteractionBlocked
         ? daemonRestartInteractionDisabledReason
-        : activeSession
+        : context.activeSessionKey
           ? t("command.cannot_close_tab")
           : t("command.no_active_session"),
-      isEnabled: (args) => {
-        const session = sessionFor(args);
-        return sessionAvailable(session) && context.tab_order.includes(sessionKey(session));
-      },
+      isEnabled: (args) => !!closableTab(args),
       run: (args) => {
-        const session = sessionFor(args);
-        if (sessionAvailable(session)) {
-          return actions.disconnectSession(session);
-        }
+        const key = closableTab(args);
+        if (key) return actions.closeTab(key);
       },
     },
     {

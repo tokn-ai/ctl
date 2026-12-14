@@ -9,7 +9,7 @@ import { sessionKey } from "../../features/targets/targets";
 import { SessionViewSurface } from "./SessionViewSurface";
 import type { PaneTermination } from "./PaneTerminationDialog";
 import { TerminalAppearanceProvider } from "../../features/terminal/TerminalAppearanceContext";
-import type { AppCommand } from "../../features/commands/types";
+import type { AppCommand, ShortcutPlatform } from "../../features/commands/types";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useCommandShortcuts } from "../../features/commands/useCommandShortcuts";
 import { searchCommands } from "../../features/commands/commandSearch";
@@ -314,6 +314,99 @@ describe("pane action order and shortcut hints", () => {
     expect(paneAction("Split below").querySelector("kbd")).toBeNull();
     expect(paneAction("Terminate pane…").querySelector("kbd")).toBeNull();
     expect(paneAction("Find in terminal").getAttribute("aria-description")).toBe("Ctrl+Shift+F");
+  });
+});
+
+describe.each(["footer", "context"] as const)("%s menu edit shortcuts", (source) => {
+  async function open(platform: ShortcutPlatform, { selection = true, rebound = false } = {}) {
+    mocks.request.mockResolvedValue(split);
+    secondary_renderer.canCopySelection.mockReturnValue(selection);
+    const actions = props();
+    render(<SessionViewSurface {...actions} prefix_settings={{
+      platform, document: { schema_version: 1, overrides: [] },
+      bindings: rebound ? new Map([
+        [COMMAND_IDS.newTab, { code: "KeyA", primary: true, shift: platform !== "macos" }],
+        [COMMAND_IDS.findTerminal, { code: "KeyC", primary: true, shift: platform !== "macos" }],
+      ]) : new Map(),
+    }} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const second = screen.getAllByLabelText<HTMLTextAreaElement>("Terminal input")[1];
+    act(() => second.focus());
+    if (source === "context") {
+      secondary_renderer.contextMenuTarget.mockReturnValue({ input: second, mouse_tracking: false });
+      fireEvent.contextMenu(second, { button: 2, clientX: 420, clientY: 120 });
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: "Pane actions" }), { detail: 1 });
+    }
+    const menu = screen.getByRole(source === "context" ? "menu" : "group", { name: "Pane actions" });
+    const item = (name: string) => within(menu).getByRole(source === "context" ? "menuitem" : "button", { name });
+    expect(document.activeElement).toBe(menu);
+    return { second, menu, item, actions };
+  }
+
+  function stroke(platform: ShortcutPlatform, letter: "A" | "C") {
+    const code = `Key${letter}`;
+    return platform === "macos" ? { code, key: letter.toLowerCase(), metaKey: true }
+      : { code, key: letter, ctrlKey: true, shiftKey: true };
+  }
+
+  it.each([
+    ["macos", "A", "menu"], ["macos", "C", "row"],
+    ["other", "A", "row"], ["other", "C", "menu"],
+  ] as const)("runs %s %s from the %s and protects the returned input until keyup", async (platform, letter, focus) => {
+    const { second, menu, item, actions } = await open(platform);
+    const target = focus === "menu" ? menu : item("Split right");
+    act(() => target.focus());
+    const shortcut = stroke(platform, letter);
+    const action = item(letter === "A" ? "Select all output" : "Copy selection");
+    expect(action.getAttribute("aria-keyshortcuts")).toBe(`${platform === "macos" ? "Meta" : "Control+Shift"}+${letter}`);
+    expect(fireEvent.keyDown(target, shortcut)).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(second));
+    expect(menu.isConnected).toBe(false);
+    expect(fireEvent.keyDown(second, { ...shortcut, repeat: true })).toBe(false);
+    fireEvent.keyUp(second, shortcut);
+    expect(fireEvent.keyDown(second, shortcut)).toBe(true);
+    expect(secondary_renderer.selectAllOutput).toHaveBeenCalledTimes(letter === "A" ? 1 : 0);
+    expect(secondary_renderer.copySelection).toHaveBeenCalledTimes(letter === "C" ? 1 : 0);
+    expect(mocks.request).toHaveBeenCalledOnce();
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(actions.onInput).not.toHaveBeenCalled();
+  });
+
+  it("leaves shortcuts assigned to app commands available to those commands", async () => {
+    const { menu, item } = await open("other", { rebound: true });
+    for (const [letter, name] of [["A", "Select all output"], ["C", "Copy selection"]] as const) {
+      expect(item(name).hasAttribute("aria-keyshortcuts")).toBe(false);
+      expect(fireEvent.keyDown(menu, stroke("other", letter))).toBe(true);
+    }
+    expect(document.activeElement).toBe(menu);
+    expect(secondary_renderer.copySelection).not.toHaveBeenCalled();
+    expect(secondary_renderer.selectAllOutput).not.toHaveBeenCalled();
+  });
+
+  it("ignores composition, key repeats and unshifted Control shortcuts", async () => {
+    const { item } = await open("other");
+    const row = item("Split right");
+    act(() => row.focus());
+    for (const letter of ["A", "C"] as const) {
+      const shortcut = stroke("other", letter);
+      expect(fireEvent.keyDown(row, { ...shortcut, isComposing: true })).toBe(true);
+      expect(fireEvent.keyDown(row, { ...shortcut, keyCode: 229 })).toBe(true);
+      expect(fireEvent.keyDown(row, { ...shortcut, shiftKey: false })).toBe(true);
+      fireEvent.keyDown(row, { ...shortcut, repeat: true });
+      fireEvent.keyUp(row, shortcut);
+    }
+    expect(document.activeElement).toBe(row);
+    expect(secondary_renderer.copySelection).not.toHaveBeenCalled();
+    expect(secondary_renderer.selectAllOutput).not.toHaveBeenCalled();
+  });
+
+  it("keeps the menu open when there is no selection to copy", async () => {
+    const { menu, item } = await open("macos", { selection: false });
+    if (source === "context") expect(item("Copy selection").hasAttribute("aria-keyshortcuts")).toBe(false);
+    fireEvent.keyDown(menu, stroke("macos", "C"));
+    expect(document.activeElement).toBe(menu);
+    expect(secondary_renderer.copySelection).not.toHaveBeenCalled();
   });
 });
 

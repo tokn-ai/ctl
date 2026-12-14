@@ -950,7 +950,9 @@ Choose **Pane actions → Select all output** or press **⌘A** on macOS or
 output, including scrollback. In a full-screen program using the alternate
 screen, this selects only that screen. While text is selected, choose
 **Pane actions → Copy selection** or press **⌘C** on macOS or **Ctrl+Shift+C**
-on Linux and Windows. In read-only panes and after a process exits, use
+on Linux and Windows. These Copy and Select All shortcuts also work while
+either pane menu is open, unless you assigned the keys to another command.
+In read-only panes and after a process exits, use
 **↑**, **↓**, **Page Up**, **Page Down**, **Home**, and **End** to scroll
 without clearing the selection. You can still copy text. In a writable
 pane these keys go to the shell and **Ctrl+C** interrupts a running command.

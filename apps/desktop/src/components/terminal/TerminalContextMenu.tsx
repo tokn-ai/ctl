@@ -5,6 +5,7 @@ import { detectShortcutPlatform } from "../../features/commands/keybindings";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { ActionMenu, type MenuAction } from "../ui/ActionMenu";
+import type { PaneEditShortcuts } from "./paneEditShortcuts";
 import { suppressPaneKeyRepeats } from "./paneKeyRelease";
 
 type Context = {
@@ -24,6 +25,7 @@ type Options = Context & {
   resolve(id?: string): XtermRenderer | null | undefined;
   writable: boolean;
   shortcut(action: string): string | undefined;
+  edit_keys: PaneEditShortcuts;
   on_select_all(): void;
   on_split?(axis: "horizontal" | "vertical"): void;
   on_latest?(): void;
@@ -136,7 +138,7 @@ function TerminalContextMenu({ anchor, options, close, paste }: {
 }) {
   const { t } = useLocale();
   const { renderer, input } = anchor;
-  const { shortcut, on_latest, on_select_all, on_split, writable } = options;
+  const { shortcut, edit_keys, on_latest, on_select_all, on_split, writable } = options;
   const can_copy = useSyncExternalStore(renderer.subscribeSelection, renderer.canCopySelection);
   const host = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -156,10 +158,10 @@ function TerminalContextMenu({ anchor, options, close, paste }: {
     return () => observer.disconnect();
   }, [input, renderer, close]);
   const actions: MenuAction[] = [
-    { title: t("terminal.copy_selection"), icon: "copy", shortcut_label: shortcut("terminal.copy_selection"),
+    { title: t("terminal.copy_selection"), icon: "copy", shortcut: edit_keys?.copy,
       disabled: !can_copy, run: () => renderer.copySelection() },
     { title: t("terminal.paste"), icon: "paste", disabled: !writable, run: () => void paste(input) },
-    { title: t("terminal.select_all"), icon: "select_all", shortcut_label: shortcut("terminal.select_all"), run: on_select_all },
+    { title: t("terminal.select_all"), icon: "select_all", shortcut: edit_keys?.select_all, run: on_select_all },
   ];
   if (on_latest) actions.push({ title: t("terminal.latest_output"), tooltip: t("terminal.return_to_latest_output"), icon: "locate",
     shortcut_label: shortcut(COMMAND_IDS.latestOutput), run: on_latest });
@@ -170,7 +172,7 @@ function TerminalContextMenu({ anchor, options, close, paste }: {
       shortcut_label: shortcut("pane.split_below"), run: () => on_split("vertical") },
   );
   // Enter must never default to Paste when Copy is unavailable.
-  return createPortal(<div ref={host} onKeyDownCapture={(event) => {
+  return createPortal(<div ref={host} onKeyDown={edit_keys?.onKeyDown} onKeyDownCapture={(event) => {
     if (["Enter", " ", "Escape"].includes(event.key)) suppressPaneKeyRepeats(event);
   }}>
     <ActionMenu class_name={anchor.keyboard ? "terminal-context-menu" : "terminal-context-menu from-pointer"}

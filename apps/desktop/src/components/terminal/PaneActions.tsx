@@ -8,6 +8,7 @@ import { SessionIcon } from "../sessions/SessionIcon";
 import { ControlPopover } from "../ui/ControlPopover";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { Icon, type IconName } from "../ui/Icon";
+import type { PaneEditShortcuts } from "./paneEditShortcuts";
 import "./PaneActions.css";
 
 interface PaneActionsProps {
@@ -23,6 +24,7 @@ interface PaneActionsProps {
   on_switch_zoom?: () => void;
   on_previous?: () => void;
   shortcut(action: string): string | undefined;
+  edit_keys: PaneEditShortcuts;
   can_change: boolean;
   on_find(): void;
   copy_source?: Pick<XtermRenderer, "canCopySelection" | "subscribeSelection" | "copySelection">;
@@ -36,10 +38,11 @@ interface PaneActionsProps {
   on_terminate?(): void;
 }
 
-function PaneAction({ icon, label, shortcut, hint, disabled, on_click, terminate, dialog }: {
+function PaneAction({ icon, label, shortcut, aria_key, hint, disabled, on_click, terminate, dialog }: {
   icon: IconName;
   label: string;
   shortcut?: string;
+  aria_key?: string;
   hint?: string;
   disabled?: boolean;
   terminate?: boolean;
@@ -48,7 +51,7 @@ function PaneAction({ icon, label, shortcut, hint, disabled, on_click, terminate
 }) {
   return <button type="button" disabled={disabled} onClick={on_click} title={hint}
     className={terminate ? "terminate-pane" : undefined} aria-haspopup={dialog || terminate ? "dialog" : undefined}
-    aria-label={label} aria-description={shortcut}>
+    aria-label={label} aria-description={shortcut} aria-keyshortcuts={aria_key}>
     <Icon name={icon} size={15} />
     <span>{label}</span>
     {shortcut && <kbd>{shortcut}</kbd>}
@@ -60,7 +63,7 @@ const noSubscription = () => () => {};
 
 export function PaneActions({
   shell_state, input_control, multiple, position, zoomed, zoom_hint, can_zoom, can_find, can_change,
-  on_find, copy_source, on_select_all, on_latest, on_resume, on_select, on_switch_zoom, on_previous, shortcut, on_take_resize, on_zoom, on_split, on_promote, on_terminate,
+  on_find, copy_source, on_select_all, on_latest, on_resume, on_select, on_switch_zoom, on_previous, shortcut, edit_keys, on_take_resize, on_zoom, on_split, on_promote, on_terminate,
 }: PaneActionsProps) {
   const { t, locale } = useLocale();
   const can_copy = useSyncExternalStore(
@@ -73,7 +76,7 @@ export function PaneActions({
   const pane_number = position && t("pane.number_of", { index: position.index, count: position.count });
   const description = [pane_number, zoom_status, zoom_status && zoom_hint].filter(Boolean).join(" · ");
   return (
-    <div className="view-pane-toolbar">
+    <div className="view-pane-toolbar" onKeyDown={edit_keys?.onKeyDown}>
       {input_control}
       {zoomed && can_zoom && (
         <button type="button" className="restore-panes" title={t("pane.restore_hint")} onClick={on_zoom}>
@@ -115,12 +118,12 @@ export function PaneActions({
         {on_latest && <PaneAction icon="locate" label={t("terminal.return_to_latest_output")}
           shortcut={shortcut(COMMAND_IDS.latestOutput)} on_click={on_latest} />}
         {can_copy && copy_source && <PaneAction icon="copy" label={t("terminal.copy_selection")}
-          shortcut={shortcut("terminal.copy_selection")} on_click={() => {
+          shortcut={edit_keys?.copy?.label} aria_key={edit_keys?.copy?.aria} on_click={() => {
             copy_source.copySelection();
             on_resume();
           }} />}
         {on_select_all && <PaneAction icon="select_all" label={t("terminal.select_all")}
-          shortcut={shortcut("terminal.select_all")} on_click={on_select_all} />}
+          shortcut={edit_keys?.select_all?.label} aria_key={edit_keys?.select_all?.aria} on_click={on_select_all} />}
         <PaneAction icon="search" label={t("terminal.find_label")} shortcut={shortcut(COMMAND_IDS.findTerminal)}
           disabled={!can_find} on_click={on_find} />
         <div role="separator" />

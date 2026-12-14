@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { useAttachment } from "../../features/attachment/useAttachment";
 import { resizeControlHint, useResizeControl } from "../../features/attachment/useResizeControl";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
-import { formatKeybinding, terminalEditBinding } from "../../features/commands/keybindings";
+import { formatKeybinding } from "../../features/commands/keybindings";
 import { resizeSessionPane, setSessionViewZoom, subscribeSessionViews } from "../../features/attachment/componentActions";
 import { useAttachmentNotifications } from "../../features/notifications/useAttachmentNotifications";
 import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
@@ -29,6 +29,7 @@ import { terminalPaneTitle } from "../../lib/shellState";
 import { sessionView } from "../../lib/tauri";
 import type { AttachmentViewState, ResizeDirection, SessionSummary, SessionView, ShellStateSummary, ViewAction } from "../../lib/types";
 import { PaneActions } from "./PaneActions";
+import { paneEditShortcuts } from "./paneEditShortcuts";
 import { PanePicker, type PanePickerControl } from "./PanePicker";
 import { PaneTerminationDialog, type PaneTerminationControl } from "./PaneTerminationDialog";
 import { Icon } from "../ui/Icon";
@@ -929,14 +930,8 @@ export function SessionViewSurface({
     visibility: rect.visible && (!active_zoom || rect.terminal_id === active_zoom) ? "visible" as const : "hidden" as const,
   } : { inset: 0 };
 
+  const edit_keys = paneEditShortcuts(prefix_settings);
   function paneShortcut(action: string) {
-    if ((action === "terminal.select_all" || action === "terminal.copy_selection") && prefix_settings) {
-      const { platform, bindings } = prefix_settings;
-      const code = action === "terminal.select_all" ? "KeyA" : "KeyC";
-      const label = formatKeybinding(terminalEditBinding(code, platform), platform);
-      // An app command assigned to this key takes priority over pane-local editing.
-      return [...bindings.values()].some((binding) => formatKeybinding(binding, platform) === label) ? undefined : label;
-    }
     const direct = prefix_settings?.bindings.get(action);
     if (prefix_settings && direct) return formatKeybinding(direct, prefix_settings.platform);
     const shortcut = prefix_map.stroke && prefix_map.bindings.get(action);
@@ -959,7 +954,7 @@ export function SessionViewSurface({
     enabled: !!key && selected_key === key && pane_visible && input_enabled && !input_blocked && !takeover_id,
     renderer: output, resolve: paneRenderer,
     writable: input_ready && !focused_ended && !!lease?.owned && lease.request?.status !== "pending",
-    shortcut: paneShortcut, on_select_all: selectAllOutput, on_latest: showLatest,
+    shortcut: paneShortcut, edit_keys, on_select_all: selectAllOutput, on_latest: showLatest,
     on_split: can_split && layout_ready ? splitPane : undefined,
     on_paste_error: () => notifyActionFailure(message("terminal.paste_hint"), "terminal.paste_failed"),
   });
@@ -970,7 +965,7 @@ export function SessionViewSurface({
         ? { layout: view.layout, terminal_id, index: index + 1, count: ordered.length } : undefined}
       on_select={can_select ? () => open_picker.current() : undefined}
       on_switch_zoom={can_switch_zoom && picker_origin && input_enabled ? () => pane_picker.show(picker_origin) : undefined}
-      shortcut={paneShortcut}
+      shortcut={paneShortcut} edit_keys={edit_keys}
       on_previous={can_previous ? () => focus_previous.current() : undefined}
       shell_state={state} input_control={input_control}
       multiple={panes.length > 1} zoomed={!!active_zoom} zoom_hint={zoom_hint}

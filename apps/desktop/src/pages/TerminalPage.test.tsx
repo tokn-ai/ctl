@@ -41,6 +41,7 @@ import { COMPONENT_RESET_EVENT } from "../features/about/useComponentActionEvent
 import { useAttachmentNotifications } from "../features/notifications/useAttachmentNotifications";
 import { useManualReconnect } from "../features/attachment/ManualReconnect";
 import { initialAttachmentState } from "../features/attachment/attachmentState";
+import * as paneAttachments from "../features/attachment/useAttachment";
 import type { XtermRenderer } from "../features/terminal/XtermRenderer";
 import { sessionKey } from "../features/targets/targets";
 import { publishSessionView, registerAttachmentControl, requestSessionResizeControl } from "../features/attachment/componentActions";
@@ -3259,6 +3260,76 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.selectExisting).not.toHaveBeenCalled();
     expect(attachment.handleInput).not.toHaveBeenCalled();
     expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it.each(["Shift+F10", "right click"])("uses the focused split's footer folder in Focus Mode with %s", async (gesture) => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const { source } = newTabWorkspace();
+    const session = { ...source, terminal_id: "left", view_id: "split" };
+    Object.assign(attachment.state, { session, attachment_id: "primary" });
+    attachment.session_keys.add(sessionKey(session));
+    vi.spyOn(paneAttachments, "useAttachment").mockReturnValue({
+      ...attachment, connection_attempt: 1, has_cached_content: false, reconnectOnInteraction: vi.fn(),
+      state: {
+        ...initialAttachmentState(), session: { ...session, terminal_id: "right" }, phase: "attached", attachment_id: "sibling",
+        shell_state: {
+          shell_type: "zsh", cwd: "/work/Build files", cwd_display: "~/Build files",
+          running_command: null, prompt_phase: "at_prompt", tui_hint: "inline", revision: "1", observed_sequence: "0",
+        },
+      },
+    });
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    showSplitGrid(session, 160, "1");
+    const status = within(screen.getByLabelText("Workspace status"));
+    await user.click(status.getByRole("button", { name: "Enter Focus Mode" }));
+    fireEvent.focus(screen.getAllByText("Terminal renderer")[1]);
+    const folder = status.getByRole("button", { name: "Copy folder path" });
+    expect(folder.getAttribute("aria-description")).toBe("/work/Build files");
+    const connections = attachment.connect.mock.calls.length;
+    if (gesture === "Shift+F10") {
+      folder.focus();
+      await user.keyboard("{Shift>}{F10}{/Shift}");
+    } else {
+      fireEvent.contextMenu(folder);
+    }
+    const menu = within(screen.getByRole("menu"));
+    const review = menu.getByRole("menuitem", { name: "New shell in this folder…" });
+    const copy = menu.getByRole("menuitem", { name: "Copy folder path" });
+    expect(copy.getAttribute("aria-description")).toBe("/work/Build files");
+    expect(review.textContent).toContain("~/Build files");
+    expect(write).not.toHaveBeenCalled();
+    if (gesture === "Shift+F10") {
+      expect(document.activeElement).toBe(review);
+      await user.keyboard("{Enter}");
+      const dialog = within(screen.getByRole("dialog", { name: "New shell on Local" }));
+      expect(dialog.getByLabelText("Working directory")).toHaveProperty("value", "/work/Build files");
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(folder));
+      expect(write).not.toHaveBeenCalled();
+    } else {
+      await user.click(copy);
+      expect(write).toHaveBeenCalledExactlyOnceWith("/work/Build files");
+    }
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(status.getByRole("button", { name: "Exit Focus Mode" })).toBeTruthy();
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(attachment.connect).toHaveBeenCalledTimes(connections);
+    expect(attachment.handleInput).not.toHaveBeenCalled();
+    expect(attachment.detach).not.toHaveBeenCalled();
+  });
+
+  it.each([null, "/bad\npath"])("does not offer footer folder actions for an unusable path (%s)", async (cwd) => {
+    newTabWorkspace();
+    Object.assign(attachment.state.shell_state!, { cwd, cwd_display: "~/label" });
+    render(<TerminalPage />);
+    await screen.findByRole("tab", { name: "source on local", selected: true });
+    const status = within(screen.getByLabelText("Workspace status"));
+    fireEvent.contextMenu(status.getByTitle("~/label"));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(api.createSession).not.toHaveBeenCalled();
   });
 
   it("copies the live path instead of its saved value and lets the user retry a denied write", async () => {

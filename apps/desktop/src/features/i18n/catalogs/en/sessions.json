@@ -750,6 +750,7 @@
   "status.copy_failed": "Could not copy",
   "status.copy_folder": "Copy folder path",
   "status.copy_last_folder": "Copy last known folder path",
+  "status.folder_actions": "Folder actions",
   "status.folder_copied": "Folder path copied",
   "status.folder_copy_failed": "Could not copy folder path",
   "status.row_input": "Input",

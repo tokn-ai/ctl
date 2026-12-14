@@ -11,7 +11,8 @@ import { SearchLabel } from "../ui/SearchLabel";
 import { HostColorPicker } from "./HostColorPicker";
 import { HostDetailsCard } from "./HostDetailsCard";
 import type { MenuAction } from "../ui/ActionMenu";
-import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
+import { useActionMenu } from "../ui/useActionMenu";
+import { SidebarMenu } from "./SidebarMenu";
 
 interface Props {
   target: ConnectionTarget;
@@ -63,7 +64,7 @@ export function HostHeader({
   creating, on_toggle, on_color_change, on_new_shell, on_connect, on_disconnect, on_forward, on_settings,
 }: Props) {
   const { t, locale } = useLocale();
-  const menu = useSidebarMenu();
+  const menu = useActionMenu();
   const key = targetKey(target);
   const label = targetLabel(target, locale);
   const new_shell = t("new_shell.on_host", { host: label });

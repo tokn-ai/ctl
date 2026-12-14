@@ -12,7 +12,8 @@ import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { SearchLabel } from "../ui/SearchLabel";
 import { SessionIcon, sessionIconLabel } from "./SessionIcon";
 import { SessionTabMarkers, type SessionTabProps } from "./SessionTabMarkers";
-import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
+import { useActionMenu } from "../ui/useActionMenu";
+import { SidebarMenu } from "./SidebarMenu";
 import { useSessionRowFocus } from "./useSessionRowFocus";
 import { closeOnMiddleClick } from "../tabs/closeOnMiddleClick";
 import { matchesMenuShortcut } from "../ui/menuShortcut";
@@ -96,7 +97,7 @@ export function SessionRow({
   const row_button = useSessionRowFocus();
   const menu_label = t("sidebar.session_actions", { name: session.name });
   const busy = closing || disconnecting;
-  const menu = useSidebarMenu(busy);
+  const menu = useActionMenu(busy);
   const ended = sessionHasEnded(session);
   const { full_title, show_name, activity, directory } = sidebarTitle(session, shell_state, locale);
   const saved = session.status === "unknown" && (!attachment || attachment.phase === "idle");

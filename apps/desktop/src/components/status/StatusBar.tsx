@@ -2,8 +2,11 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import type { PaneStatus } from "../../features/terminal/useFocusedPane";
 import type { GridFitControl } from "../../features/terminal/useGridFit";
 import type { AttachmentViewState } from "../../lib/types";
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { createPortal } from "react-dom";
 import { targetLabel } from "../../features/targets/targets";
+import { ActionMenu, type MenuAction } from "../ui/ActionMenu";
+import { useActionMenu } from "../ui/useActionMenu";
 import { ControlPopover, type ControlPopoverHandle } from "../ui/ControlPopover";
 import { availableControl, tabThroughControls } from "../ui/controlFocus";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
@@ -14,24 +17,38 @@ import { createStatusGroups, type StatusField } from "./statusItems";
 import { useStatusCopy, type CopyResult } from "./useStatusCopy";
 import "./StatusBar.css";
 
-function StatusFolder({ folder, ref }: { folder: StatusField; ref: Ref<HTMLButtonElement> }) {
+interface StatusFolderProps {
+  folder: StatusField;
+  ref: Ref<HTMLButtonElement>;
+  actions?: readonly MenuAction[];
+}
+
+function StatusFolder({ folder, ref, actions }: StatusFolderProps) {
   const { t } = useLocale();
   const { copy, resultFor } = useStatusCopy();
+  const id = useId();
+  const menu = useActionMenu(!actions?.length);
   const label = <DirectoryLabel class_name="status-session-folder" directory={folder.value} />;
   if (!folder.raw) {
     return <span className="status-session-location"><Icon name="folder" size={15} />{label}</span>;
   }
   const result = resultFor(folder);
   const copied = result === "status.copied";
-  return (
+  const menu_label = t("status.folder_actions");
+  const hint = !menu.disabled && t("tabs.switcher_shortcut", { title: menu_label, shortcut: "Shift+F10" });
+  return <>
     <button ref={ref} type="button" className="status-session-location"
+      {...(!menu.disabled && menu.context_actions)}
       aria-label={folder.copy_label} aria-description={folder.raw}
-      title={`${folder.copy_label}\n${folder.raw}`}
+      aria-keyshortcuts={menu.disabled ? undefined : "Shift+F10"}
+      aria-controls={menu.trigger ? id : undefined}
+      aria-expanded={menu.trigger ? true : undefined}
+      title={[folder.copy_label, folder.raw, hint].filter(Boolean).join("\n")}
       onMouseDown={(event) => {
         // A pointer copy should leave typing in the focused terminal.
         if (event.button === 0) event.preventDefault();
       }}
-      onClick={() => void copy(folder)}>
+      onClick={() => { menu.dismiss(); void copy(folder); }}>
       {copied ? <Icon name="check" class_name="status-folder-copied" size={15} /> : <>
         <Icon name="folder" class_name="status-folder-icon" size={15} />
         <Icon name="copy" class_name="status-folder-copy" size={15} />
@@ -41,7 +58,11 @@ function StatusFolder({ folder, ref }: { folder: StatusField; ref: Ref<HTMLButto
         {result && t(result)}
       </span>
     </button>
-  );
+    {menu.trigger && actions && createPortal(
+      <ActionMenu id={id} label={menu_label} trigger={menu.trigger} actions={actions} on_close={menu.dismiss} />,
+      document.body,
+    )}
+  </>;
 }
 
 function FitButton({ fit }: { fit: GridFitControl }) {
@@ -77,6 +98,7 @@ interface StatusBarProps {
   details_ref?: Ref<ControlPopoverHandle>;
   on_resume?(): void;
   details_shortcut?: string;
+  folder_actions?: readonly MenuAction[];
   folder_copy_result?: CopyResult;
   grid_fit?: GridFitControl;
   children?: ReactNode;
@@ -87,7 +109,8 @@ interface StatusBarProps {
 }
 
 export function StatusBar({
-  state, session_state, secondary, focused_terminal_id, details_ref, details_shortcut, on_resume, children, folder_copy_result,
+  state, session_state, secondary, focused_terminal_id, details_ref, details_shortcut, on_resume, children,
+  folder_actions, folder_copy_result,
   show_terminal = true, context_label, focus_session_name, grid_fit, inert,
 }: StatusBarProps) {
   const { t, locale } = useLocale();
@@ -103,7 +126,12 @@ export function StatusBar({
   // can leave the document body focused, outside the footer's Escape handler.
   const lost_folder_focus = useRef(false);
   const trackFolder = useCallback((button: HTMLButtonElement | null) => {
-    if (button) return () => { lost_folder_focus.current = document.activeElement === button; };
+    if (!button) return;
+    return () => {
+      const menu_id = button.getAttribute("aria-controls");
+      lost_folder_focus.current = document.activeElement === button ||
+        !!(menu_id && document.getElementById(menu_id)?.contains(document.activeElement));
+    };
   }, []);
   useLayoutEffect(() => {
     if (!lost_folder_focus.current) return;
@@ -147,9 +175,10 @@ export function StatusBar({
             <SessionDetails host={host} name={state.session?.name} groups={groups} />
           </ControlPopover> : <span className="status-item">{context_label ?? t("status.tasks")}</span>}
           {focus_session_name && <bdi className="status-session-name" title={focus_session_name}>{focus_session_name}</bdi>}
+          {/* A changed path must dismiss its menu before a different action can run. */}
           {groups?.current_directory && (
-            <StatusFolder key={JSON.stringify([state.attachment_id, focused_terminal_id])} ref={trackFolder}
-              folder={groups.current_directory} />
+            <StatusFolder ref={trackFolder} folder={groups.current_directory} actions={folder_actions}
+              key={JSON.stringify([state.attachment_id, focused_terminal_id, groups.current_directory.raw, !!folder_actions?.length])} />
           )}
         </div>
         {groups?.current_size && (

@@ -960,9 +960,12 @@ Click **Read only** or choose **Take input** in the command palette. Focus
 returns to that pane immediately. Once control is granted, paste again.
 The app does not queue a blocked paste. To give up control, click the
 keyboard icon or choose **Release input**. These actions work in a live
-pane even after a neighboring process has exited. Click the focused pane’s folder in the footer to
-copy its full path and keep typing in the terminal. When only the display name
-is available, the folder is plain text. Routine metrics and repeated host labels are kept
+pane even after a neighboring process has exited. Click the focused pane’s
+folder in the footer to copy its full path and keep typing in the terminal.
+Right-click the folder or focus it and press **Shift+F10** to review a new
+shell in that directory, even in Focus Mode. The menu closes if the folder
+changes. When only the display name is available, the folder is plain text.
+Routine metrics and repeated host labels are kept
 out of the terminal and tab strip. The native window title is the only title bar.
 The current session’s **…** menu stays visible while you type in the terminal.
 Hover or focus any other session to reveal its menu. Right-click a row or

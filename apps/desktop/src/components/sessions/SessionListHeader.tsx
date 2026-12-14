@@ -2,7 +2,8 @@ import { type RefObject, useState } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { Icon } from "../ui/Icon";
 import type { MenuAction } from "../ui/ActionMenu";
-import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
+import { useActionMenu } from "../ui/useActionMenu";
+import { SidebarMenu } from "./SidebarMenu";
 
 export interface SessionListActions {
   creating: boolean;
@@ -37,7 +38,7 @@ export function SessionListHeader({
   reveal_label, on_reveal, active_name, offscreen, compact, filtering, on_compact,
 }: Props) {
   const { t } = useLocale();
-  const menu = useSidebarMenu();
+  const menu = useActionMenu();
   const search_label = t("sidebar.search");
   // Scrolling the row back into view must not remove a focused button.
   const [return_focused, setReturnFocused] = useState(false);

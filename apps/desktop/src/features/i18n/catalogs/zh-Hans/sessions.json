@@ -750,6 +750,7 @@
   "status.copy_failed": "复制失败",
   "status.copy_folder": "复制文件夹路径",
   "status.copy_last_folder": "复制上次所在目录的路径",
+  "status.folder_actions": "文件夹操作",
   "status.folder_copied": "已复制文件夹路径",
   "status.folder_copy_failed": "无法复制文件夹路径",
   "status.row_input": "输入",

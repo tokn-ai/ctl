@@ -188,6 +188,42 @@ it("resumes only on plain Escape from an available footer control", () => {
   expect(resume).toHaveBeenCalledOnce();
 });
 
+it.each(["folder", "pane", "actions"])("dismisses the open folder menu when the %s changes", async (change) => {
+  const { user, write, trigger, state, rerender } = setup();
+  const action = { title: "Review folder", run: vi.fn() };
+  rerender(<StatusBar state={state} folder_actions={[action]} />);
+  const button = screen.getByRole("button", { name: "Copy folder path" });
+  expect(button.getAttribute("aria-keyshortcuts")).toBe("Shift+F10");
+  button.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: action.title }));
+  const shell_state = change === "folder" ? { ...shell, cwd: "/other", cwd_display: "~/other" } : shell;
+  rerender(<StatusBar state={{ ...state, shell_state }} focused_terminal_id={change === "pane" ? "right" : undefined}
+    folder_actions={change === "actions" ? [] : [action]} />);
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(action.run).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("keeps single-click copy and returns to the folder when dismissing its context menu", async () => {
+  const { user, state, trigger, write, rerender } = setup();
+  const run = vi.fn();
+  rerender(<StatusBar state={state} folder_actions={[{ title: "Review folder", run }]} />);
+  const folder = screen.getByRole("button", { name: "Copy folder path" });
+  trigger.focus();
+  await user.click(folder);
+  expect(document.activeElement).toBe(trigger);
+  expect(write).toHaveBeenCalledExactlyOnceWith(shell.cwd);
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.contextMenu(folder);
+  expect(screen.getByRole("menu", { name: "Folder actions" }).id).toBe(folder.getAttribute("aria-controls"));
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(folder);
+  expect(run).not.toHaveBeenCalled();
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
 it("copies the full folder path from the status bar without moving focus or opening details", async () => {
   const { user, write, trigger } = setup();
   trigger.focus();

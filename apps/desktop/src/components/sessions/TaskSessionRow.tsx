@@ -5,7 +5,8 @@ import type { MenuAction } from "../ui/ActionMenu";
 import { TaskStateIcon } from "../tasks/TaskStateIcon";
 import { SearchLabel } from "../ui/SearchLabel";
 import { SessionTabMarkers, type SessionTabProps } from "./SessionTabMarkers";
-import { SidebarMenu, useSidebarMenu } from "./SidebarMenu";
+import { useActionMenu } from "../ui/useActionMenu";
+import { SidebarMenu } from "./SidebarMenu";
 import { useSessionRowFocus } from "./useSessionRowFocus";
 import { closeOnMiddleClick } from "../tabs/closeOnMiddleClick";
 
@@ -31,7 +32,7 @@ export function TaskSessionRow({
   const { t } = useLocale();
   const row_button = useSessionRowFocus();
   // The initial menu selection must be a tab action, never Stop task.
-  const menu = useSidebarMenu(tab_open ? !on_close_tab && !pin_action : !on_select);
+  const menu = useActionMenu(tab_open ? !on_close_tab && !pin_action : !on_select);
   const run = task.active_run;
   if (!run) return null;
   const { name } = task.definition;

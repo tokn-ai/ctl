@@ -115,6 +115,37 @@ function findCommand(
 }
 
 describe("terminal commands", () => {
+  it("opens the global import picker unless the user chose a specific host", () => {
+    const { context, actions } = setup();
+    const remote: ConnectionTarget = { kind: "ssh", host_id: "build", destination: "builder", unavailable: "Preferred method missing" };
+    const command = findCommand(buildTerminalCommands({
+      ...context, targets: [...context.targets, remote], connectableHostKeys: new Set(["host:build"]),
+    }, actions), COMMAND_IDS.addExistingSession);
+    expect(command.focusTerminalAfterRun).toBe(false);
+    for (const args of [{}, { target_key: "local" }, { target_key: "host:build" }]) {
+      expect(command.isEnabled?.(args)).toBe(true);
+      command.run(args);
+    }
+    expect(actions.showAddExistingSession.mock.calls).toEqual([[undefined], [{ kind: "local" }], [remote]]);
+  });
+
+  it.each(["missing", "unavailable", "restarting"] as const)("does not open another host for a %s import target", (reason) => {
+    const { context, actions } = setup();
+    const command = findCommand(buildTerminalCommands({
+      ...context, targets: [...context.targets, { kind: "ssh", host_id: "build", destination: "builder" }],
+      connectableHostKeys: new Set(reason === "unavailable" ? [] : ["host:build"]),
+      restartingDaemon: reason === "restarting",
+    }, actions), COMMAND_IDS.addExistingSession);
+    const args = { target_key: reason === "missing" ? "host:removed" : "host:build" };
+    expect(command.isEnabled?.(args)).toBe(false);
+    command.run(args);
+    if (reason === "restarting") {
+      command.run({ target_key: "local" });
+      command.run();
+    }
+    expect(actions.showAddExistingSession).not.toHaveBeenCalled();
+  });
+
   it("keeps session commands available without enabling input on an exited primary", () => {
     const { context, actions, sessions } = setup();
     const commands = buildTerminalCommands({ ...context, phase: "ended", sessionPhase: "attached" }, actions);

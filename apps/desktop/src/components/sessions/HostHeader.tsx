@@ -35,6 +35,7 @@ interface Props {
   on_toggle(): void;
   on_color_change(color: string | undefined): void;
   on_new_shell(target: ConnectionTarget): void;
+  on_add_existing(target: ConnectionTarget): void;
   on_connect(target: ConnectionTarget): void;
   on_disconnect?(target: ConnectionTarget): void;
   on_forward?(target: ConnectionTarget): void;
@@ -61,7 +62,7 @@ function hostTitle(target: ConnectionTarget, locale: Locale): string {
 export function HostHeader({
   target, host_name, name_offset, source_kind, connection, error, connectable, session_count, unseen_count,
   active_session, active_row, children_id, expanded, query, color, color_picker_disabled,
-  creating, on_toggle, on_color_change, on_new_shell, on_connect, on_disconnect, on_forward, on_settings,
+  creating, on_toggle, on_color_change, on_new_shell, on_add_existing, on_connect, on_disconnect, on_forward, on_settings,
 }: Props) {
   const { t, locale } = useLocale();
   const menu = useActionMenu();
@@ -87,18 +88,21 @@ export function HostHeader({
   function actions(): MenuAction[] {
     const busy = connection?.state === "connecting" || connection?.state === "disconnecting" ||
       connection?.operation?.state === "pending";
+    const cannot_connect = target.kind === "ssh" && (busy || !(connectable ?? !unavailable));
+    const items: MenuAction[] = [{
+      icon: "terminal", title: t("sidebar.add_existing"),
+      disabled: cannot_connect, run: () => on_add_existing(target),
+    }];
+    if (target.kind === "local") return items;
+
     const disconnect = on_disconnect && (connection?.state === "connected" ||
       connection?.state === "disconnecting" ||
       (connection?.state === "error" && connection.method_names.length > 0));
-    const items: MenuAction[] = [disconnect ? {
-      icon: "unplug", title: t("sidebar.disconnect"), label: t("sidebar.disconnect_host", { host: label }),
-      tooltip: t("sidebar.disconnect_host_hint"), detail: t("sidebar.disconnect_host_hint"),
-      disabled: busy, run: () => on_disconnect(target),
-    } : {
+    if (!disconnect) items.unshift({
       icon: "plug", title: t("ssh_flow.connect"), label: t("sidebar.connect_to", { host: label }),
       tooltip: t("sidebar.connect_to", { host: hostTitle(target, locale) }),
-      disabled: busy || !(connectable ?? !unavailable), run: () => on_connect(target),
-    }];
+      disabled: cannot_connect, run: () => on_connect(target),
+    });
     if (on_forward) items.push({
       icon: "ports", title: t("shell.port_forwarding"), label: t("sidebar.forwards_for", { host: label }),
       disabled: unavailable, run: () => on_forward(target),
@@ -106,6 +110,11 @@ export function HostHeader({
     if (on_settings) items.push({
       icon: "settings", title: t("host_settings.title"), label: t("sidebar.settings_for", { host: label }),
       run: () => on_settings(target),
+    });
+    if (disconnect) items.push({
+      icon: "unplug", title: t("sidebar.disconnect"), label: t("sidebar.disconnect_host", { host: label }),
+      tooltip: t("sidebar.disconnect_host_hint"), detail: t("sidebar.disconnect_host_hint"),
+      separator: true, disabled: busy, run: () => on_disconnect(target),
     });
     return items;
   }
@@ -156,14 +165,12 @@ export function HostHeader({
           ...trigger_props,
           "data-search-key": `host:${key}`,
           "aria-description": details_description,
-          ...(target.kind === "ssh" && {
-            "aria-keyshortcuts": "Shift+F10",
-            onContextMenu: menu.context_actions.onContextMenu,
-            onKeyDown(event: KeyboardEvent<HTMLElement>) {
-              trigger_props.onKeyDown(event);
-              menu.context_actions.onKeyDown(event);
-            },
-          }),
+          "aria-keyshortcuts": "Shift+F10",
+          onContextMenu: menu.context_actions.onContextMenu,
+          onKeyDown(event: KeyboardEvent<HTMLElement>) {
+            trigger_props.onKeyDown(event);
+            menu.context_actions.onKeyDown(event);
+          },
         };
         return can_expand ? (
           <button {...props} className="host-group-toggle" type="button"
@@ -204,9 +211,7 @@ export function HostHeader({
         >
           <Icon name="plus" size={16} />
         </button>
-        {target.kind === "ssh" && (
-          <SidebarMenu menu={menu} label={t("sidebar.host_actions", { host: label })} actions={actions} />
-        )}
+        <SidebarMenu menu={menu} label={t("sidebar.host_actions", { host: label })} actions={actions} />
       </div>
     </div>
   );

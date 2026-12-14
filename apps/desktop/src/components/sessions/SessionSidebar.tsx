@@ -75,7 +75,7 @@ interface SessionSidebarProps {
   onConnectHost(target: ConnectionTarget): void;
   onDisconnectHost?(target: ConnectionTarget): void;
   onPortForward?(target: ConnectionTarget): void;
-  onAddExisting(): void;
+  onAddExisting(target?: ConnectionTarget): void;
   onForget(session: SessionSummary): void;
   can_rename(key: string): boolean;
   on_rename(session: SessionSummary): void;
@@ -318,6 +318,7 @@ export function SessionSidebar({
               on_toggle={() => setHostsCollapsed([key], expanded)}
               on_color_change={(color) => on_host_color_change?.(host_id, color)}
               on_new_shell={onNewShell}
+              on_add_existing={onAddExisting}
               on_connect={onConnectHost}
               on_disconnect={onDisconnectHost}
               on_forward={onPortForward}

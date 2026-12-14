@@ -60,7 +60,7 @@ interface TerminalCommandActions {
   showAddHost(): void;
   showConnectHost(): void;
   showAddRoutedHost(): void;
-  showAddExistingSession(): void;
+  showAddExistingSession(target?: ConnectionTarget): void;
   forgetSession(session: SessionSummary): void;
   showNewShell(request: NewShellRequest): void;
   openShellTab(): void;
@@ -139,6 +139,13 @@ export function buildTerminalCommands(
     target?.kind === "ssh" && !daemonRestartInteractionBlocked &&
     (context.connectableHostKeys?.has(targetKey(target)) ?? !target.unavailable);
   const hasConnectableHost = context.targets.some(canConnectHost);
+  function importRequest(args: CommandArguments = {}) {
+    if (daemonRestartInteractionBlocked) return null;
+    if (args.target_key === undefined) return {};
+    const target = targetFor(args);
+    if (!target || (target.kind === "ssh" && !canConnectHost(target))) return null;
+    return { target };
+  }
   const sessionAvailable = (session: SessionSummary | null): session is SessionSummary =>
     session !== null && !daemonRestartInteractionBlocked && !sessionBusy(sessionKey(session));
   const terminateReason = (session: SessionSummary) =>
@@ -203,8 +210,12 @@ export function buildTerminalCommands(
       title: message("command.add_existing"),
       keywords: ["import", "discover", "known", "workspace"],
       enabled: !daemonRestartInteractionBlocked,
+      isEnabled: (args) => !!importRequest(args),
       focusTerminalAfterRun: false,
-      run: actions.showAddExistingSession,
+      run: (args) => {
+        const request = importRequest(args);
+        if (request) actions.showAddExistingSession(request.target);
+      },
     },
     {
       id: COMMAND_IDS.forgetSession,

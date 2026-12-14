@@ -831,6 +831,11 @@ tab puts the new tab at the end.
 The **…** beside Hosts opens session and host commands, including **Add existing
 session**, **Archived sessions**, **Add host**, and **Connect host**. Use the
 same menu to show the active session, refresh sessions, or toggle compact rows.
+If you already know the host, open **…** beside its name or right-click the
+heading and choose **Add existing session**. SSH hosts still verify the
+connection before listing sessions. **Back** lets you choose another host.
+Adding sessions keeps your current tab open and leaves the new entries in
+the sidebar until you choose one.
 Compact rows also show interactive tasks on a single line with their run
 state. Filtering or closing a task tab restores the full row.
 When multiple hosts have sessions, **Collapse all hosts** shows their headings

@@ -216,7 +216,7 @@ describe("SessionSidebar", () => {
       expect(screen.queryByRole("menu")).toBeNull();
       expect(props.onAddExisting).not.toHaveBeenCalled();
       await user.keyboard("{Enter}{Enter}");
-      expect(props.onAddExisting).toHaveBeenCalledOnce();
+      expect(props.onAddExisting).toHaveBeenCalledExactlyOnceWith();
       expect(screen.queryByRole("menu")).toBeNull();
     });
 
@@ -1553,6 +1553,44 @@ describe("SessionSidebar", () => {
     expect(props.onConnectHost).toHaveBeenCalledWith(remoteHost);
   });
 
+  it("offers only Add existing session on an empty local host, including from the keyboard", async () => {
+    const user = userEvent.setup();
+    const props = renderHostConnection(undefined, {
+      connectableHostKeys: new Set([targetKey(remoteHost)]), onPortForward: vi.fn(), onHostSettings: vi.fn(),
+    });
+    const actions = openHostActions("local");
+    expect(actions.getAllByRole("menuitem")).toEqual([actions.getByRole("menuitem", { name: "Add existing session" })]);
+    await user.keyboard("{Escape}");
+    const heading = screen.getByLabelText("Local");
+    act(() => heading.focus());
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Add existing session" }));
+    expect(props.onAddExisting).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(props.onAddExisting).toHaveBeenCalledExactlyOnceWith(session.target);
+    expect(document.activeElement).toBe(heading);
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+    expect(props.onNewShell).not.toHaveBeenCalled();
+  });
+
+  it("offers import before disconnect on a collapsed SSH host without changing its disclosure", async () => {
+    const user = userEvent.setup();
+    const props = renderHostConnection({ state: "connected", method_names: ["Direct"], message: null });
+    const host = screen.getByRole("button", { name: "Collapse Build machine" });
+    await user.click(host);
+    fireEvent.contextMenu(host);
+    const add = screen.getByRole("menuitem", { name: "Add existing session" });
+    expect(document.activeElement).toBe(add);
+    expect(props.onAddExisting).not.toHaveBeenCalled();
+    await user.click(add);
+    expect(props.onAddExisting).toHaveBeenCalledExactlyOnceWith(remoteHost);
+    expect(host.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(host);
+    expect(props.onDisconnectHost).not.toHaveBeenCalled();
+    expect(props.onConnectHost).not.toHaveBeenCalled();
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
   it("keeps New shell inline and puts SSH controls in a single keyboard-accessible menu", async () => {
     const user = userEvent.setup();
     const onPortForward = vi.fn();
@@ -1560,13 +1598,14 @@ describe("SessionSidebar", () => {
     const shell = screen.getByRole("button", { name: "New shell on Build machine" });
     const more = screen.getByRole("button", { name: "Host actions for Build machine" });
     expect(within(shell.closest<HTMLElement>(".host-group-actions")!).getAllByRole("button")).toEqual([shell, more]);
-    expect(screen.queryByRole("button", { name: /Host actions for local/i })).toBeNull();
     expect(more.getAttribute("aria-haspopup")).toBe("menu");
     expect(more.getAttribute("aria-expanded")).toBe("false");
     await user.click(more);
     const actions = within(screen.getByRole("menu", { name: "Host actions for Build machine" }));
     expect(more.getAttribute("aria-expanded")).toBe("true");
     expect(document.activeElement).toBe(actions.getByRole("menuitem", { name: "Connect to Build machine" }));
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(actions.getByRole("menuitem", { name: "Add existing session" }));
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(actions.getByRole("menuitem", { name: "Port forwarding for Build machine" }));
     await user.keyboard("{Enter}");
@@ -1751,6 +1790,7 @@ describe("SessionSidebar", () => {
     expect((screen.getByRole("button", { name: "New shell on Build machine" }) as HTMLButtonElement).disabled).toBe(true);
     const actions = openHostActions();
     expect(actions.getByRole("menuitem", { name: "Connect to Build machine" })).toHaveProperty("disabled", true);
+    expect(actions.getByRole("menuitem", { name: "Add existing session" })).toHaveProperty("disabled", true);
     expect(document.activeElement).toBe(actions.getByRole("menuitem", { name: "Host settings for Build machine" }));
     await user.keyboard("{Enter}");
     expect(onHostSettings).toHaveBeenCalledWith(target);
@@ -1981,7 +2021,7 @@ describe("SessionSidebar", () => {
     expect(props.onDisconnect).not.toHaveBeenCalled();
     expect(props.onRequestClose).not.toHaveBeenCalled();
     expect(within(screen.getByRole("region", { name: "local sessions" })).queryByRole("status")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Host actions for local/i })).toBeNull();
+    expect(openHostActions("local").queryByRole("menuitem", { name: /Disconnect host/ })).toBeNull();
   });
 
   it.each([
@@ -2006,11 +2046,24 @@ describe("SessionSidebar", () => {
       connectableHostKeys: new Set([targetKey(remoteHost)]),
     });
     expect(screen.getByRole("status", { name: `Host connection for Build machine: ${label}` }).textContent).toBe("Build machine");
-    const action = openHostActions().getByRole("menuitem", { name: actionLabel }) as HTMLButtonElement;
+    const actions = openHostActions();
+    const add = actions.getByRole("menuitem", { name: "Add existing session" });
+    expect(add).toHaveProperty("disabled", true);
+    await user.click(add);
+    expect(props.onAddExisting).not.toHaveBeenCalled();
+    const action = actions.getByRole("menuitem", { name: actionLabel }) as HTMLButtonElement;
     expect(action.disabled).toBe(true);
     await user.click(action);
     expect(props.onConnectHost).not.toHaveBeenCalled();
     expect(props.onDisconnectHost).not.toHaveBeenCalled();
+  });
+
+  it("blocks import during a pending operation even when the host still reports connected", () => {
+    renderHostConnection({
+      state: "connected", method_names: ["Direct"], message: null,
+      operation: { kind: "disconnect", state: "pending", method_name: "Direct", message: null },
+    });
+    expect(openHostActions().getByRole("menuitem", { name: "Add existing session" })).toHaveProperty("disabled", true);
   });
 
   it("can disconnect known connected methods when another method reports an error", async () => {
@@ -2099,6 +2152,7 @@ describe("SessionSidebar", () => {
     const actions = openHostActions();
     const connect = actions.getByRole("menuitem", { name: "Connect to Build machine" });
     expect(actions.getByRole("menuitem", { name: "Port forwarding for Build machine" })).toHaveProperty("disabled", connectable);
+    expect(actions.getByRole("menuitem", { name: "Add existing session" })).toHaveProperty("disabled", !connectable);
     expect(connect).toHaveProperty("disabled", !connectable);
     await user.click(connect);
     expect(props.onConnectHost).toHaveBeenCalledTimes(connectable ? 1 : 0);

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from "react";
 import {
   act,
   cleanup,
@@ -16,7 +17,7 @@ import type {
   WorkspaceHost,
 } from "../../lib/types";
 import { AddExistingSessionFlow } from "./AddExistingSessionFlow";
-import { probeSshHost } from "../../lib/tauri";
+import { cancelSshProbe, probeSshHost } from "../../lib/tauri";
 
 const list = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/tauri", async (original) => ({
@@ -26,6 +27,7 @@ vi.mock("../../lib/tauri", async (original) => ({
   cancelSshProbe: vi.fn().mockResolvedValue(undefined),
 }));
 const verify = vi.fn(async (target: ConnectionTarget) => target);
+const remoteInfo = { remote_id: "remote-environment", agent_version: "0.1.0" };
 const targets: ConnectionTarget[] = [
   { kind: "local" },
   { kind: "ssh", destination: "remote", host_id: "remote-id" },
@@ -48,19 +50,29 @@ function session(id: string): SessionSummary {
 beforeEach(() => {
   list.mockReset();
   verify.mockReset().mockImplementation(async (target: ConnectionTarget) => target);
-  vi.mocked(probeSshHost).mockReset().mockResolvedValue({ remote_id: "remote-environment", agent_version: "0.1.0" });
+  vi.mocked(probeSshHost).mockReset().mockResolvedValue(remoteInfo);
+  vi.mocked(cancelSshProbe).mockClear();
 });
 afterEach(cleanup);
 
-function renderFlow({ known = [], hosts }: { known?: SessionSummary[]; hosts?: WorkspaceHost[] } = {}) {
+function renderFlow({ known = [], hosts, initial_target, available = targets }: {
+  known?: SessionSummary[];
+  hosts?: WorkspaceHost[];
+  initial_target?: ConnectionTarget;
+  available?: ConnectionTarget[];
+} = {}) {
   const onAdd = vi.fn().mockResolvedValue(undefined);
   const onRetrySave = vi.fn().mockResolvedValue(undefined);
   const onClose = vi.fn();
-  const flow = (sessions: SessionSummary[]) => <AddExistingSessionFlow
-    targets={targets} hosts={hosts} known={sessions} onVerifyHost={verify}
+  const flow = (sessions: SessionSummary[], choices = available) => <AddExistingSessionFlow
+    initial_target={initial_target} targets={choices} hosts={hosts} known={sessions} onVerifyHost={verify}
     onAdd={onAdd} onRetrySave={onRetrySave} onClose={onClose} />;
-  const { rerender } = render(flow(known));
-  return { onAdd, onRetrySave, onClose, updateKnown: (sessions: SessionSummary[]) => rerender(flow(sessions)) };
+  const { rerender } = render(flow(known), { wrapper: StrictMode });
+  return {
+    onAdd, onRetrySave, onClose,
+    updateKnown: (sessions: SessionSummary[]) => rerender(flow(sessions)),
+    updateTargets: (choices: ConnectionTarget[]) => rerender(flow(known, choices)),
+  };
 }
 
 describe("explicit discovery", () => {
@@ -278,6 +290,29 @@ describe("explicit discovery", () => {
     expect(probeSshHost).not.toHaveBeenCalled();
   });
 
+  it("lists Local once on direct launch, with no implicit import or discovery on Back", async () => {
+    list.mockResolvedValue({ sessions: [{ ...session("build"), target: targets[0] }], shell_states: {} });
+    const { onAdd, onClose, updateTargets } = renderFlow({ initial_target: targets[0] });
+    expect(screen.queryByRole("combobox", { name: "Filter hosts" })).toBeNull();
+    await screen.findByRole("checkbox", { name: /build/, checked: false });
+    updateTargets([{ kind: "local" }, targets[1]]);
+    fireEvent.click(screen.getByRole("button", { name: "Previous step" }));
+    expect(screen.getByRole("option", { name: "local", selected: true })).toBeTruthy();
+    expect(list).toHaveBeenCalledExactlyOnceWith(targets[0]);
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("requires a new choice when a missing launch host returns", async () => {
+    const { updateTargets } = renderFlow({ initial_target: targets[1], available: [targets[0]] });
+    expect(screen.getByRole("alert").textContent).toContain("no longer available");
+    updateTargets(targets);
+    expect(screen.getByRole("option", { name: "remote" })).toBeTruthy();
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+  });
+
   it("does not enumerate an endpoint that fails identity verification", async () => {
     verify.mockRejectedValue(new Error("The remote environment changed."));
     renderFlow();
@@ -293,6 +328,40 @@ describe("explicit discovery", () => {
       { method_id: "office", name: "Office", target: { kind: "ssh", destination: "office" } },
     ],
   };
+
+  it("closes a direct SSH launch when method selection is cancelled", async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderFlow({ hosts: [host], initial_target: targets[1] });
+    expect(screen.getByRole("combobox", { name: "Filter connection methods" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("combobox", { name: "Filter hosts" })).toBeNull();
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("cancels a direct SSH probe and ignores a late success", async () => {
+    let finish!: (identity: typeof remoteInfo) => void;
+    vi.mocked(probeSshHost).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { onClose } = renderFlow({ initial_target: targets[1] });
+    await waitFor(() => expect(probeSshHost).toHaveBeenCalledOnce());
+    await userEvent.setup().keyboard("{Escape}");
+    expect(cancelSshProbe).toHaveBeenCalledExactlyOnceWith(vi.mocked(probeSshHost).mock.calls[0][1]);
+    await act(async () => finish(remoteInfo));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(verify).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("checks the selected host's identity before listing a direct SSH route", async () => {
+    const remote = { kind: "ssh", destination: "remote", host_id: host.host_id,
+      remote_info: { remote_id: "original", agent_version: "0.1.0" } } as const;
+    renderFlow({ hosts: [host], initial_target: remote, available: [targets[0], remote] });
+    fireEvent.click(screen.getByRole("option", { name: /Home/ }));
+    await screen.findByText(/different remote environment/);
+    expect(verify).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+  });
 
   it("clears the method filter independently and restores the original host query on Escape", async () => {
     const user = userEvent.setup();
@@ -319,18 +388,23 @@ describe("explicit discovery", () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  it("selects a method before discovery and retries the verified method directly", async () => {
+  it.each(["picker", "direct"])("requires method selection and verification before listing and retrying from %s", async (launch) => {
     list.mockRejectedValueOnce(new Error("Connection interrupted")).mockResolvedValue({ sessions: [], shell_states: {} });
+    let finish!: (target: ConnectionTarget) => void;
+    verify.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     const user = userEvent.setup();
-    renderFlow({ hosts: [host] });
-    await user.click(screen.getByRole("option", { name: "remote" }));
+    const { onClose } = renderFlow({ hosts: [host], initial_target: launch === "direct" ? targets[1] : undefined });
+    if (launch === "picker") await user.click(screen.getByRole("option", { name: "remote" }));
     expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Filter connection methods" }));
     expect(screen.getByRole("option", { name: /Office.*Preferred/, selected: true })).toBeTruthy();
     expect(probeSshHost).not.toHaveBeenCalled();
     expect(list).not.toHaveBeenCalled();
     await user.click(screen.getByRole("option", { name: /Home/ }));
+    await waitFor(() => expect(verify).toHaveBeenCalledOnce());
+    expect(list).not.toHaveBeenCalled();
+    const selected = { kind: "ssh", host_id: "remote-id", host_name: "Remote", method_id: "home", destination: "home" } as const;
+    await act(async () => finish(selected));
     await screen.findByText("Connection interrupted");
-    const selected = { kind: "ssh", host_id: "remote-id", host_name: "Remote", method_id: "home", destination: "home" };
     expect(list).toHaveBeenCalledExactlyOnceWith(selected);
     await user.click(screen.getByRole("option", { name: "Retry discovery" }));
     await screen.findByText(/No additional running sessions/);
@@ -338,6 +412,12 @@ describe("explicit discovery", () => {
     expect(vi.mocked(probeSshHost).mock.calls.map(([candidate]) => candidate)).toEqual([selected, selected]);
     expect(list).toHaveBeenCalledTimes(2);
     expect(host.preferred_method_id).toBe("office");
+    await user.click(screen.getByRole("button", { name: "Previous step" }));
+    expect(screen.getByRole("option", { name: "remote", selected: true })).toBeTruthy();
+    await user.keyboard("{Enter}{Escape}");
+    expect(screen.getByRole("option", { name: "remote", selected: true })).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledTimes(2);
   });
 
   it("returns to host selection when the method picker is cancelled without discovering sessions", async () => {

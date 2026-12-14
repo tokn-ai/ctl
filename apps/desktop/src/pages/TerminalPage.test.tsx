@@ -3870,6 +3870,58 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).not.toHaveBeenCalled();
   });
 
+  it("lists only local sessions from the Local menu and restores that control on Escape", async () => {
+    api.listSessions.mockResolvedValueOnce(discoveredSessions({ kind: "local" }));
+    render(<TerminalPage />);
+    const trigger = await screen.findByRole("button", { name: "Host actions for local" });
+    fireEvent.click(trigger);
+    expect(api.listSessions).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add existing session" }));
+    await screen.findByRole("checkbox", { name: /created-shell/ });
+    expect(screen.getByRole("dialog", { name: "Add existing session — local" })).toBeTruthy();
+    expect(api.listSessions).toHaveBeenCalledExactlyOnceWith({ kind: "local" });
+    fireEvent.keyDown(document.activeElement!, { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.updateWorkspace).not.toHaveBeenCalled();
+    expect(attachment.connect).not.toHaveBeenCalled();
+
+    // The global command must still start at the host chooser.
+    fireEvent.click(sidebarAction("Add existing session"));
+    expect(screen.getByRole("dialog", { name: "Add existing session — host" })).toBeTruthy();
+    expect(api.listSessions).toHaveBeenCalledOnce();
+  });
+
+  it("verifies the chosen SSH host before listing and adds the session without changing tabs", async () => {
+    const hosts = hostSnapshot();
+    hosts.document.hosts[1].remote_info = remoteInfo;
+    api.loadHosts.mockResolvedValue(hosts);
+    let verify!: (identity: typeof remoteInfo) => void;
+    api.probeSshHost.mockImplementationOnce(() => new Promise((resolve) => { verify = resolve; }));
+    api.listSessions.mockImplementationOnce(async (target: ConnectionTarget) => discoveredSessions(target));
+    render(<TerminalPage />);
+    const menu = await openHostActions("unused");
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Add existing session" }));
+    await waitFor(() => expect(api.probeSshHost).toHaveBeenCalledOnce());
+    expect(api.probeSshHost.mock.calls[0][0]).toMatchObject({ host_id: "unused-id", remote_info: remoteInfo });
+    expect(api.listSessions).not.toHaveBeenCalled();
+    await act(async () => verify(remoteInfo));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /test-runner/ }));
+    expect(api.listSessions).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      host_id: "unused-id", remote_info: remoteInfo,
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 session" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const saved = api.updateWorkspace.mock.lastCall![1] as WorkspaceDocument;
+    expect(saved.sessions).toContainEqual(expect.objectContaining({ host_id: "unused-id", session_id: "known-id" }));
+    expect(saved.active_tab).toMatchObject({ host_id: "test-id", session_id: "known-id" });
+    expect(saved.tabs).toHaveLength(1);
+    expect(attachment.connect).not.toHaveBeenCalled();
+    expect(api.createSession).not.toHaveBeenCalled();
+  });
+
   it("retries a failed batch save after the workspace already contains the imported sessions", async () => {
     api.listSessions.mockResolvedValue(discoveredSessions({ kind: "local" }));
     render(<TerminalPage />);

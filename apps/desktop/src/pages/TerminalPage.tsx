@@ -373,7 +373,7 @@ function TerminalWorkbench() {
   const deferTerminalFocus = useCallback(() => deferFocus(() => renderer?.focus()), [deferFocus, renderer]);
   const pane_prompt_open = pane_picker_origin !== null || pane_termination !== null;
   const quick_navigation_open = paletteOpen || recent_tabs_open || pane_prompt_open;
-  const [importOpen, setImportOpen] = useState(false);
+  const [session_import, setSessionImport] = useState<{ target?: ConnectionTarget } | null>(null);
   const [pending_rename, setPendingRename] = useState<SessionSummary | null>(null);
   const renaming_ref = useRef(false);
   const [hostFlow, publishHostFlow] = useState<HostFlow | null>(null);
@@ -1680,9 +1680,9 @@ function TerminalWorkbench() {
       },
       showAddHost: openAddHost,
       showAddRoutedHost: openAddHost,
-      showAddExistingSession: () => {
+      showAddExistingSession: (target) => {
         if (!paletteOpen) rememberQuickNavigationOrigin();
-        setImportOpen(true);
+        setSessionImport({ target });
       },
       forgetSession: (session) => requestSessionAction("remove", session),
       showNewShell: (request) => {
@@ -2164,7 +2164,7 @@ function TerminalWorkbench() {
     portForwardTarget !== null ||
     keybindingsOpen ||
     newShellOpen ||
-    importOpen ||
+    session_import !== null ||
     pending_rename !== null ||
     confirmation !== null ||
     hostFlow !== null ||
@@ -2681,8 +2681,8 @@ function TerminalWorkbench() {
                   onSelectTask={selectManagedTask}
                   onCloseTaskTab={canChangeWorkspaceTabs() ? closeTaskTab : undefined}
                   onStopTask={taskWorkspace.busy ? undefined : (task) => void taskWorkspace.action(task, "stop_task")}
-                  onAddExisting={() =>
-                    executeCommandById(COMMAND_IDS.addExistingSession)
+                  onAddExisting={(target) =>
+                    executeCommandById(COMMAND_IDS.addExistingSession, target ? { target_key: targetKey(target) } : undefined)
                   }
                   onAddHost={() => executeCommandById(COMMAND_IDS.addHost)}
                   onChooseHost={connectableTargets.length > 0
@@ -2987,8 +2987,9 @@ function TerminalWorkbench() {
               deferTerminalFocus();
             }}
           />
-        ) : importOpen ? (
+        ) : session_import ? (
           <AddExistingSessionFlow
+            initial_target={session_import.target}
             targets={connectionTargets}
             hosts={workspace.hosts}
             gateways={workspace.ssh_gateways}
@@ -3005,7 +3006,7 @@ function TerminalWorkbench() {
             }}
             onRetrySave={() => persistWorkspace(true)}
             onClose={() => {
-              setImportOpen(false);
+              setSessionImport(null);
               restoreQuickNavigationOrigin();
             }}
           />

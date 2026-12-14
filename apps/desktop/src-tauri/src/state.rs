@@ -1719,6 +1719,56 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn direct_exit_waits_for_detach_and_cancels_other_windows() {
+    use ctmux_client::{AttachmentController, AttachmentControllerOptions};
+    use ctmux_proto::{ClientMessage, ServerMessage, read_frame, write_frame};
+    let (client, mut peer, attached) = buffered_test_attachment().await;
+    let (controller, control, events) =
+      AttachmentController::new(client, &attached, AttachmentControllerOptions::default()).unwrap();
+    let actor = Arc::new(AttachmentActor::new(
+      "live".into(),
+      "main".into(),
+      ConnectionTargetDto::Local,
+      control,
+    ));
+    let state = AppState::default();
+    let pending = state.reserve_window("other", "pending").unwrap();
+    state.reserve_window("main", "live").unwrap();
+    state
+      .activate("main", "live", Arc::clone(&actor), None)
+      .unwrap();
+    let bridge = tokio::spawn(forward_attachment_events(
+      state.clone(),
+      actor,
+      events,
+      Channel::new(|_| Ok(())),
+      controller.run(),
+    ));
+
+    // Model the final native callback without a preceding close request.
+    let exiting = state.clone();
+    let quit = std::thread::spawn(move || exiting.detach_before_exit());
+    timeout(std::time::Duration::from_secs(2), async {
+      while read_frame::<_, ClientMessage>(&mut peer)
+        .await
+        .unwrap()
+        .unwrap()
+        != ClientMessage::Detach
+      {}
+      assert!(*pending.borrow());
+      assert!(state.reserve_window("new", "late").is_err());
+      assert!(!quit.is_finished());
+      write_frame(&mut peer, &ServerMessage::Detached)
+        .await
+        .unwrap();
+      bridge.await.unwrap();
+    })
+    .await
+    .unwrap();
+    quit.join().unwrap();
+  }
+
+  #[tokio::test]
   async fn reloading_detaches_the_old_transport_before_opening_a_replacement() {
     use ctmux_client::{AttachmentController, AttachmentControllerOptions};
     use ctmux_proto::{ClientMessage, ServerMessage, read_frame, write_frame};

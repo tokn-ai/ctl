@@ -373,6 +373,11 @@ Closing a tab, ending a session, or disconnecting its host removes the
 corresponding attachment from `attached_tabs`. A temporary connection loss
 preserves the last successful attachment for the next launch.
 
+On normal quit, the app waits up to five seconds for the daemon to confirm
+detachment so that a quick relaunch can reacquire control. After a crash or
+an interrupted detach, the daemon can reserve controls during its reconnect
+grace period. A new attachment respects those reservations.
+
 At startup, the app makes one attempt per previously attached open session
 using its exact ID. Background tabs keep their place without taking focus.
 Remote tabs wait for the initial host status check. The preferred method must

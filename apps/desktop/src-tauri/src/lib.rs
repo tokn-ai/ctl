@@ -95,7 +95,7 @@ fn quit_after_detaching() -> impl FnMut(&tauri::AppHandle, tauri::RunEvent) {
   let finished = Arc::new(AtomicBool::new(false));
   let mut draining = false;
   move |app, event| {
-    if let tauri::RunEvent::ExitRequested { api, code, .. } = event
+    if let tauri::RunEvent::ExitRequested { ref api, code, .. } = event
       && code != Some(tauri::RESTART_EXIT_CODE)
       && !finished.load(Ordering::Acquire)
     {
@@ -114,6 +114,11 @@ fn quit_after_detaching() -> impl FnMut(&tauri::AppHandle, tauri::RunEvent) {
         finished.store(true, Ordering::Release);
         app.exit(code.unwrap_or(0));
       });
+    } else if matches!(event, tauri::RunEvent::Exit) && !finished.load(Ordering::Acquire) {
+      // macOS Quit can go straight to Exit. A restart also bypasses the
+      // preventable path above. Returning now would close the transports
+      // before Detach and leave the old leases reserved for reconnection.
+      app.state::<state::AppState>().detach_before_exit();
     }
   }
 }

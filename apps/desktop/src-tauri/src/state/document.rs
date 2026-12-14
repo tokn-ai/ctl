@@ -132,6 +132,12 @@ impl AppState {
     }
   }
 
+  /// Called on the native event loop's last callback, when it can no longer
+  /// defer exit. Each window's existing detach deadline still applies.
+  pub(crate) fn detach_before_exit(&self) {
+    tauri::async_runtime::block_on(self.retire_all_attachment_windows());
+  }
+
   pub(crate) fn retire_all_attachment_windows(&self) -> impl Future<Output = ()> + use<> {
     let documents = {
       let mut registry = self.registry.lock().unwrap();

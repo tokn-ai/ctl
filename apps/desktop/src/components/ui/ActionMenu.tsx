@@ -1,10 +1,10 @@
-import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
+import { Fragment, useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
 import { shortcutHint } from "../../features/commands/keybindings";
 import { registerMenuTrigger } from "../../features/commands/commandFocus";
 import { Icon, type IconName } from "./Icon";
 import { DirectoryLabel } from "./DirectoryLabel";
 import { matchesMenuShortcut, type MenuShortcut } from "./menuShortcut";
-import { availableControl, focusActionByKey } from "./controlFocus";
+import { availableControl, focusActionByKey, isPageKey } from "./controlFocus";
 import { guardButtonPress, suppressKeyRepeats } from "./keyRelease";
 import "./controlPopover.css";
 import "./ActionMenu.css";
@@ -85,9 +85,22 @@ function placeMenu(element: HTMLElement, rect: DOMRect, align: "start" | "end", 
 /** Keep menus on screen, including actions for the last visible row. */
 export function ActionMenu({ id, label, class_name, trigger, anchor, point, align = "start", initial_focus = "first", on_close, actions, children }: ActionMenuProps) {
   const menu = useRef<HTMLDivElement>(null);
-  function activate(action: MenuAction) {
+  const closeOutside = useCallback((event: Event) => {
+    if (!(event.target instanceof Node) || menu.current?.contains(event.target)) return;
+    // Let the dropdown's own click handler toggle it closed.
+    if (id && trigger.contains(event.target)) return;
+    on_close();
+  }, [id, trigger, on_close]);
+
+  const closeAndRestoreFocus = useCallback(() => {
+    // Returning focus fires focusin before React unmounts the menu.
+    document.removeEventListener("focusin", closeOutside);
     on_close();
     trigger.focus({ preventScroll: true });
+  }, [closeOutside, on_close, trigger]);
+
+  function activate(action: MenuAction) {
+    closeAndRestoreFocus();
     action.run();
   }
 
@@ -104,20 +117,12 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, point, alig
     const items = enabledItems(element);
     const item = initial_focus === "menu" ? null : items[initial_focus === "last" ? items.length - 1 : 0];
 
-    const closeOutside = (event: Event) => {
-      if (!(event.target instanceof Node) || element.contains(event.target)) return;
-      // Let the dropdown's own click handler toggle it closed.
-      if (id && trigger.contains(event.target)) return;
-      on_close();
-    };
     const dismissAndRestoreFocus = () => {
       // A layout change or global shortcut dismisses the menu without
       // clicking an item. Restore its origin without scrolling the page.
       if (element.contains(document.activeElement) && availableTrigger(trigger)) {
-        document.removeEventListener("focusin", closeOutside);
-        trigger.focus({ preventScroll: true });
-      }
-      on_close();
+        closeAndRestoreFocus();
+      } else on_close();
     };
     const closeOnScroll = (event: Event) => {
       if (!(event.target instanceof Node) || !event.target.contains(trigger)) return;
@@ -142,7 +147,7 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, point, alig
       document.removeEventListener("scroll", closeOnScroll, true);
       window.removeEventListener("resize", dismissAndRestoreFocus);
     };
-  }, [trigger, anchor, point?.x, point?.y, align, initial_focus, id, on_close]);
+  }, [trigger, anchor, point?.x, point?.y, align, initial_focus, closeOutside, closeAndRestoreFocus, on_close]);
 
   useLayoutEffect(() => {
     if (!availableTrigger(trigger)) return on_close();
@@ -171,12 +176,11 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, point, alig
           if (event.key === "Escape") suppressKeyRepeats(event);
           if (event.key === "Escape" || event.shiftKey) event.preventDefault();
           event.stopPropagation();
-          on_close();
-          trigger.focus({ preventScroll: true });
-        } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+          closeAndRestoreFocus();
+        } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) || isPageKey(event)) {
           event.preventDefault();
           event.stopPropagation();
-          focusActionByKey(enabledItems(event.currentTarget), event.key);
+          focusActionByKey(event.currentTarget, enabledItems(event.currentTarget), event.key);
         } else {
           const action = actions?.find((item) => !item.disabled && matchesMenuShortcut(event, item.shortcut));
           if (!action) return;

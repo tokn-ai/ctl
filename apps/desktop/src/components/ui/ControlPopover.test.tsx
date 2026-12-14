@@ -8,6 +8,32 @@ import { ControlPopover, type ControlPopoverHandle } from "./ControlPopover";
 afterEach(cleanup);
 
 describe("control popover", () => {
+  it("pages inside an open command group and leaves other popovers alone", async () => {
+    const user = userEvent.setup();
+    const execute = vi.fn();
+    render(<>
+      <ControlPopover label="Actions" arrow_navigation close_on_select>
+        <button>First</button><button disabled>Disabled</button><button onClick={execute}>Last</button>
+      </ControlPopover>
+      <ControlPopover label="Settings"><input /></ControlPopover>
+    </>);
+    const trigger = screen.getByRole("button", { name: "Actions" });
+    expect(fireEvent.keyDown(trigger, { key: "PageDown" })).toBe(true);
+    await user.click(trigger);
+    await user.keyboard("{PageDown}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Last" }));
+    await user.keyboard("{PageUp}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "First" }));
+    expect(execute).not.toHaveBeenCalled();
+    await user.keyboard("{PageDown}{Enter}");
+    expect(execute).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const field = screen.getByRole("textbox");
+    field.focus();
+    expect(fireEvent.keyDown(field, { key: "PageDown" })).toBe(true);
+    expect(document.activeElement).toBe(field);
+  });
+
   it("releases held buttons on blur and lets a fresh press through after a missed keyup", () => {
     render(<ControlPopover label="Pane" close_on_select><button>Copy</button></ControlPopover>);
     const trigger = screen.getByRole("button", { name: "Pane" });

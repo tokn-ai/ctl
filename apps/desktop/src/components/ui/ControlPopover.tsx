@@ -1,6 +1,6 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Icon } from "./Icon";
-import { availableControl, focusActionByKey, tabThroughControls } from "./controlFocus";
+import { availableControl, focusActionByKey, isPageKey, tabThroughControls } from "./controlFocus";
 import { guardButtonPress, suppressKeyRepeats } from "./keyRelease";
 import "./controlPopover.css";
 
@@ -25,7 +25,7 @@ interface Props {
 
 function moveToAction(group: HTMLElement, key: string) {
   const items = [...group.querySelectorAll("button")].filter(availableControl);
-  if (items.length) focusActionByKey(items, key);
+  if (items.length) focusActionByKey(group, items, key);
   else group.focus({ preventScroll: true });
 }
 
@@ -88,7 +88,8 @@ export function ControlPopover({
         event.stopPropagation();
         closeAndResume();
       } else if (arrow_navigation && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
-          (event.key === "ArrowDown" || event.key === "ArrowUp" || (open && (event.key === "Home" || event.key === "End")))) {
+          (event.key === "ArrowDown" || event.key === "ArrowUp" ||
+            (open && (event.key === "Home" || event.key === "End" || isPageKey(event))))) {
         event.preventDefault();
         event.stopPropagation();
         if (group.current) moveToAction(group.current, event.key);

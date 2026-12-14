@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionMenu } from "./ActionMenu";
 
@@ -33,8 +34,75 @@ describe("action menu", () => {
     expect(menu.style.left).toContain(`clamp(8px, ${left}px,`);
     expect(menu.style.top).toContain(`clamp(8px, ${top}px,`);
     fireEvent.keyDown(screen.getByRole("menuitem"), { key: "Escape" });
-    expect(close).toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("pages by the rendered height to an available action and keeps Enter on the visible row", async () => {
+    const user = userEvent.setup();
+    const run = vi.fn();
+    const close = vi.fn();
+    const trigger = render(<button />).getByRole("button");
+    render(<ActionMenu label="Session" trigger={trigger} on_close={close} actions={[
+      { title: "Rename", run: vi.fn() },
+      { title: "New shell here", detail: "Last known folder", run: vi.fn() },
+      { title: "Copy path", run },
+      { title: "Reconnect", disabled: true, run: vi.fn() },
+      { title: "Close tab", run: vi.fn() },
+      { title: "Terminate", danger: true, run: vi.fn() },
+    ]} />);
+    const menu = screen.getByRole("menu");
+    const rows = screen.getAllByRole("menuitem");
+    menu.getBoundingClientRect = () => new DOMRect(10, 20, 180, 120);
+    rows.forEach((row, i) => {
+      const top = [0, 30, 85, 115, 145, 197][i];
+      row.getBoundingClientRect = () => new DOMRect(10, 20 + top - menu.scrollTop, 180, i === 1 ? 55 : 30);
+    });
+    expect(document.activeElement).toBe(rows[0]);
+    await user.keyboard("{PageDown}");
+    expect(document.activeElement).toBe(rows[2]);
+    expect(menu.scrollTop).toBe(85);
+    await user.keyboard("{PageDown}{PageDown}");
+    expect(document.activeElement).toBe(rows[5]);
+    await user.keyboard("{PageUp}");
+    expect(document.activeElement).toBe(rows[2]);
+    await user.keyboard("{PageUp}{PageUp}");
+    expect(document.activeElement).toBe(rows[0]);
+    expect(menu.scrollTop).toBe(0);
+    expect(close).not.toHaveBeenCalled();
+    await user.keyboard("{PageDown}{Enter}");
+    expect(run).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("pages from a pointer-opened menu without letting modified keys change the target", () => {
+    const trigger = render(<button />).getByRole("button");
+    render(<ActionMenu label="Pane" trigger={trigger} initial_focus="menu" on_close={vi.fn()} actions={[
+      { title: "Copy", disabled: true, run: vi.fn() },
+      { title: "Paste", run: vi.fn() },
+      { title: "Select all", run: vi.fn() },
+      { title: "Split", run: vi.fn() },
+    ]} />);
+    const menu = screen.getByRole("menu");
+    menu.getBoundingClientRect = () => new DOMRect(10, 20, 200, 100);
+    const rows = screen.getAllByRole("menuitem");
+    rows.forEach((row, i) => {
+      row.getBoundingClientRect = () => new DOMRect(10, 20 + i * 30 - menu.scrollTop, 200, 30);
+    });
+    expect(document.activeElement).toBe(menu);
+    for (const modifier of ["altKey", "ctrlKey", "metaKey", "shiftKey", "isComposing"]) {
+      expect(fireEvent.keyDown(menu, { key: "PageDown", [modifier]: true })).toBe(true);
+    }
+    expect(document.activeElement).toBe(menu);
+    expect(fireEvent.keyDown(menu, { key: "PageDown" })).toBe(false);
+    expect(document.activeElement).toBe(rows[2]);
+    expect(menu.scrollTop).toBe(0);
+    expect(fireEvent.keyDown(rows[2], { key: "PageDown" })).toBe(false);
+    expect(document.activeElement).toBe(rows[3]);
+    menu.focus();
+    expect(fireEvent.keyDown(menu, { key: "PageUp" })).toBe(false);
+    expect(document.activeElement).toBe(rows[1]);
   });
 
   it("refits a growing menu above the pointer without moving keyboard focus", () => {
@@ -136,6 +204,7 @@ describe("action menu", () => {
     expect(copy).not.toHaveBeenCalled();
     expect(fireEvent.keyDown(second, { key: "r" })).toBe(false);
     expect(rename).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(trigger);
   });
 });

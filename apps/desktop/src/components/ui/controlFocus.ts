@@ -48,9 +48,57 @@ export function availableControl(element: HTMLElement) {
   return !element.matches(':disabled, [type="hidden"]') && !element.closest("[hidden], [inert]");
 }
 
-export function focusActionByKey(items: HTMLButtonElement[], key: string) {
+export function isPageKey(event: ReactKeyboardEvent) {
+  return (event.key === "PageUp" || event.key === "PageDown") &&
+    !event.defaultPrevented && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey &&
+    !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229;
+}
+
+/** Page by rendered distance. Rows may wrap, and disabled rows or separators
+ * can put the nearest available control more than a page away. */
+export function pageControl(
+  list: HTMLElement, rows: HTMLElement[], current: HTMLElement, key: "PageUp" | "PageDown",
+  { box, start, bounds }: { box: DOMRect; start: number; bounds: DOMRect },
+) {
+  const index = rows.indexOf(current);
+  if (index < 0) return;
+  const step = key === "PageDown" ? 1 : -1;
+  let target = current;
+  let rect = box;
+  for (let i = index + step; rows[i]; i += step) {
+    const candidate = rows[i].getBoundingClientRect();
+    if (target !== current && Math.abs(candidate.top - box.top) > bounds.bottom - start) break;
+    target = rows[i];
+    rect = candidate;
+  }
+  // Preserve the original position unless it would clip the destination.
+  const position = Math.max(start, Math.min(box.top, bounds.bottom - rect.height));
+  list.scrollTop = Math.max(0, list.scrollTop + rect.top - position);
+  return target;
+}
+
+export function focusActionByKey(group: HTMLElement, items: HTMLButtonElement[], key: string) {
   if (!items.length) return;
   const current = items.indexOf(document.activeElement as HTMLButtonElement);
+  if (key === "PageUp" || key === "PageDown") {
+    const bounds = group.getBoundingClientRect();
+    if (current < 0) {
+      // Pointer-opened menus initially focus the group. Start at the far
+      // edge of the visible actions before scrolling to another page.
+      const ordered = key === "PageDown" ? [...items].reverse() : items;
+      const visible = ordered.find((item) => {
+        const box = item.getBoundingClientRect();
+        return box.top >= bounds.top && box.bottom <= bounds.bottom;
+      });
+      (visible ?? ordered[ordered.length - 1]).focus();
+      return;
+    }
+    const origin = items[current];
+    pageControl(group, items, origin, key, {
+      box: origin.getBoundingClientRect(), bounds, start: bounds.top,
+    })?.focus({ preventScroll: true });
+    return;
+  }
   const last = items.length - 1;
   const next = key === "Home" ? 0 : key === "End" ? last
     : key === "ArrowUp" ? (current <= 0 ? last : current - 1)

@@ -932,8 +932,10 @@ You can switch tabs without a late reply pulling you back. If the check
 fails, the output stays available and you can try **Close** again.
 In a split session, the **Pane actions** icon shows the whole layout with
 the focused pane filled in, even while zoomed. Hover to see its number.
-Use Up and Down in the menu to move between available actions or Home and
-End to jump to either end. In **Pane actions**, **Session details**,
+In **Pane actions** and the sidebar, tab, and terminal menus, use Up and Down
+to move between available actions. **Page Up** and **Page Down** move focus
+one page at a time. **Home** and **End** jump to either end.
+In **Pane actions**, **Session details**,
 **Terminal statistics**, and **Layout**, click the same button again or press
 **Escape** to close a popover opened by mouse and resume typing. A
 keyboard-opened popover returns focus to its button on **Escape**.

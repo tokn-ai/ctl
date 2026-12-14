@@ -14,7 +14,8 @@ export interface PaneTarget {
 /** Explicit targets come from UI selection; omission uses the active context. */
 export interface CommandArguments {
   session_key?: string;
-  pane?: PaneTarget;
+  /** The same pane may have a different process by the time a shortcut runs. */
+  pane?: PaneTarget & { ended: boolean };
   acquire_resize_control?: boolean;
   tab_key?: string;
   target_key?: string;

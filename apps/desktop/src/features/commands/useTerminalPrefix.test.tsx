@@ -7,7 +7,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); });
 const action = vi.fn();
 const input = vi.fn();
 function Fixture({ enabled = true, context = "one", prefix = "Ctrl+B", repeat_context = context }: { enabled?: boolean; context?: string; prefix?: string; repeat_context?: string }) {
-  const state = useTerminalPrefix({ enabled, context, repeat_context, keymap: resolvePrefix({ schema_version: 1, overrides: [], prefix: { key: prefix, bindings: [] } }, new Map(), "macos"), on_action: action, on_input: input });
+  const state = useTerminalPrefix({ enabled, context, repeat_context, keymap: resolvePrefix({ schema_version: 1, overrides: [], prefix: { key: prefix, bindings: [] } }, new Map(), "macos"), on_action: (id) => action(id), on_input: input });
   return <div onKeyDownCapture={state.onKeyDown}><div className="terminal-container"><textarea aria-label="terminal" /></div><input aria-label="dialog" /><output>{state.mode ?? "idle"}</output></div>;
 }
 function key(key: string, code = key, ctrlKey = false, target = screen.getByLabelText("terminal")) {

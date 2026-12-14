@@ -1,15 +1,13 @@
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
-import { useCommandEnvironment } from "../../features/commands/CommandContext";
+import { usePaneNewTab } from "../../features/commands/usePaneNewTab";
 import { detectShortcutPlatform } from "../../features/commands/keybindings";
 import type { PaneTarget } from "../../features/commands/types";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { ActionMenu, type MenuAction } from "../ui/ActionMenu";
 import type { PaneEditShortcuts } from "./paneEditShortcuts";
-
-const noCommands = () => () => {};
 
 type Anchor = PaneTarget & {
   renderer: XtermRenderer;
@@ -137,10 +135,7 @@ function TerminalContextMenu({ anchor, options, close, paste }: {
 }) {
   const { t } = useLocale();
   const { renderer, input, session_key, view_id, terminal_id } = anchor;
-  const dispatcher = useCommandEnvironment()?.dispatcher;
-  const pane = { session_key, view_id, terminal_id };
-  const directory = useSyncExternalStore(dispatcher?.subscribe ?? noCommands,
-    () => dispatcher?.enabledCommand(COMMAND_IDS.newTab, { pane })?.detail);
+  const new_tab = usePaneNewTab({ session_key, view_id, terminal_id, ended: options.ended });
   const { shortcut, edit_keys, on_latest, on_select_all, on_split, writable } = options;
   const can_copy = useSyncExternalStore(renderer.subscribeSelection, renderer.canCopySelection);
   const host = useRef<HTMLDivElement>(null);
@@ -174,11 +169,11 @@ function TerminalContextMenu({ anchor, options, close, paste }: {
     { title: t("pane.split_below_button"), icon: "split_below",
       shortcut_label: shortcut("pane.split_below"), run: () => on_split("vertical") },
   );
-  if (directory && dispatcher) actions.push({
+  if (new_tab) actions.push({
     title: t(options.ended ? "new_shell.in_last_folder" : "tabs.new_tab_here"),
-    icon: "plus", directory, separator: !on_split,
+    icon: "plus", directory: new_tab.directory, separator: !on_split,
     shortcut_label: shortcut(COMMAND_IDS.newTab),
-    run: () => { dispatcher.execute(COMMAND_IDS.newTab, { pane }); },
+    run: new_tab.run,
   });
   // Enter must never default to Paste when Copy is unavailable.
   return createPortal(<div ref={host} onKeyDown={edit_keys?.onKeyDown}>

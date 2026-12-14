@@ -41,6 +41,7 @@ export function TerminalPrefixHints({ mode, keymap: { label, bindings }, multipl
   const quick_actions = new Set(navigation_only && multiple
     ? [quick_navigation, "pane.select", "pane.previous"]
     : ["pane.split_right", "pane.split_below", multiple ? quick_navigation : "tab.new_shell_here"]);
+  if (exited) quick_actions.add("tab.new_shell_here");
   const shortcuts = PREFIX_ACTIONS.map((action) => {
     const { id } = action;
     const stroke = bindings.get(id);
@@ -53,6 +54,7 @@ export function TerminalPrefixHints({ mode, keymap: { label, bindings }, multipl
     }
     const text = id === "pane.split_right" ? t("pane.split_right_button")
       : id === "pane.split_below" ? t("pane.split_below_button")
+      : exited && id === "tab.new_shell_here" ? t("new_shell.in_last_folder")
       : prefixActionTitle(action, locale);
     return <Hint key={id} stroke={stroke} label={text} />;
   });

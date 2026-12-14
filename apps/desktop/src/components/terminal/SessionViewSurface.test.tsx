@@ -503,7 +503,7 @@ describe("terminal context menu", () => {
   ] as const)("offers only the %s split's own folder once the command catches up with focus", async (mode, label, other) => {
     const dispatcher = new CommandDispatcher();
     const run = vi.fn();
-    const pane = { session_key: sessionKey(session), view_id: split.view_id, terminal_id: "b" };
+    const pane = { session_key: sessionKey(session), view_id: split.view_id, terminal_id: "b", ended: mode === "retained" };
     function command(terminal_id: string, detail: string): AppCommand {
       return {
         id: COMMAND_IDS.newTab, category: "Terminal", title: "New Tab", detail, enabled: true, run,
@@ -1402,6 +1402,54 @@ describe("local pane selection", () => {
     expect(mocks.zoom).not.toHaveBeenCalled();
     expect(mocks.reconnect).not.toHaveBeenCalled();
     expect(mocks.detach).not.toHaveBeenCalled();
+  });
+
+  it.each(["R", null])("respects the retained split's folder and New Tab binding (%s)", async (key) => {
+    mocks.request.mockResolvedValue(split);
+    mocks.attachment_state = { ...initialAttachmentState(), session: { ...session, terminal_id: "b" }, phase: "ended" };
+    const dispatcher = new CommandDispatcher();
+    const run = vi.fn();
+    const command = { id: COMMAND_IDS.newTab, category: "Terminal", title: "New Tab", enabled: true, run };
+    const actions = { ...props(), on_dismiss: vi.fn() };
+    render(<CommandProvider value={{ dispatcher, keybinding: () => undefined }}>
+      <SessionViewSurface {...actions} prefix_settings={{ platform: "other", bindings: new Map(),
+        document: { schema_version: 1, overrides: [], prefix: { key: "Ctrl+B", bindings: [
+          { command_id: COMMAND_IDS.newTab, key },
+        ] } } }} />
+    </CommandProvider>);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const second = screen.getAllByLabelText("Terminal input")[1];
+    act(() => second.focus());
+    const prefix = () => fireEvent.keyDown(second, { key: "b", code: "KeyB", ctrlKey: true });
+    const review = () => screen.queryByText("New shell in last folder…");
+    const press = () => fireEvent.keyDown(second, { key: "r", code: "KeyR" });
+    prefix();
+    expect(review()).toBeNull();
+    press();
+    expect(run).not.toHaveBeenCalled();
+    act(() => dispatcher.update([{ ...command, detail: "~/build" }], true, vi.fn()));
+    prefix();
+    if (key) expect(review()?.querySelector("kbd")?.textContent).toBe(key);
+    else expect(review()).toBeNull();
+    fireEvent.keyDown(second, { key: "c", code: "KeyC" });
+    expect(run).not.toHaveBeenCalled();
+    prefix();
+    fireEvent.keyDown(second, { key: "?", code: "Slash", shiftKey: true });
+    if (key) expect(review()?.querySelector("kbd")?.textContent).toBe(key);
+    else expect(review()).toBeNull();
+    press();
+    if (key) expect(run).toHaveBeenCalledExactlyOnceWith({ pane: {
+      session_key: sessionKey(session), view_id: split.view_id, terminal_id: "b", ended: true,
+    } });
+    else expect(run).not.toHaveBeenCalled();
+    prefix();
+    act(() => dispatcher.update([], true, vi.fn()));
+    expect(review()).toBeNull();
+    press();
+    expect(run).toHaveBeenCalledTimes(key ? 1 : 0);
+    expect(actions.onInput).not.toHaveBeenCalled();
+    expect(mocks.input).not.toHaveBeenCalled();
+    expect(actions.on_dismiss).not.toHaveBeenCalled();
   });
 
   it.each(["primary", "secondary"])("navigates both ways across an exited %s pane without changing the shared layout", async (ended) => {

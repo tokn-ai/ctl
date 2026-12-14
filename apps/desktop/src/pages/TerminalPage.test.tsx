@@ -198,7 +198,7 @@ vi.mock("../components/terminal/TerminalSurface", async () => {
   }: ComponentProps<typeof import("../components/terminal/TerminalSurface").TerminalSurface>) => {
     terminalSurface.on_input = onInput;
     terminalSurface.on_ready = onReady;
-    return <div data-fitted-size={fitted_size}>Terminal renderer
+    return <div className="terminal-container" data-fitted-size={fitted_size}>Terminal renderer
       {hasSession && !ended_message && ["error", "disconnected", "retry_wait", "reconnecting"].includes(phase) ? <SessionConnectionBanner
         state={{ session: connection_state?.session ?? null, error_code: connection_state?.error_code ?? null, phase, message: reconnect_error ?? null }}
         on_reconnect={() => { void on_reconnect?.(); }} reconnect_available={reconnect_available} interaction_enabled={interaction_enabled} retry_paused={retry_paused} /> : null}
@@ -5692,7 +5692,7 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.reconnect).not.toHaveBeenCalled();
   });
 
-  it.each(["context menu", "button", "shortcut"])("reviews a retained pane's own folder before starting a fresh shell in a separate tab (%s)", async (trigger) => {
+  it.each(["context menu", "button", "shortcut", "prefix"])("reviews a retained pane's own folder before starting a fresh shell in a separate tab (%s)", async (trigger) => {
     const { saved } = newTabWorkspace();
     saved.document.sessions[1].last_known_cwd = "/old";
     Object.assign(attachment.state, { phase: "ended", message: "Process exited" });
@@ -5707,10 +5707,20 @@ describe("workspace-backed terminal page", () => {
     } else if (trigger === "button") {
       const strip = within(screen.getByRole("navigation", { name: "Workspace tabs" }));
       fireEvent.click(strip.getByRole("button", { name }));
+    } else if (trigger === "prefix") {
+      const terminal = screen.getByText("Terminal renderer");
+      expect(fireEvent.keyDown(terminal, { key: "b", code: "KeyB", ctrlKey: true })).toBe(false);
+      expect(screen.getByText(name).querySelector("kbd")?.textContent).toBe("C");
+      expect(fireEvent.keyDown(terminal, { key: "c", code: "KeyC" })).toBe(false);
     } else nativeCommand(COMMAND_IDS.newTab);
     const dialog = within(screen.getByRole("dialog", { name: "New shell on Local" }));
     const directory = dialog.getByLabelText("Working directory");
     expect(directory).toHaveProperty("value", "/source");
+    if (trigger === "prefix") {
+      expect(fireEvent.keyDown(directory, { key: "c", code: "KeyC", repeat: true })).toBe(false);
+      fireEvent.keyUp(directory, { key: "c", code: "KeyC" });
+      expect(fireEvent.keyDown(directory, { key: "c", code: "KeyC" })).toBe(true);
+    }
     expect(api.createSession).not.toHaveBeenCalled();
     expect(attachment.connect).toHaveBeenCalledTimes(connections);
     expect(attachment.reconnect).not.toHaveBeenCalled();

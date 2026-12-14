@@ -708,10 +708,11 @@ describe("terminal commands", () => {
     expect(macos.actions.openShellTab).toHaveBeenCalledOnce();
   });
 
-  it("rechecks the menu's session, view and split before opening a tab", () => {
+  it("rechecks the session, view, split and exit state before opening a tab", () => {
     const { context, actions } = setup();
     const [session_key, other] = context.tab_order;
-    const pane = { session_key, view_id: "grid", terminal_id: "right" };
+    const pane = { session_key, view_id: "grid", terminal_id: "right", ended: false };
+    const retained = { ...pane, ended: true };
     const dispatcher = new CommandDispatcher();
     const id = COMMAND_IDS.newTab;
     function update(patch: Partial<typeof context>) {
@@ -719,6 +720,7 @@ describe("terminal commands", () => {
     }
     update({});
     expect(dispatcher.enabledCommand(id, { pane })?.detail).toBe("/work/ctmux");
+    expect(dispatcher.execute(id, { pane: retained })).toBe(false);
     for (const patch of [
       { focusedPane: null }, { focusedPane: { ...pane, terminal_id: "left" } },
       { focusedPane: { ...pane, view_id: "other" } }, { focusedPane: { ...pane, session_key: other } },
@@ -738,7 +740,8 @@ describe("terminal commands", () => {
       tabLaunchSource: { kind: "folder", origin: "ended", display: "~/last", host: "Local", session_key },
       sessionDirectory: () => "/last", phase: "ended",
     });
-    expect(dispatcher.execute(id, { pane })).toBe(true);
+    expect(dispatcher.execute(id, { pane })).toBe(false);
+    expect(dispatcher.execute(id, { pane: retained })).toBe(true);
     expect(actions.showNewShell).toHaveBeenCalledExactlyOnceWith({
       target: { kind: "local" }, directory: "/last", after_tab_key: session_key,
     });

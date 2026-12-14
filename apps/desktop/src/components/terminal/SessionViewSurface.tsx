@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 import { useAttachment } from "../../features/attachment/useAttachment";
 import { resizeControlHint, useResizeControl } from "../../features/attachment/useResizeControl";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
+import { usePaneNewTab } from "../../features/commands/usePaneNewTab";
 import { keybindingText } from "../../features/commands/keybindings";
 import { resizeSessionPane, setSessionViewZoom, subscribeSessionViews } from "../../features/attachment/componentActions";
 import { useAttachmentNotifications } from "../../features/notifications/useAttachmentNotifications";
@@ -36,7 +37,7 @@ import { Icon } from "../ui/Icon";
 import { focusMovedFrom } from "../ui/controlFocus";
 import { TerminalSurface } from "./TerminalSurface";
 import { useTerminalContextMenu } from "./TerminalContextMenu";
-import { guardButtonPress } from "../ui/keyRelease";
+import { guardButtonPress, suppressKeyRepeats } from "../ui/keyRelease";
 import { TerminalFind } from "./TerminalFind";
 import { PaneOverlays } from "./PaneOverlays";
 import { observePaneClicks, observePaneClipping, observePaneResize, revealPaneOutput } from "./paneViewport";
@@ -868,19 +869,34 @@ export function SessionViewSurface({
       prefix_map.bindings.delete(id);
     }
   }
-  if (focused_ended) prefix_map.bindings.delete("tab.new_shell_here");
+  // An exited shell can still have a folder even without a layout. The same
+  // command as the pane menu checks ownership and opens a review dialog.
+  const review_tab = usePaneNewTab(focused_ended && report_pane && !input_blocked &&
+    prefix_map.stroke && prefix_map.bindings.has(COMMAND_IDS.newTab)
+    ? { session_key: key, view_id: current_view?.view_id, terminal_id: focused, ended: true }
+    : undefined);
+  if (focused_ended && !review_tab) prefix_map.bindings.delete(COMMAND_IDS.newTab);
+  if (review_tab && !current_view) {
+    for (const id of prefix_map.bindings.keys()) {
+      if (id !== COMMAND_IDS.newTab) prefix_map.bindings.delete(id);
+    }
+  }
   if (!requestTermination) prefix_map.bindings.delete("pane.terminate");
   const prefix = useTerminalPrefix({
-    enabled: input_enabled && shortcuts_enabled && Boolean(current_view) && (!focused_ended || can_navigate),
-    context: `${key}:${focused ?? ""}`,
-    repeat_context: key,
+    enabled: input_enabled && shortcuts_enabled && (!!review_tab || !!current_view && (!focused_ended || can_navigate)),
+    context: JSON.stringify([focused, focused_ended]),
+    repeat_context: JSON.stringify([key, current_view?.view_id]),
     keymap: prefix_map,
     on_input: (data) => {
       if (focused_ended) return;
       if (focused === primary_id) handlePrimaryInput(data);
       else if (focused) pane_inputs.current.get(paneKey(key, focused))?.(data);
     },
-    on_action: (action) => {
+    on_action: (action, event) => {
+      if (action === COMMAND_IDS.newTab) {
+        suppressKeyRepeats(event);
+        if (focused_ended) return review_tab?.run();
+      }
       if (!focused || !current_view) return;
       if (action === "pane.select") return open_picker.current();
       if (action === "pane.previous") return focus_previous.current();

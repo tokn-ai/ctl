@@ -8,7 +8,7 @@ interface Options {
   context: string;
   repeat_context?: string;
   keymap: ReturnType<typeof resolvePrefix>;
-  on_action(action: string): void;
+  on_action(action: string, event: KeyboardEvent): void;
   on_input(data: Uint8Array): void;
 }
 
@@ -68,7 +68,7 @@ export function useTerminalPrefix({ enabled, context, repeat_context = context, 
     repeat_action.current = action ?? null;
     repeat_until.current = repeatable(action) ? Date.now() + 500 : 0;
     if (action === "pane.move") setMode("move");
-    else if (action) on_action(action);
+    else if (action) on_action(action, event);
   }
   return { mode, onKeyDown, cancel };
 }

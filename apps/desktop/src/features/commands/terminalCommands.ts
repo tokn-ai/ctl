@@ -3,7 +3,7 @@ import type {
   ConnectionTarget,
   SessionSummary,
 } from "../../lib/types";
-import { localizeCommand, type AppCommand, type CommandArguments, type LocalizedCommand, type ShortcutPlatform } from "./types";
+import { localizeCommand, type AppCommand, type CommandArguments, type LocalizedCommand, type PaneTarget, type ShortcutPlatform } from "./types";
 import { formatter, message, translate, type Locale, type MessageValues } from "../i18n/messages";
 import { sessionKey, targetKey, targetLabel } from "../targets/targets";
 import { sessionHasEnded, terminationBlockReason } from "../sessions/sessionObservation";
@@ -36,7 +36,7 @@ interface TerminalCommandContext {
   closingTabKeys: ReadonlySet<string>;
   terminalReady: boolean;
   tabLaunchSource: TabLaunchSource | null;
-  focusedPane?: CommandArguments["pane"] | null;
+  focusedPane?: PaneTarget | null;
   sessionDirectory?(session: SessionSummary): string | undefined;
   daemonRestartConfirmationPending: boolean;
   restartingDaemon: boolean;
@@ -210,7 +210,8 @@ export function buildTerminalCommands(
     const focused = context.focusedPane;
     if (!focused || pane.session_key !== context.activeSessionKey || pane.session_key !== focused.session_key ||
         pane.view_id !== focused.view_id || pane.terminal_id !== focused.terminal_id) return false;
-    return open_directly || (!!tab_dialog && source?.kind === "folder" && source.origin === "ended");
+    // A review action must never start a replacement shell immediately.
+    return pane.ended ? !!tab_dialog && source?.kind === "folder" && source.origin === "ended" : open_directly;
   }
   const daemonRestartDisabledReason = context.restartingDaemon
     ? t("command.already_restarting")

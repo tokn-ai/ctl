@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use ctmux_ipc::{FrameCount, FrameStatistics, request_frame_statistics};
 use ctmux_proto::{
   ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, MAX_FRAME_SIZE, PROTOCOL_VERSION,
@@ -9,11 +11,10 @@ use ctmux_proto::{
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::fs;
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
+use support::TestDirectory;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 use tokio::time::{Instant, sleep, timeout};
@@ -48,38 +49,25 @@ type Counts = BTreeMap<String, FrameCount>;
 
 struct Daemon {
   child: Child,
-  directory: PathBuf,
+  _directory: TestDirectory,
   socket: PathBuf,
 }
 
 impl Daemon {
   async fn start() -> TestResult<Self> {
-    let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    fs::create_dir_all(parent)?;
-    let directory = parent.join(format!(
-      "t-{}",
-      &uuid::Uuid::new_v4().simple().to_string()[..8]
-    ));
-    fs::DirBuilder::new().mode(0o700).create(&directory)?;
-    let socket = directory.join("s");
-    let child = match Command::new(env!("CARGO_BIN_EXE_ctmuxd"))
+    let directory = TestDirectory::new();
+    let socket = directory.path.join("s");
+    let child = Command::new(env!("CARGO_BIN_EXE_ctmuxd"))
       .args(["--startup-idle-seconds", "30", "--socket"])
       .arg(&socket)
-      .env("CTL_DATA_DIR", &directory)
+      .env("CTL_DATA_DIR", &directory.path)
       .env("CTL_LOG_LEVEL", "error")
       .stdin(Stdio::null())
       .stdout(Stdio::null())
-      .spawn()
-    {
-      Ok(child) => child,
-      Err(error) => {
-        fs::remove_dir_all(&directory)?;
-        return Err(error.into());
-      }
-    };
+      .spawn()?;
     let mut daemon = Self {
       child,
-      directory,
+      _directory: directory,
       socket,
     };
     let deadline = Instant::now() + TEST_TIMEOUT;
@@ -100,7 +88,6 @@ impl Drop for Daemon {
   fn drop(&mut self) {
     let _ = self.child.kill();
     let _ = self.child.wait();
-    let _ = fs::remove_dir_all(&self.directory);
   }
 }
 

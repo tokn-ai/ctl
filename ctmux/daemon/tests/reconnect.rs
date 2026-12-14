@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use ctmux_ipc::{control_socket_path, request_local_daemon_restart};
 use ctmux_proto::{
   ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, ErrorCode, LeaseKind, LeaseStatus,
@@ -12,6 +14,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
+use support::TestDirectory;
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, MutexGuard};
 use tokio::time::{Instant, sleep, timeout};
@@ -3290,27 +3293,6 @@ async fn wait_for_geometry_change(
   }
 }
 
-struct TestDirectory {
-  path: std::path::PathBuf,
-}
-
-impl TestDirectory {
-  fn new() -> Self {
-    Self {
-      path: std::path::PathBuf::from("/tmp").join(format!(
-        "ctmux-t-{}",
-        &Uuid::new_v4().simple().to_string()[..8]
-      )),
-    }
-  }
-}
-
-impl Drop for TestDirectory {
-  fn drop(&mut self) {
-    let _ignored = std::fs::remove_dir_all(&self.path);
-  }
-}
-
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
   haystack
     .windows(needle.len())
@@ -3476,11 +3458,8 @@ async fn assert_renamed_snapshot(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pane_promotion_preserves_both_shells_when_view_updates_precede_the_reply() -> TestResult {
   let _guard = pty_test_lock().await;
-  let directory = TestDirectory {
-    path: Path::new(env!("CARGO_TARGET_TMPDIR"))
-      .join(format!("pm-{}", &Uuid::new_v4().simple().to_string()[..8])),
-  };
-  let socket = directory.path.join("d");
+  let directory = TestDirectory::new();
+  let socket = directory.path.join("ctmux.sock");
   let control_path = control_socket_path(&socket)?;
   let daemon = spawn_daemon(&socket, 64 * 1024, 4 * 1024);
 

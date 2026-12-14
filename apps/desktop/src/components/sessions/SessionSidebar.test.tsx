@@ -2649,6 +2649,8 @@ describe("SessionSidebar", () => {
       list.scrollTop += 30;
       fireEvent.scroll(list);
       expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(row);
+      expect(list.scrollTop).toBe(250);
     });
 
     it("dismisses a menu when its row becomes busy or is hidden", () => {

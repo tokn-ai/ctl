@@ -224,6 +224,22 @@ it("keeps single-click copy and returns to the folder when dismissing its contex
   expect(write).toHaveBeenCalledTimes(1);
 });
 
+it("keeps Escape available when a window resize closes the footer menu", async () => {
+  const { user, state, write, rerender } = setup();
+  const resume = vi.fn();
+  const run = vi.fn();
+  rerender(<StatusBar state={state} on_resume={resume} folder_actions={[{ title: "Review folder", run }]} />);
+  const folder = screen.getByRole("button", { name: "Copy folder path" });
+  fireEvent.contextMenu(folder);
+  fireEvent.resize(window);
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(folder);
+  await user.keyboard("{Escape}");
+  expect(resume).toHaveBeenCalledOnce();
+  expect(run).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+});
+
 it("copies the full folder path from the status bar without moving focus or opening details", async () => {
   const { user, write, trigger } = setup();
   trigger.focus();

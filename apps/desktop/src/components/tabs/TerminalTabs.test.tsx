@@ -444,6 +444,19 @@ describe("WorkspaceTabs session actions", () => {
     return { remote, execute_command };
   }
 
+  it("returns to the same background tab when a resize dismisses its menu", () => {
+    const { execute_command } = renderTabs();
+    const tab = screen.getByRole("tab", { name: "shell on Builder" });
+    tab.focus();
+    fireEvent.keyDown(tab, { key: "F10", shiftKey: true });
+    expect(screen.getByRole("menu").contains(document.activeElement)).toBe(true);
+    fireEvent.resize(window);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(tab);
+    expect(tab.getAttribute("aria-selected")).toBe("false");
+    expect(execute_command).not.toHaveBeenCalled();
+  });
+
   it("uses the target tab's eligibility when disabling rename", () => {
     const can_rename = vi.fn(() => false);
     const { remote, execute_command } = renderTabs(can_rename);

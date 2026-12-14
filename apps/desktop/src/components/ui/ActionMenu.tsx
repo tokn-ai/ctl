@@ -42,6 +42,10 @@ function enabledItems(menu: HTMLElement) {
     .filter(availableControl);
 }
 
+function availableTrigger(trigger: HTMLElement) {
+  return trigger.isConnected && availableControl(trigger) && trigger.getAttribute("aria-disabled") !== "true";
+}
+
 function placeMenu(element: HTMLElement, rect: DOMRect, align: "start" | "end") {
   const width = element.offsetWidth;
   const height = element.offsetHeight;
@@ -92,30 +96,38 @@ export function ActionMenu({ id, label, class_name, trigger, anchor, align = "st
       if (id && trigger.contains(event.target)) return;
       on_close();
     };
+    const closeOnLayoutChange = () => {
+      // The menu has no next pointer or keyboard target on resize or scroll.
+      // Leave the viewport where the user moved it.
+      if (element.contains(document.activeElement) && availableTrigger(trigger)) {
+        document.removeEventListener("focusin", closeOutside);
+        trigger.focus({ preventScroll: true });
+      }
+      on_close();
+    };
     const closeOnScroll = (event: Event) => {
       if (!(event.target instanceof Node) || !event.target.contains(trigger)) return;
       // The scroll that revealed a row may arrive after its menu opens.
       // Dismiss only when the menu no longer lines up with that row.
       const current = owner.getBoundingClientRect();
       if (current.top !== rect.top || current.left !== rect.left ||
-        current.bottom !== rect.bottom || current.right !== rect.right) on_close();
+        current.bottom !== rect.bottom || current.right !== rect.right) closeOnLayoutChange();
     };
     document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("focusin", closeOutside);
     document.addEventListener("scroll", closeOnScroll, true);
-    window.addEventListener("resize", on_close);
+    window.addEventListener("resize", closeOnLayoutChange);
     return () => {
       unregister();
       document.removeEventListener("pointerdown", closeOutside);
       document.removeEventListener("focusin", closeOutside);
       document.removeEventListener("scroll", closeOnScroll, true);
-      window.removeEventListener("resize", on_close);
+      window.removeEventListener("resize", closeOnLayoutChange);
     };
   }, [trigger, anchor, align, initial_focus, id, on_close]);
 
   useLayoutEffect(() => {
-    if (!trigger.isConnected || trigger.matches(':disabled, [aria-disabled="true"]') ||
-      trigger.closest("[hidden], [inert]")) return on_close();
+    if (!availableTrigger(trigger)) return on_close();
     const element = menu.current!;
     const focused = document.activeElement;
     // A live update can remove or disable the focused action. Keep shortcuts

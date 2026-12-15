@@ -9,6 +9,7 @@ import { initialAttachmentState } from "../../features/attachment/attachmentStat
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { reorderTab, type TabPlacement } from "../../features/tabs/tabState";
 import { sessionKey } from "../../features/targets/targets";
+import { TabActivityContext, TabActivityStore } from "../../features/terminal/TabActivityContext";
 import { hostIdColor } from "../../features/workspace/hostColor";
 import { workspaceTabKey } from "../../features/workspace/workspaceModel";
 import { TerminalTabs } from "./TerminalTabs";
@@ -379,6 +380,106 @@ describe("TerminalTabs", () => {
     page.rerender(tabs(false));
     expect(background.title).not.toContain("Pane zoomed");
     expect(background.querySelector(".terminal-tab-zoom")).toBeNull();
+  });
+
+  it("graphs htop CPU samples in the shell icon slot without replacing a layout or zoom icon", () => {
+    const store = new TabActivityStore();
+    const pane = Symbol();
+    const tabs = [session("single"), session("split"), session("zoomed")];
+    const [single, split, zoomed] = tabs.map(sessionKey);
+    const layout: ViewLayout = { kind: "split", axis: "vertical", children: [
+      { kind: "terminal", terminal_id: "a" }, { kind: "terminal", terminal_id: "b" },
+    ] };
+    for (const key of [single, split, zoomed]) store.update(key, pane, { kind: "htop", samples: [50] });
+    render(<TabActivityContext value={store}>
+      <TerminalTabs tabs={tabs} attachment_states={new Map()} shellStates={new Map()}
+        session_layouts={new Map([[split, layout]])} zoomed_session_keys={new Set([zoomed])}
+        activeSessionKey={single} on_browse={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()} />
+    </TabActivityContext>);
+    const tab = screen.getByRole("tab", { name: "single on local" });
+    expect(tab.querySelector('[data-tab-activity="htop"] polyline')?.getAttribute("points")).toBe("1,8 15,8");
+    expect(tab.title).toContain("htop CPU usage 50%");
+    expect(screen.getByRole("img", { name: "2-pane session layout" })).toBeTruthy();
+    expect(document.querySelector(".terminal-tab-zoom")).toBeTruthy();
+    expect(document.querySelectorAll('[data-tab-activity="htop"]')).toHaveLength(1);
+    act(() => store.update(single, pane, { kind: "htop", samples: [50, 0, 100] }));
+    expect(tab.querySelector("polyline")?.getAttribute("points")).toBe("1,8 8,14 15,2");
+    expect(tab.getAttribute("aria-description")).toContain("htop CPU usage 100%");
+    expect(tab.parentElement?.hasAttribute("data-unseen-output")).toBe(false);
+    act(() => store.update(single, pane, null));
+    expect(tab.querySelector(".tab-icon")).toBeTruthy();
+  });
+
+  it("distinguishes an active build, an indeterminate task, and separate unread output", () => {
+    const store = new TabActivityStore();
+    const pane = Symbol();
+    const build = session("build");
+    const key = sessionKey(build);
+    store.update(key, pane, { kind: "cargo", percent: 0 });
+    store.update("task", pane, { kind: "codex" });
+    render(<TabActivityContext value={store}>
+      <TerminalTabs tabs={[build]} attachment_states={new Map()} shellStates={new Map()}
+        extra_tabs={[{ tab_key: "task", title: "Assistant", host: "local", status: "running" }]}
+        pinned_tab_keys={[key]} unseen_output_keys={new Set(["task"])}
+        activeSessionKey={key} on_browse={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()} />
+    </TabActivityContext>);
+    const tab = screen.getByRole("tab", { name: "build on local", selected: true });
+    const ring = tab.querySelector('[data-tab-activity="cargo"]')!;
+    expect(tab.querySelector(".terminal-tab-pin")).toBeTruthy();
+    expect(ring.getAttribute("data-percent")).toBe("0");
+    expect(ring.hasAttribute("aria-hidden")).toBe(true);
+    expect(tab.parentElement?.hasAttribute("data-unseen-output")).toBe(false);
+    act(() => store.update(key, pane, { kind: "cargo", percent: 65 }));
+    expect(ring.querySelector("[stroke-dasharray]")?.getAttribute("stroke-dasharray")).toBe("65 100");
+    expect(tab.getAttribute("aria-description")).toContain("Cargo build 65%");
+    act(() => store.update(key, pane, { kind: "cargo", percent: null }));
+    expect(ring.hasAttribute("data-percent")).toBe(false);
+    expect(tab.title).toContain("Cargo building");
+    const task = screen.getByRole("tab", { name: "Assistant on local" });
+    expect(task.querySelector(".task-state-icon.running")).toBeTruthy();
+    expect(task.getAttribute("aria-description")).toContain("Codex working · Unseen output");
+    expect(task.querySelector('[data-tab-activity="codex"] circle[fill="currentColor"]')).toBeTruthy();
+    act(() => store.update("task", pane, null));
+    expect(task.querySelector(".tab-progress")).toBeNull();
+    expect(task.parentElement?.hasAttribute("data-unseen-output")).toBe(true);
+  });
+
+  it("replaces the spinner with the current Codex prompt even on the selected tab", () => {
+    const store = new TabActivityStore();
+    const pane = Symbol();
+    const shell = session("assistant");
+    const key = sessionKey(shell);
+    store.update(key, pane, { kind: "codex" });
+    store.update("task", pane, { kind: "attention", reason: "approval" });
+    render(<TabActivityContext value={store}>
+      <TerminalTabs tabs={[shell]} attachment_states={new Map()} shellStates={new Map()}
+        extra_tabs={[{ tab_key: "task", title: "Task", host: "local", status: "running" }]}
+        unseen_output_keys={new Set(["task"])} activeSessionKey={key}
+        on_browse={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()} />
+    </TabActivityContext>);
+    const selected = screen.getByRole("tab", { name: "assistant on local", selected: true });
+    expect(selected.querySelector(".tab-progress")).toBeTruthy();
+    for (const [reason, label] of [
+      ["question", "Codex has a question"],
+      ["approval", "Codex needs approval"],
+      ["other", "Codex needs your attention"],
+    ] as const) {
+      act(() => store.update(key, pane, { kind: "attention", reason }));
+      const marker = selected.querySelector('[data-tab-activity="attention"]');
+      expect(marker?.getAttribute("data-reason")).toBe(reason);
+      expect(selected.querySelector(".tab-progress")).toBeNull();
+      expect(selected.parentElement?.hasAttribute("data-unseen-output")).toBe(false);
+      expect(selected.getAttribute("aria-description")).toContain(label);
+      expect(selected.title).toContain(label);
+    }
+    act(() => store.update(key, pane, { kind: "codex" }));
+    expect(selected.querySelector(".tab-attention")).toBeNull();
+    expect(selected.title).toContain("Codex working");
+
+    const task = screen.getByRole("tab", { name: "Task on local" });
+    expect(task.getAttribute("aria-description")).toContain("Codex needs approval · Unseen output");
+    expect(task.querySelectorAll(".tab-attention circle")).toHaveLength(1);
+    expect(task.parentElement?.hasAttribute("data-marker")).toBe(true);
   });
 
   it("uses shell icons for single sessions and layout icons for split sessions", () => {

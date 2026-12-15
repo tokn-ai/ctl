@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { PaneUpdate } from "../../features/terminal/TabActivityContext";
 import { act, cleanup, fireEvent, render as renderView, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ComponentProps } from "react";
@@ -26,7 +27,7 @@ import { publishLayoutOwnerChange, publishPaneResizeResult, publishSessionView, 
 const mocks = vi.hoisted(() => ({
   request: vi.fn(), zoom: vi.fn(), resize: vi.fn(), divider: vi.fn(), mount: vi.fn(), unmount: vi.fn(),
   connect: vi.fn(), reconnect: vi.fn(), detach: vi.fn(), input: vi.fn(), toggle_input: vi.fn(),
-  observe_output: vi.fn<(callback?: () => void) => void>(), attachment_state: null as AttachmentViewState | null,
+  observe_output: vi.fn<(callback?: (update: PaneUpdate) => void) => void>(), attachment_state: null as AttachmentViewState | null,
   mounted_inputs: [] as ((data: Uint8Array) => void)[],
 }));
 const secondary_renderer = vi.hoisted(() => {
@@ -58,7 +59,7 @@ const secondary_renderer = vi.hoisted(() => {
 });
 vi.mock("../../lib/tauri", () => ({ sessionView: mocks.request }));
 vi.mock("../../features/attachment/useAttachment", () => ({
-  useAttachment: (_renderer: unknown, _view_resize: boolean, on_live_output?: () => void) => {
+  useAttachment: (_renderer: unknown, _view_resize: boolean, on_live_output?: (update: PaneUpdate) => void) => {
     mocks.observe_output(on_live_output);
     return {
       state: mocks.attachment_state ?? { phase: "attached", applied_sequence: "0", input_lease: { owned_by_client: true } },
@@ -2938,8 +2939,9 @@ describe("session compositor", () => {
     mounted.rerender(<SessionViewSurface {...actions} session={other} open_session_keys={open_session_keys} />);
     await waitFor(() => expect(mocks.request).toHaveBeenCalledWith(other.target, { kind: "get", session_id: "other" }));
     expect(mocks.detach).not.toHaveBeenCalled();
-    mocks.observe_output.mock.lastCall![0]!();
-    expect(on_live_output).toHaveBeenCalledExactlyOnceWith(sessionKey(session));
+    const update = { pane: Symbol(), unread: true };
+    mocks.observe_output.mock.lastCall![0]!(update);
+    expect(on_live_output).toHaveBeenCalledExactlyOnceWith(sessionKey(session), update);
     mounted.rerender(<SessionViewSurface {...actions} open_session_keys={open_session_keys} />);
     await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
     expect(mocks.connect).toHaveBeenCalledTimes(1);

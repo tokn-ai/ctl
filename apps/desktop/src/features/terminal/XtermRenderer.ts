@@ -1,3 +1,4 @@
+import { ActivityReader } from "./activityReader";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type IBufferRange, type IDisposable } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -127,6 +128,7 @@ export class XtermRenderer {
   private readonly cellListeners = new Set<(cell: { width: number; height: number }) => void>();
   private readonly stopDimensionObservers = new Set<() => void>();
   private readonly terminalFind = new TerminalFind();
+  private readonly activity_readers = new WeakMap<HTMLElement, ActivityReader>();
   private readonly adapters = new WeakMap<HTMLElement, Terminal>();
   private readonly selection_listeners = new Set<() => void>();
   private selection_available = false;
@@ -169,6 +171,7 @@ export class XtermRenderer {
   }
   private viewport: HTMLElement | null = null;
   setViewport(viewport: HTMLElement | null): void { if (!this.disposed) this.viewport = viewport; }
+  activitySource() { return this.active ? this.activity_readers.get(this.active.container) : undefined; }
   cellDimensions() { return this.active?.presenter.cellDimensions() ?? null; }
   historyBytes(): number | null { return this.active?.presenter.historyBytes() ?? null; }
   hasContent(): boolean { return this.active?.presenter.hasContent() ?? false; }
@@ -422,6 +425,10 @@ export class XtermRenderer {
       activateSession: (next) => activate(next),
       adoptSession: (next) => activate(next, true),
       resumeSequence: () => current()?.resume_from ?? null,
+      activitySource: () => {
+        const cached = current();
+        return cached ? this.activity_readers.get(cached.container) : undefined;
+      },
       hasContent: () => current()?.presenter.hasContent() ?? false,
       isFocused: () => current()?.container.contains(document.activeElement) ?? false,
       invalidateResumeSequence: () => {
@@ -803,6 +810,7 @@ export class XtermRenderer {
         if (screen) this.cellObserver?.observe(screen);
       }
       this.adapters.set(container, terminal);
+      this.activity_readers.set(container, activity);
       if (this.active?.container === container) this.bindActiveAdapter();
       if (scrollback_offset > 0) terminal.scrollToLine(Math.max(0, terminal.buffer.active.baseY - scrollback_offset));
       latest_output.attach(terminal);
@@ -850,6 +858,7 @@ export class XtermRenderer {
     Terminal.strings.promptLabel = translate(this.locale, "session.terminal_input");
     Terminal.strings.tooMuchOutput = translate(this.locale, "session.output_announcement_limit");
     terminal.open(mount);
+    const activity = new ActivityReader(terminal);
     const links = installTerminalLinks(terminal, this.on_open_link, this.on_copy_text, this.on_open_file, () => this.locale);
     if (!options.background) activate();
     terminal.onData((data) => {
@@ -888,7 +897,9 @@ export class XtermRenderer {
       },
       write: (data, callback, live_output) => {
         const snapshot = live_output ? latest_output.beforeLiveWrite(terminal, visible) : undefined;
+        activity.recording = !!live_output;
         terminal.write(data, () => {
+          activity.recording = false;
           history_dirty = true;
           latest_output.afterWrite(terminal, snapshot, snapshot !== undefined && visible());
           // Trimming selected scrollback can clear it without a change event.
@@ -910,6 +921,7 @@ export class XtermRenderer {
         latest_output.detach(terminal);
         if (this.adapters.get(container) === terminal) {
           this.adapters.delete(container);
+          this.activity_readers.delete(container);
           if (this.active?.container === container) this.bindActiveAdapter();
         }
         mount.querySelectorAll(".xterm-screen").forEach((screen) => this.cellObserver?.unobserve(screen));
@@ -944,4 +956,4 @@ export type AttachmentRenderer = Pick<XtermRenderer,
   "activateSession" | "adoptSession" | "resumeSequence" | "invalidateResumeSequence" |
   "write" | "restoreCheckpoint" | "recreate" | "resize" |
   "proposeDimensions" | "observeDimensions" | "focus"
-> & { historyBytes?(): number | null; hasContent?(): boolean; isFocused?(): boolean } & Partial<Pick<XtermRenderer, "syncHistory" | "pendingHistory" | "cancelHistory">>;
+> & { historyBytes?(): number | null; hasContent?(): boolean; isFocused?(): boolean } & Partial<Pick<XtermRenderer, "activitySource" | "syncHistory" | "pendingHistory" | "cancelHistory">>;

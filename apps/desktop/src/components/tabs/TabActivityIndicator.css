@@ -1,0 +1,26 @@
+.tab-cpu {
+  color: var(--success);
+}
+
+.tab-marker {
+  pointer-events: none;
+  flex: none;
+}
+
+.tab-progress {
+  color: var(--accent-strong);
+}
+
+.tab-attention {
+  color: var(--warning);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tab-progress:not([data-percent]) {
+    animation: tab-progress-spin 1.1s linear infinite;
+  }
+}
+
+@keyframes tab-progress-spin {
+  to { transform: rotate(1turn); }
+}

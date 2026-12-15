@@ -9,6 +9,7 @@ import { useActionMenu } from "../ui/useActionMenu";
 import { SidebarMenu } from "./SidebarMenu";
 import { useSessionRowFocus } from "./useSessionRowFocus";
 import { closeOnMiddleClick } from "../tabs/closeOnMiddleClick";
+import { useTabIndicator } from "../tabs/TabActivityIndicator";
 
 interface Props extends SessionTabProps {
   task: ManagedTask;
@@ -33,12 +34,12 @@ export function TaskSessionRow({
   const row_button = useSessionRowFocus();
   // The initial menu selection must be a tab action, never Stop task.
   const menu = useActionMenu(tab_open ? !on_close_tab && !pin_action : !on_select);
+  const { label: output_hint, marker } = useTabIndicator(tab_open && !closing ? tab_key : undefined, unseen);
   const run = task.active_run;
   if (!run) return null;
   const { name } = task.definition;
   const status = t(`tasks.state_${run.state}`);
   const task_status = t("sidebar.task_status", { status });
-  const output_hint = unseen ? t("tabs.unseen_output") : undefined;
   const tab_status = closing ? t("sidebar.closing_tab") : tab_open ? t("sidebar.tab_open") : undefined;
   const close_hint = tab_open && on_close_tab ? t("sidebar.middle_click_close") : undefined;
 
@@ -91,7 +92,7 @@ export function TaskSessionRow({
             <span className="session-detail-label">{closing ? tab_status : compact ? status : task_status}</span>
           </small>
         </span>
-        <SessionTabMarkers pinned={!!pin_status} unseen={unseen} />
+        <SessionTabMarkers pinned={!!pin_status} unseen={unseen} marker={marker} />
       </button>
       <div className="session-actions">
         <SidebarMenu menu={menu} label={t("sidebar.task_actions", { name })} actions={actions} />

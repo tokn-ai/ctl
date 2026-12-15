@@ -27,6 +27,8 @@ import type {
   TerminalSize,
 } from "../../lib/types";
 import type { ProposedDimensions } from "../terminal/TerminalPresenter";
+import { PaneActivity } from "../terminal/paneActivity";
+import type { PaneUpdate } from "../terminal/TabActivityContext";
 import type { AttachmentRenderer } from "../terminal/XtermRenderer";
 import { sameSession, sessionKey, targetKey } from "../targets/targets";
 import { mergeSessionObservation, observedAt } from "../sessions/sessionObservation";
@@ -133,7 +135,7 @@ export interface AttachmentActions {
 export function useAttachment(
   renderer: AttachmentRenderer | null,
   view_resize = false,
-  on_live_output?: () => void,
+  on_live_output?: (update: PaneUpdate) => void,
   follow_when_owned?: boolean,
 ): AttachmentActions {
   const statistics = useTerminalStatisticsStore();
@@ -145,6 +147,8 @@ export function useAttachment(
   view_resize_ref.current = view_resize;
   const onLiveOutputRef = useRef(on_live_output);
   onLiveOutputRef.current = on_live_output;
+  const [activity] = useState(() => new PaneActivity((update) => onLiveOutputRef.current?.(update)));
+  useEffect(() => () => activity.reset(), [activity]);
   const [state, publishState] = useState(INITIAL_STATE);
   const [manualReconnectPending, setManualReconnectPending] = useState(false);
   const connection_attempt = useRef(0);
@@ -216,6 +220,22 @@ export function useAttachment(
     deferredConnectionRef.current = new ConnectionIntentQueue<ConnectionRequest>();
   }
   rendererRef.current = renderer;
+
+  useEffect(() => {
+    if (state.phase !== "attached") activity.reset();
+    else if (onLiveOutputRef.current) activity.syncShell(state.shell_state, renderer?.activitySource?.());
+  }, [activity, renderer, state.phase, state.shell_state]);
+
+  const observeActivity = useCallback((sequence: string, live: boolean) => {
+    if (!onLiveOutputRef.current) return;
+    const pending = pendingShellStateRef.current;
+    const shell = pending && sequenceAtLeast(sequence, pending.observed_sequence) ? pending : stateRef.current.shell_state;
+    try {
+      activity.observe(shell, renderer?.activitySource?.(), live);
+    } catch {
+      // An optional indicator must never delay the stream's acknowledgment.
+    }
+  }, [activity, renderer]);
 
   const abortManualReconnect = useCallback(() => {
     directReconnectRef.current = null;
@@ -556,6 +576,7 @@ export function useAttachment(
           if (!isCurrent()) {
             return;
           }
+          observeActivity(event.checkpoint.sequence, false);
           publishAppliedSequence(event.checkpoint.sequence);
           if (!view_resize_ref.current && !resizeWithWindowRef.current) resizeCoordinatorRef.current?.setAuthoritative(
             event.checkpoint.terminal_size,
@@ -626,15 +647,10 @@ export function useAttachment(
           if (!isCurrent()) {
             return;
           }
-          const notify = onLiveOutputRef.current;
-          if (notify && data.length > 0 && !sequenceAtLeast(initialOutputEndRef.current, event.sequence_end)) {
-            // Ordered output stays past the initial snapshot once caught up.
-            initialOutputEndRef.current = null;
-            try {
-              notify();
-            } catch {
-              // A tab indicator cannot interrupt output acknowledgements.
-            }
+          if (data.length) {
+            const live = !sequenceAtLeast(initialOutputEndRef.current, event.sequence_end);
+            if (live) initialOutputEndRef.current = null;
+            observeActivity(event.sequence_end, live);
           }
           await acknowledge(event.attachment_id, event.event_id);
           if (!isCurrent()) {
@@ -818,6 +834,7 @@ export function useAttachment(
       cancelPendingHistory,
       closeChannel,
       loseLease,
+      observeActivity,
       publishAppliedSequence,
       publishShellState,
       queueResize,

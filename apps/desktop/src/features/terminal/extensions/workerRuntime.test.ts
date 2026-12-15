@@ -26,7 +26,7 @@ describe("activity extension worker", () => {
       .toMatchObject({ activity: { kind: "attention", reason: "approval" }, screen: "skip" });
     expect(handle(write(1, clear))).toMatchObject({ activity: null, released: true });
     expect(handle(write(1, {}))).toStrictEqual({
-      kind: "update", policy: "completion", screen: "skip", completed: false, released: false,
+      kind: "update", policy: "completion", screen: "skip",
     });
     expect(create).toHaveBeenCalledTimes(1);
   });
@@ -35,11 +35,11 @@ describe("activity extension worker", () => {
     const handle = createWorkerRuntime(codex);
     const done: Signals = { osc: [[7501, "state=done:app=codex"], [7501, "state=idle:app=codex"]] };
     expect(handle(write(1, done))).toMatchObject({ completed: true });
-    expect(handle(write(1, done))).toMatchObject({ completed: false });
+    expect(handle(write(1, done))).not.toHaveProperty("completed");
     expect(handle(write(2, done))).toMatchObject({ completed: true });
     expect(handle({ kind: "close", pane_id: 1 })).toEqual({ kind: "closed" });
     expect(handle(write(1, done))).toMatchObject({ completed: true });
-    expect(handle(write(2, done))).toMatchObject({ completed: false });
+    expect(handle(write(2, done))).not.toHaveProperty("completed");
   });
 
   it("folds one write into private hints and consumes them only on the next immediate read", () => {

@@ -8,17 +8,21 @@ export interface Signals {
 
 export type WorkerInput =
   | { kind: "signals"; signals: Signals; probe: boolean }
+  | { kind: "batch"; writes: Signals[] }
   | { kind: "screen"; lines: string[] };
 
 export type WorkerRequest = { pane_id: number } & (WorkerInput | { kind: "close" });
 
+export interface WorkerUpdate {
+  kind: "update";
+  activity?: TabActivity | null;
+  completed?: true;
+  released?: true;
+  policy: UnreadPolicy;
+  screen: "skip" | "now" | "sample";
+}
+
 export type WorkerResult =
   | { kind: "closed" | "unmatched" | "clear" }
-  | {
-    kind: "update";
-    activity?: TabActivity | null;
-    completed: boolean;
-    released: boolean;
-    policy: UnreadPolicy;
-    screen: "skip" | "now" | "sample";
-  };
+  | { kind: "batch"; updates: WorkerUpdate[] }
+  | WorkerUpdate;

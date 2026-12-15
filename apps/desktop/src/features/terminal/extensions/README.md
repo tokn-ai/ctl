@@ -86,6 +86,15 @@ or Windows `.exe` and `.cmd` suffixes. For scripts, add entry point names to
   Add `"title": true` and implement `onTitleChange` only if the program publishes
   a useful title. In the worker, fold the signals into the provided hints
   object. It starts empty for each write.
+- For a shared OSC number, use one rule per code. For example, Cargo declares
+  `{ "code": 9, "prefix": "4;", "batch_prefix": "4;1;" }` and Codex declares
+  `{ "code": 9, "exclude_prefix": "4;" }`. The host compares literal prefixes
+  before counting messages against each extension's limit. All interpretation
+  stays inside the worker.
+- Use `batch_prefix` only for frequent, non-urgent updates. After a first
+  indicator, live updates less than 100 ms apart can wait up to 100 ms for
+  more writes while the worker has screen sampling disabled. A completion,
+  title change, probe or replay ends the wait. Codex has no batching delay.
 - `create(ctx)` runs once per activation. Keep pane state inside it. The active
   extension receives the summary in `onOutput`. Plain writes only trigger
   scheduled screen sampling. To identify a program ahead of process metadata,
@@ -98,6 +107,11 @@ or Windows `.exe` and `.cmd` suffixes. For scripts, add entry point names to
   coalesces redraws and reads the final frame of a burst without polling.
   Return `"skip"` from `onOutput` to cancel a pending read, or `"now"` to inspect
   the live screen with these hints as soon as the worker replies. Deferred reads receive only the lines.
+- Set `screen.changes_only` to `true` if identical samples are interchangeable.
+  The host compares the sampled rows with the last ordinary sample for this
+  pane. Signals and transitions between replay and live output invalidate it.
+  Immediate reads always reach the worker. Leave this off for a time series
+  like htop, where repeated values advance the graph.
 - Each pane has one indicator. Use `setMetric` for a trail of up to 16 percentage
   readings, `setRunning` for a spinner, `setProgress` for a fraction or an unknown
   total, and `setAttention` for a question, approval or other request. Across
@@ -115,6 +129,9 @@ or Windows `.exe` and `.cmd` suffixes. For scripts, add entry point names to
   at most 32 writes while awaiting a reply. Consecutive redraws coalesce.
   Signals stay ordered, and replay stays separate from live writes. Queue
   overflow falls back to regular alerts until the program changes or detaches.
+- Up to 16 queued writes for one pane can share a worker request. Hooks still
+  see individual writes in order. A screen request or release stops processing
+  the batch. The host handles the result before forwarding any remaining writes.
 - Titles are capped at 256 code units. OSC payloads longer than 512 code units
   are ignored. Each write holds up to 32 messages per subscribed OSC number.
   An overflowing write resets the affected indicator and uses ordinary alerts.
@@ -127,3 +144,9 @@ Keep hooks synchronous and read-only. Avoid retaining terminal content or
 performing I/O. Test matching, ambiguous output, replay and cleanup with the
 [per-pane tests](../paneActivity.test.ts). From the repository root, run
 `pnpm desktop:check` and `pnpm desktop:test src/features/terminal`.
+
+Run `node apps/desktop/scripts/benchmark-activity.mts` for a synthetic minute
+of redraws, status updates, bursts and ordinary shell output. The script
+explains how to compare revisions. Check the per-pane digests and unread counts
+alongside CPU time, worker requests and estimated bytes. The measurements
+exclude rendering and network traffic.

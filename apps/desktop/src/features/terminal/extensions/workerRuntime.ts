@@ -1,5 +1,5 @@
 import type { ActivityExtension, ExtensionHooks, TabActivity } from "./api";
-import type { WorkerRequest, WorkerResult } from "./messages";
+import type { Signals, WorkerRequest, WorkerResult, WorkerUpdate } from "./messages";
 import { PaneIndicators } from "./paneIndicators";
 
 interface Pane {
@@ -9,11 +9,11 @@ interface Pane {
   pending?: object;
 }
 
-type Update = Extract<WorkerResult, { kind: "update" }>;
-
-function report(pane: Pane, screen: Update["screen"]): Update {
+function report(pane: Pane, screen: WorkerUpdate["screen"]): WorkerUpdate {
   const { activity, completed, released, policy } = pane.ctx;
-  const update: Update = { kind: "update", completed, released, policy, screen };
+  const update: WorkerUpdate = { kind: "update", policy, screen };
+  if (completed) update.completed = true;
+  if (released) update.released = true;
   // PaneIndicators preserves object identity when an indicator hasn't changed.
   if (pane.previous !== activity) {
     update.activity = activity;
@@ -37,6 +37,21 @@ export function createWorkerRuntime(app: ActivityExtension) {
     return pane;
   }
 
+  function summarize({ osc, title }: Signals) {
+    const hints = {};
+    for (const [code, payload] of osc ?? []) app.onOsc?.(hints, code, payload);
+    if (title !== undefined) app.onTitleChange?.(hints, title);
+    return hints;
+  }
+
+  function output(pane: Pane, hints: object) {
+    const action = pane.hooks.onOutput?.(hints);
+    const screen = pane.hooks.onScreenChange ? action ?? "sample" : "skip";
+    // A delayed read samples the current screen, independent of earlier writes.
+    pane.pending = screen === "now" ? hints : undefined;
+    return report(pane, screen);
+  }
+
   return (request: WorkerRequest): WorkerResult => {
     const { pane_id } = request;
     if (request.kind === "close") {
@@ -57,20 +72,23 @@ export function createWorkerRuntime(app: ActivityExtension) {
       return report(pane, "sample");
     }
 
-    const hints = {};
-    const { osc, title } = request.signals;
-    for (const [code, payload] of osc ?? []) app.onOsc?.(hints, code, payload);
-    if (title !== undefined) app.onTitleChange?.(hints, title);
+    if (request.kind === "batch") {
+      const pane = open(pane_id);
+      const updates: WorkerUpdate[] = [];
+      for (const write of request.writes) {
+        const update = output(pane, summarize(write));
+        updates.push(update);
+        // The host must service a read or re-route later writes before we continue.
+        if (update.screen !== "skip" || update.released) break;
+      }
+      return { kind: "batch", updates };
+    }
+    const hints = summarize(request.signals);
     if (request.probe) {
       const match = app.matchSignal?.(hints);
       if (match !== "activate") return { kind: match === "clear" ? "clear" : "unmatched" };
     }
-    const pane = open(pane_id);
-    const action = pane.hooks.onOutput?.(hints);
-    const screen = pane.hooks.onScreenChange ? action ?? "sample" : "skip";
-    // A delayed read samples the current screen, independent of earlier writes.
-    pane.pending = screen === "now" ? hints : undefined;
-    return report(pane, screen);
+    return output(open(pane_id), hints);
   };
 }
 

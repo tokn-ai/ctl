@@ -1,17 +1,18 @@
 import type { ShellStateSummary } from "../../lib/types";
-import type { ActivitySource } from "./activityReader";
+import type { ActivityHints, ActivitySource } from "./activityReader";
 import { extensions } from "./extensions";
 import type { ActivityManifest, TabActivity, UnreadPolicy } from "./extensions/api";
-import type { Signals, WorkerResult } from "./extensions/messages";
+import type { Signals, WorkerResult, WorkerUpdate } from "./extensions/messages";
 import { activityWorkers, type ActivityWorkerPool, type WorkerPort } from "./extensions/workerPool";
 import { foregroundExtension } from "./foregroundExtension";
 import type { PaneUpdate } from "./TabActivityContext";
 
 interface Frame {
   source?: ActivitySource;
-  signals?: Signals;
+  hints?: ActivityHints;
   candidate?: ActivityManifest;
   live: boolean;
+  flush_at?: number;
 }
 
 interface Activation {
@@ -19,15 +20,20 @@ interface Activation {
   port: WorkerPort;
   skip_screen: boolean;
   policy?: UnreadPolicy;
+  last_batchable?: number;
+  last_screen?: { lines: string[]; live: boolean };
 }
 
 const max_frames = 32;
+const max_batch = 16;
+const batch_ms = 100;
 
-function subscribed(app: ActivityManifest, frame?: Signals): Signals | undefined {
-  if (!frame) return;
-  const title = app.title ? frame.title : undefined;
-  const osc = frame.osc?.filter(([code]) => app.osc?.includes(code));
-  if (title !== undefined || osc?.length) return { title, osc };
+function overflowed(codes?: Set<number>, probeCode?: number) {
+  return !!codes && (probeCode === undefined || codes.has(probeCode));
+}
+
+function canWait(frame: Frame) {
+  return frame.live && (!frame.hints || frame.flush_at !== undefined);
 }
 
 /** The renderer never waits for an indicator. One pane owns one port and
@@ -41,6 +47,7 @@ export class PaneActivity {
   private activity: TabActivity | null = null;
   private readonly queue: Frame[] = [];
   private pending?: Frame;
+  private batch_timer?: ReturnType<typeof setTimeout>;
   private next_sample = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private suspended = false;
@@ -78,6 +85,8 @@ export class PaneActivity {
 
   private deactivate() {
     this.cancelSample();
+    clearTimeout(this.batch_timer);
+    this.batch_timer = undefined;
     const previous = this.active;
     this.active = undefined;
     this.pending = undefined;
@@ -148,29 +157,59 @@ export class PaneActivity {
     this.setShell(shell);
     if (!hints || this.suspended) return this.enqueue({ source, live });
 
-    const candidate = hints.osc && this.registered.find((app) =>
-      app.activation_osc !== undefined && hints.osc?.some(([code]) => code === app.activation_osc));
+    const candidate = this.registered.find((app) =>
+      app.activation_osc !== undefined && hints.get(app.id)?.signals.osc?.some(([code]) => code === app.activation_osc));
     const target = candidate ?? this.probe?.app ?? this.active?.app ?? this.foreground;
-    if (target?.osc?.some((code) => hints.overflow?.has(code))) return this.fallback(live);
-    // During a probe keep the foreground subscriptions as well. A malformed
-    // candidate must not eat a progress update from the current program.
-    const relevant = candidate || this.probe || (target && subscribed(target, hints));
-    this.enqueue({ source, signals: relevant ? hints : undefined, candidate, live });
+    const probeCode = candidate !== this.active?.app ? candidate?.activation_osc : undefined;
+    if (!this.probe && target && overflowed(hints.get(target.id)?.overflow, probeCode)) {
+      return this.fallback(live);
+    }
+    // A probe or pending release may return control to the foreground program.
+    const relevant = candidate || this.probe || (target && hints.has(target.id))
+      || (this.pending && this.foreground && hints.has(this.foreground.id));
+    this.enqueue({ source, hints: relevant ? hints : undefined, candidate, live });
   }
 
   private enqueue(frame: Frame) {
-    if (!this.pending) return this.dispatch(frame);
+    if (frame.hints && this.active) {
+      const previous = this.active.last_batchable;
+      const repeatable = frame.live && !frame.candidate && frame.hints.get(this.active.app.id)?.batchable;
+      const now = repeatable ? performance.now() : undefined;
+      this.active.last_batchable = now;
+      // First and sparse updates go straight through. The deadline starts on
+      // arrival even if the preceding batch is still in flight.
+      if (now !== undefined && previous !== undefined && now - previous < batch_ms) frame.flush_at = now + batch_ms;
+    }
+    if (!this.pending && !this.batch_timer && !frame.flush_at) return this.dispatch(frame);
     // Retain a single redraw between ordered signal writes. Neither a slow
     // worker nor a busy pane can queue unbounded copies of the terminal.
     const last = this.queue[this.queue.length - 1];
-    if (last && !last.signals && !frame.signals && last.live === frame.live) {
+    if (last && !last.hints && !frame.hints && last.live === frame.live) {
       this.queue[this.queue.length - 1] = frame;
     } else if (this.queue.length < max_frames) {
       this.queue.push(frame);
     } else {
       this.suspended = true;
-      this.fallback(frame.live || this.pending.live || this.queue.some((item) => item.live));
+      return this.fallback(frame.live || !!this.pending?.live || this.queue.some((item) => item.live));
     }
+    if (this.batch_timer && (this.queue.length >= max_batch || !canWait(frame))) {
+      clearTimeout(this.batch_timer);
+      this.batch_timer = undefined;
+    }
+    this.drain();
+  }
+
+  private batch(active: Activation, frame: Frame, first: Signals) {
+    const writes = [first];
+    for (const next of this.queue) {
+      if (next.live !== frame.live || (next.candidate && next.candidate !== active.app)) break;
+      if (!next.hints) continue;
+      const projection = next.hints.get(active.app.id);
+      if (!projection || projection.overflow) break;
+      writes.push(projection.signals);
+      if (writes.length === max_batch) break;
+    }
+    return writes;
   }
 
   private dispatch(frame: Frame) {
@@ -183,18 +222,26 @@ export class PaneActivity {
       if (frame.live) this.update(null, true);
       return;
     }
+    const projection = frame.hints?.get(active.app.id);
+    if (overflowed(projection?.overflow, active === this.probe ? active.app.activation_osc : undefined)) {
+      return this.fallback(frame.live);
+    }
     const signals = active === this.probe
-      ? { osc: frame.signals?.osc?.filter(([code]) => code === active.app.activation_osc) }
-      : subscribed(active.app, frame.signals);
+      ? { osc: projection?.signals.osc?.filter(([code]) => code === active.app.activation_osc) }
+      : projection?.signals;
     if (!signals) {
       if (frame.live && active.policy === "output") this.update(this.activity, true);
       if (!active.skip_screen) this.schedule(active, frame);
       return;
     }
+    active.last_screen = undefined;
     this.pending = frame;
-    active.port.send({ kind: "signals", signals, probe: active === this.probe }, (result) => {
-      this.receive(active, frame, result, true);
-    });
+    const reply = (result: WorkerResult) => this.receive(active, frame, result, true);
+    if (active !== this.probe && this.queue.length && active.skip_screen) {
+      const writes = this.batch(active, frame, signals);
+      if (writes.length > 1) return active.port.send({ kind: "batch", writes }, reply);
+    }
+    active.port.send({ kind: "signals", signals, probe: active === this.probe }, reply);
   }
 
   private schedule(active: Activation, frame: Frame, immediate = false) {
@@ -210,9 +257,15 @@ export class PaneActivity {
     }
     this.cancelSample();
     this.next_sample = performance.now() + active.app.screen.interval_ms;
-    this.pending = frame;
     try {
       const lines = source.lines(active.app.screen.region);
+      if (active.app.screen.changes_only && !immediate) {
+        const last = active.last_screen;
+        if (last && last.live === live && lines.length === last.lines.length
+          && lines.every((line, i) => line === last.lines[i])) return;
+        active.last_screen = { lines, live };
+      }
+      this.pending = frame;
       active.port.send({ kind: "screen", lines }, (result) => this.receive(active, frame, result, false));
     } catch {
       this.fallback(live);
@@ -225,7 +278,12 @@ export class PaneActivity {
       if (result.kind !== "update") {
         active.port.close();
         this.pending = undefined;
-        if (result.kind === "unmatched") this.dispatch({ ...frame, candidate: undefined });
+        // A late clear is silent, but it can share a write with the foreground
+        // program's own signals. Deliver those even when the probe was stale.
+        const foreground = this.active?.app ?? this.foreground;
+        if (result.kind === "unmatched" || (result.kind === "clear" && foreground && frame.hints?.has(foreground.id))) {
+          this.dispatch({ ...frame, candidate: undefined });
+        }
         this.drain();
         return;
       }
@@ -235,23 +293,56 @@ export class PaneActivity {
     }
     if (this.active !== active) return;
     this.pending = undefined;
-    if (result.kind === "update") {
-      const initial = active.policy === undefined;
-      active.policy = result.policy;
-      active.skip_screen = result.screen === "skip";
-      const activity = result.activity === undefined ? this.activity : result.activity;
-      const notify = frame.live && (result.policy === "output" && (signal || initial)
-        || result.policy === "completion" && result.completed);
-      const started = result.activity && result.activity.kind !== "metric";
-      this.update(activity, notify ? true : started ? false : undefined);
-      if (result.released && active.app !== this.foreground) this.deactivate();
-      else if (active.skip_screen) this.cancelSample();
-      else if (signal) this.schedule(active, frame, result.screen === "now");
+    if (result.kind === "update") this.apply(active, frame, result, signal);
+    if (result.kind === "batch") {
+      // Only consume acknowledged writes. Before the final result the worker
+      // guarantees "skip", so intervening plain redraws need no screen read.
+      for (const [index, update] of result.updates.entries()) {
+        if (this.active !== active) return;
+        if (index > 0) {
+          let next = this.queue.shift();
+          while (next && !next.hints) {
+            this.dispatch(next);
+            next = this.queue.shift();
+          }
+          if (!next) return this.fallback(frame.live);
+          frame = next;
+        }
+        this.apply(active, frame, update, true);
+      }
     }
     this.drain();
   }
 
+  private apply(active: Activation, frame: Frame, result: WorkerUpdate, signal: boolean) {
+    const initial = active.policy === undefined;
+    active.policy = result.policy;
+    active.skip_screen = result.screen === "skip";
+    const activity = result.activity === undefined ? this.activity : result.activity;
+    const notify = frame.live && (result.policy === "output" && (signal || initial)
+      || result.policy === "completion" && result.completed);
+    const started = result.activity && result.activity.kind !== "metric";
+    this.update(activity, notify ? true : started ? false : undefined);
+    if (result.released && active.app !== this.foreground) this.deactivate();
+    else if (active.skip_screen) this.cancelSample();
+    else if (signal) this.schedule(active, frame, result.screen === "now");
+  }
+
   private drain() {
-    while (!this.pending && this.queue.length) this.dispatch(this.queue.shift()!);
+    while (!this.pending && !this.batch_timer && this.queue.length) {
+      const deadline = this.queue[0].flush_at;
+      if (deadline && this.active?.skip_screen && this.activity && this.queue.length < max_batch
+        && this.queue.every(canWait)) {
+        const remaining = deadline - performance.now();
+        if (remaining > 0) {
+          this.batch_timer = setTimeout(() => {
+            this.batch_timer = undefined;
+            this.drain();
+          }, remaining);
+          return;
+        }
+      }
+      this.dispatch(this.queue.shift()!);
+    }
   }
 }

@@ -1,11 +1,16 @@
 import type { Terminal } from "@xterm/xterm";
 import { extensions } from "./extensions";
-import type { ActivityManifest, ScreenRegion } from "./extensions/api";
+import type { ActivityManifest, OscSubscription, ScreenRegion } from "./extensions/api";
 import type { Signals } from "./extensions/messages";
 
-interface ActivityHints extends Signals {
+interface Projection {
+  signals: Signals;
+  batchable: boolean;
   overflow?: Set<number>;
 }
+
+type Subscription = { id: string } & Exclude<OscSubscription, number>;
+export type ActivityHints = Map<string, Projection>;
 
 export interface ActivitySource {
   takeHints(): ActivityHints | undefined;
@@ -16,35 +21,65 @@ export interface ActivitySource {
  * execute a parser supplied by an extension on the rendering thread. */
 export class ActivityReader implements ActivitySource {
   private hints?: ActivityHints;
-  private readonly counts = new Map<number, number>();
+  private readonly counts = new Map<Subscription, number>();
   recording = false;
 
   constructor(private readonly terminal: Terminal, registered: readonly ActivityManifest[] = extensions) {
-    const codes = new Set(registered.flatMap((app) => app.osc ?? []));
-    for (const code of codes) {
+    const subscriptions = new Map<number, Subscription[]>();
+    for (const app of registered) {
+      for (const rule of app.osc ?? []) {
+        const sub = typeof rule === "number" ? { id: app.id, code: rule } : { id: app.id, ...rule };
+        const list = subscriptions.get(sub.code) ?? [];
+        if (list.some((entry) => entry.id === app.id)) continue;
+        list.push(sub);
+        subscriptions.set(sub.code, list);
+      }
+    }
+    for (const [code, subscribers] of subscriptions) {
       terminal.parser.registerOscHandler(code, (payload) => {
-        if (this.recording && payload.length <= 512) {
-          const frame = this.hints ??= {};
-          const count = this.counts.get(code) ?? 0;
-          if (count < 32) {
-            this.counts.set(code, count + 1);
-            (frame.osc ??= []).push([code, payload]);
-          } else {
+        if (!this.recording || payload.length > 512) return false;
+        for (const sub of subscribers) {
+          if (sub.prefix && !payload.startsWith(sub.prefix)) continue;
+          if (sub.exclude_prefix && payload.startsWith(sub.exclude_prefix)) continue;
+          // A flood for another subscriber must not exhaust this one's budget.
+          const frame = this.projection(sub.id);
+          const count = this.counts.get(sub) ?? 0;
+          if (count >= 32) {
             (frame.overflow ??= new Set()).add(code);
+            continue;
           }
+          this.counts.set(sub, count + 1);
+          if (!sub.batch_prefix || !payload.startsWith(sub.batch_prefix)) frame.batchable = false;
+          (frame.signals.osc ??= []).push([code, payload]);
         }
         return false;
       });
     }
-    if (registered.some((app) => app.title)) terminal.onTitleChange((title) => {
-      if (this.recording) (this.hints ??= {}).title = title.slice(0, 256);
+    const titles = registered.filter((app) => app.title);
+    if (titles.length) terminal.onTitleChange((title) => {
+      if (!this.recording) return;
+      for (const app of titles) {
+        const frame = this.projection(app.id);
+        frame.signals.title = title.slice(0, 256);
+        frame.batchable = false;
+      }
     });
+  }
+
+  private projection(id: string): Projection {
+    const hints = this.hints ??= new Map();
+    let frame = hints.get(id);
+    if (!frame) {
+      frame = { signals: {}, batchable: true };
+      hints.set(id, frame);
+    }
+    return frame;
   }
 
   takeHints() {
     const hints = this.hints;
     this.hints = undefined;
-    if (hints?.osc) this.counts.clear();
+    if (this.counts.size) this.counts.clear();
     return hints;
   }
 

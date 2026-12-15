@@ -33,6 +33,14 @@ export interface ExtensionHooks<Hints> {
   onExit?(): void;
 }
 
+export type OscSubscription = number | {
+  readonly code: number;
+  readonly prefix?: string;
+  readonly exclude_prefix?: string;
+  /** Allow a short delivery window for repeated, non-urgent signals. */
+  readonly batch_prefix?: string;
+};
+
 export interface ActivityManifest {
   readonly id: string;
   readonly name: string;
@@ -44,8 +52,8 @@ export interface ActivityManifest {
   readonly title?: boolean;
   /** Only this self-identifying OSC code can start a worker before a process match. */
   readonly activation_osc?: number;
-  readonly osc?: readonly number[];
-  readonly screen?: { region: ScreenRegion; interval_ms: number };
+  readonly osc?: readonly OscSubscription[];
+  readonly screen?: { region: ScreenRegion; interval_ms: number; changes_only?: boolean };
 }
 
 export interface ActivityExtension<Hints extends object = object> {

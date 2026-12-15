@@ -99,6 +99,40 @@ describe("per-pane application activity", () => {
     expect(p.dots()).toEqual([]);
   });
 
+  it("skips unchanged plain screens only for opted-in extensions and resets on a signal or replay boundary", () => {
+    const { workers, pool } = delayedWorkers();
+    const p = pane("codex", undefined, pool);
+    const lines = ["› Ask Codex", "? for shortcuts"];
+    p.write(lines);
+    const worker = workers[0];
+    worker.reply();
+    p.write([...lines]);
+    vi.advanceTimersByTime(150);
+    expect(worker.requests).toHaveLength(0);
+    p.write(lines, { title: "Working" });
+    worker.reply();
+    expect(worker.requests[0]).toMatchObject({ kind: "screen", lines });
+    worker.reply();
+    expect(p.current()).toMatchObject({ kind: "running" });
+    // The same rows without the title can change the result.
+    p.write(lines);
+    vi.advanceTimersByTime(150);
+    worker.reply();
+    expect(p.dots()).toHaveLength(1);
+    p.write(lines, undefined, false);
+    worker.reply();
+    p.write(lines);
+    vi.advanceTimersByTime(150);
+    worker.reply();
+    expect(p.dots()).toHaveLength(1);
+
+    const htop = pane("htop");
+    htop.write(["Avg[12%]"]);
+    htop.write(["Avg[12%]"]);
+    vi.advanceTimersByTime(1000);
+    expect(htop.current()).toMatchObject({ samples: [12, 12] });
+  });
+
   it("uses Cargo's native progress until the build finishes, ignoring stale screen content", () => {
     const p = pane("cargo");
     p.write([], { osc: [[9, "4;3"]] });
@@ -373,6 +407,34 @@ describe("desktop activity extensions", () => {
     p.tracker.reset();
   });
 
+  it("filters shared OSC codes before enforcing the per-subscriber limit", () => {
+    const { workers, pool } = delayedWorkers();
+    const cargo = pane("cargo", undefined, pool);
+    const codex = pane("codex", undefined, pool);
+    const noise: [number, string][] = Array.from({ length: 40 }, () => [9, "notification"]);
+    const progress: [number, string][] = Array.from({ length: 40 }, () => [9, "4;1;85"]);
+    cargo.write([], { osc: [...noise, [9, "4;1;27"]] });
+    codex.write([], { osc: [...progress, [9, "alert"]] });
+    expect(workers[0].requests[0]).toMatchObject({ signals: { osc: [[9, "4;1;27"]] } });
+    expect(workers[1].requests[0]).toMatchObject({ signals: { osc: [[9, "alert"]] } });
+    workers[0].reply();
+    expect(cargo.current()).toMatchObject({ percent: 27 });
+    cargo.write([], { osc: noise });
+    expect(workers[0].requests).toHaveLength(0);
+    expect(cargo.dots()).toHaveLength(0);
+  });
+
+  it.each(["unrelated", "state=clear"])("preserves progress beside a stale probe (%s) and unrelated overflow", (probe) => {
+    const cargo = pane("cargo");
+    cargo.write([], { osc: [[9, "4;1;75"]] });
+    const noise: [number, string][] = Array.from({ length: 40 }, () => [9, "notification"]);
+    cargo.write([], { osc: [[7501, probe], ...noise, [9, "4;0"]] });
+    expect(cargo.current()).toBeNull();
+    expect(cargo.dots()).toHaveLength(1);
+    expect(cargo.source.lines).not.toHaveBeenCalled();
+    expect(cargo.updates[cargo.updates.length - 1]).toMatchObject({ activity: null, unread: true });
+  });
+
   it("lets ordinary output through when a screen hook fails", () => {
     const manifest = {
       id: "example", name: "Example", match: { processes: ["example"] },
@@ -454,10 +516,13 @@ describe("worker scheduling and recovery", () => {
     p.write([], codex("done"));
     const worker = workers[0];
     expect(worker.requests).toHaveLength(1);
-    worker.reply();
-    worker.reply();
+    worker.reply(); // replay must be separate from live writes
+    expect(worker.requests[0]).toMatchObject({
+      kind: "batch", writes: [codex("done"), codex("working"), codex("blocked:kind=question"), codex("done")],
+    });
+    worker.reply(); // stops at working to service the requested screen read
     expect(p.dots()).toHaveLength(0);
-    worker.reply();
+    expect(worker.requests[0].kind).toBe("screen");
     worker.reply(); // the immediate screen requested by the working status
     expect(p.current()).toMatchObject({ kind: "running" });
     worker.reply();
@@ -465,6 +530,72 @@ describe("worker scheduling and recovery", () => {
     worker.reply();
     expect(p.dots()).toHaveLength(1);
     expect(p.current()).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("batches only rapid progress and flushes completion immediately in order", () => {
+    const { workers, pool } = delayedWorkers();
+    const p = pane("cargo", undefined, pool);
+    const progress = (n: number): Signals => ({ osc: [[9, "4;1;" + n]] });
+    const done: Signals = { osc: [[9, "4;0"]] };
+    p.write([], progress(1));
+    const worker = workers[0];
+    worker.reply();
+    expect(p.current()).toMatchObject({ percent: 1 });
+    vi.advanceTimersByTime(200);
+    p.write([], progress(10));
+    worker.reply(); // sparse updates stay immediate
+    p.write([], progress(20));
+    p.write(["redraw"]);
+    vi.advanceTimersByTime(50);
+    p.write([], progress(30));
+    vi.advanceTimersByTime(49);
+    expect(worker.requests).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    expect(worker.requests[0]).toMatchObject({ kind: "batch", writes: [progress(20), progress(30)] });
+    // Start another burst before this worker has replied.
+    p.write([], progress(40));
+    worker.reply();
+    expect(worker.requests).toHaveLength(0);
+    p.write([], progress(50));
+    p.write([], done);
+    expect(worker.requests[0]).toMatchObject({ kind: "batch", writes: [progress(40), progress(50), done] });
+    worker.reply();
+    expect(p.updates.flatMap(({ activity }) => activity?.kind === "progress" ? [activity.percent] : []))
+      .toEqual([1, 10, 20, 30, 40, 50]);
+    expect(p.current()).toBeNull();
+    expect(p.dots()).toHaveLength(1);
+    expect(p.source.lines).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("flushes before an activation probe and cancels buffered progress on detach", () => {
+    const { workers, pool } = delayedWorkers();
+    const p = pane("cargo", undefined, pool);
+    p.write([], { osc: [[9, "4;1;5"]] });
+    const cargo = workers[0];
+    cargo.reply();
+    p.write([], { osc: [[9, "4;1;15"]] });
+    expect(cargo.requests).toHaveLength(0);
+    p.write([], codex("blocked:kind=permission"));
+    expect(cargo.requests[0]).toMatchObject({ kind: "signals", signals: { osc: [[9, "4;1;15"]] } });
+    cargo.reply();
+    expect(workers[1].requests[0]).toMatchObject({ kind: "signals", probe: true });
+    workers[1].reply();
+    cargo.reply(); // close
+    expect(p.current()).toMatchObject({ kind: "attention", reason: "approval" });
+
+    const other = pane("cargo", undefined, pool);
+    other.write([], { osc: [[9, "4;1;5"]] });
+    const next = workers[2];
+    next.reply();
+    other.write([], { osc: [[9, "4;1;15"]] });
+    other.tracker.reset();
+    expect(next.requests).toMatchObject([{ kind: "close" }]);
+    next.reply();
+    vi.advanceTimersByTime(500);
+    expect(next.requests).toHaveLength(0);
+    expect(other.current()).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -495,6 +626,24 @@ describe("worker scheduling and recovery", () => {
     expect(p.current()).toMatchObject({ kind: "attention", reason: "approval" });
     workers[0].reply();
     expect(workers[0].worker.terminate).toHaveBeenCalledOnce();
+  });
+
+  it("returns queued progress to the foreground program after a batched release", () => {
+    const { workers, pool } = delayedWorkers();
+    const p = pane("cargo", undefined, pool);
+    p.write([], codex("blocked:kind=permission"));
+    p.write([], codex("blocked:kind=question"));
+    p.write([], codex("clear"));
+    const worker = workers[0];
+    worker.reply();
+    expect(worker.requests[0].kind).toBe("batch");
+    p.write([], { osc: [[9, "4;1;50"]] });
+    worker.reply();
+    worker.reply(); // close
+    expect(workers[1].id).toBe("cargo");
+    workers[1].reply();
+    expect(p.current()).toMatchObject({ kind: "progress", percent: 50 });
+    expect(p.dots()).toHaveLength(0);
   });
 
   it("terminates a hung worker, restarts on demand, then disables just the failing extension", () => {

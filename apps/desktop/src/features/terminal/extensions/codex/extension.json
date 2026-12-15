@@ -11,8 +11,8 @@
     ],
     "launchers": ["codex", "codex.js"]
   },
-  "osc": [7501, 9],
+  "osc": [7501, { "code": 9, "exclude_prefix": "4;" }],
   "activation_osc": 7501,
   "title": true,
-  "screen": { "region": "footer", "interval_ms": 150 }
+  "screen": { "region": "footer", "interval_ms": 150, "changes_only": true }
 }

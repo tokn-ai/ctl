@@ -50,8 +50,33 @@ describe("Codex fallback activity", () => {
 
   it.each([
     "Working (1s • esc to interrupt)", active, "• Building examples (1h 00m 00s • f12 to interrupt)",
-  ])("keeps the turn busy while a composer and questions are visible (%#)", (status) => {
-    expect(detect([status, "", "Queued follow-up inputs", "1 question", "shift+tab to answer", composer])).toBe("working");
+  ])("prioritizes a queued question over a running turn (%#)", (status) => {
+    expect(detect([status, "", "Queued follow-up inputs", "1 question", "shift+tab to answer", composer])).toBe("question");
+  });
+
+  it.each([null, "[ ! ] Action Required", "[ . ] Action Required | project", "⠴ project", "Working"])(
+    "keeps a question above the composer visible through title changes (%#)", (title) => {
+      const queue = ["• Queued follow-up inputs", "  ? 1 question", "    shift+← to answer"];
+      expect(detect(queue, title)).toBe("question");
+      expect(detect([active, ...queue, "", composer, "? for shortcuts"], title)).toBe("question");
+    },
+  );
+
+  it.each([
+    ["? 2 questions · 15s", "⇧← to answer"],
+    ["? 1 question", "alt+↑ to answer"],
+    ["? 2 questions", "ctrl+e to answer"],
+    ["? 1 question   shift+← to answer"],
+    ["• Queued follow-up inputs", "↳ a draft", "? 1 question"],
+  ])("recognizes queue variants when work continues (%#)", (...queue) => {
+    expect(detect([active, ...queue, composer])).toBe("question");
+  });
+
+  it("ignores queued drafts, transcript examples and an answered question", () => {
+    expect(detect([active, "• Queued follow-up inputs", "↳ draft", "⇧← edit last queued message", composer])).toBe("working");
+    expect(detect(["I have 1 question", composer, "? for shortcuts"])).toBe("idle");
+    expect(detect(["• Queued follow-up inputs", "? 1 question", "shift+← to answer", "Answered.", active, composer])).toBe("working");
+    expect(detect([active, "? 0 questions", "shift+← to answer", composer])).toBe("working");
   });
 
   it("recognizes a spinner before a full status row has been painted", () => {
@@ -72,11 +97,12 @@ describe("Codex fallback activity", () => {
     "tab or esc to clear notes · enter to submit answer",
   ])("recognizes the active question footer (%#)", (prompt) => {
     expect(detect([prompt], null, true)).toBe("question");
-    expect(detect([active, prompt])).toBe("working");
+    expect(detect([active, prompt])).toBe("question");
   });
 
   it("uses a visible question menu to distinguish a question from a generic dialog", () => {
     expect(detect(["Question 1/2", "› 1. First choice", "2. Second choice"])).toBe("question");
+    expect(detect([active, "Question 1/2", "› 1. First choice"], "⠴ project")).toBe("question");
     expect(detect(["Question 1 of 2", "› 1. Yes"], "[ ! ] Action Required")).toBe("question");
     expect(detect(["Enter to confirm or esc to cancel"])).toBe("other");
   });
@@ -119,6 +145,7 @@ describe("Codex fallback activity", () => {
 
   it.each([
     "  GPT-6.3-Astra · project · weekly 93% left", "gpt-5.x", "gpt-5.1-codex-max high · project",
+    "GPT-6.3-Astra persistent · project",
     " 85% context left", "project · 100% context left · branch",
   ])("pairs a composer with its status row without overriding active work (%#)", (footer) => {
     expect(detect([composer, "", footer])).toBe("idle");

@@ -127,6 +127,7 @@ describe("per-pane application activity", () => {
     p.write([], { codex: "done" });
     p.write([], { codex: "idle" });
     p.write([], { codex: "done" });
+    vi.mocked(p.source.lines).mockClear();
     p.write(["• Working (1s • esc to interrupt)"]);
     expect(p.current()).toBeNull();
     expect(p.dots()).toHaveLength(1);
@@ -138,6 +139,30 @@ describe("per-pane application activity", () => {
     p.write([], { codex: "clear" });
     p.write(["plain shell output"]);
     expect(p.dots()).toHaveLength(3);
+  });
+
+  it.each(["working", "other"] as const)("lets an unanswered question override %s until a plain redraw removes it", (codex) => {
+    const p = pane("codex");
+    const running = "• Working (10s • esc to interrupt)";
+    const queue = [running, "• Queued follow-up inputs", "? 1 question", "shift+← to answer", "› Ask Codex"];
+    p.write([running], { codex });
+    p.write(queue);
+    vi.advanceTimersByTime(150);
+    expect(p.current()).toEqual({ kind: "attention", reason: "question" });
+    const count = p.updates.length;
+    p.write(queue, { codex });
+    p.write(queue, { title: "[ ! ] Action Required" });
+    p.write(queue, { title: "⠹ Working" });
+    vi.advanceTimersByTime(150);
+    expect(p.updates).toHaveLength(count);
+    p.write([running, "Enter to submit answer · esc to interrupt"]);
+    vi.advanceTimersByTime(150);
+    expect(p.current()).toEqual({ kind: "attention", reason: "question" });
+    p.write([running, "› Ask Codex"]);
+    vi.advanceTimersByTime(150);
+    expect(p.current()).toEqual(codex === "working" ? { kind: "codex" } : { kind: "attention", reason: "other" });
+    expect(p.dots()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("leaves ambiguous Codex output alone and waits for a real return to the prompt", () => {

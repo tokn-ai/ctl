@@ -792,8 +792,9 @@ The sidebar and tabs show the same activity for open sessions.
 
 An amber **?** means Codex has a question. A **shield** means it needs
 approval, and **!** covers other requests such as signing in. Opening
-the tab keeps the marker visible. Answer in Codex as usual. The marker
-clears when Codex resumes, closes the prompt or exits.
+the tab keeps the marker visible. A queued question shows only the **?**
+even while Codex continues working. Answer in Codex as usual. When the
+last question clears, the ring returns if work is still in progress.
 
 Starting new work clears that pane's dot. Another pane's unseen output
 still appears as a dot. In a split tab, a request for input takes priority

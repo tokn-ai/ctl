@@ -50,6 +50,7 @@ interface CodexActivityInput {
   title: string | null;
   lines: readonly string[];
   notification: boolean;
+  program_status?: "working" | "other";
 }
 
 const spinner = /^(?:● )?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?:\s|$)/u;
@@ -60,21 +61,32 @@ const selected_option = /^›\s*\d+\.\s/;
 const approval_option = /^(?:›\s*)?\d+\.\s+(?:Yes, proceed(?: \(y\))?$|Yes, and don['’]t ask again\b|No, and tell Codex what to do differently\b)/i;
 const approval_prompt = /^Would you like to (?:run the following command|make the following edits|grant these permissions|send input to (?:the existing terminal|terminal \d+))\?$/i;
 const question_prompt = /^Question \d+(?:\/| of )\d+\b/i;
-const answer_hint = /(?:^|[·•] )(?:enter to submit (?:answer|all)|shift\+tab to answer)(?:$| [·•])/i;
+const answer_hint = /(?:^|[·•] )(?:enter to submit (?:answer|all)|(?:shift\+(?:tab|←)|⇧←|alt\+↑|⌥↑) to answer)(?:$| [·•])/i;
+const queue_heading = /^(?:•\s+)?Queued follow-up inputs$/i;
+const question_count = /^(?:\?\s*)?[1-9]\d* questions?(?:\s*·\s*\d+s)?(?:\s+\S{1,32} to answer)?$/i;
+const queue_shortcut = /^\S{1,32} to answer$/i;
 const confirm_hint = /(?:^|[·•] )(?:press )?enter to confirm(?:$| [·•]| or esc to cancel$)/i;
-const model_status = /^gpt-\d+(?:\.(?:\d+|x))?(?:-[a-z\d]+)*(?: (?:minimal|low|medium|high|xhigh))?(?:$| +[·|])/i;
+const model_status = /^gpt-\d+(?:\.(?:\d+|x))?(?:-[a-z\d]+)*(?: (?:minimal|low|medium|high|xhigh|persistent))?(?:$| +[·|])/i;
 const context_status = /(?:^|[·|] +)(?:100|\d{1,2})% context left(?:$| +[·|])/i;
 
-/** Fallback for Codex TUIs without an explicit program status. A composer
- * and queued questions can remain visible throughout an active turn. */
-export function codexActivity({ title, lines, notification }: CodexActivityInput): CodexAttention | "working" | "idle" | "unknown" {
+// The collapsed queue ends immediately above the composer. A shortcut can
+// wrap, be customized, or disappear. Drafts share the heading with questions.
+function queuedQuestion(rows: string[], end: number) {
+  if (end < 1) return false;
+  const last = rows[end - 1];
+  const index = end - (queue_shortcut.test(last) ? 2 : 1);
+  const count = rows[index] ?? "";
+  if (!question_count.test(count)) return false;
+  if (/ to answer$/i.test(last)) return true;
+  let start = index - 1;
+  while (start >= 0 && rows[start].startsWith("↳")) start--;
+  return queue_heading.test(rows[start] ?? "");
+}
+
+/** A running turn can still have questions waiting above the composer. */
+export function codexActivity({ title, lines, notification, program_status }: CodexActivityInput): CodexAttention | "working" | "idle" | "unknown" {
   const heading = title?.slice(0, 256).trim() ?? "";
-  if (spinner.test(heading) || /^Working(?:$| [|·] )/i.test(heading)) return "working";
-
   const rows = lines.slice(-12).map((line) => line.slice(0, 512).trim()).filter(Boolean);
-  const action = action_required.test(heading);
-  if (!action && rows.some((row) => running_row.test(row))) return "working";
-
   // A numbered selection uses the same chevron as the composer. Ignore
   // answered prompts in the transcript above the current composer.
   let composer = -1;
@@ -83,13 +95,16 @@ export function codexActivity({ title, lines, notification }: CodexActivityInput
   });
   const panel = rows.slice(composer + 1);
   const bottom = panel[panel.length - 1] ?? "";
+  if (queuedQuestion(rows, composer) || queuedQuestion(rows, rows.length)) return "question";
+  const action = action_required.test(heading);
   const confirm = confirm_hint.test(bottom);
-  if (action || confirm || panel.some((row) => selected_option.test(row))) {
-    // A long command can push the approval heading out of view.
-    if (panel.some((row) => approval_option.test(row) || approval_prompt.test(row))) return "approval";
-    if (panel.some((row) => question_prompt.test(row))) return "question";
-  }
-  if (answer_hint.test(bottom)) return "question";
+  const menu = action || confirm || panel.some((row) => selected_option.test(row));
+  if (answer_hint.test(bottom) || (menu && panel.some((row) => question_prompt.test(row)))) return "question";
+  if (program_status) return program_status;
+  if (spinner.test(heading) || /^Working(?:$| [|·] )/i.test(heading)) return "working";
+  if (!action && rows.some((row) => running_row.test(row))) return "working";
+  // A long command can push the approval heading out of view.
+  if (menu && panel.some((row) => approval_option.test(row) || approval_prompt.test(row))) return "approval";
   if (action || confirm) return "other";
 
   // Only pair a composer with the next nonempty row. A model name

@@ -4,8 +4,7 @@ import { cargoProgress, foregroundApp, htopCpu } from "./appSignals";
 import { codexActivity, type CodexAttention, type CodexProgramStatus } from "./codexActivity";
 import type { PaneUpdate, TabActivity } from "./TabActivityContext";
 
-/** One tracker per attachment. Explicit terminal messages take precedence
- * over sampling. Background replay can seed an icon but never an unread dot. */
+/** One tracker per attachment. Replay can seed an icon but never an unread dot. */
 export class PaneActivity {
   private readonly pane = Symbol("pane");
   private shell: ShellStateSummary | null = null;
@@ -70,7 +69,9 @@ export class PaneActivity {
   observe(shell: ShellStateSummary | null, source: ActivitySource | undefined, live: boolean) {
     const hints = source?.takeHints();
     this.setShell(shell);
-    if (hints?.codex || hints?.dialogs) return this.observeCodex(hints, live);
+    if (hints?.dialogs || (hints?.codex && hints.codex !== this.queueStatus())) {
+      return this.observeCodex(hints, live, source);
+    }
     if (!this.app) {
       if (live) this.update(null, true);
       return;
@@ -82,19 +83,28 @@ export class PaneActivity {
       this.cargo(hints.progress, live);
       return;
     }
-    if (this.cargo_progress_reported || this.codex_status || this.dialog || !source) return;
+    if (this.cargo_progress_reported || this.dialog || !source) return;
+    if (this.codex_status && !this.queueStatus()) return;
 
     // Coalesce redraws, including the last frame of a burst. No timer polls
     // a quiet terminal. Inspect only the current application's screen region.
     const remaining = this.next_sample - performance.now();
-    if (live && remaining > 0 && !(this.app === "codex" && (hints?.title || hints?.notification))) {
+    const check_title = this.app === "codex" && !this.codex_status && (hints?.title || hints?.notification);
+    if (live && remaining > 0 && !check_title) {
       this.timer ??= setTimeout(() => this.sample(source, true), remaining);
       return;
     }
     this.sample(source, live, hints);
   }
 
-  private observeCodex({ codex, dialogs, started, completed }: ActivityHints, live: boolean) {
+  // OSC 7501 can keep reporting work while the user can answer a question.
+  // Keep the underlying status to restore it as soon as the queue clears.
+  private queueStatus() {
+    const status = this.codex_status;
+    return status === "working" || status === "other" ? status : undefined;
+  }
+
+  private observeCodex({ codex, dialogs, started, completed }: ActivityHints, live: boolean, source?: ActivitySource) {
     // Lifecycle messages identify Codex even before the first process observation.
     if (codex && codex !== "clear") this.changeApp("codex");
     // Startup dialogs can cover a turn. Only the matching clear removes one.
@@ -113,6 +123,7 @@ export class PaneActivity {
     const result = completed || codex === "done" || codex === "error";
     const notify = live && result && !this.codex_result_seen;
     if (result) this.codex_result_seen = true;
+    if (!this.dialog && source && this.queueStatus()) return this.sample(source, live);
     this.codex(this.dialog?.reason ?? this.codex_status ?? "idle", notify);
     if (!this.dialog && (!this.codex_status || this.codex_status === "clear")) {
       this.changeApp(foregroundApp(this.shell));
@@ -158,7 +169,12 @@ export class PaneActivity {
       const progress = cargoProgress(source.lines("cursor"));
       if (progress !== null) this.cargo(progress, live);
     } else if (this.app === "codex") {
-      const state = codexActivity({ title: hints?.title ?? null, lines: source.lines("footer"), notification: !!hints?.notification });
+      const state = codexActivity({
+        title: hints?.title ?? null,
+        lines: source.lines("footer"),
+        notification: !!hints?.notification,
+        program_status: this.queueStatus(),
+      });
       this.codex(state, live && state === "idle" && this.activity?.kind === "codex");
     }
   }

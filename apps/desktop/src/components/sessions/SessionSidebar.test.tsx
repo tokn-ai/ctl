@@ -12,6 +12,7 @@ import type {
   ShellStateSummary,
 } from "../../lib/types";
 import { sessionKey, targetKey } from "../../features/targets/targets";
+import { TabActivityContext, TabActivityStore } from "../../features/terminal/TabActivityContext";
 import { hostFromTarget } from "../../features/workspace/workspaceModel";
 import { hostColor } from "../../features/workspace/hostColor";
 import { TAILSCALE_UNAVAILABLE } from "../../features/workspace/tailscaleProjection";
@@ -70,6 +71,7 @@ type SidebarProps = Parameters<typeof SessionSidebar>[0];
 function renderHostConnection(
   connection?: HostConnectionStatus,
   overrides: Partial<SidebarProps> = {},
+  activities?: TabActivityStore,
 ) {
   const props = {
     targets: [session.target, remoteHost],
@@ -97,7 +99,9 @@ function renderHostConnection(
     on_rename: vi.fn(),
     ...overrides,
   };
-  const { rerender } = render(<SessionSidebar {...props} />);
+  const { rerender } = render(<SessionSidebar {...props} />, {
+    wrapper: activities && (({ children }) => <TabActivityContext value={activities}>{children}</TabActivityContext>),
+  });
   return {
     ...props,
     update: (changes: Partial<SidebarProps>) => rerender(<SessionSidebar {...props} {...changes} />),
@@ -1005,6 +1009,38 @@ describe("SessionSidebar", () => {
     expect(document.activeElement).toBe(filter);
     return { user, trigger, filter };
   }
+
+  it("scopes activity to each open shell or task and keeps unread markers separate", () => {
+    const store = new TabActivityStore();
+    const pane = Symbol();
+    const remote = { ...session, target: remoteHost, name: "Compile" };
+    const key = sessionKey(session);
+    const other = sessionKey(remote);
+    const task_key = "task:local:task-1";
+    store.update(key, pane, { kind: "htop", samples: [12.5, 40] });
+    store.update(other, pane, { kind: "cargo", percent: 75 });
+    store.update(task_key, pane, { kind: "codex" });
+    const view = renderHostConnection(undefined, {
+      sessions: [session, remote], interactiveTasks: [interactiveTask()],
+      openTabKeys: new Set([key, other, task_key]), pinned_tab_keys: new Set([other]),
+    }, store);
+    const local = screen.getByRole("button", { name: "Shell — first" });
+    const build = screen.getByRole("button", { name: "Shell — Compile" });
+    const task = screen.getByRole("button", { name: "Dev server — interactive task" });
+    expect(local.querySelector('[data-tab-activity="htop"] polyline')).toBeTruthy();
+    expect(local.getAttribute("aria-description")).toContain("htop CPU usage 40%");
+    expect(build.querySelector('.session-tab-markers [data-tab-activity="cargo"]')?.getAttribute("data-percent")).toBe("75");
+    expect(build.querySelector(".session-pin")).toBeTruthy();
+    expect(build.title).toContain("Cargo build 75%");
+    expect(task.querySelector(".task-state-icon")).toBeTruthy();
+    expect(task.getAttribute("aria-description")).toContain("Codex working");
+    expect(document.querySelector(".session-unseen")).toBeNull();
+    act(() => store.update(task_key, pane, null));
+    view.update({ unseen_output_keys: new Set([task_key]) });
+    expect(task.querySelector(".tab-progress")).toBeNull();
+    expect(task.querySelector(".session-unseen")).toBeTruthy();
+    expect(task.title).not.toContain("Codex working");
+  });
 
   it("scopes unseen output to the matching host and task and counts only filtered shells", async () => {
     const remote = { ...session, target: remoteHost, name: "Compile" };

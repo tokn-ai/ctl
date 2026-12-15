@@ -133,6 +133,7 @@ import {
   type TabPlacement,
 } from "../features/tabs/tabState";
 import { buildRecentTabs, rememberRecentTab } from "../features/tabs/recentTabs";
+import { TabActivityContext, TabActivityStore, type PaneUpdate } from "../features/terminal/TabActivityContext";
 import { useUnseenTabOutput } from "../features/tabs/useUnseenTabOutput";
 import {
   compactTerminalTitleParts,
@@ -236,12 +237,15 @@ async function verifyHostConnectionStatus(target: SshConnectionTarget): Promise<
 
 export function TerminalPage() {
   const [notifications] = useState(() => new NotificationStore());
+  const [activity] = useState(() => new TabActivityStore());
   return (
     <NotificationProvider store={notifications}>
       <ManualReconnectProvider>
         <TerminalStatisticsProvider>
           <TerminalAppearanceProvider>
-            <TerminalWorkbench />
+            <TabActivityContext value={activity}>
+              <TerminalWorkbench activity={activity} />
+            </TabActivityContext>
           </TerminalAppearanceProvider>
         </TerminalStatisticsProvider>
       </ManualReconnectProvider>
@@ -251,7 +255,7 @@ export function TerminalPage() {
 
 const sidebar_hidden_key = "ctmux.desktop.sidebar_hidden";
 
-function TerminalWorkbench() {
+function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
   const { t, locale, formatText } = useLocale();
   const { adjust: adjustTextSize } = useTerminalTextSize();
   const preview_focused = useFilePreview()?.focused ?? false;
@@ -292,9 +296,12 @@ function TerminalWorkbench() {
   const pinned_tab_keys = useMemo(() => new Set(workspace.pinned_tab_keys), [workspace.pinned_tab_keys]);
   const { unseen_output_keys: unseen_tabs, markUnseenOutput } = useUnseenTabOutput(open_tab_keys, utility_page ? null : activeTabKey);
   const interactive_task_tab_keys_ref = useRef<ReadonlyMap<string, string>>(new Map());
-  const onTerminalOutput = useCallback((key: string) => {
-    markUnseenOutput(interactive_task_tab_keys_ref.current.get(key) ?? key);
-  }, [markUnseenOutput]);
+  useLayoutEffect(() => activity.retain(open_tab_keys), [activity, open_tab_keys]);
+  const onTerminalOutput = useCallback((key: string, update?: PaneUpdate) => {
+    const tab_key = interactive_task_tab_keys_ref.current.get(key) ?? key;
+    if (update?.activity !== undefined) activity.update(tab_key, update.pane, update.activity);
+    markUnseenOutput(tab_key, update);
+  }, [activity, markUnseenOutput]);
   const viewport = useViewportModes();
   const attachment = useSessionAttachments(renderer, onTerminalOutput, (key) => !viewport.modes.has(key));
   const attachmentRef = useRef(attachment);

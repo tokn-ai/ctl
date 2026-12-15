@@ -14,6 +14,7 @@ import type {
 } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
 import { decodeBase64 } from "../../lib/bytes";
+import type { PaneUpdate } from "../terminal/TabActivityContext";
 import { XtermRenderer } from "../terminal/XtermRenderer";
 import { useAttachment, type AttachmentActions } from "./useAttachment";
 import { useSessionAttachments } from "./useSessionAttachments";
@@ -50,6 +51,8 @@ vi.mock("@xterm/xterm", async () => {
         return {
           get options() { return terminal.options; },
           get buffer() { return terminal.buffer; },
+          get parser() { return terminal.parser; },
+          onTitleChange: terminal.onTitleChange,
           get cols() { return terminal.cols; },
           get rows() { return terminal.rows; },
           write: (data: Uint8Array, callback: () => void) => terminal.write(data, callback),
@@ -374,6 +377,56 @@ describe("terminal input delivery", () => {
 });
 
 describe("live output observation", () => {
+  it.each(["live", "replayed"])("tracks split %s Codex status messages in a background terminal", async (source) => {
+    const working = "\x1b]7501;state=working:app=codex\x1b\\";
+    const redraw = "\rUpdating...";
+    const done = "\x1b]7501;state=done:app=codex\x07";
+    const head = source === "live" ? 0 : working.length + redraw.length + done.length;
+    const original_open = api.openAttachment.getMockImplementation()!;
+    api.openAttachment.mockImplementationOnce(async (...args) => {
+      const response = await original_open(...args);
+      const { attached } = response;
+      return { ...response, attached: {
+        ...attached,
+        session: { ...attached.session, next_sequence: String(head) },
+        shell_state: { ...attached.shell_state, foreground_process_name: "codex" },
+      } };
+    });
+    renderer.selectSession(second);
+    const background = renderer.sessionRenderer(first);
+    const observe = vi.fn<(update: PaneUpdate) => void>();
+    const { result } = renderHook(() => useAttachment(background, false, observe));
+    await act(async () => { await result.current.connect(first); });
+    let sequence = 0;
+    const write = async (text: string) => {
+      await emit(output(result.current.state.attachment_id!, sequence, text));
+      sequence += text.length;
+    };
+
+    // Split inside both OSC payloads, one terminated by ST and one by BEL.
+    const app_split = working.indexOf("codex") + 2;
+    const state_split = done.indexOf("done") + 2;
+    await write(working.slice(0, app_split));
+    expect(observe).not.toHaveBeenCalledWith(expect.objectContaining({ activity: { kind: "codex" } }));
+    await write(working.slice(app_split));
+    await write(redraw);
+    await write(done.slice(0, state_split));
+    expect(observe).toHaveBeenLastCalledWith(expect.objectContaining({ activity: { kind: "codex" }, unread: false }));
+    expect(observe).not.toHaveBeenCalledWith(expect.objectContaining({ unread: true }));
+
+    await write(done.slice(state_split));
+    expect(observe).toHaveBeenLastCalledWith(expect.objectContaining({ activity: null }));
+    expect(observe.mock.lastCall?.[0].unread === true).toBe(source === "live");
+    // A repeated status past the replay head cannot create a new completion.
+    await write(done);
+    expect(observe.mock.calls.filter(([update]) => update.unread)).toHaveLength(source === "live" ? 1 : 0);
+    // A short new turn can fit in a single frame, including the return to idle.
+    await write(working + done + "\x1b]7501;state=idle:app=codex\x07");
+    expect(observe).toHaveBeenLastCalledWith(expect.objectContaining({ unread: true }));
+    await write(done);
+    expect(observe.mock.calls.filter(([update]) => update.unread)).toHaveLength(source === "live" ? 2 : 1);
+  });
+
   it("skips queued raw replay and history while reporting new output past the attach head", async () => {
     const original_open = api.openAttachment.getMockImplementation()!;
     let initial!: CheckpointEvent;

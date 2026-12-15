@@ -6,6 +6,7 @@ import { sessionCache } from "../../lib/tauri";
 import { localizedErrorText } from "../../lib/errors";
 import { sessionKey, targetKey } from "../targets/targets";
 import { sameSshEndpoint } from "../workspace/remoteRecovery";
+import type { PaneUpdate } from "../terminal/TabActivityContext";
 import type { XtermRenderer } from "../terminal/XtermRenderer";
 import { useAttachment, type AttachmentActions, type ConnectOptions } from "./useAttachment";
 import { isRetainedPane, tabCloseSource } from "./attachmentState";
@@ -41,11 +42,11 @@ function SessionAttachment({ entry, renderer, onChange, on_live_output, follow_w
   entry: Entry;
   renderer: XtermRenderer | null;
   onChange(): void;
-  on_live_output?(session_key: string): void;
+  on_live_output?(session_key: string, update: PaneUpdate): void;
 }) {
   const scoped = useMemo(() => renderer?.sessionRenderer(entry.session) ?? null, [renderer, entry]);
   const key = sessionKey(entry.session);
-  const actions = useAttachment(scoped, true, on_live_output && (() => on_live_output(key)), follow_when_owned);
+  const actions = useAttachment(scoped, true, on_live_output && ((update) => on_live_output(key, update)), follow_when_owned);
   useAttachmentNotifications(actions, {
     session_key: key,
     terminal_id: entry.options.terminal_id ?? null,
@@ -76,7 +77,7 @@ function SessionAttachment({ entry, renderer, onChange, on_live_output, follow_w
 
 /** Open tabs own streams. Selecting a tab only changes the visible renderer. */
 export function useSessionAttachments(
-  renderer: XtermRenderer | null, on_live_output?: (session_key: string) => void,
+  renderer: XtermRenderer | null, on_live_output?: (session_key: string, update: PaneUpdate) => void,
   followWhenOwned?: (session_key: string) => boolean,
 ): AttachmentActions & {
   controllers: ReactNode;

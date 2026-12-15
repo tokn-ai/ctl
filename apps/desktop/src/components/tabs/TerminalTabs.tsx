@@ -17,6 +17,7 @@ import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { Icon } from "../ui/Icon";
 import { DirectoryLabel } from "../ui/DirectoryLabel";
 import { TabViewport } from "./TabViewport";
+import { useTabIndicator } from "./TabActivityIndicator";
 import { focusBeforeTabClose, focusTabTitle, revealTab } from "../../features/tabs/tabFocus";
 import { SearchLabel } from "../ui/SearchLabel";
 import { closeOnMiddleClick } from "./closeOnMiddleClick";
@@ -85,6 +86,7 @@ interface WorkspaceTabProps {
   close_label: string;
   close_hint: string;
   icon: ReactNode;
+  shell_icon?: boolean;
   children: ReactNode;
   on_select(): void;
   on_close?(): void;
@@ -97,7 +99,7 @@ interface WorkspaceTabProps {
 
 function WorkspaceTab({
   tab_key, tab_stop, shortcut, active, title, host, host_label, host_offset, host_color, status_label: tab_status, pinned, unseen_output, attachment_status, description, directory, title_context,
-  close_label, close_hint, icon, children, closing,
+  close_label, close_hint, icon, shell_icon, children, closing,
   on_select, on_close, on_actions, actions_open, reorderable, dragging, drop_placement,
 }: WorkspaceTabProps) {
   const { t } = useLocale();
@@ -105,7 +107,7 @@ function WorkspaceTab({
   const tooltip = shortcut ? t("tabs.switcher_shortcut", { title: hint, shortcut: shortcut.label }) : hint;
   const shortcuts = [shortcut?.aria, on_actions && "Shift+F10", reorderable && "Shift+ArrowLeft Shift+ArrowRight"];
   const pin_status = pinned ? t("tabs.pinned") : null;
-  const output_status = unseen_output ? t("tabs.unseen_output") : null;
+  const { label: output_status, cpu, progress } = useTabIndicator(closing ? undefined : tab_key, unseen_output);
   const status_label = closing ? t("tabs.closing") : tab_status;
   const show_status = closing || attachment_status !== "live" || !directory;
   const show_folder = !closing && directory && (attachment_status === "live" || attachment_status === "saved" ||
@@ -122,6 +124,7 @@ function WorkspaceTab({
       data-dragging={dragging || undefined}
       data-drop-placement={drop_placement}
       data-unseen-output={unseen_output || undefined}
+      data-progress={!!progress || undefined}
       data-pinned={pinned || undefined}
       style={{ "--host-color": host_color } as CSSProperties}
       {...closeOnMiddleClick(on_close && !dragging ? (target) => closeFromTab(target, on_close) : undefined)}
@@ -154,7 +157,7 @@ function WorkspaceTab({
         } : undefined}
       >
         <span className="terminal-tab-symbol">
-          {icon}
+          {shell_icon && cpu ? cpu : icon}
           {shortcut?.hint && <span className="terminal-tab-shortcut" aria-hidden="true">{shortcut.hint}</span>}
         </span>
         <span className="terminal-tab-copy">
@@ -179,6 +182,7 @@ function WorkspaceTab({
             </>}
           </span>
         </span>
+        {progress}
       </button>
       <button
         className="terminal-tab-close"
@@ -514,6 +518,7 @@ export function TerminalTabs({
           title_context={zoomed ? [t("pane.zoomed"), title_context].filter(Boolean).join(" · ") : title_context}
           close_label={t("tabs.close", { name: tab.name })}
           close_hint={t("tabs.close_session_hint")}
+          shell_icon={!zoomed && layout?.kind !== "split"}
           icon={zoomed ? <Icon name="expand" size={16} class_name="terminal-tab-zoom" /> : (
             <SessionIcon
               shell_type={shell_state?.shell_type}

@@ -1,3 +1,4 @@
+import type { PaneUpdate } from "../../features/terminal/TabActivityContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { usePaneDimming } from "../../features/terminal/TerminalAppearanceContext";
@@ -114,7 +115,7 @@ interface Props extends SurfaceProps {
   pane_visible?: boolean;
   on_command?(id: string, args?: CommandArguments): void;
   on_pane_commands?(commands: AppCommand[]): void;
-  on_live_output?(session_key: string): void;
+  on_live_output?(session_key: string, update: PaneUpdate): void;
   on_focused_pane?: PaneReporter;
   on_view?(session: SessionSummary, view: SessionView): void;
 }
@@ -1083,7 +1084,7 @@ export function SessionViewSurface({
               closing={closing}
               confirmed_missing={visible && ended_ids.has(pane.terminal_id)}
               session={{ ...cached.session, ...terminal, view_id: cached.view.view_id }}
-              on_live_output={on_live_output && (() => on_live_output(owner_key))}
+              on_live_output={on_live_output && ((update) => on_live_output(owner_key, update))}
               register_picker_shell={visible && picker_shells ? registerPickerShell : undefined}
               on_focused_pane={visible && focused === pane.terminal_id ? report_pane : undefined}
               detach_registry={pane_detachers}
@@ -1156,7 +1157,7 @@ function AdditionalTerminal({
   detach_registry, input_registry, report_input, on_toggle_input, register_renderer, register_picker_shell, render_controls,
 }: {
   session: SessionSummary;
-  on_live_output?(): void;
+  on_live_output?(update: PaneUpdate): void;
   on_focused_pane?: PaneReporter;
   on_split_ready?(attached: boolean): void;
   visible: boolean;

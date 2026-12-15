@@ -774,13 +774,33 @@ for actions such as **Close tab**. Browsing a saved tab leaves SSH disconnected.
 When tabs overflow, roll the mouse wheel over the titles or use the scroll
 buttons to see more tabs without switching terminals. A dot on an arrow
 means tabs out of view on that side have new output. Hover for the count.
-Only hidden tabs count. Each tab keeps its own dot until you select it.
+Only hidden tabs count. Selecting a tab clears its dot.
 Scroll down for tabs to the right
 and up for tabs to the left. When the window grows to fit
 every tab, focus moves from the scroll button to the selected title.
 From the tab strip, press **Escape** to reveal the selected tab and resume
 its live pane. A menu or tab drag closes first. This leaves any other tab
 you were inspecting untouched.
+
+The sidebar and tabs show the same activity for open sessions.
+
+| Program | What you see |
+| --- | --- |
+| htop | The shell icon traces up to 16 recent CPU readings, about one per second. It uses the displayed average or the mean of visible cores. Refreshes never add a dot, even if the CPU meters are hidden. |
+| Cargo | A ring fills as the build progresses. It spins when the build has started without a known percentage. |
+| Codex | A spinning ring means a turn is running. A new result in the background adds a blue dot. Waiting for a decision stays quiet. |
+
+Starting new work clears that pane's dot. Another pane's unseen output
+still appears as a dot, including inside a progress ring. For simultaneous
+activity in a split tab, Cargo progress takes priority over the Codex ring.
+Split, zoom and task icons stay visible. Hover for the CPU reading when
+htop is the only monitored program in a split.
+
+Restoring scrollback never creates a dot. The app uses the foreground program
+and status messages already in the terminal stream. When these messages are
+unavailable it checks the live screen, so custom layouts or hidden status
+lines can prevent detection. It never polls the remote machine.
+
 For a split session, the selected row, tab, and footer follow the focused
 pane. After a pane exits, the row and tab keep its last folder and drop
 the finished command. If that pane never reported a folder, the other

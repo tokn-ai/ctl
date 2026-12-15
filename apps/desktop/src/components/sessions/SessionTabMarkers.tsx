@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { MenuAction } from "../ui/ActionMenu";
 import { Icon } from "../ui/Icon";
 
@@ -8,12 +9,12 @@ export interface SessionTabProps {
   pin_action?: MenuAction;
 }
 
-export function SessionTabMarkers({ pinned, unseen }: { pinned: boolean; unseen?: boolean }) {
-  if (!pinned && !unseen) return null;
+export function SessionTabMarkers({ pinned, unseen, progress }: { pinned: boolean; unseen?: boolean; progress?: ReactNode }) {
+  if (!pinned && !unseen && !progress) return null;
   return (
     <span className="session-tab-markers" aria-hidden="true">
       {pinned && <Icon name="pin" size={14} class_name="session-pin" />}
-      {unseen && <span className="session-unseen" />}
+      {progress ?? (unseen && <span className="session-unseen" />)}
     </span>
   );
 }

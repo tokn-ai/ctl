@@ -16,6 +16,7 @@ import { useActionMenu } from "../ui/useActionMenu";
 import { SidebarMenu } from "./SidebarMenu";
 import { useSessionRowFocus } from "./useSessionRowFocus";
 import { closeOnMiddleClick } from "../tabs/closeOnMiddleClick";
+import { useTabIndicator } from "../tabs/TabActivityIndicator";
 import { matchesMenuShortcut } from "../ui/menuShortcut";
 import type { MenuAction } from "../ui/ActionMenu";
 
@@ -98,6 +99,7 @@ export function SessionRow({
   const row_button = useSessionRowFocus();
   const menu_label = t("sidebar.session_actions", { name: session.name });
   const busy = closing || disconnecting;
+  const { label: output_hint, cpu, progress } = useTabIndicator(tab_open && !busy ? session_key : undefined, unseen_output);
   const menu = useActionMenu(busy);
   const ended = sessionHasEnded(session);
   const { full_title, show_name, activity, directory } = sidebarTitle(session, shell_state, locale);
@@ -131,7 +133,6 @@ export function SessionRow({
   const dimensions = attached || hasKnownTerminalSize(session)
     ? ` · ${session.terminal_size.columns}×${session.terminal_size.rows}`
     : "";
-  const output_hint = unseen_output ? t("tabs.unseen_output") : undefined;
   const tab_status = tab_open && !busy ? t("sidebar.tab_open") : undefined;
   const close_hint = tab_open && !busy ? t("sidebar.middle_click_close") : undefined;
   const details_title = [
@@ -234,7 +235,8 @@ export function SessionRow({
         title={[show_name && session.name, full_title, output_hint, busy ? status : tab_status, pin_status, close_hint].filter(Boolean).join("\n")}
       >
         <span aria-label={status} title={details_title}>
-          <SessionIcon shell_type={shell_state?.shell_type} layout={layout} class_name="session-icon" />
+          {cpu && layout?.kind !== "split" ? cpu :
+            <SessionIcon shell_type={shell_state?.shell_type} layout={layout} class_name="session-icon" />}
         </span>
         <span className="session-copy">
           <span className="session-title">
@@ -255,7 +257,7 @@ export function SessionRow({
             </span> : null}
           </small>
         </span>
-        <SessionTabMarkers pinned={!!pin_status} unseen={unseen_output} />
+        <SessionTabMarkers pinned={!!pin_status} unseen={unseen_output} progress={progress} />
       </button>
       <div className="session-actions">
         <SidebarMenu menu={menu} label={menu_label} actions={sessionActions} />

@@ -1,0 +1,5 @@
+{
+  "id": "cargo",
+  "name": "Cargo",
+  "match": { "processes": ["cargo"] }
+}

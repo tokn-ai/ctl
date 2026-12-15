@@ -16,17 +16,18 @@ describe("useUnseenTabOutput", () => {
     const { result } = renderTabs(["split"], null);
     const mark = result.current.markUnseenOutput;
     const shell = Symbol();
-    const codex = Symbol();
+    const worker = Symbol();
+    const activity = { extension_id: "assistant", name: "Assistant", kind: "running" } as const;
     act(() => {
-      mark("split", { pane: codex, unread: true });
+      mark("split", { pane: worker, unread: true });
       mark("split", { pane: shell, unread: true });
-      mark("split", { pane: codex, activity: { kind: "codex" }, unread: false });
+      mark("split", { pane: worker, activity, unread: false });
     });
     const unread = result.current.unseen_output_keys;
     expect(unread).toEqual(new Set(["split"]));
     act(() => {
       mark("split", { pane: shell, unread: true });
-      mark("split", { pane: codex, unread: false });
+      mark("split", { pane: worker, unread: false });
     });
     expect(result.current.unseen_output_keys).toBe(unread);
     act(() => mark("split", { pane: shell, unread: false }));
@@ -37,7 +38,9 @@ describe("useUnseenTabOutput", () => {
     const { result } = renderTabs(["tab"], null);
     const mark = result.current.markUnseenOutput;
     const pane = Symbol();
-    act(() => mark("tab", { pane, activity: { kind: "htop", samples: [8] } }));
+    act(() => mark("tab", {
+      pane, activity: { extension_id: "monitor", name: "Monitor", kind: "metric", metric: "Memory", samples: [8] },
+    }));
     expect(result.current.unseen_output_keys.size).toBe(0);
     act(() => {
       mark("tab");

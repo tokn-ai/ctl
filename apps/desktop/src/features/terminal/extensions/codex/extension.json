@@ -1,0 +1,8 @@
+{
+  "id": "codex",
+  "name": "Codex",
+  "match": {
+    "processes": ["codex"],
+    "launchers": ["codex", "codex.js"]
+  }
+}

@@ -1,13 +1,9 @@
 import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
-import type { CodexAttention } from "./codexActivity";
+import type { TabActivity } from "./extensions/api";
 
-export type TabActivity =
-  | { kind: "attention"; reason: CodexAttention }
-  | { kind: "htop"; samples: readonly number[] }
-  | { kind: "cargo"; percent: number | null }
-  | { kind: "codex" };
+export type { TabActivity } from "./extensions/api";
 
-const priority = { attention: 3, cargo: 2, codex: 1, htop: 0 };
+const priority = { attention: 3, progress: 2, running: 1, metric: 0 };
 
 export interface PaneUpdate {
   pane: symbol;
@@ -16,7 +12,7 @@ export interface PaneUpdate {
 }
 
 /** Progress is independent of unread output. Only the two icons for the
- * affected tab need to render when another CPU sample arrives. */
+ * affected tab need to render when another metric sample arrives. */
 export class TabActivityStore {
   private readonly panes = new Map<string, Map<symbol, TabActivity>>();
   private readonly listeners = new Map<string, Set<() => void>>();

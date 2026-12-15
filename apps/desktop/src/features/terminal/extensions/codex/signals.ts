@@ -1,11 +1,12 @@
-export type CodexAttention = "question" | "approval" | "other";
-export type CodexProgramStatus = CodexAttention | "working" | "idle" | "done" | "error" | "clear";
+import type { AttentionReason } from "../api";
+
+export type CodexProgramStatus = AttentionReason | "working" | "idle" | "done" | "error" | "clear";
 export interface CodexDialogStatus {
   id: string;
-  status: CodexAttention | "clear";
+  status: AttentionReason | "clear";
 }
 
-const startup_dialogs = new Map<string, CodexAttention>([
+const startup_dialogs = new Map<string, AttentionReason>([
   ["startup/trust", "approval"],
   ["startup/hooks", "approval"],
   ["startup/update", "question"],
@@ -84,7 +85,7 @@ function queuedQuestion(rows: string[], end: number) {
 }
 
 /** A running turn can still have questions waiting above the composer. */
-export function codexActivity({ title, lines, notification, program_status }: CodexActivityInput): CodexAttention | "working" | "idle" | "unknown" {
+export function codexActivity({ title, lines, notification, program_status }: CodexActivityInput): AttentionReason | "working" | "idle" | "unknown" {
   const heading = title?.slice(0, 256).trim() ?? "";
   const rows = lines.slice(-12).map((line) => line.slice(0, 512).trim()).filter(Boolean);
   // A numbered selection uses the same chevron as the composer. Ignore

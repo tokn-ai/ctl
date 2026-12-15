@@ -807,6 +807,9 @@ and status messages already in the terminal stream. When these messages are
 unavailable it checks the live screen, so custom layouts or hidden status
 lines can prevent detection. It never polls the remote machine.
 
+These [built-in activity extensions](src/features/terminal/extensions/README.md)
+ship with Desktop. The linked guide shows how to add another program.
+
 For a split session, the selected row, tab, and footer follow the focused
 pane. After a pane exits, the row and tab keep its last folder and drop
 the finished command. If that pane never reported a folder, the other

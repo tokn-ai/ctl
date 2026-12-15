@@ -390,13 +390,13 @@ describe("live output observation", () => {
     await write(osc("state=working:app=codex"));
     await write("\x1b]7501;state=blocked:app=codex:kind=ques");
     await write("tion\x07");
-    expect(observe.mock.lastCall?.[0].activity).toEqual({ kind: "attention", reason: "question" });
+    expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "attention", reason: "question" });
     await write(osc("state=blocked:app=codex:id=startup/trust:kind=permission"));
-    expect(observe.mock.lastCall?.[0].activity).toEqual({ kind: "attention", reason: "approval" });
+    expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "attention", reason: "approval" });
     await write(osc("state=clear:id=startup/trust") + osc("state=blocked:app=codex:kind=auth"));
-    expect(observe.mock.lastCall?.[0].activity).toEqual({ kind: "attention", reason: "other" });
+    expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "attention", reason: "other" });
     await write(osc("state=working:app=codex"));
-    expect(observe.mock.lastCall?.[0].activity).toEqual({ kind: "codex" });
+    expect(observe.mock.lastCall?.[0].activity).toEqual({ kind: "running", extension_id: "codex", name: "Codex" });
     expect(observe).not.toHaveBeenCalledWith(expect.objectContaining({ unread: true }));
   });
 
@@ -430,11 +430,11 @@ describe("live output observation", () => {
     const app_split = working.indexOf("codex") + 2;
     const state_split = done.indexOf("done") + 2;
     await write(working.slice(0, app_split));
-    expect(observe).not.toHaveBeenCalledWith(expect.objectContaining({ activity: { kind: "codex" } }));
+    expect(observe).not.toHaveBeenCalledWith(expect.objectContaining({ activity: { kind: "running", extension_id: "codex", name: "Codex" } }));
     await write(working.slice(app_split));
     await write(redraw);
     await write(done.slice(0, state_split));
-    expect(observe).toHaveBeenLastCalledWith(expect.objectContaining({ activity: { kind: "codex" }, unread: false }));
+    expect(observe).toHaveBeenLastCalledWith(expect.objectContaining({ activity: { kind: "running", extension_id: "codex", name: "Codex" }, unread: false }));
     expect(observe).not.toHaveBeenCalledWith(expect.objectContaining({ unread: true }));
 
     await write(done.slice(state_split));

@@ -1042,6 +1042,31 @@ describe("SessionSidebar", () => {
     expect(task.title).not.toContain("Codex working");
   });
 
+  it("keeps Codex prompts visible on selected shell and task rows without duplicating unread dots", () => {
+    const store = new TabActivityStore();
+    const key = sessionKey(session);
+    const task_key = "task:local:task-1";
+    store.update(key, Symbol(), { kind: "attention", reason: "question" });
+    store.update(task_key, Symbol(), { kind: "attention", reason: "approval" });
+    const view = renderHostConnection(undefined, {
+      sessions: [session], interactiveTasks: [interactiveTask()], selectedSessionKey: key,
+      openTabKeys: new Set([key, task_key]), pinned_tab_keys: new Set([key]),
+    }, store);
+    const shell = screen.getByRole("button", { name: "Shell — first", current: true });
+    expect(shell.querySelector('.session-tab-markers [data-reason="question"]')).toBeTruthy();
+    expect(shell.querySelector(".session-pin")).toBeTruthy();
+    expect(shell.title).toContain("Codex has a question");
+    expect(shell.getAttribute("aria-description")).toContain("Codex has a question");
+    view.update({ selectedSessionKey: task_key, unseen_output_keys: new Set([key]) });
+    const task = screen.getByRole("button", { name: "Dev server — interactive task", current: true });
+    expect(task.querySelector('.session-tab-markers [data-reason="approval"]')).toBeTruthy();
+    expect(task.getAttribute("aria-description")).toContain("Codex needs approval");
+    expect(task.title).toContain("Codex needs approval");
+    expect(shell.getAttribute("aria-description")).toContain("Codex has a question · Unseen output");
+    expect(shell.querySelectorAll(".tab-attention circle")).toHaveLength(1);
+    expect(document.querySelector(".session-unseen")).toBeNull();
+  });
+
   it("scopes unseen output to the matching host and task and counts only filtered shells", async () => {
     const remote = { ...session, target: remoteHost, name: "Compile" };
     const other = { ...secondSession, target: remoteHost, name: "Release" };

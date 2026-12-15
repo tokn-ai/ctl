@@ -444,6 +444,44 @@ describe("TerminalTabs", () => {
     expect(task.parentElement?.hasAttribute("data-unseen-output")).toBe(true);
   });
 
+  it("replaces the spinner with the current Codex prompt even on the selected tab", () => {
+    const store = new TabActivityStore();
+    const pane = Symbol();
+    const shell = session("assistant");
+    const key = sessionKey(shell);
+    store.update(key, pane, { kind: "codex" });
+    store.update("task", pane, { kind: "attention", reason: "approval" });
+    render(<TabActivityContext value={store}>
+      <TerminalTabs tabs={[shell]} attachment_states={new Map()} shellStates={new Map()}
+        extra_tabs={[{ tab_key: "task", title: "Task", host: "local", status: "running" }]}
+        unseen_output_keys={new Set(["task"])} activeSessionKey={key}
+        on_browse={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()} />
+    </TabActivityContext>);
+    const selected = screen.getByRole("tab", { name: "assistant on local", selected: true });
+    expect(selected.querySelector(".tab-progress")).toBeTruthy();
+    for (const [reason, label] of [
+      ["question", "Codex has a question"],
+      ["approval", "Codex needs approval"],
+      ["other", "Codex needs your attention"],
+    ] as const) {
+      act(() => store.update(key, pane, { kind: "attention", reason }));
+      const marker = selected.querySelector('[data-tab-activity="attention"]');
+      expect(marker?.getAttribute("data-reason")).toBe(reason);
+      expect(selected.querySelector(".tab-progress")).toBeNull();
+      expect(selected.parentElement?.hasAttribute("data-unseen-output")).toBe(false);
+      expect(selected.getAttribute("aria-description")).toContain(label);
+      expect(selected.title).toContain(label);
+    }
+    act(() => store.update(key, pane, { kind: "codex" }));
+    expect(selected.querySelector(".tab-attention")).toBeNull();
+    expect(selected.title).toContain("Codex working");
+
+    const task = screen.getByRole("tab", { name: "Task on local" });
+    expect(task.getAttribute("aria-description")).toContain("Codex needs approval · Unseen output");
+    expect(task.querySelectorAll(".tab-attention circle")).toHaveLength(1);
+    expect(task.parentElement?.hasAttribute("data-marker")).toBe(true);
+  });
+
   it("uses shell icons for single sessions and layout icons for split sessions", () => {
     const single = session("single");
     const split = session("split");

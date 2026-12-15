@@ -6,17 +6,34 @@ describe("Codex OSC 7501", () => {
     expect(codexProgramStatus(`state=${state}:app=codex`)).toBe(state);
   });
 
-  it.each(["question", "auth", "permission"])("recognizes a %s blocking the active turn", (kind) => {
-    expect(codexProgramStatus(`state=blocked:app=codex:kind=${kind}`)).toBe("blocked");
+  it.each([
+    ["question", "question"], ["auth", "other"], ["permission", "approval"], ["future", "other"],
+  ])("recognizes a %s blocking the active turn", (kind, reason) => {
+    expect(codexProgramStatus(`state=blocked:app=codex:kind=${kind}`)).toBe(reason);
+  });
+
+  it.each([
+    ["startup/trust", "permission", "approval"],
+    ["startup/hooks", "permission", "approval"],
+    ["startup/update", "question", "question"],
+  ])("keeps %s independent from the current turn", (id, kind, status) => {
+    expect(codexProgramStatus(`state=blocked:app=codex:kind=${kind}:id=${id}`)).toEqual({ id, status });
+    expect(codexProgramStatus(`state=clear:id=${id}`)).toEqual({ id, status: "clear" });
   });
 
   it("accepts reordered fields and a root clear", () => {
     expect(codexProgramStatus("app=codex:other=value:state=working")).toBe("working");
+    expect(codexProgramStatus("app=codex:state=blocked")).toBe("other");
+    expect(codexProgramStatus("kind=permission:app=codex:state=blocked")).toBe("approval");
     expect(codexProgramStatus("state=clear")).toBe("clear");
+    expect(codexProgramStatus("state=clear:app=codex")).toBe("clear");
   });
 
   it.each([
-    "state=blocked:app=codex:kind=permission:id=startup/trust", "state=clear:id=startup/trust",
+    "state=blocked:app=codex:kind=permission:id=startup/unknown", "state=clear:id=startup/unknown",
+    "state=blocked:id=startup/trust", "state=working:app=codex:id=startup/trust",
+    "state=clear:id=startup/trust:app=other", "state=clear:id=startup/trust:id=startup/update",
+    "state=clear:id=", "state=blocked:app=codex:kind=permission:kind=question", "state=clear:malformed",
     "state=done", "state=done:app=some-codex", "state=busy:app=codex", "state=clear:app=other",
     "state=done:app=codex:state=working", "state=working:app=other:app=codex",
     "state=working:app=codex:detail=" + "x".repeat(512),
@@ -44,15 +61,50 @@ describe("Codex fallback activity", () => {
   });
 
   it("recognizes both blinking action titles even with a stale busy row", () => {
-    expect(detect([active], "[ ! ] Action Required | project")).toBe("blocked");
-    expect(detect([active], "[ . ] Action Required | project")).toBe("blocked");
+    expect(detect([], "Action Required")).toBe("other");
+    expect(detect([active], "[ ! ] Action Required | project")).toBe("other");
+    expect(detect([active], "[ . ] Action Required | project")).toBe("other");
+    expect(detect([], "Action Required in documentation")).toBe("unknown");
   });
 
   it.each([
-    "enter to submit answer · esc to interrupt", "Enter to submit all", "Enter to confirm or esc to cancel",
-    "shift+tab to answer",
-  ])("distinguishes requests for input from a finished turn (%#)", (prompt) => {
-    expect(detect([prompt, composer, "85% context left"], null, true)).toBe("blocked");
+    "enter to submit answer · esc to interrupt", "Enter to submit all", "shift+tab to answer",
+    "tab or esc to clear notes · enter to submit answer",
+  ])("recognizes the active question footer (%#)", (prompt) => {
+    expect(detect([prompt], null, true)).toBe("question");
+    expect(detect([active, prompt])).toBe("working");
+  });
+
+  it("uses a visible question menu to distinguish a question from a generic dialog", () => {
+    expect(detect(["Question 1/2", "› 1. First choice", "2. Second choice"])).toBe("question");
+    expect(detect(["Question 1 of 2", "› 1. Yes"], "[ ! ] Action Required")).toBe("question");
+    expect(detect(["Enter to confirm or esc to cancel"])).toBe("other");
+  });
+
+  it("identifies approval choices when a long command hides the heading", () => {
+    const options = ["› 1. Yes, proceed (y)", "  2. Yes, and don’t ask again for commands that start with"];
+    expect(detect(["Would you like to run the following command?", ...Array(20).fill("command"), ...options])).toBe("approval");
+    expect(detect(options, "[ ! ] Action Required | project")).toBe("approval");
+    expect(detect(["1. Yes, proceed (y)", "› 2. Yes, and don't ask again for these files"])).toBe("approval");
+    expect(detect(["› 3. No, and tell Codex what to do differently"])).toBe("approval");
+  });
+
+  it.each([
+    "Would you like to run the following command?", "Would you like to make the following edits?",
+    "Would you like to grant these permissions?", "Would you like to send input to the existing terminal?",
+  ])("recognizes an approval heading with confirmation controls (%#)", (prompt) => {
+    expect(detect([prompt, "Press enter to confirm or esc to cancel"])).toBe("approval");
+    expect(detect([prompt])).toBe("unknown");
+  });
+
+  it("ignores answered approvals, examples, and hints in previous messages", () => {
+    const previous = ["Would you like to run the following command?", "› 1. Yes, proceed (y)", "Enter to confirm"];
+    expect(detect([...previous, composer, "85% context left"])).toBe("idle");
+    expect(detect(["Question 1/2", "enter to submit all", composer, "? for shortcuts"])).toBe("idle");
+    expect(detect(["The prompt says enter to confirm or esc to cancel"])).toBe("unknown");
+    expect(detect(["Use shift+tab to answer", "Question 1/2"])).toBe("unknown");
+    expect(detect(["1. Yes, proceed (y)", "2. Yes, and don’t ask again"])).toBe("unknown");
+    expect(detect(["› 1. Yes"])).toBe("unknown");
   });
 
   it("recognizes explicit idle and notifications", () => {

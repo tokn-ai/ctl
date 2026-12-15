@@ -1,7 +1,7 @@
 import type { ShellStateSummary } from "../../lib/types";
 import type { ActivityHints, ActivitySource } from "./activityReader";
 import { cargoProgress, foregroundApp, htopCpu } from "./appSignals";
-import { codexActivity } from "./codexActivity";
+import { codexActivity, type CodexAttention, type CodexProgramStatus } from "./codexActivity";
 import type { PaneUpdate, TabActivity } from "./TabActivityContext";
 
 /** One tracker per attachment. Explicit terminal messages take precedence
@@ -11,8 +11,10 @@ export class PaneActivity {
   private shell: ShellStateSummary | null = null;
   private app: ReturnType<typeof foregroundApp> = null;
   private activity: TabActivity | null = null;
-  private native_progress = false;
+  private cargo_progress_reported = false;
+  private codex_status?: CodexProgramStatus;
   private codex_result_seen = false;
+  private dialog?: { id: string; reason: CodexAttention };
   private next_sample = 0;
   private timer?: ReturnType<typeof setTimeout>;
 
@@ -44,8 +46,10 @@ export class PaneActivity {
     if (next === this.app) return;
     this.cancelSample();
     this.app = next;
-    this.native_progress = false;
+    this.cargo_progress_reported = false;
+    this.codex_status = undefined;
     this.codex_result_seen = false;
+    this.dialog = undefined;
     // Process metadata can lag the first repaint. Retract only this pane's
     // marker, preserving any unread output from its siblings.
     this.update(null, next ? false : undefined);
@@ -66,34 +70,19 @@ export class PaneActivity {
   observe(shell: ShellStateSummary | null, source: ActivitySource | undefined, live: boolean) {
     const hints = source?.takeHints();
     this.setShell(shell);
-    // The lifecycle message identifies Codex even before the first process
-    // observation, including when it runs through a launcher.
-    if (hints?.codex && hints.codex !== "clear") this.changeApp("codex");
+    if (hints?.codex || hints?.dialogs) return this.observeCodex(hints, live);
     if (!this.app) {
       if (live) this.update(null, true);
       return;
     }
 
-    if (this.app === "codex" && hints?.codex) {
-      this.cancelSample();
-      this.native_progress = true;
-      const { codex, started, completed } = hints;
-      if (started || codex === "working") this.codex_result_seen = false;
-      const result = completed || codex === "done" || codex === "error";
-      const notify = live && result && !this.codex_result_seen;
-      if (result) this.codex_result_seen = true;
-      if (codex === "working") this.working();
-      else this.update(null, notify ? true : undefined);
-      if (codex === "clear") this.changeApp(foregroundApp(shell));
-      return;
-    }
     if (this.app === "cargo" && hints?.progress !== undefined) {
       this.cancelSample();
-      this.native_progress = true;
+      this.cargo_progress_reported = true;
       this.cargo(hints.progress, live);
       return;
     }
-    if (this.native_progress || !source) return;
+    if (this.cargo_progress_reported || this.codex_status || this.dialog || !source) return;
 
     // Coalesce redraws, including the last frame of a burst. No timer polls
     // a quiet terminal. Inspect only the current application's screen region.
@@ -105,8 +94,46 @@ export class PaneActivity {
     this.sample(source, live, hints);
   }
 
-  private working() {
-    if (this.activity?.kind !== "codex") this.update({ kind: "codex" }, false);
+  private observeCodex({ codex, dialogs, started, completed }: ActivityHints, live: boolean) {
+    // Lifecycle messages identify Codex even before the first process observation.
+    if (codex && codex !== "clear") this.changeApp("codex");
+    // Startup dialogs can cover a turn. Only the matching clear removes one.
+    if (dialogs) for (const [id, status] of dialogs) {
+      if (status !== "clear") {
+        this.changeApp("codex");
+        this.dialog = { id, reason: status };
+      } else if (this.dialog?.id === id) {
+        this.dialog = undefined;
+      }
+    }
+    if (this.app !== "codex") return;
+    this.cancelSample();
+    if (codex) this.codex_status = codex;
+    if (started || codex === "working") this.codex_result_seen = false;
+    const result = completed || codex === "done" || codex === "error";
+    const notify = live && result && !this.codex_result_seen;
+    if (result) this.codex_result_seen = true;
+    this.codex(this.dialog?.reason ?? this.codex_status ?? "idle", notify);
+    if (!this.dialog && (!this.codex_status || this.codex_status === "clear")) {
+      this.changeApp(foregroundApp(this.shell));
+    }
+  }
+
+  private codex(status: CodexProgramStatus | "unknown", notify: boolean) {
+    switch (status) {
+      case "unknown":
+        return;
+      case "working":
+        if (this.activity?.kind !== "codex") this.update({ kind: "codex" }, false);
+        return;
+      case "question": case "approval": case "other":
+        if (this.activity?.kind !== "attention" || this.activity.reason !== status) {
+          this.update({ kind: "attention", reason: status }, false);
+        }
+        return;
+      default:
+        this.update(null, notify ? true : undefined);
+    }
   }
 
   private cargo(progress: number | "indeterminate" | "done", live: boolean) {
@@ -132,9 +159,7 @@ export class PaneActivity {
       if (progress !== null) this.cargo(progress, live);
     } else if (this.app === "codex") {
       const state = codexActivity({ title: hints?.title ?? null, lines: source.lines("footer"), notification: !!hints?.notification });
-      if (state === "working") this.working();
-      if (state === "blocked") this.update(null);
-      if (state === "idle" && this.activity) this.update(null, live ? true : undefined);
+      this.codex(state, live && state === "idle" && this.activity?.kind === "codex");
     }
   }
 }

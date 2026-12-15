@@ -2,10 +2,17 @@
   color: var(--success);
 }
 
-.tab-progress {
-  color: var(--accent-strong);
+.tab-marker {
   pointer-events: none;
   flex: none;
+}
+
+.tab-progress {
+  color: var(--accent-strong);
+}
+
+.tab-attention {
+  color: var(--warning);
 }
 
 @media (prefers-reduced-motion: no-preference) {

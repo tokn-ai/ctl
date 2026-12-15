@@ -1,9 +1,13 @@
 import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
+import type { CodexAttention } from "./codexActivity";
 
 export type TabActivity =
+  | { kind: "attention"; reason: CodexAttention }
   | { kind: "htop"; samples: readonly number[] }
   | { kind: "cargo"; percent: number | null }
   | { kind: "codex" };
+
+const priority = { attention: 3, cargo: 2, codex: 1, htop: 0 };
 
 export interface PaneUpdate {
   pane: symbol;
@@ -29,12 +33,11 @@ export class TabActivityStore {
 
   current(key: string) {
     const panes = this.panes.get(key);
-    let fallback: TabActivity | undefined;
+    let current: TabActivity | undefined;
     if (panes) for (const activity of panes.values()) {
-      if (activity.kind === "cargo") return activity;
-      if (!fallback || activity.kind === "codex") fallback = activity;
+      if (!current || priority[activity.kind] > priority[current.kind]) current = activity;
     }
-    return fallback;
+    return current;
   }
 
   update(key: string, pane: symbol, activity: TabActivity | null) {

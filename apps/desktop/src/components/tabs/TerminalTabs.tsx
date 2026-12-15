@@ -107,7 +107,7 @@ function WorkspaceTab({
   const tooltip = shortcut ? t("tabs.switcher_shortcut", { title: hint, shortcut: shortcut.label }) : hint;
   const shortcuts = [shortcut?.aria, on_actions && "Shift+F10", reorderable && "Shift+ArrowLeft Shift+ArrowRight"];
   const pin_status = pinned ? t("tabs.pinned") : null;
-  const { label: output_status, cpu, progress } = useTabIndicator(closing ? undefined : tab_key, unseen_output);
+  const { label: output_status, cpu, marker } = useTabIndicator(closing ? undefined : tab_key, unseen_output);
   const status_label = closing ? t("tabs.closing") : tab_status;
   const show_status = closing || attachment_status !== "live" || !directory;
   const show_folder = !closing && directory && (attachment_status === "live" || attachment_status === "saved" ||
@@ -124,7 +124,7 @@ function WorkspaceTab({
       data-dragging={dragging || undefined}
       data-drop-placement={drop_placement}
       data-unseen-output={unseen_output || undefined}
-      data-progress={!!progress || undefined}
+      data-marker={!!marker || undefined}
       data-pinned={pinned || undefined}
       style={{ "--host-color": host_color } as CSSProperties}
       {...closeOnMiddleClick(on_close && !dragging ? (target) => closeFromTab(target, on_close) : undefined)}
@@ -182,7 +182,7 @@ function WorkspaceTab({
             </>}
           </span>
         </span>
-        {progress}
+        {marker}
       </button>
       <button
         className="terminal-tab-close"

@@ -1,26 +1,45 @@
-export type CodexProgramStatus = "working" | "idle" | "blocked" | "done" | "error" | "clear";
+export type CodexAttention = "question" | "approval" | "other";
+export type CodexProgramStatus = CodexAttention | "working" | "idle" | "done" | "error" | "clear";
+export interface CodexDialogStatus {
+  id: string;
+  status: CodexAttention | "clear";
+}
+
+const startup_dialogs = new Map<string, CodexAttention>([
+  ["startup/trust", "approval"],
+  ["startup/hooks", "approval"],
+  ["startup/update", "question"],
+]);
 
 /** The OSC 7501 payload supplied by xterm, without its framing bytes.
  * Startup dialogs have their own IDs. Clearing one must not clear the turn. */
-export function codexProgramStatus(data: string): CodexProgramStatus | null {
-  if (data === "state=clear") return "clear";
+export function codexProgramStatus(data: string): CodexProgramStatus | CodexDialogStatus | null {
   if (data.length > 512) return null;
-  let state: string | undefined;
-  let app: string | undefined;
+  const fields = new Map<string, string>();
   for (const field of data.split(":")) {
-    if (field.startsWith("id=")) return null;
-    if (field.startsWith("app=")) {
-      if (app !== undefined) return null;
-      app = field.slice(4);
-    }
-    if (field.startsWith("state=")) {
-      if (state !== undefined) return null;
-      state = field.slice(6);
-    }
+    const index = field.indexOf("=");
+    if (index <= 0) return null;
+    const key = field.slice(0, index);
+    if (fields.has(key)) return null;
+    fields.set(key, field.slice(index + 1));
   }
-  if (app !== "codex") return null;
+  const state = fields.get("state");
+  const app = fields.get("app");
+  if (app !== "codex" && !(state === "clear" && app === undefined)) return null;
+  const id = fields.get("id");
+  if (id !== undefined) {
+    const reason = startup_dialogs.get(id);
+    if (!reason || (state !== "blocked" && state !== "clear")) return null;
+    return { id, status: state === "clear" ? "clear" : reason };
+  }
   switch (state) {
-    case "working": case "idle": case "blocked": case "done": case "error": case "clear":
+    case "blocked": {
+      const kind = fields.get("kind");
+      if (kind === "permission") return "approval";
+      if (kind === "question") return "question";
+      return "other";
+    }
+    case "working": case "idle": case "done": case "error": case "clear":
       return state;
     default:
       return null;
@@ -34,34 +53,50 @@ interface CodexActivityInput {
 }
 
 const spinner = /^(?:● )?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?:\s|$)/u;
-const action_required = /^(?:● )?\[ [!.] \] Action Required\b/;
+const action_required = /^(?:● )?(?:\[ [!.] \] )?Action Required(?:$| [|·] )/;
 const running_row = /\((?:\d+h )?(?:\d+m )?\d+s [•·] [^()]{1,24} to interrupt\)/i;
 const ready = /^(?:Idle|Ready)(?:$| [|·] )/i;
-const input_required = /\b(?:enter to submit (?:answer|all)|enter to confirm|shift\+tab to answer)\b/i;
+const selected_option = /^›\s*\d+\.\s/;
+const approval_option = /^(?:›\s*)?\d+\.\s+(?:Yes, proceed(?: \(y\))?$|Yes, and don['’]t ask again\b|No, and tell Codex what to do differently\b)/i;
+const approval_prompt = /^Would you like to (?:run the following command|make the following edits|grant these permissions|send input to (?:the existing terminal|terminal \d+))\?$/i;
+const question_prompt = /^Question \d+(?:\/| of )\d+\b/i;
+const answer_hint = /(?:^|[·•] )(?:enter to submit (?:answer|all)|shift\+tab to answer)(?:$| [·•])/i;
+const confirm_hint = /(?:^|[·•] )(?:press )?enter to confirm(?:$| [·•]| or esc to cancel$)/i;
 const model_status = /^gpt-\d+(?:\.(?:\d+|x))?(?:-[a-z\d]+)*(?: (?:minimal|low|medium|high|xhigh))?(?:$| +[·|])/i;
 const context_status = /(?:^|[·|] +)(?:100|\d{1,2})% context left(?:$| +[·|])/i;
 
 /** Fallback for Codex TUIs without an explicit program status. A composer
  * and queued questions can remain visible throughout an active turn. */
-export function codexActivity({ title, lines, notification }: CodexActivityInput): "working" | "blocked" | "idle" | "unknown" {
+export function codexActivity({ title, lines, notification }: CodexActivityInput): CodexAttention | "working" | "idle" | "unknown" {
   const heading = title?.slice(0, 256).trim() ?? "";
-  if (action_required.test(heading)) return "blocked";
   if (spinner.test(heading) || /^Working(?:$| [|·] )/i.test(heading)) return "working";
 
-  let blocked = false;
-  let footer_below = false;
-  let idle = notification || ready.test(heading);
-  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 12); i--) {
-    const row = lines[i].slice(0, 512).trim();
-    if (!row) continue;
-    if (running_row.test(row)) return "working";
-    if (input_required.test(row)) blocked = true;
-    if (ready.test(row) || /^(?:[•■] )?Conversation interrupted\b/i.test(row)) idle = true;
-    // Only pair a composer with the next nonempty row. A model name
-    // elsewhere in the transcript is not a sign the turn has finished.
-    if (/^›(?: |$)/u.test(row) && (footer_below || heading)) idle = true;
-    footer_below = /^\? for shortcuts\b/i.test(row) || model_status.test(row) || context_status.test(row);
+  const rows = lines.slice(-12).map((line) => line.slice(0, 512).trim()).filter(Boolean);
+  const action = action_required.test(heading);
+  if (!action && rows.some((row) => running_row.test(row))) return "working";
+
+  // A numbered selection uses the same chevron as the composer. Ignore
+  // answered prompts in the transcript above the current composer.
+  let composer = -1;
+  rows.forEach((row, index) => {
+    if (/^›(?: |$)/.test(row) && !selected_option.test(row)) composer = index;
+  });
+  const panel = rows.slice(composer + 1);
+  const bottom = panel[panel.length - 1] ?? "";
+  const confirm = confirm_hint.test(bottom);
+  if (action || confirm || panel.some((row) => selected_option.test(row))) {
+    // A long command can push the approval heading out of view.
+    if (panel.some((row) => approval_option.test(row) || approval_prompt.test(row))) return "approval";
+    if (panel.some((row) => question_prompt.test(row))) return "question";
   }
-  if (blocked) return "blocked";
-  return idle ? "idle" : "unknown";
+  if (answer_hint.test(bottom)) return "question";
+  if (action || confirm) return "other";
+
+  // Only pair a composer with the next nonempty row. A model name
+  // elsewhere in the transcript is not a sign the turn has finished.
+  const footer = panel[0] ?? "";
+  const status = /^\? for shortcuts\b/i.test(footer) || model_status.test(footer) || context_status.test(footer);
+  if (composer >= 0 && (heading || status)) return "idle";
+  if (notification || ready.test(heading)) return "idle";
+  return rows.some((row) => ready.test(row) || /^(?:[•■] )?Conversation interrupted\b/i.test(row)) ? "idle" : "unknown";
 }

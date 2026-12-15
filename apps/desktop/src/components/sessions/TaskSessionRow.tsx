@@ -34,7 +34,7 @@ export function TaskSessionRow({
   const row_button = useSessionRowFocus();
   // The initial menu selection must be a tab action, never Stop task.
   const menu = useActionMenu(tab_open ? !on_close_tab && !pin_action : !on_select);
-  const { label: output_hint, progress } = useTabIndicator(tab_open && !closing ? tab_key : undefined, unseen);
+  const { label: output_hint, marker } = useTabIndicator(tab_open && !closing ? tab_key : undefined, unseen);
   const run = task.active_run;
   if (!run) return null;
   const { name } = task.definition;
@@ -92,7 +92,7 @@ export function TaskSessionRow({
             <span className="session-detail-label">{closing ? tab_status : compact ? status : task_status}</span>
           </small>
         </span>
-        <SessionTabMarkers pinned={!!pin_status} unseen={unseen} progress={progress} />
+        <SessionTabMarkers pinned={!!pin_status} unseen={unseen} marker={marker} />
       </button>
       <div className="session-actions">
         <SidebarMenu menu={menu} label={t("sidebar.task_actions", { name })} actions={actions} />

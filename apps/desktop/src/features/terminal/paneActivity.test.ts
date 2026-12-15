@@ -119,8 +119,8 @@ describe("per-pane application activity", () => {
     p.write([], { codex: "working" });
     p.write(["? for shortcuts"]);
     expect(p.current()).toEqual({ kind: "codex" });
-    p.write([], { codex: "blocked" });
-    expect(p.current()).toBeNull();
+    p.write([], { codex: "approval" });
+    expect(p.current()).toEqual({ kind: "attention", reason: "approval" });
     expect(p.dots()).toEqual([]);
     p.write([], { codex: "working" });
     p.write([], { codex: "done" });
@@ -161,9 +161,73 @@ describe("per-pane application activity", () => {
     const p = pane("codex");
     p.write([], { title: "⠋ Working" });
     p.write([], { title: "[ ! ] Action Required" });
-    expect(p.current()).toBeNull();
+    expect(p.current()).toEqual({ kind: "attention", reason: "other" });
     p.write([], { title: "Working" });
     p.write(["› Ask Codex", "? for shortcuts"], undefined, false);
+    expect(p.current()).toBeNull();
+    expect(p.dots()).toEqual([]);
+  });
+
+  it("keeps one marker across replay, idle redraws and repeated requests, then resumes normally", () => {
+    const p = pane("codex");
+    p.write([], { codex: "question" }, false);
+    const before = p.updates.length;
+    p.write([], { codex: "question" });
+    p.write(["› Ask Codex", "? for shortcuts"], { title: "Ready" });
+    expect(p.current()).toEqual({ kind: "attention", reason: "question" });
+    expect(p.updates).toHaveLength(before);
+    p.write([], { codex: "approval" });
+    expect(p.current()).toEqual({ kind: "attention", reason: "approval" });
+    p.write([], { codex: "other" });
+    expect(p.current()).toEqual({ kind: "attention", reason: "other" });
+    p.write([], { codex: "working" });
+    expect(p.current()).toEqual({ kind: "codex" });
+    expect(p.dots()).toEqual([]);
+    p.write([], { codex: "done" });
+    expect(p.dots()).toHaveLength(1);
+    expect(p.current()).toBeNull();
+  });
+
+  it("restores the current turn after a startup dialog without consuming a new dialog", () => {
+    const p = pane("codex");
+    p.write([], { codex: "working", dialogs: new Map([["startup/trust", "approval"]]) });
+    expect(p.current()).toEqual({ kind: "attention", reason: "approval" });
+    p.write([], { dialogs: new Map([["startup/trust", "clear"], ["startup/update", "question"]]) });
+    p.write([], { dialogs: new Map([["startup/trust", "clear"]]) });
+    expect(p.current()).toEqual({ kind: "attention", reason: "question" });
+    p.write([], { dialogs: new Map([["startup/update", "clear"]]) });
+    expect(p.current()).toEqual({ kind: "codex" });
+    p.write([], { dialogs: new Map([["startup/hooks", "approval"]]) });
+    p.write([], { codex: "idle" });
+    expect(p.current()).toEqual({ kind: "attention", reason: "approval" });
+    p.write([], { dialogs: new Map([["startup/hooks", "clear"]]) });
+    expect(p.current()).toBeNull();
+    expect(p.dots()).toEqual([]);
+  });
+
+  it("clears attention on shell exit or detach and cancels older samples", () => {
+    const p = pane("codex");
+    p.write(["• Reading (5s • esc to interrupt)"]);
+    p.write(["› Ask Codex", "? for shortcuts"]);
+    p.write([], { codex: "question" });
+    expect(vi.getTimerCount()).toBe(0);
+    p.tracker.syncShell(folderState(null), p.source);
+    expect(p.current()).toBeNull();
+    p.write([], { codex: "approval" });
+    p.tracker.reset();
+    expect(p.current()).toBeNull();
+    expect(p.dots()).toEqual([]);
+  });
+
+  it("recognizes an approval after attach and does not count prompt dismissal as completion", () => {
+    const p = pane("codex");
+    p.write(["› 1. Yes, proceed (y)", "  2. Yes, and don’t ask again for commands that start with"], undefined, false);
+    expect(p.current()).toEqual({ kind: "attention", reason: "approval" });
+    p.write(["A partial redraw"]);
+    vi.advanceTimersByTime(200);
+    expect(p.current()).toEqual({ kind: "attention", reason: "approval" });
+    p.write(["› Ask Codex", "? for shortcuts"]);
+    vi.advanceTimersByTime(200);
     expect(p.current()).toBeNull();
     expect(p.dots()).toEqual([]);
   });

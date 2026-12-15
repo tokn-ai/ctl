@@ -9,12 +9,12 @@ export interface SessionTabProps {
   pin_action?: MenuAction;
 }
 
-export function SessionTabMarkers({ pinned, unseen, progress }: { pinned: boolean; unseen?: boolean; progress?: ReactNode }) {
-  if (!pinned && !unseen && !progress) return null;
+export function SessionTabMarkers({ pinned, unseen, marker }: { pinned: boolean; unseen?: boolean; marker?: ReactNode }) {
+  if (!pinned && !unseen && !marker) return null;
   return (
     <span className="session-tab-markers" aria-hidden="true">
       {pinned && <Icon name="pin" size={14} class_name="session-pin" />}
-      {progress ?? (unseen && <span className="session-unseen" />)}
+      {marker ?? (unseen && <span className="session-unseen" />)}
     </span>
   );
 }

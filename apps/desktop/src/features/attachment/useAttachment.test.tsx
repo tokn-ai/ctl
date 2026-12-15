@@ -377,6 +377,29 @@ describe("terminal input delivery", () => {
 });
 
 describe("live output observation", () => {
+  it("keeps Codex attention through split writes and restores the underlying turn after a dialog", async () => {
+    const observe = vi.fn<(update: PaneUpdate) => void>();
+    const { result } = renderHook(() => useAttachment(renderer, false, observe));
+    await act(async () => { await result.current.connect(first); });
+    let sequence = 0;
+    const write = async (text: string) => {
+      await emit(output(result.current.state.attachment_id!, sequence, text));
+      sequence += text.length;
+    };
+    const osc = (msg: string) => "\x1b]7501;" + msg + "\x07";
+    await write(osc("state=working:app=codex"));
+    await write("\x1b]7501;state=blocked:app=codex:kind=ques");
+    await write("tion\x07");
+    expect(observe.mock.lastCall?.[0].activity).toEqual({ kind: "attention", reason: "question" });
+    await write(osc("state=blocked:app=codex:id=startup/trust:kind=permission"));
+    expect(observe.mock.lastCall?.[0].activity).toEqual({ kind: "attention", reason: "approval" });
+    await write(osc("state=clear:id=startup/trust") + osc("state=blocked:app=codex:kind=auth"));
+    expect(observe.mock.lastCall?.[0].activity).toEqual({ kind: "attention", reason: "other" });
+    await write(osc("state=working:app=codex"));
+    expect(observe.mock.lastCall?.[0].activity).toEqual({ kind: "codex" });
+    expect(observe).not.toHaveBeenCalledWith(expect.objectContaining({ unread: true }));
+  });
+
   it.each(["live", "replayed"])("tracks split %s Codex status messages in a background terminal", async (source) => {
     const working = "\x1b]7501;state=working:app=codex\x1b\\";
     const redraw = "\rUpdating...";

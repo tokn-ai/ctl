@@ -788,11 +788,16 @@ The sidebar and tabs show the same activity for open sessions.
 | --- | --- |
 | htop | The shell icon traces up to 16 recent CPU readings, about one per second. It uses the displayed average or the mean of visible cores. Refreshes never add a dot, even if the CPU meters are hidden. |
 | Cargo | A ring fills as the build progresses. It spins when the build has started without a known percentage. |
-| Codex | A spinning ring means a turn is running. A new result in the background adds a blue dot. Waiting for a decision stays quiet. |
+| Codex | A spinning ring means a turn is running. A new result in the background adds a blue dot. An amber marker means Codex needs your input. |
+
+An amber **?** means Codex has a question. A **shield** means it needs
+approval, and **!** covers other requests such as signing in. Opening
+the tab keeps the marker visible. Answer in Codex as usual. The marker
+clears when Codex resumes, closes the prompt or exits.
 
 Starting new work clears that pane's dot. Another pane's unseen output
-still appears as a dot, including inside a progress ring. For simultaneous
-activity in a split tab, Cargo progress takes priority over the Codex ring.
+still appears as a dot. In a split tab, a request for input takes priority
+over progress. Once requests clear, Cargo progress takes priority over the Codex ring.
 Split, zoom and task icons stay visible. Hover for the CPU reading when
 htop is the only monitored program in a split.
 

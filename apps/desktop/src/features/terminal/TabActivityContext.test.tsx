@@ -6,6 +6,20 @@ import { TabActivityContext, TabActivityStore, useTabActivity } from "./TabActiv
 afterEach(cleanup);
 
 describe("TabActivityStore", () => {
+  it("keeps requests for input ahead of progress and reveals other pending panes in turn", () => {
+    const store = new TabActivityStore();
+    const build = Symbol(), first = Symbol(), second = Symbol();
+    store.update("split", build, { kind: "cargo", percent: 22 });
+    store.update("split", first, { kind: "attention", reason: "approval" });
+    store.update("split", second, { kind: "attention", reason: "question" });
+    store.update("split", build, { kind: "cargo", percent: 44 });
+    expect(store.current("split")).toEqual({ kind: "attention", reason: "approval" });
+    store.update("split", first, { kind: "codex" });
+    expect(store.current("split")).toEqual({ kind: "attention", reason: "question" });
+    store.update("split", second, null);
+    expect(store.current("split")).toEqual({ kind: "cargo", percent: 44 });
+  });
+
   it("prefers Cargo progress to Codex and shows the latest CPU sample after both stop", () => {
     const store = new TabActivityStore();
     const cpu = Symbol();

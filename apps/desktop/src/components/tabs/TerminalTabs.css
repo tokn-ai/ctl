@@ -95,7 +95,7 @@
 }
 
 .terminal-tab-scroll button[data-unseen-output]::before,
-.terminal-tab[data-unseen-output]:not([data-progress])::before {
+.terminal-tab[data-unseen-output]:not([data-marker])::before {
   position: absolute;
   z-index: 1;
   pointer-events: none;
@@ -109,12 +109,12 @@
   inset-inline-end: calc(var(--tab-close-width) - 4px);
 }
 
-.terminal-tab[data-progress] > .terminal-tab-select {
+.terminal-tab[data-marker] > .terminal-tab-select {
   position: relative;
   padding-inline-end: 17px;
 }
 
-.terminal-tab-select > .tab-progress {
+.terminal-tab-select > .tab-marker {
   position: absolute;
   inset-block-start: 5px;
   inset-inline-end: 1px;
@@ -390,8 +390,8 @@
 
     &[data-unseen-output]::before { inset-inline-end: 8px; }
     &[data-unseen-output] > .terminal-tab-select { padding-inline-end: 19px; }
-    &[data-progress] > .terminal-tab-select { padding-inline-end: 24px; }
-    & .tab-progress { inset-inline-end: 7px; }
+    &[data-marker] > .terminal-tab-select { padding-inline-end: 24px; }
+    & .tab-marker { inset-inline-end: 7px; }
   }
 }
 

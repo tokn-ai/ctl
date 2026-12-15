@@ -99,7 +99,7 @@ export function SessionRow({
   const row_button = useSessionRowFocus();
   const menu_label = t("sidebar.session_actions", { name: session.name });
   const busy = closing || disconnecting;
-  const { label: output_hint, cpu, progress } = useTabIndicator(tab_open && !busy ? session_key : undefined, unseen_output);
+  const { label: output_hint, cpu, marker } = useTabIndicator(tab_open && !busy ? session_key : undefined, unseen_output);
   const menu = useActionMenu(busy);
   const ended = sessionHasEnded(session);
   const { full_title, show_name, activity, directory } = sidebarTitle(session, shell_state, locale);
@@ -257,7 +257,7 @@ export function SessionRow({
             </span> : null}
           </small>
         </span>
-        <SessionTabMarkers pinned={!!pin_status} unseen={unseen_output} progress={progress} />
+        <SessionTabMarkers pinned={!!pin_status} unseen={unseen_output} marker={marker} />
       </button>
       <div className="session-actions">
         <SidebarMenu menu={menu} label={menu_label} actions={sessionActions} />

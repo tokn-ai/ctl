@@ -1,9 +1,10 @@
 import type { Terminal } from "@xterm/xterm";
 import { oscProgress } from "./appSignals";
-import { codexProgramStatus, type CodexProgramStatus } from "./codexActivity";
+import { codexProgramStatus, type CodexDialogStatus, type CodexProgramStatus } from "./codexActivity";
 
 export interface ActivityHints {
   codex?: CodexProgramStatus;
+  dialogs?: Map<string, CodexDialogStatus["status"]>;
   started?: boolean;
   completed?: boolean;
   progress?: Exclude<ReturnType<typeof oscProgress>, null>;
@@ -28,6 +29,11 @@ export class ActivityReader implements ActivitySource {
         const status = codexProgramStatus(data);
         if (status) {
           const hints = this.hints ??= {};
+          if (typeof status === "object") {
+            // Keep only the final event for each known startup dialog.
+            (hints.dialogs ??= new Map()).set(status.id, status.status);
+            return false;
+          }
           // A result and its following idle status can arrive in one write.
           if (status === "done" || status === "error") hints.completed = true;
           if (status === "working") {

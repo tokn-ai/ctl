@@ -3022,6 +3022,36 @@ describe("session compositor", () => {
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
+  it("centers the entire split without clipping fractional cells or reconnecting panes", async () => {
+    mocks.request.mockResolvedValue(split);
+    const renderer = {
+      setViewport: vi.fn(),
+      observeCellDimensions: (measure: (cell: { width: number; height: number }) => void) => {
+        measure({ width: 7.5, height: 16.2 });
+        return () => {};
+      },
+    } as unknown as XtermRenderer;
+    const actions = { ...props(), renderer };
+    const mounted = render(<SessionViewSurface {...actions} center_canvas />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const inputs = screen.getAllByLabelText("Terminal input");
+    const viewport = inputs[0].closest<HTMLElement>(".view-viewport")!;
+    const canvas = inputs[0].closest<HTMLElement>(".view-panes")!;
+    const right = inputs[1].closest<HTMLElement>(".view-pane")!;
+    expect(viewport.hasAttribute("data-centered")).toBe(true);
+    expect(canvas.contains(right)).toBe(true);
+    expect(canvas.style.width).toBe("600px");
+    expect(canvas.style.height).toBe("389px");
+    expect(right.style.width).toBe("293px");
+    expect(right.style.left).toBe("307px");
+    mounted.rerender(<SessionViewSurface {...actions} center_canvas={false} />);
+    expect(viewport.hasAttribute("data-centered")).toBe(false);
+    expect(screen.getAllByLabelText("Terminal input")).toEqual(inputs);
+    expect(mocks.connect).toHaveBeenCalledOnce();
+    expect(mocks.resize).not.toHaveBeenCalled();
+    expect(mocks.unmount).not.toHaveBeenCalled();
+  });
+
   it("uses server cell rectangles and keeps pane controls outside the canvas", async () => {
     mocks.request.mockResolvedValue(split);
     render(<SessionViewSurface {...props()} />);

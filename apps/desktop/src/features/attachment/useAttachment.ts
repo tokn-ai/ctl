@@ -134,10 +134,13 @@ export function useAttachment(
   renderer: AttachmentRenderer | null,
   view_resize = false,
   on_live_output?: () => void,
+  follow_when_owned?: boolean,
 ): AttachmentActions {
   const statistics = useTerminalStatisticsStore();
   const [statistics_id] = useState(() => Symbol("terminal attachment"));
   const prepareManualReconnect = useManualReconnect();
+  const follow_when_owned_ref = useRef(follow_when_owned);
+  follow_when_owned_ref.current = follow_when_owned;
   const view_resize_ref = useRef(view_resize);
   view_resize_ref.current = view_resize;
   const onLiveOutputRef = useRef(on_live_output);
@@ -388,12 +391,13 @@ export function useAttachment(
       !renderer ||
       !view_resize ||
       state.phase !== "attached" ||
-      !shared_auto_resize
+      // A different tab for the same verified view may own the lease.
+      follow_when_owned === false || !shared_auto_resize
     ) {
       return;
     }
     return renderer.observeDimensions(handleViewportResize);
-  }, [handleViewportResize, renderer, state.phase, shared_auto_resize, view_resize]);
+  }, [handleViewportResize, renderer, state.phase, follow_when_owned, shared_auto_resize, view_resize]);
 
   // Each uninterrupted input lease owns a FIFO. A native send already in
   // flight cannot be recalled. Its completion must not affect a later lease,
@@ -1002,8 +1006,9 @@ export function useAttachment(
         resizeCoordinatorRef.current?.reset(
           view_resize_ref.current ? (resizeActive && proposed ? requestedTerminalSize : null) : result.attached.session.terminal_size,
         );
-        if (resizeActive && proposed) {
-          resizeCoordinatorRef.current?.setDesired(requestedTerminalSize);
+        if (resizeActive) {
+          // A resumed background owner may have no visible viewport yet.
+          if (proposed) resizeCoordinatorRef.current?.setDesired(requestedTerminalSize);
           resizeCoordinatorRef.current?.setEnabled(result.attached.layout_lease.owned_by_client);
         }
         publishShellState(result.attached.shell_state);
@@ -1073,13 +1078,16 @@ export function useAttachment(
     (
       session: SessionSummary,
       resumeFrom: string | null,
-      resizeWithWindow: boolean,
+      previousFollow: boolean,
       resizeControlDesired: boolean,
       {
         use_cached_state = false, intent = "attach", on_complete,
         focus_on_connect = true, focus_origin = document.activeElement,
       }: ConnectAtOptions,
     ): Promise<void> => {
+      // A local mode overrides the saved live flag, never the intent to
+      // acquire control. In particular a passive open stays passive.
+      const resizeWithWindow = resizeControlDesired && (follow_when_owned_ref.current ?? previousFollow);
       const generation = generationRef.current + 1;
       generationRef.current = generation;
       cancelPendingHistory();
@@ -1451,12 +1459,11 @@ export function useAttachment(
   const requestResizeControl = useCallback(async (acquire: boolean) => {
     const attachment_id = activeAttachmentRef.current;
     if (!attachment_id || stateRef.current.phase !== "attached") throw new LocalizedError("pane.attach_to_request_resize");
-    if (!acquire) {
-      resizeWithWindowRef.current = false;
-      resizeCoordinatorRef.current?.stop();
-    }
+    const follow = acquire && (follow_when_owned_ref.current ?? resizeWithWindowRef.current);
+    resizeWithWindowRef.current = follow;
+    if (!follow) resizeCoordinatorRef.current?.stop();
     setState((current) => ({ ...current, resize_control_desired: acquire,
-      ...(!acquire ? { resize_with_window: false } : {}), message: null }));
+      resize_with_window: follow, message: null }));
     layoutLeasePumpRef.current?.schedule({ attachment_id, generation: generationRef.current, acquire });
   }, []);
   const resize_actions = useRef<{ toggleResizeWithWindow(initial_size?: TerminalSize): Promise<void> }>({ toggleResizeWithWindow: async () => {} });
@@ -1596,11 +1603,11 @@ export function useAttachment(
       message: null, message_kind: null,
     }));
 
-    layoutLeasePumpRef.current?.schedule({
-      attachment_id: attachmentId,
-      generation,
-      acquire: true,
-    });
+    if (layoutLeaseOwnedRef.current && !layoutLeasePumpRef.current?.hasScheduledIntent(attachmentId, generation, false)) {
+      resizeCoordinatorRef.current?.setEnabled(true);
+    } else {
+      layoutLeasePumpRef.current?.schedule({ attachment_id: attachmentId, generation, acquire: true });
+    }
   }, [queueResize, renderer]);
   resize_actions.current.toggleResizeWithWindow = toggleResizeWithWindow;
 

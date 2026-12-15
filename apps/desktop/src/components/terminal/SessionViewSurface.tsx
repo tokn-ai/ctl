@@ -40,7 +40,7 @@ import { useTerminalContextMenu } from "./TerminalContextMenu";
 import { guardButtonPress, suppressKeyRepeats } from "../ui/keyRelease";
 import { TerminalFind } from "./TerminalFind";
 import { PaneOverlays } from "./PaneOverlays";
-import { observePaneClicks, observePaneClipping, observePaneResize, revealPaneOutput } from "./paneViewport";
+import { observePaneClicks, observePaneClipping, observePaneResize, panePixelRect, revealPaneOutput } from "./paneViewport";
 import { LatestOutputButton } from "./LatestOutputButton";
 import { SessionBanner } from "./SessionBanner";
 import { ViewDividers } from "./ViewDividers";
@@ -93,6 +93,7 @@ function focusPaneInput(pane: HTMLElement | undefined, { resume = true, reveal =
 
 interface Props extends SurfaceProps {
   controls_container?: HTMLElement | null;
+  center_canvas?: boolean;
   session: SessionSummary | null;
   selected_session_key?: string | null;
   focus_request?: PaneFocusRequest | null;
@@ -119,7 +120,7 @@ interface Props extends SurfaceProps {
 }
 
 export function SessionViewSurface({
-  controls_container, session, selected_session_key, focus_request, pane_picker, pane_termination, open_session_keys,
+  controls_container, center_canvas, session, selected_session_key, focus_request, pane_picker, pane_termination, open_session_keys,
   shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input,
   on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true,
   input_blocked = false, pane_visible = true, on_command, on_pane_commands, on_live_output, on_focused_pane, on_view, ...surface
@@ -938,11 +939,13 @@ export function SessionViewSurface({
     else pane_elements.current.delete(id);
   };
   primary_input.current.enabled = input_enabled && !takeover_id && (!active_zoom || active_zoom === primary_id);
+  const grid = current_view?.canvas_size ?? session?.terminal_size;
+  const canvas_size = grid ? {
+    width: Math.round(grid.columns * cell.width),
+    height: Math.round(grid.rows * cell.height),
+  } : { width: "100%", height: "100%" };
   const paneStyle = (rect: typeof primary_rect) => rect ? {
-    left: active_zoom ? 0 : rect.left * cell.width,
-    top: active_zoom ? 0 : rect.top * cell.height,
-    width: (active_zoom && rect.terminal_id === active_zoom ? current_view!.canvas_size.columns : rect.width) * cell.width,
-    height: (active_zoom && rect.terminal_id === active_zoom ? current_view!.canvas_size.rows : rect.height) * cell.height,
+    ...(rect.terminal_id === active_zoom ? { left: 0, top: 0, ...canvas_size } : panePixelRect(rect, cell)),
     visibility: rect.visible && (!active_zoom || rect.terminal_id === active_zoom) ? "visible" as const : "hidden" as const,
   } : { inset: 0 };
 
@@ -1039,10 +1042,9 @@ export function SessionViewSurface({
       navigation_only={!layout_live} exited={focused_ended} />}
     {error && connected ? <SessionBanner severity="error" title={t("pane.refresh_failed")} message={formatText(error)} action={{ label: t("pane.retry_layout"), disabled: busy, on_click: () => setRefreshAttempt((attempt) => attempt + 1) }} /> : null}
     {controls_container ? createPortal(pane_controls, controls_container) : controls_container === undefined ? pane_controls : null}
-    <div className="view-viewport" ref={setViewport}>
+    <div className="view-viewport" data-centered={center_canvas || undefined} ref={setViewport}>
     <div className="view-panes" data-split={split_visible || undefined} data-dim-inactive={dim_inactive && split_visible}
-      data-local-shortcuts={prefix.mode ? "" : undefined}
-      style={current_view ? { width: current_view.canvas_size.columns * cell.width, height: current_view.canvas_size.rows * cell.height } : session ? { width: session.terminal_size.columns * cell.width, height: session.terminal_size.rows * cell.height } : { width: "100%", height: "100%" }}>
+      data-local-shortcuts={prefix.mode ? "" : undefined} style={canvas_size}>
       <ViewDividers session={session} view={current_view} cell={cell}
         on_resume={() => schedulePaneFocus()}
         enabled={layout_live && !active_zoom && input_enabled}

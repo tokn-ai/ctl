@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import { useEffect } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TerminalAppearanceProvider } from "./TerminalAppearanceContext";
+import { useViewportModes, viewportMode } from "./useViewportModes";
 import { useGridFit } from "./useGridFit";
 import type { XtermRenderer } from "./XtermRenderer";
 
@@ -19,6 +21,7 @@ interface GridProps {
 afterEach(() => {
   cleanup();
   localStorage.removeItem(preference);
+  localStorage.removeItem("ctmux.desktop.viewport_modes");
 });
 
 function mountGrid() {
@@ -26,9 +29,15 @@ function mountGrid() {
   const observeGridFit = vi.fn<XtermRenderer["observeGridFit"]>(() => stop);
   const renderer = { observeGridFit };
   const initialProps: GridProps = { session: "first" };
-  const view = renderHook(({ session, columns = 80, open = sessions, resize = false }: GridProps) =>
-    useGridFit(renderer, session, { ...grid, columns }, open, resize),
-  { wrapper: TerminalAppearanceProvider, initialProps });
+  const view = renderHook(({ session, columns = 80, open = sessions, resize = false }: GridProps) => {
+    const { modes, retain, select } = useViewportModes();
+    useEffect(() => retain(open), [retain, open]);
+    useEffect(() => {
+      if (session && resize) select(session, "resize");
+    }, [resize, select, session]);
+    const mode = resize ? "resize" : modes.get(session ?? "") ?? "fixed";
+    return useGridFit(renderer, session, { ...grid, columns }, open, mode, (next) => select(session!, next));
+  }, { wrapper: TerminalAppearanceProvider, initialProps });
   const fit = () => view.result.current!;
   expect(observeGridFit).toHaveBeenCalledExactlyOnceWith({ columns: 80, rows: 24 }, fit().size, expect.any(Function));
   const change = observeGridFit.mock.calls[0][2];
@@ -45,8 +54,37 @@ function mount() {
   return view;
 }
 
+describe("viewport modes", () => {
+  it("defaults to Resize only with confirmed ownership and falls back to Scale on loss or failure", () => {
+    expect(viewportMode(undefined, true, true)).toBe("resize");
+    expect(viewportMode(undefined, false, true)).toBe("scale");
+    expect(viewportMode(undefined, false, false)).toBe("scale");
+    expect(viewportMode(undefined, true, false)).toBe("scale");
+    expect(viewportMode("fixed", true, true)).toBe("fixed");
+    expect(viewportMode("scale", true, true)).toBe("scale");
+  });
+
+  it("restores explicit local choices per host and session, clearing them on Resize or tab close", () => {
+    const first = renderHook(useViewportModes);
+    act(() => {
+      first.result.current.select("one:id", "fixed");
+      first.result.current.select("two:id", "scale");
+    });
+    first.unmount();
+    const next = renderHook(useViewportModes);
+    const saved = next.result.current.modes;
+    expect(viewportMode(saved.get("one:id"), true, false)).toBe("fixed");
+    expect(viewportMode(saved.get("two:id"), true, false)).toBe("scale");
+    expect(saved.has("two:id")).toBe(true);
+    act(() => next.result.current.select("one:id", "resize"));
+    expect(next.result.current.modes.has("one:id")).toBe(false);
+    act(() => next.result.current.retain(new Set()));
+    expect(localStorage.getItem("ctmux.desktop.viewport_modes")).toBeNull();
+  });
+});
+
 describe("local text fitting", () => {
-  it("offers Fit only when useful and applies the latest measurement without resubscribing", () => {
+  it("offers the Scale shortcut in Fixed only when useful and applies the latest measurement without resubscribing", () => {
     const { fit, change, observeGridFit, stop, unmount } = mountGrid();
     expect(fit()).toMatchObject({ enabled: false, size: 13, clipped: false, can_shrink: false });
     act(() => change({ size: 13, clipped: false }));
@@ -77,7 +115,7 @@ describe("local text fitting", () => {
     expect(fit()).toMatchObject({ enabled: true, size: 8, can_shrink: false, clipped: true });
   });
 
-  it("adjusts from the preferred size while unchecked and ignores the previous measurement", () => {
+  it("adjusts from the preferred size in Fixed and ignores the previous measurement", () => {
     const { fit, change, observeGridFit } = mountGrid();
     act(() => change({ size: 8, clipped: true }));
     act(() => fit().adjust("increase"));

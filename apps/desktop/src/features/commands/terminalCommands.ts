@@ -470,10 +470,10 @@ export function buildTerminalCommands(
         ? message("command.stop_resize")
         : message("command.resize_with_window"),
       keywords: ["layout", "window", "automatic", "fixed"],
-      enabled: activeTabAttached && !daemonRestartInteractionBlocked,
-      disabledReason: daemonRestartInteractionBlocked
-        ? daemonRestartInteractionDisabledReason
-        : t("command.attach_first"),
+      enabled: activeTabAttached && !daemonRestartInteractionBlocked &&
+        (context.resizeControlStatus === "owned" || context.resizeControlStatus === "available"),
+      disabledReason: daemonRestartInteractionBlocked ? daemonRestartInteractionDisabledReason
+        : context.resizeControlStatus === "held_elsewhere" ? t("command.resize_held") : t("command.attach_first"),
       focusTerminalAfterRun: false,
       run: actions.toggleResizeWithWindow,
     },

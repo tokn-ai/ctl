@@ -1,3 +1,17 @@
+import type { PaneRect } from "../../features/terminal/viewLayout";
+
+// xterm rounds each screen to whole CSS pixels. Round its far edges on the
+// shared grid too, so a fractional cell can't push the last pixel off canvas.
+export function panePixelRect(pane: PaneRect, cell: { width: number; height: number }) {
+  const width = Math.round(pane.width * cell.width);
+  const height = Math.round(pane.height * cell.height);
+  return {
+    left: Math.round((pane.left + pane.width) * cell.width) - width,
+    top: Math.round((pane.top + pane.height) * cell.height) - height,
+    width, height,
+  };
+}
+
 /** Watch the active pane, not the whole grid. Output need not be measured
  * on every write just to decide whether the local viewport can pan. */
 export function observePaneClipping(viewport: HTMLElement, pane: HTMLElement, change: (clipped: boolean) => void) {

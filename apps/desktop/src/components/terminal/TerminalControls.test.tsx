@@ -10,7 +10,7 @@ const session = { target: { kind: "local" as const }, session_id: "session", nam
   terminal_size: { columns: 80, rows: 24, pixel_width: null, pixel_height: null }, next_sequence: "0" };
 function props() {
   return { state: { ...initialAttachmentState(), phase: "attached" as const, session }, resize_control_status: "available" as const,
-    live_grid_size: session.terminal_size, onToggleResizeWithWindow: vi.fn(), onRequestResizeControl: vi.fn(),
+    live_grid_size: session.terminal_size, viewport_mode: "fixed" as const, onSelectViewportMode: vi.fn(), onRequestResizeControl: vi.fn(),
   };
 }
 
@@ -48,7 +48,7 @@ describe("terminal toolbar resize controls", () => {
       expect(localStorage.getItem(dim_key)).toBeNull();
       expect(localStorage.getItem(size_key)).toBe("15");
       expect(screen.getByText("15 px")).toBeTruthy();
-      expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
+      expect(actions.onSelectViewportMode).not.toHaveBeenCalled();
       expect(actions.onRequestResizeControl).not.toHaveBeenCalled();
     });
 
@@ -61,10 +61,9 @@ describe("terminal toolbar resize controls", () => {
     it("persists the local preference without taking resize control or closing Layout", () => {
       const actions = props();
       const view = open(actions);
-      expect(screen.queryByRole("checkbox", { name: "Fit text to window" })).toBeNull();
       fireEvent.click(button("Increase Terminal Text Size"));
       expect(screen.getByText("14 px")).toBeTruthy();
-      expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
+      expect(actions.onSelectViewportMode).not.toHaveBeenCalled();
       expect(actions.onRequestResizeControl).not.toHaveBeenCalled();
       view.unmount();
 
@@ -80,28 +79,26 @@ describe("terminal toolbar resize controls", () => {
       const actions = props();
       const toggle = vi.fn();
       const adjust = vi.fn();
-      const fit = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Fit text to window" });
       const layout = (enabled: boolean) => (
         <TerminalAppearanceProvider>
-          <TerminalControls {...actions} grid_fit={{ enabled, can_shrink: true, size: enabled ? 11 : 15, clipped: false, toggle, adjust }} />
+          <TerminalControls {...actions} viewport_mode={enabled ? "scale" : "fixed"} grid_fit={{ enabled, can_shrink: true, size: enabled ? 11 : 15, clipped: false, toggle, adjust }} />
         </TerminalAppearanceProvider>
       );
       const view = render(layout(false));
       fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
-      expect(fit().checked).toBe(false);
-      fireEvent.click(fit());
-      expect(toggle).toHaveBeenCalledOnce();
+      fireEvent.click(screen.getByRole("button", { name: "Scale", pressed: false }));
+      expect(actions.onSelectViewportMode).toHaveBeenCalledExactlyOnceWith("scale");
       view.rerender(layout(true));
-      expect(fit().checked).toBe(true);
+      expect(screen.getByRole("button", { name: "Scale", pressed: true })).toBeTruthy();
       expect(button("Reset Terminal Text Size").textContent).toBe("11 px");
       fireEvent.click(button("Increase Terminal Text Size"));
       fireEvent.click(button("Decrease Terminal Text Size"));
       fireEvent.click(button("Reset Terminal Text Size"));
       expect(adjust.mock.calls).toEqual([["increase"], ["decrease"], ["reset"]]);
       expect(localStorage.getItem(size_key)).toBe("15");
-      fireEvent.click(fit());
-      expect(toggle).toHaveBeenCalledTimes(2);
-      expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
+      fireEvent.click(button("Fixed"));
+      expect(actions.onSelectViewportMode.mock.calls).toEqual([["scale"], ["fixed"]]);
+      expect(toggle).not.toHaveBeenCalled();
       expect(actions.onRequestResizeControl).not.toHaveBeenCalled();
     });
 
@@ -161,13 +158,21 @@ describe("terminal toolbar resize controls", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
     expect(screen.getByLabelText("Resize control status").textContent).toBe("Available");
     expect(screen.getByText("80 × 24").title).toBe("80 columns by 24 rows");
-    fireEvent.click(screen.getByRole("button", { name: "Fixed size", pressed: true }));
-    expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Fixed", pressed: true })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Take resize control" }));
     expect(actions.onRequestResizeControl).toHaveBeenCalledExactlyOnceWith(true);
-    expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Resize with window" }));
-    expect(actions.onToggleResizeWithWindow).toHaveBeenCalledOnce();
+    expect(actions.onSelectViewportMode).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Resize" }));
+    expect(actions.onSelectViewportMode).toHaveBeenCalledExactlyOnceWith("resize");
+  });
+
+  it("lets the user keep Scale explicitly while waiting for resize ownership", () => {
+    const actions = props();
+    render(<TerminalControls {...actions} viewport_mode="scale" state={{ ...actions.state, resize_with_window: true }} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Scale", pressed: true }));
+    expect(actions.onSelectViewportMode).toHaveBeenCalledExactlyOnceWith("scale");
+    expect(actions.onRequestResizeControl).not.toHaveBeenCalled();
   });
 
   it("shows the aggregate local owner while leaving auto resizing off", () => {
@@ -175,21 +180,21 @@ describe("terminal toolbar resize controls", () => {
     render(<TerminalControls {...actions} resize_control_status="owned" />);
     fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
     expect(screen.getByLabelText("Resize control status").textContent).toBe("Owned here");
-    expect(screen.getByRole("button", { name: "Fixed size", pressed: true })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Resize with window", pressed: false })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Fixed", pressed: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Resize", pressed: false })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Release resize control" }));
     expect(actions.onRequestResizeControl).toHaveBeenCalledExactlyOnceWith(false);
-    expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
+    expect(actions.onSelectViewportMode).not.toHaveBeenCalled();
   });
 
   it("stops auto resizing with its own control while retaining manual resize ownership", () => {
     const actions = props();
-    render(<TerminalControls {...actions} resize_control_status="owned" state={{ ...actions.state, resize_with_window: true }} />);
+    render(<TerminalControls {...actions} resize_control_status="owned" viewport_mode="resize" state={{ ...actions.state, resize_with_window: true }} />);
     fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Resize with window", pressed: true }));
-    expect(actions.onToggleResizeWithWindow).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Fixed size", pressed: false }));
-    expect(actions.onToggleResizeWithWindow).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Resize", pressed: true })).toBeTruthy();
+    expect(actions.onSelectViewportMode).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Fixed", pressed: false }));
+    expect(actions.onSelectViewportMode).toHaveBeenCalledExactlyOnceWith("fixed");
     expect(actions.onRequestResizeControl).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Release resize control" })).toBeTruthy();
   });
@@ -207,7 +212,7 @@ describe("terminal toolbar resize controls", () => {
     view.rerender(<TerminalControls {...actions} state={{ ...state, phase: "disconnected" }} live_grid_size={null} />);
     expect(screen.queryByText("160 × 24")).toBeNull();
     expect(screen.queryByText("80 × 24")).toBeNull();
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Resize with window" }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Resize" }).disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Increase Terminal Text Size" }).disabled).toBe(false);
   });
 
@@ -218,6 +223,9 @@ describe("terminal toolbar resize controls", () => {
     expect(screen.getByLabelText("Resize control status").textContent).toBe("Held elsewhere");
     const take = screen.getByRole("button", { name: "Take resize control", description: /current owner must release/ });
     expect(take.hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Resize" }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Scale" }));
+    expect(actions.onSelectViewportMode).toHaveBeenCalledExactlyOnceWith("scale");
     expect(screen.getByText(/current owner must release/).id).toBe(take.getAttribute("aria-describedby"));
     expect(actions.onRequestResizeControl).not.toHaveBeenCalled();
     fireEvent.click(take);
@@ -234,9 +242,10 @@ describe("terminal toolbar resize controls", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Layout/ }));
     expect(screen.getByText(/current owner must release/)).toBeTruthy();
     expect(screen.queryByText(/Another attachment holds/)).toBeNull();
-    expect(screen.getByText("Layout needs attention")).toBeTruthy();
+    expect(screen.queryByText("Layout needs attention")).toBeNull();
     view.rerender(<TerminalControls {...actions} resize_control_status="held_elsewhere"
       state={{ ...state, message: "Could not update the grid." }} />);
     expect(screen.getByText("Could not update the grid.")).toBeTruthy();
+    expect(screen.getByText("Layout needs attention")).toBeTruthy();
   });
 });

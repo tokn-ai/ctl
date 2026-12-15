@@ -1302,9 +1302,9 @@ describe("terminal font measurement", () => {
         return {
           font: "",
           measureText() {
-            return this.font.startsWith("10px ")
-              ? { width: 6, fontBoundingBoxAscent: 11, fontBoundingBoxDescent: 2 }
-              : { width: 752 / 96, fontBoundingBoxAscent: 14, fontBoundingBoxDescent: 3 };
+            if (this.font.startsWith("10px ")) return { width: 6, fontBoundingBoxAscent: 11, fontBoundingBoxDescent: 2 };
+            if (this.font.startsWith("16px ")) return { width: 9.5, fontBoundingBoxAscent: 17, fontBoundingBoxDescent: 3 };
+            return { width: 752 / 96, fontBoundingBoxAscent: 14, fontBoundingBoxDescent: 3 };
           },
         };
       }
@@ -1331,6 +1331,30 @@ describe("terminal font measurement", () => {
     expect(renderer.proposeDimensions()).toEqual({ columns: 95, rows: 30 });
     width.mockReturnValue(0);
     expect(renderer.proposeDimensions()).toBeNull();
+  });
+
+  it.each([1, 1.25, 2])("scales and lays out a split from the full grid at pixel ratio %s", async (ratio) => {
+    const { screen } = await measuredViewport(ratio);
+    await renderer.resize({ ...size, columns: 39, rows: 30 });
+    // Multiplying the rounded pane width (306px / 39) by 96 would be 753px.
+    const layout = vi.fn();
+    const stopLayout = renderer.observeCellDimensions(layout);
+    const fit = vi.fn();
+    const stopFit = renderer.observeGridFit({ columns: 96, rows: 30 }, 13, fit);
+    await vi.waitFor(() => expect(fit).toHaveBeenLastCalledWith({ size: 13, clipped: false }));
+    expect(layout.mock.lastCall![0].width * 96).toBeCloseTo(752);
+    stopFit();
+    stopLayout();
+
+    const terminal = activeTerminal();
+    const resize = vi.spyOn(terminal, "resize");
+    const stopScale = renderer.observeGridFit({ columns: 78, rows: 24 }, 13, ({ size }) => renderer.setFontSize(13, size));
+    await vi.waitFor(() => expect(terminal.options.fontSize).toBe(16));
+    expect(screen.style.width).toBe("371px");
+    expect(renderer.proposeDimensions()).toEqual({ columns: 96, rows: 30 });
+    expect(resize).not.toHaveBeenCalled();
+    expect(on_input).not.toHaveBeenCalled();
+    stopScale();
   });
 
   it("fits a split locally while proposing the shared grid at the preferred font size", async () => {

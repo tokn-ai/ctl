@@ -336,9 +336,10 @@ age such as `2h ago` with the exact observation time on hover.
 On restart the app reattaches previously attached session tabs without
 changing the selection. Remote tabs need an existing verified SSH connection.
 The app requests typing and resize control independently. Other clients keep
-any control they hold. With resize control, the app restores **Auto resize** or
-**Fixed size**. Workspace schema 10 records these tabs and sizing modes in
-`attached_tabs`. On upgrade from schema 9, the app saves
+any control they hold. The default viewport mode is **Resize** with resize
+control and **Scale** otherwise. The app remembers an explicit **Fixed** or
+**Scale** choice locally for each open tab. Workspace schema 10 records
+attachments in `attached_tabs`. On upgrade from schema 9, the app saves
 `workspace-v9.backup.json` and initially reattaches only the selected local
 session, since earlier versions did not record attachments.
 
@@ -1097,8 +1098,9 @@ cargo test -p ctmux-app ssh_auth::tests -- --ignored
 Selecting an existing session leaves its terminal size unchanged. Hover over
 a pane divider to see the sizes on both sides. If the divider is inactive,
 choose **Take resize control** in **Pane actions** or **Layout**. This enables
-resizing and zoom without changing the current layout or input control.
-Another client that holds resize control must release it first.
+resizing and zoom independently of input control. Choose **Fixed** or **Scale**
+first to keep the current grid dimensions when taking control. Another client
+that holds resize control must release it first.
 When another client zooms a pane, click **Pane zoomed** in the footer
 to see how to restore the layout. If control is available, choose
 **Take resize control**. Once this window has control, **Restore panes**
@@ -1132,22 +1134,25 @@ With resize control, focus a divider with **Tab**. Use the arrow keys along
 its resize axis to move one cell, or hold **Alt** to move five. **Enter** or
 a double-click balances the two sides. **Esc** returns to the active pane.
 
-**Resize with window** requests control and keeps the shared terminal grid
-matched to this window. **Fixed size** stops automatic resizing and keeps
-manual control of the dividers and zoom. Choose **Release resize control**
-to let another client take over. Sessions
-created by this GUI start in resize-with-window mode because this window
-establishes their initial layout. Authoritative geometry changes update the
-active session's size in the sidebar immediately. Inactive rows refresh from
-the daemon when the session list is refreshed.
+Choose the viewport mode in **Layout**. The default depends on whether
+this window has resize control.
 
-When a **Fixed size** grid is too large, click **Fit** beside the pane size
-in the footer. The button shows the local text size while fit is on.
-Click it again to restore your preferred size. In very narrow windows,
-use **Layout → Fit text to window**. All panes shrink together down to
-8 px and grow back up to your preferred text size as space allows. If the
-grid still overflows, scroll to see the remaining cells. Each open tab remembers
-whether you enabled fit and measures the window again when you return.
-Closing the tab, selecting **Resize with window**, or changing the text size
-manually turns off fit for that tab. Manual changes save your preferred size.
-Fitting leaves the shared grid and other clients unchanged.
+- **Resize** is the default with control. The terminal keeps your preferred
+  text size and changes the shared row and column count to fit the window.
+  Programs in the terminal and other clients see the new dimensions.
+- **Scale** is the default without control. The grid stays centered and
+  keeps its dimensions, such as 149 × 41. All panes scale together between
+  8 and 32 px in this tab. If the grid still overflows, scroll to see the rest.
+- **Fixed** centers the same grid at your preferred text size. An oversized
+  grid can scroll. Use **Scale** in the footer to fit it again.
+
+Switching to **Scale** or **Fixed** keeps any resize control you hold for
+divider and pane actions. **Release resize control** lets another client
+take over. Choosing **Resize** requests control if available. The app uses
+**Scale** while waiting or if another client owns the grid.
+
+**Scale** and **Fixed** choices survive a restart until you close the tab
+or select **Resize**. Adjusting text size manually while scaling starts from
+the displayed size, saves your preference and switches that tab to **Fixed**.
+The footer shows the current text size while scaling. Click it to switch
+back to **Fixed**.

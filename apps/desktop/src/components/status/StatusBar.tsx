@@ -1,5 +1,6 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { PaneStatus } from "../../features/terminal/useFocusedPane";
+import type { ViewportMode } from "../../features/terminal/useViewportModes";
 import type { GridFitControl } from "../../features/terminal/useGridFit";
 import type { AttachmentViewState } from "../../lib/types";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
@@ -102,6 +103,7 @@ interface StatusBarProps {
   folder_actions?: readonly MenuAction[];
   folder_copy_result?: CopyResult;
   grid_fit?: GridFitControl;
+  viewport_mode?: ViewportMode;
   children?: ReactNode;
   show_terminal?: boolean;
   context_label?: string;
@@ -112,10 +114,10 @@ interface StatusBarProps {
 export function StatusBar({
   state, session_state, secondary, focused_terminal_id, details_ref, details_shortcut, on_resume, children,
   folder_actions, folder_copy_result,
-  show_terminal = true, context_label, focus_session_name, grid_fit, inert,
+  show_terminal = true, context_label, focus_session_name, grid_fit, viewport_mode, inert,
 }: StatusBarProps) {
   const { t, locale } = useLocale();
-  const groups = show_terminal ? createStatusGroups(state, locale, secondary, session_state) : null;
+  const groups = show_terminal ? createStatusGroups(state, locale, secondary, session_state, viewport_mode) : null;
   const host = state.session ? targetLabel(state.session.target, locale) : t("status.no_session");
   const details_label = t("status.session_details");
   const details_title = details_shortcut

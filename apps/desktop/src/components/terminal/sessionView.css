@@ -4,6 +4,10 @@
 .view-pane[hidden] { display: none; }
 
 .view-viewport { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: auto; }
+/* Auto margins center the whole grid on each axis with spare room and
+   collapse on overflow, keeping the first row and column reachable. */
+.view-viewport[data-centered] { display: flex; }
+.view-viewport[data-centered] > .view-panes { margin: auto; }
 .pane-overlays {
   position: absolute;
   inset: 0;

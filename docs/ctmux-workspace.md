@@ -59,7 +59,10 @@ The workspace contains:
   definitions.
 
 Schema 10 stores each attached tab once by `host_id` and `session_id`. The
-`resize_with_window` flag defaults to `false` (fixed size). An absent or empty
+`resize_with_window` flag records whether the tab was following the window
+and defaults to `false`. A false value can also mean that another client held
+control. The desktop therefore stores explicit **Fixed** and **Scale**
+choices separately in local display preferences. An absent or empty
 `attached_tabs` list leaves all tabs detached, including the selected tab.
 This is a local workspace change. The daemon protocol is unchanged.
 
@@ -67,7 +70,7 @@ Migration from schema 9 saves the original file as `workspace-v9.backup.json`
 and preserves tab order, pins, and selection. Older desktop versions cannot
 read schema 10. The updated `ctl host` accepts workspace schemas 8 through 10.
 Older workspaces did not record attachments, so migration marks only the
-selected local session for reattachment, initially at fixed size. If a remote
+selected local session for reattachment. If a remote
 tab was selected, all tabs stay offline. Open other tabs once to establish
 their attachments for subsequent restarts.
 
@@ -353,10 +356,10 @@ snaps to terminal cells, and the daemon clamps movement at subtree minimum sizes
 The existing line has a wider hit area without changing PTY dimensions. Resizing
 does not move focus or remount terminal renderers.
 
-Dragging requires the view's resize lease. **Take resize control** acquires it
-without resizing the canvas; it cannot displace another owner. **Auto resize**
-follows the visible full canvas viewport. **Fixed size** stops auto resizing while
-retaining control of pane sizing and zoom. **Release resize control** releases
+Dragging requires the view's resize lease. **Take resize control** requests it
+only if free. By default the owner uses **Resize** to match the grid to the
+visible viewport. **Fixed** and **Scale** preserve the grid while retaining
+control of pane sizing and zoom. **Release resize control** releases
 ownership and stops auto resizing. The toolbar and status row recognize the owner
 among all attachments in this GUI window, including saved SSH aliases verified
 against the same remote identity. Pane actions and viewport measurements route
@@ -387,9 +390,12 @@ SSH credentials or switches to another method.
 
 The app requests input and resize control independently. The daemon grants
 each lease only if free. If another client owns input, the tab stays read-only.
-If another client owns resize control, the tab follows the shared canvas.
-With resize control, **Fixed size** preserves the daemon's current grid and
-**Auto resize** follows the measured viewport.
+The default is **Resize** after acquiring resize control and **Scale**
+otherwise. **Scale** centers the shared grid and changes only local text size.
+**Fixed** centers it at the preferred text size. The desktop remembers either
+local choice for each open tab across restarts. Selecting **Resize** clears
+the local override. Background tabs wait for a visible measurement before
+sending a new grid size.
 
 Connecting a host with no open tabs only refreshes its known entries; it does
 not reopen detached tabs or import sessions. A late host inspection cannot

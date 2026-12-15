@@ -1,5 +1,6 @@
 {
   "id": "htop",
   "name": "htop",
-  "match": { "processes": ["htop"] }
+  "match": { "processes": ["htop"] },
+  "screen": { "region": "header", "interval_ms": 1000 }
 }

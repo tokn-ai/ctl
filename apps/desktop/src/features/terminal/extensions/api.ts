@@ -26,14 +26,14 @@ export interface ExtensionContext {
 }
 
 export interface ExtensionHooks<Hints> {
-  /** Called once after a terminal write. By default a screen read is coalesced.
+  /** Called once per write with subscribed signals. Plain redraws go straight to sampling.
    * Return "skip" to cancel it, or "now" to bypass the sampling interval. */
   onOutput?(hints: Readonly<Hints> | undefined): "skip" | "now" | void;
   onScreenChange?(lines: readonly string[], hints: Readonly<Hints> | undefined): void;
   onExit?(): void;
 }
 
-export interface ActivityExtension<Hints extends object = object> {
+export interface ActivityManifest {
   readonly id: string;
   readonly name: string;
   readonly match: {
@@ -41,9 +41,16 @@ export interface ActivityExtension<Hints extends object = object> {
     /** Entry points run through a script launcher, such as node or npx. */
     launchers?: readonly string[];
   };
-  matchesProcess?(executable: string): boolean;
+  readonly title?: boolean;
+  /** Only this self-identifying OSC code can start a worker before a process match. */
+  readonly activation_osc?: number;
   readonly osc?: readonly number[];
   readonly screen?: { region: ScreenRegion; interval_ms: number };
+}
+
+export interface ActivityExtension<Hints extends object = object> {
+  readonly id: string;
+  readonly name: string;
   /** Fold signals into an initially empty, private summary for this write.
    * These hooks can run before process metadata arrives. Keep summaries bounded. */
   onOsc?(hints: Partial<Hints>, code: number, payload: string): void;

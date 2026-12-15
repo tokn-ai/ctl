@@ -1,48 +1,54 @@
 import type { ShellStateSummary } from "../../lib/types";
-import type { ActivityHints, ActivitySource } from "./activityReader";
+import type { ActivitySource } from "./activityReader";
 import { extensions } from "./extensions";
-import type { ActivityExtension, ExtensionHooks } from "./extensions/api";
-import { PaneIndicators } from "./extensions/paneIndicators";
+import type { ActivityManifest, TabActivity, UnreadPolicy } from "./extensions/api";
+import type { Signals, WorkerResult } from "./extensions/messages";
+import { activityWorkers, type ActivityWorkerPool, type WorkerPort } from "./extensions/workerPool";
 import { foregroundExtension } from "./foregroundExtension";
-import type { PaneUpdate, TabActivity } from "./TabActivityContext";
+import type { PaneUpdate } from "./TabActivityContext";
 
-type SampleOrigin = "replay" | "output" | "trailing";
+interface Frame {
+  source?: ActivitySource;
+  signals?: Signals;
+  candidate?: ActivityManifest;
+  live: boolean;
+}
 
 interface Activation {
-  app: ActivityExtension;
-  ctx: PaneIndicators;
-  hooks: ExtensionHooks<object>;
+  app: ActivityManifest;
+  port: WorkerPort;
+  skip_screen: boolean;
+  policy?: UnreadPolicy;
 }
 
-function matchSignal(frame: ActivityHints, registered: readonly ActivityExtension[]) {
-  let clear = false;
-  for (const app of registered) {
-    const hints = frame.get(app);
-    if (!hints || !app.matchSignal) continue;
-    try {
-      const match = app.matchSignal(hints);
-      if (match === "activate") return app;
-      if (match === "clear") clear = true;
-    } catch {
-      // A failing detector must not displace the active extension.
-    }
-  }
-  return clear ? "clear" : undefined;
+const max_frames = 32;
+
+function subscribed(app: ActivityManifest, frame?: Signals): Signals | undefined {
+  if (!frame) return;
+  const title = app.title ? frame.title : undefined;
+  const osc = frame.osc?.filter(([code]) => app.osc?.includes(code));
+  if (title !== undefined || osc?.length) return { title, osc };
 }
 
-/** One host per attachment. Replay can seed an indicator but never an unread dot. */
+/** The renderer never waits for an indicator. One pane owns one port and
+ * serializes its signal transitions independently of other panes. */
 export class PaneActivity {
   private readonly pane = Symbol("pane");
   private shell: ShellStateSummary | null = null;
-  private foreground: ActivityExtension | null = null;
+  private foreground: ActivityManifest | null = null;
   private active?: Activation;
+  private probe?: Activation;
   private activity: TabActivity | null = null;
+  private readonly queue: Frame[] = [];
+  private pending?: Frame;
   private next_sample = 0;
   private timer?: ReturnType<typeof setTimeout>;
+  private suspended = false;
 
   constructor(
     private readonly publish: (update: PaneUpdate) => void,
-    private readonly registered: readonly ActivityExtension[] = extensions,
+    private readonly registered: readonly ActivityManifest[] = extensions,
+    private readonly workers: ActivityWorkerPool = activityWorkers,
   ) {}
 
   private update(activity: TabActivity | null, unread?: boolean) {
@@ -65,100 +71,187 @@ export class PaneActivity {
   reset() {
     this.shell = null;
     this.foreground = null;
-    this.activate(null);
+    this.suspended = false;
+    this.queue.length = 0;
+    this.deactivate();
   }
 
-  private activate(app: ActivityExtension | null) {
-    if (app === (this.active?.app ?? null)) return;
+  private deactivate() {
     this.cancelSample();
     const previous = this.active;
     this.active = undefined;
-    try {
-      previous?.hooks.onExit?.();
-    } catch {
-      // The previous instance has been discarded. Always allow its replacement.
-    }
-    // Metadata can lag the first repaint. Retract only this pane's marker.
-    this.update(null, app ? false : undefined);
-    if (app) {
-      const ctx = new PaneIndicators(app);
-      this.active = { app, ctx, hooks: app.create(ctx) };
-    }
+    this.pending = undefined;
+    previous?.port.close();
+    this.probe?.port.close();
+    this.probe = undefined;
+    this.update(null);
+  }
+
+  private fallback(live: boolean) {
+    this.queue.length = 0;
+    this.deactivate();
+    if (live) this.update(null, true);
+  }
+
+  private open(app: ActivityManifest): Activation | undefined {
+    const port = this.workers.open(app.id, () => {
+      if (this.probe?.port === port) {
+        this.probe = undefined;
+        const frame = this.pending;
+        this.pending = undefined;
+        if (frame) this.dispatch({ ...frame, candidate: undefined });
+        this.drain();
+        return;
+      }
+      if (this.active?.port !== port) return;
+      // Drop stale state across restarts. The next write can start a fresh
+      // worker, unless the pool disabled this extension for repeated failures.
+      this.fallback(!!this.pending?.live || this.queue.some((frame) => frame.live));
+    });
+    if (port) return { app, port, skip_screen: false };
+  }
+
+  private activate(app: ActivityManifest) {
+    this.active = this.open(app);
+    // Process metadata can lag a repaint. Retract only this pane's dot.
+    if (this.active) this.update(null, false);
   }
 
   private setShell(shell: ShellStateSummary | null) {
     if (this.shell === shell) return;
     this.shell = shell;
-    this.foreground = foregroundExtension(shell, this.registered);
-    this.activate(this.foreground);
+    const app = foregroundExtension(shell, this.registered);
+    if (app !== this.foreground) this.suspended = false;
+    this.foreground = app;
+    if (this.active?.app === app) return;
+    if (app && this.probe?.app === app) {
+      // Metadata caught up while the worker was checking its first signal.
+      this.active?.port.close();
+      this.active = this.probe;
+      this.probe = undefined;
+      this.update(null, false);
+      return;
+    }
+    this.queue.length = 0;
+    this.deactivate();
+    if (app && !this.suspended) this.activate(app);
   }
 
   syncShell(shell: ShellStateSummary | null, source: ActivitySource | undefined) {
     const previous = this.active;
-    try {
-      this.setShell(shell);
-      if (this.active && this.active !== previous) this.sample(this.active, source, "replay");
-    } catch {
-      this.activate(null);
-    }
+    this.setShell(shell);
+    if (this.active && this.active !== previous) this.enqueue({ source, live: false });
   }
 
   observe(shell: ShellStateSummary | null, source: ActivitySource | undefined, live: boolean) {
-    const frame = source?.takeHints();
+    const hints = source?.takeHints();
+    this.setShell(shell);
+    if (!hints || this.suspended) return this.enqueue({ source, live });
+
+    const candidate = hints.osc && this.registered.find((app) =>
+      app.activation_osc !== undefined && hints.osc?.some(([code]) => code === app.activation_osc));
+    const target = candidate ?? this.probe?.app ?? this.active?.app ?? this.foreground;
+    if (target?.osc?.some((code) => hints.overflow?.has(code))) return this.fallback(live);
+    // During a probe keep the foreground subscriptions as well. A malformed
+    // candidate must not eat a progress update from the current program.
+    const relevant = candidate || this.probe || (target && subscribed(target, hints));
+    this.enqueue({ source, signals: relevant ? hints : undefined, candidate, live });
+  }
+
+  private enqueue(frame: Frame) {
+    if (!this.pending) return this.dispatch(frame);
+    // Retain a single redraw between ordered signal writes. Neither a slow
+    // worker nor a busy pane can queue unbounded copies of the terminal.
+    const last = this.queue[this.queue.length - 1];
+    if (last && !last.signals && !frame.signals && last.live === frame.live) {
+      this.queue[this.queue.length - 1] = frame;
+    } else if (this.queue.length < max_frames) {
+      this.queue.push(frame);
+    } else {
+      this.suspended = true;
+      this.fallback(frame.live || this.pending.live || this.queue.some((item) => item.live));
+    }
+  }
+
+  private dispatch(frame: Frame) {
+    // A self-identifying signal can precede the OS foreground transition.
+    // Keep the current indicator until the candidate worker confirms a match.
+    if (frame.candidate && frame.candidate !== this.active?.app) this.probe = this.open(frame.candidate);
+    if (!this.probe && !this.active && this.foreground && !this.suspended) this.activate(this.foreground);
+    const active = this.probe ?? this.active;
+    if (!active) {
+      if (frame.live) this.update(null, true);
+      return;
+    }
+    const signals = active === this.probe
+      ? { osc: frame.signals?.osc?.filter(([code]) => code === active.app.activation_osc) }
+      : subscribed(active.app, frame.signals);
+    if (!signals) {
+      if (frame.live && active.policy === "output") this.update(this.activity, true);
+      if (!active.skip_screen) this.schedule(active, frame);
+      return;
+    }
+    this.pending = frame;
+    active.port.send({ kind: "signals", signals, probe: active === this.probe }, (result) => {
+      this.receive(active, frame, result, true);
+    });
+  }
+
+  private schedule(active: Activation, frame: Frame, immediate = false) {
+    const { source, live } = frame;
+    if (!source || !active.app.screen) return;
+    const remaining = this.next_sample - performance.now();
+    if (!immediate && live && remaining > 0) {
+      this.timer ??= setTimeout(() => {
+        this.timer = undefined;
+        this.enqueue({ source, live });
+      }, remaining);
+      return;
+    }
+    this.cancelSample();
+    this.next_sample = performance.now() + active.app.screen.interval_ms;
+    this.pending = frame;
     try {
-      this.setShell(shell);
-      const match = frame && matchSignal(frame, this.registered);
-      if (match && match !== "clear") this.activate(match);
-      const instance = this.active;
-      if (!instance) {
-        if (live && match !== "clear") this.update(null, true);
+      const lines = source.lines(active.app.screen.region);
+      active.port.send({ kind: "screen", lines }, (result) => this.receive(active, frame, result, false));
+    } catch {
+      this.fallback(live);
+    }
+  }
+
+  private receive(active: Activation, frame: Frame, result: WorkerResult, signal: boolean) {
+    if (this.probe === active) {
+      this.probe = undefined;
+      if (result.kind !== "update") {
+        active.port.close();
+        this.pending = undefined;
+        if (result.kind === "unmatched") this.dispatch({ ...frame, candidate: undefined });
+        this.drain();
         return;
       }
-      const { app, hooks } = instance;
-      const hints = frame?.get(app);
-      const origin = live ? "output" : "replay";
-      const action = hooks.onOutput?.(hints);
-      if (action === "skip" || !app.screen || !hooks.onScreenChange || !source) {
-        this.cancelSample();
-      } else {
-        // Coalesce redraws, including the last frame of a burst. Never poll a quiet pane.
-        const remaining = this.next_sample - performance.now();
-        if (!live || action === "now" || remaining <= 0) return this.sample(instance, source, origin, hints);
-        this.timer ??= setTimeout(() => this.sample(instance, source, "trailing"), remaining);
-      }
-      this.flush(instance, origin);
-    } catch {
-      this.activate(null);
-      if (live) this.update(null, true);
+      this.deactivate();
+      this.active = active;
+      this.update(null, false);
     }
+    if (this.active !== active) return;
+    this.pending = undefined;
+    if (result.kind === "update") {
+      const initial = active.policy === undefined;
+      active.policy = result.policy;
+      active.skip_screen = result.screen === "skip";
+      const activity = result.activity === undefined ? this.activity : result.activity;
+      const notify = frame.live && (result.policy === "output" && (signal || initial)
+        || result.policy === "completion" && result.completed);
+      const started = result.activity && result.activity.kind !== "metric";
+      this.update(activity, notify ? true : started ? false : undefined);
+      if (result.released && active.app !== this.foreground) this.deactivate();
+      else if (active.skip_screen) this.cancelSample();
+      else if (signal) this.schedule(active, frame, result.screen === "now");
+    }
+    this.drain();
   }
 
-  private sample(instance: Activation, source: ActivitySource | undefined, origin: SampleOrigin, hints?: object) {
-    this.cancelSample();
-    const { app, hooks } = instance;
-    try {
-      if (source && app.screen && hooks.onScreenChange) {
-        this.next_sample = performance.now() + app.screen.interval_ms;
-        hooks.onScreenChange(source.lines(app.screen.region), hints);
-      }
-      this.flush(instance, origin);
-    } catch {
-      this.activate(null);
-      if (origin === "output") this.update(null, true);
-    }
-  }
-
-  private flush({ ctx }: Activation, origin: SampleOrigin) {
-    const { activity, policy } = ctx;
-    // A trailing read can discover a completion, but it isn't fresh output.
-    const notify = (origin === "output" && policy === "output")
-      || (origin !== "replay" && policy === "completion" && ctx.completed);
-    ctx.completed = false;
-    const started = activity && activity !== this.activity && activity.kind !== "metric";
-    this.update(activity, notify ? true : started ? false : undefined);
-    if (ctx.released) {
-      ctx.released = false;
-      this.activate(this.foreground);
-    }
+  private drain() {
+    while (!this.pending && this.queue.length) this.dispatch(this.queue.shift()!);
   }
 }

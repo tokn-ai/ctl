@@ -36,8 +36,9 @@ const xterm = vi.hoisted(() => ({
   }[],
 }));
 
-// Exercise the real presenter/parser and hook together, replacing only the
-// browser canvas and native transport that aren't available in jsdom.
+vi.mock("../terminal/extensions/workerFactory", () => import("../terminal/extensions/testWorker"));
+
+// Exercise the real presenter/parser and hook together without browser canvas.
 vi.mock("@xterm/xterm", async () => {
   const { Terminal } = await import("@xterm/headless");
   return {

@@ -1,7 +1,17 @@
-import type { ActivityExtension } from "./api";
-import cargo from "./cargo";
-import codex from "./codex";
-import htop from "./htop";
+import type { ActivityManifest } from "./api";
+import cargo from "./cargo/extension.json";
+import codex from "./codex/extension.json";
+import htop from "./htop/extension.json";
 
-/** Only trusted modules bundled with Desktop can register activity hooks. */
-export const extensions: readonly ActivityExtension[] = [cargo, codex, htop];
+// Read only data on the UI thread. No extension module is evaluated here.
+function manifest(value: Omit<ActivityManifest, "screen"> & {
+  screen?: { region: string; interval_ms: number };
+}): ActivityManifest {
+  const { screen, ...metadata } = value;
+  if (!screen) return metadata;
+  const { region, interval_ms } = screen;
+  if (region !== "header" && region !== "cursor" && region !== "footer") return metadata;
+  return { ...metadata, screen: { region, interval_ms: Math.max(100, interval_ms) } };
+}
+
+export const extensions = [manifest(cargo), manifest(codex), manifest(htop)];

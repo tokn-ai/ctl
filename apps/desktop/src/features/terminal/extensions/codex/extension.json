@@ -2,7 +2,17 @@
   "id": "codex",
   "name": "Codex",
   "match": {
-    "processes": ["codex"],
+    "processes": [
+      "codex", "codex-x86_64-un", "codex-aarch64-u",
+      "codex-x86_64-unknown-linux-gnu", "codex-aarch64-unknown-linux-gnu",
+      "codex-x86_64-unknown-linux-musl", "codex-aarch64-unknown-linux-musl",
+      "codex-x86_64-apple-darwin", "codex-aarch64-apple-darwin",
+      "codex-x86_64-pc-windows-msvc", "codex-aarch64-pc-windows-msvc"
+    ],
     "launchers": ["codex", "codex.js"]
-  }
+  },
+  "osc": [7501, 9],
+  "activation_osc": 7501,
+  "title": true,
+  "screen": { "region": "footer", "interval_ms": 150 }
 }

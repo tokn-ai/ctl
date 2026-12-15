@@ -13,13 +13,6 @@ interface Hints {
 
 export default defineExtension<Hints>({
   ...manifest,
-  matchesProcess(name) {
-    // Standalone binaries can retain the target triple, truncated to 15 bytes by Linux.
-    return /^codex-(?:x86_64-un|aarch64-u|(?:x86_64|aarch64)-(?:unknown-linux-(?:gnu|musl)|apple-darwin|pc-windows-msvc))$/u.test(name);
-  },
-  osc: [7501, 9],
-  screen: { region: "footer", interval_ms: 150 },
-
   onOsc(hints, code, payload) {
     if (code === 9) {
       if (payload && !payload.startsWith("4;")) hints.notification = true;

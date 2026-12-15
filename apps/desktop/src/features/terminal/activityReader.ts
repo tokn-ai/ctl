@@ -1,54 +1,50 @@
 import type { Terminal } from "@xterm/xterm";
 import { extensions } from "./extensions";
-import type { ActivityExtension, ScreenRegion } from "./extensions/api";
+import type { ActivityManifest, ScreenRegion } from "./extensions/api";
+import type { Signals } from "./extensions/messages";
 
-export type ActivityHints = Map<ActivityExtension, object>;
+interface ActivityHints extends Signals {
+  overflow?: Set<number>;
+}
 
 export interface ActivitySource {
   takeHints(): ActivityHints | undefined;
   lines(region: ScreenRegion): string[];
 }
 
-/** Let xterm assemble split sequences. Each subscriber folds its own signals
- * into a per-write summary, never a queue of terminal output or scrollback. */
+/** xterm assembles split sequences. Only collect bounded data here, never
+ * execute a parser supplied by an extension on the rendering thread. */
 export class ActivityReader implements ActivitySource {
   private hints?: ActivityHints;
+  private readonly counts = new Map<number, number>();
   recording = false;
 
-  constructor(private readonly terminal: Terminal, registered: readonly ActivityExtension[] = extensions) {
+  constructor(private readonly terminal: Terminal, registered: readonly ActivityManifest[] = extensions) {
     const codes = new Set(registered.flatMap((app) => app.osc ?? []));
     for (const code of codes) {
-      const subscribers = registered.filter((app) => app.osc?.includes(code) && app.onOsc);
       terminal.parser.registerOscHandler(code, (payload) => {
-        if (this.recording) for (const app of subscribers) {
-          this.record(app, (hints) => app.onOsc?.(hints, code, payload));
+        if (this.recording && payload.length <= 512) {
+          const frame = this.hints ??= {};
+          const count = this.counts.get(code) ?? 0;
+          if (count < 32) {
+            this.counts.set(code, count + 1);
+            (frame.osc ??= []).push([code, payload]);
+          } else {
+            (frame.overflow ??= new Set()).add(code);
+          }
         }
         return false;
       });
     }
-    const titles = registered.filter((app) => app.onTitleChange);
-    if (titles.length) terminal.onTitleChange((title) => {
-      if (this.recording) for (const app of titles) {
-        this.record(app, (hints) => app.onTitleChange?.(hints, title.slice(0, 256)));
-      }
+    if (registered.some((app) => app.title)) terminal.onTitleChange((title) => {
+      if (this.recording) (this.hints ??= {}).title = title.slice(0, 256);
     });
-  }
-
-  private record(app: ActivityExtension, fold: (hints: object) => void) {
-    const frame = this.hints ??= new Map();
-    const hints = frame.get(app) ?? {};
-    try {
-      fold(hints);
-      frame.set(app, hints);
-    } catch {
-      // A faulty parser must not interrupt xterm or other subscribers.
-      frame.delete(app);
-    }
   }
 
   takeHints() {
     const hints = this.hints;
     this.hints = undefined;
+    if (hints?.osc) this.counts.clear();
     return hints;
   }
 
@@ -61,7 +57,7 @@ export class ActivityReader implements ActivitySource {
     const start = region === "header" ? 0 : Math.max(0, end - (region === "cursor" ? 6 : 12));
     const lines: string[] = [];
     for (let row = start; row < end; row++) {
-      lines.push(buffer.getLine(buffer.baseY + row)?.translateToString(true, 0, Math.min(512, this.terminal.cols)) ?? "");
+      lines.push(buffer.getLine(buffer.baseY + row)?.translateToString(true, 0, Math.min(512, this.terminal.cols)).slice(0, 512) ?? "");
     }
     return lines;
   }

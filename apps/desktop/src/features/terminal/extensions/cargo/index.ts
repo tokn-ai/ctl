@@ -6,8 +6,6 @@ type Progress = NonNullable<ReturnType<typeof oscProgress>>;
 
 export default defineExtension<{ progress: Progress }>({
   ...manifest,
-  osc: [9],
-  screen: { region: "cursor", interval_ms: 150 },
   onOsc(hints, _code, payload) {
     const progress = oscProgress(payload);
     if (progress !== null) hints.progress = progress;

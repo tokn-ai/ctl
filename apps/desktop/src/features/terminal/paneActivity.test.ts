@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "@xterm/xterm";
 import { folderState } from "../../lib/shellState";
 import { ActivityReader, type ActivitySource } from "./activityReader";
-import { defineExtension, type ActivityExtension } from "./extensions/api";
+import { defineExtension, type ActivityManifest } from "./extensions/api";
+import { ActivityWorkerPool } from "./extensions/workerPool";
+import { createActivityWorker, testWorker } from "./extensions/testWorker";
+import type { WorkerRequest } from "./extensions/messages";
 import { PaneActivity } from "./paneActivity";
 import type { PaneUpdate, TabActivity } from "./TabActivityContext";
 
@@ -15,7 +18,7 @@ function codex(...messages: string[]): Signals {
   return { osc: messages.map((message) => [7501, "app=codex:state=" + message]) };
 }
 
-function pane(name: string | null, registered?: readonly ActivityExtension[]) {
+function pane(name: string | null, registered?: readonly ActivityManifest[], workers = new ActivityWorkerPool(createActivityWorker)) {
   const shell = { ...folderState(null), foreground_process_name: name };
   const updates: PaneUpdate[] = [];
   let current: TabActivity | null = null;
@@ -33,7 +36,7 @@ function pane(name: string | null, registered?: readonly ActivityExtension[]) {
   const tracker = new PaneActivity((update) => {
     if (update.activity !== undefined) current = update.activity;
     updates.push(update);
-  }, registered);
+  }, registered, workers);
   return {
     tracker, shell, source, updates, handlers, reader,
     current: () => current,
@@ -295,11 +298,11 @@ describe("desktop activity extensions", () => {
   it("can add a fourth application with private state, opt-in signals and no screen reads", () => {
     const exit = vi.fn();
     const parse = vi.fn();
+    const manifest = {
+      id: "export", name: "Exporter", match: { processes: ["export-tool"] }, osc: [123], title: true,
+    };
     const exporter = defineExtension<{ percent: number; finished: boolean }>({
-      id: "export",
-      name: "Exporter",
-      match: { processes: ["export-tool"] },
-      osc: [123],
+      ...manifest,
       onOsc(hints, code, payload) {
         parse(code, payload);
         hints.percent = Number(payload);
@@ -324,8 +327,10 @@ describe("desktop activity extensions", () => {
         };
       },
     });
-    const a = pane("export-tool", [exporter]);
-    const b = pane("export-tool", [exporter]);
+    const factory = vi.fn(() => testWorker(exporter));
+    const pool = new ActivityWorkerPool(factory);
+    const a = pane("export-tool", [manifest], pool);
+    const b = pane("export-tool", [manifest], pool);
     expect([...a.handlers.keys()]).toEqual([123]);
     // Offscreen reconstruction is never recorded.
     expect(a.handlers.get(123)?.("85")).toBe(false);
@@ -345,49 +350,241 @@ describe("desktop activity extensions", () => {
     expect(exit).toHaveBeenCalledOnce();
     b.tracker.reset();
     expect(exit).toHaveBeenCalledTimes(2);
+    expect(factory).toHaveBeenCalledOnce();
   });
 
-  it("shares an OSC handler without mixing hints and contains a failing subscriber", () => {
-    const broken = defineExtension({
-      id: "broken", name: "Broken", match: { processes: ["broken"] }, osc: [91],
-      onOsc() { throw new Error("invalid message"); },
-      create: () => ({}),
+  it("only sends subscribed codes to the matched worker", () => {
+    const send = vi.fn();
+    const pool = new ActivityWorkerPool((id) => {
+      const worker = createActivityWorker(id);
+      const post = worker.postMessage.bind(worker);
+      worker.postMessage = (request: WorkerRequest) => { send(id, request); post(request); };
+      return worker;
     });
-    const bad_match = defineExtension({
-      id: "bad-match", name: "Bad match", match: { processes: [] }, osc: [91],
-      matchesProcess() { throw new Error("bad name"); },
-      onOsc() {},
-      matchSignal() { throw new Error("bad signal"); },
-      create: () => ({}),
-    });
-    const healthy = defineExtension<{ ready: boolean }>({
-      id: "healthy", name: "Healthy", match: { processes: ["healthy"] }, osc: [91],
-      onOsc(hints, _code, payload) { hints.ready = payload === "go"; },
-      create(ctx) {
-        return { onOutput(hints) { ctx.setRunning(!!hints?.ready); } };
-      },
-    });
-    const p = pane("healthy", [broken, bad_match, healthy]);
-    p.write([], { osc: [[91, "go"]] });
-    expect(p.current()).toEqual({ extension_id: "healthy", name: "Healthy", kind: "running" });
-    p.write([]);
-    expect(p.current()).toBeNull();
+    const p = pane("cargo", undefined, pool);
+    p.write([], { title: "private", osc: [[7501, "unrelated"], [9, "4;1;70"]] });
+    expect(send.mock.calls.filter(([, message]) => message.kind === "signals")
+      .map(([id, message]) => [id, message.signals])).toEqual([
+      ["codex", { osc: [[7501, "unrelated"]] }],
+      ["cargo", { osc: [[9, "4;1;70"]] }],
+    ]);
+    expect(p.current()).toMatchObject({ kind: "progress", percent: 70 });
     expect(p.source.lines).not.toHaveBeenCalled();
+    p.tracker.reset();
   });
 
   it("lets ordinary output through when a screen hook fails", () => {
-    const exit = vi.fn();
-    const extension = defineExtension({
+    const manifest = {
       id: "example", name: "Example", match: { processes: ["example"] },
-      screen: { region: "cursor", interval_ms: 50 },
+      screen: { region: "cursor" as const, interval_ms: 150 },
+    };
+    const extension = defineExtension({
+      ...manifest,
       create() {
-        return { onScreenChange() { throw new Error("bad screen"); }, onExit: exit };
+        return { onScreenChange() { throw new Error("bad screen"); } };
       },
     });
-    const p = pane("example", [extension]);
+    const pool = new ActivityWorkerPool(() => testWorker(extension));
+    const p = pane("example", [manifest], pool);
     p.write(["output"]);
-    expect(exit).toHaveBeenCalledOnce();
     expect(p.dots()).toHaveLength(1);
     expect(p.current()).toBeNull();
+  });
+});
+
+/** Run real hooks, but hold each delivery so terminal writes and exits can race it. */
+function delayedWorkers() {
+  const workers: {
+    id: string;
+    worker: Worker;
+    requests: WorkerRequest[];
+    reply(): void;
+  }[] = [];
+  const pool = new ActivityWorkerPool((id) => {
+    const worker = createActivityWorker(id);
+    const deliver = worker.postMessage.bind(worker);
+    const requests: WorkerRequest[] = [];
+    worker.postMessage = (request: WorkerRequest) => { requests.push(request); };
+    worker.terminate = vi.fn();
+    workers.push({ id, worker, requests, reply: () => deliver(requests.shift()!) });
+    return worker;
+  });
+  return { workers, pool };
+}
+
+describe("worker scheduling and recovery", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("coalesces a busy pane and shares one worker fairly across panes", () => {
+    const { workers, pool } = delayedWorkers();
+    const a = pane("htop", undefined, pool);
+    const b = pane("htop", undefined, pool);
+    a.write(["Avg[5%]"]);
+    b.write(["Avg[17%]"]);
+    const worker = workers[0];
+    expect(workers).toHaveLength(1);
+    expect(worker.requests).toHaveLength(1);
+    const unrelated: [number, string][] = Array.from({ length: 40 }, () => [9, "4;3"]);
+    for (let i = 0; i <= 85; i++) a.write(["Avg[" + i + "%]"], { title: "title", osc: unrelated });
+    expect(a.source.lines).toHaveBeenCalledOnce();
+    worker.reply();
+    worker.reply();
+    vi.advanceTimersByTime(1000);
+    worker.reply();
+    expect(a.current()).toMatchObject({ kind: "metric", samples: [5, 85] });
+    expect(b.current()).toMatchObject({ kind: "metric", samples: [17] });
+    expect(a.dots()).toHaveLength(0);
+    a.tracker.reset();
+    worker.reply();
+    expect(worker.worker.terminate).not.toHaveBeenCalled();
+    b.tracker.reset();
+    worker.reply();
+    expect(worker.worker.terminate).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps lifecycle messages in order and never marks a replay as new", () => {
+    const { workers, pool } = delayedWorkers();
+    const p = pane("codex", undefined, pool);
+    p.write([], codex("done"), false);
+    p.write([], codex("done"));
+    p.write([], codex("working"));
+    p.write([], codex("blocked:kind=question"));
+    p.write([], codex("done"));
+    const worker = workers[0];
+    expect(worker.requests).toHaveLength(1);
+    worker.reply();
+    worker.reply();
+    expect(p.dots()).toHaveLength(0);
+    worker.reply();
+    worker.reply(); // the immediate screen requested by the working status
+    expect(p.current()).toMatchObject({ kind: "running" });
+    worker.reply();
+    expect(p.current()).toMatchObject({ kind: "attention", reason: "question" });
+    worker.reply();
+    expect(p.dots()).toHaveLength(1);
+    expect(p.current()).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("ignores in-flight replies after a pane changes programs or detaches", () => {
+    const { workers, pool } = delayedWorkers();
+    const p = pane("codex", undefined, pool);
+    p.write([], codex("blocked:kind=permission"));
+    p.tracker.syncShell({ ...p.shell, foreground_process_name: "htop" }, p.source);
+    workers[0].reply();
+    workers[0].reply();
+    expect(p.current()).toBeNull();
+    p.tracker.reset();
+    const before = p.updates.length;
+    workers[1].reply();
+    workers[1].reply();
+    expect(p.updates).toHaveLength(before);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("allows a positive lifecycle match to override stale foreground metadata", () => {
+    const { workers, pool } = delayedWorkers();
+    const p = pane("cargo", undefined, pool);
+    p.write([], { osc: [[9, "4;1;35"]] });
+    workers[0].reply();
+    p.write([], codex("blocked:kind=permission"));
+    expect(p.current()).toMatchObject({ kind: "progress", percent: 35 });
+    workers[1].reply();
+    expect(p.current()).toMatchObject({ kind: "attention", reason: "approval" });
+    workers[0].reply();
+    expect(workers[0].worker.terminate).toHaveBeenCalledOnce();
+  });
+
+  it("terminates a hung worker, restarts on demand, then disables just the failing extension", () => {
+    const { workers, pool } = delayedWorkers();
+    const broken = pane("cargo", undefined, pool);
+    const healthy = pane("htop", undefined, pool);
+    broken.write(["Compiling demo"]);
+    healthy.write(["Avg[33%]"]);
+    workers[1].reply();
+    vi.advanceTimersByTime(2000);
+    expect(workers[0].worker.terminate).toHaveBeenCalledOnce();
+    expect(broken.dots()).toHaveLength(1);
+    broken.write(["Compiling demo"]);
+    workers[2].reply();
+    expect(broken.current()).toMatchObject({ kind: "progress" });
+    workers[0].reply();
+    broken.write(["Finished dev profile"]);
+    vi.advanceTimersByTime(650);
+    expect(workers[2].worker.terminate).toHaveBeenCalledOnce();
+    expect(broken.current()).toBeNull();
+    broken.write(["Compiling another"]);
+    expect(workers).toHaveLength(3);
+    expect(broken.dots()).toHaveLength(3);
+    healthy.write(["Avg[10%]"]);
+    workers[1].reply();
+    expect(healthy.current()).toMatchObject({ samples: [33, 10] });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not run hooks on the main thread if workers are unavailable", () => {
+    const factory = vi.fn(() => { throw new Error("worker unavailable"); });
+    const pool = new ActivityWorkerPool(factory);
+    const p = pane("htop", undefined, pool);
+    p.write(["Avg[56%]"], undefined, false);
+    p.write(["Avg[67%]"]);
+    p.write(["Avg[78%]"]);
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect(p.current()).toBeNull();
+    expect(p.dots()).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("clears stale state after a worker crash and ignores its late answer", () => {
+    const { workers, pool } = delayedWorkers();
+    const p = pane("codex", undefined, pool);
+    p.write([], codex("blocked:kind=permission"));
+    workers[0].reply();
+    p.write([], codex("done"));
+    workers[0].worker.onerror?.(new Event("error") as ErrorEvent);
+    expect(p.current()).toBeNull();
+    expect(workers[0].worker.terminate).toHaveBeenCalledOnce();
+    p.write([], codex("blocked:kind=question"));
+    workers[1].reply();
+    const count = p.updates.length;
+    workers[0].reply();
+    expect(p.current()).toMatchObject({ kind: "attention", reason: "question" });
+    expect(p.updates).toHaveLength(count);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("bounds each signal and uses ordinary alerts for overflowing writes", () => {
+    const { workers, pool } = delayedWorkers();
+    const p = pane("codex", undefined, pool);
+    p.write([], { title: "x".repeat(300), osc: [[9, "a".repeat(513)]] });
+    expect(workers[0].requests[0]).toMatchObject({ signals: { title: "x".repeat(256) } });
+    expect(workers[0].requests[0]).not.toHaveProperty("signals.osc.0");
+    p.write([], { osc: Array.from({ length: 33 }, () => [7501, "app=codex:state=working"]) });
+    expect(p.dots()).toHaveLength(1);
+    workers[0].reply();
+    workers[0].reply();
+    expect(workers[0].worker.terminate).toHaveBeenCalledOnce();
+    expect(p.current()).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("falls back for the overloaded pane instead of growing the queue or blocking siblings", () => {
+    const { workers, pool } = delayedWorkers();
+    const a = pane("cargo", undefined, pool);
+    const b = pane("cargo", undefined, pool);
+    a.write([], { osc: [[9, "4;3"]] });
+    b.write([], { osc: [[9, "4;1;50"]] });
+    for (let i = 0; i < 50; i++) a.write([], { osc: [[9, "4;1;25"]] });
+    const shared = workers[0];
+    expect(shared.requests).toHaveLength(1);
+    expect(a.dots().length).toBeGreaterThan(0);
+    shared.reply();
+    shared.reply();
+    shared.reply();
+    expect(a.current()).toBeNull();
+    expect(b.current()).toMatchObject({ percent: 50 });
+    expect(shared.requests).toHaveLength(0);
   });
 });

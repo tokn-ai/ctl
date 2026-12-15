@@ -1,7 +1,7 @@
 import { runningCommand } from "../../lib/shellState";
 import type { ShellStateSummary } from "../../lib/types";
 import { parseCommandLineWithFeedback } from "../tasks/commandLine";
-import type { ActivityExtension } from "./extensions/api";
+import type { ActivityManifest } from "./extensions/api";
 import { extensions } from "./extensions";
 
 function executable(name: string): string {
@@ -15,16 +15,9 @@ const launchers = new Set(["node", "nodejs", "npx", "bun", "bunx", "pnpm"]);
  * missing process metadata and known wrappers, never a substring search. */
 export function foregroundExtension(
   shell: ShellStateSummary | null | undefined,
-  registered: readonly ActivityExtension[] = extensions,
-): ActivityExtension | null {
-  const native = (name: string) => registered.find((app) => {
-    if (app.match.processes.includes(name)) return true;
-    try {
-      return app.matchesProcess?.(name);
-    } catch {
-      return false;
-    }
-  }) ?? null;
+  registered: readonly ActivityManifest[] = extensions,
+): ActivityManifest | null {
+  const native = (name: string) => registered.find((app) => app.match.processes.includes(name)) ?? null;
   const process = executable(shell?.foreground_process_name?.trim() ?? "");
   if (process && !wrappers.has(process) && !launchers.has(process) && process !== "rustup") return native(process);
   const command = runningCommand(shell);

@@ -4,7 +4,6 @@ import { htopCpu } from "./signals";
 
 export default defineExtension({
   ...manifest,
-  screen: { region: "header", interval_ms: 1000 },
   create(ctx) {
     ctx.setUnreadPolicy("silent");
     return {

@@ -1,5 +1,7 @@
 {
   "id": "cargo",
   "name": "Cargo",
-  "match": { "processes": ["cargo"] }
+  "match": { "processes": ["cargo"] },
+  "osc": [9],
+  "screen": { "region": "cursor", "interval_ms": 150 }
 }

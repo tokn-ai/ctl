@@ -646,6 +646,10 @@ impl Terminal {
     }
   }
 
+  pub(crate) fn is_running(&self) -> bool {
+    matches!(*lock(&self.lifecycle), SessionLifecycle::Running)
+  }
+
   /// Subscribes to terminal events unless the session has already ended.
   ///
   /// The lifecycle check and broadcast subscription share one lock with
@@ -1142,10 +1146,7 @@ impl Terminal {
           "resize terminal must belong to the attached view".into(),
         ));
       }
-      if !matches!(
-        *lock(&registry.terminals[terminal_id].lifecycle),
-        SessionLifecycle::Running
-      ) {
+      if !registry.terminals[terminal_id].is_running() {
         return Err(SessionControlError::InvalidView(
           "resize terminal has ended".into(),
         ));
@@ -1284,10 +1285,7 @@ impl Terminal {
           "zoom terminal must belong to the attached view".into(),
         ));
       }
-      if !matches!(
-        *lock(&registry.terminals[id].lifecycle),
-        SessionLifecycle::Running
-      ) {
+      if !registry.terminals[id].is_running() {
         return Err(SessionControlError::InvalidView(
           "zoom terminal has ended".into(),
         ));
@@ -1979,7 +1977,7 @@ impl SessionManager {
         }
         Entry::Occupied(entry) => {
           if let ManagedRun::Terminal(session) = entry.get()
-            && matches!(*lock(&session.lifecycle), SessionLifecycle::Running)
+            && session.is_running()
           {
             session.kill().map_err(|error| error.to_string())?;
           }
@@ -1987,7 +1985,7 @@ impl SessionManager {
       },
       ManagedOperation::Release => {
         if let Some(ManagedRun::Terminal(session)) = managed.get(&key)
-          && matches!(*lock(&session.lifecycle), SessionLifecycle::Running)
+          && session.is_running()
         {
           return Err("stop a managed session before releasing its outcome".into());
         }

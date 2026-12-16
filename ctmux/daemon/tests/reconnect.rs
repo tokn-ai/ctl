@@ -185,8 +185,7 @@ async fn first_published_contract_keeps_complete_inline_history() -> TestResult 
   let session = create_shell_session(&socket, "legacy-history",
     "i=0; while [ $i -lt 150 ]; do printf 'line-%03d\\n' \"$i\"; i=$((i + 1)); done; printf 'ready\\n'; IFS= read -r line"
   ).await?;
-  let (mut owner, _) = attach_session(&socket, &session.session_id, None, true, true).await?;
-  read_output_until(&mut owner, b"ready").await?;
+  let owner = attach_history_owner(&socket, &session.session_id).await?;
   let mut legacy = connect_when_ready(&socket).await?;
   let old = ctmux_proto::CONTRACT_V1_0_13;
   write_frame(
@@ -462,6 +461,7 @@ async fn checkpoint_restores_terminal_state_after_journal_compaction() -> TestRe
     b"checkpoint-ready",
     initial_output,
     initial_sequence,
+    required_message,
   )
   .await?;
   assert!(contains_bytes(&initial_output, b"checkpoint-ready"));
@@ -535,6 +535,166 @@ async fn checkpoint_restores_terminal_state_after_journal_compaction() -> TestRe
   Ok(())
 }
 
+async fn create_styled_history(socket_path: &Path) -> TestResult<(String, UnixStream)> {
+  let session = create_shell_session(
+    socket_path, "history-pages",
+    "i=0; while [ $i -lt 250 ]; do printf '\\033[1;38;2;12;34;56;48;5;22mline-%03d\\033[0m\\n' \"$i\"; i=$((i + 1)); done; printf 'ready\\n'; IFS= read -r line",
+  ).await?;
+  let owner = attach_history_owner(socket_path, &session.session_id).await?;
+  Ok((session.session_id, owner))
+}
+
+async fn attach_history_owner(socket: &Path, session: &str) -> TestResult<UnixStream> {
+  // The regular attachment helper requests history automatically. Keep this
+  // connection free for control until the test explicitly asks for a page.
+  let (mut owner, attached) = attach_raw(socket, session, true).await?;
+  let ServerMessage::Attached {
+    checkpoint: Some(checkpoint),
+    layout_lease,
+    ..
+  } = attached
+  else {
+    return Err("expected an owner checkpoint".into());
+  };
+  assert!(layout_lease.owned_by_client);
+  acknowledge_output(&mut owner, checkpoint.sequence).await?;
+  read_output_until_from(
+    &mut owner,
+    b"ready",
+    checkpoint.payload,
+    checkpoint.sequence,
+    raw_message,
+  )
+  .await?;
+  Ok(owner)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_page_in_flight_does_not_block_resize_for_another_viewer() -> TestResult {
+  use tokio::io::AsyncReadExt;
+
+  let _guard = pty_test_lock().await;
+  let directory = TestDirectory::new();
+  let socket = directory.path.join("ctmux.sock");
+  let daemon = spawn_daemon_with_liveness(&socket, 64 * 1024, 4 * 1024, Duration::from_secs(5));
+  let (session, mut owner) = create_styled_history(&socket).await?;
+  let (mut viewer, attached) = attach_raw(&socket, &session, false).await?;
+  let ServerMessage::Attached {
+    checkpoint: Some(view),
+    ..
+  } = attached
+  else {
+    return Err("expected a viewer checkpoint".into());
+  };
+  acknowledge_output(&mut viewer, view.sequence).await?;
+  write_frame(&mut owner, &ClientMessage::RequestCheckpoint).await?;
+  let (checkpoint, manifest) = raw_checkpoint(&mut owner).await?;
+  acknowledge_output(&mut owner, checkpoint.sequence).await?;
+  let max_bytes = ctmux_proto::history_page_bytes(PROTOCOL_VERSION) as u64;
+  assert!(manifest.total_bytes > 32 * 1024 && manifest.total_bytes <= max_bytes);
+  write_frame(
+    &mut owner,
+    &ClientMessage::HistoryRequest {
+      snapshot_id: manifest.snapshot_id.clone(),
+      offset: 0,
+      max_bytes,
+    },
+  )
+  .await?;
+
+  // Wait for the page to start before resizing. Its body exceeds the macOS
+  // socket buffer. Withhold it until the other client sees the new geometry.
+  let prefix = loop {
+    let mut prefix = [0; 4];
+    timeout(Duration::from_secs(3), owner.read_exact(&mut prefix)).await??;
+    if u64::from(u32::from_be_bytes(prefix)) >= manifest.total_bytes {
+      break prefix;
+    }
+    let metadata = raw_message(&mut prefix.as_slice().chain(&mut owner)).await?;
+    assert!(matches!(
+      metadata,
+      ServerMessage::ViewSnapshot { .. }
+        | ServerMessage::ShellStateChanged { .. }
+        | ServerMessage::LeaseStatus {
+          notification: true,
+          ..
+        }
+    ));
+  };
+  let resized = terminal_size(100, 30);
+  // The heartbeat needs a reply on the congested stream. It must neither
+  // interleave with the page nor delay the resize on the other stream.
+  write_frame(&mut owner, &ClientMessage::Heartbeat { nonce: 73 }).await?;
+  write_frame(
+    &mut owner,
+    &ClientMessage::Resize {
+      terminal_size: resized.clone(),
+    },
+  )
+  .await?;
+  let (geometry, _) = raw_checkpoint(&mut viewer)
+    .await
+    .map_err(|e| format!("viewer missed resize while owner held a history page: {e}"))?;
+  assert_eq!(geometry.terminal_size, resized);
+  acknowledge_output(&mut viewer, geometry.sequence).await?;
+  let ServerMessage::HistoryPage {
+    snapshot_id,
+    offset: 0,
+    data,
+    next_offset: None,
+  } = raw_message(&mut prefix.as_slice().chain(&mut owner)).await?
+  else {
+    return Err("expected the original page to finish before the next checkpoint".into());
+  };
+  assert_eq!(snapshot_id, manifest.snapshot_id);
+  assert_colored_numbered_history(&data, &manifest)?;
+  expect_resize_and_heartbeat(&mut owner, &resized, &manifest.snapshot_id, 73).await?;
+  drop(owner);
+  drop(viewer);
+  kill_shell_session(&socket, &session).await?;
+  wait_for_daemon_exit(daemon, "ctmuxd did not exit after resize").await
+}
+
+async fn expect_resize_and_heartbeat(
+  owner: &mut UnixStream,
+  resized: &TerminalSize,
+  previous_snapshot: &str,
+  nonce: u64,
+) -> TestResult {
+  let mut heartbeat_seen = false;
+  let mut resize_seen = false;
+  while !heartbeat_seen || !resize_seen {
+    match raw_message(owner).await? {
+      ServerMessage::HeartbeatAck {
+        nonce: received, ..
+      } => {
+        assert_eq!(received, nonce);
+        assert!(!heartbeat_seen);
+        heartbeat_seen = true;
+      }
+      ServerMessage::Checkpoint {
+        checkpoint,
+        history_manifest: Some(updated),
+        ..
+      } => {
+        assert_eq!(&checkpoint.terminal_size, resized);
+        assert_ne!(updated.snapshot_id, previous_snapshot);
+        acknowledge_output(owner, checkpoint.sequence).await?;
+        resize_seen = true;
+      }
+      ServerMessage::ViewSnapshot { .. }
+      | ServerMessage::ShellStateChanged { .. }
+      | ServerMessage::LeaseStatus {
+        notification: true, ..
+      } => {}
+      other => {
+        return Err(format!("expected resize or heartbeat after page, got {other:?}").into());
+      }
+    }
+  }
+  Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn frozen_styled_history_pages_survive_exit_and_geometry_replaces_the_snapshot() -> TestResult
 {
@@ -543,16 +703,11 @@ async fn frozen_styled_history_pages_survive_exit_and_geometry_replaces_the_snap
   let socket_path = test_directory.path.join("ctmux.sock");
   let daemon =
     spawn_daemon_with_liveness(&socket_path, 64 * 1024, 4 * 1024, Duration::from_secs(5));
-  let session = create_shell_session(
-    &socket_path, "history-pages",
-    "i=0; while [ $i -lt 250 ]; do printf '\\033[1;38;2;12;34;56;48;5;22mline-%03d\\033[0m\\n' \"$i\"; i=$((i + 1)); done; printf 'ready\\n'; IFS= read -r line",
-  ).await?;
-  let (mut owner, _) = attach_session(&socket_path, &session.session_id, None, true, true).await?;
-  read_output_until(&mut owner, b"ready").await?;
+  let (session, mut owner) = create_styled_history(&socket_path).await?;
 
   // This reader deliberately owns neither control lease and downloads no
   // history implicitly, so its frozen window is observable on the wire.
-  let (mut viewer, attached) = attach_raw_viewer(&socket_path, &session.session_id).await?;
+  let (mut viewer, attached) = attach_raw(&socket_path, &session, false).await?;
   let ServerMessage::Attached {
     checkpoint: Some(checkpoint),
     history: Some(recent),
@@ -626,7 +781,7 @@ async fn frozen_styled_history_pages_survive_exit_and_geometry_replaces_the_snap
   write_frame(&mut owner, &ClientMessage::Detach).await?;
   wait_for_detached(&mut owner).await?;
   drop(owner);
-  kill_shell_session(&socket_path, &session.session_id).await?;
+  kill_shell_session(&socket_path, &session).await?;
 
   // Exit must not discard the pending pinned history. Finish that transfer
   // before accepting SessionEnded; pages may split JSON strings and UTF-8.
@@ -678,9 +833,10 @@ fn assert_colored_numbered_history(
   Ok(())
 }
 
-async fn attach_raw_viewer(
+async fn attach_raw(
   socket_path: &Path,
   session: &str,
+  owner: bool,
 ) -> TestResult<(UnixStream, ServerMessage)> {
   let mut stream = connect_when_ready(socket_path).await?;
   handshake(&mut stream).await?;
@@ -690,8 +846,8 @@ async fn attach_raw_viewer(
       session: session.into(),
       resume_from: None,
       terminal_size: TerminalSize::default(),
-      request_input_lease: false,
-      request_layout_lease: false,
+      request_input_lease: owner,
+      request_layout_lease: owner,
       request_command_line: false,
       request_running_command: false,
       presentation_window_bytes: DEFAULT_PRESENTATION_WINDOW_BYTES,
@@ -3028,7 +3184,9 @@ async fn handshake(stream: &mut UnixStream) -> TestResult {
   Ok(())
 }
 
-async fn raw_message(stream: &mut UnixStream) -> TestResult<ServerMessage> {
+async fn raw_message(
+  stream: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> TestResult<ServerMessage> {
   timeout(
     Duration::from_secs(3),
     read_server_frame(stream, PROTOCOL_VERSION),
@@ -3168,6 +3326,7 @@ async fn checkpoint_output_waits_for_remaining_marker_bytes() -> TestResult {
     b"checkpoint-ready",
     b"checkpoint-".to_vec(),
     11,
+    required_message,
   )
   .await?;
   assert_eq!(output, b"checkpoint-ready");
@@ -3188,7 +3347,7 @@ async fn read_output_until(stream: &mut UnixStream, expected: &[u8]) -> TestResu
   // its authoritative current presentation instead of relying on the shell
   // racing the initial attachment with another raw output frame.
   write_if_connected(stream, &ClientMessage::RequestCheckpoint).await?;
-  read_output_until_from(stream, expected, Vec::new(), 0).await
+  read_output_until_from(stream, expected, Vec::new(), 0, required_message).await
 }
 
 async fn read_output_until_from(
@@ -3196,12 +3355,13 @@ async fn read_output_until_from(
   expected: &[u8],
   mut output: Vec<u8>,
   initial_sequence: u64,
+  read_message: impl AsyncFn(&mut UnixStream) -> TestResult<ServerMessage>,
 ) -> TestResult<(Vec<u8>, u64)> {
   if contains_bytes(&output, expected) {
     return Ok((output, initial_sequence));
   }
   loop {
-    match required_message(stream).await? {
+    match read_message(stream).await? {
       ServerMessage::Output {
         sequence_end, data, ..
       } => {

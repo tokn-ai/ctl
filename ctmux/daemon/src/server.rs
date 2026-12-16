@@ -44,6 +44,7 @@ mod admission;
 use admission::{MutationKind, MutationPermit, RestartCoordinator, RestartCoordinatorError};
 
 mod history_delta;
+mod history_write;
 mod traffic;
 use traffic::{CheckpointReason, write_data_frame, write_negotiated_frame};
 
@@ -1857,9 +1858,12 @@ async fn handle_attach(
   }
   attachment_guard.preserve_on_drop = true;
 
-  let live_attachment = LiveAttachment {
+  let io = AttachmentIo {
     reader: FrameReader::new(reader),
     writer,
+    superseded: attachment.superseded,
+  };
+  let live_attachment = LiveAttachment {
     events: attachment.events,
     shell_state_updates: attachment.shell_state_updates,
     view_updates: attachment.view_updates,
@@ -1874,7 +1878,6 @@ async fn handle_attach(
     in_flight_charge_bytes: 0,
     request_command_line: request.request_command_line,
     request_running_command: request.request_running_command,
-    superseded: attachment.superseded,
     pinned_history,
     history_baseline: None,
     pending_history: None,
@@ -1886,9 +1889,9 @@ async fn handle_attach(
     attachment.session,
     attachment.attachment_id,
     request.attachment_liveness_timeout,
-    Instant::now() + request.attachment_liveness_timeout,
+    io,
     restart,
-    &mut attachment_guard,
+    attachment_guard,
   )
   .await?;
   Ok(())
@@ -1969,10 +1972,14 @@ async fn take_initial_snapshot(
   }
 }
 
+struct AttachmentIo<R, W> {
+  reader: FrameReader<R>,
+  writer: W,
+  superseded: watch::Receiver<u64>,
+}
+
 struct LiveAttachment {
   protocol_version: ctl_core::protocol::ProtocolVersion,
-  reader: FrameReader<OwnedReadHalf>,
-  writer: OwnedWriteHalf,
   events: broadcast::Receiver<SessionEvent>,
   shell_state_updates: watch::Receiver<ShellState>,
   view_updates: watch::Receiver<Option<ctmux_proto::ViewInfo>>,
@@ -1988,7 +1995,6 @@ struct LiveAttachment {
   in_flight_charge_bytes: u64,
   request_command_line: bool,
   request_running_command: bool,
-  superseded: watch::Receiver<u64>,
   pinned_history: Option<PinnedHistory>,
   history_baseline: Option<HistoryBaseline>,
   pending_history: Option<HistoryRequest>,
@@ -2233,22 +2239,23 @@ async fn drive_attachment(
   session: Arc<Terminal>,
   attachment_id: String,
   attachment_liveness_timeout: Duration,
-  deadline: Instant,
+  mut io: AttachmentIo<OwnedReadHalf, OwnedWriteHalf>,
   restart: Arc<RestartCoordinator>,
-  attachment_guard: &mut AttachmentGuard,
+  guard: AttachmentGuard,
 ) -> Result<AttachmentExit, ConnectionError> {
   let mut driver = AttachmentDriver {
     attachment,
+    guard,
     session,
     attachment_id,
     attachment_liveness_timeout,
-    deadline,
+    deadline: Instant::now() + attachment_liveness_timeout,
     restart,
     pending_session_end: None,
     next_small_output_at: Instant::now(),
     output_flush_at: None,
   };
-  if !driver.send_available_output().await? {
+  if !driver.send_available_output(&mut io.writer).await? {
     return Ok(AttachmentExit::Disconnected);
   }
   loop {
@@ -2272,53 +2279,53 @@ async fn drive_attachment(
       Err(broadcast::error::TryRecvError::Empty) => None,
     };
     if let Some(event) = queued_event
-      && !driver.process_session_event(event).await?
+      && !driver.process_session_event(&mut io.writer, event).await?
     {
       return Ok(AttachmentExit::Disconnected);
     }
     // Like terminal events, shared view metadata gets one bounded turn even
     // while presentation acknowledgements or history requests stay ready.
-    if !driver.send_pending_metadata().await? {
+    if !driver.send_pending_metadata(&mut io.writer).await? {
       return Ok(AttachmentExit::Disconnected);
     }
-    if driver.send_session_end_if_drained().await? {
+    if driver.send_session_end_if_drained(&mut io.writer).await? {
       return Ok(AttachmentExit::Disconnected);
     }
     let output_flush_at = driver.output_flush_at.unwrap_or(driver.deadline);
     tokio::select! {
       biased;
       () = sleep_until(driver.deadline) => return Ok(AttachmentExit::Disconnected),
-      changed = driver.attachment.superseded.changed() => {
+      changed = io.superseded.changed() => {
         let _ = changed;
         return Ok(AttachmentExit::Superseded);
       }
       () = sleep_until(output_flush_at), if driver.output_flush_at.is_some() => {
-        if !driver.send_available_output().await? {
+        if !driver.send_available_output(&mut io.writer).await? {
           return Ok(AttachmentExit::Disconnected);
         }
       }
-      incoming = driver.attachment.reader.read_sized_frame::<ClientMessage>() => {
+      incoming = io.reader.read_sized_frame::<ClientMessage>() => {
         let Some((message, bytes)) = incoming? else {
           return Ok(AttachmentExit::Disconnected);
         };
         traffic::record_received(&message, bytes);
-        if message == ClientMessage::Detach {
-          attachment_guard.detach(&mut driver.attachment.writer, driver.deadline).await;
-          return Ok(AttachmentExit::Detached);
-        }
-        if !driver.process_client_message(message).await? {
-          return Ok(AttachmentExit::Disconnected);
+        let effect = driver.process_client_message(message).await?;
+        if let Some(exit) = driver.finish_control(&mut io.writer, effect).await? {
+          return Ok(exit);
         }
       }
       // Output gets a bounded turn above; control always precedes this small
       // page. A continuous PTY producer must not starve history indefinitely.
       () = std::future::ready(()), if driver.attachment.pending_history.is_some() => {
-        if !driver.send_available_output().await? || !driver.send_history_page().await? {
+        if !driver.send_available_output(&mut io.writer).await? {
           return Ok(AttachmentExit::Disconnected);
+        }
+        if let Some(exit) = driver.send_history_page(&mut io).await? {
+          return Ok(exit);
         }
       }
       event = driver.attachment.events.recv() => {
-        if !driver.process_session_event(event).await? {
+        if !driver.process_session_event(&mut io.writer, event).await? {
           return Ok(AttachmentExit::Disconnected);
         }
       }
@@ -2327,17 +2334,17 @@ async fn drive_attachment(
       // here never loses the latest snapshot. During final output draining,
       // the final snapshot is delivered immediately before SessionEnded.
       changed = driver.attachment.shell_state_updates.changed(), if driver.pending_session_end.is_none() => {
-        if !driver.process_shell_state_update(changed).await? {
+        if !driver.process_shell_state_update(&mut io.writer, changed).await? {
           return Ok(AttachmentExit::Disconnected);
         }
       }
       changed = driver.attachment.view_updates.changed(), if ctmux_proto::supports_view_zoom(driver.attachment.protocol_version) && driver.pending_session_end.is_none() => {
-        if changed.is_err() || !driver.send_view_update().await? {
+        if changed.is_err() || !driver.send_view_update(&mut io.writer).await? {
           return Ok(AttachmentExit::Disconnected);
         }
       }
       changed = driver.attachment.layout_lease_updates.changed(), if ctmux_proto::supports_layout_lease_notifications(driver.attachment.protocol_version) && driver.pending_session_end.is_none() => {
-        if changed.is_err() || !driver.send_layout_lease_update().await? {
+        if changed.is_err() || !driver.send_layout_lease_update(&mut io.writer).await? {
           return Ok(AttachmentExit::Disconnected);
         }
       }
@@ -2347,6 +2354,7 @@ async fn drive_attachment(
 
 struct AttachmentDriver {
   attachment: LiveAttachment,
+  guard: AttachmentGuard,
   session: Arc<Terminal>,
   attachment_id: String,
   attachment_liveness_timeout: Duration,
@@ -2363,14 +2371,46 @@ struct PendingSessionEnd {
   final_sequence: u64,
 }
 
+// Applying a client command is independent of writing its reply. In particular,
+// a history page may still occupy the write half while a resize changes the PTY.
+enum ControlEffect {
+  Continue,
+  Output,
+  Reply(Box<ServerMessage>),
+  Exit(AttachmentExit),
+}
+
+impl ControlEffect {
+  fn reply(message: ServerMessage) -> Self {
+    Self::Reply(Box::new(message))
+  }
+
+  fn invalid(message: &str) -> Self {
+    Self::reply(ServerMessage::Error {
+      code: ErrorCode::InvalidRequest,
+      message: message.into(),
+    })
+  }
+
+  fn rejected(error: &SessionControlError) -> Self {
+    Self::reply(ServerMessage::Error {
+      code: control_error_code(error),
+      message: error.to_string(),
+    })
+  }
+}
+
 impl AttachmentDriver {
-  async fn send_pending_metadata(&mut self) -> Result<bool, ConnectionError> {
+  async fn send_pending_metadata(
+    &mut self,
+    writer: &mut OwnedWriteHalf,
+  ) -> Result<bool, ConnectionError> {
     if self.pending_session_end.is_some() {
       return Ok(true);
     }
     if ctmux_proto::supports_view_zoom(self.attachment.protocol_version)
       && self.attachment.view_updates.has_changed().unwrap_or(false)
-      && !self.send_view_update().await?
+      && !self.send_view_update(writer).await?
     {
       return Ok(false);
     }
@@ -2380,21 +2420,24 @@ impl AttachmentDriver {
         .layout_lease_updates
         .has_changed()
         .unwrap_or(false)
-      && !self.send_layout_lease_update().await?
+      && !self.send_layout_lease_update(writer).await?
     {
       return Ok(false);
     }
     Ok(true)
   }
 
-  async fn send_layout_lease_update(&mut self) -> Result<bool, ConnectionError> {
+  async fn send_layout_lease_update(
+    &mut self,
+    writer: &mut OwnedWriteHalf,
+  ) -> Result<bool, ConnectionError> {
     self.attachment.layout_lease_updates.borrow_and_update();
     let status = self.session.layout_lease_status(&self.attachment_id);
     if status == self.attachment.layout_lease_status {
       return Ok(true);
     }
     let written = write_before_deadline(
-      &mut self.attachment.writer,
+      writer,
       &ServerMessage::LeaseStatus {
         lease: LeaseKind::Layout,
         status: status.clone(),
@@ -2409,13 +2452,9 @@ impl AttachmentDriver {
     Ok(written.is_some())
   }
 
-  async fn process_lease_change(
-    &mut self,
-    lease: LeaseKind,
-    acquire: bool,
-  ) -> Result<bool, ConnectionError> {
+  async fn process_lease_change(&mut self, lease: LeaseKind, acquire: bool) -> ControlEffect {
     let Some(permit) = self.restart.admit_attached(self.deadline).await else {
-      return Ok(false);
+      return ControlEffect::Exit(AttachmentExit::Disconnected);
     };
     let previously_owned_input =
       lease == LeaseKind::Input && self.session.owns_input_lease(&self.attachment_id);
@@ -2437,192 +2476,183 @@ impl AttachmentDriver {
       self.session.refresh_shell_state_for_visibility();
     }
     drop(permit);
-    let written = write_before_deadline(
-      &mut self.attachment.writer,
-      &ServerMessage::LeaseStatus {
-        lease,
-        status,
-        notification: false,
-      },
-      self.deadline,
-    )
-    .await?;
-    Ok(written.is_some())
+    ControlEffect::reply(ServerMessage::LeaseStatus {
+      lease,
+      status,
+      notification: false,
+    })
   }
 
-  async fn send_view_update(&mut self) -> Result<bool, ConnectionError> {
+  async fn send_view_update(
+    &mut self,
+    writer: &mut OwnedWriteHalf,
+  ) -> Result<bool, ConnectionError> {
     let view = self.attachment.view_updates.borrow_and_update().clone();
     let Some(view) = view else {
       return Ok(true);
     };
     let view = view_for_contract(view, self.attachment.protocol_version);
-    write_before_deadline(
-      &mut self.attachment.writer,
-      &ServerMessage::ViewSnapshot { view },
-      self.deadline,
-    )
-    .await
-    .map(|written| written.is_some())
+    write_before_deadline(writer, &ServerMessage::ViewSnapshot { view }, self.deadline)
+      .await
+      .map(|written| written.is_some())
   }
 
+  async fn finish_control(
+    &mut self,
+    writer: &mut OwnedWriteHalf,
+    effect: ControlEffect,
+  ) -> Result<Option<AttachmentExit>, ConnectionError> {
+    let delivered = match effect {
+      ControlEffect::Continue => true,
+      ControlEffect::Exit(exit) => {
+        if exit == AttachmentExit::Detached {
+          let _ack = write_before_deadline(writer, &ServerMessage::Detached, self.deadline).await;
+        }
+        return Ok(Some(exit));
+      }
+      ControlEffect::Reply(reply) => write_before_deadline(writer, &reply, self.deadline)
+        .await?
+        .is_some(),
+      ControlEffect::Output => self.send_available_output(writer).await?,
+    };
+    Ok((!delivered).then_some(AttachmentExit::Disconnected))
+  }
+}
+
+trait AttachmentControl {
   async fn process_client_message(
     &mut self,
     message: ClientMessage,
-  ) -> Result<bool, ConnectionError> {
+  ) -> Result<ControlEffect, ConnectionError>;
+}
+
+impl AttachmentControl for AttachmentDriver {
+  async fn process_client_message(
+    &mut self,
+    message: ClientMessage,
+  ) -> Result<ControlEffect, ConnectionError> {
     if Instant::now() >= self.deadline {
-      return Ok(false);
+      return Ok(ControlEffect::Exit(AttachmentExit::Disconnected));
     }
-    match message {
+    let version = self.attachment.protocol_version;
+    let effect = match message {
+      ClientMessage::Detach => {
+        self.guard.close();
+        ControlEffect::Exit(AttachmentExit::Detached)
+      }
       ClientMessage::PresentationApplied { sequence } => {
-        return self.process_presentation_progress(sequence).await;
-      }
-      ClientMessage::AcquireLease { lease } => {
+        if let Err(message) = self.accept_presentation_progress(sequence) {
+          return Ok(ControlEffect::invalid(message));
+        }
         self.renew_liveness();
-        return self.process_lease_change(lease, true).await;
+        ControlEffect::Output
       }
-      ClientMessage::ReleaseLease { lease } => {
+      ClientMessage::AcquireLease { lease } | ClientMessage::ReleaseLease { lease } => {
         self.renew_liveness();
-        return self.process_lease_change(lease, false).await;
+        self
+          .process_lease_change(lease, matches!(message, ClientMessage::AcquireLease { .. }))
+          .await
       }
       ClientMessage::RequestCheckpoint | ClientMessage::HistoryRequest { .. }
-        if self.attachment.protocol_version == ctmux_proto::CONTRACT_V1_0_13 =>
+        if version == ctmux_proto::CONTRACT_V1_0_13 =>
       {
-        return write_before_deadline(
-          &mut self.attachment.writer,
-          &ServerMessage::Error {
-            code: ErrorCode::InvalidRequest,
-            message: "paged history requires contract 1.1.14".into(),
-          },
-          self.deadline,
-        )
-        .await
-        .map(|written| written.is_some());
+        ControlEffect::invalid("paged history requires contract 1.1.14")
       }
       ClientMessage::RequestCheckpoint => {
         self.attachment.pending_checkpoint = true;
         self.renew_liveness();
-        return self.send_available_output().await;
+        ControlEffect::Output
+      }
+      ClientMessage::HistoryDeltaRequest { .. } | ClientMessage::HistoryReceived { .. }
+        if !supports_incremental_history(version) =>
+      {
+        ControlEffect::invalid("incremental history requires contract 1.4.26")
       }
       ClientMessage::HistoryRequest {
         snapshot_id,
         offset,
         max_bytes,
-      } => {
-        return self
-          .queue_history_page(HistoryRequest {
-            snapshot_id,
-            baseline_hash: None,
-            offset,
-            max_bytes,
-          })
-          .await;
-      }
+      } => self.queue_history_page(HistoryRequest {
+        snapshot_id,
+        baseline_hash: None,
+        offset,
+        max_bytes,
+      }),
       ClientMessage::HistoryDeltaRequest {
         snapshot_id,
         baseline_hash,
         offset,
         max_bytes,
-      } => {
-        return self
-          .queue_history_page(HistoryRequest {
-            snapshot_id,
-            baseline_hash: Some(baseline_hash),
-            offset,
-            max_bytes,
-          })
-          .await;
-      }
+      } => self.queue_history_page(HistoryRequest {
+        snapshot_id,
+        baseline_hash: Some(baseline_hash),
+        offset,
+        max_bytes,
+      }),
       ClientMessage::HistoryReceived {
         snapshot_id,
         content_hash,
       } => {
-        return self
-          .accept_history_receipt(&snapshot_id, &content_hash)
-          .await;
+        if let Some(baseline) = self
+          .attachment
+          .pinned_history
+          .as_mut()
+          .and_then(|history| history.acknowledge(&snapshot_id, &content_hash))
+        {
+          self.attachment.history_baseline = Some(baseline);
+          self.renew_liveness();
+        }
+        ControlEffect::Continue
       }
-      _ => {}
-    }
-    if renews_attachment_liveness(&message) {
-      self.renew_liveness();
-    }
-    match timeout_at(
-      self.deadline,
-      process_attach_input(
-        &mut self.attachment.writer,
-        Arc::clone(&self.session),
-        &self.attachment_id,
-        self.attachment.protocol_version,
-        message,
-        &self.restart,
-        self.deadline,
+      ClientMessage::Heartbeat { nonce } => {
+        self.renew_liveness();
+        let session_history = ctmux_proto::supports_session_statistics(version)
+          .then(|| self.session.session_history_statistics())
+          .flatten();
+        ControlEffect::reply(ServerMessage::HeartbeatAck {
+          nonce,
+          session_history,
+        })
+      }
+      mutation @ (ClientMessage::Input { .. }
+      | ClientMessage::Resize { .. }
+      | ClientMessage::SetViewZoom { .. }
+      | ClientMessage::ResizePane { .. }
+      | ClientMessage::ResizeDivider { .. }
+      | ClientMessage::SwapPane { .. }
+      | ClientMessage::BreakPane { .. }) => {
+        self.renew_liveness();
+        return self.apply_mutation(mutation).await;
+      }
+      _ => ControlEffect::invalid(
+        "only input, resize, pane moves, zoom, lease control, and detach are valid while attached",
       ),
-    )
-    .await
-    {
-      Ok(result) => result,
-      Err(_) => Ok(false),
-    }
+    };
+    Ok(effect)
   }
+}
 
-  async fn process_presentation_progress(
+impl AttachmentDriver {
+  async fn apply_mutation(
     &mut self,
-    sequence: u64,
-  ) -> Result<bool, ConnectionError> {
-    if let Err(message) = self.accept_presentation_progress(sequence) {
-      return write_before_deadline(
-        &mut self.attachment.writer,
-        &ServerMessage::Error {
-          code: ErrorCode::InvalidRequest,
-          message: message.into(),
-        },
-        self.deadline,
-      )
+    mutation: ClientMessage,
+  ) -> Result<ControlEffect, ConnectionError> {
+    let Some(permit) = self.restart.admit_attached(self.deadline).await else {
+      return Ok(ControlEffect::Exit(AttachmentExit::Disconnected));
+    };
+    let operation = process_attach_mutation(
+      Arc::clone(&self.session),
+      &self.attachment_id,
+      self.attachment.protocol_version,
+      mutation,
+      permit,
+    );
+    timeout_at(self.deadline, operation)
       .await
-      .map(|written| written.is_some());
-    }
-    self.renew_liveness();
-    self.send_available_output().await
+      .unwrap_or(Ok(ControlEffect::Exit(AttachmentExit::Disconnected)))
   }
 
-  async fn reject_incremental_history(&mut self) -> Result<bool, ConnectionError> {
-    write_before_deadline(
-      &mut self.attachment.writer,
-      &ServerMessage::Error {
-        code: ErrorCode::InvalidRequest,
-        message: "incremental history requires contract 1.4.26".into(),
-      },
-      self.deadline,
-    )
-    .await
-    .map(|written| written.is_some())
-  }
-
-  async fn accept_history_receipt(
-    &mut self,
-    snapshot_id: &str,
-    content_hash: &str,
-  ) -> Result<bool, ConnectionError> {
-    if !supports_incremental_history(self.attachment.protocol_version) {
-      return self.reject_incremental_history().await;
-    }
-    if let Some(baseline) = self
-      .attachment
-      .pinned_history
-      .as_mut()
-      .and_then(|history| history.acknowledge(snapshot_id, content_hash))
-    {
-      self.attachment.history_baseline = Some(baseline);
-      self.renew_liveness();
-    }
-    Ok(true)
-  }
-
-  async fn queue_history_page(&mut self, request: HistoryRequest) -> Result<bool, ConnectionError> {
-    if request.baseline_hash.is_some()
-      && !supports_incremental_history(self.attachment.protocol_version)
-    {
-      return self.reject_incremental_history().await;
-    }
+  fn queue_history_page(&mut self, request: HistoryRequest) -> ControlEffect {
     self.renew_liveness();
     if self
       .attachment
@@ -2631,38 +2661,19 @@ impl AttachmentDriver {
       .is_none_or(|history| !history.accepts(&request.snapshot_id))
     {
       // A page for a superseded snapshot cannot occupy the active page slot.
-      // The socket reader can receive the new snapshot's request before the
-      // write turn for an older one.
-      return write_before_deadline(
-        &mut self.attachment.writer,
-        &ServerMessage::HistorySnapshotExpired {
-          snapshot_id: request.snapshot_id,
-        },
-        self.deadline,
-      )
-      .await
-      .map(|written| written.is_some());
+      return ControlEffect::reply(ServerMessage::HistorySnapshotExpired {
+        snapshot_id: request.snapshot_id,
+      });
     }
     if self.attachment.pending_history.is_some() {
-      return write_before_deadline(
-        &mut self.attachment.writer,
-        &ServerMessage::Error {
-          code: ErrorCode::InvalidRequest,
-          message: "only one history page request may be pending".into(),
-        },
-        self.deadline,
-      )
-      .await
-      .map(|written| written.is_some());
+      return ControlEffect::invalid("only one history page request may be pending");
     }
     self.attachment.pending_history = Some(request);
-    Ok(true)
+    ControlEffect::Continue
   }
 
-  async fn send_history_page(&mut self) -> Result<bool, ConnectionError> {
-    let Some(request) = self.attachment.pending_history.take() else {
-      return Ok(true);
-    };
+  fn take_history_page(&mut self) -> Option<(ServerMessage, usize)> {
+    let request = self.attachment.pending_history.take()?;
     let protocol_version = self.attachment.protocol_version;
     let (response, served_prefix) = if let Some(history) = &mut self.attachment.pinned_history {
       // Literal offsets belong to the patch, not the full snapshot.
@@ -2693,30 +2704,41 @@ impl AttachmentDriver {
         .min(data.len()),
       _ => 0,
     };
-    let written = write_server_before_deadline(
-      &mut self.attachment.writer,
-      &message,
-      protocol_version,
-      self.deadline,
-    )
-    .await?
-    .is_some();
-    if written && repeated_bytes != 0 {
-      traffic::record_history_resend(repeated_bytes);
-    }
-    Ok(written)
+    Some((message, repeated_bytes))
+  }
+
+  async fn send_history_page(
+    &mut self,
+    io: &mut AttachmentIo<OwnedReadHalf, OwnedWriteHalf>,
+  ) -> Result<Option<AttachmentExit>, ConnectionError> {
+    // The preceding output turn may have replaced the requested snapshot.
+    let Some((page, repeated_bytes)) = self.take_history_page() else {
+      return Ok(None);
+    };
+    let effect = io
+      .write_history_page(
+        &page,
+        repeated_bytes,
+        self.attachment.protocol_version,
+        self.deadline,
+        self,
+      )
+      .await?;
+    self.finish_control(&mut io.writer, effect).await
   }
 
   fn renew_liveness(&mut self) {
-    // Once the child exits, acknowledgements may drain its final output but
-    // must not extend the deadline. Heartbeats alone cannot keep an ended
-    // session's attachment, or the daemon, alive indefinitely.
-    if self.pending_session_end.is_none() {
+    // During a page write, Ended can be queued behind earlier PTY events.
+    // Keep the drain deadline fixed even before processing that event.
+    if self.pending_session_end.is_none() && self.session.is_running() {
       self.deadline = Instant::now() + self.attachment_liveness_timeout;
     }
   }
 
-  async fn send_session_end_if_drained(&mut self) -> Result<bool, ConnectionError> {
+  async fn send_session_end_if_drained(
+    &mut self,
+    writer: &mut OwnedWriteHalf,
+  ) -> Result<bool, ConnectionError> {
     let Some(ended) = self.pending_session_end else {
       return Ok(false);
     };
@@ -2741,7 +2763,7 @@ impl AttachmentDriver {
       self.attachment.request_running_command,
     );
     if write_shell_state_snapshot(
-      &mut self.attachment.writer,
+      writer,
       shell_state,
       &mut self.attachment.shell_state_revision,
       false,
@@ -2756,7 +2778,7 @@ impl AttachmentDriver {
       session_id: self.session.info().session_id,
       exit_code: ended.exit_code,
     };
-    write_before_deadline(&mut self.attachment.writer, &message, self.deadline)
+    write_before_deadline(writer, &message, self.deadline)
       .await
       .map(|_| true)
   }
@@ -2806,7 +2828,10 @@ impl AttachmentDriver {
     Ok(())
   }
 
-  async fn send_available_output(&mut self) -> Result<bool, ConnectionError> {
+  async fn send_available_output(
+    &mut self,
+    writer: &mut OwnedWriteHalf,
+  ) -> Result<bool, ConnectionError> {
     self.output_flush_at = None;
     if self.attachment.applied_sequence.is_none() {
       return Ok(true);
@@ -2815,7 +2840,7 @@ impl AttachmentDriver {
       let snapshot = self.session.fresh_snapshot()?;
       self.attachment.pending_checkpoint = false;
       return self
-        .send_checkpoint(snapshot, CheckpointReason::ClientRequest)
+        .send_checkpoint(writer, snapshot, CheckpointReason::ClientRequest)
         .await;
     }
 
@@ -2862,14 +2887,14 @@ impl AttachmentDriver {
           } else {
             CheckpointReason::GeometryChange
           };
-          return self.send_checkpoint(*snapshot, reason).await;
+          return self.send_checkpoint(writer, *snapshot, reason).await;
         }
         None => return Ok(true),
       };
       let sequence_end = chunk.sequence_end();
       let charge_bytes = output_frame_charge(chunk.data.len(), window_bytes);
       if write_server_before_deadline(
-        &mut self.attachment.writer,
+        writer,
         &chunk.into_server_message(),
         self.attachment.protocol_version,
         self.deadline,
@@ -2891,6 +2916,7 @@ impl AttachmentDriver {
 
   async fn send_checkpoint(
     &mut self,
+    writer: &mut OwnedWriteHalf,
     mut snapshot: AttachSnapshot,
     reason: CheckpointReason,
   ) -> Result<bool, ConnectionError> {
@@ -2933,8 +2959,7 @@ impl AttachmentDriver {
         .map(|history| Box::new(history.manifest.clone())),
       history_gap: snapshot.history_gap,
     };
-    let mut written =
-      write_before_deadline(&mut self.attachment.writer, &message, self.deadline).await;
+    let mut written = write_before_deadline(writer, &message, self.deadline).await;
     if matches!(
       written,
       Err(ConnectionError::Codec(CodecError::FrameTooLarge { .. }))
@@ -2953,7 +2978,7 @@ impl AttachmentDriver {
       pinned.delta_literals = Vec::new();
       history.lines = lines;
       *history_manifest = Some(Box::new(pinned.manifest.clone()));
-      written = write_before_deadline(&mut self.attachment.writer, &message, self.deadline).await;
+      written = write_before_deadline(writer, &message, self.deadline).await;
     }
     if written?.is_none() {
       return Ok(false);
@@ -2972,17 +2997,18 @@ impl AttachmentDriver {
 
   async fn process_session_event(
     &mut self,
+    writer: &mut OwnedWriteHalf,
     event: Result<SessionEvent, broadcast::error::RecvError>,
   ) -> Result<bool, ConnectionError> {
     match event {
-      Ok(SessionEvent::Output) => self.send_available_output().await,
+      Ok(SessionEvent::Output) => self.send_available_output(writer).await,
       Ok(SessionEvent::PtyGeometryChanged {
         terminal_size,
         observed_sequence,
         geometry_revision,
       }) => {
         self
-          .process_geometry_change(terminal_size, observed_sequence, geometry_revision)
+          .process_geometry_change(writer, terminal_size, observed_sequence, geometry_revision)
           .await
       }
       Ok(SessionEvent::Ended { exit_code }) => {
@@ -2992,10 +3018,10 @@ impl AttachmentDriver {
           exit_code,
           final_sequence: self.session.info().next_sequence,
         });
-        self.send_available_output().await
+        self.send_available_output(writer).await
       }
       Err(broadcast::error::RecvError::Lagged(_)) => {
-        if !self.send_available_output().await? {
+        if !self.send_available_output(writer).await? {
           return Ok(false);
         }
         let shell_state = self.session.shell_state_for_attachment(
@@ -3004,7 +3030,7 @@ impl AttachmentDriver {
           self.attachment.request_running_command,
         );
         if write_shell_state_snapshot(
-          &mut self.attachment.writer,
+          writer,
           shell_state,
           &mut self.attachment.shell_state_revision,
           true,
@@ -3023,6 +3049,7 @@ impl AttachmentDriver {
 
   async fn process_geometry_change(
     &mut self,
+    writer: &mut OwnedWriteHalf,
     terminal_size: ctmux_proto::TerminalSize,
     observed_sequence: u64,
     geometry_revision: u64,
@@ -3041,17 +3068,18 @@ impl AttachmentDriver {
     // impossible gap as a recovery boundary instead of allowing a renderer to
     // resize ahead of unrendered raw output.
     if observed_sequence > self.attachment.sent_sequence {
-      return self.send_available_output().await;
+      return self.send_available_output(writer).await;
     }
 
     // Reflow may pull remote scrollback into the live grid. A renderer with
     // only a recent tail cannot reproduce this by resizing its local grid.
     let _ = terminal_size;
-    self.send_available_output().await
+    self.send_available_output(writer).await
   }
 
   async fn process_shell_state_update(
     &mut self,
+    writer: &mut OwnedWriteHalf,
     changed: Result<(), watch::error::RecvError>,
   ) -> Result<bool, ConnectionError> {
     if changed.is_err() {
@@ -3071,7 +3099,7 @@ impl AttachmentDriver {
       self.attachment.request_running_command && self.session.owns_input_lease(&self.attachment_id),
     );
     write_shell_state_snapshot(
-      &mut self.attachment.writer,
+      writer,
       shell_state,
       &mut self.attachment.shell_state_revision,
       false,
@@ -3187,171 +3215,53 @@ fn shell_state_for_attachment(
   shell_state.filtered_for_visibility(may_view_command_line, may_view_running_command)
 }
 
-async fn process_attach_input<W>(
-  writer: &mut W,
-  session: Arc<Terminal>,
-  attachment_id: &str,
-  protocol_version: ctl_core::protocol::ProtocolVersion,
-  message: ClientMessage,
-  restart: &RestartCoordinator,
-  deadline: Instant,
-) -> Result<bool, ConnectionError>
-where
-  W: tokio::io::AsyncWrite + Unpin,
-{
-  match message {
-    mutation @ (ClientMessage::Input { .. }
-    | ClientMessage::Resize { .. }
-    | ClientMessage::SetViewZoom { .. }
-    | ClientMessage::ResizePane { .. }
-    | ClientMessage::ResizeDivider { .. }
-    | ClientMessage::SwapPane { .. }
-    | ClientMessage::BreakPane { .. }) => {
-      let Some(permit) = restart.admit_attached(deadline).await else {
-        return Ok(false);
-      };
-      process_attach_mutation(
-        writer,
-        session,
-        attachment_id,
-        protocol_version,
-        mutation,
-        permit,
-      )
-      .await?;
-    }
-    ClientMessage::Heartbeat { nonce } => {
-      let session_history = ctmux_proto::supports_session_statistics(protocol_version)
-        .then(|| session.session_history_statistics())
-        .flatten();
-      write_data_frame(
-        writer,
-        &ServerMessage::HeartbeatAck {
-          nonce,
-          session_history,
-        },
-      )
-      .await?;
-    }
-    ClientMessage::Detach => return Ok(false),
-    _ => {
-      send_error(
-        writer,
-        ErrorCode::InvalidRequest,
-        "only input, resize, pane moves, zoom, lease control, and detach are valid while attached",
-      )
-      .await?;
-    }
-  }
-  Ok(true)
-}
-
-async fn process_attach_mutation<W>(
-  writer: &mut W,
+async fn process_attach_mutation(
   session: Arc<Terminal>,
   attachment_id: &str,
   protocol_version: ctl_core::protocol::ProtocolVersion,
   mutation: ClientMessage,
   permit: MutationPermit,
-) -> Result<(), ConnectionError>
-where
-  W: tokio::io::AsyncWrite + Unpin,
-{
-  match mutation {
+) -> Result<ControlEffect, ConnectionError> {
+  let result = match mutation {
     ClientMessage::Input { data } => {
       let attachment_id = attachment_id.to_owned();
-      let result = permit
+      permit
         .run_blocking(move || session.write_input(&attachment_id, &data))
-        .await?;
-      if let Err(error) = result {
-        send_control_error(writer, &error).await?;
-      }
+        .await?
     }
     ClientMessage::Resize { terminal_size } => {
       let attachment_id = attachment_id.to_owned();
-      let result = permit
+      permit
         .run_blocking(move || session.resize(&attachment_id, terminal_size))
-        .await?;
-      if let Err(error) = result {
-        send_control_error(writer, &error).await?;
-      }
+        .await?
     }
     ClientMessage::SetViewZoom { terminal_id } => {
-      process_view_zoom(
-        writer,
-        session,
-        attachment_id,
-        protocol_version,
-        terminal_id,
-        permit,
-      )
-      .await?;
+      if !ctmux_proto::supports_view_zoom(protocol_version) {
+        return Ok(ControlEffect::invalid("view zoom requires contract 1.1.15"));
+      }
+      let attachment_id = attachment_id.to_owned();
+      let result = permit
+        .run_blocking(move || session.set_view_zoom(&attachment_id, terminal_id))
+        .await?;
+      return Ok(match result {
+        Ok(view) => ControlEffect::reply(ServerMessage::ViewSnapshot {
+          view: view_for_contract(view, protocol_version),
+        }),
+        Err(error) => ControlEffect::rejected(&error),
+      });
     }
     request @ (ClientMessage::ResizePane { .. } | ClientMessage::ResizeDivider { .. }) => {
-      process_pane_resize(
-        writer,
-        session,
-        attachment_id,
-        protocol_version,
-        request,
-        permit,
-      )
-      .await?;
+      return process_pane_resize(session, attachment_id, protocol_version, request, permit).await;
     }
     request @ (ClientMessage::SwapPane { .. } | ClientMessage::BreakPane { .. }) => {
-      process_pane_move(
-        writer,
-        session,
-        attachment_id,
-        protocol_version,
-        request,
-        permit,
-      )
-      .await?;
+      return process_pane_move(session, attachment_id, protocol_version, request, permit).await;
     }
     _ => unreachable!("only attached mutating requests reach this handler"),
-  }
-  Ok(())
-}
-
-async fn process_view_zoom<W>(
-  writer: &mut W,
-  session: Arc<Terminal>,
-  attachment_id: &str,
-  protocol_version: ctl_core::protocol::ProtocolVersion,
-  terminal_id: Option<String>,
-  permit: MutationPermit,
-) -> Result<(), ConnectionError>
-where
-  W: tokio::io::AsyncWrite + Unpin,
-{
-  if !ctmux_proto::supports_view_zoom(protocol_version) {
-    drop(permit);
-    send_error(
-      writer,
-      ErrorCode::InvalidRequest,
-      "view zoom requires contract 1.1.15",
-    )
-    .await?;
-    return Ok(());
-  }
-  let attachment_id = attachment_id.to_owned();
-  let result = permit
-    .run_blocking(move || session.set_view_zoom(&attachment_id, terminal_id))
-    .await?;
-  match result {
-    Ok(view) => {
-      write_data_frame(
-        writer,
-        &ServerMessage::ViewSnapshot {
-          view: view_for_contract(view, protocol_version),
-        },
-      )
-      .await?;
-    }
-    Err(error) => send_control_error(writer, &error).await?,
-  }
-  Ok(())
+  };
+  Ok(match result {
+    Ok(()) => ControlEffect::Continue,
+    Err(error) => ControlEffect::rejected(&error),
+  })
 }
 
 struct PaneResizeRequest {
@@ -3368,17 +3278,13 @@ enum PaneResizeAction {
   Divider(ctmux_proto::DividerResize),
 }
 
-async fn process_pane_resize<W>(
-  writer: &mut W,
+async fn process_pane_resize(
   session: Arc<Terminal>,
   attachment_id: &str,
   protocol_version: ctl_core::protocol::ProtocolVersion,
   request: ClientMessage,
   permit: MutationPermit,
-) -> Result<(), ConnectionError>
-where
-  W: tokio::io::AsyncWrite + Unpin,
-{
+) -> Result<ControlEffect, ConnectionError> {
   let request = match request {
     ClientMessage::ResizePane {
       request_id,
@@ -3401,25 +3307,13 @@ where
       action: PaneResizeAction::Divider(divider),
     },
     _ => {
-      drop(permit);
-      send_error(
-        writer,
-        ErrorCode::InvalidRequest,
-        "expected pane or divider resize",
-      )
-      .await?;
-      return Ok(());
+      return Ok(ControlEffect::invalid("expected pane or divider resize"));
     }
   };
   if !ctmux_proto::supports_pane_resize(protocol_version) {
-    drop(permit);
-    send_error(
-      writer,
-      ErrorCode::InvalidRequest,
+    return Ok(ControlEffect::invalid(
       "pane resize requires contract 1.1.16",
-    )
-    .await?;
-    return Ok(());
+    ));
   }
   let outcome = if matches!(&request.action, PaneResizeAction::Divider(_))
     && !ctmux_proto::supports_divider_resize(protocol_version)
@@ -3459,15 +3353,10 @@ where
       },
     }
   };
-  write_data_frame(
-    writer,
-    &ServerMessage::PaneResizeResult {
-      request_id: request.request_id,
-      outcome,
-    },
-  )
-  .await?;
-  Ok(())
+  Ok(ControlEffect::reply(ServerMessage::PaneResizeResult {
+    request_id: request.request_id,
+    outcome,
+  }))
 }
 
 enum PaneMoveAction {
@@ -3475,17 +3364,13 @@ enum PaneMoveAction {
   Break { name: Option<String> },
 }
 
-async fn process_pane_move<W>(
-  writer: &mut W,
+async fn process_pane_move(
   session: Arc<Terminal>,
   attachment_id: &str,
   protocol_version: ctl_core::protocol::ProtocolVersion,
   request: ClientMessage,
   permit: MutationPermit,
-) -> Result<(), ConnectionError>
-where
-  W: tokio::io::AsyncWrite + Unpin,
-{
+) -> Result<ControlEffect, ConnectionError> {
   let (request_id, target, action) = match request {
     ClientMessage::SwapPane {
       request_id,
@@ -3498,20 +3383,11 @@ where
       name,
     } => (request_id, target, PaneMoveAction::Break { name }),
     _ => {
-      drop(permit);
-      send_error(writer, ErrorCode::InvalidRequest, "expected pane move").await?;
-      return Ok(());
+      return Ok(ControlEffect::invalid("expected pane move"));
     }
   };
   if !ctmux_proto::supports_pane_moves(protocol_version) {
-    drop(permit);
-    send_error(
-      writer,
-      ErrorCode::InvalidRequest,
-      "pane moves require contract 1.1.19",
-    )
-    .await?;
-    return Ok(());
+    return Ok(ControlEffect::invalid("pane moves require contract 1.1.19"));
   }
   let outcome =
     if request_id.is_empty() || request_id.len() > ctmux_proto::MAX_PANE_MOVE_REQUEST_ID_BYTES {
@@ -3552,34 +3428,10 @@ where
         },
       }
     };
-  write_data_frame(
-    writer,
-    &ServerMessage::PaneMoveResult {
-      request_id,
-      outcome,
-    },
-  )
-  .await?;
-  Ok(())
-}
-
-fn renews_attachment_liveness(message: &ClientMessage) -> bool {
-  matches!(
-    message,
-    ClientMessage::Input { .. }
-      | ClientMessage::Resize { .. }
-      | ClientMessage::SetViewZoom { .. }
-      | ClientMessage::ResizePane { .. }
-      | ClientMessage::ResizeDivider { .. }
-      | ClientMessage::SwapPane { .. }
-      | ClientMessage::BreakPane { .. }
-      | ClientMessage::AcquireLease { .. }
-      | ClientMessage::ReleaseLease { .. }
-      | ClientMessage::Heartbeat { .. }
-      | ClientMessage::HistoryRequest { .. }
-      | ClientMessage::RequestCheckpoint
-      | ClientMessage::Detach
-  )
+  Ok(ControlEffect::reply(ServerMessage::PaneMoveResult {
+    request_id,
+    outcome,
+  }))
 }
 
 fn initial_attachment_delivery_deadline() -> Instant {
@@ -3760,7 +3612,7 @@ struct AttachmentGuard {
 }
 
 impl AttachmentGuard {
-  async fn detach(&mut self, writer: &mut OwnedWriteHalf, deadline: Instant) {
+  fn close(&mut self) {
     // Close the logical attachment even when the reply cannot reach the client.
     if self.active {
       self
@@ -3768,7 +3620,6 @@ impl AttachmentGuard {
         .close_attachment(&self.attachment_token, self.generation);
       self.active = false;
     }
-    let _acknowledgement = write_before_deadline(writer, &ServerMessage::Detached, deadline).await;
   }
 }
 

@@ -351,6 +351,10 @@ impl Terminal {
         self.cursor
     }
 
+    pub(crate) fn pen(&self) -> Pen {
+        self.pen
+    }
+
     pub fn gc(&mut self) -> Box<dyn Iterator<Item = Line> + '_> {
         let lines = self.buffer.gc();
 
@@ -1645,6 +1649,14 @@ fn dump_buffer(buffer: &Buffer, funs: &mut Vec<Function>) {
             funs.push(Function::Cr);
             funs.push(Function::Lf);
         }
+    }
+}
+
+impl Pen {
+    /// Absolute SGR, including a reset. This also clears attributes that
+    /// can coexist on a renderer, such as bold and faint.
+    pub fn sgr(&self) -> String {
+        crate::parser::dump(&[to_sgr(self)]).replace(':', ";")
     }
 }
 

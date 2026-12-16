@@ -1,7 +1,7 @@
 use super::{
   ARCHIVE_CHUNK_BYTES, CodecError, ProtocolVersion, ServerMessage, history_page_bytes,
-  supports_session_archive, supports_state_delivery, uses_binary_server_frames, valid_screen_delta,
-  write_frame_parts, write_sized_frame,
+  screen_delta, supports_session_archive, uses_binary_server_frames, write_frame_parts,
+  write_sized_frame,
 };
 use tokio::io::AsyncWrite;
 
@@ -51,9 +51,7 @@ where
     data,
   } = message
   {
-    if !supports_state_delivery(version)
-      || !valid_screen_delta(*sequence_start, *sequence_end, data)
-    {
+    if !screen_delta::valid_for_version(*sequence_start, *sequence_end, data, version) {
       return Err(CodecError::InvalidBinaryFrame(
         "invalid or unnegotiated screen delta",
       ));
@@ -131,7 +129,7 @@ pub(super) fn decode(
 ) -> Result<ServerMessage, CodecError> {
   match payload.first().copied() {
     Some(OUTPUT_TAG) => decode_output(payload),
-    Some(SCREEN_DELTA_TAG) if supports_state_delivery(version) => decode_delta(payload),
+    Some(SCREEN_DELTA_TAG) => decode_delta(payload, version),
     Some(HISTORY_PAGE_TAG) => decode_history_page(payload, version),
     Some(ARCHIVE_CHUNK_TAG) if supports_session_archive(version) => {
       let mut data = payload;
@@ -148,7 +146,10 @@ pub(super) fn decode(
   }
 }
 
-fn decode_delta(mut payload: Vec<u8>) -> Result<ServerMessage, CodecError> {
+fn decode_delta(
+  mut payload: Vec<u8>,
+  version: ProtocolVersion,
+) -> Result<ServerMessage, CodecError> {
   let Some((start, rest)) = payload[1..].split_first_chunk::<8>() else {
     return Err(CodecError::InvalidBinaryFrame("truncated screen delta"));
   };
@@ -156,7 +157,7 @@ fn decode_delta(mut payload: Vec<u8>) -> Result<ServerMessage, CodecError> {
     return Err(CodecError::InvalidBinaryFrame("truncated screen delta"));
   };
   let (sequence_start, sequence_end) = (u64::from_be_bytes(*start), u64::from_be_bytes(*end));
-  if !valid_screen_delta(sequence_start, sequence_end, data) {
+  if !screen_delta::valid_for_version(sequence_start, sequence_end, data, version) {
     return Err(CodecError::InvalidBinaryFrame("invalid screen delta"));
   }
   drop(payload.drain(..SCREEN_DELTA_HEADER_BYTES));
@@ -265,6 +266,47 @@ mod tests {
     read_server_frame, read_sized_frame, write_frame,
   };
   use tokio::io::{AsyncWriteExt, duplex};
+
+  #[tokio::test]
+  async fn styled_screen_deltas_require_the_avt_contract_in_both_directions() {
+    use crate::{CONTRACT_V1_4_26, CONTRACT_V1_4_27, CONTRACT_V1_4_28};
+    let delta = ServerMessage::ScreenDelta {
+      sequence_start: 12,
+      sequence_end: 123,
+      data: "\x1b[20;1H\x1b[36m⠼\x1b[0m\x1b[22;3H".as_bytes().to_vec(),
+    };
+    let mut binary = Vec::new();
+    write_server_frame(&mut binary, &delta, CONTRACT_V1_4_28)
+      .await
+      .unwrap();
+    assert_eq!(
+      read_server_frame(&mut binary.as_slice(), CONTRACT_V1_4_28)
+        .await
+        .unwrap(),
+      Some(delta.clone())
+    );
+    for version in [CONTRACT_V1_4_26, CONTRACT_V1_4_27] {
+      let mut rejected = Vec::new();
+      assert!(
+        write_server_frame(&mut rejected, &delta, version)
+          .await
+          .is_err()
+      );
+      assert_eq!(rejected, [] as [u8; 0]);
+      assert!(
+        read_server_frame(&mut binary.as_slice(), version)
+          .await
+          .is_err()
+      );
+    }
+    let mut json = Vec::new();
+    write_frame(&mut json, &delta).await.unwrap();
+    assert!(
+      read_server_frame(&mut json.as_slice(), CONTRACT_V1_4_28)
+        .await
+        .is_err()
+    );
+  }
 
   #[tokio::test]
   async fn screen_delta_requires_the_negotiated_binary_layout() {

@@ -2641,12 +2641,16 @@ impl AttachmentDriver {
       return ControlEffect::invalid("state delivery requires contract 1.4.27");
     }
     self.renew_liveness();
-    self.state_delivery = match mode {
-      ctmux_proto::DeliveryMode::Stream => None,
-      ctmux_proto::DeliveryMode::State => Some(StateDelivery::new(
-        self.session.overwrite_grid(self.attachment.sent_sequence),
-      )),
-    };
+    // 1.4.27 accepts the hint but cannot decode styled patches. The
+    // contract always permits sending ordinary Output instead.
+    self.state_delivery = (mode == ctmux_proto::DeliveryMode::State
+      && ctmux_proto::supports_avt_deltas(self.attachment.protocol_version))
+    .then(|| {
+      StateDelivery::new(self.session.delivery_screen(
+        self.attachment.sent_sequence,
+        self.attachment.checkpoint_geometry_revision,
+      ))
+    });
     // Switching to stream flushes any waiting repaint from the journal.
     self.next_small_output_at = Instant::now();
     ControlEffect::Output
@@ -2913,10 +2917,13 @@ impl AttachmentDriver {
       let sequence_end = chunk.sequence_end();
       let charge_bytes = output_frame_charge(chunk.data.len(), window_bytes);
       let message = if let Some(delivery) = &mut self.state_delivery {
-        let head = self.session.overwrite_grid(sequence_end);
         match delivery.prepare(
           chunk,
-          head,
+          || {
+            self
+              .session
+              .delivery_screen(sequence_end, self.attachment.checkpoint_geometry_revision)
+          },
           self.attachment.applied_sequence,
           self.pending_session_end.is_some() || charge_bytes >= available_bytes,
         ) {
@@ -3030,7 +3037,11 @@ impl AttachmentDriver {
     self.attachment.sent_sequence = sequence;
     self.attachment.applied_sequence = None;
     if self.state_delivery.is_some() {
-      self.state_delivery = Some(StateDelivery::new(self.session.overwrite_grid(sequence)));
+      self.state_delivery = Some(StateDelivery::new(
+        self
+          .session
+          .delivery_screen(sequence, snapshot.checkpoint_geometry_revision),
+      ));
     }
     self.next_small_output_at = Instant::now();
     self.attachment.checkpoint_geometry_revision = snapshot.checkpoint_geometry_revision;

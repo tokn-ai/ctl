@@ -10,6 +10,8 @@ pub(crate) mod handoff;
 mod handoff_tests;
 mod path;
 pub(crate) mod presence;
+mod screen;
+pub(crate) use screen::Screen;
 #[cfg(unix)]
 mod registry_checkpoint;
 mod topology;
@@ -293,10 +295,26 @@ impl TerminalState {
   }
 
   fn overwrite_grid(&self, sequence: u64) -> Option<(u16, u16)> {
-    (sequence == self.journal.next_sequence()
-      && self.pending_input.is_empty()
-      && self.terminal.allows_row_overwrites())
-    .then_some((self.terminal_size.columns, self.terminal_size.rows))
+    let size = &self.terminal_size;
+    if sequence != self.journal.next_sequence()
+      || !self.pending_input.is_empty()
+      || !self.terminal.allows_row_overwrites()
+      || self.terminal.cursor().col >= usize::from(size.columns)
+    {
+      return None;
+    }
+    // EL on the top row can sever the wrap from the final history line.
+    // Neither a visible-cell patch nor a reused history count covers that.
+    if self.terminal.active_buffer_type() == avt::terminal::BufferType::Primary
+      && self
+        .terminal
+        .primary_lines()
+        .nth_back(usize::from(size.rows))
+        .is_some_and(avt::Line::is_wrapped)
+    {
+      return None;
+    }
+    Some((size.columns, size.rows))
   }
 
   fn append_output(
@@ -310,9 +328,7 @@ impl TerminalState {
     let reusable = self.history_statistics.filter(|cached| {
       self
         .overwrite_grid(cached.sequence)
-        .is_some_and(|(columns, rows)| {
-          ctmux_proto::ScreenUpdates::parse(data, columns, rows).is_some()
-        })
+        .is_some_and(|(columns, rows)| ctmux_proto::screen_paint(data, columns, rows).is_some())
     });
     let alternate_screen = feed_terminal_output(self, data);
     let appended = self.journal.append(data).is_some();
@@ -960,8 +976,13 @@ impl Terminal {
 
   /// Only the live head has a known parser state. A backlog, split UTF-8
   /// character or escape sequence requires ordinary lossless delivery.
-  pub(crate) fn overwrite_grid(&self, sequence: u64) -> Option<(u16, u16)> {
-    lock(&self.state).overwrite_grid(sequence)
+  pub(crate) fn delivery_screen(&self, sequence: u64, revision: Option<u64>) -> Option<Screen> {
+    let state = lock(&self.state);
+    if state.needs_geometry_checkpoint(sequence, revision) {
+      return None;
+    }
+    state.overwrite_grid(sequence)?;
+    Screen::capture(&state.terminal)
   }
 
   /// Size of the pending raw output, or None when a delivery snapshot must
@@ -3913,6 +3934,24 @@ mod tests {
   }
 
   #[test]
+  fn erasing_the_incoming_history_wrap_invalidates_the_baseline() {
+    let mut terminal = terminal_state_with_size(5, 2, 1024);
+    terminal.append_output(b"abcdefghijk", u64::MAX);
+    retained_history_statistics(&mut terminal);
+    assert!(
+      terminal
+        .overwrite_grid(terminal.journal.next_sequence())
+        .is_none()
+    );
+    terminal.append_output(b"\x1b[1;1H\x1b[2Kx", u64::MAX);
+    assert!(terminal.history_statistics.is_none());
+    assert_eq!(
+      terminal.overwrite_grid(terminal.journal.next_sequence()),
+      Some((5, 2))
+    );
+  }
+
+  #[test]
   fn redraws_reuse_retained_history_but_scrolling_invalidates_it() {
     let mut terminal = terminal_state_with_size(20, 2, 1024);
     terminal.append_output(b"old\r\nabc\r\nlive", u64::MAX);
@@ -3922,6 +3961,7 @@ mod tests {
       b"\rprogress 1".as_slice(),
       b"\x1b[1;1Hcount 1",
       b"\x1b[2;1Hlive",
+      "\x1b[2;1H\x1b[2K\x1b[36m⠙\x1b[0m live".as_bytes(),
     ] {
       terminal.append_output(data, u64::MAX);
       let cached = terminal.history_statistics.unwrap();

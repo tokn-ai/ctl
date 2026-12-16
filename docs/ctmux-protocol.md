@@ -1,4 +1,4 @@
-# ctmux published protocol 1.4.27
+# ctmux published protocol 1.4.28
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -43,7 +43,7 @@ contracts keep their existing message shapes and features.
 ### Background screen updates in 1.4.27
 
 Every attachment transport starts in `stream` mode, including a resumed one.
-With 1.4.27 a viewer can send `{"type":"set_delivery_mode","mode":"state"}`
+With 1.4.27 or newer a viewer can send `{"type":"set_delivery_mode","mode":"state"}`
 to allow coalescing independent screen overwrites. Sending the same request
 with `"mode":"stream"` flushes pending bytes and restores normal streaming.
 This hint has no success reply and changes no input or layout leases. A
@@ -52,7 +52,7 @@ negotiating older contracts omit the hint. A daemon that understands the
 hint but selected an older contract rejects it with `invalid_request`.
 
 In `state` mode the server can still send any ordinary `output` frame.
-It may replace a range of repeated paints with one binary `screen_delta`.
+It may replace a range of screen writes with one binary `screen_delta`.
 After the four-byte frame length the payload is tag `0x04`, unsigned
 big-endian `sequence_start` and `sequence_end` (eight bytes each), then the
 replacement VT bytes. The JSON form is invalid.
@@ -61,23 +61,42 @@ replacement VT bytes. The JSON form is invalid.
   is nonempty and shorter than the range. The daemon only sends it when the
   saving exceeds the eight extra header bytes and the viewer has acknowledged
   the exact start. The original journal stays available to other viewers.
-- The current sender groups eligible paints for up to 200 ms. Each paint uses
+- The 1.4.27 wire format restricts replacement paints to
   carriage return or an absolute `CSI row;column H`, optionally `CSI 2 K`
   to erase the line at column one, and printable ASCII ending before the
   right margin. A group uses one addressing form. Repeated paints of a row
   use the same position and erase behavior. Only digit runs may change,
   and the width must stay fixed unless the line is erased. Final paints
   retain their execution order so the cursor ends in the same place.
-- The sender requires a known parser boundary and compatible terminal modes
-  at both ends on the same grid. Line feeds, bells, changes of style, other
-  controls, partial sequences, mixed messages and uncertain baselines use
-  ordinary output. A geometry change or journal gap uses normal checkpoint
-  recovery. No history transfer is triggered by changing delivery mode.
 - A client requires the negotiated contract, prior opt-in, a contiguous
   start and a replacement that fits the grid. It applies the full replacement
   before acknowledging `sequence_end`. A delta has no resumable interior.
   Invalid frames close the stream without advancing the applied cursor.
   Reconnect uses the last compatible applied boundary or a fresh checkpoint.
+
+### Styled screen updates in 1.4.28
+
+The header, raw offsets and acknowledgements stay the same. Receivers accept
+the earlier format and a second form starting with an absolute `CSI row;col H`.
+This form permits additional absolute positions, single-column text and
+semicolon-separated SGR. The text subset is printable ASCII, Braille patterns,
+`·`, `•`, `›` and `✓`. No print may reach the last column. SGR supports
+reset, bold, faint, italic, underline, blink, inverse, strikethrough, their
+resets and default, basic, bright, indexed and RGB foreground/background
+colors. Switching between bold and faint requires a reset. Use at most 32
+parameters per SGR. A final position or style change can stand alone.
+
+The daemon compares AVT's visible cells and styles with the viewer's last
+screen at an acknowledged offset. It groups eligible redraws for at most
+200 ms, restores the final cursor and active style, and preserves whether the
+last operation printed a glyph for `REP`. A viewer negotiating 1.4.27 with
+this daemon can request state delivery and receives ordinary output.
+
+The sender requires a known parser boundary, compatible modes and the same
+grid at both ends. It streams line feeds, bells, OSC, mode changes, question
+marks, partial sequences, unsupported glyphs and uncertain baselines. No
+delta crosses a changed wrap boundary. A geometry change or journal gap uses
+normal checkpoint recovery. Switching delivery mode never requests history.
 
 ### Internal build 7 attachment reconnect
 

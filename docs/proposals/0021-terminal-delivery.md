@@ -22,8 +22,11 @@ that history, shell state, a bell or a request for input.
 
 The daemon keeps parsing all PTY bytes. Each viewer selects how it wants
 live output delivered. The default stream preserves all bytes. Hidden desktop
-panes may receive the final paint of repeated progress updates. Any uncertainty
-falls back to the stream. Existing checkpoint recovery, paged history, history
+panes may receive changed runs of styled cells from AVT. Each opted-in
+viewer retains up to 65,536 visible cells. The daemon takes the next sample
+at the send deadline, without replaying the journal into a second emulator.
+It uses raw bytes for uncertain updates and changes to scrollback.
+Existing checkpoint recovery, paged history, history
 hashes and incremental transfers remain independent of that choice.
 
 The Rust client validates each range and sends the renderer an atomic write.
@@ -60,8 +63,10 @@ across proven overwrites and the desktop samples local history on demand.
 ## Protocol impact
 
 `ctmux` 1.4.26 (build 26) advances to 1.4.27 (build 27) with the optional
-`set_delivery_mode` request and binary `screen_delta` frame. Earlier contracts
-keep streaming. `ctmux_control` remains 1.1.4 (build 4).
+`set_delivery_mode` request and binary `screen_delta` frame. 1.4.28 (build 28)
+adds the [styled form](../ctmux-protocol.md#styled-screen-updates-in-1428).
+Earlier clients keep streaming with this daemon. New clients still read
+1.4.27 ASCII updates. `ctmux_control` remains 1.1.4 (build 4).
 
 ## Out of scope
 

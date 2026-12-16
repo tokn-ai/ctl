@@ -640,14 +640,18 @@ tracks open sessions by host and session ID. Selecting an already attached
 session switches the renderer to that session. Other open sessions can keep
 receiving output in the background. Closing a tab releases only its channels.
 
-With [ctmux 1.4.27](ctmux-protocol.md#background-screen-updates-in-1427)
+With [ctmux 1.4.27 or newer](ctmux-protocol.md#background-screen-updates-in-1427)
 the desktop requests state delivery for background tabs, including their
 split panes. Selection or input requests normal streaming. Both modes feed
 the same xterm renderer during migration. A screen delta is one indivisible
 write for the renderer and the local history replay queue, with a raw end
 offset independent of the number of replacement bytes. The cache can replay
 the write when older history arrives and must reject a baseline inside it.
-The daemon keeps the full raw journal. A heartbeat can reuse the previous
+With [1.4.28](ctmux-protocol.md#styled-screen-updates-in-1428) the daemon
+compares the existing AVT grid to one bounded visible screen per background
+viewer. It captures the next screen at the send deadline, then encodes
+changed runs outside the terminal lock. It keeps the full raw journal.
+A heartbeat can reuse the previous
 scrollback byte count across proven row overwrites. The desktop only samples
 xterm history for the session shown in the open statistics panel.
 

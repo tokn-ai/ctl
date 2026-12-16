@@ -982,7 +982,7 @@ async fn state_delivery_only_coalesces_the_opted_in_viewers_redraws() -> TestRes
   let daemon = spawn_daemon(&socket, 64 * 1024, 4 * 1024);
   // Keep the burst in a single small printf, with no echo or newline conversion.
   let paints = (1..=24)
-    .map(|step| format!("\r\x1b[2Kprogress {step:03}"))
+    .map(|step| format!("\r\x1b[2K\x1b[36mprogress {step:03}\x1b[0m"))
     .collect::<Vec<_>>()
     .concat();
   let script = format!(
@@ -1001,12 +1001,17 @@ async fn state_delivery_only_coalesces_the_opted_in_viewers_redraws() -> TestRes
   assert!(
     matches!(attached, ServerMessage::Attached { replay_from, checkpoint: None, .. } if replay_from == start)
   );
-  let mut legacy = attach_legacy_delivery_viewer(&socket, id, start).await?;
+  let mut legacy =
+    attach_legacy_delivery_viewer(&socket, id, start, ctmux_proto::CONTRACT_V1_4_26).await?;
+  let mut ascii =
+    attach_legacy_delivery_viewer(&socket, id, start, ctmux_proto::CONTRACT_V1_4_27).await?;
   let state = ClientMessage::SetDeliveryMode {
     mode: DeliveryMode::State,
   };
   write_frame(&mut legacy, &state).await?;
   expect_error(&mut legacy, ErrorCode::InvalidRequest).await?;
+  write_frame(&mut ascii, &state).await?;
+  heartbeat(&mut ascii, 1).await?;
   write_frame(&mut viewer, &state).await?;
   // The mode change is one-way. Wait for a later reply before producing output.
   heartbeat(&mut viewer, 1).await?;
@@ -1017,13 +1022,13 @@ async fn state_delivery_only_coalesces_the_opted_in_viewers_redraws() -> TestRes
   write_frame(&mut owner, &paint).await?;
   let end = expect_delivery(&mut viewer, start, paints.as_bytes(), true).await?;
   heartbeat(&mut viewer, 2).await?;
-  for stream in [&mut owner, &mut legacy] {
+  for stream in [&mut owner, &mut legacy, &mut ascii] {
     expect_delivery(stream, start, paints.as_bytes(), false).await?;
   }
   // A fresh replay must see the original journal bytes too.
   let (mut replay, _) = attach_session(&socket, id, Some(start), false, false).await?;
   expect_delivery(&mut replay, start, paints.as_bytes(), false).await?;
-  for stream in [&mut legacy, &mut replay] {
+  for stream in [&mut legacy, &mut ascii, &mut replay] {
     write_frame(stream, &ClientMessage::Detach).await?;
     wait_for_detached(stream).await?;
   }
@@ -1057,8 +1062,9 @@ async fn attach_legacy_delivery_viewer(
   socket: &Path,
   id: &str,
   start: u64,
+  version: ctl_core::protocol::ProtocolVersion,
 ) -> TestResult<UnixStream> {
-  let mut stream = historical_connection(socket, ctmux_proto::CONTRACT_V1_4_26).await?;
+  let mut stream = historical_connection(socket, version).await?;
   write_frame(
     &mut stream,
     &ClientMessage::AttachSession {
@@ -1114,9 +1120,16 @@ async fn expect_delivery(
     let raw = &original[offset..next];
     if delta {
       assert!(expect_delta, "unexpected compacted output");
-      let last_paint = raw.iter().rposition(|byte| *byte == b'\r').unwrap();
-      assert!(last_paint > 0);
-      assert_eq!(data, &raw[last_paint..]);
+      let mut streamed = avt::Vt::new(80, 24);
+      let mut presented = avt::Vt::new(80, 24);
+      for vt in [&mut streamed, &mut presented] {
+        drop(vt.feed_str("ready"));
+        drop(vt.feed_str(std::str::from_utf8(&original[..offset])?));
+      }
+      drop(streamed.feed_str(std::str::from_utf8(raw)?));
+      drop(presented.feed_str(std::str::from_utf8(&data)?));
+      assert_eq!(streamed.dump(), presented.dump());
+      assert!(data.len() + 8 < raw.len());
       saw_delta = true;
     } else {
       assert_eq!(data, raw);

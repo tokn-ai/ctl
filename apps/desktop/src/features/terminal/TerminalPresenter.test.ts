@@ -1,6 +1,8 @@
 import { Terminal } from "@xterm/headless";
 import { describe, expect, it, vi } from "vitest";
 import type { TerminalSize } from "../../lib/types";
+import { codexActivity } from "./extensions/codex/signals";
+import { htopCpu } from "./extensions/htop/signals";
 import { captureHistoryRow } from "./historyStyle";
 import {
   TerminalPresenter,
@@ -288,6 +290,54 @@ describe("TerminalPresenter", () => {
     const restored = instances[instances.length - 1];
     expect(visibleLine(restored, restored.buffer.normal.baseY)).toBe("progress 42!");
     presenter.dispose();
+  });
+
+  it("keeps styled cells, activity signals and the next write equivalent to full redraws across history replay", async () => {
+    const size = terminalSize(48, 3);
+    const instances: Terminal[] = [];
+    const presenter = new TerminalPresenter(headlessFactory(instances), size);
+    const reference = new Terminal({ cols: size.columns, rows: size.rows, allowProposedApi: true });
+    const encoder = new TextEncoder();
+    const redraw = (cpu: number, spinner: string) =>
+      `\u001b[1;1H\u001b[2KCPU [\u001b[32m${cpu}%\u001b[0m]` +
+      `\u001b[2;1H\u001b[2K\u001b[36m${spinner}\u001b[0m Working (1s • esc to interrupt)` +
+      "\u001b[3;1H\u001b[2K› \u001b[2mQueue a follow-up\u001b[0m\u001b[3;3H";
+    const snapshot = historySnapshot(redraw(12, "⠋"), { terminal_size: size });
+    const screen = (terminal: Terminal) => {
+      const buffer = terminal.buffer.active;
+      const rows = Array.from({ length: terminal.rows }, (_, index) => {
+        const row = buffer.baseY + index;
+        return captureHistoryRow(buffer.getLine(row), buffer.getLine(row + 1)?.isWrapped ?? false);
+      });
+      return { rows, cursor: [buffer.cursorX, buffer.cursorY] };
+    };
+    const stream = (data: Uint8Array) => new Promise<void>((resolve) => reference.write(data, resolve));
+    try {
+      await presenter.restoreCheckpoint(size, [], snapshot.payload, snapshot.input_prefix, snapshot.sequence, snapshot.snapshot_id);
+      await stream(snapshot.payload);
+      const raw = encoder.encode(redraw(43, "⠙"));
+      const patch = encoder.encode("\u001b[1;6H\u001b[0;32m43\u001b[2;1H\u001b[0;36m⠙\u001b[3;3H\u001b[0m");
+      await stream(raw);
+      await presenter.write(patch, String(raw.length), "0", "screen_delta");
+      const live = screen(instances[0]);
+      expect(live).toEqual(screen(reference));
+      const lines = live.rows.map((row) => row.text);
+      expect(htopCpu(lines)).toBe(43);
+      expect(codexActivity({ lines, title: null, notification: false })).toBe("working");
+
+      expect(await presenter.syncHistory(snapshot)).toBe(true);
+      const restored = instances[instances.length - 1];
+      expect(screen(restored)).toEqual(screen(reference));
+      // CUP clears xterm's preceding character, so REP must leave the cursor in place.
+      const next = encoder.encode("\u001b[2b!\u001b[1;34mnext\u001b[0m");
+      await stream(next);
+      await presenter.write(next, String(raw.length + next.length), String(raw.length));
+      expect(screen(restored)).toEqual(screen(reference));
+      expect(visibleLine(restored, restored.buffer.active.baseY + 2)).toBe("› !next a follow-up");
+    } finally {
+      presenter.dispose();
+      reference.dispose();
+    }
   });
 
   it.each([

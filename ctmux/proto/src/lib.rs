@@ -10,7 +10,8 @@ pub use history_style::{
   TerminalColor, TerminalHistoryStyleSpan, TerminalStyle, validate_history_row,
 };
 pub use screen_delta::{
-  DeliveryMode, ScreenUpdates, valid_screen_delta, valid_screen_delta_for_grid,
+  DeliveryMode, PaintEnd, screen_glyph, screen_paint, valid_screen_delta,
+  valid_screen_delta_for_grid,
 };
 pub use server_frame::{write_server_frame, write_sized_server_frame};
 use std::io;
@@ -18,7 +19,7 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Internal protocol build; incrementing this does not publish a new contract.
-pub const PROTOCOL_BUILD: u16 = 27;
+pub const PROTOCOL_BUILD: u16 = 28;
 /// First published wire contract. Keep this identity immutable.
 pub const CONTRACT_V1_0_13: ProtocolVersion = ProtocolVersion::new(1, 0, 13);
 /// Published compatible addition: paged history and checkpoint recovery.
@@ -49,7 +50,9 @@ pub const CONTRACT_V1_4_25: ProtocolVersion = ProtocolVersion::new(1, 4, 25);
 pub const CONTRACT_V1_4_26: ProtocolVersion = ProtocolVersion::new(1, 4, 26);
 /// Negotiated background presentation with sequence-fenced screen updates.
 pub const CONTRACT_V1_4_27: ProtocolVersion = ProtocolVersion::new(1, 4, 27);
-pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_4_27;
+/// AVT-derived deltas with absolute addressing, styled text and single-column glyphs.
+pub const CONTRACT_V1_4_28: ProtocolVersion = ProtocolVersion::new(1, 4, 28);
+pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_4_28;
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_0_13,
   CONTRACT_V1_1_14,
@@ -66,6 +69,7 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_4_25,
   CONTRACT_V1_4_26,
   CONTRACT_V1_4_27,
+  CONTRACT_V1_4_28,
 ];
 
 #[must_use]
@@ -85,6 +89,7 @@ pub const fn supports_view_zoom(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_25
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
   )
 }
 
@@ -104,6 +109,7 @@ pub const fn supports_pane_resize(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_25
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
   )
 }
 
@@ -122,6 +128,7 @@ pub const fn supports_divider_resize(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_25
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
   )
 }
 
@@ -140,6 +147,7 @@ pub const fn supports_layout_lease_notifications(version: ProtocolVersion) -> bo
       | CONTRACT_V1_4_25
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
   )
 }
 
@@ -157,6 +165,7 @@ pub const fn supports_extended_keys(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_25
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
   )
 }
 
@@ -173,6 +182,7 @@ pub const fn supports_pane_moves(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_25
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
   )
 }
 
@@ -188,6 +198,7 @@ pub const fn supports_session_rename(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_25
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
   )
 }
 
@@ -202,6 +213,7 @@ pub const fn supports_styled_history(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_25
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
   )
 }
 
@@ -215,6 +227,7 @@ pub const fn supports_session_statistics(version: ProtocolVersion) -> bool {
       | CONTRACT_V1_4_25
       | CONTRACT_V1_4_26
       | CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
   )
 }
 
@@ -222,14 +235,19 @@ pub const fn supports_session_statistics(version: ProtocolVersion) -> bool {
 pub const fn supports_client_presence(version: ProtocolVersion) -> bool {
   matches!(
     version,
-    CONTRACT_V1_3_23 | CONTRACT_V1_4_24 | CONTRACT_V1_4_25 | CONTRACT_V1_4_26 | CONTRACT_V1_4_27
+    CONTRACT_V1_3_23
+      | CONTRACT_V1_4_24
+      | CONTRACT_V1_4_25
+      | CONTRACT_V1_4_26
+      | CONTRACT_V1_4_27
+      | CONTRACT_V1_4_28
   )
 }
 
 const fn uses_binary_server_frames(version: ProtocolVersion) -> bool {
   matches!(
     version,
-    CONTRACT_V1_4_24 | CONTRACT_V1_4_25 | CONTRACT_V1_4_26 | CONTRACT_V1_4_27
+    CONTRACT_V1_4_24 | CONTRACT_V1_4_25 | CONTRACT_V1_4_26 | CONTRACT_V1_4_27 | CONTRACT_V1_4_28
   )
 }
 
@@ -237,18 +255,26 @@ const fn uses_binary_server_frames(version: ProtocolVersion) -> bool {
 pub const fn supports_session_archive(version: ProtocolVersion) -> bool {
   matches!(
     version,
-    CONTRACT_V1_4_25 | CONTRACT_V1_4_26 | CONTRACT_V1_4_27
+    CONTRACT_V1_4_25 | CONTRACT_V1_4_26 | CONTRACT_V1_4_27 | CONTRACT_V1_4_28
   )
 }
 
 #[must_use]
 pub const fn supports_incremental_history(version: ProtocolVersion) -> bool {
-  matches!(version, CONTRACT_V1_4_26 | CONTRACT_V1_4_27)
+  matches!(
+    version,
+    CONTRACT_V1_4_26 | CONTRACT_V1_4_27 | CONTRACT_V1_4_28
+  )
 }
 
 #[must_use]
 pub const fn supports_state_delivery(version: ProtocolVersion) -> bool {
-  matches!(version, CONTRACT_V1_4_27)
+  matches!(version, CONTRACT_V1_4_27 | CONTRACT_V1_4_28)
+}
+
+#[must_use]
+pub const fn supports_avt_deltas(version: ProtocolVersion) -> bool {
+  matches!(version, CONTRACT_V1_4_28)
 }
 
 #[must_use]
@@ -1329,7 +1355,8 @@ pub enum ServerMessage {
   HistoryDeltaUnavailable {
     snapshot_id: String,
   },
-  /// A self-contained set of screen overwrites covering a contiguous raw range.
+  /// Apply these VT writes atomically to the acknowledged screen at
+  /// `sequence_start`. The resulting screen is the one at `sequence_end`.
   ScreenDelta {
     sequence_start: u64,
     sequence_end: u64,
@@ -2132,8 +2159,8 @@ mod tests {
 
   #[test]
   fn state_delivery_registers_a_new_contract_and_keeps_older_versions() {
-    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 4, 27));
-    assert_eq!(PROTOCOL_BUILD, 27);
+    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 4, 28));
+    assert_eq!(PROTOCOL_BUILD, 28);
     assert_eq!(
       SUPPORTED_PROTOCOL_VERSIONS,
       &[
@@ -2152,6 +2179,7 @@ mod tests {
         CONTRACT_V1_4_25,
         CONTRACT_V1_4_26,
         CONTRACT_V1_4_27,
+        CONTRACT_V1_4_28,
       ]
     );
   }
@@ -2161,18 +2189,22 @@ mod tests {
     for &version in SUPPORTED_PROTOCOL_VERSIONS {
       assert_eq!(
         supports_state_delivery(version),
-        version == CONTRACT_V1_4_27
+        matches!(version, CONTRACT_V1_4_27 | CONTRACT_V1_4_28)
       );
+      assert_eq!(supports_avt_deltas(version), version == CONTRACT_V1_4_28);
       assert_eq!(
         supports_session_archive(version),
         matches!(
           version,
-          CONTRACT_V1_4_25 | CONTRACT_V1_4_26 | CONTRACT_V1_4_27
+          CONTRACT_V1_4_25 | CONTRACT_V1_4_26 | CONTRACT_V1_4_27 | CONTRACT_V1_4_28
         )
       );
       assert_eq!(
         supports_incremental_history(version),
-        matches!(version, CONTRACT_V1_4_26 | CONTRACT_V1_4_27)
+        matches!(
+          version,
+          CONTRACT_V1_4_26 | CONTRACT_V1_4_27 | CONTRACT_V1_4_28
+        )
       );
     }
   }
@@ -2180,6 +2212,7 @@ mod tests {
   #[test]
   fn historical_feature_gates_reject_unknown_versions() {
     let unknown = ProtocolVersion::new(1, 1, 21);
+    assert!(!supports_avt_deltas(unknown));
     assert!(!supports_state_delivery(unknown));
     assert!(!supports_session_archive(unknown));
     assert!(!supports_incremental_history(unknown));
@@ -2199,13 +2232,18 @@ mod tests {
       (CONTRACT_V1_4_25, true, true, true, true, true),
       (CONTRACT_V1_4_26, true, true, true, true, true),
       (CONTRACT_V1_4_27, true, true, true, true, true),
+      (CONTRACT_V1_4_28, true, true, true, true, true),
       (unknown, false, false, false, false, false),
     ] {
       assert_eq!(
         history_page_bytes(version),
         if matches!(
           version,
-          CONTRACT_V1_4_24 | CONTRACT_V1_4_25 | CONTRACT_V1_4_26 | CONTRACT_V1_4_27
+          CONTRACT_V1_4_24
+            | CONTRACT_V1_4_25
+            | CONTRACT_V1_4_26
+            | CONTRACT_V1_4_27
+            | CONTRACT_V1_4_28
         ) {
           64 * 1024
         } else {
@@ -2221,6 +2259,7 @@ mod tests {
             | CONTRACT_V1_4_25
             | CONTRACT_V1_4_26
             | CONTRACT_V1_4_27
+            | CONTRACT_V1_4_28
         )
       );
       assert_eq!(supports_view_zoom(version), zoom);
@@ -2241,6 +2280,7 @@ mod tests {
             | CONTRACT_V1_4_25
             | CONTRACT_V1_4_26
             | CONTRACT_V1_4_27
+            | CONTRACT_V1_4_28
         )
       );
       assert_eq!(
@@ -2253,6 +2293,7 @@ mod tests {
             | CONTRACT_V1_4_25
             | CONTRACT_V1_4_26
             | CONTRACT_V1_4_27
+            | CONTRACT_V1_4_28
         )
       );
       assert_eq!(
@@ -2266,6 +2307,7 @@ mod tests {
             | CONTRACT_V1_4_25
             | CONTRACT_V1_4_26
             | CONTRACT_V1_4_27
+            | CONTRACT_V1_4_28
         )
       );
     }

@@ -1175,6 +1175,13 @@ their existing delivery behavior. `ctmux_control` stays at `1.1.4` (build 4).
 Its existing statistics maps can include the new frame names.
 See [background screen updates](ctmux-protocol.md#background-screen-updates-in-1427).
 
+`ctmux` `1.4.28` (build 28) extends `1.4.27` (build 27) with absolute
+positions, SGR and selected single-column Unicode glyphs in `screen_delta`.
+The tag and raw offsets are unchanged. Both peers must negotiate 1.4.28
+to use this form. This daemon streams to 1.4.27 viewers, and new receivers
+still accept the earlier ASCII format. `ctmux_control` stays at `1.1.4`
+(build 4). See [styled screen updates](ctmux-protocol.md#styled-screen-updates-in-1428).
+
 ## Compact ctmuxd handoff
 
 Private ctmuxd handoff version 2 frames each pane's saved terminal state

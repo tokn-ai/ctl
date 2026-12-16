@@ -62,7 +62,7 @@ After negotiating `1.1.4` or later, send `get_frame_statistics`. The
 - `received` and `sent` map data frame types to `frames` and `bytes`. They count
   fully decoded incoming frames and fully written outgoing frames, including
   each four-byte length prefix. Types with zero traffic may be omitted.
-  With data contract 1.4.27, `received.set_delivery_mode` counts delivery hints
+  With data contract 1.4.27 or newer, `received.set_delivery_mode` counts delivery hints
   and `sent.screen_delta` counts compact paints. Add `sent.output` and
   `sent.screen_delta` for total live presentation traffic. Byte counts reflect
   what crossed the wire, including both offsets in a delta.

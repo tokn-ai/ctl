@@ -469,6 +469,9 @@ describe("live output observation", () => {
     await emit(output(attachment_id, 0, working));
     expect(api.setAttachmentDeliveryMode).toHaveBeenLastCalledWith({ attachment_id, mode: "state", activity_region: "footer" });
     expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "running" });
+    await emit({ event_type: "shell_state_changed", attachment_id,
+      shell_state: { ...result.current.state.shell_state!, revision: "1", observed_sequence: String(working.length), cwd: "/project" } });
+    expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "running" });
     const lines = ["• Queued follow-up inputs", "? 1 question", "shift+← to answer", "› "];
     const data = new TextEncoder().encode(lines.join("\r\n"));
     const sequence_end = String(working.length + data.length);

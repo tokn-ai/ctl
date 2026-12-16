@@ -57,6 +57,7 @@ interface CodexActivityInput {
 const spinner = /^(?:● )?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?:\s|$)/u;
 const action_required = /^(?:● )?(?:\[ [!.] \] )?Action Required(?:$| [|·] )/;
 const running_row = /\((?:\d+h )?(?:\d+m )?\d+s [•·] [^()]{1,24} to interrupt\)/i;
+const timed_working_row = /^(?:[•●] )?Working \((?:\d+h )?(?:\d+m )?\d+s\)$/i;
 const ready = /^(?:Idle|Ready)(?:$| [|·] )/i;
 const selected_option = /^›\s*\d+\.\s/;
 const approval_option = /^(?:›\s*)?\d+\.\s+(?:Yes, proceed(?: \(y\))?$|Yes, and don['’]t ask again\b|No, and tell Codex what to do differently\b)/i;
@@ -103,7 +104,8 @@ export function codexActivity({ title, lines, notification, program_status }: Co
   if (answer_hint.test(bottom) || (menu && panel.some((row) => question_prompt.test(row)))) return "question";
   if (program_status) return program_status;
   if (spinner.test(heading) || /^Working(?:$| [|·] )/i.test(heading)) return "working";
-  if (!action && rows.some((row) => running_row.test(row))) return "working";
+  const status_row = rows[(composer < 0 ? rows.length : composer) - 1] ?? "";
+  if (!action && (rows.some((row) => running_row.test(row)) || timed_working_row.test(status_row))) return "working";
   // A long command can push the approval heading out of view.
   if (menu && panel.some((row) => approval_option.test(row) || approval_prompt.test(row))) return "approval";
   if (action || confirm) return "other";

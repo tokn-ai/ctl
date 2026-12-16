@@ -7,6 +7,7 @@ const max_panes = 64;
 const startup_ms = 2000;
 const execution_ms = 500;
 const failure_window_ms = 60_000;
+export const activity_retry_ms = 5_000;
 
 type Reply = (result: WorkerResult) => void;
 interface Job {
@@ -29,12 +30,12 @@ class ExtensionWorker {
   private deadline?: ReturnType<typeof setTimeout>;
   private next_id = 0;
   private last_failure?: number;
-  private disabled = false;
+  private retry_after = 0;
 
   constructor(private readonly id: string, private readonly factory: (id: string) => Worker) {}
 
   open(failed: () => void): WorkerPort | undefined {
-    if (this.disabled || this.panes.size >= max_panes) return;
+    if (this.panes.size >= max_panes || performance.now() < this.retry_after) return;
     const pane_id = ++this.next_id;
     this.panes.set(pane_id, failed);
     let closed = false;
@@ -107,7 +108,11 @@ class ExtensionWorker {
   private fail() {
     this.stop();
     const now = performance.now();
-    this.disabled = this.last_failure !== undefined && now - this.last_failure < failure_window_ms;
+    // A backgrounded webview can miss multiple deadlines. Retry on demand
+    // after a pause, without polling or disabling every pane until relaunch.
+    if (this.last_failure !== undefined && now - this.last_failure < failure_window_ms) {
+      this.retry_after = now + activity_retry_ms;
+    }
     this.last_failure = now;
     const callbacks = [...this.panes.values()];
     this.panes.clear();

@@ -3,7 +3,7 @@ import type { ActivityHints, ActivitySource } from "./activityReader";
 import { extensions } from "./extensions";
 import type { ActivityManifest, ScreenRegion, TabActivity, UnreadPolicy } from "./extensions/api";
 import type { Signals, WorkerResult, WorkerUpdate } from "./extensions/messages";
-import { activityWorkers, type ActivityWorkerPool, type WorkerPort } from "./extensions/workerPool";
+import { activity_retry_ms, activityWorkers, type ActivityWorkerPool, type WorkerPort } from "./extensions/workerPool";
 import { foregroundExtension } from "./foregroundExtension";
 import type { PaneUpdate } from "./TabActivityContext";
 
@@ -42,6 +42,7 @@ export class PaneActivity {
   private readonly pane = Symbol("pane");
   private shell: ShellStateSummary | null = null;
   private foreground: ActivityManifest | null = null;
+  private signal_match?: ActivityManifest;
   private active?: Activation;
   private probe?: Activation;
   private activity: TabActivity | null = null;
@@ -50,7 +51,7 @@ export class PaneActivity {
   private batch_timer?: ReturnType<typeof setTimeout>;
   private next_sample = 0;
   private timer?: ReturnType<typeof setTimeout>;
-  private suspended = false;
+  private retry_after = 0;
 
   constructor(
     private readonly publish: (update: PaneUpdate) => void,
@@ -59,11 +60,15 @@ export class PaneActivity {
     private readonly publishRegion?: (region: ScreenRegion | undefined) => void,
   ) {}
 
+  // A confirmed signal can precede process metadata. Keep the match
+  // independently of the worker port so it survives a worker restart.
+  private get selected() {
+    return this.signal_match ?? this.foreground;
+  }
+
   private setActive(active: Activation | undefined) {
     this.active = active;
-    // A confirmed OSC may select an extension before process metadata does.
-    // Return to the foreground match when it releases control.
-    this.publishRegion?.((active?.app ?? this.foreground)?.screen?.region);
+    this.publishRegion?.(this.selected?.screen?.region);
   }
 
   private update(activity: TabActivity | null, unread?: boolean) {
@@ -86,7 +91,8 @@ export class PaneActivity {
   reset() {
     this.shell = null;
     this.foreground = null;
-    this.suspended = false;
+    this.signal_match = undefined;
+    this.retry_after = 0;
     this.queue.length = 0;
     this.deactivate();
   }
@@ -107,7 +113,7 @@ export class PaneActivity {
   private fallback(live: boolean) {
     this.queue.length = 0;
     this.deactivate();
-    if (live) this.update(null, true);
+    if (live && this.selected?.unread_on_failure !== false) this.update(null, true);
   }
 
   private open(app: ActivityManifest): Activation | undefined {
@@ -121,8 +127,8 @@ export class PaneActivity {
         return;
       }
       if (this.active?.port !== port) return;
-      // Drop stale state across restarts. The next write can start a fresh
-      // worker, unless the pool disabled this extension for repeated failures.
+      // Drop stale state across restarts. The pool may briefly pause
+      // restarts if this worker has failed twice in quick succession.
       this.fallback(!!this.pending?.live || this.queue.some((frame) => frame.live));
     });
     if (port) return { app, port, skip_screen: false };
@@ -136,9 +142,16 @@ export class PaneActivity {
 
   private setShell(shell: ShellStateSummary | null) {
     if (this.shell === shell) return;
+    const previous = this.shell;
     this.shell = shell;
+    // An OSC-confirmed application may precede the OS process observation.
+    // A new cwd or output sequence alone does not signal a change of program.
+    if (previous && shell && previous.foreground_process_name === shell.foreground_process_name
+      && previous.running_command === shell.running_command && previous.prompt_phase === shell.prompt_phase
+      && previous.shell_type === shell.shell_type) return;
     const app = foregroundExtension(shell, this.registered);
-    if (app !== this.foreground) this.suspended = false;
+    if (app !== this.selected) this.retry_after = 0;
+    this.signal_match = undefined;
     this.foreground = app;
     if (this.active?.app === app) return;
     if (app && this.probe?.app === app) {
@@ -151,7 +164,7 @@ export class PaneActivity {
     }
     this.queue.length = 0;
     this.deactivate();
-    if (app && !this.suspended) this.activate(app);
+    if (app && !this.retry_after) this.activate(app);
   }
 
   syncShell(shell: ShellStateSummary | null, source: ActivitySource | undefined) {
@@ -170,11 +183,12 @@ export class PaneActivity {
   observe(shell: ShellStateSummary | null, source: ActivitySource | undefined, live: boolean) {
     const hints = source?.takeHints();
     this.setShell(shell);
-    if (!hints || this.suspended) return this.enqueue({ source, live });
+    if (this.retry_after && performance.now() >= this.retry_after) this.retry_after = 0;
+    if (!hints || this.retry_after) return this.enqueue({ source, live });
 
     const candidate = this.registered.find((app) =>
       app.activation_osc !== undefined && hints.get(app.id)?.signals.osc?.some(([code]) => code === app.activation_osc));
-    const target = candidate ?? this.probe?.app ?? this.active?.app ?? this.foreground;
+    const target = candidate ?? this.probe?.app ?? this.selected;
     const probeCode = candidate !== this.active?.app ? candidate?.activation_osc : undefined;
     if (!this.probe && target && overflowed(hints.get(target.id)?.overflow, probeCode)) {
       return this.fallback(live);
@@ -204,7 +218,7 @@ export class PaneActivity {
     } else if (this.queue.length < max_frames) {
       this.queue.push(frame);
     } else {
-      this.suspended = true;
+      this.retry_after = performance.now() + activity_retry_ms;
       return this.fallback(frame.live || !!this.pending?.live || this.queue.some((item) => item.live));
     }
     if (this.batch_timer && (this.queue.length >= max_batch || !canWait(frame))) {
@@ -231,10 +245,10 @@ export class PaneActivity {
     // A self-identifying signal can precede the OS foreground transition.
     // Keep the current indicator until the candidate worker confirms a match.
     if (frame.candidate && frame.candidate !== this.active?.app) this.probe = this.open(frame.candidate);
-    if (!this.probe && !this.active && this.foreground && !this.suspended) this.activate(this.foreground);
+    if (!this.probe && !this.active && this.selected && !this.retry_after) this.activate(this.selected);
     const active = this.probe ?? this.active;
     if (!active) {
-      if (frame.live) this.update(null, true);
+      if (frame.live && this.selected?.unread_on_failure !== false) this.update(null, true);
       return;
     }
     const projection = frame.hints?.get(active.app.id);
@@ -275,9 +289,11 @@ export class PaneActivity {
       const lines = source.lines(active.app.screen.region);
       if (!lines) return;
       this.next_sample = performance.now() + active.app.screen.interval_ms;
-      if (active.app.screen.changes_only && !immediate) {
+      if (active.app.screen.changes_only) {
         const last = active.last_screen;
-        if (last && last.live === live && lines.length === last.lines.length
+        // Signals always get their requested read. An identical plain repaint
+        // afterwards cannot revoke the title that accompanied that read.
+        if (!immediate && last && last.live === live && lines.length === last.lines.length
           && lines.every((line, i) => line === last.lines[i])) return;
         active.last_screen = { lines, live };
       }
@@ -296,13 +312,14 @@ export class PaneActivity {
         this.pending = undefined;
         // A late clear is silent, but it can share a write with the foreground
         // program's own signals. Deliver those even when the probe was stale.
-        const foreground = this.active?.app ?? this.foreground;
+        const foreground = this.selected;
         if (result.kind === "unmatched" || (result.kind === "clear" && foreground && frame.hints?.has(foreground.id))) {
           this.dispatch({ ...frame, candidate: undefined });
         }
         this.drain();
         return;
       }
+      this.signal_match = active.app;
       this.deactivate();
       this.setActive(active);
       this.update(null, false);
@@ -339,8 +356,11 @@ export class PaneActivity {
       || result.policy === "completion" && result.completed);
     const started = result.activity && result.activity.kind !== "metric";
     this.update(activity, notify ? true : started ? false : undefined);
-    if (result.released && active.app !== this.foreground) this.deactivate();
-    else if (active.skip_screen) this.cancelSample();
+    if (result.released) {
+      this.signal_match = undefined;
+      if (active.app !== this.foreground) return this.deactivate();
+    }
+    if (active.skip_screen) this.cancelSample();
     else if (signal) this.schedule(active, frame, result.screen === "now");
   }
 

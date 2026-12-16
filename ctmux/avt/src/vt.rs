@@ -63,6 +63,12 @@ impl Vt {
         self.terminal.size()
     }
 
+    /// Absolute ASCII writes can replace cells without inserting, remapping
+    /// glyphs or continuing an unfinished escape sequence.
+    pub fn allows_row_overwrites(&self) -> bool {
+        self.parser.state == parser::State::Ground && self.terminal.allows_row_overwrites()
+    }
+
     /// Returns the active buffer, including after restoring emulator state.
     pub fn active_buffer_type(&self) -> BufferType {
         self.terminal.active_buffer_type()

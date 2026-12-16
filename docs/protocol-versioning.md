@@ -1165,6 +1165,16 @@ Earlier major-1 contracts retain their existing history transfer.
 `ctmux_control` stays at `1.1.4` (build 4).
 See [incremental history](ctmux-protocol.md#incremental-history-in-1426).
 
+## Ctmux background screen updates
+
+`ctmux` advances from `1.4.26` (build 26) to `1.4.27` (build 27).
+An opted-in attachment can send `set_delivery_mode` and receive binary
+`screen_delta` frames with explicit raw start and end offsets. Streaming
+remains the default, and all earlier published major-1 contracts retain
+their existing delivery behavior. `ctmux_control` stays at `1.1.4` (build 4).
+Its existing statistics maps can include the new frame names.
+See [background screen updates](ctmux-protocol.md#background-screen-updates-in-1427).
+
 ## Compact ctmuxd handoff
 
 Private ctmuxd handoff version 2 frames each pane's saved terminal state

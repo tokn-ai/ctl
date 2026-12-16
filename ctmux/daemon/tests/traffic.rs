@@ -383,6 +383,118 @@ async fn frame_statistics_count_the_live_output_and_history_of_a_mock_command() 
   kill_mock(&daemon, &mut wire, session_id).await
 }
 
+// Timing varies with the host. Keep the byte-for-byte fixture in the normal
+// suite and run this end-to-end measurement explicitly with --ignored.
+#[tokio::test]
+#[ignore = "wall-clock PTY delivery comparison"]
+async fn measure_background_delivery_with_changing_history() -> TestResult {
+  use ctmux_proto::DeliveryMode;
+  let stream = measure_delivery(DeliveryMode::Stream).await?;
+  let state = measure_delivery(DeliveryMode::State).await?;
+  assert_eq!(stream, state);
+  Ok(())
+}
+
+async fn measure_delivery(mode: ctmux_proto::DeliveryMode) -> TestResult<(u64, String, String)> {
+  // Let the client explicitly start the workload after the initial echo,
+  // checkpoint and setup bytes have all been acknowledged.
+  let command = r#"
+    IFS= read -r setup
+    stty -echo
+    printf 'mock-response-done\n'
+    while IFS= read -r prompt; do
+      n=0
+      while [ "$n" -lt 120 ]; do
+        printf '\r\033[2KWorking %03d of 120' "$n"
+        n=$((n + 1))
+        if [ $((n % 30)) -eq 0 ]; then
+          printf '\n\033[32mCompleted group %d\033[0m\n' "$n"
+        fi
+        sleep 0.016
+      done
+      printf 'mock-response-done\n'
+    done
+  "#;
+  let daemon = Daemon::start().await?;
+  let mut setup = Wire::default();
+  let (id, mut stream, _) = attach_mock(&daemon, &mut setup, command).await?;
+  run_mock_prompt(&mut setup, &mut stream, "setup").await?;
+  let start = setup.checkpoint(&mut stream).await?.sequence;
+  let mut wire = Wire::default();
+  if mode == ctmux_proto::DeliveryMode::State {
+    wire
+      .send(&mut stream, ClientMessage::SetDeliveryMode { mode })
+      .await?;
+  }
+  wire
+    .send(
+      &mut stream,
+      ClientMessage::Input {
+        data: b"go\n".to_vec(),
+      },
+    )
+    .await?;
+  let mut next = start;
+  let mut rendered = Vec::new();
+  while !rendered.ends_with(REQUEST_COMPLETE) {
+    match wire.receive(&mut stream).await? {
+      ServerMessage::Output {
+        sequence_start,
+        sequence_end,
+        data,
+      }
+      | ServerMessage::ScreenDelta {
+        sequence_start,
+        sequence_end,
+        data,
+      } => {
+        assert_eq!(sequence_start, next);
+        next = sequence_end;
+        rendered.extend_from_slice(&data);
+        wire.acknowledge(&mut stream, next).await?;
+      }
+      ServerMessage::Checkpoint { .. } | ServerMessage::HistoryPage { .. } => {
+        return Err("unexpected history or checkpoint in live delivery".into());
+      }
+      _ => {}
+    }
+  }
+  let mut vt = avt::Vt::new(80, 4);
+  drop(vt.feed_str(std::str::from_utf8(&rendered)?));
+  let history = setup.checkpoint(&mut stream).await?;
+  assert_eq!(history.sequence, next);
+  assert!(history.total_rows > 0);
+  let mut total = FrameCount::default();
+  for key in ["output", "screen_delta"] {
+    if let Some(count) = wire.sent.get(key) {
+      total.bytes += count.bytes;
+      total.frames += count.frames;
+    }
+  }
+  eprintln!(
+    "{mode:?} {} frames, {} live bytes for {} raw bytes",
+    total.frames,
+    total.bytes,
+    next - start
+  );
+  assert_eq!(
+    wire.sent.contains_key("screen_delta"),
+    mode == ctmux_proto::DeliveryMode::State
+  );
+  setup.detach(&mut stream).await?;
+  let stats = request_frame_statistics(&daemon.socket).await?;
+  assert_eq!(
+    stats.sent.get("screen_delta"),
+    wire.sent.get("screen_delta")
+  );
+  assert_eq!(
+    stats.received.get("set_delivery_mode"),
+    wire.received.get("set_delivery_mode")
+  );
+  kill_mock(&daemon, &mut setup, id).await?;
+  Ok((next - start, vt.dump(), history.content_hash))
+}
+
 async fn receive_history_page(
   wire: &mut Wire,
   stream: &mut UnixStream,

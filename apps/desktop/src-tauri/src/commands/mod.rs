@@ -26,8 +26,9 @@ use crate::dto::{
   RenameSessionRequestDto, ResizeAttachmentDividerRequestDto, ResizeAttachmentPaneRequestDto,
   ResizeAttachmentRequestDto, RestartLocalDaemonResponseDto, SaveSshConfigHostRequestDto,
   SaveSshConfigHostResponseDto, SendInputRequestDto, SessionDto, SessionListDto,
-  SetAttachmentViewZoomRequestDto, ShellStateDto, SshConfigHostCatalogDto, SshConfigHostDto,
-  TargetRequestDto, decode_input, observation_timestamp_ms, parse_sequence,
+  SetAttachmentDeliveryModeRequestDto, SetAttachmentViewZoomRequestDto, ShellStateDto,
+  SshConfigHostCatalogDto, SshConfigHostDto, TargetRequestDto, decode_input,
+  observation_timestamp_ms, parse_sequence,
 };
 use crate::error::{CommandErrorDto, CommandResult};
 use crate::local_transport;
@@ -663,6 +664,20 @@ pub async fn request_attachment_checkpoint(
   actor
     .control
     .request_checkpoint()
+    .await
+    .map_err(CommandErrorDto::attachment_command)
+}
+
+#[tauri::command]
+pub async fn set_attachment_delivery_mode(
+  window: WebviewWindow,
+  state: State<'_, AppState>,
+  request: SetAttachmentDeliveryModeRequestDto,
+) -> CommandResult<()> {
+  let actor = state.actor(window.label(), &request.attachment_id)?;
+  actor
+    .control
+    .set_delivery_mode(request.mode)
     .await
     .map_err(CommandErrorDto::attachment_command)
 }

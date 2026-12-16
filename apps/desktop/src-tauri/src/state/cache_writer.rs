@@ -91,7 +91,8 @@ fn output_range(event: &AttachmentEvent) -> Option<Range<u64>> {
 }
 
 /// Keep individual frames intact for the cache's parser, replay and clear handling.
-/// Only adjacent output can share a commit. Every other event is a FIFO barrier.
+/// Only adjacent raw output can share a commit. Screen deltas cover a different
+/// number of source bytes and remain standalone FIFO barriers.
 async fn next_batch(
   receiver: &mut mpsc::Receiver<PendingWrite>,
   deferred: &mut Option<PendingWrite>,
@@ -198,6 +199,7 @@ impl CacheWriter {
       event,
       AttachmentEvent::Checkpoint { .. }
         | AttachmentEvent::Output { .. }
+        | AttachmentEvent::ScreenDelta { .. }
         | AttachmentEvent::PtyGeometryChanged { .. }
         | AttachmentEvent::HistorySynced { .. }
     ) {
@@ -312,7 +314,7 @@ async fn run_writer(
 
 fn event_bytes(event: &AttachmentEvent) -> usize {
   match event {
-    AttachmentEvent::Output { data, .. } => data.len(),
+    AttachmentEvent::Output { data, .. } | AttachmentEvent::ScreenDelta { data, .. } => data.len(),
     AttachmentEvent::Checkpoint {
       checkpoint,
       history,
@@ -456,6 +458,12 @@ mod tests {
         data: vec![b'x'],
       }],
       vec![output(12), output(13)],
+      vec![AttachmentEvent::ScreenDelta {
+        sequence_start: 14,
+        sequence_end: 512,
+        data: b"\r42".to_vec(),
+      }],
+      vec![output(512), output(513)],
     ];
     let start = Instant::now();
     for event in expected.iter().flatten() {
@@ -467,6 +475,20 @@ mod tests {
       assert_eq!(saved.try_recv().unwrap(), batch);
     }
     assert!(saved.try_recv().is_err());
+  }
+
+  #[tokio::test]
+  async fn screen_delta_queue_capacity_counts_the_payload() {
+    let delta = AttachmentEvent::ScreenDelta {
+      sequence_start: 0,
+      sequence_end: 510,
+      data: b"\r42".to_vec(),
+    };
+    let (writer, mut saved) = recording_writer(3);
+    writer.enqueue(&delta);
+    assert_eq!(writer.capacity.available_permits(), 0);
+    writer.finish().await.unwrap();
+    assert_eq!(saved.try_recv().unwrap(), [delta]);
   }
 
   #[tokio::test]

@@ -11,7 +11,8 @@ use tokio::sync::{Mutex, Notify, watch};
 use tokio::time::timeout;
 
 use crate::dto::{
-  AttachmentEventDto, ConnectionTargetDto, PresentationAcknowledgement, observation_timestamp_ms,
+  AttachmentEventDto, ConnectionTargetDto, OutputDto, PresentationAcknowledgement,
+  observation_timestamp_ms,
 };
 use crate::error::{CommandErrorDto, CommandResult};
 
@@ -438,6 +439,24 @@ impl AttachmentActor {
     self
   }
 
+  async fn pending_output(
+    &self,
+    sequence_start: u64,
+    sequence_end: u64,
+    data: &[u8],
+  ) -> CommandResult<OutputDto> {
+    let event_id = self
+      .set_pending(PresentationAcknowledgement::Output { sequence_end })
+      .await?;
+    Ok(OutputDto::new(
+      &self.attachment_id,
+      event_id,
+      sequence_start,
+      sequence_end,
+      data,
+    ))
+  }
+
   pub async fn set_pending(
     &self,
     acknowledgement: PresentationAcknowledgement,
@@ -810,6 +829,7 @@ async fn forward_buffered_events(
       event,
       AttachmentEvent::Checkpoint { .. }
         | AttachmentEvent::Output { .. }
+        | AttachmentEvent::ScreenDelta { .. }
         | AttachmentEvent::PtyGeometryChanged { .. }
     );
     observe_event(observations, &actor.attachment_id, channel, &event)?;
@@ -893,17 +913,20 @@ async fn forward_event(
       sequence_start,
       sequence_end,
       data,
-    } => {
-      let acknowledgement = PresentationAcknowledgement::Output { sequence_end };
-      let event_id = actor.set_pending(acknowledgement).await?;
-      AttachmentEventDto::output(
-        &actor.attachment_id,
-        event_id,
-        sequence_start,
-        sequence_end,
-        &data,
-      )
-    }
+    } => AttachmentEventDto::Output(
+      actor
+        .pending_output(sequence_start, sequence_end, &data)
+        .await?,
+    ),
+    AttachmentEvent::ScreenDelta {
+      sequence_start,
+      sequence_end,
+      data,
+    } => AttachmentEventDto::ScreenDelta(
+      actor
+        .pending_output(sequence_start, sequence_end, &data)
+        .await?,
+    ),
     AttachmentEvent::PtyGeometryChanged {
       terminal_size,
       observed_sequence,
@@ -1275,6 +1298,61 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn screen_delta_waits_for_the_renderer_to_acknowledge_the_original_range() {
+    let (client, _peer, attached) = buffered_test_attachment().await;
+    let (controller, control, _events) = ctmux_client::AttachmentController::new(
+      client,
+      &attached,
+      ctmux_client::AttachmentControllerOptions::default(),
+    )
+    .unwrap();
+    let actor = AttachmentActor::new(
+      "owner".into(),
+      "main".into(),
+      ConnectionTargetDto::Local,
+      control,
+    );
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let channel = Channel::new(move |body| {
+      sender
+        .send(body.deserialize::<serde_json::Value>().unwrap())
+        .unwrap();
+      Ok(())
+    });
+    let end = u64::MAX;
+    forward_event(
+      &actor,
+      &channel,
+      AttachmentEvent::ScreenDelta {
+        sequence_start: end - 498,
+        sequence_end: end,
+        data: b"\r42".to_vec(),
+      },
+    )
+    .await
+    .unwrap();
+    let event = receiver.try_recv().unwrap();
+    assert_eq!(event["event_type"], "screen_delta");
+    assert_eq!(event["attachment_id"], "owner");
+    assert_eq!(event["sequence_start"], (end - 498).to_string());
+    assert_eq!(event["sequence_end"], end.to_string());
+    assert_eq!(event["data_base64"], "DTQy");
+    let id = event["event_id"].as_str().unwrap();
+    assert_eq!(
+      actor.acknowledge("stale").await.unwrap_err().code,
+      "stale_presentation_event"
+    );
+    assert_eq!(
+      actor.pending.lock().await.as_ref().unwrap().acknowledgement,
+      PresentationAcknowledgement::Output { sequence_end: end }
+    );
+    // A final buffered delta still needs its exact renderer acknowledgement.
+    drop(controller);
+    actor.acknowledge(id).await.unwrap();
+    assert!(!actor.has_pending_presentation().await);
+  }
+
+  #[tokio::test]
   async fn pane_resize_results_keep_operation_ids_and_errors_without_presentation_acks() {
     let (client, _peer, attached) = buffered_test_attachment().await;
     let (_controller, control, _events) = ctmux_client::AttachmentController::new(
@@ -1512,6 +1590,14 @@ mod tests {
     state
       .activate("main", "old", Arc::clone(&actor), None)
       .unwrap();
+    assert_eq!(
+      state.actor("other", "old").err().unwrap().code,
+      "attachment_not_found"
+    );
+    assert_eq!(
+      state.actor("main", "stale").err().unwrap().code,
+      "attachment_not_found"
+    );
     assert_eq!(
       state.resume_attachment("main", "old", &target, "terminal"),
       None

@@ -98,6 +98,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
     commands::release_attachment_lease,
     commands::acknowledge_attachment_event,
     commands::request_attachment_checkpoint,
+    commands::set_attachment_delivery_mode,
     commands::detach_attachment,
     commands::close_attachment_window,
   ])

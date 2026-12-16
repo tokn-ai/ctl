@@ -9,17 +9,17 @@ pub mod session;
 pub mod settings;
 pub mod view;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, size};
-pub use ctmux_proto::DEFAULT_PRESENTATION_WINDOW_BYTES;
 use ctmux_proto::{
   ClientMessage, CodecError, ErrorCode, FrameReader, LeaseKind, LeaseStatus, ResizeDirection,
   ServerMessage, SessionInfo, ShellState, TerminalCheckpoint, TerminalHistoryManifest,
   TerminalHistoryRow, TerminalHistorySnapshot, TerminalSize, read_frame,
   supports_incremental_history, write_frame,
 };
+pub use ctmux_proto::{DEFAULT_PRESENTATION_WINDOW_BYTES, DeliveryMode};
 pub use metrics::AttachmentStatistics;
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use thiserror::Error;
@@ -270,7 +270,7 @@ impl Default for AttachmentControllerOptions {
 
 /// An ordered event delivered by an [`AttachmentController`].
 ///
-/// `output`, `checkpoint`, and `pty_geometry_changed` are deliberately kept
+/// `output`, `screen_delta`, `checkpoint`, and `pty_geometry_changed` are kept
 /// separate. A renderer must reset or recreate its terminal model for a
 /// checkpoint before accepting subsequent raw output; a geometry change affects
 /// the PTY/parser grid but never a client viewport or ownership lease.
@@ -294,6 +294,14 @@ pub enum AttachmentEvent {
     history_gap: bool,
   },
   Output {
+    sequence_start: u64,
+    sequence_end: u64,
+    data: Vec<u8>,
+  },
+  /// Replacement VT operations for a contiguous range of screen-only redraws.
+  /// Apply the operations once, then acknowledge the original sequence end.
+  /// The payload length is smaller than the raw byte range it represents.
+  ScreenDelta {
     sequence_start: u64,
     sequence_end: u64,
     data: Vec<u8>,
@@ -352,8 +360,8 @@ pub struct AttachmentLeases {
 ///
 /// Its `resume_sequence` is the only value a reconnecting caller should use as
 /// `AttachRequest::resume_from`. It advances only when a presentation layer
-/// acknowledges a checkpoint or contiguous raw output, never merely because
-/// bytes arrived from the daemon or because advisory shell metadata changed.
+/// acknowledges a checkpoint, contiguous raw output or a screen delta. Receiving
+/// bytes from the daemon or advisory shell metadata cannot advance the cursor.
 #[derive(Debug, Clone)]
 pub struct AttachmentState {
   received_sequence: Arc<AtomicU64>,
@@ -508,6 +516,9 @@ enum AttachmentCommand {
   Input {
     data: Vec<u8>,
   },
+  SetDeliveryMode {
+    mode: DeliveryMode,
+  },
   Resize {
     terminal_size: TerminalSize,
   },
@@ -638,6 +649,19 @@ impl AttachmentControl {
       return Err(AttachmentCommandError::InputLeaseRequired);
     }
     self.send(AttachmentCommand::Input { data }).await
+  }
+
+  /// Selects delivery for this attachment. Older contracts keep streaming raw
+  /// output. A switch back to streaming may still leave screen deltas in flight.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the command is supported and the controller has stopped.
+  pub async fn set_delivery_mode(&self, mode: DeliveryMode) -> Result<(), AttachmentCommandError> {
+    if !ctmux_proto::supports_state_delivery(self.protocol_version) {
+      return Ok(());
+    }
+    self.send(AttachmentCommand::SetDeliveryMode { mode }).await
   }
 
   /// Queues an explicit PTY resize when this attachment currently owns layout.
@@ -867,8 +891,8 @@ impl AttachmentControl {
     self.send(AttachmentCommand::RequestCheckpoint).await
   }
 
-  /// Acknowledges that the renderer applied an `output` event through this
-  /// exact sequence end.
+  /// Acknowledges that the renderer applied an `output` or `screen_delta` event
+  /// through this exact sequence end.
   ///
   /// # Errors
   ///
@@ -1468,12 +1492,16 @@ impl<S> AttachmentController<S> {
     self.history_received =
       supports_incremental_history(self.protocol_version).then_some(history_received_sender);
     let peer_activity = Arc::new(Mutex::new(Instant::now()));
+    // A Stream request has no response barrier. Once opted in, the reader
+    // must accept state frames already in transit, even after switching back.
+    let state_delivery_requested = AtomicBool::new(false);
     let reader = read_server_messages(
       reader,
       incoming_sender,
       Arc::clone(&peer_activity),
       self.state.metrics.clone(),
       self.protocol_version,
+      &state_delivery_requested,
     );
     let peer_silence = wait_for_peer_silence(peer_activity, self.liveness.peer_timeout);
     let drain_timeout = self.liveness.peer_timeout;
@@ -1482,6 +1510,7 @@ impl<S> AttachmentController<S> {
       self.state.clone(),
       self.liveness,
       self.options.clone(),
+      &state_delivery_requested,
       AttachmentWriterChannels {
         commands,
         presentation_progress: presentation_progress_receiver,
@@ -1653,12 +1682,35 @@ impl<S> AttachmentController<S> {
         sequence_end,
         data,
       } => {
+        self.accept_output(sequence_start, sequence_end, &data)?;
         self
-          .process_output(
-            sequence_start,
+          .deliver_output(
             sequence_end,
-            data,
+            AttachmentEvent::Output {
+              sequence_start,
+              sequence_end,
+              data,
+            },
             receipt.expect("output receipt recorded by reader"),
+            writer_statuses,
+          )
+          .await
+      }
+      ServerMessage::ScreenDelta {
+        sequence_start,
+        sequence_end,
+        data,
+      } => {
+        self.accept_screen_delta(sequence_start, sequence_end, &data)?;
+        self
+          .deliver_output(
+            sequence_end,
+            AttachmentEvent::ScreenDelta {
+              sequence_start,
+              sequence_end,
+              data,
+            },
+            receipt.expect("screen delta receipt recorded by reader"),
             writer_statuses,
           )
           .await
@@ -1761,7 +1813,7 @@ impl<S> AttachmentController<S> {
           .await
       }
       response => Err(unexpected(
-        "output, checkpoint, pty_geometry_changed, shell_state_changed, lease_status, heartbeat_ack, detached, or session_ended",
+        "output, screen_delta, checkpoint, pty_geometry_changed, shell_state_changed, lease_status, heartbeat_ack, detached, or session_ended",
         &response,
       )),
     }
@@ -1803,30 +1855,19 @@ impl<S> AttachmentController<S> {
     }
   }
 
-  async fn process_output(
+  async fn deliver_output(
     &mut self,
-    sequence_start: u64,
     sequence_end: u64,
-    data: Vec<u8>,
+    event: AttachmentEvent,
     receipt: metrics::PresentationReceipt,
     writer_statuses: &mut mpsc::UnboundedReceiver<WriterStatus>,
   ) -> Result<ControllerAction, ClientError> {
-    self.accept_output(sequence_start, sequence_end, &data)?;
     let queued = self.enqueue_presentation(PendingPresentation::Output { sequence_end }, receipt);
     debug_assert!(
       queued,
       "presentation capacity is checked before receiving output"
     );
-    self
-      .emit_event(
-        AttachmentEvent::Output {
-          sequence_start,
-          sequence_end,
-          data,
-        },
-        writer_statuses,
-      )
-      .await
+    self.emit_event(event, writer_statuses).await
   }
 
   async fn process_checkpoint(
@@ -2223,6 +2264,34 @@ impl<S> AttachmentController<S> {
     Ok(())
   }
 
+  fn accept_screen_delta(
+    &self,
+    sequence_start: u64,
+    sequence_end: u64,
+    data: &[u8],
+  ) -> Result<(), ClientError> {
+    let expected_sequence = self.state.received_sequence();
+    let grid = self.state.terminal_size();
+    if sequence_start != expected_sequence
+      || !ctmux_proto::valid_screen_delta_for_grid(
+        sequence_start,
+        sequence_end,
+        data,
+        grid.columns,
+        grid.rows,
+      )
+    {
+      return Err(ClientError::InvalidScreenDelta {
+        expected_sequence,
+        sequence_start,
+        sequence_end,
+        data_len: data.len(),
+      });
+    }
+    self.state.set_received_sequence(sequence_end);
+    Ok(())
+  }
+
   fn accept_checkpoint(
     &mut self,
     checkpoint: &TerminalCheckpoint,
@@ -2515,6 +2584,7 @@ async fn drive_attachment_writer<W>(
   state: AttachmentState,
   liveness: AttachmentLiveness,
   options: AttachmentControllerOptions,
+  state_delivery_requested: &AtomicBool,
   mut channels: AttachmentWriterChannels,
 ) where
   W: AsyncWrite + Unpin,
@@ -2590,7 +2660,7 @@ async fn drive_attachment_writer<W>(
             }
           }
           Some(command) => {
-            match send_attachment_command(&mut writer, command).await {
+            match send_attachment_command(&mut writer, command, state_delivery_requested).await {
               Ok(true) => {}
               Ok(false) => break WriterStatus::ConnectionClosed,
               Err(error) => break WriterStatus::Fatal(error),
@@ -2637,12 +2707,19 @@ async fn wait_for_peer_silence(peer_activity: Arc<Mutex<Instant>>, peer_timeout:
 async fn send_attachment_command<W>(
   writer: &mut W,
   command: AttachmentCommand,
+  state_delivery_requested: &AtomicBool,
 ) -> Result<bool, ClientError>
 where
   W: AsyncWrite + Unpin,
 {
   let message = match command {
     AttachmentCommand::Input { data } => ClientMessage::Input { data },
+    AttachmentCommand::SetDeliveryMode { mode } => {
+      if mode == DeliveryMode::State {
+        state_delivery_requested.store(true, Ordering::Release);
+      }
+      ClientMessage::SetDeliveryMode { mode }
+    }
     AttachmentCommand::Resize { terminal_size } => ClientMessage::Resize { terminal_size },
     AttachmentCommand::SetViewZoom { terminal_id } => ClientMessage::SetViewZoom { terminal_id },
     AttachmentCommand::ResizePane {
@@ -2750,6 +2827,7 @@ async fn read_server_messages<R>(
   peer_activity: Arc<Mutex<Instant>>,
   metrics: metrics::Metrics,
   protocol_version: ctl_core::protocol::ProtocolVersion,
+  state_delivery_requested: &AtomicBool,
 ) where
   R: AsyncRead + Unpin,
 {
@@ -2757,6 +2835,20 @@ async fn read_server_messages<R>(
   loop {
     let message = match reader.read_server_frame(protocol_version).await {
       Ok(Some(message)) => {
+        if matches!(message, ServerMessage::ScreenDelta { .. })
+          && (!ctmux_proto::supports_state_delivery(protocol_version)
+            || !state_delivery_requested.load(Ordering::Acquire))
+        {
+          let _sent = sender
+            .send(IncomingServerMessage::Fatal(
+              ClientError::UnexpectedResponse {
+                expected: "a negotiated attachment with state delivery requested",
+                actual: "unsolicited screen_delta".into(),
+              },
+            ))
+            .await;
+          return;
+        }
         if let ServerMessage::HeartbeatAck {
           nonce,
           session_history,
@@ -2779,6 +2871,7 @@ async fn read_server_messages<R>(
         let receipt = matches!(
           message,
           ServerMessage::Output { .. }
+            | ServerMessage::ScreenDelta { .. }
             | ServerMessage::Checkpoint { .. }
             | ServerMessage::PtyGeometryChanged { .. }
         )
@@ -3109,6 +3202,9 @@ async fn present_interactive_events(
       }
       AttachmentEvent::Output {
         sequence_end, data, ..
+      }
+      | AttachmentEvent::ScreenDelta {
+        sequence_end, data, ..
       } => {
         stdout.write_all(&data).await?;
         stdout.flush().await?;
@@ -3267,6 +3363,15 @@ pub enum ClientError {
     data_len: usize,
   },
   #[error(
+    "invalid screen delta: expected start {expected_sequence}, got [{sequence_start}, {sequence_end}) with {data_len} replacement bytes"
+  )]
+  InvalidScreenDelta {
+    expected_sequence: u64,
+    sequence_start: u64,
+    sequence_end: u64,
+    data_len: usize,
+  },
+  #[error(
     "checkpoint sequence {checkpoint_sequence} regresses previously received sequence {previous_sequence}"
   )]
   StaleCheckpoint {
@@ -3291,6 +3396,8 @@ pub enum ClientError {
 
 #[cfg(test)]
 mod tests {
+  mod state_delivery;
+
   use super::*;
   use ctmux_proto::PROTOCOL_VERSION;
 

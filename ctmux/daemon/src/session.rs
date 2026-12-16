@@ -292,14 +292,36 @@ impl TerminalState {
       .record_evictions(self.terminal.feed_str("").scrollback);
   }
 
+  fn overwrite_grid(&self, sequence: u64) -> Option<(u16, u16)> {
+    (sequence == self.journal.next_sequence()
+      && self.pending_input.is_empty()
+      && self.terminal.allows_row_overwrites())
+    .then_some((self.terminal_size.columns, self.terminal_size.rows))
+  }
+
   fn append_output(
     &mut self,
     data: &[u8],
     checkpoint_interval_bytes: u64,
   ) -> (bool, Option<ShellState>) {
     let history_generation = self.history.generation;
+    // A proven row overwrite cannot change scrollback. Reuse an existing
+    // heartbeat sample across such redraws instead of walking all old lines.
+    let reusable = self.history_statistics.filter(|cached| {
+      self
+        .overwrite_grid(cached.sequence)
+        .is_some_and(|(columns, rows)| {
+          ctmux_proto::ScreenUpdates::parse(data, columns, rows).is_some()
+        })
+    });
     let alternate_screen = feed_terminal_output(self, data);
     let appended = self.journal.append(data).is_some();
+    if let Some(cached) = reusable {
+      self.history_statistics = Some(HistoryStatisticsCache {
+        sequence: self.journal.next_sequence(),
+        ..cached
+      });
+    }
     let shell_state = alternate_screen.and_then(|tui_hint| {
       (self.shell_state.tui_hint != tui_hint).then(|| {
         self.shell_state.tui_hint = tui_hint;
@@ -934,6 +956,12 @@ impl Terminal {
       return self.fresh_snapshot();
     }
     self.snapshot_for_delivery(&lock(&self.state), requested, None)
+  }
+
+  /// Only the live head has a known parser state. A backlog, split UTF-8
+  /// character or escape sequence requires ordinary lossless delivery.
+  pub(crate) fn overwrite_grid(&self, sequence: u64) -> Option<(u16, u16)> {
+    lock(&self.state).overwrite_grid(sequence)
   }
 
   /// Size of the pending raw output, or None when a delivery snapshot must
@@ -3882,6 +3910,33 @@ mod tests {
     // before the next batch's final GC to catch intermediate unbounded growth.
     let row_budget = TERMINAL_FEED_CELL_BUDGET / usize::from(terminal.terminal_size.columns);
     assert!(terminal.terminal.lines().count() <= limit + 2 + row_budget);
+  }
+
+  #[test]
+  fn redraws_reuse_retained_history_but_scrolling_invalidates_it() {
+    let mut terminal = terminal_state_with_size(20, 2, 1024);
+    terminal.append_output(b"old\r\nabc\r\nlive", u64::MAX);
+    let retained = retained_history_statistics(&mut terminal);
+    assert_eq!(retained, 4);
+    for data in [
+      b"\rprogress 1".as_slice(),
+      b"\x1b[1;1Hcount 1",
+      b"\x1b[2;1Hlive",
+    ] {
+      terminal.append_output(data, u64::MAX);
+      let cached = terminal.history_statistics.unwrap();
+      assert_eq!(cached.sequence, terminal.journal.next_sequence());
+      assert_eq!(cached.retained_bytes, retained);
+    }
+    terminal.append_output(b"\r\nnext", u64::MAX);
+    assert!(terminal.history_statistics.is_none());
+    assert_eq!(retained_history_statistics(&mut terminal), retained + 8);
+    terminal.append_output(&[0xc2], u64::MAX);
+    assert_eq!(
+      terminal.overwrite_grid(terminal.journal.next_sequence()),
+      None
+    );
+    assert_eq!(terminal.overwrite_grid(0), None);
   }
 
   #[test]

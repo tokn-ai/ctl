@@ -673,6 +673,12 @@ impl Terminal {
         self.cursor_keys_mode == CursorKeysMode::Application
     }
 
+    pub(crate) fn allows_row_overwrites(&self) -> bool {
+        !self.insert_mode
+            && !self.origin_mode
+            && self.charsets[self.active_charset] == Charset::Ascii
+    }
+
     #[cfg(test)]
     pub fn verify(&self) {
         assert!(self.cursor.row < self.rows);

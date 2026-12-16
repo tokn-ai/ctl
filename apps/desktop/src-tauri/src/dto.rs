@@ -461,6 +461,12 @@ pub struct AttachmentRequestDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SetAttachmentDeliveryModeRequestDto {
+  pub attachment_id: String,
+  pub mode: ctmux_proto::DeliveryMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SendInputRequestDto {
   pub attachment_id: String,
   pub data_base64: String,
@@ -636,6 +642,35 @@ pub enum AttachmentExitReasonDto {
   SessionEnded,
 }
 
+/// Both raw output and a screen delta cover a range of original PTY bytes.
+/// A delta's encoded data can be shorter than that range.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OutputDto {
+  attachment_id: String,
+  event_id: String,
+  sequence_start: String,
+  sequence_end: String,
+  data_base64: String,
+}
+
+impl OutputDto {
+  pub fn new(
+    attachment_id: &str,
+    event_id: String,
+    sequence_start: u64,
+    sequence_end: u64,
+    data: &[u8],
+  ) -> Self {
+    Self {
+      attachment_id: attachment_id.into(),
+      event_id,
+      sequence_start: sequence_start.to_string(),
+      sequence_end: sequence_end.to_string(),
+      data_base64: BASE64_STANDARD.encode(data),
+    }
+  }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "event_type", rename_all = "snake_case")]
 pub enum AttachmentEventDto {
@@ -681,13 +716,8 @@ pub enum AttachmentEventDto {
     scrollback_limit: String,
     history_gap: bool,
   },
-  Output {
-    attachment_id: String,
-    event_id: String,
-    sequence_start: String,
-    sequence_end: String,
-    data_base64: String,
-  },
+  Output(OutputDto),
+  ScreenDelta(OutputDto),
   PtyGeometryChanged {
     attachment_id: String,
     event_id: String,
@@ -764,22 +794,6 @@ impl AttachmentEventDto {
       history: history.into(),
       history_manifest: history_manifest.map(Into::into),
       history_gap,
-    }
-  }
-
-  pub fn output(
-    attachment_id: &str,
-    event_id: String,
-    sequence_start: u64,
-    sequence_end: u64,
-    data: &[u8],
-  ) -> Self {
-    Self::Output {
-      attachment_id: attachment_id.into(),
-      event_id,
-      sequence_start: sequence_start.to_string(),
-      sequence_end: sequence_end.to_string(),
-      data_base64: BASE64_STANDARD.encode(data),
     }
   }
 
@@ -1154,14 +1168,34 @@ mod tests {
   }
 
   #[test]
+  fn delivery_mode_requests_accept_only_known_modes() {
+    use ctmux_proto::DeliveryMode;
+    let parse = |mode| {
+      serde_json::from_value::<SetAttachmentDeliveryModeRequestDto>(serde_json::json!({
+        "attachment_id": "attachment",
+        "mode": mode,
+      }))
+    };
+    for (name, expected) in [
+      ("stream", DeliveryMode::Stream),
+      ("state", DeliveryMode::State),
+    ] {
+      let request = parse(name).unwrap();
+      assert_eq!(request.attachment_id, "attachment");
+      assert_eq!(request.mode, expected);
+    }
+    assert!(parse("unknown").is_err());
+  }
+
+  #[test]
   fn output_preserves_sequence_precision_and_bytes() {
-    let event = AttachmentEventDto::output(
+    let event = AttachmentEventDto::Output(OutputDto::new(
       "attachment",
       "event".into(),
       u64::MAX - 2,
       u64::MAX,
       &[0, 0xff],
-    );
+    ));
     let json = serde_json::to_value(event).unwrap();
     assert_eq!(json["event_type"], "output");
     assert_eq!(json["sequence_end"], u64::MAX.to_string());

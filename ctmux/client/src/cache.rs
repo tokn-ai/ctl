@@ -56,6 +56,9 @@ const ARCHIVE_ID_PREFIX: &str = "archive:";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct ReplayOutput {
   sequence_start: u64,
+  // Only compact screen updates have a raw span longer than the saved bytes.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  delta_end: Option<u64>,
   data: Vec<u8>,
 }
 
@@ -994,9 +997,15 @@ fn sync_history(
         "History catch-up has a gap; request a new checkpoint",
       ));
     }
+    sequence = match output.delta_end {
+      Some(end) if can_apply_delta(&projected, &pending, sequence, end, &output.data) => end,
+      Some(_) => return Err(invalid("Invalid local screen delta")),
+      None => sequence
+        .checked_add(output.data.len() as u64)
+        .ok_or_else(|| invalid("Invalid history replay range"))?,
+    };
     evicted |=
       crate::history::feed_projection_with_evictions(&mut projected, &mut pending, &output.data)?;
-    sequence += u64::try_from(output.data.len()).map_err(io::Error::other)?;
   }
   if sequence != current.sequence
     || projected.dump() != current.payload
@@ -1096,7 +1105,7 @@ fn update_current(
         return Ok(None);
       }
     }
-    AttachmentEvent::Output { .. } => {
+    AttachmentEvent::Output { .. } | AttachmentEvent::ScreenDelta { .. } => {
       return update_outputs(current, vt, directory, events, has_previous);
     }
     AttachmentEvent::PtyGeometryChanged {
@@ -1137,6 +1146,19 @@ fn update_current(
   Ok(Some(appended))
 }
 
+fn can_apply_delta(vt: &avt::Vt, pending: &[u8], start: u64, end: u64, data: &[u8]) -> bool {
+  let (columns, rows) = vt.size();
+  pending.is_empty()
+    && vt.allows_row_overwrites()
+    && ctmux_proto::valid_screen_delta_for_grid(
+      start,
+      end,
+      data,
+      u16::try_from(columns).unwrap_or(u16::MAX),
+      u16::try_from(rows).unwrap_or(u16::MAX),
+    )
+}
+
 fn update_outputs(
   current: &mut Current,
   vt: &mut avt::Vt,
@@ -1148,11 +1170,16 @@ fn update_outputs(
   let mut control_parser = avt::parser::Parser::default();
   let mut started = false;
   for event in events {
-    let AttachmentEvent::Output {
+    let (AttachmentEvent::Output {
       sequence_start: start,
       sequence_end: end,
       data,
-    } = event
+    }
+    | AttachmentEvent::ScreenDelta {
+      sequence_start: start,
+      sequence_end: end,
+      data,
+    }) = event
     else {
       return Err(invalid("Only output events may share a cache commit"));
     };
@@ -1168,7 +1195,15 @@ fn update_outputs(
       ));
     }
     let offset = usize::try_from(current.sequence - start).map_err(io::Error::other)?;
-    if end - start != data.len() as u64 || offset > data.len() {
+    let delta = matches!(event, AttachmentEvent::ScreenDelta { .. });
+    if delta {
+      if offset != 0
+        || !(has_previous || started)
+        || !can_apply_delta(vt, &current.pending_utf8, *start, *end, data)
+      {
+        return Err(invalid("Invalid local screen delta baseline"));
+      }
+    } else if end - start != data.len() as u64 || offset > data.len() {
       return Err(invalid("Invalid local output range"));
     }
     if !started {
@@ -1179,7 +1214,7 @@ fn update_outputs(
       started = true;
     }
     let bytes = &data[offset..];
-    retain_replay(current, bytes);
+    retain_replay(current, bytes, delta.then_some(*end));
     current.pending_utf8.extend_from_slice(bytes);
     feed_output(current, vt, directory, &mut control_parser, &mut appended)?;
     current.sequence = *end;
@@ -1261,7 +1296,7 @@ fn feed_output(
   Ok(())
 }
 
-fn retain_replay(current: &mut Current, bytes: &[u8]) {
+fn retain_replay(current: &mut Current, bytes: &[u8], delta_end: Option<u64>) {
   if current.history_manifest.is_none() || current.history_synced || current.replay_truncated {
     return;
   }
@@ -1270,7 +1305,9 @@ fn retain_replay(current: &mut Current, bytes: &[u8]) {
     current.replay.clear();
     current.replay_truncated = true;
     current.history_gap = true;
-  } else if let Some(previous) = current.replay.last_mut()
+  } else if delta_end.is_none()
+    && let Some(previous) = current.replay.last_mut()
+    && previous.delta_end.is_none()
     && previous.sequence_start + previous.data.len() as u64 == current.sequence
   {
     // Fragmented PTY reads must not create an unbounded number of entries.
@@ -1278,6 +1315,7 @@ fn retain_replay(current: &mut Current, bytes: &[u8]) {
   } else {
     current.replay.push(ReplayOutput {
       sequence_start: current.sequence,
+      delta_end,
       data: bytes.to_vec(),
     });
   }
@@ -1550,6 +1588,7 @@ impl CacheStore {
       AttachmentEvent::Checkpoint { .. }
         | AttachmentEvent::HistorySynced { .. }
         | AttachmentEvent::Output { .. }
+        | AttachmentEvent::ScreenDelta { .. }
         | AttachmentEvent::PtyGeometryChanged { .. }
     ) {
       return Ok(());
@@ -2194,6 +2233,70 @@ mod tests {
       sequence_end: start + text.len() as u64,
       data: text.as_bytes().to_vec(),
     }
+  }
+
+  #[test]
+  fn late_history_replays_a_whole_delta_at_its_raw_boundaries() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
+    drop(source.feed_str("old\r\na\r\nb"));
+    let (checkpoint, synced) = snapshot_events(&source, 10, "first", 0, 1, 10, vec![])?;
+    fixture.store.apply(&fixture.identity, &checkpoint)?;
+    let raw = "\r\x1b[2Kprogress 1\r\x1b[2Kprogress 2";
+    let end = 10 + raw.len() as u64;
+    let delta = AttachmentEvent::ScreenDelta {
+      sequence_start: 10,
+      sequence_end: end,
+      data: b"\r\x1b[2Kprogress 2".to_vec(),
+    };
+    fixture.store.apply(&fixture.identity, &delta)?;
+    fixture.store.apply(&fixture.identity, &delta)?;
+    fixture
+      .store
+      .apply(&fixture.identity, &raw_output(end, "\r\nnext"))?;
+    let before = fixture.current()?;
+    assert_eq!(before.replay.len(), 2);
+    assert_eq!(before.replay[0].delta_end, Some(end));
+    assert_eq!(before.replay[1].sequence_start, end);
+    fixture.store.apply(&fixture.identity, &synced)?;
+    drop(source.feed_str(raw));
+    drop(source.feed_str("\r\nnext"));
+    let current = fixture.current()?;
+    assert_eq!(current.payload, source.dump());
+    assert_eq!(current.sequence, end + 6);
+    assert!(current.history_synced && current.replay.is_empty());
+    assert_eq!(
+      physical_rows(
+        &fixture.directory(false),
+        &current.physical_history.unwrap()
+      )?,
+      crate::history::projection_rows(source)
+    );
+    Ok(())
+  }
+
+  #[test]
+  fn screen_delta_requires_an_exact_and_compatible_baseline() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let source = avt::Vt::new(20, 2);
+    let delta = |sequence_start, data: &[u8]| AttachmentEvent::ScreenDelta {
+      sequence_start,
+      sequence_end: 64,
+      data: data.to_vec(),
+    };
+    let apply = |event| fixture.store.apply(&fixture.identity, &event);
+    assert!(apply(delta(0, b"\rabc")).is_err());
+    let (checkpoint, _) = snapshot_events(&source, 10, "first", 0, 1, 10, vec![])?;
+    apply(checkpoint)?;
+    assert!(apply(delta(9, b"\rabc")).is_err());
+    assert!(apply(delta(11, b"\rabc")).is_err());
+    assert!(apply(delta(10, b"\x1b[3;1Habc")).is_err());
+    assert!(apply(delta(10, b"\rabc\n")).is_err());
+    assert_eq!(fixture.current()?.sequence, 10);
+    apply(raw_output(10, "\x1b[4h"))?;
+    assert!(apply(delta(14, b"\rabc")).is_err());
+    assert_eq!(fixture.current()?.sequence, 14);
+    Ok(())
   }
 
   #[test]

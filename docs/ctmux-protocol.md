@@ -1,4 +1,4 @@
-# ctmux published protocol 1.4.26
+# ctmux published protocol 1.4.27
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -39,6 +39,45 @@ The zstd stream contains a versioned JSONL header with the session layout and
 pane metadata, then one `line` record per final styled logical line in pane
 order. Line replacements and clears are already applied. Older negotiated
 contracts keep their existing message shapes and features.
+
+### Background screen updates in 1.4.27
+
+Every attachment transport starts in `stream` mode, including a resumed one.
+With 1.4.27 a viewer can send `{"type":"set_delivery_mode","mode":"state"}`
+to allow coalescing independent screen overwrites. Sending the same request
+with `"mode":"stream"` flushes pending bytes and restores normal streaming.
+This hint has no success reply and changes no input or layout leases. A
+previously written delta can still arrive after the switch back. Clients
+negotiating older contracts omit the hint. A daemon that understands the
+hint but selected an older contract rejects it with `invalid_request`.
+
+In `state` mode the server can still send any ordinary `output` frame.
+It may replace a range of repeated paints with one binary `screen_delta`.
+After the four-byte frame length the payload is tag `0x04`, unsigned
+big-endian `sequence_start` and `sequence_end` (eight bytes each), then the
+replacement VT bytes. The JSON form is invalid.
+
+- The range covers at most 64 KiB of contiguous raw output. The replacement
+  is nonempty and shorter than the range. The daemon only sends it when the
+  saving exceeds the eight extra header bytes and the viewer has acknowledged
+  the exact start. The original journal stays available to other viewers.
+- The current sender groups eligible paints for up to 200 ms. Each paint uses
+  carriage return or an absolute `CSI row;column H`, optionally `CSI 2 K`
+  to erase the line at column one, and printable ASCII ending before the
+  right margin. A group uses one addressing form. Repeated paints of a row
+  use the same position and erase behavior. Only digit runs may change,
+  and the width must stay fixed unless the line is erased. Final paints
+  retain their execution order so the cursor ends in the same place.
+- The sender requires a known parser boundary and compatible terminal modes
+  at both ends on the same grid. Line feeds, bells, changes of style, other
+  controls, partial sequences, mixed messages and uncertain baselines use
+  ordinary output. A geometry change or journal gap uses normal checkpoint
+  recovery. No history transfer is triggered by changing delivery mode.
+- A client requires the negotiated contract, prior opt-in, a contiguous
+  start and a replacement that fits the grid. It applies the full replacement
+  before acknowledging `sequence_end`. A delta has no resumable interior.
+  Invalid frames close the stream without advancing the applied cursor.
+  Reconnect uses the last compatible applied boundary or a fresh checkpoint.
 
 ### Internal build 7 attachment reconnect
 
@@ -172,10 +211,11 @@ logical attachment and changes the connection into a bidirectional stream.
 attachment:
 
 - daemon to client: `attached` (including a complete `shell_state` snapshot),
-  an optional checkpoint/history pair, replayed `output`, then live `output`,
+  an optional checkpoint/history pair, replayed `output`, then live `output`
+  or negotiated `screen_delta`,
   replacing `checkpoint`, requested `history_page`, and `shell_state_changed`;
 - client to daemon: `input`, `resize`, `set_view_zoom`, `resize_pane`,
-  `resize_divider`, lease acquire/release, `heartbeat`,
+  `resize_divider`, lease acquire/release, `heartbeat`, `set_delivery_mode`,
   `presentation_applied`, `history_request`, `request_checkpoint`, or `detach`;
 - daemon to client: `heartbeat_ack`, `detached` after an explicit detach is
   processed, and `session_ended` when the child exits.
@@ -266,7 +306,8 @@ with a minimum charge per frame so fragmented PTY reads cannot create an
 unbounded event count. A checkpoint blocks later output until the renderer has
 applied it.
 
-After a renderer completes a checkpoint or output event, the client sends
+Screen deltas consume window credit for the entire original byte range.
+After a renderer completes a checkpoint, output or screen delta, the client sends
 `presentation_applied { sequence }`. This is delivery credit, not a state hash:
 it proves only that the presentation event finished. A client that could not
 adopt a checkpoint or geometry may replenish delivery credit while keeping its
@@ -441,7 +482,8 @@ separate shell-state replay cursor.
 
 Sequences are byte offsets in the raw PTY output stream. An output frame owns
 the half-open range `[sequence_start, sequence_end)`, where
-`sequence_end = sequence_start + data.len()`.
+`sequence_end = sequence_start + data.len()`. A
+[screen delta](#background-screen-updates-in-1427) carries its raw end explicitly.
 
 The first output byte has sequence zero. Sequence values never move backwards
 or reset during a session.

@@ -512,6 +512,11 @@ impl Pane {
         data,
         sequence_start,
         sequence_end,
+      }
+      | AttachmentEvent::ScreenDelta {
+        data,
+        sequence_start,
+        sequence_end,
       } => {
         self
           .apply_output(data, sequence_start, sequence_end)

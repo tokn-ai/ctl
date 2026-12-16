@@ -75,6 +75,7 @@ frame_types! {
     HistoryReceived { .. } => "history_received",
     RequestCheckpoint => "request_checkpoint",
     Detach => "detach",
+    SetDeliveryMode { .. } => "set_delivery_mode",
   }
 }
 
@@ -106,5 +107,6 @@ frame_types! {
     SessionEnded { .. } => "session_ended",
     Success => "success",
     Error { .. } => "error",
+    ScreenDelta { .. } => "screen_delta",
   }
 }

@@ -1,7 +1,7 @@
 import type { ShellStateSummary } from "../../lib/types";
 import type { ActivityHints, ActivitySource } from "./activityReader";
 import { extensions } from "./extensions";
-import type { ActivityManifest, TabActivity, UnreadPolicy } from "./extensions/api";
+import type { ActivityManifest, ScreenRegion, TabActivity, UnreadPolicy } from "./extensions/api";
 import type { Signals, WorkerResult, WorkerUpdate } from "./extensions/messages";
 import { activityWorkers, type ActivityWorkerPool, type WorkerPort } from "./extensions/workerPool";
 import { foregroundExtension } from "./foregroundExtension";
@@ -56,7 +56,15 @@ export class PaneActivity {
     private readonly publish: (update: PaneUpdate) => void,
     private readonly registered: readonly ActivityManifest[] = extensions,
     private readonly workers: ActivityWorkerPool = activityWorkers,
+    private readonly publishRegion?: (region: ScreenRegion | undefined) => void,
   ) {}
+
+  private setActive(active: Activation | undefined) {
+    this.active = active;
+    // A confirmed OSC may select an extension before process metadata does.
+    // Return to the foreground match when it releases control.
+    this.publishRegion?.((active?.app ?? this.foreground)?.screen?.region);
+  }
 
   private update(activity: TabActivity | null, unread?: boolean) {
     const changed = this.activity !== activity;
@@ -88,7 +96,7 @@ export class PaneActivity {
     clearTimeout(this.batch_timer);
     this.batch_timer = undefined;
     const previous = this.active;
-    this.active = undefined;
+    this.setActive(undefined);
     this.pending = undefined;
     previous?.port.close();
     this.probe?.port.close();
@@ -121,7 +129,7 @@ export class PaneActivity {
   }
 
   private activate(app: ActivityManifest) {
-    this.active = this.open(app);
+    this.setActive(this.open(app));
     // Process metadata can lag a repaint. Retract only this pane's dot.
     if (this.active) this.update(null, false);
   }
@@ -136,7 +144,7 @@ export class PaneActivity {
     if (app && this.probe?.app === app) {
       // Metadata caught up while the worker was checking its first signal.
       this.active?.port.close();
-      this.active = this.probe;
+      this.setActive(this.probe);
       this.probe = undefined;
       this.update(null, false);
       return;
@@ -150,6 +158,13 @@ export class PaneActivity {
     const previous = this.active;
     this.setShell(shell);
     if (this.active && this.active !== previous) this.enqueue({ source, live: false });
+  }
+
+  /** A reveal can overtake a new extension's request for a different
+   * region. Sample the now-current renderer without reporting new output. */
+  resampleMissingRegion(region: ScreenRegion | null, source: ActivitySource) {
+    const requested = this.active?.app.screen?.region;
+    if (requested && requested !== region) this.enqueue({ source, live: false });
   }
 
   observe(shell: ShellStateSummary | null, source: ActivitySource | undefined, live: boolean) {
@@ -256,9 +271,10 @@ export class PaneActivity {
       return;
     }
     this.cancelSample();
-    this.next_sample = performance.now() + active.app.screen.interval_ms;
     try {
       const lines = source.lines(active.app.screen.region);
+      if (!lines) return;
+      this.next_sample = performance.now() + active.app.screen.interval_ms;
       if (active.app.screen.changes_only && !immediate) {
         const last = active.last_screen;
         if (last && last.live === live && lines.length === last.lines.length
@@ -288,7 +304,7 @@ export class PaneActivity {
         return;
       }
       this.deactivate();
-      this.active = active;
+      this.setActive(active);
       this.update(null, false);
     }
     if (this.active !== active) return;

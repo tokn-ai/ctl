@@ -31,6 +31,7 @@ dirs.workspace = true
 glob.workspace = true
 process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "process-session", "job-object", "creation-flags", "kill-on-drop"] }
 tempfile = "3.27.0"
+avt.workspace = true
 ctmux-client.workspace = true
 ctmux-ipc.workspace = true
 ctmux-proto.workspace = true

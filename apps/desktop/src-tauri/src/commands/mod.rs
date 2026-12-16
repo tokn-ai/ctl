@@ -676,8 +676,7 @@ pub async fn set_attachment_delivery_mode(
 ) -> CommandResult<()> {
   let actor = state.actor(window.label(), &request.attachment_id)?;
   actor
-    .control
-    .set_delivery_mode(request.mode)
+    .set_delivery_mode(request.mode, request.activity_region)
     .await
     .map_err(CommandErrorDto::attachment_command)
 }

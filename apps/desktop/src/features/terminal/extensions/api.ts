@@ -1,5 +1,7 @@
+import type { ActivityRegion } from "../../../lib/types";
+
 export type AttentionReason = "question" | "approval" | "other";
-export type ScreenRegion = "header" | "cursor" | "footer";
+export type ScreenRegion = ActivityRegion;
 export type UnreadPolicy = "output" | "completion" | "silent";
 
 export type TabActivity = { extension_id: string; name: string } & (

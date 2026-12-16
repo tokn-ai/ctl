@@ -464,6 +464,15 @@ pub struct AttachmentRequestDto {
 pub struct SetAttachmentDeliveryModeRequestDto {
   pub attachment_id: String,
   pub mode: ctmux_proto::DeliveryMode,
+  pub activity_region: Option<ActivityRegion>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityRegion {
+  Header,
+  Cursor,
+  Footer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -616,9 +625,17 @@ impl From<TerminalHistoryManifest> for TerminalHistoryManifestDto {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresentationAcknowledgement {
-  Checkpoint { sequence: u64 },
-  Output { sequence_end: u64 },
-  Geometry { observed_sequence: u64 },
+  Checkpoint {
+    sequence: u64,
+  },
+  Output {
+    sequence_end: u64,
+  },
+  /// Rust already advanced the controller for these hidden writes.
+  RendererCatchUp,
+  Geometry {
+    observed_sequence: u64,
+  },
 }
 
 impl PresentationAcknowledgement {
@@ -629,6 +646,7 @@ impl PresentationAcknowledgement {
     match self {
       Self::Checkpoint { sequence } => control.acknowledge_checkpoint(sequence).await,
       Self::Output { sequence_end } => control.acknowledge_output(sequence_end).await,
+      Self::RendererCatchUp => Ok(()),
       Self::Geometry { observed_sequence } => control.acknowledge_geometry(observed_sequence).await,
     }
   }
@@ -669,6 +687,14 @@ impl OutputDto {
       data_base64: BASE64_STANDARD.encode(data),
     }
   }
+}
+
+/// References are local to the preceding sample in the same replay batch.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ActivityLine {
+  Text(String),
+  Previous(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -718,6 +744,13 @@ pub enum AttachmentEventDto {
   },
   Output(OutputDto),
   ScreenDelta(OutputDto),
+  RendererCatchUp(OutputDto),
+  HiddenActivity {
+    attachment_id: String,
+    sequence_end: String,
+    region: Option<ActivityRegion>,
+    lines: Vec<ActivityLine>,
+  },
   PtyGeometryChanged {
     attachment_id: String,
     event_id: String,

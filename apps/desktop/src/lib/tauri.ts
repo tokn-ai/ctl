@@ -644,8 +644,8 @@ export async function openAttachment(
       delivery_check = setInterval(() => {
         const now = Date.now();
         if (document.hidden || received) silent_ms = 0;
-        // Native statistics normally arrive every 500 ms, including on an
-        // idle terminal. Ignore elapsed time when a timer was delayed by
+        // Native statistics arrive every 500 ms while visible and every
+        // second while hidden. Ignore elapsed time when a timer was delayed by
         // sleep or throttling.
         else silent_ms += Math.min(ATTACHMENT_DELIVERY_CHECK_MS, Math.max(0, now - last_check_at));
         received = false;

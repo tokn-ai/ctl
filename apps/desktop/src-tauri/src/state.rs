@@ -18,7 +18,11 @@ use crate::error::{CommandErrorDto, CommandResult};
 
 mod cache_writer;
 mod document;
+mod hidden;
+#[cfg(test)]
+mod hidden_tests;
 mod observation;
+mod projection;
 mod recovery;
 mod statistics;
 
@@ -61,6 +65,7 @@ pub struct AttachmentActor {
   cache_rewind_from: Option<u64>,
   pub remote_observation: Option<crate::about::observations::RemoteObservation>,
   resume: Option<Arc<AttachmentResume>>,
+  display: watch::Sender<hidden::Display>,
   pending: Mutex<Option<PendingPresentation>>,
   pending_changed: Notify,
   detaching: AtomicBool,
@@ -411,6 +416,7 @@ impl AttachmentActor {
       cache_rewind_from: None,
       remote_observation: None,
       resume: None,
+      display: watch::channel(hidden::Display::Live).0,
       pending: Mutex::new(None),
       pending_changed: Notify::new(),
       detaching: AtomicBool::new(false),
@@ -624,66 +630,68 @@ async fn drive_attachment_bridge(
   let mut bridge_error = None;
   let mut statistics_interval = statistics::sampling_interval();
   let mut retired = actor.renderer_retired.subscribe();
+  let mut renderer = hidden::Renderer::default();
+  let mut display = actor.display.subscribe();
+  display.mark_changed();
   let outcome = loop {
     if *retired.borrow() {
       break drain_without_renderer(&mut events, cache_writer.as_ref(), &mut controller).await;
     }
-    if actor.has_pending_presentation().await {
+    let result = if actor.has_pending_presentation().await {
       tokio::select! {
-        _ = retired.changed() => {},
+        _ = retired.changed() => continue,
         result = &mut controller => break result,
-        result = statistics::wait_for_presentation(actor, &channel, &mut statistics_interval, false) => {
-          if let Err(error) = result {
-            bridge_error = Some(error);
-            break detach_controller(&actor.control, &mut controller).await;
-          }
-        }
+        result = statistics::wait_for_presentation(actor, &channel, &mut statistics_interval, false) => result,
       }
-      continue;
-    }
-
-    tokio::select! {
-      biased;
-      _ = retired.changed() => {}
-      _ = statistics_interval.tick() => {
-        if let Err(error) = statistics::publish(actor, &channel).await {
-          bridge_error = Some(error);
-          break detach_controller(&actor.control, &mut controller).await;
+    } else {
+      tokio::select! {
+        biased;
+        _ = retired.changed() => continue,
+        _ = display.changed() => {
+          let next = *display.borrow_and_update();
+          statistics_interval = statistics::sampling_for(next);
+          renderer.switch(actor, &channel, next).await
         }
-      }
-      event = events.recv() => {
-        let Some(event) = event else {
-          break controller.await;
-        };
-        if let Err(error) = observe_event(&mut observations, &actor.attachment_id, &channel, &event) {
-          bridge_error = Some(error);
-          break detach_controller(&actor.control, &mut controller).await;
-        }
-        if let Some(cache_writer) = &cache_writer {
-          cache_writer.enqueue(&event);
-        }
-        let forwarding = forward_event(actor, &channel, event);
-        tokio::pin!(forwarding);
-        let forwarded = tokio::select! {
-          result = &mut forwarding => result,
-          outcome = &mut controller => {
-            // Finish publishing the already received event before closure.
-            if let Err(error) = forwarding.await {
-              bridge_error = Some(error);
+        () = renderer.sample_due() => renderer.sample(actor, &channel),
+        _ = statistics_interval.tick() => statistics::publish(actor, &channel).await,
+        event = events.recv() => {
+          let Some(event) = event else { break controller.await };
+          let forwarding = async {
+            observe_event(&mut observations, &actor.attachment_id, &channel, &event)?;
+            if let Some(cache_writer) = &cache_writer {
+              cache_writer.enqueue(&event);
             }
-            break outcome;
+            renderer.forward(actor, &channel, event, &mut statistics_interval).await
+          };
+          tokio::pin!(forwarding);
+          tokio::select! {
+            biased;
+            result = &mut forwarding => result,
+            outcome = &mut controller => {
+              // Finish publishing the already received event before closure.
+              bridge_error = forwarding.await.err();
+              break outcome;
+            }
           }
-        };
-        if let Err(error) = forwarded {
-          bridge_error = Some(error);
-          break detach_controller(&actor.control, &mut controller).await;
         }
+        result = &mut controller => break result,
       }
-      result = &mut controller => break result,
+    };
+    if let Err(error) = result {
+      bridge_error = Some(error);
+      break detach_controller(&actor.control, &mut controller).await;
     }
   };
 
-  let mut require_checkpoint = actor.has_pending_presentation().await;
+  // Local catch-up never owes the transport another acknowledgement.
+  // On disconnect we still wait for xterm before publishing a resume cursor.
+  // The peer can close immediately after a hidden write, before the
+  // controller processes its acknowledgement. Replaying that write locally
+  // makes an older resume cursor unsafe.
+  let mut require_checkpoint = matches!(&outcome, Ok(exit) if exit.next_sequence != Some(exit.received_sequence))
+    || actor.pending.lock().await.as_ref().is_some_and(|pending| {
+      pending.acknowledgement != PresentationAcknowledgement::RendererCatchUp
+    });
   if !*retired.borrow() && bridge_error.is_none() {
     // A completed controller has already queued all final frames. Keep the
     // actor available for their renderer acknowledgements and deliver Ended
@@ -697,6 +705,7 @@ async fn drive_attachment_bridge(
       cache_writer.as_ref(),
       &mut observations,
       &mut statistics_interval,
+      &mut renderer,
     );
     tokio::select! {
       _ = retired.changed() => {},
@@ -709,6 +718,7 @@ async fn drive_attachment_bridge(
   actor.clear_pending().await;
   finish_attachment_cache(actor, &channel, cache_writer).await;
   if *retired.borrow() {
+    state.finish_attachment(actor, false);
     return;
   }
   // A timeout/disconnect is not new contact. Flush only the last incoming time.
@@ -816,7 +826,10 @@ async fn forward_buffered_events(
   cache_writer: Option<&cache_writer::CacheWriter>,
   observations: &mut observation::Observations,
   statistics_interval: &mut tokio::time::Interval,
+  renderer: &mut hidden::Renderer,
 ) -> CommandResult<bool> {
+  // A quiet pane may have no more events to trigger catch-up before closure.
+  renderer.flush(actor, channel).await?;
   let mut rendered_after_close = false;
   loop {
     if actor.has_pending_presentation().await {
@@ -977,7 +990,7 @@ async fn forward_event(
 mod tests {
   use super::*;
 
-  async fn buffered_test_attachment() -> (
+  pub(super) async fn buffered_test_attachment() -> (
     tokio::io::DuplexStream,
     tokio::io::DuplexStream,
     ctmux_client::AttachedSession,

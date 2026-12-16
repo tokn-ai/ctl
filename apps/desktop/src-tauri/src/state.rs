@@ -1818,7 +1818,7 @@ mod tests {
       control,
     ));
     let state = AppState::default();
-    let pending = state.reserve_window("other", "pending").unwrap();
+    let mut pending = state.reserve_window("other", "pending").unwrap();
     state.reserve_window("main", "live").unwrap();
     state
       .activate("main", "live", Arc::clone(&actor), None)
@@ -1841,6 +1841,9 @@ mod tests {
         .unwrap()
         != ClientMessage::Detach
       {}
+      // Each window starts draining independently. The live peer can
+      // receive Detach before the other window publishes cancellation.
+      pending.changed().await.unwrap();
       assert!(*pending.borrow());
       assert!(state.reserve_window("new", "late").is_err());
       assert!(!quit.is_finished());

@@ -70,7 +70,7 @@ export function initialAttachmentState(): AttachmentViewState {
   return {
     phase: "idle", retry_at_ms: null, error_code: null, attachment_id: null, session: null,
     input_lease: EMPTY_LEASE, layout_lease: EMPTY_LEASE, shell_state: null,
-    applied_sequence: null, reconnect_sequence: null, history_loading: false, history_gap: false,
+    has_applied_content: false, reconnect_sequence: null, history_loading: false, history_gap: false,
     terminal_size_mismatch: false, resize_with_window: false, resize_control_desired: false, message: null,
   };
 }
@@ -92,7 +92,7 @@ export function transitionAttachment(state: AttachmentViewState, event: Attachme
       history_gap: sameSession(state.session, event.session) &&
         (!state.session?.terminal_id || !event.session.terminal_id || state.session.terminal_id === event.session.terminal_id) && state.history_gap,
       session: event.session,
-      applied_sequence: event.resume_from,
+      has_applied_content: event.resume_from !== null,
       reconnect_sequence: event.resume_from,
       resize_with_window: event.resize_with_window,
       resize_control_desired: event.resize_control_desired ?? event.resize_with_window,

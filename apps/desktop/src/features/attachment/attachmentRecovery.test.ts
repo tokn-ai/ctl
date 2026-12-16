@@ -33,7 +33,7 @@ function attachedState(
     input_lease: { held: true, owned_by_client: true },
     layout_lease: { held: true, owned_by_client: true },
     shell_state: null,
-    applied_sequence: "12",
+    has_applied_content: true,
     reconnect_sequence: null,
     history_loading: false,
     history_gap: false,
@@ -164,7 +164,7 @@ describe("attachment recovery", () => {
   it("ignores stale cursors and terminal states after a lifecycle interruption", () => {
     expect(
       interruptedAttachmentState(
-        attachedState({ reconnect_sequence: "10", applied_sequence: "12" }),
+        attachedState({ reconnect_sequence: "10" }),
       )?.reconnect_sequence,
     ).toBeNull();
     expect(interruptedAttachmentState(attachedState({ phase: "ended" }))).toBeNull();

@@ -145,7 +145,7 @@ const attachment = vi.hoisted(() => ({
     input_lease: { held: false, owned_by_client: false },
     layout_lease: { held: false, owned_by_client: false },
     shell_state: null,
-    applied_sequence: null,
+    has_applied_content: false,
     reconnect_sequence: null,
     history_loading: false,
     history_gap: false,

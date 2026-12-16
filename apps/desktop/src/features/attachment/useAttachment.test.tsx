@@ -465,7 +465,8 @@ describe("live output observation", () => {
     const on_live_output = vi.fn();
     const { result } = renderHook(() => useAttachment(renderer, false, on_live_output));
     await act(async () => { await result.current.connect(first); });
-    await waitFor(() => expect(result.current.state.applied_sequence).toBe("7"));
+    await waitFor(() => expect(api.acknowledgeAttachmentEvent).toHaveBeenCalledTimes(2));
+    expect(renderer.resumeSequence()).toBe("7");
     expect(on_live_output).not.toHaveBeenCalled();
 
     await emit(syncedHistory(initial));
@@ -517,10 +518,41 @@ describe("live output observation", () => {
     await act(async () => { await result.current.connect(first); });
     const attachment_id = result.current.state.attachment_id!;
     await emit(output(attachment_id, 0, "new"));
-    expect(result.current.state).toMatchObject({ phase: "attached", applied_sequence: "3" });
+    expect(result.current.state).toMatchObject({ phase: "attached", has_applied_content: true });
+    expect(renderer.resumeSequence()).toBe("3");
     await emit(output(attachment_id, 3, "er"));
-    expect(result.current.state).toMatchObject({ phase: "attached", applied_sequence: "5" });
+    expect(result.current.state.phase).toBe("attached");
+    expect(renderer.resumeSequence()).toBe("5");
     expect(on_live_output).toHaveBeenCalledTimes(2);
+  });
+
+  it("publishes pending shell changes only after acknowledging the observed output", async () => {
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    await emit(checkpoint(attachment_id, "start", "0"));
+    const initial = result.current.state;
+    expect(initial.has_applied_content).toBe(true);
+    const pending = { ...initial.shell_state!, revision: "1", observed_sequence: "2", running_command: "cargo build" };
+    await emit({ event_type: "shell_state_changed", attachment_id, shell_state: pending });
+    await emit(output(attachment_id, 0, "a"));
+    expect(result.current.state).toBe(initial);
+
+    let acknowledge!: () => void;
+    api.acknowledgeAttachmentEvent.mockImplementationOnce(() => new Promise<void>((resolve) => { acknowledge = resolve; }));
+    await emit(output(attachment_id, 1, "b"));
+    expect(renderer.resumeSequence()).toBe("2");
+    expect(result.current.state).toBe(initial);
+    await act(async () => { acknowledge(); });
+    expect(result.current.state.shell_state).toEqual(pending);
+
+    // Further progress is private to the stream, but a later report can see it.
+    const updated = result.current.state;
+    await emit(output(attachment_id, 2, "c"));
+    expect(result.current.state).toBe(updated);
+    const latest = { ...pending, revision: "2", observed_sequence: "3", running_command: "cargo test" };
+    await emit({ event_type: "shell_state_changed", attachment_id, shell_state: latest });
+    expect(result.current.state.shell_state).toEqual(latest);
   });
 
   it("does not report an output write that finishes after its attachment is retired", async () => {
@@ -571,7 +603,8 @@ it("records primary and secondary pane receipt and statistics while rendering ac
       store.tick();
     });
     expect(store.snapshot(first)).toMatchObject({ events_received: 3n, uploaded_bytes: 200n, downloaded_bytes: 400n, history_retained_bytes: 1000n, round_trip_ms: 5, event_lag_ms: 30 });
-    expect(result.current.primary.state.applied_sequence).not.toBe("1");
+    expect(result.current.primary.state.has_applied_content).toBe(false);
+    expect(api.acknowledgeAttachmentEvent).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => { release(); });
     unmount();
@@ -1486,14 +1519,14 @@ describe("background history presentation", () => {
     const acknowledgements = api.acknowledgeAttachmentEvent.mock.calls.length;
     await emit(syncedHistory(initial));
     await emit({ event_type: "output", attachment_id: initial.attachment_id, event_id: "live-7", sequence_start: "6", sequence_end: "7", data_base64: btoa("!") });
-    expect(result.current.state.applied_sequence).toBe("7");
+    expect(result.current.state.has_applied_content).toBe(true);
     expect(renderer.resumeSequence()).toBe("7");
     expect(api.acknowledgeAttachmentEvent).toHaveBeenCalledTimes(acknowledgements + 1);
-    await waitFor(() => expect(visibleTerminal().terminal.buffer.normal.getLine(0)?.translateToString(true)).toBe("older history"));
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
     const terminal = visibleTerminal().terminal;
+    expect(line(terminal)).toBe("older history");
     expect(line(terminal, terminal.buffer.active.baseY)).toBe("live newer!");
     expect(renderer.resumeSequence()).toBe("7");
-    expect(result.current.state.applied_sequence).toBe("7");
   });
 
   it("does not put a pending history transfer on the acknowledgement tail and cancels it on detach", async () => {
@@ -1507,7 +1540,8 @@ describe("background history presentation", () => {
     await emit(syncedHistory(initial));
     expect(syncing).toHaveBeenCalledOnce();
     await emit({ event_type: "output", attachment_id: initial.attachment_id, event_id: "live-1", sequence_start: "0", sequence_end: "1", data_base64: btoa("!") });
-    expect(result.current.state.applied_sequence).toBe("1");
+    expect(renderer.resumeSequence()).toBe("1");
+    expect(api.acknowledgeAttachmentEvent).toHaveBeenLastCalledWith({ attachment_id: initial.attachment_id, event_id: "live-1" });
     cancel.mockClear();
     await act(async () => { await result.current.detach(); });
     expect(cancel).toHaveBeenCalledOnce();
@@ -1856,7 +1890,7 @@ describe("interaction recovery", () => {
     vi.useFakeTimers();
     await interrupt(result.current.state.attachment_id!);
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
-    expect(result.current.state).toMatchObject({ phase: "attached", applied_sequence: null });
+    expect(result.current.state).toMatchObject({ phase: "attached", has_applied_content: false });
     expect(result.current.has_cached_content).toBe(true);
     expect(recreate).not.toHaveBeenCalled();
     expect(visibleTerminal()).toBe(visible);
@@ -1864,7 +1898,8 @@ describe("interaction recovery", () => {
     vi.useRealTimers();
     await emit(checkpoint(result.current.state.attachment_id!, "authoritative screen", "20"));
     expect(line(visibleTerminal().terminal)).toBe("authoritative screen");
-    expect(result.current.state.applied_sequence).toBe("20");
+    expect(renderer.resumeSequence()).toBe("20");
+    expect(result.current.state.has_applied_content).toBe(true);
   });
 
   it("coalesces explicit local reconnects while previous actor cleanup is pending", async () => {
@@ -2549,7 +2584,8 @@ describe("opened session cache", () => {
     });
 
     await act(async () => { await result.current.reconnect(); });
-    await waitFor(() => expect(result.current.state.applied_sequence).toBe("9"));
+    await waitFor(() => expect(result.current.state.has_applied_content).toBe(true));
+    expect(renderer.resumeSequence()).toBe("9");
     expect(api.openAttachment.mock.calls.slice(1).map(([request]) => ({ session: request.session, resume_from: request.resume_from }))).toEqual([
       { session: first.terminal_id, resume_from: "5" },
       { session: first.terminal_id, resume_from: null },
@@ -2645,7 +2681,8 @@ describe("opened session cache", () => {
     expect(visibleTerminal()).toBe(saved);
     expect(line(saved.terminal)).toBe("first");
     expect(result.current.state.phase).toBe("connecting");
-    expect(result.current.state.applied_sequence).toBe("0");
+    expect(result.current.state.has_applied_content).toBe(true);
+    expect(renderer.resumeSequence()).toBe("0");
     await act(async () => {
       finish_open();
       await returning;
@@ -2653,7 +2690,8 @@ describe("opened session cache", () => {
     expect(saved.dispose).not.toHaveBeenCalled();
     expect(xterm.instances).toHaveLength(instance_count);
     expect(api.openAttachment.mock.lastCall?.[0]).toMatchObject({ session: "first-terminal", resume_from: "0" });
-    expect(result.current.state.applied_sequence).toBe("0");
+    expect(result.current.state.has_applied_content).toBe(true);
+    expect(renderer.resumeSequence()).toBe("0");
     await emit({
       event_type: "output",
       attachment_id: result.current.state.attachment_id!,
@@ -2806,7 +2844,8 @@ describe("durable terminal previews", () => {
     }, { wrapper: ({ children }: { children: ReactNode }) => <NotificationProvider store={store}>{children}</NotificationProvider> });
     let connecting!: Promise<void>;
     await act(async () => { connecting = result.current.connect(first); });
-    await waitFor(() => expect(result.current.state.applied_sequence).toBe("7"));
+    await waitFor(() => expect(result.current.state.has_applied_content).toBe(true));
+    expect(renderer.resumeSequence()).toBe("7");
     expect(api.openAttachment.mock.lastCall?.[0]).toMatchObject({
       resume_from: null,
       cache_preview: { terminal_id: first.terminal_id, sequence: "7" },
@@ -2817,7 +2856,8 @@ describe("durable terminal previews", () => {
     expect(result.current.state).toMatchObject({ phase: "attached", history_loading: true });
     expect(store.snapshot().entries.some((entry) => entry.title === "Earlier output unavailable")).toBe(false);
     await emit(checkpoint(result.current.state.attachment_id!, "authoritative", "3"));
-    expect(result.current.state).toMatchObject({ applied_sequence: "3", history_loading: false, history_gap: false });
+    expect(renderer.resumeSequence()).toBe("3");
+    expect(result.current.state).toMatchObject({ has_applied_content: true, history_loading: false, history_gap: false });
     expect(store.snapshot().entries.some((entry) => entry.title === "Earlier output unavailable")).toBe(false);
   });
 
@@ -2880,7 +2920,9 @@ describe("durable terminal previews", () => {
     const { result } = renderHook(() => useAttachment(renderer));
     await act(async () => { await result.current.connect(first); });
     expect(line(visibleTerminal().terminal)).toBe("saved current");
-    expect(result.current.state.applied_sequence).toBe("7");
+    expect(renderer.resumeSequence()).toBeNull();
+    expect(result.current.state.has_applied_content).toBe(true);
+    expect(result.current.has_cached_content).toBe(true);
     expect(result.current.state.phase).toBe("error");
     expect(api.openAttachment).toHaveBeenCalledWith(expect.objectContaining({ resume_from: null }), expect.any(Function), expect.any(AbortSignal), expect.any(Function));
   });
@@ -2896,6 +2938,38 @@ describe("durable terminal previews", () => {
 });
 
 describe("opened session channels", () => {
+  it("writes and acknowledges output in both tabs without rerendering the workspace", async () => {
+    let attachments!: ReturnType<typeof useSessionAttachments>;
+    const renderWorkspace = vi.fn();
+    function Workspace() {
+      renderWorkspace();
+      attachments = useSessionAttachments(renderer);
+      return <>{attachments.controllers}</>;
+    }
+    render(<Workspace />);
+    act(() => { void attachments.connect(first); });
+    await waitFor(() => expect(attachments.state.phase).toBe("attached"));
+    act(() => { void attachments.restoreBackground(second, {}); });
+    await waitFor(() => expect(attachments.states[1]?.phase).toBe("attached"));
+    const foreground = attachments.state.attachment_id!;
+    const background = attachments.states[1].attachment_id!;
+    await emit(output(foreground, 0, "A"));
+    await emit(output(background, 0, "B"));
+    renderWorkspace.mockClear();
+    api.acknowledgeAttachmentEvent.mockClear();
+
+    // Flush each frame separately so React cannot batch the burst into one update.
+    for (let sequence = 1; sequence <= 3; sequence++) {
+      await emit(output(foreground, sequence, "x"));
+      await emit(output(background, sequence, "y"));
+    }
+    expect(api.acknowledgeAttachmentEvent).toHaveBeenCalledTimes(6);
+    expect(renderWorkspace).not.toHaveBeenCalled();
+    expect(line(visibleTerminal().terminal)).toBe("Axxx");
+    act(() => { attachments.selectExisting(sessionKey(second)); });
+    expect(line(visibleTerminal().terminal)).toBe("Byyy");
+  });
+
   describe("restoring background tabs", () => {
     let attachments: ReturnType<typeof useSessionAttachments>;
 

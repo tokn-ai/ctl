@@ -62,7 +62,7 @@ vi.mock("../../features/attachment/useAttachment", () => ({
   useAttachment: (_renderer: unknown, _view_resize: boolean, on_live_output?: (update: PaneUpdate) => void) => {
     mocks.observe_output(on_live_output);
     return {
-      state: mocks.attachment_state ?? { phase: "attached", applied_sequence: "0", input_lease: { owned_by_client: true } },
+      state: mocks.attachment_state ?? { phase: "attached", has_applied_content: true, input_lease: { owned_by_client: true } },
       has_cached_content: true, reconnectOnInteraction: vi.fn(),
       connect: mocks.connect, reconnect: mocks.reconnect, detach: mocks.detach, handleInput: mocks.input, toggleInputLease: mocks.toggle_input, toggleResizeWithWindow: vi.fn(),
     };

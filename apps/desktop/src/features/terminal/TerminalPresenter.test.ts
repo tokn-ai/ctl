@@ -276,6 +276,33 @@ describe("TerminalPresenter", () => {
     presenter.dispose();
   });
 
+  it("replays a whole screen delta at its original sequence boundary and never slices inside it", async () => {
+    const instances: Terminal[] = [];
+    const presenter = new TerminalPresenter(headlessFactory(instances), terminalSize(20, 2));
+    const encoder = new TextEncoder();
+    await presenter.restoreCheckpoint(terminalSize(20, 2), [], encoder.encode("live"), new Uint8Array(), "0", "snapshot");
+    await presenter.write(encoder.encode("\r\x1b[2Kprogress 42"), "200", "0", "screen_delta");
+    await presenter.write(encoder.encode("!"), "201", "200");
+    expect(await presenter.syncHistory(historySnapshot("live", { sequence: "2" }))).toBe(false);
+    expect(await presenter.syncHistory(historySnapshot("live"))).toBe(true);
+    const restored = instances[instances.length - 1];
+    expect(visibleLine(restored, restored.buffer.normal.baseY)).toBe("progress 42!");
+    presenter.dispose();
+  });
+
+  it.each([
+    { kind: "output", text: "!", end: "3" },
+    { kind: "screen_delta", text: "!", end: "1" },
+    { kind: "screen_delta", text: "", end: "3" },
+  ] as const)("rejects invalid $kind replay ranges ending at $end", async ({ kind, text, end }) => {
+    const presenter = new TerminalPresenter(headlessFactory([]), terminalSize(20, 2));
+    const encoder = new TextEncoder();
+    await presenter.restoreCheckpoint(terminalSize(20, 2), [], encoder.encode("live"), new Uint8Array(), "0", "snapshot");
+    await presenter.write(encoder.encode(text), end, "0", kind);
+    expect(await presenter.syncHistory(historySnapshot("live"))).toBe(false);
+    presenter.dispose();
+  });
+
   it("preserves the user's distance from live output when publishing older history", async () => {
     const instances: Terminal[] = [];
     const presenter = new TerminalPresenter(headlessFactory(instances), terminalSize(20, 2));

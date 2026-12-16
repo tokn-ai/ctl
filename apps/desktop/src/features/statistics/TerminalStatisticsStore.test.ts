@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AttachmentStatisticsEvent, SessionSummary } from "../../lib/types";
 import { TerminalStatisticsStore, type StatisticsSource } from "./TerminalStatisticsStore";
 
@@ -17,6 +17,29 @@ function sample(attachment_id: string, overrides: Partial<AttachmentStatisticsEv
 }
 
 describe("page terminal statistics", () => {
+  it("reads scrollback only while showing statistics for the selected session's panes", () => {
+    const store = new TerminalStatisticsStore();
+    const primary = vi.fn(() => 10), split = vi.fn(() => 20), background = vi.fn(() => 30);
+    store.update(Symbol(), source("primary", { history_bytes: primary }));
+    store.update(Symbol(), source("split", { session: { ...session, terminal_id: "split" }, history_bytes: split }));
+    const other = { ...session, session_id: "other" };
+    store.update(Symbol(), source("other", { session: other, history_bytes: background }));
+    store.tick();
+    store.tick();
+    expect(store.snapshot(null).history_downloaded_bytes).toBeNull();
+    for (const reader of [primary, split, background]) expect(reader).not.toHaveBeenCalled();
+    expect(store.snapshot(session).history_downloaded_bytes).toBe(30n);
+    store.snapshot(session);
+    store.tick();
+    expect(primary).toHaveBeenCalledOnce();
+    expect(split).toHaveBeenCalledOnce();
+    expect(background).not.toHaveBeenCalled();
+    primary.mockReturnValue(40);
+    expect(store.snapshot(session).history_downloaded_bytes).toBe(60n);
+    expect(store.snapshot(other).history_downloaded_bytes).toBe(30n);
+    expect(background).toHaveBeenCalledOnce();
+  });
+
   it("counts real received events and aggregates all streams using elapsed monotonic time", () => {
     let now = 100;
     const store = new TerminalStatisticsStore(() => now);
@@ -109,14 +132,17 @@ describe("page terminal statistics", () => {
     store.update(id, source("old"));
     store.sample(id, sample("old"));
     store.tick();
-    store.update(id, source("old", { phase: "disconnected" }));
-    expect(store.snapshot(session)).toMatchObject({ history_retained_bytes: 1000n, history_stale: true, round_trip_ms: null });
+    expect(store.snapshot(session).history_downloaded_bytes).toBe(20n);
+    store.update(id, source("old", { phase: "disconnected", history_bytes: () => null }));
+    expect(store.snapshot(session)).toMatchObject({ history_downloaded_bytes: 20n, history_retained_bytes: 1000n,
+      history_stale: true, round_trip_ms: null });
     store.update(id, source("new"));
     expect(store.snapshot(session)).toMatchObject({ history_retained_bytes: null, history_stale: false, round_trip_ms: null });
     const moved = { ...session, session_id: "other" };
-    store.update(id, source("new", { session: moved }));
+    store.update(id, source("new", { session: moved, history_bytes: () => null }));
     store.sample(id, sample("new"));
     expect(store.snapshot(moved).history_retained_bytes).toBeNull();
+    expect(store.snapshot(moved).history_downloaded_bytes).toBeNull();
     expect(store.snapshot(session).history_downloaded_bytes).toBeNull();
   });
 

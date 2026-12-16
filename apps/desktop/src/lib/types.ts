@@ -1048,6 +1048,12 @@ export interface AttachmentIdRequest {
   attachment_id: string;
 }
 
+export type AttachmentDeliveryMode = "stream" | "state";
+
+export interface AttachmentDeliveryRequest extends AttachmentIdRequest {
+  mode: AttachmentDeliveryMode;
+}
+
 export interface AttachmentInputRequest extends AttachmentIdRequest {
   data_base64: string;
 }
@@ -1189,7 +1195,8 @@ export interface HistorySyncedEvent extends AttachmentEventBase {
 }
 
 export interface OutputEvent extends PresentationEventBase {
-  event_type: "output";
+  /** A screen delta paints the entire sequence range with fewer VT bytes. */
+  event_type: "output" | "screen_delta";
   sequence_start: Sequence;
   sequence_end: Sequence;
   data_base64: string;

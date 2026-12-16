@@ -17,6 +17,7 @@ import {
 } from "../../lib/tauri";
 import { errorCode, localizedErrorText } from "../../lib/errors";
 import type {
+  AttachmentDeliveryMode,
   AttachmentEvent,
   AttachmentViewState,
   ConnectionPhase,
@@ -55,6 +56,7 @@ import { useManualReconnect } from "./ManualReconnect";
 import { ResizeCoordinator } from "./ResizeCoordinator";
 import { ResizePump } from "./ResizePump";
 import { useTerminalStatisticsStore } from "../statistics/TerminalStatisticsContext";
+import { useAttachmentDelivery } from "./useAttachmentDelivery";
 
 const INITIAL_STATE = initialAttachmentState();
 
@@ -137,6 +139,7 @@ export function useAttachment(
   view_resize = false,
   on_live_output?: (update: PaneUpdate) => void,
   follow_when_owned?: boolean,
+  delivery_mode: AttachmentDeliveryMode = "stream",
 ): AttachmentActions {
   const statistics = useTerminalStatisticsStore();
   const [statistics_id] = useState(() => Symbol("terminal attachment"));
@@ -150,6 +153,7 @@ export function useAttachment(
   const [activity] = useState(() => new PaneActivity((update) => onLiveOutputRef.current?.(update)));
   useEffect(() => () => activity.reset(), [activity]);
   const [state, publishState] = useState(INITIAL_STATE);
+  const requestDelivery = useAttachmentDelivery(state.phase === "attached" ? state.attachment_id : null, delivery_mode);
   const [manualReconnectPending, setManualReconnectPending] = useState(false);
   const connection_attempt = useRef(0);
   const stateRef = useRef(state);
@@ -644,9 +648,10 @@ export function useAttachment(
           }).catch(historyFailed);
           break;
         }
-        case "output": {
+        case "output":
+        case "screen_delta": {
           const data = decodeBase64(event.data_base64);
-          await renderer.write(data, event.sequence_end, event.sequence_start);
+          await renderer.write(data, event.sequence_end, event.sequence_start, event.event_type);
           if (!isCurrent()) {
             return;
           }
@@ -1537,6 +1542,7 @@ export function useAttachment(
   useEffect(() => { publishLayoutOwnerChange(); }, [state.phase, state.error_code, state.attachment_id, state.session, state.layout_lease.held, state.layout_lease.owned_by_client, state.resize_with_window]);
 
   const handleInput = useCallback((data: Uint8Array) => {
+    if (data.length && inputPumpRef.current) requestDelivery("stream");
     const result = inputPumpRef.current?.push(data);
     if (!result || result === "accepted") return;
     setState((current) => ({
@@ -1544,7 +1550,7 @@ export function useAttachment(
       message_kind: "input_rejected",
       message: message(result === "too_large" ? "attachment.input_too_large" : "attachment.input_queue_full"),
     }));
-  }, [setState]);
+  }, [requestDelivery, setState]);
 
   // A delayed "Release input" must never turn into a request to take input
   // or run on a connection that replaced the one shown in the footer.

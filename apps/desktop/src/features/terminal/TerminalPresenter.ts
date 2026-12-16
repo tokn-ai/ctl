@@ -1,4 +1,4 @@
-import type { TerminalHistoryRow, TerminalSize } from "../../lib/types";
+import type { OutputEvent, TerminalHistoryRow, TerminalSize } from "../../lib/types";
 import { historyRowAnsi } from "./historyStyle";
 
 const HISTORY_BATCH_BYTES = 16 * 1024;
@@ -65,6 +65,7 @@ interface ReplayChunk {
   start: bigint;
   end: bigint;
   data: Uint8Array;
+  kind: OutputEvent["event_type"];
 }
 
 interface HistoryStage {
@@ -130,12 +131,12 @@ export class TerminalPresenter {
     this.adapter = factory(initialSize);
   }
 
-  write(data: Uint8Array, sequence_end?: string, sequence_start?: string): Promise<void> {
+  write(data: Uint8Array, sequence_end?: string, sequence_start?: string, kind: OutputEvent["event_type"] = "output"): Promise<void> {
     return this.enqueue(async () => {
       const preview = this.previewPosition;
       await this.writeBytes(this.adapter, data, true);
       if (data.length) this.has_content = true;
-      this.recordReplay(data, sequence_end, sequence_start);
+      this.recordReplay(data, kind, sequence_end, sequence_start);
       // With no preview rows xterm initially follows the live edge. Pin the
       // first available row once, so a later jump to latest takes precedence.
       if (preview?.awaiting_rows && preview === this.previewPosition) {
@@ -271,7 +272,7 @@ export class TerminalPresenter {
     return data.length ? new Promise((resolve) => adapter.write(data, resolve, live_output)) : Promise.resolve();
   }
 
-  private recordReplay(data: Uint8Array, sequence_end?: string, sequence_start?: string): void {
+  private recordReplay(data: Uint8Array, kind: OutputEvent["event_type"], sequence_end?: string, sequence_start?: string): void {
     if (sequence_end === undefined) {
       this.cancelHistory();
       this.sequence = null;
@@ -279,7 +280,10 @@ export class TerminalPresenter {
     }
     const end = BigInt(sequence_end);
     const start = sequence_start === undefined ? end - BigInt(data.length) : BigInt(sequence_start);
-    if (start !== this.sequence || end - start !== BigInt(data.length)) {
+    const valid = kind === "screen_delta"
+      ? data.length > 0 && end - start > BigInt(data.length)
+      : end - start === BigInt(data.length);
+    if (start !== this.sequence || !valid) {
       this.cancelHistory();
       this.sequence = end;
       this.checkpointSequence = end;
@@ -287,7 +291,7 @@ export class TerminalPresenter {
     }
     this.sequence = end;
     if (!data.length) return;
-    this.replay.push({ start, end, data: data.slice() });
+    this.replay.push({ start, end, data: data.slice(), kind });
     this.replayBytes += data.length;
     while (this.replayBytes > MAX_REPLAY_BYTES || this.replay.length > MAX_REPLAY_CHUNKS) {
       this.replayBytes -= this.replay.shift()!.data.length;
@@ -304,6 +308,9 @@ export class TerminalPresenter {
     if (first < 0) return null;
     const chunks = this.replay.slice(first);
     const initial = chunks[0];
+    // A delta represents one complete paint. Its VT byte offsets have no
+    // correspondence to intermediate positions in the original raw stream.
+    if (initial.kind === "screen_delta") return initial.start === sequence ? chunks : null;
     chunks[0] = { ...initial, start: sequence, data: initial.data.subarray(Number(sequence - initial.start)) };
     return chunks;
   }

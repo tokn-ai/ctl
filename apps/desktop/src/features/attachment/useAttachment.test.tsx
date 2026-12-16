@@ -95,6 +95,7 @@ const api = vi.hoisted(() => ({
   acknowledgeAttachmentEvent: vi.fn(),
   detachAttachment: vi.fn(),
   requestAttachmentCheckpoint: vi.fn(),
+  setAttachmentDeliveryMode: vi.fn(),
   acquireAttachmentLease: vi.fn(),
   releaseAttachmentLease: vi.fn(),
   resizeAttachment: vi.fn(),
@@ -216,6 +217,7 @@ beforeEach(() => {
   api.sessionCache.mockResolvedValue({ kind: "loaded", cache: null });
   api.detachAttachment.mockResolvedValue(undefined);
   api.requestAttachmentCheckpoint.mockResolvedValue(undefined);
+  api.setAttachmentDeliveryMode.mockResolvedValue(undefined);
   api.acknowledgeAttachmentEvent.mockResolvedValue(undefined);
   api.openAttachment.mockImplementation(async (
     request: OpenAttachmentRequest,
@@ -378,6 +380,50 @@ describe("terminal input delivery", () => {
 });
 
 describe("live output observation", () => {
+  it("reports activity and acknowledges a screen delta at its original position only after parsing", async () => {
+    const observe = vi.fn();
+    const { result } = renderHook(() => useAttachment(renderer, false, observe, undefined, "state"));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    await emit(checkpoint(attachment_id, "start", "0"));
+    observe.mockClear();
+    api.acknowledgeAttachmentEvent.mockClear();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const write = renderer.write.bind(renderer);
+    const parser = vi.spyOn(renderer, "write").mockImplementationOnce(async (...args) => {
+      await blocked;
+      await write(...args);
+    });
+    await act(async () => { channels.get(attachment_id)!({ event_type: "screen_delta", attachment_id,
+      event_id: "delta", sequence_start: "0", sequence_end: "150", data_base64: btoa("\r\x1b[2Kprogress 42") }); });
+    expect(parser).toHaveBeenCalledOnce();
+    expect(api.acknowledgeAttachmentEvent).not.toHaveBeenCalled();
+    expect(observe).not.toHaveBeenCalled();
+    await act(async () => { release(); });
+    await waitFor(() => expect(api.acknowledgeAttachmentEvent).toHaveBeenCalledWith({ attachment_id, event_id: "delta" }));
+    expect(renderer.resumeSequence()).toBe("150");
+    expect(line(visibleTerminal().terminal)).toBe("progress 42");
+    expect(observe).toHaveBeenCalledOnce();
+    await emit(output(attachment_id, 150, "?"));
+    expect(renderer.resumeSequence()).toBe("151");
+    expect(line(visibleTerminal().terminal)).toBe("progress 42?");
+  });
+
+  it("returns to streaming on input even with a background mode request still pending", async () => {
+    let finish!: () => void;
+    api.setAttachmentDeliveryMode.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    const { result } = renderHook(() => useAttachment(renderer, false, undefined, undefined, "state"));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledExactlyOnceWith({ attachment_id, mode: "state" });
+    act(() => { result.current.handleInput(new TextEncoder().encode("x")); });
+    expect(api.sendInput).toHaveBeenCalledWith({ attachment_id, data_base64: btoa("x") });
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledOnce();
+    await act(async () => { finish(); });
+    expect(api.setAttachmentDeliveryMode).toHaveBeenLastCalledWith({ attachment_id, mode: "stream" });
+  });
+
   it("keeps Codex attention through split writes and restores the underlying turn after a dialog", async () => {
     const observe = vi.fn<(update: PaneUpdate) => void>();
     const { result } = renderHook(() => useAttachment(renderer, false, observe));
@@ -3472,10 +3518,12 @@ describe("opened session channels", () => {
     await waitFor(() => expect(attachments.states.find((state) => state.session?.session_id === first.session_id)?.phase).toBe("attached"));
     expect(api.openAttachment.mock.lastCall?.[0]).toMatchObject({ session: first.terminal_id, resume_from: "5" });
     expect(visibleTerminal()).toBe(foreground);
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledWith({ attachment_id: "attachment-2", mode: "state" });
     await emit({ event_type: "output", attachment_id: "attachment-2", event_id: "background-resumed", sequence_start: "5", sequence_end: "10", data_base64: btoa(" new output") });
     expect(line(foreground.terminal)).toBe("visible second");
     await act(async () => { await attachments.connect(first); });
     expect(visibleTerminal() === background).toBe(true);
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledWith({ attachment_id: "attachment-2", mode: "stream" });
     expect(line(background.terminal)).toBe("first screen new output");
     expect(background.dispose).not.toHaveBeenCalled();
   });
@@ -3490,14 +3538,18 @@ describe("opened session channels", () => {
     act(() => { void attachments.connect(first); });
     await waitFor(() => expect(attachments.state.phase).toBe("attached"));
     await emit(checkpoint("attachment-0", "first"));
+    expect(api.setAttachmentDeliveryMode).not.toHaveBeenCalled();
     act(() => { void attachments.connect(second); });
     await waitFor(() => expect(attachments.state.session?.session_id).toBe("second"));
     await waitFor(() => expect(attachments.state.phase).toBe("attached"));
     await emit(checkpoint("attachment-1", "second"));
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledExactlyOnceWith({ attachment_id: "attachment-0", mode: "state" });
     await emit({ event_type: "output", attachment_id: "attachment-0", event_id: "background-output", sequence_start: "0", sequence_end: "8", data_base64: btoa(" background") });
     expect(line(visibleTerminal().terminal)).toBe("second");
     await act(async () => { await attachments.connect(first); });
     expect(line(visibleTerminal().terminal)).toBe("first background");
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledWith({ attachment_id: "attachment-0", mode: "stream" });
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledWith({ attachment_id: "attachment-1", mode: "state" });
     expect(renderer.resumeSequence()).toBe("8");
     expect(api.openAttachment).toHaveBeenCalledTimes(2);
     expect(api.detachAttachment).not.toHaveBeenCalled();

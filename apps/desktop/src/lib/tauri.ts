@@ -5,6 +5,7 @@ import type {
   AboutRuntimeStatus,
   AboutRuntimeSyncResult,
   AttachmentAckRequest,
+  AttachmentDeliveryRequest,
   AttachmentEvent,
   AttachmentDividerResizeRequest,
   AttachmentIdRequest,
@@ -735,6 +736,10 @@ export async function requestAttachmentCheckpoint(
   request: AttachmentIdRequest,
 ): Promise<void> {
   await invoke("request_attachment_checkpoint", { request });
+}
+
+export async function setAttachmentDeliveryMode(request: AttachmentDeliveryRequest): Promise<void> {
+  await invoke("set_attachment_delivery_mode", { request });
 }
 
 export async function setNativeWindowTitle(title: string): Promise<void> {

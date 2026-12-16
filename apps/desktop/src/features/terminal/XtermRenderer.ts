@@ -3,7 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type IBufferRange, type IDisposable } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { encodeTerminalBinary, encodeTerminalText } from "../../lib/bytes";
-import type { FileLink, SessionSummary, TerminalSize } from "../../lib/types";
+import type { FileLink, OutputEvent, SessionSummary, TerminalSize } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
 import { captureHistoryRow } from "./historyStyle";
 import { terminalHistoryBytes } from "./historyBytes";
@@ -435,7 +435,7 @@ export class XtermRenderer {
         const cached = current();
         if (cached) this.invalidateTerminal(cached);
       },
-      write: (data, sequence, sequence_start) => this.applyToTerminal(terminal(), sequence, (presenter) => presenter.write(data, sequence, sequence_start)),
+      write: (data, sequence, sequence_start, kind) => this.applyToTerminal(terminal(), sequence, (presenter) => presenter.write(data, sequence, sequence_start, kind)),
       restoreCheckpoint: (size, history, payload, prefix, sequence, snapshot_id) =>
         this.applyToTerminal(terminal(), sequence, (presenter, cached) => cached.latest_output.restore(() =>
           presenter.restoreCheckpoint(size, history, payload, prefix, sequence, snapshot_id))),
@@ -575,9 +575,9 @@ export class XtermRenderer {
     );
   }
 
-  write(data: Uint8Array, sequence_end: string, sequence_start?: string): Promise<void> {
+  write(data: Uint8Array, sequence_end: string, sequence_start?: string, kind?: OutputEvent["event_type"]): Promise<void> {
     return this.applyPresentation(sequence_end, (presenter) =>
-      presenter.write(data, sequence_end, sequence_start),
+      presenter.write(data, sequence_end, sequence_start, kind),
     );
   }
 

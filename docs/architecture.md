@@ -629,7 +629,7 @@ another candidate has just bound.
 
 Each attachment actor in a window sends events through a Tauri channel.
 Each presentation event has an opaque event ID. Each actor allows only one
-unacknowledged checkpoint, output, or geometry event across the WebView bridge.
+unacknowledged checkpoint, output, screen delta or geometry event across the WebView bridge.
 The frontend acknowledges output only after xterm's asynchronous write callback
 and acknowledges checkpoints only after recreating a clean renderer and
 feeding the normalized history and both checkpoint byte fields. This keeps the
@@ -639,6 +639,17 @@ The desktop normally uses one native window and one WebView. The frontend
 tracks open sessions by host and session ID. Selecting an already attached
 session switches the renderer to that session. Other open sessions can keep
 receiving output in the background. Closing a tab releases only its channels.
+
+With [ctmux 1.4.27](ctmux-protocol.md#background-screen-updates-in-1427)
+the desktop requests state delivery for background tabs, including their
+split panes. Selection or input requests normal streaming. Both modes feed
+the same xterm renderer during migration. A screen delta is one indivisible
+write for the renderer and the local history replay queue, with a raw end
+offset independent of the number of replacement bytes. The cache can replay
+the write when older history arrives and must reject a baseline inside it.
+The daemon keeps the full raw journal. A heartbeat can reuse the previous
+scrollback byte count across proven row overwrites. The desktop only samples
+xterm history for the session shown in the open statistics panel.
 
 **New Tab in Current Folder** creates and attaches an auto-named persistent
 session without reloading the WebView. The command uses the working directory

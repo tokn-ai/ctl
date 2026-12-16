@@ -13,6 +13,35 @@ use std::{ops::Range, sync::Arc};
 pub(crate) struct HistoryBaseline {
   pub(crate) content_hash: String,
   pub(crate) bytes: Arc<Vec<u8>>,
+  decoded: Option<Arc<RetainedHistory>>,
+}
+
+// Keep the exact bytes for deltas. Only a repeated snapshot merits a second,
+// decoded representation, and only for the lifetime of that one baseline.
+const MAX_RETAINED_DECODED_BYTES: usize = 2 * 1024 * 1024;
+
+struct RetainedHistory {
+  rows: Vec<TerminalHistoryRow>,
+  lines: Vec<String>,
+}
+
+impl RetainedHistory {
+  fn bounded(rows: &[TerminalHistoryRow], lines: &[String]) -> Option<Arc<Self>> {
+    // These clones use the occupied lengths, independent of decoder capacity.
+    let bytes = size_of_val(rows)
+      + size_of_val(lines)
+      + rows
+        .iter()
+        .map(|row| row.text.len() + size_of_val(row.styles.as_slice()))
+        .sum::<usize>()
+      + lines.iter().map(String::len).sum::<usize>();
+    (bytes <= MAX_RETAINED_DECODED_BYTES).then(|| {
+      Arc::new(Self {
+        rows: rows.to_vec(),
+        lines: lines.to_vec(),
+      })
+    })
+  }
 }
 
 struct HistoryDelta {
@@ -104,6 +133,7 @@ pub(crate) struct DecodedHistory {
   bytes: Arc<Vec<u8>>,
   rows: Vec<TerminalHistoryRow>,
   lines: Vec<String>,
+  retained: Option<Arc<RetainedHistory>>,
 }
 
 fn invalid(message: &str) -> ClientError {
@@ -243,9 +273,24 @@ impl HistoryTransfer {
     baseline: &HistoryBaseline,
   ) -> Result<DecodedHistory, ClientError> {
     debug_assert!(self.matches_baseline(baseline));
+    if let Some(decoded) = &baseline.decoded {
+      // The hash covers the rows, not the counts in the new manifest.
+      if decoded.rows.len() as u64 != self.manifest.total_rows
+        || decoded.lines.len() as u64 != self.manifest.total_lines
+      {
+        return Err(invalid("history snapshot counts do not match the baseline"));
+      }
+      return Ok(DecodedHistory {
+        bytes: Arc::clone(&baseline.bytes),
+        rows: decoded.rows.clone(),
+        lines: decoded.lines.clone(),
+        retained: Some(Arc::clone(decoded)),
+      });
+    }
     let (rows, lines) = self.decode_rows(&baseline.bytes)?;
     Ok(DecodedHistory {
       bytes: Arc::clone(&baseline.bytes),
+      retained: RetainedHistory::bounded(&rows, &lines),
       rows,
       lines,
     })
@@ -265,6 +310,7 @@ impl HistoryTransfer {
       bytes: Arc::new(reconstructed.unwrap_or_else(|| std::mem::take(&mut self.bytes))),
       rows,
       lines,
+      retained: None,
     })
   }
 
@@ -317,6 +363,7 @@ impl HistoryTransfer {
       HistoryBaseline {
         content_hash: self.manifest.content_hash,
         bytes: decoded.bytes,
+        decoded: decoded.retained,
       },
     )
   }
@@ -441,6 +488,96 @@ pub(crate) mod tests {
   }
 
   #[test]
+  fn repeated_snapshots_reuse_validated_rows_with_the_new_checkpoint() {
+    let rows = [
+      TerminalHistoryRow {
+        text: "界".into(),
+        wrapped: true,
+        styles: vec![ctmux_proto::TerminalHistoryStyleSpan {
+          start: 0,
+          length: 1,
+          style: ctmux_proto::TerminalStyle {
+            bold: true,
+            ..ctmux_proto::TerminalStyle::default()
+          },
+        }],
+      },
+      TerminalHistoryRow {
+        text: "end".into(),
+        wrapped: false,
+        styles: Vec::new(),
+      },
+    ];
+    let (manifest, checkpoint, history, bytes) = fixture(5, "first", &rows);
+    let mut initial =
+      HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
+    initial.accept_page(0, &bytes, None).unwrap();
+    let (_, baseline) = initial.finish().unwrap();
+    assert!(baseline.decoded.is_none());
+
+    let (manifest, checkpoint, history, _) = fixture(9, "repeat", &rows);
+    let repeated =
+      HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
+    let decoded = repeated.decode_baseline(&baseline).unwrap();
+    let (_, baseline) = repeated.into_synced(decoded);
+    let retained = baseline.decoded.as_ref().unwrap();
+
+    let (mut manifest, checkpoint, history, _) = fixture(13, "later", &rows);
+    manifest.truncated = true;
+    let later =
+      HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
+    let decoded = later.decode_baseline(&baseline).unwrap();
+    assert!(Arc::ptr_eq(decoded.retained.as_ref().unwrap(), retained));
+    for (extra_rows, extra_lines) in [(1, 0), (0, 1)] {
+      let (mut manifest, checkpoint, history, _) = fixture(14, "bad", &rows);
+      manifest.total_rows += extra_rows;
+      manifest.total_lines += extra_lines;
+      manifest.first_line += extra_lines;
+      let invalid =
+        HistoryTransfer::new(manifest, checkpoint, history, false, PROTOCOL_VERSION).unwrap();
+      assert!(invalid.decode_baseline(&baseline).is_err());
+    }
+    let (event, _) = later.into_synced(decoded);
+    assert!(matches!(event, AttachmentEvent::HistorySynced {
+      snapshot_id, checkpoint, history, rows: actual, history_gap: true, ..
+    } if snapshot_id == "later" && checkpoint.sequence == 13 && history.lines == ["界end"] && actual == rows));
+  }
+
+  #[test]
+  fn decoded_retention_bounds_include_styles_and_normalized_lines() {
+    let row = TerminalHistoryRow {
+      text: "x".repeat(80),
+      wrapped: false,
+      styles: vec![ctmux_proto::TerminalHistoryStyleSpan {
+        start: 0,
+        length: 1,
+        style: ctmux_proto::TerminalStyle {
+          bold: true,
+          ..ctmux_proto::TerminalStyle::default()
+        },
+      }],
+    };
+    let mut rows = vec![row; 6_000];
+    let lines = normalize_history_rows(&rows);
+    assert!(RetainedHistory::bounded(&rows, &lines).is_some());
+    for row in &mut rows {
+      for start in 1..8 {
+        row.styles.push(ctmux_proto::TerminalHistoryStyleSpan {
+          start,
+          ..row.styles[0]
+        });
+      }
+    }
+    assert!(RetainedHistory::bounded(&rows, &lines).is_none());
+    let wide = [TerminalHistoryRow {
+      text: "x".repeat(MAX_RETAINED_DECODED_BYTES / 2),
+      wrapped: false,
+      styles: vec![],
+    }];
+    assert!(RetainedHistory::bounded(&wide, &normalize_history_rows(&wide)).is_none());
+  }
+
+  #[test]
   fn missing_pages_and_bad_hashes_are_rejected() {
     let rows = [TerminalHistoryRow {
       styles: Vec::new(),
@@ -491,6 +628,7 @@ pub(crate) mod tests {
     let baseline = HistoryBaseline {
       content_hash: old.content_hash,
       bytes: Arc::new(old_bytes),
+      decoded: None,
     };
     let (manifest, checkpoint, history, bytes) = fixture(9, "new", &rows);
     let copy = ctmux_proto::HistoryDeltaCopy {

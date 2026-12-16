@@ -6,26 +6,50 @@ use ctmux_client::{
 };
 use std::{
   future::Future,
+  ops::Range,
   pin::Pin,
   sync::{Arc, Mutex, PoisonError},
+  time::Duration,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::{
+  sync::{OwnedSemaphorePermit, Semaphore, mpsc},
+  time::{Instant, timeout_at},
+};
 
 const MAX_QUEUED_BYTES: u32 = 32 * 1024 * 1024;
+const MAX_BATCH_EVENTS: usize = 64;
+const MAX_BATCH_BYTES: usize = 256 * 1024;
+const MAX_BATCH_DELAY: Duration = Duration::from_millis(100);
 type WriteFuture = Pin<Box<dyn Future<Output = CommandResult<()>> + Send>>;
-type Persist = Arc<dyn Fn(AttachmentEvent) -> WriteFuture + Send + Sync>;
+type Persist = Arc<dyn Fn(Vec<AttachmentEvent>) -> WriteFuture + Send + Sync>;
 type MarkGap = Arc<dyn Fn() -> WriteFuture + Send + Sync>;
 type Request = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone, Copy, Debug)]
+enum RecoveryCause {
+  QueueFull,
+  WriteFailed,
+}
 
 #[derive(Default)]
 struct Recovery {
   epoch: u64,
   waiting: bool,
   requested: bool,
+  queue_overflows: u64,
+  write_failures: u64,
 }
 
 impl Recovery {
-  fn invalidate(&mut self) {
+  fn invalidate(&mut self, cause: RecoveryCause) {
+    let count = match cause {
+      RecoveryCause::QueueFull => &mut self.queue_overflows,
+      RecoveryCause::WriteFailed => &mut self.write_failures,
+    };
+    *count += 1;
+    if cfg!(debug_assertions) && count.is_power_of_two() {
+      eprintln!("ctmux: desktop cache recovery {cause:?} (count {count})");
+    }
     if !self.waiting {
       self.epoch += 1;
     }
@@ -44,6 +68,63 @@ struct PendingWrite {
   event: AttachmentEvent,
   epoch: u64,
   permit: OwnedSemaphorePermit,
+  queued_at: Instant,
+}
+
+struct WriteBatch {
+  events: Vec<AttachmentEvent>,
+  epoch: u64,
+  permit: OwnedSemaphorePermit,
+}
+
+fn output_range(event: &AttachmentEvent) -> Option<Range<u64>> {
+  let AttachmentEvent::Output {
+    sequence_start,
+    sequence_end,
+    data,
+  } = event
+  else {
+    return None;
+  };
+  (!data.is_empty() && sequence_end.checked_sub(*sequence_start) == Some(data.len() as u64))
+    .then_some(*sequence_start..*sequence_end)
+}
+
+/// Keep individual frames intact for the cache's parser, replay and clear handling.
+/// Only adjacent output can share a commit. Every other event is a FIFO barrier.
+async fn next_batch(
+  receiver: &mut mpsc::Receiver<PendingWrite>,
+  deferred: &mut Option<PendingWrite>,
+) -> Option<WriteBatch> {
+  let first = match deferred.take() {
+    Some(write) => write,
+    None => receiver.recv().await?,
+  };
+  // A busy stream must not keep extending the oldest frame's deadline.
+  let deadline = first.queued_at + MAX_BATCH_DELAY;
+  let mut batch = WriteBatch {
+    epoch: first.epoch,
+    permit: first.permit,
+    events: vec![first.event],
+  };
+  while batch.events.len() < MAX_BATCH_EVENTS && batch.permit.num_permits() < MAX_BATCH_BYTES {
+    let Some(previous) = batch.events.last().and_then(output_range) else {
+      break;
+    };
+    let Ok(Some(next)) = timeout_at(deadline, receiver.recv()).await else {
+      break;
+    };
+    if next.epoch != batch.epoch
+      || next.permit.num_permits() + batch.permit.num_permits() > MAX_BATCH_BYTES
+      || output_range(&next.event).is_none_or(|range| range.start != previous.end)
+    {
+      *deferred = Some(next);
+      break;
+    }
+    batch.permit.merge(next.permit);
+    batch.events.push(next.event);
+  }
+  Some(batch)
 }
 
 pub(super) struct CacheWriter {
@@ -63,11 +144,11 @@ impl CacheWriter {
     let persisted_identity = identity.clone();
     let scope = Arc::new(Mutex::new(CacheWriteScope::new(rewind_from)));
     let persisted_scope = Arc::clone(&scope);
-    let persist: Persist = Arc::new(move |event| {
+    let persist: Persist = Arc::new(move |events| {
       let identity = persisted_identity.clone();
       let scope = Arc::clone(&persisted_scope);
-      Box::pin(crate::commands::cache::persist_event(
-        identity, event, scope,
+      Box::pin(crate::commands::cache::persist_events(
+        identity, events, scope,
       ))
     });
     let gap: MarkGap = Arc::new(move || {
@@ -137,6 +218,7 @@ impl CacheWriter {
             event: event.clone(),
             epoch: recovery.epoch,
             permit,
+            queued_at: Instant::now(),
           })
           .is_ok()
       });
@@ -147,7 +229,7 @@ impl CacheWriter {
       }
     } else {
       let already_waiting = recovery.waiting;
-      recovery.invalidate();
+      recovery.invalidate(RecoveryCause::QueueFull);
       if checkpoint && already_waiting {
         // Its response could not fit. Retry after the worker releases space,
         // rather than requesting checkpoints in a loop while disk is slow.
@@ -174,16 +256,21 @@ async fn run_writer(
   let mut written_epoch = Some(0);
   let mut marked_epoch = None;
   let mut last_error = None;
-  while let Some(write) = receiver.recv().await {
+  let mut deferred = None;
+  while let Some(batch) = next_batch(&mut receiver, &mut deferred).await {
+    // The queue can overflow while a batch is being collected.
     let current_epoch = recovery
       .lock()
       .expect("cache recovery mutex poisoned")
       .epoch;
-    if write.epoch == current_epoch {
-      let checkpoint = matches!(write.event, AttachmentEvent::Checkpoint { .. });
-      match persist(write.event).await {
+    if batch.epoch == current_epoch {
+      let checkpoint = matches!(
+        batch.events.as_slice(),
+        [AttachmentEvent::Checkpoint { .. }]
+      );
+      match persist(batch.events).await {
         Ok(()) if checkpoint => {
-          written_epoch = Some(write.epoch);
+          written_epoch = Some(batch.epoch);
           last_error = None;
         }
         Ok(()) => {}
@@ -192,12 +279,12 @@ async fn run_writer(
           recovery
             .lock()
             .expect("cache recovery mutex poisoned")
-            .invalidate();
+            .invalidate(RecoveryCause::WriteFailed);
         }
       }
     }
     // Permits cover in-flight storage as well as queued attempts.
-    drop(write.permit);
+    drop(batch.permit);
     let epoch = {
       let mut state = recovery.lock().expect("cache recovery mutex poisoned");
       state.request(&request);
@@ -299,6 +386,155 @@ mod tests {
     }
   }
 
+  fn recording_writer(bytes: u32) -> (CacheWriter, mpsc::UnboundedReceiver<Vec<AttachmentEvent>>) {
+    let (sent, saved) = mpsc::unbounded_channel();
+    let writer = CacheWriter::start(
+      Arc::new(move |events| {
+        sent.send(events).unwrap();
+        Box::pin(async { Ok(()) })
+      }),
+      Arc::new(|| Box::pin(async { Ok(()) })),
+      Arc::new(|| {}),
+      128,
+      bytes,
+    );
+    (writer, saved)
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn steady_output_flushes_at_the_first_frames_deadline() {
+    let (writer, mut saved) = recording_writer(MAX_QUEUED_BYTES);
+    let deadline = Instant::now() + MAX_BATCH_DELAY;
+    for sequence in 0..4 {
+      writer.enqueue(&output(sequence));
+      tokio::task::yield_now().await;
+      assert!(saved.try_recv().is_err());
+      tokio::time::advance(MAX_BATCH_DELAY / 4).await;
+    }
+    let batch = timeout_at(deadline + Duration::from_millis(5), saved.recv())
+      .await
+      .expect("continuous arrivals must not postpone persistence")
+      .unwrap();
+    assert_eq!(batch, (0..4).map(output).collect::<Vec<_>>());
+    writer.finish().await.unwrap();
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn bursts_preserve_frames_and_flush_at_every_barrier_and_on_finish() {
+    let (writer, mut saved) = recording_writer(MAX_QUEUED_BYTES);
+    let AttachmentEvent::Checkpoint {
+      checkpoint: screen,
+      history,
+      ..
+    } = checkpoint(2)
+    else {
+      unreachable!()
+    };
+    let expected = [
+      vec![output(0), output(1)],
+      vec![checkpoint(2)],
+      vec![output(2), output(3)],
+      vec![AttachmentEvent::HistorySynced {
+        snapshot_id: "snapshot".into(),
+        checkpoint: screen,
+        history,
+        rows: vec![],
+        scrollback_limit: 4,
+        history_gap: false,
+      }],
+      vec![output(4)],
+      vec![AttachmentEvent::PtyGeometryChanged {
+        terminal_size: ctmux_proto::TerminalSize::default(),
+        observed_sequence: 5,
+      }],
+      vec![output(5), output(6)],
+      vec![output(6)], // Overlap.
+      vec![output(9)], // Gap.
+      vec![AttachmentEvent::Output {
+        sequence_start: 10,
+        sequence_end: 12,
+        data: vec![b'x'],
+      }],
+      vec![output(12), output(13)],
+    ];
+    let start = Instant::now();
+    for event in expected.iter().flatten() {
+      writer.enqueue(event);
+    }
+    writer.finish().await.unwrap();
+    assert_eq!(Instant::now(), start);
+    for batch in expected {
+      assert_eq!(saved.try_recv().unwrap(), batch);
+    }
+    assert!(saved.try_recv().is_err());
+  }
+
+  #[tokio::test]
+  async fn output_batches_are_bounded_by_event_count_and_bytes() {
+    let (writer, mut saved) = recording_writer(MAX_QUEUED_BYTES);
+    for sequence in 0..=MAX_BATCH_EVENTS as u64 {
+      writer.enqueue(&output(sequence));
+    }
+    let start = MAX_BATCH_EVENTS as u64 + 1;
+    let large = AttachmentEvent::Output {
+      sequence_start: start,
+      sequence_end: start + MAX_BATCH_BYTES as u64,
+      data: vec![b'x'; MAX_BATCH_BYTES],
+    };
+    writer.enqueue(&large);
+    writer.finish().await.unwrap();
+    assert_eq!(saved.try_recv().unwrap().len(), MAX_BATCH_EVENTS);
+    assert_eq!(saved.try_recv().unwrap(), [output(start - 1)]);
+    assert_eq!(saved.try_recv().unwrap(), [large]);
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn overflow_during_collection_invalidates_the_whole_batch_and_keeps_the_new_checkpoint() {
+    let (writer, mut saved) = recording_writer(3);
+    let capacity = writer.capacity.clone();
+    writer.enqueue(&output(0));
+    writer.enqueue(&output(1));
+    tokio::task::yield_now().await;
+    assert_eq!(capacity.available_permits(), 1);
+    writer.enqueue(&AttachmentEvent::Output {
+      sequence_start: 2,
+      sequence_end: 4,
+      data: vec![b'x'; 2],
+    });
+    assert_eq!(writer.recovery.lock().unwrap().queue_overflows, 1);
+    writer.enqueue(&checkpoint(4));
+    writer.finish().await.unwrap();
+    assert_eq!(saved.try_recv().unwrap(), [checkpoint(4)]);
+    assert!(saved.try_recv().is_err());
+    assert_eq!(capacity.available_permits(), 3);
+  }
+
+  #[tokio::test]
+  async fn failed_batch_requests_recovery_once_and_reports_the_write_error_on_shutdown() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let requested = requests.clone();
+    let writer = CacheWriter::start(
+      Arc::new(|events| {
+        assert_eq!(events.len(), 2);
+        Box::pin(async { Err(CommandErrorDto::backend("write failed")) })
+      }),
+      Arc::new(|| Box::pin(async { Ok(()) })),
+      Arc::new(move || {
+        requested.fetch_add(1, Ordering::SeqCst);
+      }),
+      2,
+      2,
+    );
+    let recovery = writer.recovery.clone();
+    writer.enqueue(&output(0));
+    writer.enqueue(&output(1));
+    assert_eq!(writer.finish().await.unwrap_err().message, "write failed");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    let recovery = recovery.lock().unwrap();
+    assert_eq!(recovery.write_failures, 1);
+    assert_eq!(recovery.queue_overflows, 0);
+  }
+
   #[tokio::test]
   async fn slow_disk_invalidates_queued_output_and_retries_a_dropped_recovery_checkpoint() {
     let entered = Arc::new(Notify::new());
@@ -314,7 +550,7 @@ mod tests {
         saved.clone(),
         attempts.clone(),
       );
-      move |event| {
+      move |events| {
         let (entered, release, saved, attempts) = (
           entered.clone(),
           release.clone(),
@@ -326,7 +562,7 @@ mod tests {
             entered.notify_one();
             release.notified().await;
           }
-          saved.lock().unwrap().push(event);
+          saved.lock().unwrap().extend(events);
           Ok(())
         })
       }

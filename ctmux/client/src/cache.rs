@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
   fs::{self, File, OpenOptions},
-  io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
+  io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
   path::{Path, PathBuf},
   time::{SystemTime, UNIX_EPOCH},
 };
@@ -129,6 +129,13 @@ impl Current {
       physical_history: None,
       preserved_archive: None,
     }
+  }
+
+  fn pending_history(&self, snapshot_id: &str) -> Option<&TerminalHistoryManifest> {
+    self
+      .history_manifest
+      .as_ref()
+      .filter(|manifest| !self.history_synced && manifest.snapshot_id == snapshot_id)
   }
 
   fn commit_event(
@@ -281,8 +288,10 @@ fn atomic_json_at(
 ) -> io::Result<()> {
   let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
   let result = (|| {
-    let mut file = private_file(&temporary)?;
-    serde_json::to_writer(&mut file, value).map_err(io::Error::other)?;
+    let file = private_file(&temporary)?;
+    let mut writer = BufWriter::new(&file);
+    serde_json::to_writer(&mut writer, value).map_err(io::Error::other)?;
+    writer.flush()?;
     if let Some(modified) = modified {
       file.set_modified(modified)?;
     }
@@ -304,7 +313,8 @@ fn atomic_json_at(
 fn read_current(directory: &Path) -> io::Result<Option<Current>> {
   match File::open(directory.join("current.json")) {
     Ok(file) => {
-      let current: Current = serde_json::from_reader(file).map_err(io::Error::other)?;
+      let current: Current =
+        serde_json::from_reader(BufReader::new(file)).map_err(io::Error::other)?;
       if !matches!(current.version, 1 | 2) {
         return Err(invalid("Unsupported local session cache version"));
       }
@@ -415,14 +425,16 @@ fn write_lines<T: Serialize>(
   let filename = format!("{prefix}-{}.jsonl", uuid::Uuid::new_v4());
   let path = directory.join(&filename);
   let result = (|| {
-    let mut file = private_file(&path)?;
+    let file = private_file(&path)?;
+    let mut writer = BufWriter::new(&file);
     let mut bytes = 0;
     for line in lines {
       let encoded = serde_json::to_vec(line).map_err(io::Error::other)?;
-      file.write_all(&encoded)?;
-      file.write_all(b"\n")?;
+      writer.write_all(&encoded)?;
+      writer.write_all(b"\n")?;
       bytes += u64::try_from(encoded.len() + 1).map_err(io::Error::other)?;
     }
+    writer.flush()?;
     file.sync_all()?;
     Ok((filename, bytes))
   })();
@@ -504,13 +516,15 @@ fn append_lines(directory: &Path, current: &mut Current, lines: &[String]) -> io
   file.set_len(current.history_bytes)?;
   // CacheStore::apply holds the store lock across this seek and all writes.
   file.seek(SeekFrom::Start(current.history_bytes))?;
+  let mut writer = BufWriter::new(&file);
   for line in lines {
     let bytes = serde_json::to_vec(line).map_err(io::Error::other)?;
-    file.write_all(&bytes)?;
-    file.write_all(b"\n")?;
+    writer.write_all(&bytes)?;
+    writer.write_all(b"\n")?;
     current.history_bytes += u64::try_from(bytes.len() + 1).map_err(io::Error::other)?;
     current.history_lines += 1;
   }
+  writer.flush()?;
   file.sync_all()?;
   if current.history_bytes > ctmux_proto::MAX_NORMALIZED_HISTORY_BYTES as u64
     || current.history_lines > MAX_PROJECTION_ROWS
@@ -717,16 +731,24 @@ fn append_rows(
   let Some(physical) = current.physical_history.as_mut() else {
     return Ok(());
   };
+  if rows.is_empty() && !rebuild_prefix {
+    // A screen repaint has no history bytes to commit.
+    if fs::metadata(directory.join(&physical.file))?.len() < physical.end {
+      return Err(invalid("Local history projection is incomplete"));
+    }
+    return Ok(());
+  }
   let mut file = private_file(&directory.join(&physical.file))?;
   if file.metadata()?.len() < physical.end {
     return Err(invalid("Local history projection is incomplete"));
   }
   file.set_len(physical.end)?;
   file.seek(SeekFrom::Start(physical.end))?;
+  let mut writer = BufWriter::new(&file);
   for row in rows {
     let bytes = serde_json::to_vec(row).map_err(io::Error::other)?;
-    file.write_all(&bytes)?;
-    file.write_all(b"\n")?;
+    writer.write_all(&bytes)?;
+    writer.write_all(b"\n")?;
     physical.end += u64::try_from(bytes.len() + 1).map_err(io::Error::other)?;
     physical.rows += 1;
     physical.partial_rows = if row.wrapped {
@@ -735,6 +757,8 @@ fn append_rows(
       0
     };
   }
+  writer.flush()?;
+  drop(writer);
   file.sync_all()?;
   if physical.rows > physical.scrollback_limit
     || physical.end - physical.start > MAX_PHYSICAL_HISTORY_BYTES
@@ -892,6 +916,40 @@ fn bound_delta(current: &mut Current, delta: &mut HistoryDelta, row_limit: u64) 
   }
 }
 
+// A gap invalidates the output cursor, but the physical rows can still be
+// authoritative. Hash the committed slice, since appends and rotation can
+// change it independently of the last checkpoint's manifest.
+fn matches_projection(
+  directory: &Path,
+  physical: &PhysicalHistory,
+  manifest: &TerminalHistoryManifest,
+) -> io::Result<bool> {
+  if physical.rows != manifest.total_rows
+    || physical.scrollback_limit != manifest.scrollback_limit
+    || manifest.total_bytes > MAX_PHYSICAL_HISTORY_BYTES
+    || physical.end.checked_sub(physical.start) != Some(manifest.total_bytes)
+  {
+    return Ok(false);
+  }
+  let mut file = File::open(directory.join(&physical.file))?;
+  if file.metadata()?.len() < physical.end {
+    return Ok(false);
+  }
+  file.seek(SeekFrom::Start(physical.start))?;
+  let mut reader = BufReader::new(file.take(manifest.total_bytes));
+  let mut hash = Sha256::new();
+  loop {
+    let bytes = reader.fill_buf()?;
+    if bytes.is_empty() {
+      break;
+    }
+    hash.update(bytes);
+    let len = bytes.len();
+    reader.consume(len);
+  }
+  Ok(reader.get_ref().limit() == 0 && hex::encode(hash.finalize()) == manifest.content_hash)
+}
+
 fn sync_history(
   current: &mut Current,
   directory: &Path,
@@ -908,12 +966,9 @@ fn sync_history(
   else {
     return Err(invalid("Unexpected history synchronization event"));
   };
-  let Some(manifest) = &current.history_manifest else {
+  let Some(manifest) = current.pending_history(snapshot_id) else {
     return Ok(false);
   };
-  if current.history_synced || manifest.snapshot_id != *snapshot_id {
-    return Ok(false);
-  }
   if !snapshot.is_supported()
     || current.history_checkpoint.as_ref() != Some(checkpoint)
     || manifest.sequence != snapshot.sequence
@@ -978,10 +1033,11 @@ fn update_current(
   current: &mut Current,
   vt: &mut avt::Vt,
   directory: &Path,
-  event: &AttachmentEvent,
+  events: &[AttachmentEvent],
   has_previous: bool,
 ) -> io::Result<Option<HistoryDelta>> {
   let mut appended = HistoryDelta::default();
+  let event = &events[0];
   match event {
     AttachmentEvent::Checkpoint {
       checkpoint,
@@ -1007,14 +1063,28 @@ fn update_current(
         return Err(invalid("Checkpoint history manifest differs"));
       }
       current.version = 2;
-      current.history_gap = *history_gap || snapshot.truncated;
-      replace_lines(directory, current, &snapshot.lines)?;
+      let reusable = has_previous
+        && history_manifest
+          .as_ref()
+          .zip(current.physical_history.as_ref())
+          .is_some_and(|(manifest, physical)| {
+            current.identity.terminal_size == checkpoint.terminal_size
+              && matches_projection(directory, physical, manifest).unwrap_or(false)
+          });
+      if reusable {
+        // The recent seed may be truncated even when all physical rows are present.
+        current.history_gap =
+          *history_gap || history_manifest.as_ref().is_some_and(|m| m.truncated);
+      } else {
+        current.history_gap = *history_gap || snapshot.truncated;
+        replace_lines(directory, current, &snapshot.lines)?;
+        current.wrapped_prefix.clear();
+      }
       current.identity.terminal_size = checkpoint.terminal_size.clone();
       current.pending_utf8.clone_from(&checkpoint.input_prefix);
-      current.wrapped_prefix.clear();
       current.history_manifest.clone_from(history_manifest);
-      current.history_synced = history_manifest.is_none();
-      current.history_checkpoint = history_manifest.as_ref().map(|_| checkpoint.clone());
+      current.history_synced = reusable || history_manifest.is_none();
+      current.history_checkpoint = (!current.history_synced).then(|| checkpoint.clone());
       current.replay.clear();
       current.replay_truncated = false;
       current.sequence = checkpoint.sequence;
@@ -1026,19 +1096,8 @@ fn update_current(
         return Ok(None);
       }
     }
-    AttachmentEvent::Output {
-      sequence_start,
-      sequence_end,
-      data,
-    } => {
-      if sequence_end < sequence_start {
-        return Err(invalid("Invalid local output range"));
-      }
-      if has_previous && *sequence_end <= current.sequence {
-        return Ok(None);
-      }
-      bound_legacy_history(directory, current)?;
-      appended = update_output(current, vt, directory, *sequence_start, *sequence_end, data)?;
+    AttachmentEvent::Output { .. } => {
+      return update_outputs(current, vt, directory, events, has_previous);
     }
     AttachmentEvent::PtyGeometryChanged {
       terminal_size,
@@ -1078,30 +1137,63 @@ fn update_current(
   Ok(Some(appended))
 }
 
-fn update_output(
+fn update_outputs(
   current: &mut Current,
   vt: &mut avt::Vt,
   directory: &Path,
-  start: u64,
-  end: u64,
-  data: &[u8],
-) -> io::Result<HistoryDelta> {
+  events: &[AttachmentEvent],
+  has_previous: bool,
+) -> io::Result<Option<HistoryDelta>> {
   let mut appended = HistoryDelta::default();
-  if start > current.sequence {
-    return Err(invalid(
-      "Local session output has a gap; reconnect to restore a checkpoint",
-    ));
-  }
-  let offset = usize::try_from(current.sequence - start).map_err(io::Error::other)?;
-  if end - start != u64::try_from(data.len()).map_err(io::Error::other)? || offset > data.len() {
-    return Err(invalid("Invalid local output range"));
-  }
   let mut control_parser = avt::parser::Parser::default();
-  for character in current.payload.chars() {
-    let _function = control_parser.feed(character);
+  let mut started = false;
+  for event in events {
+    let AttachmentEvent::Output {
+      sequence_start: start,
+      sequence_end: end,
+      data,
+    } = event
+    else {
+      return Err(invalid("Only output events may share a cache commit"));
+    };
+    if end < start {
+      return Err(invalid("Invalid local output range"));
+    }
+    if (has_previous || started) && *end <= current.sequence {
+      continue;
+    }
+    if *start > current.sequence {
+      return Err(invalid(
+        "Local session output has a gap; reconnect to restore a checkpoint",
+      ));
+    }
+    let offset = usize::try_from(current.sequence - start).map_err(io::Error::other)?;
+    if end - start != data.len() as u64 || offset > data.len() {
+      return Err(invalid("Invalid local output range"));
+    }
+    if !started {
+      bound_legacy_history(directory, current)?;
+      for character in current.payload.chars() {
+        let _function = control_parser.feed(character);
+      }
+      started = true;
+    }
+    let bytes = &data[offset..];
+    retain_replay(current, bytes);
+    current.pending_utf8.extend_from_slice(bytes);
+    feed_output(current, vt, directory, &mut control_parser, &mut appended)?;
+    current.sequence = *end;
   }
-  retain_replay(current, &data[offset..]);
-  current.pending_utf8.extend_from_slice(&data[offset..]);
+  Ok(started.then_some(appended))
+}
+
+fn feed_output(
+  current: &mut Current,
+  vt: &mut avt::Vt,
+  directory: &Path,
+  control_parser: &mut avt::parser::Parser,
+  appended: &mut HistoryDelta,
+) -> io::Result<()> {
   let row_limit = current.physical_history.as_ref().map_or_else(
     || {
       current
@@ -1149,7 +1241,7 @@ fn update_output(
       let lines = collect(rows.into_iter(), &mut current.wrapped_prefix);
       appended.line_bytes += lines.iter().map(|line| line.len() + 1).sum::<usize>();
       appended.lines.extend(lines);
-      bound_delta(current, &mut appended, row_limit);
+      bound_delta(current, appended, row_limit);
     }
     if clear {
       current.history_manifest = None;
@@ -1162,14 +1254,11 @@ fn update_output(
       current.history_gap = true;
       current.wrapped_prefix.clear();
       replace_lines(directory, current, &[])?;
-      appended.lines.clear();
-      appended.rows.clear();
-      appended.line_bytes = 0;
+      *appended = HistoryDelta::default();
     }
     current.pending_utf8.drain(..consumed);
   }
-  current.sequence = end;
-  Ok(appended)
+  Ok(())
 }
 
 fn retain_replay(current: &mut Current, bytes: &[u8]) {
@@ -1409,7 +1498,7 @@ impl CacheStore {
   /// # Errors
   /// Returns storage errors or an invalid/gapped output sequence.
   pub fn apply(&self, identity: &CacheIdentity, event: &AttachmentEvent) -> io::Result<()> {
-    self.apply_event(identity, event, None)
+    self.apply_events(identity, std::slice::from_ref(event), None)
   }
 
   /// Saves events from one attachment. A confirmed reconnect checkpoint can
@@ -1423,15 +1512,39 @@ impl CacheStore {
     event: &AttachmentEvent,
     scope: &mut CacheWriteScope,
   ) -> io::Result<()> {
-    self.apply_event(identity, event, Some(scope))
+    self.apply_from_attachment_batch(identity, std::slice::from_ref(event), scope)
   }
 
-  fn apply_event(
+  /// Commit one attachment event or a run of output from the same attachment.
+  /// Frame boundaries remain meaningful for history clears and replay.
+  ///
+  /// # Errors
+  /// Returns storage errors, mixed batches or invalid output ranges.
+  pub fn apply_from_attachment_batch(
     &self,
     identity: &CacheIdentity,
-    event: &AttachmentEvent,
+    events: &[AttachmentEvent],
+    scope: &mut CacheWriteScope,
+  ) -> io::Result<()> {
+    self.apply_events(identity, events, Some(scope))
+  }
+
+  fn apply_events(
+    &self,
+    identity: &CacheIdentity,
+    events: &[AttachmentEvent],
     mut scope: Option<&mut CacheWriteScope>,
   ) -> io::Result<()> {
+    let Some(event) = events.first() else {
+      return Ok(());
+    };
+    if events.len() > 1
+      && events
+        .iter()
+        .any(|e| !matches!(e, AttachmentEvent::Output { .. }))
+    {
+      return Err(invalid("Only output events may share a cache commit"));
+    }
     if !matches!(
       event,
       AttachmentEvent::Checkpoint { .. }
@@ -1463,6 +1576,16 @@ impl CacheStore {
     {
       return Ok(());
     }
+    // A checkpoint can already have verified and retained the full window.
+    // A late history event must not restore the screen or touch its files.
+    if let AttachmentEvent::HistorySynced { snapshot_id, .. } = event
+      && previous
+        .as_ref()
+        .and_then(|current| current.pending_history(snapshot_id))
+        .is_none()
+    {
+      return Ok(());
+    }
 
     let before = lock.before_live_write(&root);
     if resume {
@@ -1479,7 +1602,9 @@ impl CacheStore {
       .is_some_and(|current| current.identity.primary);
     let mut current = previous.unwrap_or_else(|| Current::empty(identity));
     let mut vt = emulator(&current.identity.terminal_size);
-    drop(vt.feed_str(&current.payload));
+    if !checkpoint {
+      drop(vt.feed_str(&current.payload));
+    }
     let rewound = matches!(event, AttachmentEvent::Checkpoint { checkpoint, .. }
       if scope.as_ref().and_then(|scope| scope.rewind_from)
         .is_some_and(|previous| checkpoint.sequence < previous));
@@ -1492,7 +1617,7 @@ impl CacheStore {
       &mut current,
       &mut vt,
       &directory,
-      event,
+      events,
       has_previous && !rewound,
     )?
     else {
@@ -2023,6 +2148,99 @@ mod tests {
   }
 
   #[test]
+  fn output_batch_preserves_stream_boundaries_and_replay() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
+    drop(source.feed_str("old\r\na\r\nb"));
+    let (checkpoint, synced) = snapshot_events(&source, 10, "first", 0, 1, 10, vec![])?;
+    let mut scope = CacheWriteScope::new(None);
+    fixture
+      .store
+      .apply_from_attachment(&fixture.identity, &checkpoint, &mut scope)?;
+    let data = "\r\n\x1b[31m界\x1b[0m\r\nnext";
+    let frames: Vec<_> = (10..)
+      .zip(data.bytes())
+      .map(|(start, byte)| AttachmentEvent::Output {
+        sequence_start: start,
+        sequence_end: start + 1,
+        data: vec![byte],
+      })
+      .collect();
+    fixture
+      .store
+      .apply_from_attachment_batch(&fixture.identity, &frames, &mut scope)?;
+    assert_eq!(fixture.current()?.replay[0].data, data.as_bytes());
+    fixture
+      .store
+      .apply_from_attachment(&fixture.identity, &synced, &mut scope)?;
+    drop(source.feed_str(data));
+    let current = fixture.current()?;
+    assert_eq!(current.payload, source.dump());
+    assert_eq!(current.pending_utf8, b"");
+    assert_eq!(current.sequence, 10 + data.len() as u64);
+    assert_eq!(
+      physical_rows(
+        &fixture.directory(false),
+        &current.physical_history.unwrap()
+      )?,
+      crate::history::projection_rows(source)
+    );
+    Ok(())
+  }
+
+  fn raw_output(start: u64, text: &str) -> AttachmentEvent {
+    AttachmentEvent::Output {
+      sequence_start: start,
+      sequence_end: start + text.len() as u64,
+      data: text.as_bytes().to_vec(),
+    }
+  }
+
+  #[test]
+  fn batch_handles_duplicates_and_clears_without_losing_later_history() -> io::Result<()> {
+    let fixture = Fixture::new();
+    fixture.checkpoint(4, "abcd", &["older"])?;
+    let clear = "\x1b[3J";
+    let frames = [
+      raw_output(0, "abcd"),
+      raw_output(2, "cdef"),
+      raw_output(6, "\r\nx\r\ny"),
+      raw_output(12, &clear[..2]),
+      raw_output(14, &clear[2..]),
+      raw_output(16, "\r\nz\r\nlast"),
+    ];
+    let mut scope = CacheWriteScope::new(None);
+    fixture
+      .store
+      .apply_from_attachment_batch(&fixture.identity, &frames, &mut scope)?;
+    let saved = fixture.presentation()?;
+    assert_eq!(saved.history, ["x", "y"]);
+    assert!(saved.history_gap);
+    assert_eq!(saved.checkpoint.sequence, 25);
+    Ok(())
+  }
+
+  #[test]
+  fn invalid_batch_does_not_publish_a_partial_screen() -> io::Result<()> {
+    let fixture = Fixture::new();
+    fixture.checkpoint(0, "", &["older"])?;
+    let mut scope = CacheWriteScope::new(None);
+    let path = fixture.directory(false).join("current.json");
+    let saved = fs::read(&path)?;
+    for other in [raw_output(9, "gap"), fixture.checkpoint_event(1, "", &[])] {
+      let frames = [raw_output(0, "a"), other];
+      assert!(
+        fixture
+          .store
+          .apply_from_attachment_batch(&fixture.identity, &frames, &mut scope)
+          .is_err()
+      );
+      assert_eq!(fs::read(&path)?, saved);
+    }
+    Ok(())
+  }
+
+  #[test]
   fn history_survives_restart_and_duplicate_replay() -> io::Result<()> {
     let fixture = Fixture::new();
     fixture.checkpoint(0, "", &["older"])?;
@@ -2497,7 +2715,7 @@ mod tests {
   }
 
   #[test]
-  fn repeated_lines_replace_the_remote_window_on_every_reconnect() -> io::Result<()> {
+  fn repeated_lines_are_not_duplicated_or_lost_on_reconnect() -> io::Result<()> {
     let fixture = Fixture::new();
     let text = "same\r\nsame\r\nsame\r\nsame\r\nsame";
     let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(2).build();
@@ -2505,10 +2723,108 @@ mod tests {
     for id in ["first", "reconnected"] {
       let (checkpoint, synced) = snapshot_events(&source, text.len() as u64, id, 0, 1, 2, vec![])?;
       fixture.store.apply(&fixture.identity, &checkpoint)?;
-      assert_eq!(fixture.presentation()?.history, ["same"]);
+      let count = if id == "first" { 1 } else { 2 };
+      assert_eq!(fixture.presentation()?.history, vec!["same"; count]);
       fixture.store.apply(&fixture.identity, &synced)?;
       assert_eq!(fixture.presentation()?.history, ["same", "same"]);
     }
+    Ok(())
+  }
+
+  #[test]
+  fn matching_history_survives_a_gap_without_rewriting_its_rows() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
+    drop(source.feed_str("\x1b[31mred\x1b[0m\r\nsecond\r\nscreen\r\nold"));
+    let (first, synced) = snapshot_events(&source, 40, "first", 0, 1, 10, vec![])?;
+    fixture.store.apply(&fixture.identity, &first)?;
+    fixture.store.apply(&fixture.identity, &synced)?;
+    let file = fixture.current()?.physical_history.unwrap().file;
+    let path = fixture.directory(false).join(&file);
+    let age = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    OpenOptions::new()
+      .write(true)
+      .open(&path)?
+      .set_modified(age)?;
+    fixture.store.mark_history_gap(&fixture.identity)?;
+    drop(source.feed_str("\rnew"));
+    let (mut next, delayed) = snapshot_events(&source, 44, "fresh", 1, 3, 10, vec![])?;
+    if let AttachmentEvent::Checkpoint { history, .. } = &mut next {
+      history.truncated = true;
+    }
+    fixture.store.apply(&fixture.identity, &next)?;
+    let restored = fixture.presentation()?;
+    assert_eq!(restored.history, ["red", "second"]);
+    assert_eq!(restored.checkpoint.payload, source.dump().into_bytes());
+    assert!(!restored.history_gap);
+    let end = fixture.output(44, "!")?;
+    fixture.store.apply(&fixture.identity, &delayed)?;
+    let current = fixture.current()?;
+    assert_eq!(current.sequence, end);
+    assert_eq!(current.history_manifest.unwrap().snapshot_id, "fresh");
+    assert!(current.history_synced && current.replay.is_empty());
+    assert_eq!(current.physical_history.unwrap().file, file);
+    assert_eq!(path.metadata()?.modified()?, age);
+    Ok(())
+  }
+
+  #[test]
+  fn matching_length_is_not_enough_to_reuse_changed_or_corrupt_rows() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let mut previous_file = None;
+    for (sequence, color) in [(50, 1), (60, 2), (70, 2)] {
+      let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
+      drop(source.feed_str(&format!("\x1b[3{color}mitem\x1b[0m\r\nsecond\r\na\r\nb")));
+      let (checkpoint, synced) =
+        snapshot_events(&source, sequence, &sequence.to_string(), 0, 1, 10, vec![])?;
+      if sequence == 70 {
+        let path = fixture
+          .directory(false)
+          .join(previous_file.as_ref().unwrap());
+        let bytes = fs::read_to_string(&path)?;
+        fs::write(&path, bytes.replace("item", "oops"))?;
+      }
+      fixture.store.apply(&fixture.identity, &checkpoint)?;
+      assert!(!fixture.current()?.history_synced);
+      assert_eq!(fixture.presentation()?.history, ["second"]);
+      fixture.store.apply(&fixture.identity, &synced)?;
+      let physical = fixture.current()?.physical_history.unwrap();
+      let rows = physical_rows(&fixture.directory(false), &physical)?;
+      assert_eq!(rows[0].text, format!("{:<20}", "item"));
+      assert_eq!(
+        rows[0].styles[0].style.foreground,
+        Some(ctmux_proto::TerminalColor::Indexed { index: color })
+      );
+      previous_file = Some(physical.file);
+    }
+    Ok(())
+  }
+
+  #[test]
+  fn reuse_checks_only_the_committed_suffix_and_preserves_wrapping() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(2).build();
+    drop(source.feed_str("a\r\nb\r\nc\r\nd"));
+    let (checkpoint, synced) = snapshot_events(&source, 10, "first", 0, 1, 2, vec![])?;
+    fixture.store.apply(&fixture.identity, &checkpoint)?;
+    fixture.store.apply(&fixture.identity, &synced)?;
+    let text = "\r\nabcdefghijklmnopqrstuvwxyz\r\nnext";
+    drop(source.feed_str(text));
+    let end = fixture.output(10, text)?;
+    let before = fixture.current()?;
+    let physical = before.physical_history.unwrap();
+    assert!(physical.start > 0);
+    assert_ne!(before.wrapped_prefix, "");
+    OpenOptions::new()
+      .append(true)
+      .open(fixture.directory(false).join(&physical.file))?
+      .write_all(b"tail")?;
+    let (checkpoint, _) = snapshot_events(&source, end, "new", 0, 2, 2, vec![])?;
+    fixture.store.apply(&fixture.identity, &checkpoint)?;
+    let current = fixture.current()?;
+    assert!(current.history_synced);
+    assert_eq!(current.physical_history.unwrap().file, physical.file);
+    assert_eq!(current.wrapped_prefix, before.wrapped_prefix);
     Ok(())
   }
 

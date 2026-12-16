@@ -17,6 +17,8 @@ import {
 } from "../../lib/tauri";
 import { errorCode, localizedErrorText } from "../../lib/errors";
 import type {
+  ActivityRegion,
+  AttachmentDeliveryMode,
   AttachmentEvent,
   AttachmentViewState,
   ConnectionPhase,
@@ -27,6 +29,7 @@ import type {
   TerminalSize,
 } from "../../lib/types";
 import type { ProposedDimensions } from "../terminal/TerminalPresenter";
+import { PaneActivitySource } from "../terminal/activityReader";
 import { PaneActivity } from "../terminal/paneActivity";
 import type { PaneUpdate } from "../terminal/TabActivityContext";
 import type { AttachmentRenderer } from "../terminal/XtermRenderer";
@@ -55,6 +58,7 @@ import { useManualReconnect } from "./ManualReconnect";
 import { ResizeCoordinator } from "./ResizeCoordinator";
 import { ResizePump } from "./ResizePump";
 import { useTerminalStatisticsStore } from "../statistics/TerminalStatisticsContext";
+import { useAttachmentDelivery } from "./useAttachmentDelivery";
 
 const INITIAL_STATE = initialAttachmentState();
 
@@ -137,6 +141,7 @@ export function useAttachment(
   view_resize = false,
   on_live_output?: (update: PaneUpdate) => void,
   follow_when_owned?: boolean,
+  delivery_mode: AttachmentDeliveryMode = "stream",
 ): AttachmentActions {
   const statistics = useTerminalStatisticsStore();
   const [statistics_id] = useState(() => Symbol("terminal attachment"));
@@ -147,9 +152,13 @@ export function useAttachment(
   view_resize_ref.current = view_resize;
   const onLiveOutputRef = useRef(on_live_output);
   onLiveOutputRef.current = on_live_output;
-  const [activity] = useState(() => new PaneActivity((update) => onLiveOutputRef.current?.(update)));
+  const [region, setRegion] = useState<ActivityRegion>();
+  const [activity] = useState(() => new PaneActivity(
+    (update) => onLiveOutputRef.current?.(update), undefined, undefined, setRegion,
+  ));
   useEffect(() => () => activity.reset(), [activity]);
   const [state, publishState] = useState(INITIAL_STATE);
+  const requestDelivery = useAttachmentDelivery(state.phase === "attached" ? state.attachment_id : null, delivery_mode, region);
   const [manualReconnectPending, setManualReconnectPending] = useState(false);
   const connection_attempt = useRef(0);
   const stateRef = useRef(state);
@@ -170,6 +179,7 @@ export function useAttachment(
     publishState(updated);
   }, []);
   const rendererRef = useRef<AttachmentRenderer | null>(renderer);
+  const [activitySource] = useState(() => new PaneActivitySource(() => rendererRef.current?.activitySource?.()));
   const requiredSessionIdRef = useRef<string | null>(null);
   const activeAttachmentRef = useRef<string | null>(null);
   const resumableAttachmentRef = useRef<string | null>(null);
@@ -179,9 +189,10 @@ export function useAttachment(
   const directReconnectRef = useRef<Promise<void> | null>(null);
   const closeChannelRef = useRef<(() => void) | null>(null);
   const closeChannel = useCallback(() => {
+    activitySource.hidden = undefined;
     closeChannelRef.current?.();
     closeChannelRef.current = null;
-  }, []);
+  }, [activitySource]);
   const generationRef = useRef(0);
   const eventTailRef = useRef(Promise.resolve());
   const appliedSequenceRef = useRef<string | null>(null);
@@ -222,20 +233,22 @@ export function useAttachment(
   rendererRef.current = renderer;
 
   useEffect(() => {
-    if (state.phase !== "attached") activity.reset();
-    else if (onLiveOutputRef.current) activity.syncShell(state.shell_state, renderer?.activitySource?.());
-  }, [activity, renderer, state.phase, state.shell_state]);
+    if (state.phase !== "attached") {
+      activitySource.hidden = undefined;
+      activity.reset();
+    } else if (onLiveOutputRef.current) activity.syncShell(state.shell_state, activitySource);
+  }, [activity, activitySource, state.phase, state.shell_state]);
 
   const observeActivity = useCallback((sequence: string, live: boolean) => {
     if (!onLiveOutputRef.current) return;
     const pending = pendingShellStateRef.current;
     const shell = pending && sequenceAtLeast(sequence, pending.observed_sequence) ? pending : stateRef.current.shell_state;
     try {
-      activity.observe(shell, renderer?.activitySource?.(), live);
+      activity.observe(shell, activitySource, live);
     } catch {
       // An optional indicator must never delay the stream's acknowledgment.
     }
-  }, [activity, renderer]);
+  }, [activity, activitySource]);
 
   const abortManualReconnect = useCallback(() => {
     directReconnectRef.current = null;
@@ -469,7 +482,8 @@ export function useAttachment(
   }, [abortManualReconnect, cancelInput, cancelPendingHistory, clearRecoveryTimer, closeChannel]);
 
   const recordAppliedSequence = useCallback((sequence: string) => {
-    // Every acknowledged frame advances ordering, including in hidden tabs.
+    // Both native and renderer progress advance shell ordering. Only the
+    // renderer's own applied sequence is safe for a reconnect.
     // Publishing the cursor itself would refresh the whole workbench per frame.
     appliedSequenceRef.current = sequence;
     const pending = pendingShellStateRef.current;
@@ -560,6 +574,7 @@ export function useAttachment(
           });
           break;
         case "checkpoint": {
+          activitySource.hidden = undefined;
           const truncated = event.history.truncated || event.history_manifest?.truncated === true;
           const snapshot = { snapshot_id: event.history_manifest?.snapshot_id ?? null, truncated, received: !event.history_manifest };
           historySnapshotRef.current = snapshot;
@@ -644,16 +659,43 @@ export function useAttachment(
           }).catch(historyFailed);
           break;
         }
-        case "output": {
+        case "hidden_activity": {
+          // Native progress can release ordered shell metadata, but never
+          // changes the renderer's reconnect cursor. Region refreshes at
+          // the same sequence are observations, not new output.
+          const applied = appliedSequenceRef.current;
+          if (applied !== null && !sequenceAtLeast(event.sequence_end, applied)) return;
+          const advanced = event.sequence_end !== applied;
+          if (!advanced && !activitySource.hidden) return;
+          const live = advanced && !sequenceAtLeast(initialOutputEndRef.current, event.sequence_end);
+          if (live) initialOutputEndRef.current = null;
+          activitySource.sample(event);
+          observeActivity(event.sequence_end, live);
+          recordAppliedSequence(event.sequence_end);
+          break;
+        }
+        case "output":
+        case "screen_delta":
+        case "renderer_catch_up": {
           const data = decodeBase64(event.data_base64);
-          await renderer.write(data, event.sequence_end, event.sequence_start);
+          const kind = event.event_type !== "renderer_catch_up" ? event.event_type
+            : BigInt(event.sequence_end) - BigInt(event.sequence_start) > BigInt(data.length) ? "screen_delta" : "output";
+          await renderer.write(data, event.sequence_end, event.sequence_start, kind);
           if (!isCurrent()) {
             return;
           }
-          if (data.length) {
+          const sample = activitySource.hidden;
+          activitySource.hidden = undefined;
+          // A barrier can flush a batch before the native sampler publishes
+          // its final rows. Observe that tail once, without repeating a dot
+          // or completion for a sample we have already delivered.
+          if (data.length && (event.event_type !== "renderer_catch_up" ||
+            !sequenceAtLeast(appliedSequenceRef.current, event.sequence_end))) {
             const live = !sequenceAtLeast(initialOutputEndRef.current, event.sequence_end);
             if (live) initialOutputEndRef.current = null;
             observeActivity(event.sequence_end, live);
+          } else if (sample && event.event_type === "renderer_catch_up") {
+            activity.resampleMissingRegion(sample.region, activitySource);
           }
           await acknowledge(event.attachment_id, event.event_id);
           if (!isCurrent()) {
@@ -663,6 +705,7 @@ export function useAttachment(
           break;
         }
         case "pty_geometry_changed": {
+          activitySource.hidden = undefined;
           const history_interrupted = stateRef.current.history_loading && historySnapshotRef.current !== null;
           cancelPendingHistory();
           await renderer.resize(event.terminal_size);
@@ -833,6 +876,8 @@ export function useAttachment(
     },
     [
       acknowledge,
+      activity,
+      activitySource,
       cancelInput,
       cancelPendingHistory,
       closeChannel,
@@ -1537,6 +1582,7 @@ export function useAttachment(
   useEffect(() => { publishLayoutOwnerChange(); }, [state.phase, state.error_code, state.attachment_id, state.session, state.layout_lease.held, state.layout_lease.owned_by_client, state.resize_with_window]);
 
   const handleInput = useCallback((data: Uint8Array) => {
+    if (data.length && inputPumpRef.current) requestDelivery("stream");
     const result = inputPumpRef.current?.push(data);
     if (!result || result === "accepted") return;
     setState((current) => ({
@@ -1544,7 +1590,7 @@ export function useAttachment(
       message_kind: "input_rejected",
       message: message(result === "too_large" ? "attachment.input_too_large" : "attachment.input_queue_full"),
     }));
-  }, [setState]);
+  }, [requestDelivery, setState]);
 
   // A delayed "Release input" must never turn into a request to take input
   // or run on a connection that replaced the one shown in the footer.

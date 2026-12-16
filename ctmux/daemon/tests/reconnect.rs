@@ -973,6 +973,176 @@ async fn raw_checkpoint(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn state_delivery_only_coalesces_the_opted_in_viewers_redraws() -> TestResult {
+  use ctmux_proto::DeliveryMode;
+
+  let _guard = pty_test_lock().await;
+  let directory = TestDirectory::new();
+  let socket = directory.path.join("ctmux.sock");
+  let daemon = spawn_daemon(&socket, 64 * 1024, 4 * 1024);
+  // Keep the burst in a single small printf, with no echo or newline conversion.
+  let paints = (1..=24)
+    .map(|step| format!("\r\x1b[2K\x1b[36mprogress {step:03}\x1b[0m"))
+    .collect::<Vec<_>>()
+    .concat();
+  let script = format!(
+    "stty -echo -opost && printf ready; while IFS= read -r action; do
+      case \"$action\" in
+        paint) printf '%s' '{paints}' ;;
+        line) printf 'build finished\\n' ;;
+      esac
+    done"
+  );
+  let session = create_shell_session(&socket, "delivery", &script).await?;
+  let id = &session.session_id;
+  let mut owner = attach_history_owner(&socket, id).await?;
+  let start = b"ready".len() as u64;
+  let (mut viewer, attached) = attach_session(&socket, id, Some(start), false, false).await?;
+  assert!(
+    matches!(attached, ServerMessage::Attached { replay_from, checkpoint: None, .. } if replay_from == start)
+  );
+  let mut legacy =
+    attach_legacy_delivery_viewer(&socket, id, start, ctmux_proto::CONTRACT_V1_4_26).await?;
+  let mut ascii =
+    attach_legacy_delivery_viewer(&socket, id, start, ctmux_proto::CONTRACT_V1_4_27).await?;
+  let state = ClientMessage::SetDeliveryMode {
+    mode: DeliveryMode::State,
+  };
+  write_frame(&mut legacy, &state).await?;
+  expect_error(&mut legacy, ErrorCode::InvalidRequest).await?;
+  write_frame(&mut ascii, &state).await?;
+  heartbeat(&mut ascii, 1).await?;
+  write_frame(&mut viewer, &state).await?;
+  // The mode change is one-way. Wait for a later reply before producing output.
+  heartbeat(&mut viewer, 1).await?;
+
+  let paint = ClientMessage::Input {
+    data: b"paint\n".to_vec(),
+  };
+  write_frame(&mut owner, &paint).await?;
+  let end = expect_delivery(&mut viewer, start, paints.as_bytes(), true).await?;
+  heartbeat(&mut viewer, 2).await?;
+  for stream in [&mut owner, &mut legacy, &mut ascii] {
+    expect_delivery(stream, start, paints.as_bytes(), false).await?;
+  }
+  // A fresh replay must see the original journal bytes too.
+  let (mut replay, _) = attach_session(&socket, id, Some(start), false, false).await?;
+  expect_delivery(&mut replay, start, paints.as_bytes(), false).await?;
+  for stream in [&mut legacy, &mut ascii, &mut replay] {
+    write_frame(stream, &ClientMessage::Detach).await?;
+    wait_for_detached(stream).await?;
+  }
+
+  write_frame(
+    &mut owner,
+    &ClientMessage::Input {
+      data: b"line\n".to_vec(),
+    },
+  )
+  .await?;
+  let after_line = expect_delivery(&mut viewer, end, b"build finished\n", false).await?;
+  write_frame(
+    &mut viewer,
+    &ClientMessage::SetDeliveryMode {
+      mode: DeliveryMode::Stream,
+    },
+  )
+  .await?;
+  heartbeat(&mut viewer, 3).await?;
+  write_frame(&mut owner, &paint).await?;
+  expect_delivery(&mut viewer, after_line, paints.as_bytes(), false).await?;
+  heartbeat(&mut viewer, 4).await?;
+  kill_shell_session(&socket, id).await?;
+  wait_for_session_end(&mut owner).await?;
+  wait_for_session_end(&mut viewer).await?;
+  wait_for_daemon_exit(daemon, "ctmuxd did not exit after state delivery").await
+}
+
+async fn attach_legacy_delivery_viewer(
+  socket: &Path,
+  id: &str,
+  start: u64,
+  version: ctl_core::protocol::ProtocolVersion,
+) -> TestResult<UnixStream> {
+  let mut stream = historical_connection(socket, version).await?;
+  write_frame(
+    &mut stream,
+    &ClientMessage::AttachSession {
+      session: id.into(),
+      resume_from: Some(start),
+      terminal_size: TerminalSize::default(),
+      request_input_lease: false,
+      request_layout_lease: false,
+      request_command_line: false,
+      request_running_command: false,
+      presentation_window_bytes: DEFAULT_PRESENTATION_WINDOW_BYTES,
+    },
+  )
+  .await?;
+  assert!(
+    matches!(required_message(&mut stream).await?, ServerMessage::Attached { replay_from, checkpoint: None, .. } if replay_from == start)
+  );
+  Ok(stream)
+}
+
+// The PTY can split a write. Check each delivered range against the original
+// stream, including any raw fragments surrounding a compacted repaint.
+async fn expect_delivery(
+  stream: &mut UnixStream,
+  start: u64,
+  original: &[u8],
+  expect_delta: bool,
+) -> TestResult<u64> {
+  let mut offset = 0;
+  let mut saw_delta = false;
+  while offset < original.len() {
+    let (begin, end, data, delta) = match required_message(stream).await? {
+      ServerMessage::Output {
+        sequence_start,
+        sequence_end,
+        data,
+      } => (sequence_start, sequence_end, data, false),
+      ServerMessage::ScreenDelta {
+        sequence_start,
+        sequence_end,
+        data,
+      } => (sequence_start, sequence_end, data, true),
+      ServerMessage::ViewSnapshot { .. }
+      | ServerMessage::ShellStateChanged { .. }
+      | ServerMessage::LeaseStatus {
+        notification: true, ..
+      } => continue,
+      other => return Err(format!("unexpected delivery frame: {other:?}").into()),
+    };
+    assert_eq!(begin, start + offset as u64);
+    assert!(end > begin && end <= start + original.len() as u64);
+    let next = usize::try_from(end - start)?;
+    let raw = &original[offset..next];
+    if delta {
+      assert!(expect_delta, "unexpected compacted output");
+      let mut streamed = avt::Vt::new(80, 24);
+      let mut presented = avt::Vt::new(80, 24);
+      for vt in [&mut streamed, &mut presented] {
+        drop(vt.feed_str("ready"));
+        drop(vt.feed_str(std::str::from_utf8(&original[..offset])?));
+      }
+      drop(streamed.feed_str(std::str::from_utf8(raw)?));
+      drop(presented.feed_str(std::str::from_utf8(&data)?));
+      assert_eq!(streamed.dump(), presented.dump());
+      assert!(data.len() + 8 < raw.len());
+      saw_delta = true;
+    } else {
+      assert_eq!(data, raw);
+    }
+    // The ACK advances over all source bytes, even for a single repaint.
+    acknowledge_output(stream, end).await?;
+    offset = next;
+  }
+  assert_eq!(saw_delta, expect_delta);
+  Ok(start + offset as u64)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn presentation_window_pauses_output_without_blocking_heartbeats() -> TestResult {
   let _test_guard = pty_test_lock().await;
   let test_directory = TestDirectory::new();

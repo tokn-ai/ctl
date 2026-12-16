@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Channel } from "@tauri-apps/api/core";
 import type { AttachmentEvent, OpenAttachmentRequest, OpenAttachmentResponse } from "./types";
-import { openAttachment, resizeAttachmentDivider, resizeAttachmentPane, requestAttachmentCheckpoint, watchTaskLogs } from "./tauri";
+import { openAttachment, resizeAttachmentDivider, resizeAttachmentPane, requestAttachmentCheckpoint, setAttachmentDeliveryMode, watchTaskLogs } from "./tauri";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async (load) => ({
@@ -68,6 +68,13 @@ describe("attachment IPC cancellation", () => {
     expect(ipc.invoke).toHaveBeenCalledExactlyOnceWith("request_attachment_checkpoint", {
       request: { attachment_id: "current" },
     });
+  });
+
+  it.each(["stream", "state"] as const)("requests %s delivery for only the current attachment", async (mode) => {
+    ipc.invoke.mockResolvedValue(undefined);
+    const request = { attachment_id: "current", mode };
+    await setAttachmentDeliveryMode(request);
+    expect(ipc.invoke).toHaveBeenCalledExactlyOnceWith("set_attachment_delivery_mode", { request });
   });
 
   it.each([true, false])("cancels before or after the opening notification (before=%s)", async (before) => {

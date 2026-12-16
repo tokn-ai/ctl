@@ -154,6 +154,9 @@ impl AppState {
       // Mark under the registry lock so a simultaneous disconnect cannot
       // preserve a credential for an attachment the renderer has closed.
       actor.detaching.store(true, Ordering::Release);
+      // Explicit detach closes the JS channel before invoking this command.
+      // Keep draining into the cache, but never wait for a renderer replay.
+      actor.renderer_retired.send_replace(true);
       Arc::clone(actor)
     };
     actor.detach_and_wait().await

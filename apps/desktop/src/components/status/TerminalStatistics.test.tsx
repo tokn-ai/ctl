@@ -18,6 +18,8 @@ describe("terminal statistics status", () => {
     const resume = vi.fn();
     const store = new TerminalStatisticsStore();
     const snapshot = vi.spyOn(store, "snapshot");
+    const history_bytes = vi.fn(() => 100);
+    store.update(Symbol(), { session, phase: "attached", attachment_id: "connection", history_bytes });
     render(<TerminalStatisticsProvider store={store}>
       <TerminalStatistics session={session} on_resume={resume} />
       <button>Next</button>
@@ -26,22 +28,26 @@ describe("terminal statistics status", () => {
     const next = screen.getByText("Next");
     act(() => store.tick());
     expect(snapshot).not.toHaveBeenCalled();
+    expect(history_bytes).not.toHaveBeenCalled();
     await user.click(trigger);
     const panel = screen.getByRole("group", { name: "Terminal statistics" });
     expect(document.activeElement).toBe(panel);
     expect(trigger.getAttribute("aria-controls")).toBe(panel.id);
     expect(snapshot).toHaveBeenCalledWith(session);
+    expect(history_bytes).toHaveBeenCalled();
     await user.tab();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "How these are measured" }));
     await user.tab();
     expect(document.activeElement).toBe(next);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     snapshot.mockClear();
+    history_bytes.mockClear();
     act(() => store.tick());
     await user.keyboard("{Escape}");
     expect(document.activeElement).toBe(next);
     expect(resume).not.toHaveBeenCalled();
     expect(snapshot).not.toHaveBeenCalled();
+    expect(history_bytes).not.toHaveBeenCalled();
   });
 
   it("distinguishes keyboard and pointer visits and closes when a dialog takes over", async () => {

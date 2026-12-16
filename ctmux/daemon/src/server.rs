@@ -45,6 +45,8 @@ use admission::{MutationKind, MutationPermit, RestartCoordinator, RestartCoordin
 
 mod history_delta;
 mod history_write;
+mod state_delivery;
+use state_delivery::StateDelivery;
 mod traffic;
 use traffic::{CheckpointReason, write_data_frame, write_negotiated_frame};
 
@@ -2254,6 +2256,7 @@ async fn drive_attachment(
     pending_session_end: None,
     next_small_output_at: Instant::now(),
     output_flush_at: None,
+    state_delivery: None,
   };
   if !driver.send_available_output(&mut io.writer).await? {
     return Ok(AttachmentExit::Disconnected);
@@ -2363,6 +2366,7 @@ struct AttachmentDriver {
   pending_session_end: Option<PendingSessionEnd>,
   next_small_output_at: Instant,
   output_flush_at: Option<Instant>,
+  state_delivery: Option<StateDelivery>,
 }
 
 #[derive(Clone, Copy)]
@@ -2540,6 +2544,7 @@ impl AttachmentControl for AttachmentDriver {
         self.guard.close();
         ControlEffect::Exit(AttachmentExit::Detached)
       }
+      ClientMessage::SetDeliveryMode { mode } => self.set_delivery_mode(mode),
       ClientMessage::PresentationApplied { sequence } => {
         if let Err(message) = self.accept_presentation_progress(sequence) {
           return Ok(ControlEffect::invalid(message));
@@ -2624,15 +2629,33 @@ impl AttachmentControl for AttachmentDriver {
         self.renew_liveness();
         return self.apply_mutation(mutation).await;
       }
-      _ => ControlEffect::invalid(
-        "only input, resize, pane moves, zoom, lease control, and detach are valid while attached",
-      ),
+      _ => ControlEffect::invalid("command is unavailable on an attached connection"),
     };
     Ok(effect)
   }
 }
 
 impl AttachmentDriver {
+  fn set_delivery_mode(&mut self, mode: ctmux_proto::DeliveryMode) -> ControlEffect {
+    if !ctmux_proto::supports_state_delivery(self.attachment.protocol_version) {
+      return ControlEffect::invalid("state delivery requires contract 1.4.27");
+    }
+    self.renew_liveness();
+    // 1.4.27 accepts the hint but cannot decode styled patches. The
+    // contract always permits sending ordinary Output instead.
+    self.state_delivery = (mode == ctmux_proto::DeliveryMode::State
+      && ctmux_proto::supports_avt_deltas(self.attachment.protocol_version))
+    .then(|| {
+      StateDelivery::new(self.session.delivery_screen(
+        self.attachment.sent_sequence,
+        self.attachment.checkpoint_geometry_revision,
+      ))
+    });
+    // Switching to stream flushes any waiting repaint from the journal.
+    self.next_small_output_at = Instant::now();
+    ControlEffect::Output
+  }
+
   async fn apply_mutation(
     &mut self,
     mutation: ClientMessage,
@@ -2893,9 +2916,32 @@ impl AttachmentDriver {
       };
       let sequence_end = chunk.sequence_end();
       let charge_bytes = output_frame_charge(chunk.data.len(), window_bytes);
+      let message = if let Some(delivery) = &mut self.state_delivery {
+        match delivery.prepare(
+          chunk,
+          || {
+            self
+              .session
+              .delivery_screen(sequence_end, self.attachment.checkpoint_geometry_revision)
+          },
+          self.attachment.applied_sequence,
+          self.pending_session_end.is_some() || charge_bytes >= available_bytes,
+        ) {
+          Ok(message) => message,
+          Err(deadline) => {
+            // Bound journal copies and parsing even if many PTY writes
+            // wake us during this pause. Never slide the paint deadline.
+            self.next_small_output_at = deadline.min(Instant::now() + SMALL_OUTPUT_INTERVAL);
+            self.output_flush_at = Some(deadline);
+            return Ok(true);
+          }
+        }
+      } else {
+        chunk.into_server_message()
+      };
       if write_server_before_deadline(
         writer,
-        &chunk.into_server_message(),
+        &message,
         self.attachment.protocol_version,
         self.deadline,
       )
@@ -2990,6 +3036,13 @@ impl AttachmentDriver {
     self.attachment.pending_history = None;
     self.attachment.sent_sequence = sequence;
     self.attachment.applied_sequence = None;
+    if self.state_delivery.is_some() {
+      self.state_delivery = Some(StateDelivery::new(
+        self
+          .session
+          .delivery_screen(sequence, snapshot.checkpoint_geometry_revision),
+      ));
+    }
     self.next_small_output_at = Instant::now();
     self.attachment.checkpoint_geometry_revision = snapshot.checkpoint_geometry_revision;
     Ok(true)

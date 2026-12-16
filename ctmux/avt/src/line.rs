@@ -305,6 +305,14 @@ impl Line {
         self.wrapped
     }
 
+    /// Zero-width code points occupy a separate cell in AVT, but may be
+    /// joined to a preceding glyph by a renderer.
+    pub fn has_zero_width_glyph(&self) -> bool {
+        self.cells
+            .iter()
+            .any(|cell| cell.char() > '~' && cell.char().width() == Some(0))
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0

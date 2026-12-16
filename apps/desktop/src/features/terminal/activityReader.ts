@@ -1,4 +1,5 @@
 import type { Terminal } from "@xterm/xterm";
+import type { HiddenActivityEvent } from "../../lib/types";
 import { extensions } from "./extensions";
 import type { ActivityManifest, OscSubscription, ScreenRegion } from "./extensions/api";
 import type { Signals } from "./extensions/messages";
@@ -14,7 +15,33 @@ export type ActivityHints = Map<string, Projection>;
 
 export interface ActivitySource {
   takeHints(): ActivityHints | undefined;
-  lines(region: ScreenRegion): string[];
+  lines(region: ScreenRegion): string[] | undefined;
+}
+
+/** A delayed worker sample must read the latest pane state, including when
+ * the foreground app changes or the renderer catches up in the meantime. */
+export class PaneActivitySource implements ActivitySource {
+  hidden?: { region: HiddenActivityEvent["region"]; lines: string[] };
+
+  constructor(private readonly renderer: () => ActivitySource | undefined) {}
+
+  sample({ region, lines }: HiddenActivityEvent) {
+    const previous = this.hidden?.region === region ? this.hidden.lines : undefined;
+    this.hidden = {
+      region,
+      lines: lines.map((line) => typeof line === "number" ? previous?.[line] ?? "" : line),
+    };
+  }
+
+  takeHints() {
+    return this.hidden ? undefined : this.renderer()?.takeHints();
+  }
+
+  lines(region: ScreenRegion) {
+    if (!this.hidden) return this.renderer()?.lines(region);
+    // A new region may still be in flight. Never sample stale xterm rows.
+    return this.hidden.region === region ? this.hidden.lines : undefined;
+  }
 }
 
 /** xterm assembles split sequences. Only collect bounded data here, never

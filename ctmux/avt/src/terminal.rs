@@ -351,6 +351,10 @@ impl Terminal {
         self.cursor
     }
 
+    pub(crate) fn pen(&self) -> Pen {
+        self.pen
+    }
+
     pub fn gc(&mut self) -> Box<dyn Iterator<Item = Line> + '_> {
         let lines = self.buffer.gc();
 
@@ -671,6 +675,12 @@ impl Terminal {
 
     pub fn cursor_keys_app_mode(&self) -> bool {
         self.cursor_keys_mode == CursorKeysMode::Application
+    }
+
+    pub(crate) fn allows_row_overwrites(&self) -> bool {
+        !self.insert_mode
+            && !self.origin_mode
+            && self.charsets[self.active_charset] == Charset::Ascii
     }
 
     #[cfg(test)]
@@ -1639,6 +1649,14 @@ fn dump_buffer(buffer: &Buffer, funs: &mut Vec<Function>) {
             funs.push(Function::Cr);
             funs.push(Function::Lf);
         }
+    }
+}
+
+impl Pen {
+    /// Absolute SGR, including a reset. This also clears attributes that
+    /// can coexist on a renderer, such as bold and faint.
+    pub fn sgr(&self) -> String {
+        crate::parser::dump(&[to_sgr(self)]).replace(':', ";")
     }
 }
 

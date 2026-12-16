@@ -1177,7 +1177,7 @@ function AdditionalTerminal({
 }) {
   const { t } = useLocale();
   const [renderer, setRenderer] = useState<XtermRenderer | null>(null);
-  const attachment = useAttachment(renderer, false, on_live_output);
+  const attachment = useAttachment(renderer, false, on_live_output, undefined, visible ? "stream" : "state");
   useAttachmentNotifications(attachment);
   const on_ended_ref = useRef(on_ended);
   on_ended_ref.current = on_ended;

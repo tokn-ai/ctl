@@ -37,8 +37,9 @@ function reconnectEntry(entry: Entry | undefined, options?: Pick<ConnectOptions,
   return entry.actions.reconnect(options);
 }
 
-function SessionAttachment({ entry, renderer, onChange, on_live_output, follow_when_owned }: {
+function SessionAttachment({ entry, renderer, onChange, on_live_output, follow_when_owned, selected }: {
   follow_when_owned?: boolean;
+  selected: boolean;
   entry: Entry;
   renderer: XtermRenderer | null;
   onChange(): void;
@@ -46,7 +47,8 @@ function SessionAttachment({ entry, renderer, onChange, on_live_output, follow_w
 }) {
   const scoped = useMemo(() => renderer?.sessionRenderer(entry.session) ?? null, [renderer, entry]);
   const key = sessionKey(entry.session);
-  const actions = useAttachment(scoped, true, on_live_output && ((update) => on_live_output(key, update)), follow_when_owned);
+  const actions = useAttachment(scoped, true, on_live_output && ((update) => on_live_output(key, update)),
+    follow_when_owned, selected ? "stream" : "state");
   useAttachmentNotifications(actions, {
     session_key: key,
     terminal_id: entry.options.terminal_id ?? null,
@@ -299,6 +301,6 @@ export function useSessionAttachments(
     },
     controllers: [...entries.current].map(([key, entry]) =>
       <SessionAttachment key={key} entry={entry} renderer={renderer} onChange={notify} on_live_output={on_live_output}
-        follow_when_owned={followWhenOwned?.(key)} />),
+        selected={selected.current === key} follow_when_owned={followWhenOwned?.(key)} />),
   };
 }

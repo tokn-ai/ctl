@@ -1048,6 +1048,14 @@ export interface AttachmentIdRequest {
   attachment_id: string;
 }
 
+export type AttachmentDeliveryMode = "stream" | "state";
+export type ActivityRegion = "header" | "cursor" | "footer";
+
+export interface AttachmentDeliveryRequest extends AttachmentIdRequest {
+  mode: AttachmentDeliveryMode;
+  activity_region?: ActivityRegion;
+}
+
 export interface AttachmentInputRequest extends AttachmentIdRequest {
   data_base64: string;
 }
@@ -1189,10 +1197,25 @@ export interface HistorySyncedEvent extends AttachmentEventBase {
 }
 
 export interface OutputEvent extends PresentationEventBase {
-  event_type: "output";
+  /** A screen delta paints the entire sequence range with fewer VT bytes. */
+  event_type: "output" | "screen_delta";
   sequence_start: Sequence;
   sequence_end: Sequence;
   data_base64: string;
+}
+
+/** Native presentation progress. Only the foreground extension's sampled rows cross the bridge. */
+export interface HiddenActivityEvent extends AttachmentEventBase {
+  event_type: "hidden_activity";
+  sequence_end: Sequence;
+  region: ActivityRegion | null;
+  /** A number reuses a row of the preceding sample in this batch. */
+  lines: (string | number)[];
+}
+
+/** Replay a contiguous run already presented by the native model. */
+export interface RendererCatchUpEvent extends Omit<OutputEvent, "event_type"> {
+  event_type: "renderer_catch_up";
 }
 
 export interface PtyGeometryChangedEvent extends PresentationEventBase {
@@ -1265,6 +1288,8 @@ export type AttachmentEvent =
   | CheckpointEvent
   | HistorySyncedEvent
   | OutputEvent
+  | HiddenActivityEvent
+  | RendererCatchUpEvent
   | PtyGeometryChangedEvent
   | LeaseStatusEvent
   | ViewChangedEvent

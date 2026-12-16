@@ -1699,6 +1699,7 @@ dependencies = [
  "ctl-task-ipc",
  "ctl-task-proto",
  "ctl-task-store",
+ "ctmux-avt",
  "ctmux-client",
  "ctmux-ipc",
  "ctmux-proto",

@@ -14,6 +14,7 @@ interface Stream {
   uploaded_bytes: bigint;
   downloaded_bytes: bigint;
   history_bytes: bigint | null;
+  history_revision?: number;
   sample_order: number;
   source_order: number;
 }
@@ -35,6 +36,10 @@ export interface TerminalStatisticsSnapshot {
 
 function bytes(value: string | null): bigint | null {
   return value !== null && /^\d+$/.test(value) ? BigInt(value) : null;
+}
+
+function sameSession(left: SessionSummary | null, right: SessionSummary | null): boolean {
+  return !!left && !!right && left.session_id === right.session_id && targetKey(left.target) === targetKey(right.target);
 }
 
 function maximum(values: (number | null | undefined)[]): number | null {
@@ -73,6 +78,11 @@ export class TerminalStatisticsStore {
   update(id: symbol, source: StatisticsSource): void {
     const stream = this.streams.get(id);
     if (stream) {
+      stream.history_revision = undefined;
+      // A disconnected pane may lose its renderer. Keep its last reading
+      // until this source is reassigned to another terminal.
+      if (!sameSession(stream.source.session, source.session) ||
+        stream.source.session?.terminal_id !== source.session?.terminal_id) stream.history_bytes = null;
       stream.source = source;
       stream.source_order = ++this.source_order;
     } else this.streams.set(id, { source, statistics: null, uploaded_bytes: 0n, downloaded_bytes: 0n, history_bytes: null, sample_order: 0, source_order: ++this.source_order });
@@ -115,20 +125,21 @@ export class TerminalStatisticsStore {
       this.previous_upload = this.uploaded_bytes;
       this.previous_download = this.downloaded_bytes;
     }
-    for (const stream of this.streams.values()) {
-      const value = stream.source.history_bytes?.();
-      if (value !== undefined && value !== null && Number.isSafeInteger(value) && value >= 0) stream.history_bytes = BigInt(value);
-    }
     this.revision += 1;
     for (const listener of this.listeners) listener();
   }
 
   snapshot(session: SessionSummary | null): TerminalStatisticsSnapshot {
-    const selected = session ? [...this.streams.values()].filter(({ source }) =>
-      source.session && targetKey(source.session.target) === targetKey(session.target) &&
-      source.session.session_id === session.session_id) : [];
+    const selected = session ? [...this.streams.values()].filter(({ source }) => sameSession(source.session, session)) : [];
     const terminals = new Map<string, Stream>();
     for (const stream of selected) {
+      // Reading xterm scrollback can scan thousands of lines. Only sample the
+      // open statistics panel's session, at most once per tick and source.
+      if (stream.history_revision !== this.revision) {
+        const value = stream.source.history_bytes?.();
+        if (value !== undefined && value !== null && Number.isSafeInteger(value) && value >= 0) stream.history_bytes = BigInt(value);
+        stream.history_revision = this.revision;
+      }
       const { source, history_bytes } = stream;
       if (history_bytes === null || !source.session) continue;
       const key = source.session.terminal_id ?? source.session.session_id;

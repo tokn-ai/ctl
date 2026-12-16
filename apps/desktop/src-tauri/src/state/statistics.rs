@@ -11,7 +11,16 @@ use crate::error::{CommandErrorDto, CommandResult};
 use super::AttachmentActor;
 
 pub(super) fn sampling_interval() -> Interval {
-  let mut sampling = interval(std::time::Duration::from_millis(500));
+  sampling_for(super::hidden::Display::Live)
+}
+
+pub(super) fn sampling_for(display: super::hidden::Display) -> Interval {
+  let period = match display {
+    super::hidden::Display::Live => std::time::Duration::from_millis(500),
+    // Hidden panes still contribute to the desktop's per-second counters.
+    super::hidden::Display::Hidden(_) => std::time::Duration::from_secs(1),
+  };
+  let mut sampling = interval(period);
   sampling.set_missed_tick_behavior(MissedTickBehavior::Skip);
   sampling
 }

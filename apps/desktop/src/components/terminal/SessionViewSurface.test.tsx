@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   connect: vi.fn(), reconnect: vi.fn(), detach: vi.fn(), input: vi.fn(), toggle_input: vi.fn(),
   observe_output: vi.fn<(callback?: (update: PaneUpdate) => void) => void>(), attachment_state: null as AttachmentViewState | null,
   mounted_inputs: [] as ((data: Uint8Array) => void)[],
+  delivery: vi.fn(),
 }));
 const secondary_renderer = vi.hoisted(() => {
   const status = { total: 0, current: 0, searching: false };
@@ -59,7 +60,9 @@ const secondary_renderer = vi.hoisted(() => {
 });
 vi.mock("../../lib/tauri", () => ({ sessionView: mocks.request }));
 vi.mock("../../features/attachment/useAttachment", () => ({
-  useAttachment: (_renderer: unknown, _view_resize: boolean, on_live_output?: (update: PaneUpdate) => void) => {
+  useAttachment: (_renderer: unknown, _view_resize: boolean, on_live_output?: (update: PaneUpdate) => void,
+    _follow?: boolean, delivery?: string) => {
+    mocks.delivery(delivery);
     mocks.observe_output(on_live_output);
     return {
       state: mocks.attachment_state ?? { phase: "attached", has_applied_content: true, input_lease: { owned_by_client: true } },
@@ -1867,6 +1870,24 @@ describe("pane focus across open sessions", () => {
     const close = () => mounted.rerender(surface(other, undefined, new Set([sessionKey(other)])));
     return { actions, tab, second, restore, close, previous };
   }
+
+  it("streams all visible split panes and requests state only when their tab is hidden", async () => {
+    const actions = { ...props(), on_view: vi.fn(), open_session_keys: open_keys };
+    mocks.request.mockResolvedValue(split);
+    const mounted = render(<SessionViewSurface {...actions} />);
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledOnce());
+    act(() => screen.getAllByLabelText("Terminal input")[0].focus());
+    expect(mocks.delivery).toHaveBeenLastCalledWith("stream");
+    const other_root = { ...initial, session_id: other.session_id, view_id: other.view_id };
+    mocks.request.mockResolvedValue(other_root);
+    mounted.rerender(<SessionViewSurface {...actions} session={other} />);
+    await waitFor(() => expect(actions.on_view).toHaveBeenCalledWith(other, other_root));
+    expect(mocks.delivery).toHaveBeenLastCalledWith("state");
+    mocks.request.mockResolvedValue(split);
+    mounted.rerender(<SessionViewSurface {...actions} />);
+    await waitFor(() => expect(mocks.delivery).toHaveBeenLastCalledWith("stream"));
+    expect(mocks.connect).toHaveBeenCalledOnce();
+  });
 
   it("remembers the previous pane only in its own tab", async () => {
     const { second, previous, restore } = await switchAway();

@@ -7,13 +7,14 @@ import type { Terminal as HeadlessTerminal } from "@xterm/headless";
 import type {
   AttachmentEvent,
   CheckpointEvent,
+  HiddenActivityEvent,
   HistorySyncedEvent,
   OpenAttachmentRequest,
   SessionSummary,
   SessionView,
 } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
-import { decodeBase64 } from "../../lib/bytes";
+import { decodeBase64, encodeBase64 } from "../../lib/bytes";
 import type { PaneUpdate } from "../terminal/TabActivityContext";
 import { XtermRenderer } from "../terminal/XtermRenderer";
 import { useAttachment, type AttachmentActions } from "./useAttachment";
@@ -95,6 +96,7 @@ const api = vi.hoisted(() => ({
   acknowledgeAttachmentEvent: vi.fn(),
   detachAttachment: vi.fn(),
   requestAttachmentCheckpoint: vi.fn(),
+  setAttachmentDeliveryMode: vi.fn(),
   acquireAttachmentLease: vi.fn(),
   releaseAttachmentLease: vi.fn(),
   resizeAttachment: vi.fn(),
@@ -216,6 +218,7 @@ beforeEach(() => {
   api.sessionCache.mockResolvedValue({ kind: "loaded", cache: null });
   api.detachAttachment.mockResolvedValue(undefined);
   api.requestAttachmentCheckpoint.mockResolvedValue(undefined);
+  api.setAttachmentDeliveryMode.mockResolvedValue(undefined);
   api.acknowledgeAttachmentEvent.mockResolvedValue(undefined);
   api.openAttachment.mockImplementation(async (
     request: OpenAttachmentRequest,
@@ -378,6 +381,200 @@ describe("terminal input delivery", () => {
 });
 
 describe("live output observation", () => {
+  it.each(["output", "screen_delta"] as const)("keeps hidden progress separate from the %s renderer cursor until catch-up", async (kind) => {
+    const observe = vi.fn<(update: PaneUpdate) => void>();
+    const { result, rerender } = renderHook((hidden) =>
+      useAttachment(renderer, false, observe, undefined, hidden ? "state" : "stream"), { initialProps: true });
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    await emit(checkpoint(attachment_id, "start", "0"));
+    const text = "\r\x1b[2Kprogress 42";
+    const sequence_end = String(kind === "screen_delta" ? 120 : text.length);
+    const activity: HiddenActivityEvent = { event_type: "hidden_activity", attachment_id, sequence_end, region: null, lines: [] };
+    const write = renderer.write.bind(renderer);
+    let finish!: () => void;
+    const paused = new Promise<void>((resolve) => { finish = resolve; });
+    const parser = vi.spyOn(renderer, "write").mockImplementationOnce(async (...args) => {
+      await paused;
+      await write(...args);
+    });
+    observe.mockClear();
+    api.acknowledgeAttachmentEvent.mockClear();
+    await emit(activity);
+    expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ unread: true }));
+    expect(parser).not.toHaveBeenCalled();
+    expect(renderer.resumeSequence()).toBe("0");
+    expect(line(visibleTerminal().terminal)).toBe("start");
+    expect(api.acknowledgeAttachmentEvent).not.toHaveBeenCalled();
+    rerender(false);
+    await act(async () => { channels.get(attachment_id)!({ event_type: "renderer_catch_up", attachment_id,
+      event_id: "batch", sequence_start: "0", sequence_end, data_base64: btoa(text) }); });
+    expect(parser).toHaveBeenCalledExactlyOnceWith(expect.any(Uint8Array), sequence_end, "0", kind);
+    expect(api.acknowledgeAttachmentEvent).not.toHaveBeenCalled();
+    await act(async () => finish());
+    await waitFor(() => expect(api.acknowledgeAttachmentEvent).toHaveBeenCalledExactlyOnceWith({ attachment_id, event_id: "batch" }));
+    expect(renderer.resumeSequence()).toBe(sequence_end);
+    expect(line(visibleTerminal().terminal)).toBe("progress 42");
+    await emit(activity);
+    expect(observe).toHaveBeenCalledOnce();
+    await emit(output(attachment_id, Number(sequence_end), "!"));
+    expect(observe).toHaveBeenCalledTimes(2);
+    expect(line(visibleTerminal().terminal)).toBe("progress 42!");
+  });
+
+  it("samples the new app if reveal overtakes its first region request", async () => {
+    const observe = vi.fn<(update: PaneUpdate) => void>();
+    const { result } = renderHook(() => useAttachment(renderer, false, observe, undefined, "state"));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    await emit(checkpoint(attachment_id, "", "0"));
+    const text = "Building [==>  ] 5/10";
+    const sequence_end = String(text.length);
+    await emit({ event_type: "shell_state_changed", attachment_id,
+      shell_state: { ...result.current.state.shell_state!, foreground_process_name: "cargo", revision: "1", observed_sequence: sequence_end } });
+    await emit({ event_type: "hidden_activity", attachment_id, sequence_end, region: null, lines: [] });
+    await emit({ event_type: "renderer_catch_up", attachment_id, event_id: "batch",
+      sequence_start: "0", sequence_end, data_base64: btoa(text) });
+    await waitFor(() => expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "progress", percent: 50 }));
+    expect(observe).not.toHaveBeenCalledWith(expect.objectContaining({ unread: true }));
+  });
+
+  it("observes the final rendered rows when catch-up overtakes the native sampling timer", async () => {
+    const observe = vi.fn<(update: PaneUpdate) => void>();
+    const { result } = renderHook(() => useAttachment(renderer, false, observe, undefined, "state"));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    await emit(checkpoint(attachment_id, "", "0"));
+    await emit({ event_type: "shell_state_changed", attachment_id,
+      shell_state: { ...result.current.state.shell_state!, foreground_process_name: "codex", revision: "1", observed_sequence: "90" } });
+    await emit({ event_type: "hidden_activity", attachment_id, sequence_end: "90", region: "footer",
+      lines: ["old", "Working (1s • esc to interrupt)"] });
+    expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "running" });
+    await emit({ event_type: "hidden_activity", attachment_id, sequence_end: "100", region: "footer", lines: [1, ""] });
+    expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "running" });
+    await emit({ event_type: "renderer_catch_up", attachment_id, event_id: "batch",
+      sequence_start: "0", sequence_end: "120", data_base64: btoa("Ready") });
+    await waitFor(() => expect(observe.mock.lastCall?.[0]).toMatchObject({ activity: null, unread: true }));
+    expect(renderer.resumeSequence()).toBe("120");
+  });
+
+  it("follows a self-identifying Codex signal without shell metadata and skips replay on activation", async () => {
+    const observe = vi.fn<(update: PaneUpdate) => void>();
+    const { result, rerender } = renderHook((hidden) =>
+      useAttachment(renderer, false, observe, undefined, hidden ? "state" : "stream"), { initialProps: true });
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    await emit(checkpoint(attachment_id, "", "0"));
+    const working = "\x1b]7501;app=codex:state=working\x07";
+    await emit(output(attachment_id, 0, working));
+    expect(api.setAttachmentDeliveryMode).toHaveBeenLastCalledWith({ attachment_id, mode: "state", activity_region: "footer" });
+    expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "running" });
+    const lines = ["• Queued follow-up inputs", "? 1 question", "shift+← to answer", "› "];
+    const data = new TextEncoder().encode(lines.join("\r\n"));
+    const sequence_end = String(working.length + data.length);
+    await emit({ event_type: "hidden_activity", attachment_id, sequence_end, region: "footer", lines });
+    await waitFor(() => expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "attention", reason: "question" }));
+
+    const hints = vi.spyOn(renderer.activitySource()!, "takeHints");
+    observe.mockClear();
+    rerender(false);
+    await emit({ event_type: "renderer_catch_up", attachment_id, event_id: "batch",
+      sequence_start: String(working.length), sequence_end, data_base64: encodeBase64(data) });
+    expect(hints).not.toHaveBeenCalled();
+    expect(observe).not.toHaveBeenCalled();
+    await emit(output(attachment_id, Number(sequence_end), "\x1b]7501;app=codex:state=clear\x07"));
+    expect(hints).toHaveBeenCalledOnce();
+    expect(observe.mock.lastCall?.[0].activity).toBeNull();
+    rerender(true);
+    expect(api.setAttachmentDeliveryMode).toHaveBeenLastCalledWith({ attachment_id, mode: "state" });
+  });
+
+  it("routes hidden screen samples to the current app at the matching shell boundary", async () => {
+    const observe = vi.fn<(update: PaneUpdate) => void>();
+    const { result, rerender } = renderHook((hidden) =>
+      useAttachment(renderer, false, observe, undefined, hidden ? "state" : "stream"), { initialProps: true });
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    await emit(checkpoint(attachment_id, "CPU [1%]", "0"));
+    const shell = (foreground_process_name: string, revision: string, observed_sequence: string) =>
+      emit({ event_type: "shell_state_changed", attachment_id,
+        shell_state: { ...result.current.state.shell_state!, foreground_process_name, revision, observed_sequence } });
+    const sample = (sequence_end: string, region: HiddenActivityEvent["region"], lines: string[]) =>
+      emit({ event_type: "hidden_activity", attachment_id, sequence_end, region, lines });
+
+    await shell("cargo", "1", "4");
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledExactlyOnceWith({ attachment_id, mode: "state" });
+    await sample("4", null, []);
+    expect(result.current.state.shell_state?.foreground_process_name).toBe("cargo");
+    expect(api.setAttachmentDeliveryMode).toHaveBeenLastCalledWith({ attachment_id, mode: "state", activity_region: "cursor" });
+    await sample("4", "cursor", ["Building [==>  ] 5/10"]);
+    expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "progress", percent: 50 });
+
+    await shell("htop", "2", "4");
+    expect(api.setAttachmentDeliveryMode).toHaveBeenLastCalledWith({ attachment_id, mode: "state", activity_region: "header" });
+    await sample("4", "header", ["CPU [72%]"]);
+    expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "metric", samples: [72] });
+    await shell("codex", "3", "12");
+    await sample("12", "header", ["CPU [3%]"]);
+    expect(api.setAttachmentDeliveryMode).toHaveBeenLastCalledWith({ attachment_id, mode: "state", activity_region: "footer" });
+    await sample("12", "footer", ["• Queued follow-up inputs", "? 1 question", "shift+← to answer", "› "]);
+    expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "attention", reason: "question" });
+    await sample("10", "footer", ["Working (2s • esc to interrupt)"]);
+    expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "attention", reason: "question" });
+    expect(observe).not.toHaveBeenCalledWith(expect.objectContaining({ unread: true }));
+    expect(renderer.resumeSequence()).toBe("0");
+    rerender(false);
+    expect(api.setAttachmentDeliveryMode).toHaveBeenLastCalledWith({ attachment_id, mode: "stream" });
+    await emit({ event_type: "renderer_catch_up", attachment_id, event_id: "catch",
+      sequence_start: "0", sequence_end: "12", data_base64: btoa("hello world!") });
+    await emit(output(attachment_id, 12, "\x1b]7501;app=codex:state=blocked:kind=permission\x07"));
+    expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "attention", reason: "approval" });
+  });
+
+  it("reports activity and acknowledges a screen delta at its original position only after parsing", async () => {
+    const observe = vi.fn();
+    const { result } = renderHook(() => useAttachment(renderer, false, observe, undefined, "state"));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    await emit(checkpoint(attachment_id, "start", "0"));
+    observe.mockClear();
+    api.acknowledgeAttachmentEvent.mockClear();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const write = renderer.write.bind(renderer);
+    const parser = vi.spyOn(renderer, "write").mockImplementationOnce(async (...args) => {
+      await blocked;
+      await write(...args);
+    });
+    await act(async () => { channels.get(attachment_id)!({ event_type: "screen_delta", attachment_id,
+      event_id: "delta", sequence_start: "0", sequence_end: "150", data_base64: btoa("\r\x1b[2Kprogress 42") }); });
+    expect(parser).toHaveBeenCalledOnce();
+    expect(api.acknowledgeAttachmentEvent).not.toHaveBeenCalled();
+    expect(observe).not.toHaveBeenCalled();
+    await act(async () => { release(); });
+    await waitFor(() => expect(api.acknowledgeAttachmentEvent).toHaveBeenCalledWith({ attachment_id, event_id: "delta" }));
+    expect(renderer.resumeSequence()).toBe("150");
+    expect(line(visibleTerminal().terminal)).toBe("progress 42");
+    expect(observe).toHaveBeenCalledOnce();
+    await emit(output(attachment_id, 150, "?"));
+    expect(renderer.resumeSequence()).toBe("151");
+    expect(line(visibleTerminal().terminal)).toBe("progress 42?");
+  });
+
+  it("returns to streaming on input even with a background mode request still pending", async () => {
+    let finish!: () => void;
+    api.setAttachmentDeliveryMode.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    const { result } = renderHook(() => useAttachment(renderer, false, undefined, undefined, "state"));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledExactlyOnceWith({ attachment_id, mode: "state" });
+    act(() => { result.current.handleInput(new TextEncoder().encode("x")); });
+    expect(api.sendInput).toHaveBeenCalledWith({ attachment_id, data_base64: btoa("x") });
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledOnce();
+    await act(async () => { finish(); });
+    expect(api.setAttachmentDeliveryMode).toHaveBeenLastCalledWith({ attachment_id, mode: "stream" });
+  });
+
   it("keeps Codex attention through split writes and restores the underlying turn after a dialog", async () => {
     const observe = vi.fn<(update: PaneUpdate) => void>();
     const { result } = renderHook(() => useAttachment(renderer, false, observe));
@@ -3472,10 +3669,12 @@ describe("opened session channels", () => {
     await waitFor(() => expect(attachments.states.find((state) => state.session?.session_id === first.session_id)?.phase).toBe("attached"));
     expect(api.openAttachment.mock.lastCall?.[0]).toMatchObject({ session: first.terminal_id, resume_from: "5" });
     expect(visibleTerminal()).toBe(foreground);
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledWith({ attachment_id: "attachment-2", mode: "state" });
     await emit({ event_type: "output", attachment_id: "attachment-2", event_id: "background-resumed", sequence_start: "5", sequence_end: "10", data_base64: btoa(" new output") });
     expect(line(foreground.terminal)).toBe("visible second");
     await act(async () => { await attachments.connect(first); });
     expect(visibleTerminal() === background).toBe(true);
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledWith({ attachment_id: "attachment-2", mode: "stream" });
     expect(line(background.terminal)).toBe("first screen new output");
     expect(background.dispose).not.toHaveBeenCalled();
   });
@@ -3490,14 +3689,18 @@ describe("opened session channels", () => {
     act(() => { void attachments.connect(first); });
     await waitFor(() => expect(attachments.state.phase).toBe("attached"));
     await emit(checkpoint("attachment-0", "first"));
+    expect(api.setAttachmentDeliveryMode).not.toHaveBeenCalled();
     act(() => { void attachments.connect(second); });
     await waitFor(() => expect(attachments.state.session?.session_id).toBe("second"));
     await waitFor(() => expect(attachments.state.phase).toBe("attached"));
     await emit(checkpoint("attachment-1", "second"));
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledExactlyOnceWith({ attachment_id: "attachment-0", mode: "state" });
     await emit({ event_type: "output", attachment_id: "attachment-0", event_id: "background-output", sequence_start: "0", sequence_end: "8", data_base64: btoa(" background") });
     expect(line(visibleTerminal().terminal)).toBe("second");
     await act(async () => { await attachments.connect(first); });
     expect(line(visibleTerminal().terminal)).toBe("first background");
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledWith({ attachment_id: "attachment-0", mode: "stream" });
+    expect(api.setAttachmentDeliveryMode).toHaveBeenCalledWith({ attachment_id: "attachment-1", mode: "state" });
     expect(renderer.resumeSequence()).toBe("8");
     expect(api.openAttachment).toHaveBeenCalledTimes(2);
     expect(api.detachAttachment).not.toHaveBeenCalled();

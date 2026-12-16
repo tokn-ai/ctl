@@ -31,7 +31,7 @@ function state(overrides: Partial<AttachmentViewState> = {}): AttachmentViewStat
       revision: "1",
       observed_sequence: "58006",
     },
-    applied_sequence: "58006",
+    has_applied_content: true,
     reconnect_sequence: null,
     history_gap: false,
     history_loading: false,

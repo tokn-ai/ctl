@@ -159,14 +159,14 @@ pub async fn session_cache(
   .map_err(|error: std::io::Error| CommandErrorDto::new("local_cache_failed", error.to_string()))
 }
 
-pub async fn persist_event(
+pub async fn persist_events(
   identity: CacheIdentity,
-  event: AttachmentEvent,
+  events: Vec<AttachmentEvent>,
   scope: Arc<Mutex<CacheWriteScope>>,
 ) -> CommandResult<()> {
   tokio::task::spawn_blocking(move || {
     let mut scope = scope.lock().unwrap_or_else(PoisonError::into_inner);
-    CacheStore::for_client("desktop")?.apply_from_attachment(&identity, &event, &mut scope)
+    CacheStore::for_client("desktop")?.apply_from_attachment_batch(&identity, &events, &mut scope)
   })
   .await
   .map_err(CommandErrorDto::backend)?

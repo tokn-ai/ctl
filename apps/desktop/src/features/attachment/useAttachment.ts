@@ -468,15 +468,18 @@ export function useAttachment(
     };
   }, [abortManualReconnect, cancelInput, cancelPendingHistory, clearRecoveryTimer, closeChannel]);
 
-  const publishAppliedSequence = useCallback((sequence: string) => {
+  const recordAppliedSequence = useCallback((sequence: string) => {
+    // Every acknowledged frame advances ordering, including in hidden tabs.
+    // Publishing the cursor itself would refresh the whole workbench per frame.
     appliedSequenceRef.current = sequence;
-    setState((current) => ({ ...current, applied_sequence: sequence }));
     const pending = pendingShellStateRef.current;
     if (pending && sequenceAtLeast(sequence, pending.observed_sequence)) {
       pendingShellStateRef.current = null;
-      setState((current) => ({ ...current, shell_state: pending }));
+      setState((current) => ({ ...current, has_applied_content: true, shell_state: pending }));
+    } else if (!stateRef.current.has_applied_content) {
+      setState((current) => ({ ...current, has_applied_content: true }));
     }
-  }, []);
+  }, [setState]);
 
   const publishShellState = useCallback((shellState: ShellStateSummary) => {
     if (sequenceAtLeast(appliedSequenceRef.current, shellState.observed_sequence)) {
@@ -577,7 +580,7 @@ export function useAttachment(
             return;
           }
           observeActivity(event.checkpoint.sequence, false);
-          publishAppliedSequence(event.checkpoint.sequence);
+          recordAppliedSequence(event.checkpoint.sequence);
           if (!view_resize_ref.current && !resizeWithWindowRef.current) resizeCoordinatorRef.current?.setAuthoritative(
             event.checkpoint.terminal_size,
           );
@@ -656,7 +659,7 @@ export function useAttachment(
           if (!isCurrent()) {
             return;
           }
-          publishAppliedSequence(event.sequence_end);
+          recordAppliedSequence(event.sequence_end);
           break;
         }
         case "pty_geometry_changed": {
@@ -835,7 +838,7 @@ export function useAttachment(
       closeChannel,
       loseLease,
       observeActivity,
-      publishAppliedSequence,
+      recordAppliedSequence,
       publishShellState,
       queueResize,
       renderer,
@@ -903,7 +906,7 @@ export function useAttachment(
       appliedSequenceRef.current = resumeFrom;
       setState((current) => ({
         ...current,
-        applied_sequence: resumeFrom,
+        has_applied_content: resumeFrom !== null,
         reconnect_sequence: resumeFrom,
       }));
       const previous_attachment_id = activeAttachmentRef.current;
@@ -994,7 +997,7 @@ export function useAttachment(
           requestedResume = null;
           resumeFrom = null;
           appliedSequenceRef.current = null;
-          setState((current) => ({ ...current, session: openingSession, applied_sequence: null, reconnect_sequence: null }));
+          setState((current) => ({ ...current, session: openingSession, has_applied_content: false, reconnect_sequence: null }));
         }
         if (resumeFrom === null) {
           // A fresh checkpoint resets parser state and geometry itself. Keep
@@ -1636,7 +1639,7 @@ export function useAttachment(
 
   return {
     state: visible_state,
-    has_cached_content: state.applied_sequence !== null || renderer?.hasContent?.() === true,
+    has_cached_content: state.has_applied_content || renderer?.hasContent?.() === true,
     connection_attempt: connection_attempt.current,
     connect,
     reconnect,

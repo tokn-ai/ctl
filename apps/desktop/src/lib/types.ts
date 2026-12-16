@@ -1296,7 +1296,8 @@ export interface AttachmentViewState {
   input_lease: LeaseStatus;
   layout_lease: LeaseStatus;
   shell_state: ShellStateSummary | null;
-  applied_sequence: Sequence | null;
+  /** A checkpoint or output has been applied, including a checkpoint at sequence zero. */
+  has_applied_content: boolean;
   reconnect_sequence: Sequence | null;
   /** Local feedback for an explicit input control request on this attachment. */
   input_lease_request?: { status: "pending"; acquire: boolean } | { status: "denied" };

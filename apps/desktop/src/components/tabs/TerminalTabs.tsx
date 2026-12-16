@@ -107,7 +107,7 @@ function WorkspaceTab({
   const tooltip = shortcut ? t("tabs.switcher_shortcut", { title: hint, shortcut: shortcut.label }) : hint;
   const shortcuts = [shortcut?.aria, on_actions && "Shift+F10", reorderable && "Shift+ArrowLeft Shift+ArrowRight"];
   const pin_status = pinned ? t("tabs.pinned") : null;
-  const { label: output_status, cpu, marker } = useTabIndicator(closing ? undefined : tab_key, unseen_output);
+  const { label: output_status, metric, marker } = useTabIndicator(closing ? undefined : tab_key, unseen_output);
   const status_label = closing ? t("tabs.closing") : tab_status;
   const show_status = closing || attachment_status !== "live" || !directory;
   const show_folder = !closing && directory && (attachment_status === "live" || attachment_status === "saved" ||
@@ -157,7 +157,7 @@ function WorkspaceTab({
         } : undefined}
       >
         <span className="terminal-tab-symbol">
-          {shell_icon && cpu ? cpu : icon}
+          {shell_icon && metric ? metric : icon}
           {shortcut?.hint && <span className="terminal-tab-shortcut" aria-hidden="true">{shortcut.hint}</span>}
         </span>
         <span className="terminal-tab-copy">

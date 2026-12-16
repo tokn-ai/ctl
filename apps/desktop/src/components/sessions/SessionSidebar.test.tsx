@@ -1017,9 +1017,9 @@ describe("SessionSidebar", () => {
     const key = sessionKey(session);
     const other = sessionKey(remote);
     const task_key = "task:local:task-1";
-    store.update(key, pane, { kind: "htop", samples: [12.5, 40] });
-    store.update(other, pane, { kind: "cargo", percent: 75 });
-    store.update(task_key, pane, { kind: "codex" });
+    store.update(key, pane, { extension_id: "htop", name: "htop", kind: "metric", metric: "CPU", samples: [12.5, 40] });
+    store.update(other, pane, { extension_id: "cargo", name: "Cargo", kind: "progress", percent: 75 });
+    store.update(task_key, pane, { extension_id: "codex", name: "Codex", kind: "running" });
     const view = renderHostConnection(undefined, {
       sessions: [session, remote], interactiveTasks: [interactiveTask()],
       openTabKeys: new Set([key, other, task_key]), pinned_tab_keys: new Set([other]),
@@ -1027,11 +1027,11 @@ describe("SessionSidebar", () => {
     const local = screen.getByRole("button", { name: "Shell — first" });
     const build = screen.getByRole("button", { name: "Shell — Compile" });
     const task = screen.getByRole("button", { name: "Dev server — interactive task" });
-    expect(local.querySelector('[data-tab-activity="htop"] polyline')).toBeTruthy();
-    expect(local.getAttribute("aria-description")).toContain("htop CPU usage 40%");
-    expect(build.querySelector('.session-tab-markers [data-tab-activity="cargo"]')?.getAttribute("data-percent")).toBe("75");
+    expect(local.querySelector('[data-tab-activity="metric"] polyline')).toBeTruthy();
+    expect(local.getAttribute("aria-description")).toContain("htop CPU 40%");
+    expect(build.querySelector('.session-tab-markers [data-tab-activity="progress"]')?.getAttribute("data-percent")).toBe("75");
     expect(build.querySelector(".session-pin")).toBeTruthy();
-    expect(build.title).toContain("Cargo build 75%");
+    expect(build.title).toContain("Cargo progress 75%");
     expect(task.querySelector(".task-state-icon")).toBeTruthy();
     expect(task.getAttribute("aria-description")).toContain("Codex working");
     expect(document.querySelector(".session-unseen")).toBeNull();
@@ -1046,8 +1046,9 @@ describe("SessionSidebar", () => {
     const store = new TabActivityStore();
     const key = sessionKey(session);
     const task_key = "task:local:task-1";
-    store.update(key, Symbol(), { kind: "attention", reason: "question" });
-    store.update(task_key, Symbol(), { kind: "attention", reason: "approval" });
+    const prompt = { extension_id: "codex", name: "Codex", kind: "attention" } as const;
+    store.update(key, Symbol(), { ...prompt, reason: "question" });
+    store.update(task_key, Symbol(), { ...prompt, reason: "approval" });
     const view = renderHostConnection(undefined, {
       sessions: [session], interactiveTasks: [interactiveTask()], selectedSessionKey: key,
       openTabKeys: new Set([key, task_key]), pinned_tab_keys: new Set([key]),

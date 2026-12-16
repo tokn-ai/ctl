@@ -1,0 +1,7 @@
+{
+  "id": "cargo",
+  "name": "Cargo",
+  "match": { "processes": ["cargo"] },
+  "osc": [{ "code": 9, "prefix": "4;", "batch_prefix": "4;1;" }],
+  "screen": { "region": "cursor", "interval_ms": 150, "changes_only": true }
+}

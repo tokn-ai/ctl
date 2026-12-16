@@ -5,7 +5,7 @@ import "./TabActivityIndicator.css";
 
 interface TabIndicator {
   label?: string;
-  cpu?: ReactElement;
+  metric?: ReactElement;
   marker?: ReactElement;
 }
 
@@ -15,7 +15,7 @@ const attention_paths = {
   other: "M6 1.5V7M6 10.5v.01",
 };
 
-/** Subscribe at the row or tab so a CPU sample doesn't rerender the whole list. */
+/** Subscribe at the row or tab so a metric sample doesn't rerender the whole list. */
 export function useTabIndicator(tab_key: string | undefined, unseen?: boolean): TabIndicator {
   const activity = useTabActivity(tab_key);
   const { t } = useLocale();
@@ -23,17 +23,18 @@ export function useTabIndicator(tab_key: string | undefined, unseen?: boolean): 
   const label = (status: string) => unread ? `${status} · ${unread}` : status;
   if (!activity) return { label: unread };
 
-  if (activity.kind === "htop") {
-    const { samples } = activity;
+  const { name } = activity;
+  if (activity.kind === "metric") {
+    const { metric, samples } = activity;
     const latest = samples[samples.length - 1];
     if (latest === undefined) return { label: unread };
     const series = samples.length === 1 ? [latest, latest] : samples;
     const points = series.map((value, index) =>
       `${1 + index * 14 / (series.length - 1)},${14 - value * 0.12}`).join(" ");
     return {
-      label: label(t("tabs.htop_cpu", { percent: Math.round(latest * 10) / 10 })),
-      cpu: (
-        <svg className="tab-cpu" data-tab-activity="htop" data-percent={latest} aria-hidden="true"
+      label: label(t("tabs.activity_metric", { name, metric, percent: Math.round(latest * 10) / 10 })),
+      metric: (
+        <svg className="tab-metric" data-tab-activity={activity.kind} data-percent={latest} aria-hidden="true"
           viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5">
           <polyline points={points} strokeLinecap="round" strokeLinejoin="round" />
         </svg>
@@ -44,9 +45,9 @@ export function useTabIndicator(tab_key: string | undefined, unseen?: boolean): 
   if (activity.kind === "attention") {
     const { reason } = activity;
     return {
-      label: label(t(`tabs.codex_attention_${reason}`)),
+      label: label(t(`tabs.activity_attention_${reason}`, { name })),
       marker: (
-        <svg className="tab-marker tab-attention" data-tab-activity="attention" data-reason={reason}
+        <svg className="tab-marker tab-attention" data-tab-activity={activity.kind} data-reason={reason}
           aria-hidden="true" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor"
           strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
           <path d={attention_paths[reason]} />
@@ -56,10 +57,10 @@ export function useTabIndicator(tab_key: string | undefined, unseen?: boolean): 
     };
   }
 
-  const percent = activity.kind === "cargo" ? activity.percent : null;
+  const percent = activity.kind === "progress" ? activity.percent : null;
   return {
-    label: label(activity.kind === "codex" ? t("tabs.codex_working")
-      : percent === null ? t("tabs.cargo_building") : t("tabs.cargo_progress", { percent })),
+    label: label(percent === null ? t("tabs.activity_running", { name })
+      : t("tabs.activity_progress", { name, percent })),
     marker: (
       <svg className="tab-marker tab-progress" data-tab-activity={activity.kind} data-percent={percent ?? undefined}
         aria-hidden="true" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.75">

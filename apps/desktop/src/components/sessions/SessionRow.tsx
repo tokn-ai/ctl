@@ -99,7 +99,7 @@ export function SessionRow({
   const row_button = useSessionRowFocus();
   const menu_label = t("sidebar.session_actions", { name: session.name });
   const busy = closing || disconnecting;
-  const { label: output_hint, cpu, marker } = useTabIndicator(tab_open && !busy ? session_key : undefined, unseen_output);
+  const { label: output_hint, metric, marker } = useTabIndicator(tab_open && !busy ? session_key : undefined, unseen_output);
   const menu = useActionMenu(busy);
   const ended = sessionHasEnded(session);
   const { full_title, show_name, activity, directory } = sidebarTitle(session, shell_state, locale);
@@ -235,7 +235,7 @@ export function SessionRow({
         title={[show_name && session.name, full_title, output_hint, busy ? status : tab_status, pin_status, close_hint].filter(Boolean).join("\n")}
       >
         <span aria-label={status} title={details_title}>
-          {cpu && layout?.kind !== "split" ? cpu :
+          {metric && layout?.kind !== "split" ? metric :
             <SessionIcon shell_type={shell_state?.shell_type} layout={layout} class_name="session-icon" />}
         </span>
         <span className="session-copy">

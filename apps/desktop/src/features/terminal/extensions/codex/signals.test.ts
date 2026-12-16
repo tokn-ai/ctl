@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { codexActivity, codexProgramStatus } from "./codexActivity";
+import { codexActivity, codexProgramStatus } from "./signals";
 
 describe("Codex OSC 7501", () => {
   it.each(["idle", "working", "done", "error"])("recognizes the root %s state", (state) => {

@@ -7,7 +7,7 @@
 
 Keep one authoritative PTY journal on the daemon and move the desktop
 toward one Rust terminal model per attached pane. Lower the cost of hidden
-tabs first. Keep xterm rendering and acknowledging output during migration.
+tabs first. Keep xterm for interactive rendering and safe resume during migration.
 
 ## Motivation
 
@@ -18,7 +18,7 @@ that history, shell state, a bell or a request for input.
 
 ## Design
 
-### First stage implemented here
+### Daemon delivery
 
 The daemon keeps parsing all PTY bytes. Each viewer selects how it wants
 live output delivered. The default stream preserves all bytes. Hidden desktop
@@ -29,11 +29,20 @@ It uses raw bytes for uncertain updates and changes to scrollback.
 Existing checkpoint recovery, paged history, history
 hashes and incremental transfers remain independent of that choice.
 
-The Rust client validates each range and sends the renderer an atomic write.
-The renderer acknowledges the original end after parsing. A background
+The Rust client validates each range as an atomic write. A background
 history transfer can replay the same write against its checkpoint. Statistics
 count the actual bytes on the wire. The daemon reuses a scrollback size sample
 across proven overwrites and the desktop samples local history on demand.
+
+### Desktop presentation
+
+The desktop tracks a bounded AVT grid alongside xterm. Rust acknowledges
+eligible hidden writes after applying them, samples activity rows for the
+extension workers and retains the delivered bytes for xterm. On reveal or
+at a replay boundary, xterm catches up in order. Its local acknowledgement
+does not repeat the daemon acknowledgement. Unsupported writes still use
+the live renderer. See [render progress and reconnect](../architecture.md#gui-render-progress-and-reconnect)
+for the separate delivery and resume positions.
 
 ### Subsequent stages
 
@@ -75,8 +84,8 @@ delivery defaults, and the renderer implementation in place.
 
 ## Unresolved questions
 
-Which native model compatibility checks must pass before the client can
-acknowledge a hidden pane without waiting for xterm? How should viewport
+Which compatibility checks would let the native model own resume without
+retaining xterm replay bytes? How should viewport
 revisions survive reflow and a simultaneous scrollback fetch?
 
 ## Detailed specifications
@@ -85,11 +94,14 @@ See [wire format](../ctmux-protocol.md#background-screen-updates-in-1427),
 [renderer progress](../architecture.md#gui-render-progress-and-reconnect)
 and [traffic counters](../ctmux-local-control.md#data-frame-statistics-114).
 
-Run both comparisons from the repository root on a Unix host.
+Run the daemon comparisons and desktop regression tests from the repository
+root on a Unix host.
 
 ```sh
 cargo test -p ctmuxd --lib repeated_paint_wire_cost -- --nocapture
 cargo test -p ctmuxd --test traffic measure_background_delivery -- --ignored --nocapture
+cargo test -p ctmux-app --lib state::hidden_tests
+cargo test -p ctmux-app --lib state::projection
 ```
 
 The first fixes frame boundaries for 120 two-row redraws. The second
@@ -97,5 +109,6 @@ runs a disposable PTY for each mode, interleaving numeric progress with
 styled, scrolling lines. It checks the raw offset, final screen and history
 hash, and compares the counted delta frames against daemon statistics.
 It reports only live output and delta frames, including their headers.
-Timing and frame counts depend on the host. Measure CPU and input latency
-separately on the desktop before changing renderer ownership.
+Timing and frame counts depend on the host. The desktop tests cover replay,
+detach, disconnect, terminal controls, sampling and invalid baselines.
+Measure CPU and input latency separately before moving resume to Rust.

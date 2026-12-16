@@ -629,8 +629,9 @@ another candidate has just bound.
 
 Each attachment actor in a window sends events through a Tauri channel.
 Each presentation event has an opaque event ID. Each actor allows only one
-unacknowledged checkpoint, output, screen delta or geometry event across the WebView bridge.
-The frontend acknowledges output only after xterm's asynchronous write callback
+unacknowledged checkpoint, output, screen delta, catch-up or geometry event
+across the WebView bridge. The frontend acknowledges output and catch-up
+only after xterm's asynchronous write callback
 and acknowledges checkpoints only after recreating a clean renderer and
 feeding the normalized history and both checkpoint byte fields. This keeps the
 bridge bounded without tying attachment heartbeats to webview rendering speed.
@@ -642,9 +643,8 @@ receiving output in the background. Closing a tab releases only its channels.
 
 With [ctmux 1.4.27 or newer](ctmux-protocol.md#background-screen-updates-in-1427)
 the desktop requests state delivery for background tabs, including their
-split panes. Selection or input requests normal streaming. Both modes feed
-the same xterm renderer during migration. A screen delta is one indivisible
-write for the renderer and the local history replay queue, with a raw end
+split panes. Selection or input requests normal streaming. A screen delta
+is one indivisible write for the renderer and the local history replay queue, with a raw end
 offset independent of the number of replacement bytes. The cache can replay
 the write when older history arrives and must reject a baseline inside it.
 With [1.4.28](ctmux-protocol.md#styled-screen-updates-in-1428) the daemon
@@ -654,6 +654,21 @@ changed runs outside the terminal lock. It keeps the full raw journal.
 A heartbeat can reuse the previous
 scrollback byte count across proven row overwrites. The desktop only samples
 xterm history for the session shown in the open statistics panel.
+
+The desktop also tracks a visible AVT grid from a compatible checkpoint
+through foreground and background writes. It holds up to 65,536 cells and
+no scrollback. For eligible hidden updates Rust applies and acknowledges
+each complete range. The cache still receives the ordered stream. Isolated
+activity workers receive sampled rows from the requested region through
+`hidden_activity`. These samples can reuse rows from the preceding sample
+in the batch and require no renderer acknowledgement.
+
+Rust retains the delivered bytes, including compact paints, for xterm.
+It sends a `renderer_catch_up` batch on reveal, when the batch reaches
+64 KiB (including the entire last frame), or before forwarding an event
+that needs an up-to-date renderer. Bells, queries, unsupported writes and
+uncertain baselines use the live renderer. A catch-up acknowledgement
+releases the local bridge slot without granting daemon credit a second time.
 
 **New Tab in Current Folder** creates and attaches an auto-named persistent
 session without reloading the WebView. The command uses the working directory
@@ -915,31 +930,29 @@ state was restored.
 
 ### GUI render progress and reconnect
 
-The GUI has an acknowledgement boundary between its Rust transport/controller
-and the asynchronous webview terminal emulator. It tracks two different
-positions for each attachment:
+Each attachment can have three different positions in the raw PTY stream.
 
-- `received_next_sequence`: the end of validated output accepted from the
-  transport;
-- `applied_next_sequence`: the end of output whose effects the renderer has
-  completed, after the renderer's write callback or equivalent completion
-  signal.
+- The received position tracks the end of validated transport output.
+- The controller grants delivery credit through the last complete range
+  applied by xterm or, for eligible hidden writes, by Rust.
+- The retained xterm position advances after its asynchronous write callback.
+  A fresh renderer reaches `checkpoint.sequence` only after accepting the
+  checkpoint's `payload` and `input_prefix`.
 
-Only `applied_next_sequence` is eligible for the next `attach_session`
-`resume_from` value. Receiving an event in the webview, placing it in a queue,
-or starting an asynchronous terminal write is not enough. A checkpoint becomes
-applied only after the fresh renderer has accepted its `payload` and
-`input_prefix`; its applied position is then exactly `checkpoint.sequence`.
-The controller sends that progress to `ctmuxd` as coalesced
+The controller sends delivery progress to `ctmuxd` as coalesced
 `presentation_applied` delivery credit. The daemon stops sending presentation
 events at the negotiated byte/event window instead of closing the transport.
 Heartbeats and control messages remain live while output is paused.
 
-Delivery progress and safe resume state remain distinct. An incompatible
-checkpoint may be acknowledged to replenish the daemon's window while the
-client keeps its safe resume cursor absent. On reconnect, a GUI uses its local
-safe sequence only when it retained a compatible renderer; otherwise it omits
-`resume_from` and begins from a checkpoint/history replacement.
+An incompatible checkpoint can replenish the daemon's window while leaving
+the safe resume cursor absent.
+
+On disconnect the bridge drains deferred writes before publishing a resume
+cursor to a live renderer. Reconnect can use `resume_from` only when the safe
+controller position matches the retained, compatible renderer. If either
+position is unavailable or they disagree, the client requests a checkpoint
+and history. Explicit detach closes the channel and discards the pending
+renderer replay.
 
 If a presenter observes a geometry transition but cannot adopt its PTY grid,
 it must acknowledge that incompatibility locally rather than treating the

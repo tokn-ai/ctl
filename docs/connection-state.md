@@ -42,9 +42,10 @@ manually paused sessions and forwards.
 Reachability checks use direct routes or existing VPN and unauthenticated SOCKS5
 routes. They never start a VPN, authenticate to an SSH gateway, request proxy
 credentials, or fall back to a direct connection when a route cannot be used.
-An inactive VPN and unsupported routes are reported as not checked, rather than
-evidence that the remote SSH service is down. SSH configuration is read without
-executing custom commands; unsupported routing or dynamic configuration also
+An inactive VPN and unsupported routes are reported as not checked. A missing
+VPN in incomplete inventory, an ambiguous runtime, or an unverified connection
+also prevents use of a cached endpoint. SSH configuration is read without
+executing custom commands. Unsupported routing or dynamic configuration also
 leaves reachability unverified.
 Static configuration inspection currently supports standard OpenSSH locations
 on macOS and Linux. Other platforms report the probe as not checked.
@@ -64,6 +65,15 @@ its error card and marks the retained notification as resolved.
 Unavailable Tailscale routes use the compact label Tailscale unavailable, with
 the full reason in the tooltip or connection details. An unavailable preferred
 route does not hide SSH availability observed through another method.
+
+Desktop startup loads saved tabs and forwards without waiting for optional
+Tailscale discovery. A target that depends on an unresolved device, directly or
+through a linked SSH hop, waits for the first accepted lookup. The app expands
+the original route with those devices and compares it with the current route.
+Only matching endpoints, methods and remote identities can resume. An attached
+tab also needs a verified live SSH connection. A saved enabled forward uses its
+normal restoration policy. Manual disconnect, removal or a changed route cancels
+pending work. A later refresh cannot replay a discarded startup request.
 
 ## Terminal attachments
 

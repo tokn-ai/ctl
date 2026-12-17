@@ -408,8 +408,11 @@ terminal and have no `--yes` bypass. They retain private key files, hosts, VPN p
 connections, and never-save preferences. These commands manage the local macOS
 Keychain, so omit `--host`, `--destination`, `--method`, and `--remote-platform`.
 
-`vpn create` opens a questionnaire and saves an OpenConnect or Tailscale profile
-without starting a daemon or container. Password input is masked. `vpn list`
+`vpn create` saves an OpenConnect, OpenVPN or Tailscale profile offline.
+For OpenVPN it checks a self-contained `.ovpn` file before prompting for any
+separate credentials. Password input is masked. Run
+`ctl skill ctl-vpn --file references/setup.md` for setup on the machine
+that runs the VPN. `vpn list`
 combines saved profiles from `~/.tokn/ctl/vpns.json` (or
 `CTL_VPNS_PATH`) with runtime connections and their current SOCKS5 endpoints. It
 never starts a daemon. Saved profiles stay visible as disconnected when inventory
@@ -428,9 +431,10 @@ remain unavailable because shared-container inventory cannot be verified.
 Use `vpn remove NAME_OR_ID` to delete a saved profile. Omitting its selector
 opens a profile picker. Removal always requires interactive confirmation,
 defaulting to No, and retains Tailscale identity volumes. There is no `--yes`
-bypass. After confirmation it requires complete runtime inventory and a stopped
-VPN; stop it and wait for container exit first. Remove never starts a daemon or
-stops a VPN automatically.
+bypass. Stop any unneeded remote instances on their gateways first. Remove
+or replace references in all saved host methods, including alternate routes.
+Deletion requires readable host settings, complete local inventory and a
+stopped local VPN. Remove never starts a daemon or stops a VPN automatically.
 
 The bundled skills and references are available without a daemon, connection,
 or source checkout.

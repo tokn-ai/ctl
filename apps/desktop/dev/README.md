@@ -29,7 +29,7 @@ window.dispatchEvent(new CustomEvent("ctmux-preview:append-find-output", { detai
 ```
 
 The VPN preview uses sample connections and simulated status; it never starts a container
-or saves credentials to disk. Add `&vpn=connected` for a saved connection or
+or saves credentials to disk. Use `?view=vpn&vpn=overview` to compare a connected profile, a shared VPN, an idle OpenVPN profile and a pending Tailscale sign-in. Add `&vpn=connected` for a saved connection or
 `&vpn=external` for a CLI connection, including when previewing another sidebar
 view to check the VPN activity indicator. Use `&vpn=tailscale-sign-in` for browser
 sign-in pending, `&vpn=tailscale-connected` for an authenticated tailnet, or

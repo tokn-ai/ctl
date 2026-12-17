@@ -31,7 +31,7 @@ are rejected for `skill`; it always reads the local binary's bundled documents.
 | Create, attach, inspect, split, or terminate persistent terminals | [ctl-session](../ctl-session/SKILL.md), `ctl skill ctl-session` |
 | Manage named background/interactive processes or save reusable recipes | [ctl-task](../ctl-task/SKILL.md), `ctl skill ctl-task` |
 | Expose a remote TCP service on local loopback | [ctl-port](../ctl-port/SKILL.md), `ctl skill ctl-port` |
-| Manage OpenConnect or Tailscale containers locally or over SSH | [ctl-vpn](../ctl-vpn/SKILL.md), `ctl skill ctl-vpn` |
+| Manage OpenConnect, OpenVPN and Tailscale containers locally or over SSH | [ctl-vpn](../ctl-vpn/SKILL.md), `ctl skill ctl-vpn` |
 
 ## Target and command discovery
 

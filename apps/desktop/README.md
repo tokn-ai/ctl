@@ -584,8 +584,10 @@ With no tabs open, choose a host first. Escape returns to the pane, tab,
 or button that opened the chooser without starting a shell.
 
 During tab switches, New Tab waits for the selected pane. The new tab opens
-immediately after its source, including when task tabs follow it. The
-workspace saves this order. If you switch tabs while the shell starts,
+immediately after its source, keeping pinned tabs together at the start.
+The sidebar places the new session directly below its source on the same
+host, even if you rearranged the rows. Both orders survive a restart.
+If you switch tabs while the shell starts,
 the new tab opens in the background. If you close its source, it opens
 at the end of the strip. Select the new tab to attach to the shell.
 For a shell started with a full path, the sidebar and saved tab show

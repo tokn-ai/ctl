@@ -2,7 +2,7 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import { useId, useMemo, useRef, useState, type Ref } from "react";
 import { TaskSessionRow } from "./TaskSessionRow";
 import { buildSidebarSessions, sidebarTaskKey } from "../../features/sessions/sidebarSessions";
-import { orderedSidebarGroups, useSidebarOrder } from "../../features/sessions/sidebarOrder";
+import { orderedSidebarGroups, type useSidebarOrder } from "../../features/sessions/sidebarOrder";
 import { useSidebarReorder } from "./useSidebarReorder";
 import { readCollapsedHosts, rememberHostDisclosure, withHostDisclosure } from "../../features/sessions/collapsedHosts";
 import { labelOffsets } from "../../features/tabs/sharedPrefixes";
@@ -38,6 +38,7 @@ import {
 const compact_key = "ctmux.desktop.compact_sessions";
 
 interface SessionSidebarProps {
+  ordering: Pick<ReturnType<typeof useSidebarOrder>, "order" | "move">;
   list_ref?: Ref<SessionListHandle>;
   targets: readonly ConnectionTarget[];
   hosts?: readonly WorkspaceHost[];
@@ -89,6 +90,7 @@ interface SessionSidebarProps {
 }
 
 export function SessionSidebar({
+  ordering: { order, move },
   list_ref,
   targets,
   hosts = [],
@@ -143,7 +145,6 @@ export function SessionSidebar({
   const groupId = useId();
   const active_row = useRef<HTMLDivElement>(null);
   const [collapsedHosts, setCollapsedHosts] = useState(readCollapsedHosts);
-  const { order, move } = useSidebarOrder();
   const [filteredCollapsed, setFilteredCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [query, setQuery] = useState("");
   const [compact, setCompact] = useState(() => readPreference(compact_key) === "true");

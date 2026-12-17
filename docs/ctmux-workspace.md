@@ -302,8 +302,10 @@ one position. **Move up** and **Move down** are also in the row menu.
 These changes leave open tabs, task order and remote sessions untouched.
 
 The desktop remembers the order on this device using stable host and session
-IDs. New entries follow the ones you arranged. Hosts without a stable ID and
-their sessions keep their order only in the current window.
+IDs. When you open a new tab from a session, the new session appears directly
+below its source on the same host. Other new entries follow the ones you
+arranged. Hosts without a stable ID and their sessions keep their order only
+in the current window.
 
 ## Lifecycle
 

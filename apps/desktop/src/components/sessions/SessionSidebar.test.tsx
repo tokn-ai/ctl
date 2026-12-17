@@ -12,13 +12,14 @@ import type {
   ShellStateSummary,
 } from "../../lib/types";
 import { sessionKey, targetKey } from "../../features/targets/targets";
+import { useSidebarOrder } from "../../features/sessions/sidebarOrder";
 import { TabActivityContext, TabActivityStore } from "../../features/terminal/TabActivityContext";
 import { hostFromTarget } from "../../features/workspace/workspaceModel";
 import { hostColor } from "../../features/workspace/hostColor";
 import { TAILSCALE_UNAVAILABLE } from "../../features/workspace/tailscaleProjection";
 import { errorDetails } from "../../lib/errors";
 import { initialAttachmentState } from "../../features/attachment/attachmentState";
-import { SessionSidebar } from "./SessionSidebar";
+import { SessionSidebar as OrderedSidebar } from "./SessionSidebar";
 
 const session: SessionSummary = {
   target: { kind: "local" },
@@ -66,7 +67,12 @@ const remoteHost: ConnectionTarget = {
 
 const collapsed_hosts_key = "ctmux.desktop.collapsed_hosts";
 
-type SidebarProps = Parameters<typeof SessionSidebar>[0];
+type SidebarProps = Omit<Parameters<typeof OrderedSidebar>[0], "ordering">;
+
+function SessionSidebar(props: SidebarProps) {
+  const ordering = useSidebarOrder();
+  return <OrderedSidebar {...props} ordering={ordering} />;
+}
 
 function renderHostConnection(
   connection?: HostConnectionStatus,

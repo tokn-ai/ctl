@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { readPreference, savePreference } from "../../lib/displayPreferences";
-import { targetKey } from "../targets/targets";
+import type { SessionSummary } from "../../lib/types";
+import { sessionKey, targetKey } from "../targets/targets";
 import { isStableHostKey } from "./collapsedHosts";
 import type { SidebarGroup } from "./sidebarSessions";
 
@@ -79,5 +80,24 @@ export function useSidebarOrder() {
     });
   }, []);
 
-  return { order, move };
+  const insertAfter = useCallback((
+    sessions: readonly SessionSummary[], created: SessionSummary, source_key: string,
+  ) => {
+    const host = targetKey(created.target);
+    const siblings = sessions.filter((session) => targetKey(session.target) === host);
+    const source = siblings.find((session) => sessionKey(session) === source_key);
+    if (!source || source.session_id === created.session_id) return;
+
+    setOrder((current) => {
+      // Keep unavailable rows in their saved order, then include unplaced siblings in workspace order.
+      const ids = new Set(current[host]);
+      for (const sibling of siblings) ids.add(sibling.session_id);
+      ids.delete(created.session_id);
+      const next = [...ids];
+      next.splice(next.indexOf(source.session_id) + 1, 0, created.session_id);
+      return { ...current, [host]: next };
+    });
+  }, []);
+
+  return { order, move, insertAfter };
 }

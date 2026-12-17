@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionTarget } from "../../lib/types";
-import { LOCAL_TARGET, targetKey } from "../targets/targets";
+import { LOCAL_TARGET, sessionKey, targetKey } from "../targets/targets";
 import { orderedSidebarGroups, useSidebarOrder } from "./sidebarOrder";
 
 const preference = "ctmux.desktop.sidebar_order";
@@ -54,6 +54,31 @@ describe("sidebar order", () => {
       ["host:test"], ["local", "one", "two"], ["host:build", "two", "one", "new"], ["host:extra"],
     ]);
     expect(renamed.sessions.map((session) => session.session_id)).toEqual(["new", "one", "two"]);
+  });
+
+  it("inserts beside the source on its host while keeping hidden and newly discovered siblings", () => {
+    localStorage.setItem(preference, JSON.stringify({ "host:build": ["two", "offline"] }));
+    const { result, unmount } = renderHook(useSidebarOrder);
+    const updated = group(remote.target, "new", "one", "two", "three");
+    const sessions = [...local.sessions, ...updated.sessions];
+    act(() => result.current.insertAfter(sessions, updated.sessions[0], sessionKey(remote.sessions[1])));
+    expect(rows(result.current.order, [local, updated])).toEqual([
+      ["local", "one", "two"], ["host:build", "two", "new", "one", "three"],
+    ]);
+    unmount();
+    const restored = renderHook(useSidebarOrder).result.current.order;
+    expect(restored).toEqual({ "host:build": ["two", "new", "offline", "one", "three"] });
+  });
+
+  it("ignores a missing source or a matching session ID on another host", () => {
+    const { result } = renderHook(useSidebarOrder);
+    const created = group(remote.target, "new").sessions[0];
+    const sessions = [...local.sessions, ...remote.sessions, created];
+    act(() => {
+      result.current.insertAfter(sessions, created, sessionKey(local.sessions[0]));
+      result.current.insertAfter(sessions, created, sessionKey({ target: remote.target, session_id: "gone" }));
+    });
+    expect(localStorage.getItem(preference)).toBeNull();
   });
 
   it("does not drop hidden siblings when moving two visible ones", () => {

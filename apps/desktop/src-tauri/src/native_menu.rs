@@ -11,6 +11,8 @@ use crate::command_menu::NativeMenuLabels;
 
 const NATIVE_COMMAND_EVENT: &str = "ctmux://command";
 const COMMAND_MENU_ID: &str = "ctmux.commands";
+const QUIT_MENU_ID: &str = "ctmux.quit";
+const QUIT_REQUESTED_EVENT: &str = "ctmux://quit-requested";
 
 type LabelGetter = fn(&NativeMenuLabels) -> &str;
 
@@ -45,7 +47,7 @@ struct ApplicationMenu {
   services: PredefinedMenuItem<tauri::Wry>,
   hide: PredefinedMenuItem<tauri::Wry>,
   hide_others: PredefinedMenuItem<tauri::Wry>,
-  quit: PredefinedMenuItem<tauri::Wry>,
+  quit: MenuItem<tauri::Wry>,
 }
 
 fn build_application_menu(app_handle: &AppHandle) -> tauri::Result<ApplicationMenu> {
@@ -59,7 +61,8 @@ fn build_application_menu(app_handle: &AppHandle) -> tauri::Result<ApplicationMe
   let services = PredefinedMenuItem::services(app_handle, None)?;
   let hide = PredefinedMenuItem::hide(app_handle, None)?;
   let hide_others = PredefinedMenuItem::hide_others(app_handle, None)?;
-  let quit = PredefinedMenuItem::quit(app_handle, None)?;
+  // AppKit's predefined terminate: action can bypass the workspace save.
+  let quit = MenuItem::with_id(app_handle, QUIT_MENU_ID, "Quit ctmux", true, Some("Cmd+Q"))?;
   let submenu = Submenu::with_items(
     app_handle,
     app_handle.package_info().name.clone(),
@@ -151,7 +154,7 @@ pub fn build(app_handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         MenuItemKind::Predefined(application.hide_others),
         |labels| &labels.hide_others,
       ),
-      (MenuItemKind::Predefined(application.quit), |labels| {
+      (MenuItemKind::MenuItem(application.quit), |labels| {
         &labels.quit
       }),
       (MenuItemKind::Predefined(undo), |labels| &labels.undo),
@@ -178,14 +181,18 @@ pub fn build(app_handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 pub fn handle(app_handle: &AppHandle, event: &tauri::menu::MenuEvent) {
-  let Some(command_id) = frontend_command(event.id()) else {
-    return;
-  };
   // Native menu accelerators bypass the webview's KeyboardEvent.repeat guard.
   // Check AppKit on the event-loop thread before emitting the command to JS.
   if current_event_is_key_repeat() {
     return;
   }
+  if event.id().as_ref() == QUIT_MENU_ID {
+    request_quit(app_handle);
+    return;
+  }
+  let Some(command_id) = frontend_command(event.id()) else {
+    return;
+  };
   let target = app_handle
     .webview_windows()
     .into_values()
@@ -199,6 +206,24 @@ pub fn handle(app_handle: &AppHandle, event: &tauri::menu::MenuEvent) {
       return;
     }
     let _ignored = window.emit(NATIVE_COMMAND_EVENT, command_id);
+  }
+}
+
+fn request_quit(app: &AppHandle) {
+  let windows = app.webview_windows();
+  let Some(main) = windows.get("main") else {
+    // Only read-only previews remain. There is no workspace left to save.
+    app.exit(0);
+    return;
+  };
+  if windows.len() == 1 {
+    // Closing the last window quits the app. This also works before the
+    // workspace has loaded, when no frontend close listener exists yet.
+    let _ignored = main.close();
+  } else {
+    // A regular window close leaves previews open. Wait for the workspace
+    // to approve an application-wide quit, even when a preview has focus.
+    let _ignored = app.emit_to("main", QUIT_REQUESTED_EVENT, ());
   }
 }
 

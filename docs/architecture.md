@@ -737,8 +737,9 @@ current shell-reported cwd is available.
 On macOS, the native application menu routes `Cmd-W` to **Close tab**
 (`session.disconnect`) and `Cmd-E` to the **Terminate Active Session**
 confirmation (`session.close`). The WebView skips those accelerators to prevent
-one keystroke from dispatching twice. `Cmd-Q` remains the standard application quit and therefore
-detaches without killing daemon-owned sessions. Windows and Linux use
+one keystroke from dispatching twice. The **Quit ctmux** menu item and
+`Cmd-Q` ask the main workspace to save before detaching. When previews are
+open, only the main workspace can approve quitting the whole app. Windows and Linux use
 `Ctrl-Shift-W` and `Ctrl-Shift-E` in the WebView so terminal `Ctrl-W` and
 `Ctrl-E` remain PTY input.
 

@@ -326,47 +326,63 @@ export function useWorkspace() {
     [persist],
   );
 
-  // Normal window close waits for queued disk writes; failed saves remain visible.
+  // Quit and window close share one save. A Quit during a pending window
+  // close includes the previews only if that same save succeeds.
   useEffect(() => {
     if (!ready || !("__TAURI_INTERNALS__" in window)) return;
     let disposed = false;
-    const registration = getCurrentWindow().onCloseRequested(async (event) => {
-      event.preventDefault();
-      if (closingRef.current) return;
-      if (closeBlockedRef.current()) {
-        setCloseBlocked(true);
-        return;
+    let quitAfterSave = false;
+    let workspaceSaved = false;
+    const requestClose = async (quit: boolean) => {
+      if (disposed) return;
+      if (closingRef.current) {
+        if (!quit || quitAfterSave) return;
+        quitAfterSave = true;
+        // If detach has started, forward the upgrade now. The native exit
+        // handler waits on the same detach operation.
+        if (!workspaceSaved) return;
+      } else {
+        if (closeBlockedRef.current()) {
+          setCloseBlocked(true);
+          return;
+        }
+        quitAfterSave = quit;
+        workspaceSaved = false;
+        setCloseBlocked(false);
+        setCloseError(null);
+        closingRef.current = true;
+        setClosing(true);
       }
-      setCloseBlocked(false);
-      setCloseError(null);
-      closingRef.current = true;
-      setClosing(true);
-      let workspace_saved = false;
       try {
-        await persist(true);
-        workspace_saved = true;
-        await closeAttachmentWindow();
+        if (!workspaceSaved) {
+          await persist(true);
+          workspaceSaved = true;
+        }
+        await closeAttachmentWindow(quitAfterSave);
       } catch (failure) {
         closingRef.current = false;
         setClosing(false);
         // Failed persistence already owns save_error and its recovery action.
-        if (workspace_saved) setCloseError(message("workspace.close_paused", { detail: localizedErrorText(failure) }));
+        if (workspaceSaved) setCloseError(message("workspace.close_paused", { detail: localizedErrorText(failure) }));
       }
-    });
-    void registration.then(
-      (unlisten) => {
-        if (disposed) unlisten();
-      },
-      (failure: unknown) => {
+    };
+    const current = getCurrentWindow();
+    const registrations = [
+      current.onCloseRequested((event) => {
+        event.preventDefault();
+        return requestClose(false);
+      }),
+      current.listen("ctmux://quit-requested", () => requestClose(true)),
+    ];
+    for (const registration of registrations) {
+      void registration.catch((failure: unknown) => {
         if (!disposed) setCloseError(message("workspace.close_failed", { detail: localizedErrorText(failure) }));
-      },
-    );
+      });
+    }
     return () => {
       disposed = true;
-      void registration.then(
-        (unlisten) => unlisten(),
-        () => undefined,
-      );
+      for (const registration of registrations)
+        void registration.then((unlisten) => unlisten(), () => undefined);
     };
   }, [ready, persist]);
 

@@ -51,6 +51,7 @@ const nativeEvents = vi.hoisted(() => ({
 }));
 const nativeWindow = vi.hoisted(() => ({
   onCloseRequested: vi.fn(),
+  listen: vi.fn(),
 }));
 const terminalSurface = vi.hoisted(() => ({
   on_input: null as ((data: Uint8Array) => void) | null,
@@ -265,6 +266,7 @@ beforeEach(() => {
   attachment.selectExisting.mockReset().mockImplementation((key: string) => attachment.session_keys.has(key));
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   nativeWindow.onCloseRequested.mockResolvedValue(() => {});
+  nativeWindow.listen.mockResolvedValue(() => {});
   api.closeAttachmentWindow.mockResolvedValue(undefined);
   api.restartTaskDaemon.mockResolvedValue(undefined);
   api.taskRequest.mockResolvedValue({ type: "task_list", tasks: [] });

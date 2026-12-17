@@ -418,10 +418,15 @@ override a newer tab selection, reopen a closed tab, or attach after window clos
 
 If remote creation succeeds but local persistence fails, the shell is not
 killed or created again automatically. Its entry stays in memory, attachment
-is deferred, and the app asks the user to retry saving. Normal window close
-waits for queued writes and pauses on failure or an ongoing shell creation.
-Force-quitting during an unfinished save can lose that latest change, but
-atomic replacement preserves the previously saved workspace.
+is deferred, and the app asks the user to retry saving. Closing the workspace
+window or choosing **Quit ctmux** (Cmd-Q on macOS) waits for queued writes,
+including the latest active tab, before detaching. A failed save or an ongoing
+shell creation pauses both actions. Closing just the workspace leaves separate
+preview windows open. Quit closes them after the save succeeds.
+
+An exit that bypasses the workspace, such as a force quit, can lose the
+latest pending change. Atomic replacement preserves the previously saved
+workspace.
 
 Saved membership does not make terminal processes durable across a remote
 `ctmuxd` or machine restart. After app restart, attachment is fresh and uses a

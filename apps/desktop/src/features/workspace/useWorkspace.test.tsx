@@ -9,6 +9,7 @@ import {
   projectedHostId,
   tailscaleHostId,
   promoteHost,
+  restoreWorkspace,
   updateHostSettings,
   workspaceDocument,
 } from "./workspaceModel";
@@ -26,6 +27,7 @@ const api = vi.hoisted(() => ({
 }));
 const nativeWindow = vi.hoisted(() => ({
   onCloseRequested: vi.fn(),
+  listen: vi.fn(),
 }));
 vi.mock("../../lib/tauri", () => api);
 vi.mock("@tauri-apps/api/window", () => ({
@@ -75,6 +77,7 @@ beforeEach(() => {
   window.localStorage.clear();
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   nativeWindow.onCloseRequested.mockResolvedValue(() => {});
+  nativeWindow.listen.mockResolvedValue(() => {});
   api.closeAttachmentWindow.mockResolvedValue(undefined);
   api.loadWorkspace.mockResolvedValue(initial);
   api.loadHosts.mockResolvedValue(initialHosts);
@@ -600,6 +603,82 @@ describe("workspace lifecycle", () => {
       await closing;
     });
     expect(api.closeAttachmentWindow).toHaveBeenCalledOnce();
+  });
+
+  it.each(["close", "quit", "close then quit"])("saves a new selection behind an in-flight write before %s", async (request) => {
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    const second = { host_id: "server", session_id: "second" };
+    api.loadWorkspace.mockResolvedValue({
+      ...initial,
+      document: {
+        ...initial.document,
+        sessions: [...initial.document.sessions, { ...initial.document.sessions[0], ...second, name: "second" }],
+        tabs: [...initial.document.tabs, second],
+      },
+    });
+    const { result } = renderHook(() => useWorkspace());
+    await waitFor(() => expect(nativeWindow.onCloseRequested).toHaveBeenCalledOnce());
+    expect(nativeWindow.listen).toHaveBeenCalledWith("ctmux://quit-requested", expect.any(Function));
+    const close = () => nativeWindow.onCloseRequested.mock.calls[0][0]({ preventDefault: vi.fn() });
+    const quit = nativeWindow.listen.mock.calls[0][1];
+    let finishObservation!: () => void;
+    api.updateWorkspace.mockImplementationOnce((_revision, document) =>
+      new Promise((resolve) => { finishObservation = () => resolve({ revision: "observed", document }); }));
+    act(() => result.current.setSessions((sessions) => sessions.map((session) => ({
+      ...session, last_seen_at_ms: 1_000,
+    }))));
+    await waitFor(() => expect(api.updateWorkspace).toHaveBeenCalledOnce());
+    act(() => { result.current.openSessionTab(result.current.tabs[1]); });
+    let pending!: Promise<void>;
+    act(() => {
+      pending = request === "quit" ? quit() : close();
+      if (request !== "close") void quit();
+    });
+    expect(api.closeAttachmentWindow).not.toHaveBeenCalled();
+    await act(async () => { finishObservation(); await pending; });
+    expect(api.updateWorkspace).toHaveBeenLastCalledWith("observed", expect.objectContaining({
+      active_tab: { ...second, kind: "session" },
+    }));
+    expect(api.closeAttachmentWindow).toHaveBeenCalledExactlyOnceWith(request !== "close");
+    const restored = restoreWorkspace(api.updateWorkspace.mock.lastCall![1], initialHosts.document);
+    expect(restored.active_tab_key).toBe(result.current.active_tab_key);
+  });
+
+  it("forwards Quit once if the window has already saved and started detaching", async () => {
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    let finish!: () => void;
+    api.closeAttachmentWindow.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    renderHook(() => useWorkspace());
+    await waitFor(() => expect(nativeWindow.listen).toHaveBeenCalledOnce());
+    const quit = nativeWindow.listen.mock.calls[0][1];
+    let pending!: Promise<void>;
+    act(() => { pending = nativeWindow.onCloseRequested.mock.calls[0][0]({ preventDefault: vi.fn() }); });
+    await waitFor(() => expect(api.closeAttachmentWindow).toHaveBeenCalledExactlyOnceWith(false));
+    await act(async () => { await quit(); await quit(); });
+    expect(api.closeAttachmentWindow.mock.calls).toEqual([[false], [true]]);
+    await act(async () => { finish(); await pending; });
+  });
+
+  it("keeps previews open after a blocked or failed Quit followed by ordinary window close", async () => {
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    const { result } = renderHook(() => useWorkspace());
+    await waitFor(() => expect(nativeWindow.listen).toHaveBeenCalledOnce());
+    const quit = nativeWindow.listen.mock.calls[0][1];
+    result.current.closeBlockedRef.current = () => true;
+    await act(async () => { await quit(); });
+    expect(result.current.close_blocked).toBe(true);
+    result.current.closeBlockedRef.current = () => false;
+    api.updateWorkspace.mockRejectedValue(new Error("disk full"));
+    act(() => result.current.setTabs([]));
+    await act(async () => { await quit(); });
+    expect(result.current.save_error).toBe("disk full");
+    expect(result.current.closing).toBe(false);
+    expect(api.closeAttachmentWindow).not.toHaveBeenCalled();
+    api.updateWorkspace.mockImplementation(async (_revision, document) => ({ revision: "saved", document }));
+    await act(async () => {
+      await nativeWindow.onCloseRequested.mock.calls[0][0]({ preventDefault: vi.fn() });
+    });
+    expect(api.closeAttachmentWindow).toHaveBeenCalledExactlyOnceWith(false);
   });
 
   it("pauses window close for an in-flight session creation or a save failure", async () => {

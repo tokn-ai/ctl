@@ -518,8 +518,10 @@ detaches that tab's live view and leaves its shell running and listed.
 **Remove from workspace** also forgets the sidebar entry and leaves the shell
 running. **Terminate session** stops all its panes for everyone after confirmation.
 Closing the app detaches its views and leaves the sessions running.
-Normal window close waits for pending workspace saves. Save failures
-remain visible with a retry action.
+Closing the workspace window and choosing **Quit ctmux** (Cmd-Q on macOS)
+wait for pending saves, including the latest tab selection, before detaching.
+Save failures keep the workspace open with a retry action. Quit also closes
+separate file previews after the save succeeds.
 
 The desktop normally has one native window and one WebView. A session and tab
 are identified by both host and daemon session ID, so equal IDs from different

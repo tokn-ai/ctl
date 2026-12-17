@@ -161,10 +161,13 @@ pub async fn ensure_vpn_with_interaction(
     } else {
       vpn_runtime::Client::Local(ctl_ipc::vpn::Client::default())
     };
+    // A discovered proxy can disappear when another daemon releases it. Join
+    // it before opening SSH. Older daemons only report their own connections.
     if !remote_owner
       && client.list().await?.connections.iter().any(|status| {
         (status.connection_id.as_deref() == Some(&route.connection_id)
           || status.vpn_id.as_deref() == Some(&route.connection_id))
+          && status.locally_connected != Some(false)
           && status.is_route_ready()
       })
     {
@@ -180,6 +183,10 @@ pub async fn ensure_vpn_with_interaction(
       eprintln!("Connecting VPN {}…", connection.name);
     }
     let status = client.start_connection(connection).await?;
+    // A concurrent disconnect can win between start and the readiness check.
+    if status.locally_connected == Some(false) {
+      return Err(Error::VpnReleased);
+    }
     if !status.is_route_ready() {
       if !status.status_unavailable
         && status.provider == ctl_ipc::VpnProvider::Tailscale
@@ -220,6 +227,8 @@ pub enum Error {
   Profile(#[from] vpn_profiles::Error),
   #[error("The selected VPN is not connected. Complete sign-in and retry.")]
   VpnUnavailable,
+  #[error("The VPN was released while connecting. Reconnect the host to try again.")]
+  VpnReleased,
   #[error("The selected VPN requires sign-in at {0}. Complete sign-in and reconnect.")]
   VpnAuthenticationRequired(String),
 }

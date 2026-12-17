@@ -144,8 +144,10 @@ impl VpnService {
           && (allow_openvpn || status.provider != VpnProvider::Openvpn)
       }) {
         let mut status = status.clone();
-        if status.locally_connected == Some(false) {
-          status.message = Some("Released by this ctld; the VPN remains available while another ctld sends heartbeats, or until the heartbeat timeout.".into());
+        if status.locally_connected == Some(false) && status.state != VpnState::Stopped {
+          status.message = Some(
+            "This ctld no longer keeps the VPN active. The shared container can run until the last heartbeat expires.".into(),
+          );
         }
         return Ok((status, snapshot));
       }
@@ -261,6 +263,7 @@ fn mark_unverified(status: &mut VpnStatus) {
   status.running = false;
   status.endpoint = None;
   status.auth_url = None;
+  status.message = None;
 }
 
 fn released_without_inventory(local: &VpnSnapshot, id: &str) -> Result<VpnStatus, String> {
@@ -275,8 +278,10 @@ fn released_without_inventory(local: &VpnSnapshot, id: &str) -> Result<VpnStatus
   };
   let mut status = previous.clone();
   status.locally_connected = Some(false);
-  status.status_unavailable = true;
-  status.message = Some("Released by this ctld; shared VPN status could not be checked. Refresh when the container engine is available.".into());
+  mark_unverified(&mut status);
+  status.message = Some(
+    "This ctld released the VPN. Refresh when the container engine is available to check whether the VPN is still shared.".into(),
+  );
   Ok(status)
 }
 

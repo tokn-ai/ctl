@@ -1097,12 +1097,8 @@ async fn default_vpn_client_honors_the_vpn_socket_override() {
   );
 }
 
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn saved_host_reuses_connected_vpn_without_resolving_a_helper() {
-  use std::os::unix::fs::PermissionsExt as _;
+async fn saved_host_exec(initial: VpnStatus, join: Option<VpnStatus>) -> Output {
   let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
-
   let fixture = Fixture::new();
   let hosts = fixture.directory.join("hosts.json");
   std::fs::write(
@@ -1144,9 +1140,12 @@ async fn saved_host_reuses_connected_vpn_without_resolving_a_helper() {
     "invalid selection",
   )
   .unwrap();
-  let ssh = fixture.directory.join("ssh");
-  std::fs::write(&ssh, "#!/bin/sh\nexit 0\n").unwrap();
-  std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+  ctl_core::test_fixtures::shell_command(fixture.directory.join("ssh"), "exit 0\n").unwrap();
+  if join.is_some() {
+    let mut profile = saved_openconnect();
+    profile["connection_id"] = "test-vpn".into();
+    fixture.write_profiles(2, &[profile]);
+  }
   let listener = UnixListener::bind(fixture.socket()).unwrap();
   let mut command = fixture.command(&["-H", "work", "exec", "--", "true"]);
   command
@@ -1156,10 +1155,28 @@ async fn saved_host_reuses_connected_vpn_without_resolving_a_helper() {
     .env("CTLD_VPN_SOCKET_PATH", fixture.socket())
     .env("CTMUX_DEV_DAEMON_SUPERVISOR", "1");
   let server = async {
+    let inventory = if initial.locally_connected.is_none() {
+      ServerMessage::VpnStatus {
+        status: Box::new(initial),
+        snapshot: None,
+      }
+    } else {
+      response(initial)
+    };
     assert!(matches!(
-      reply(&listener, response(connected())).await,
+      reply(&listener, inventory).await,
       ClientMessage::VpnStatus
     ));
+    if let Some(join) = join {
+      let released = join.locally_connected == Some(false);
+      assert!(matches!(
+        reply(&listener, response(join)).await,
+        ClientMessage::StartVpnConnection { connection } if connection.connection_id == "test-vpn"
+      ));
+      if released {
+        return;
+      }
+    }
     let request = reply(
       &listener,
       ServerMessage::MasterReady {
@@ -1174,10 +1191,41 @@ async fn saved_host_reuses_connected_vpn_without_resolving_a_helper() {
   })
   .await
   .unwrap();
-  let output = output.unwrap();
+  output.unwrap()
+}
+
+fn shared_vpn(owned: bool) -> VpnStatus {
+  VpnStatus {
+    connection_id: Some("test-vpn".into()),
+    locally_connected: Some(owned),
+    shared_container: true,
+    ..connected()
+  }
+}
+
+#[tokio::test]
+async fn saved_host_reuses_owned_or_legacy_vpn_without_resolving_a_helper() {
+  for initial in [connected(), shared_vpn(true)] {
+    let output = saved_host_exec(initial, None).await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, Vec::<u8>::new());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+  }
+}
+
+#[tokio::test]
+async fn saved_host_joins_a_shared_vpn_before_opening_ssh() {
+  let output = saved_host_exec(shared_vpn(false), Some(shared_vpn(true))).await;
   assert!(output.status.success(), "{output:?}");
   assert_eq!(output.stdout, Vec::<u8>::new());
-  assert_eq!(output.stderr, Vec::<u8>::new());
+  assert!(String::from_utf8_lossy(&output.stderr).contains("Connecting VPN Work VPN"));
+}
+
+#[tokio::test]
+async fn saved_host_does_not_open_ssh_if_the_vpn_was_released_during_join() {
+  let output = saved_host_exec(shared_vpn(false), Some(shared_vpn(false))).await;
+  assert!(!output.status.success());
+  assert!(String::from_utf8_lossy(&output.stderr).contains("released"));
 }
 
 #[tokio::test]

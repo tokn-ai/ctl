@@ -178,5 +178,35 @@ async fn failed_inspection_only_blocks_the_unverified_lease() {
   .await;
   assert!(!released.status_unavailable);
   assert_eq!(released.locally_connected, Some(false));
+  assert!(released.is_route_ready());
+
+  let (unverified, snapshot) = exchange(
+    &test.service,
+    ClientMessage::StopVpnById {
+      vpn_id: "unverified".into(),
+    },
+  )
+  .await;
+  assert_eq!(snapshot.discovery_warnings.len(), 1);
+  assert_eq!(unverified.container_id.as_deref(), Some(OTHER_ID));
+  assert_eq!(unverified.locally_connected, Some(false));
+  assert_eq!(unverified.state, VpnState::Connected);
+  assert!(unverified.status_unavailable);
+  assert!(!unverified.running);
+  assert_eq!(unverified.endpoint, None);
+  test.owner.shutdown().await;
+}
+
+#[tokio::test]
+async fn release_after_exit_does_not_advertise_a_shared_connection() {
+  let mut test = TestFixture::new();
+  let fixture = engine(&mut test.service);
+  let _exit = join(&mut test, saved_connection(), ID).await;
+  let metadata = RuntimeMetadata::for_connection(&saved_connection()).unwrap();
+  fixture.inspect(ID, &inspection(&metadata, ID, false, "exited"));
+  let (released, snapshot) = exchange(&test.service, ClientMessage::StopVpn).await;
+  assert_eq!(released.state, VpnState::Stopped);
+  assert_eq!(released, snapshot.connections[0]);
+  assert_eq!(released.message, None);
   test.owner.shutdown().await;
 }

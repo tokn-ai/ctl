@@ -20,7 +20,8 @@ build_image() {
     cp "$script_dir/$script" "$vpn_build_context/docker/openconnect/$script"
   done
   cp "$repo_dir/ctl/daemon/assets/vpn/heartbeat.sh" "$repo_dir/ctl/daemon/assets/vpn/watchdog.sh" "$vpn_build_context/ctl/daemon/assets/vpn/"
-  docker build --file "$vpn_build_context/docker/openconnect/Dockerfile" --tag "$image_name" "$vpn_build_context"
+  sh "$repo_dir/docker/build-vpn-image.sh" \
+    --file "$vpn_build_context/docker/openconnect/Dockerfile" --tag "$image_name" "$vpn_build_context"
   rm -rf -- "$vpn_build_context"
   trap - EXIT
 }

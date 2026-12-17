@@ -9,6 +9,9 @@ use super::*;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[cfg(unix)]
+mod discovery;
+
 #[test]
 fn distinct_immutable_containers_are_not_hidden_by_a_reused_profile_id() {
   let mut snapshot = VpnSnapshot {

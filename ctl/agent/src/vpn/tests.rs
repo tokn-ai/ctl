@@ -1,7 +1,7 @@
 use super::*;
-use ctl_ipc::VpnStatus;
 #[cfg(unix)]
 use ctl_ipc::{ClientMessage, ServerMessage};
+use ctl_ipc::{VpnState, VpnStatus};
 
 fn connected(endpoint: &str) -> VpnStatus {
   VpnStatus {
@@ -11,6 +11,14 @@ fn connected(endpoint: &str) -> VpnStatus {
     endpoint: Some(endpoint.into()),
     ..VpnStatus::default()
   }
+}
+
+#[cfg(unix)]
+fn socket_path() -> std::path::PathBuf {
+  std::env::temp_dir().join(format!(
+    "vpn-{:016x}.sock",
+    uuid::Uuid::new_v4().as_u64_pair().0
+  ))
 }
 
 #[cfg(unix)]
@@ -63,8 +71,7 @@ fn only_exact_unique_connected_loopback_endpoints_are_accepted() {
 #[tokio::test]
 async fn unsupported_contracts_never_send_identity_or_open_the_vpn_daemon() {
   let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
-  let socket =
-    std::env::temp_dir().join(format!("ctl-vpn-negotiation-{}.sock", uuid::Uuid::new_v4()));
+  let socket = socket_path();
   let client =
     ctl_ipc::vpn::Client::new(socket.clone()).with_daemon_executable("/does/not/exist/ctld".into());
   for selection in [
@@ -152,7 +159,7 @@ fn negotiation_channel() -> (
   tokio::io::DuplexStream,
   tokio::task::JoinHandle<io::Result<()>>,
 ) {
-  let socket = std::env::temp_dir().join(format!("cvn-{}.s", uuid::Uuid::new_v4().simple()));
+  let socket = socket_path();
   let client =
     ctl_ipc::vpn::Client::new(socket).with_daemon_executable("/does/not/exist/ctld".into());
   let identity = identity();
@@ -266,10 +273,7 @@ async fn the_first_request_has_only_the_remaining_startup_budget() {
 #[tokio::test]
 async fn remote_connect_resolves_remote_status_preserves_hostname_and_relays_bytes() {
   let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
-  let socket = std::env::temp_dir().join(format!(
-    "ctl-agent-vpn-{}.sock",
-    uuid::Uuid::new_v4().simple()
-  ));
+  let socket = socket_path();
   let daemon = tokio::net::UnixListener::bind(&socket).unwrap();
   let socks = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
   let snapshot = VpnSnapshot {
@@ -417,7 +421,7 @@ async fn socketpair_stdio_negotiates_a_fragmented_selection_before_the_request()
   use std::process::Stdio;
   let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
 
-  let socket = std::env::temp_dir().join(format!("cvs-{}.s", uuid::Uuid::new_v4().simple()));
+  let socket = socket_path();
   let (local, peer) = std::os::unix::net::UnixStream::pair().unwrap();
   let input: OwnedFd = local.try_clone().unwrap().into();
   let output: OwnedFd = local.into();
@@ -478,7 +482,7 @@ async fn socketpair_stdio_negotiates_a_fragmented_selection_before_the_request()
 #[tokio::test]
 async fn stdio_vpn_delivers_target_eof_before_client_finishes_uploading() {
   let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
-  let socket = std::env::temp_dir().join(format!("cvs-{}.s", uuid::Uuid::new_v4().simple()));
+  let socket = socket_path();
   let daemon = tokio::net::UnixListener::bind(&socket).unwrap();
   let socks = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
   let snapshot = VpnSnapshot {
@@ -559,10 +563,7 @@ async fn stdio_vpn_delivers_target_eof_before_client_finishes_uploading() {
 #[tokio::test]
 async fn list_on_absent_owner_never_starts_the_companion_and_full_broker_requests_are_rejected() {
   let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
-  let socket = std::env::temp_dir().join(format!(
-    "ctl-agent-absent-{}.sock",
-    uuid::Uuid::new_v4().simple()
-  ));
+  let socket = socket_path();
   for request in [
     serde_json::json!({"type":"list"}),
     serde_json::json!({"type":"delete_credentials","target":{}}),

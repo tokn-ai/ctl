@@ -3,6 +3,53 @@ use crate::{VpnConnection, VpnSettings, VpnState};
 use zeroize::Zeroizing;
 
 #[test]
+fn route_readiness_requires_current_running_status_and_an_endpoint() {
+  let mut ready = VpnStatus {
+    state: VpnState::Connected,
+    running: true,
+    endpoint: Some("socks5h://127.0.0.1:1080".into()),
+    locally_connected: Some(false),
+    ..VpnStatus::default()
+  };
+  assert!(ready.is_route_ready());
+  for phase in [VpnState::Starting, VpnState::Stopping, VpnState::Stopped] {
+    ready.state = phase;
+    assert!(!ready.is_route_ready());
+  }
+  ready.state = VpnState::Connected;
+  ready.running = false;
+  assert!(!ready.is_route_ready());
+  ready.running = true;
+  ready.status_unavailable = true;
+  assert!(!ready.is_route_ready());
+  ready.status_unavailable = false;
+  ready.endpoint = None;
+  assert!(!ready.is_route_ready());
+}
+
+#[test]
+fn vpn_endpoints_require_a_numeric_loopback_socks5h_address() {
+  for valid in ["socks5h://127.0.0.1:1080", "socks5h://[::1]:1080"] {
+    assert!(parse_loopback_endpoint(valid).is_some());
+  }
+  for invalid in [
+    "socks5://127.0.0.1:1080",
+    "socks5h://localhost:1080",
+    "socks5h://192.0.2.1:1080",
+    "socks5h://[2001:db8::1]:1080",
+    "socks5h://127.0.0.1:0",
+    "socks5h://127.0.0.1",
+    "socks5h://user@127.0.0.1:1080",
+    "socks5h://@127.0.0.1:1080",
+    "socks5h://127.0.0.1:1080/",
+    "socks5h://127.0.0.1:1080?ignored",
+    "socks5h://127.0.0.1:1080#ignored",
+  ] {
+    assert!(parse_loopback_endpoint(invalid).is_none(), "{invalid}");
+  }
+}
+
+#[test]
 fn authentication_links_are_restricted_to_tailscale_login() {
   assert!(is_tailscale_auth_url(
     "https://login.tailscale.com/a/123abc"
@@ -277,8 +324,8 @@ mod endpoints {
     fn new() -> Self {
       static NEXT: AtomicU64 = AtomicU64::new(0);
       // Keep Unix socket paths short even when macOS uses a long TMPDIR.
-      let directory = PathBuf::from("/tmp").join(format!(
-        "ctld-vpn-client-{}-{}",
+      let directory = std::env::temp_dir().join(format!(
+        "vpn{:x}-{:x}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed),
       ));
@@ -671,6 +718,46 @@ mod endpoints {
       client.stop().await.unwrap_err().code(),
       "ctld_connection_failed"
     );
+  }
+
+  #[tokio::test]
+  async fn action_snapshots_come_from_the_mutation_reply() {
+    let fixture = Fixture::new();
+    let selected = fixture.0.join("selected.sock");
+    let listener = UnixListener::bind(&selected).unwrap();
+    let client = Client::new(selected);
+    let server = tokio::spawn(async move {
+      for phase in ["started", "before stop", "released"] {
+        let (mut stream, request) = read_request(&listener).await;
+        assert!(matches!(
+          (phase, request),
+          ("started", ClientMessage::StartVpnConnection { .. })
+            | ("before stop", ClientMessage::VpnStatus)
+            | ("released", ClientMessage::StopVpnById { .. })
+        ));
+        crate::write_frame(
+          &mut stream,
+          &ServerMessage::VpnStatus {
+            status: Box::default(),
+            snapshot: Some(VpnSnapshot {
+              supports_multiple: true,
+              discovery_warnings: vec![phase.into()],
+              ..VpnSnapshot::default()
+            }),
+          },
+        )
+        .await
+        .unwrap();
+      }
+    });
+    let (_, started) = client
+      .start_connection_with_snapshot(connection())
+      .await
+      .unwrap();
+    assert_eq!(started.unwrap().discovery_warnings, ["started"]);
+    let (_, released) = client.stop_id_with_snapshot("test").await.unwrap();
+    assert_eq!(released.unwrap().discovery_warnings, ["released"]);
+    server.await.unwrap();
   }
 
   #[tokio::test]

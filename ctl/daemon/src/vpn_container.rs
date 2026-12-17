@@ -10,7 +10,7 @@ use ctl_ipc::{VpnConnection, VpnProvider, VpnSettings, VpnState, VpnStatus};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::{interval, sleep, timeout};
+use tokio::time::{Instant, interval, sleep, timeout, timeout_at};
 
 use crate::openconnect::{engine_command, parse_published_port};
 
@@ -19,7 +19,8 @@ pub(super) const WATCHDOG_SCRIPT: &str = include_str!("../assets/vpn/watchdog.sh
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 const INITIAL_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
-const INVENTORY_TIMEOUT: Duration = Duration::from_secs(12);
+// Keep the entire discovery pass inside the client's five-second request deadline.
+const INVENTORY_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_CONTAINERS: usize = 128;
 const INSPECT_CONCURRENCY: usize = 16;
 pub(super) const PROTOCOL: &str = "1";
@@ -350,17 +351,6 @@ async fn beat(engine: &Path, id: &str) -> io::Result<()> {
   }
 }
 
-pub(super) async fn list(engine: &Path) -> io::Result<Vec<ContainerDescriptor>> {
-  timeout(INVENTORY_TIMEOUT, list_bounded(engine)).await?
-}
-
-async fn list_bounded(engine: &Path) -> io::Result<Vec<ContainerDescriptor>> {
-  let ids = inventory_ids(engine).await?;
-  let mut containers = inspect_inventory(engine, ids).await?;
-  containers.sort_by(|left, right| left.id.cmp(&right.id));
-  Ok(containers)
-}
-
 async fn inventory_ids(engine: &Path) -> io::Result<Vec<String>> {
   // List both supported markers in one owner-scoped query without relying
   // on the engine to match either of two label values.
@@ -381,7 +371,9 @@ async fn inventory_ids(engine: &Path) -> io::Result<Vec<String>> {
   ]);
   let output = timeout(COMMAND_TIMEOUT, command.output()).await??;
   if !output.status.success() {
-    return Err(io::Error::other("Could not list managed VPN containers"));
+    return Err(io::Error::other(
+      "Could not list managed VPN containers. Check that Docker or Podman is running on the VPN host and accessible to ctld.",
+    ));
   }
   let inventory =
     std::str::from_utf8(&output.stdout).map_err(|_| invalid("Invalid container inventory"))?;
@@ -409,29 +401,59 @@ async fn inventory_ids(engine: &Path) -> io::Result<Vec<String>> {
   Ok(pending)
 }
 
-async fn inspect_inventory(
+#[derive(Clone, Debug)]
+pub(super) struct Inventory<T> {
+  pub items: Vec<T>,
+  pub incomplete: bool,
+}
+
+/// Inspect and check each container in the same worker so a single slow
+/// inspection cannot hold back all of the other providers' readiness probes.
+pub(super) async fn list<T, F>(
   engine: &Path,
-  ids: Vec<String>,
-) -> io::Result<Vec<ContainerDescriptor>> {
+  observe: fn(ContainerDescriptor) -> F,
+) -> io::Result<Inventory<T>>
+where
+  T: Send + 'static,
+  F: Future<Output = T> + Send + 'static,
+{
+  let deadline = Instant::now() + INVENTORY_TIMEOUT;
+  let ids = timeout_at(deadline, inventory_ids(engine))
+    .await
+    .map_err(|_| io::Error::other("VPN discovery timed out. Check the container engine."))??;
   let mut active = JoinSet::new();
   let mut pending = ids.into_iter();
-  let mut containers = Vec::new();
+  let mut inventory = Inventory {
+    items: Vec::new(),
+    incomplete: false,
+  };
   loop {
     while active.len() < INSPECT_CONCURRENCY {
       let Some(id) = pending.next() else {
         break;
       };
       let engine = engine.to_path_buf();
-      active.spawn(async move { inspect_named(&engine, &id).await });
+      active.spawn(async move {
+        match inspect_named(&engine, &id).await {
+          Ok(Some(container)) => Ok(Some(observe(container).await)),
+          Ok(None) => Ok(None),
+          Err(error) => Err(error),
+        }
+      });
     }
-    let Some(result) = active.join_next().await else {
+    let Ok(next) = timeout_at(deadline, active.join_next()).await else {
+      // Dropping the set cancels any unfinished engine commands.
+      inventory.incomplete = true;
       break;
     };
-    if let Some(container) = result.map_err(io::Error::other)?? {
-      containers.push(container);
+    match next {
+      Some(Ok(Ok(Some(item)))) => inventory.items.push(item),
+      Some(Ok(Ok(None))) => {} // Removed between listing and inspection.
+      Some(_) => inventory.incomplete = true,
+      None => break,
     }
   }
-  Ok(containers)
+  Ok(inventory)
 }
 
 pub(super) async fn inspect_named(
@@ -465,7 +487,7 @@ async fn inspect_bytes(engine: &Path, name: &str) -> io::Result<Option<Vec<u8>>>
       return Ok(None);
     }
     return Err(io::Error::other(
-      "Could not inspect the VPN container engine",
+      "Could not inspect the VPN container. Check that Docker or Podman is running on the VPN host and accessible to ctld.",
     ));
   }
   Ok(Some(output.stdout))
@@ -657,5 +679,7 @@ async fn cleanup_reservation(engine: &Path, name: &str, token: &str) {
   .await;
 }
 
+#[cfg(all(test, unix))]
+pub(super) mod fixture;
 #[cfg(all(test, unix))]
 mod tests;

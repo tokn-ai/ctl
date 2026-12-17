@@ -8,7 +8,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ctl_ipc::{GatewayKind, SshGateway, SshTarget, VpnGateway, VpnState};
+use ctl_ipc::{GatewayKind, SshGateway, SshTarget, VpnGateway};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpStream;
@@ -246,6 +246,11 @@ fn connected_vpn_endpoint(
     .iter()
     .filter(|status| status.connection_id.as_deref() == Some(connection_id));
   let Some(status) = matches.next() else {
+    if !snapshot.discovery_warnings.is_empty() {
+      return Err(check_failed(
+        "VPN status is incomplete. Refresh the VPN list and retry the SSH check.",
+      ));
+    }
     return Err(vpn_disconnected());
   };
   if matches.next().is_some() {
@@ -253,15 +258,18 @@ fn connected_vpn_endpoint(
       "The selected VPN has an ambiguous running connection.",
     ));
   }
-  if !status.running || status.state != VpnState::Connected {
+  if status.status_unavailable {
+    return Err(check_failed(
+      "The selected VPN's status could not be verified. Refresh the VPN list and retry.",
+    ));
+  }
+  if !status.is_route_ready() {
     return Err(vpn_disconnected());
   }
   status
     .endpoint
     .as_deref()
-    .and_then(|endpoint| endpoint.strip_prefix("socks5h://"))
-    .and_then(|address| address.parse::<SocketAddr>().ok())
-    .filter(|address| address.ip().is_loopback() && address.port() != 0)
+    .and_then(ctl_ipc::vpn::parse_loopback_endpoint)
     .ok_or_else(|| check_failed("The selected VPN has no valid local SOCKS5 endpoint."))
 }
 

@@ -28,9 +28,8 @@ const IMAGE: &str = "localhost/ctl-openconnect:local";
 const START_TIMEOUT: Duration = Duration::from_secs(75);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const CREATOR_ADOPTION_TIMEOUT: Duration = Duration::from_secs(3);
-const IMAGE_MISSING: &str =
-  "The OpenConnect container image is missing. Build it with docker/openconnect/run.sh build.";
-const IMAGE_OUTDATED: &str = "The OpenConnect container image does not support shared VPN heartbeats. Rebuild it with docker/openconnect/run.sh build.";
+const IMAGE_MISSING: &str = "The OpenConnect container image is missing. On the VPN host, run ./docker/openconnect/run.sh build from the ctl source checkout.";
+const IMAGE_OUTDATED: &str = "The OpenConnect container image does not support shared VPN heartbeats. On the VPN host, run ./docker/openconnect/run.sh build from the ctl source checkout.";
 const IMAGE_INSPECTION_FAILED: &str = "Could not verify the OpenConnect container image. Start Docker or the Podman machine and try again.";
 
 #[derive(Clone, Copy)]
@@ -59,8 +58,8 @@ const OPENVPN_IMAGE: TunImage = TunImage {
   provider: "OpenVPN",
   build_command: "docker/openvpn/run.sh build",
   protocol: vpn_container::OPENVPN_PROTOCOL,
-  missing: "The OpenVPN container image is missing. Build it with docker/openvpn/run.sh build.",
-  outdated: "The OpenVPN container image is incompatible. Rebuild it with docker/openvpn/run.sh build.",
+  missing: "The OpenVPN container image is missing. On the VPN host, run ./docker/openvpn/run.sh build from the ctl source checkout.",
+  outdated: "The OpenVPN container image is incompatible. On the VPN host, run ./docker/openvpn/run.sh build from the ctl source checkout.",
   inspection_failed: "Could not verify the OpenVPN container image. Start Docker or the Podman machine and try again.",
 };
 
@@ -207,6 +206,11 @@ impl ManagedVpn {
               return Ok(());
             }
           }
+        } else if self.child.is_none() && matches!(container.state.as_str(), "exited" | "dead") {
+          return Err(io::Error::other(format!(
+            "The existing {} container has stopped. Wait for the engine to clean it up, then reconnect.",
+            self.image.provider
+          )));
         } else if container.state != "created"
           && self
             .child
@@ -533,7 +537,7 @@ pub(super) fn find_engine() -> io::Result<PathBuf> {
   .ok_or_else(|| {
     io::Error::new(
       io::ErrorKind::NotFound,
-      "Docker or Podman was not found; install and start a container engine",
+      "Docker or Podman was not found. Install and start a container engine on the VPN host.",
     )
   })
 }

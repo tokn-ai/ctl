@@ -5,19 +5,21 @@ use std::future::{Future, poll_fn};
 use std::io;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
 use ctl_ipc::{VpnConnection, VpnProvider, VpnSettings, VpnSnapshot, VpnState, VpnStatus};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OnceCell, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::openconnect::{self, Metadata};
 use crate::{openvpn, tailscale};
 
 type Reply = oneshot::Sender<Result<VpnStatus, String>>;
+type PendingDiscovery = OnceCell<Result<crate::vpn_container::Inventory<VpnStatus>, String>>;
+type LocalSnapshot = (VpnSnapshot, Arc<PendingDiscovery>);
 const MAX_CONNECTIONS: usize = 16;
 const MAX_WAITING_REPLIES: usize = 16;
-const DISCOVERY_CONCURRENCY: usize = 16;
 
 enum Request {
   Start {
@@ -29,7 +31,7 @@ enum Request {
     allow_openvpn: bool,
     reply: Reply,
   },
-  List(oneshot::Sender<Result<VpnSnapshot, String>>),
+  List(oneshot::Sender<Result<LocalSnapshot, String>>),
   ForgetTailscaleIdentity {
     connection_id: String,
     reply: oneshot::Sender<Result<(), String>>,
@@ -40,13 +42,17 @@ enum Request {
 pub(super) struct VpnService {
   requests: mpsc::Sender<Request>,
   discover_containers: bool,
+  #[cfg(test)]
+  fixture_engine: Option<PathBuf>,
 }
 
 impl VpnService {
+  #[cfg(test)]
   pub(super) async fn start(&self, env_file: PathBuf) -> Result<VpnStatus, String> {
     self.start_source(Source::EnvFile(env_file)).await
   }
 
+  #[cfg(test)]
   pub(super) async fn start_connection(
     &self,
     connection: VpnConnection,
@@ -59,14 +65,42 @@ impl VpnService {
     self.request(Request::Start { source, reply }, result).await
   }
 
+  pub(super) async fn start_and_list(
+    &self,
+    source: Source,
+  ) -> Result<(VpnStatus, VpnSnapshot), String> {
+    let mut status = self.start_source(source).await?;
+    let snapshot = self.list().await?;
+    // Rejoining an existing lease can return its cached startup state. Always
+    // use the current probe of the same container for the action reply too.
+    if let Some(id) = &status.container_id {
+      if let Some(observed) = snapshot
+        .connections
+        .iter()
+        .find(|item| item.container_id.as_ref() == Some(id))
+      {
+        status.clone_from(observed);
+      } else {
+        mark_unverified(&mut status);
+      }
+    }
+    Ok((status, snapshot))
+  }
+
   #[cfg(test)]
   pub(super) async fn stop(&self) -> Result<VpnStatus, String> {
-    self.stop_for_contract(None, true).await
+    self
+      .stop_for_contract(None, true)
+      .await
+      .map(|(status, _)| status)
   }
 
   #[cfg(test)]
   pub(super) async fn stop_id(&self, vpn_id: String) -> Result<VpnStatus, String> {
-    self.stop_for_contract(Some(vpn_id), true).await
+    self
+      .stop_for_contract(Some(vpn_id), true)
+      .await
+      .map(|(status, _)| status)
   }
 
   #[cfg(all(test, unix))]
@@ -78,8 +112,8 @@ impl VpnService {
     &self,
     vpn_id: Option<String>,
     allow_openvpn: bool,
-  ) -> Result<VpnStatus, String> {
-    let mut local = self.local_list().await?;
+  ) -> Result<(VpnStatus, VpnSnapshot), String> {
+    let (mut local, _) = self.local_list().await?;
     local
       .connections
       .retain(|status| allow_openvpn || status.provider != VpnProvider::Openvpn);
@@ -99,24 +133,27 @@ impl VpnService {
         result,
       )
       .await?;
+    // One post-release scan supplies the action reply and the wire snapshot.
     // Releasing one daemon's interest does not promise global disconnection.
+    let snapshot = self.list().await?;
     if self.discover_containers
       && let Some(id) = selected
     {
-      let snapshot = self.list().await?;
-      if !snapshot.discovery_warnings.is_empty() {
-        return released_without_inventory(&local, &id);
-      }
-      if let Some(mut status) = snapshot.connections.into_iter().find(|status| {
+      if let Some(status) = snapshot.connections.iter().find(|status| {
         status.vpn_id.as_deref() == Some(&id)
           && (allow_openvpn || status.provider != VpnProvider::Openvpn)
       }) {
-        status.locally_connected = Some(false);
-        status.message = Some("Released by this ctld; the VPN remains available while another ctld sends heartbeats, or until the heartbeat timeout.".into());
-        return Ok(status);
+        let mut status = status.clone();
+        if status.locally_connected == Some(false) {
+          status.message = Some("Released by this ctld; the VPN remains available while another ctld sends heartbeats, or until the heartbeat timeout.".into());
+        }
+        return Ok((status, snapshot));
+      }
+      if !snapshot.discovery_warnings.is_empty() {
+        return Ok((released_without_inventory(&local, &id)?, snapshot));
       }
     }
-    Ok(released)
+    Ok((released, snapshot))
   }
 
   #[cfg(test)]
@@ -133,32 +170,56 @@ impl VpnService {
   }
 
   pub(super) async fn list(&self) -> Result<VpnSnapshot, String> {
-    let mut snapshot = self.local_list().await?;
+    let (mut snapshot, discovery) = self.local_list().await?;
     if !self.discover_containers {
       return Ok(snapshot);
     }
-    // Leave time for IPC framing within the client's five-second status limit.
-    // Dropping this future aborts its bounded engine inspections.
-    let discovered = tokio::time::timeout(std::time::Duration::from_secs(3), discover_containers())
-      .await
-      .unwrap_or_else(|_| Err("Shared VPN discovery timed out; check the container engine".into()));
-    match discovered {
-      Ok(statuses) => merge_discovered(&mut snapshot, statuses),
-      Err(error) => {
-        snapshot
-          .discovery_warnings
-          .push(format!("Could not discover shared VPN containers: {error}"));
-        for status in &mut snapshot.connections {
-          if status.container_id.is_some() {
-            status.status_unavailable = true;
-          }
-        }
+    let discovered = discovery.get_or_init(|| self.discover()).await;
+    // Only a fresh observation of the same immutable container can establish
+    // readiness. Failed inspections leave just those leases unverified.
+    for status in &mut snapshot.connections {
+      if status.container_id.is_some() {
+        mark_unverified(status);
       }
+    }
+    match discovered {
+      Ok(inventory) => {
+        if inventory.incomplete {
+          snapshot
+            .discovery_warnings
+            .push("Some VPN containers could not be checked. Refresh to retry.".into());
+        }
+        merge_discovered(&mut snapshot, inventory.items.clone());
+      }
+      Err(error) => snapshot
+        .discovery_warnings
+        .push(format!("Could not discover shared VPN containers: {error}")),
     }
     Ok(snapshot)
   }
 
-  async fn local_list(&self) -> Result<VpnSnapshot, String> {
+  async fn discover(&self) -> Result<crate::vpn_container::Inventory<VpnStatus>, String> {
+    #[cfg(test)]
+    let engine = self
+      .fixture_engine
+      .clone()
+      .map_or_else(openconnect::find_engine, Ok);
+    #[cfg(not(test))]
+    let engine = openconnect::find_engine();
+    let engine = engine.map_err(|error| error.to_string())?;
+    let mut inventory = crate::vpn_container::list(&engine, observe_container)
+      .await
+      .map_err(|error| error.to_string())?;
+    inventory.items.sort_by(|left, right| {
+      left
+        .vpn_id
+        .cmp(&right.vpn_id)
+        .then_with(|| left.container_id.cmp(&right.container_id))
+    });
+    Ok(inventory)
+  }
+
+  async fn local_list(&self) -> Result<LocalSnapshot, String> {
     let (reply, result) = oneshot::channel();
     self.request(Request::List(reply), result).await
   }
@@ -191,6 +252,15 @@ impl VpnService {
       .map_err(|_| unavailable())?;
     result.await.map_err(|_| unavailable())?
   }
+}
+
+fn mark_unverified(status: &mut VpnStatus) {
+  // Retain the lease identity and last known phase for the UI. A cached
+  // endpoint or login link must never authorize a new connection.
+  status.status_unavailable = true;
+  status.running = false;
+  status.endpoint = None;
+  status.auth_url = None;
 }
 
 fn released_without_inventory(local: &VpnSnapshot, id: &str) -> Result<VpnStatus, String> {
@@ -298,30 +368,6 @@ fn unavailable() -> String {
   "ctld VPN service is shutting down".to_owned()
 }
 
-async fn discover_containers() -> Result<Vec<VpnStatus>, String> {
-  let engine = openconnect::find_engine().map_err(|error| error.to_string())?;
-  let containers = crate::vpn_container::list(&engine)
-    .await
-    .map_err(|error| error.to_string())?;
-  let mut pending = containers.into_iter();
-  let mut inspections = tokio::task::JoinSet::new();
-  let mut statuses = Vec::new();
-  loop {
-    while inspections.len() < DISCOVERY_CONCURRENCY {
-      let Some(container) = pending.next() else {
-        break;
-      };
-      inspections.spawn(observe_container(container));
-    }
-    let Some(result) = inspections.join_next().await else {
-      break;
-    };
-    statuses.push(result.map_err(|error| error.to_string())?);
-  }
-  statuses.sort_by(|left, right| left.vpn_id.cmp(&right.vpn_id));
-  Ok(statuses)
-}
-
 async fn observe_container(container: crate::vpn_container::ContainerDescriptor) -> VpnStatus {
   let mut status = match container.metadata.provider {
     VpnProvider::Openconnect | VpnProvider::Openvpn => {
@@ -408,7 +454,7 @@ impl Lease for ManagedVpn {
   }
 }
 
-enum Source {
+pub(super) enum Source {
   EnvFile(PathBuf),
   Connection(VpnConnection),
 }
@@ -906,6 +952,7 @@ where
   let (shutdown, mut shutdown_receiver) = oneshot::channel();
   let task = tokio::spawn(async move {
     let mut registry = Registry::new(start);
+    let mut pending = Weak::<PendingDiscovery>::new();
     loop {
       tokio::select! {
         biased;
@@ -914,13 +961,21 @@ where
         request = receiver.recv() => match request {
           Some(Request::Start { source, reply }) => registry.start(source, reply),
           Some(Request::Stop { vpn_id, allow_openvpn, reply }) => registry.stop(vpn_id, allow_openvpn, reply),
-          Some(Request::List(reply)) => { let _ = reply.send(Ok(registry.snapshot())); }
+          Some(Request::List(reply)) => {
+            // Overlapping reads share a scan. Never reuse a completed scan or
+            // one begun before a lease changed, even for back-to-back requests.
+            let discovery = pending.upgrade().filter(|scan| !scan.initialized()).unwrap_or_default();
+            pending = Arc::downgrade(&discovery);
+            let _ = reply.send(Ok((registry.snapshot(), discovery)));
+            continue;
+          }
           Some(Request::ForgetTailscaleIdentity { connection_id, reply }) => {
             registry.forget_identity(connection_id, reply, &forget);
           }
           None => break,
         }
       }
+      pending = Weak::new();
     }
     registry.shutdown().await;
   });
@@ -928,6 +983,8 @@ where
     VpnService {
       requests,
       discover_containers: false,
+      #[cfg(test)]
+      fixture_engine: None,
     },
     VpnOwner {
       shutdown: Some(shutdown),

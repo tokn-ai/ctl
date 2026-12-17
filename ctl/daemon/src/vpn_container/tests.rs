@@ -3,88 +3,8 @@ use std::fs;
 use std::process::{Child, Command};
 use std::time::Instant;
 
+use super::fixture::{Fixture, ID, OTHER_ID, inspection};
 use super::*;
-
-const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const OTHER_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-
-struct Fixture {
-  root: PathBuf,
-  engine: PathBuf,
-}
-
-impl Fixture {
-  fn new() -> Self {
-    let root = std::env::temp_dir().join(format!("ctld-shared-vpn-test-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&root).unwrap();
-    let engine = root.join("engine");
-    ctl_core::test_fixtures::shell_command(
-      &engine,
-      r#"#!/bin/sh
-set -eu
-root=${0%/*}
-printf '%s\n' "$*" >> "$root/calls"
-printf '%s\n' "$*" >> "$root/calls-${0##*/}"
-case "$1" in
-  ps) cat "$root/inventory" ;;
-  container)
-    id=$3
-    if [ -f "$root/unavailable" ]; then
-      printf '%s\n' 'Cannot connect to the container engine' >&2
-      exit 1
-    fi
-    if [ -f "$root/delay-inspect" ]; then
-      mkdir "$root/active-$$"
-      set -- "$root"/active-*
-      printf '%s\n' "$#" >> "$root/concurrency"
-      sleep 0.1
-      rmdir "$root/active-$$"
-    fi
-    if [ -f "$root/inspect-$id" ]; then
-      cat "$root/inspect-$id"
-    else
-      printf '%s\n' "Error: No such container: $id" >&2
-      exit 1
-    fi
-    ;;
-  exec)
-    if [ -f "$root/heartbeat-failed" ]; then
-      : > "$root/heartbeat-rejected"
-      exit 1
-    fi
-    ;;
-  rm) : ;;
-  *) exit 2 ;;
-esac
-"#,
-    )
-    .unwrap();
-    fs::write(root.join("inventory"), "").unwrap();
-    Self { root, engine }
-  }
-
-  fn inspect(&self, name: &str, value: &serde_json::Value) {
-    fs::write(
-      self.root.join(format!("inspect-{name}")),
-      serde_json::to_vec(value).unwrap(),
-    )
-    .unwrap();
-  }
-
-  fn calls(&self) -> Vec<String> {
-    fs::read_to_string(self.root.join("calls"))
-      .unwrap_or_default()
-      .lines()
-      .map(str::to_owned)
-      .collect()
-  }
-}
-
-impl Drop for Fixture {
-  fn drop(&mut self) {
-    let _ = fs::remove_dir_all(&self.root);
-  }
-}
 
 async fn wait_until(message: &str, condition: impl Fn() -> bool) {
   timeout(Duration::from_secs(10), async {
@@ -110,30 +30,6 @@ fn connection() -> VpnConnection {
   }
 }
 
-fn inspection(
-  metadata: &RuntimeMetadata,
-  id: &str,
-  running: bool,
-  state: &str,
-) -> serde_json::Value {
-  let mut labels: HashMap<String, String> = labels_arguments(metadata)
-    .unwrap()
-    .as_chunks::<2>()
-    .0
-    .iter()
-    .map(|argument| argument[1].split_once('=').unwrap())
-    .map(|(key, value)| (key.to_owned(), value.to_owned()))
-    .collect();
-  labels.insert("io.ctl.vpn.creator".into(), "creator-test".into());
-  serde_json::json!([{
-    "Id": id,
-    "Name": format!("/{}", container_name(metadata).unwrap()),
-    "Config": { "Labels": labels },
-    "State": { "Running": running, "ExitCode": 0, "Status": state, "Health": { "Status": "healthy" } },
-    "NetworkSettings": { "Ports": { "1080/tcp": [{ "HostIp": "127.0.0.1", "HostPort": "23456" }] } }
-  }])
-}
-
 #[tokio::test]
 async fn shared_inventory_inspections_are_parallel_with_a_fixed_concurrency_limit() {
   let fixture = Fixture::new();
@@ -148,8 +44,9 @@ async fn shared_inventory_inspections_are_parallel_with_a_fixed_concurrency_limi
     fixture.inspect(&id, &inspection(&metadata, &id, true, "running"));
   }
   fs::write(fixture.root.join("inventory"), inventory).unwrap();
-  let observed = list(&fixture.engine).await.unwrap();
-  assert_eq!(observed.len(), INSPECT_CONCURRENCY * 2);
+  let observed = list(&fixture.engine, std::future::ready).await.unwrap();
+  assert!(!observed.incomplete);
+  assert_eq!(observed.items.len(), INSPECT_CONCURRENCY * 2);
   let parallelism = fs::read_to_string(fixture.root.join("concurrency"))
     .unwrap()
     .lines()
@@ -407,9 +304,10 @@ async fn inventory_is_read_only_and_deduplicates_container_ids() {
     format!("{ID} {PROTOCOL}\n{ID} {PROTOCOL}\n{OTHER_ID} {PROTOCOL}\n"),
   )
   .unwrap();
-  let containers = list(&fixture.engine).await.unwrap();
-  assert_eq!(containers.len(), 1);
-  assert_eq!(containers[0].id, ID);
+  let containers = list(&fixture.engine, std::future::ready).await.unwrap();
+  assert!(!containers.incomplete);
+  assert_eq!(containers.items.len(), 1);
+  assert_eq!(containers.items[0].id, ID);
   assert_eq!(fixture.calls().len(), 3);
   assert!(
     fixture
@@ -417,6 +315,29 @@ async fn inventory_is_read_only_and_deduplicates_container_ids() {
       .iter()
       .all(|call| call.starts_with("ps ") || call.starts_with("container inspect "))
   );
+}
+
+#[tokio::test]
+async fn a_stalled_readiness_probe_preserves_completed_results() {
+  async fn probe(container: ContainerDescriptor) -> String {
+    if container.id == OTHER_ID {
+      std::future::pending::<()>().await;
+    }
+    container.id
+  }
+  let fixture = Fixture::new();
+  let metadata = RuntimeMetadata::for_connection(&connection()).unwrap();
+  for id in [ID, OTHER_ID] {
+    fixture.inspect(id, &inspection(&metadata, id, true, "running"));
+  }
+  fs::write(
+    fixture.root.join("inventory"),
+    format!("{OTHER_ID} {PROTOCOL}\n{ID} {PROTOCOL}\n"),
+  )
+  .unwrap();
+  let observed = list(&fixture.engine, probe).await.unwrap();
+  assert!(observed.incomplete);
+  assert_eq!(observed.items, [ID]);
 }
 
 #[tokio::test]
@@ -438,9 +359,12 @@ async fn inventory_lists_both_supported_markers_and_skips_unknown_markers() {
     format!("{ID} {PROTOCOL}\n{OTHER_ID} {OPENVPN_PROTOCOL}\n{future_id} 3\n"),
   )
   .unwrap();
-  let containers = list(&fixture.engine).await.unwrap();
+  let mut containers = list(&fixture.engine, std::future::ready).await.unwrap();
+  assert!(!containers.incomplete);
+  containers.items.sort_by(|a, b| a.id.cmp(&b.id));
   assert_eq!(
     containers
+      .items
       .iter()
       .map(|container| container.metadata.provider)
       .collect::<Vec<_>>(),
@@ -463,12 +387,16 @@ async fn inventory_rejects_unverified_protocol_and_owner_without_acquiring_inter
     let mut unverified = verified.clone();
     unverified[0]["Config"]["Labels"][label] = value.into();
     fixture.inspect(ID, &unverified);
-    assert!(list(&fixture.engine).await.is_err());
+    let observed = list(&fixture.engine, std::future::ready).await.unwrap();
+    assert!(observed.incomplete);
+    assert!(observed.items.is_empty());
   }
   let mut unverified = verified;
   unverified[0]["Config"]["Labels"] = serde_json::json!({ "io.ctl.service": "tailscale" });
   fixture.inspect(ID, &unverified);
-  assert!(list(&fixture.engine).await.is_err());
+  let observed = list(&fixture.engine, std::future::ready).await.unwrap();
+  assert!(observed.incomplete);
+  assert!(observed.items.is_empty());
   let calls = fixture.calls();
   assert!(
     calls
@@ -498,7 +426,7 @@ async fn inventory_limit_fails_instead_of_silently_hiding_connections() {
   }
   fs::write(fixture.root.join("inventory"), inventory).unwrap();
   assert!(
-    list(&fixture.engine)
+    list(&fixture.engine, std::future::ready)
       .await
       .unwrap_err()
       .to_string()

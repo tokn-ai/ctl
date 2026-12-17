@@ -1,11 +1,22 @@
 import type { OpenvpnCredentials, VpnConnection, VpnConnectionInput, VpnSnapshot, VpnStatus } from "../src/lib/types";
 
-/** Polls read status only. A second full refresh (Retry) restores discovery. */
-export function previewVpnMonitor(mode: string | null, snapshot: VpnSnapshot) {
+/** A full refresh restores discovery in the offline fixture. */
+export function previewVpnMonitor(mode: string | null, snapshot: VpnSnapshot, now = Date.now) {
   let profile_reads = 0;
+  const deadlines = new WeakMap<VpnStatus, number>();
   return {
     profilesLoaded() { profile_reads++; },
+    interest(runtime: VpnStatus | undefined, joined: boolean) {
+      if (!runtime?.shared_container) return;
+      runtime.locally_connected = joined;
+      // Another daemon keeps Research alive in the overview and routes fixtures.
+      if (joined) deadlines.delete(runtime);
+      else if (mode === "release" || mode === "tailscale-sign-in") deadlines.set(runtime, now() + 15_000);
+      return structuredClone(runtime);
+    },
     status(): VpnSnapshot {
+      const time = now();
+      snapshot.connections = snapshot.connections.filter((runtime) => (deadlines.get(runtime) ?? Infinity) > time);
       const current = structuredClone(snapshot);
       if (mode === "offline" && profile_reads < 2) {
         current.discovery_warnings = ["The container engine is unavailable. Start it and retry."];
@@ -18,13 +29,6 @@ export function previewVpnMonitor(mode: string | null, snapshot: VpnSnapshot) {
       return current;
     },
   };
-}
-
-/** Another owner keeps the same runtime available after this client leaves. */
-export function previewSharedInterest(runtime: VpnStatus | undefined, joined: boolean) {
-  if (!runtime?.shared_container) return;
-  runtime.locally_connected = joined;
-  return structuredClone(runtime);
 }
 
 /** Simulate login prompts for sample files. Native OpenVPN validation runs only in the app. */

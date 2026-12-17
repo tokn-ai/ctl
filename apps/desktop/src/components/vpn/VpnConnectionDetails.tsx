@@ -39,10 +39,10 @@ interface Props {
   tabs?: readonly VpnTab[];
   endpoint_id: string;
   can_copy: boolean;
-  active: boolean;
+  show_endpoint: boolean;
 }
 
-export function VpnConnectionDetails({ connection, runtime, usage, tabs, endpoint_id, can_copy, active }: Props) {
+export function VpnConnectionDetails({ connection, runtime, usage, tabs, endpoint_id, can_copy, show_endpoint }: Props) {
   const { t } = useLocale();
   const notifications = useNotificationEnvironment()?.store;
   const [copied_endpoint, setCopiedEndpoint] = useState<string | null>(null);
@@ -76,7 +76,7 @@ export function VpnConnectionDetails({ connection, runtime, usage, tabs, endpoin
         <li key={index}><Icon name="terminal" size={14} />{name} · {host}</li>)}</ul>
     </div> : null}
     {usage?.owners.size ? <strong className="vpn-owner">{t("vpn.local")}</strong> : null}
-    {runtime?.shared_container ? <small>{runtime.locally_connected === false ? t("vpn.shared_foreign") : runtime.locally_connected === true ? t("vpn.shared_local") : t("vpn.shared")}</small> : null}
+    {runtime?.locally_connected === false && endpoint ? <small>{t("vpn.proxy_linger")}</small> : null}
     <dl className="vpn-connection-details">
       {provider === "tailscale" ? <>
         <div><dt>{t("vpn.tailscale_device_name")}</dt><dd>{hostname ?? t("vpn.device_name_later")}</dd></div>
@@ -94,7 +94,7 @@ export function VpnConnectionDetails({ connection, runtime, usage, tabs, endpoin
         <dt>{t("vpn.username")}</dt>
         <dd>{username ?? t("vpn.unavailable")}</dd>
       </div> : null}
-      {active ? <div>
+      {show_endpoint ? <div>
         <dt className="vpn-endpoint-heading">
           <span>{t("vpn.socks_endpoint")}</span>
           {endpoint ? <button type="button" onClick={() => void copyEndpoint()} aria-label={t("vpn.copy_endpoint")} title={t("vpn.copy_endpoint")}>

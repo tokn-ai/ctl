@@ -103,7 +103,6 @@
 }
 
 .vpn-connection[data-tone="connected"] { --vpn-tone: var(--success); }
-.vpn-connection[data-tone="shared"] { --vpn-tone: var(--accent-strong); }
 .vpn-connection[data-tone="attention"] { --vpn-tone: var(--warning); }
 
 .vpn-connection:hover {

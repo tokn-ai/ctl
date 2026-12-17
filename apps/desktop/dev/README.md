@@ -39,12 +39,17 @@ contacting Tailscale. Disconnect and reconnect keep that simulated identity.
 
 Use `?view=vpn&vpn=routes` to inspect **Office** with the Development server’s
 SSH method, its **api** tab, and the **API server** and **PostgreSQL** forwards.
-Join **Research** and disconnect again to see the shared runtime stay available.
+Switch **Research** on and off again to see a proxy kept running by another daemon.
 **Tailnet** awaits sign-in, while **Studio** and **Product engineering network**
 are idle OpenVPN profiles. Use `?view=vpn&vpn=offline` for an unavailable engine
 with Office’s last known state. Status polls retain the warning until a full
 refresh, such as **Retry VPN check** or refocusing the preview. Use `?view=vpn&vpn=empty`
 to start without profiles.
+
+Use `?view=vpn&vpn=release` to turn **Office** off while its proxy stays up
+for 15 seconds. The switch and activity dot should stay off through cleanup.
+Select **Office** to inspect the endpoint or turn the switch back on before expiry
+to reuse the running container.
 
 Add a new Tailscale connection to preview enrollment before saving. It starts,
 simulates browser sign-in, displays the sample account and tailnet, and only

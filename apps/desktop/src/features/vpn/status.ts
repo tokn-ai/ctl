@@ -22,16 +22,24 @@ export function vpnServer(value: string | null | undefined) {
   }
 }
 
-export function vpnAggregateState(statuses: readonly VpnStatus[]): VpnState {
+// A container can outlive the last heartbeat. Its presence alone cannot
+// establish that this daemon or any other daemon still owns a connection.
+export function vpnLocalState(runtime: VpnStatus | null | undefined): VpnState {
+  if (!runtime) return "stopped";
+  if (runtime.locally_connected === false && runtime.state !== "stopping") return "stopped";
+  return runtime.state;
+}
+
+function vpnAggregateState(statuses: readonly VpnStatus[]): VpnState {
   if (statuses.some((status) => status.state === "connected")) return "connected";
   if (statuses.some((status) => status.state === "starting")) return "starting";
   if (statuses.some((status) => status.state === "stopping")) return "stopping";
   return "stopped";
 }
 
-/** Activity describes observed containers; incomplete inventory cannot prove disconnection. */
+/** Count this daemon's connections while retaining discovery warnings. */
 export function vpnActivity(statuses: readonly VpnStatus[], uncertain_ids: ReadonlySet<string>, discovery_warnings: readonly string[]) {
-  const active = statuses.filter((status) => status.state !== "stopped");
+  const active = statuses.filter((status) => vpnLocalState(status) !== "stopped");
   const observed = active.filter((status) => !vpnUnavailable(status) && !uncertain_ids.has(vpnRuntimeId(status)));
   return {
     state: vpnAggregateState(observed),
@@ -86,11 +94,9 @@ export function vpnRouteDetail(connection: VpnConnection, statuses: readonly Vpn
   const runtime = statuses.find((status) => status.connection_id === connection.connection_id);
   if (vpnProfileUnavailable(connection, runtime, observation)) return translate(locale, "vpn.status_unavailable");
   if (observation && !observation.status_loaded) return translate(locale, "vpn.checking");
-  if (runtime?.locally_connected === false && (runtime.state === "starting" || runtime.state === "connected")) return translate(locale, "vpn.shared_available");
-  if (vpnNeedsSignIn(runtime)) return translate(locale, "vpn.sign_in_page");
-  if (runtime?.state === "stopping") return translate(locale, "vpn.disconnecting");
-  if (runtime?.state === "connected") return translate(locale, "vpn.connected");
-  if (runtime?.state === "starting") return translate(locale, "vpn.connecting");
+  const state = vpnLocalState(runtime);
+  if (state === "starting" && vpnNeedsSignIn(runtime)) return translate(locale, "vpn.sign_in_page");
+  if (state !== "stopped") return vpnStateLabel(state, locale);
   const provider = connection.provider ?? "openconnect";
   return provider === "openconnect" ? translate(locale, "vpn.connect_when_needed")
     : translate(locale, "vpn.provider_connect_when_needed", { provider: vpn_provider_labels[provider] });

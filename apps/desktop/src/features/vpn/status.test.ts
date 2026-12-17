@@ -22,7 +22,7 @@ describe("VPN activity observations", () => {
     const ready = runtime("owner-runtime", { provider: "openvpn", connection_id: "work" });
     expect(vpnRouteDetail(connection, [runtime("work")], "en", observed)).toBe("OpenVPN · Connect when needed");
     expect(vpnRouteDetail(connection, [ready], "en", observed)).toBe("Connected");
-    expect(vpnRouteDetail(connection, [{ ...ready, locally_connected: false }], "en", observed)).toBe("Shared");
+    expect(vpnRouteDetail(connection, [{ ...ready, locally_connected: false }], "en", observed)).toBe("OpenVPN · Connect when needed");
     expect(vpnRouteDetail(connection, [{ ...ready, endpoint: null }], "en", observed)).toBe("Status unavailable");
     expect(vpnRouteDetail(connection, [], "en", { ...observed, supports_multiple: false })).toBe("Status unavailable");
     expect(vpnRouteDetail(connection, [], "en", { ...observed, supported_providers: [] })).toBe("Status unavailable");
@@ -30,14 +30,23 @@ describe("VPN activity observations", () => {
     expect(vpnRouteDetail(connection, [ready], "en", { ...observed, discovery_warnings: ["Partial"] })).toBe("Connected");
   });
 
-  it("counts confirmed shared VPNs while excluding retained uncertain states", () => {
+  it("counts only local activity and keeps uncertain observations separate", () => {
     const statuses = [
       runtime("local", { shared_container: true, locally_connected: true }),
       runtime("shared", { shared_container: true, locally_connected: false }),
       runtime("unavailable", { status_unavailable: true }),
       runtime("cached"),
     ];
-    expect(vpnActivity(statuses, new Set(["cached"]), [])).toEqual({ state: "connected", active_count: 2, inventory_incomplete: true });
+    expect(vpnActivity(statuses, new Set(["cached"]), [])).toEqual({ state: "connected", active_count: 1, inventory_incomplete: true });
     expect(vpnActivity(statuses.slice(2), new Set(["cached"]), [])).toEqual({ state: "stopped", active_count: 0, inventory_incomplete: true });
+  });
+
+  it("clears local activity on release even while a connected or starting container remains", () => {
+    const remaining = runtime("work", { shared_container: true, locally_connected: false });
+    const pending = runtime("tailnet", { state: "starting", running: false, endpoint: null, locally_connected: false });
+    expect(vpnActivity([remaining, pending], new Set(), [])).toEqual({ state: "stopped", active_count: 0, inventory_incomplete: false });
+    expect(vpnActivity([remaining, runtime("legacy")], new Set(), [])).toEqual({ state: "connected", active_count: 1, inventory_incomplete: false });
+    expect(vpnActivity([remaining], new Set(), ["Partial"])).toEqual({ state: "stopped", active_count: 0, inventory_incomplete: true });
+    expect(vpnActivity([{ ...remaining, state: "stopping" }], new Set(), []).state).toBe("stopping");
   });
 });

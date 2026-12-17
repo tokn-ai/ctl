@@ -3,7 +3,7 @@ import type { OpenvpnVpnConnectionInput, VpnStatus } from "../src/lib/types";
 import { vpnUsage } from "../src/features/vpn/usage";
 import { restoreWorkspace } from "../src/features/workspace/workspaceModel";
 import { previewHostCatalog, previewSessions, previewWorkspace, routeDevelopmentSessions } from "./fixtures";
-import { previewSharedInterest, previewVpnMonitor, previewVpnSummary } from "./vpnFixtures";
+import { previewVpnMonitor, previewVpnSummary } from "./vpnFixtures";
 
 describe("VPN sidebar previews", () => {
   const office: VpnStatus = {
@@ -39,11 +39,27 @@ describe("VPN sidebar previews", () => {
 
   it("joins and leaves an existing shared runtime without replacing it", () => {
     const shared = { ...office, shared_container: true, locally_connected: false };
-    const joined = previewSharedInterest(shared, true);
+    const monitor = previewVpnMonitor("routes", { supports_multiple: true, connections: [shared] });
+    const joined = monitor.interest(shared, true);
     expect(shared.locally_connected).toBe(true);
-    expect(previewSharedInterest(shared, false)).toMatchObject({ ...office, locally_connected: false });
+    expect(monitor.interest(shared, false)).toMatchObject({ ...office, locally_connected: false });
     expect(joined).toMatchObject({ ...office, locally_connected: true });
-    expect(previewSharedInterest(office, false)).toBeUndefined();
+    expect(monitor.interest(office, false)).toBeUndefined();
+  });
+
+  it("lets a released proxy expire unless it was rejoined", () => {
+    let now = 0;
+    const local = { ...office, shared_container: true, locally_connected: true };
+    const monitor = previewVpnMonitor("release", { supports_multiple: true, connections: [local] }, () => now);
+    monitor.interest(local, false);
+    now = 10_000;
+    expect(monitor.status().connections[0]).toMatchObject({ locally_connected: false, running: true });
+    monitor.interest(local, true);
+    now = 16_000;
+    expect(monitor.status().connections[0]).toMatchObject({ locally_connected: true, running: true });
+    monitor.interest(local, false);
+    now += 15_000;
+    expect(monitor.status().connections).toEqual([]);
   });
 });
 

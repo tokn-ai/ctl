@@ -1487,6 +1487,48 @@ describe("workspace-backed terminal page", () => {
     expect(api.connectVpn).not.toHaveBeenCalled();
   });
 
+  it("keeps the switch off and the VPN badge clear from local release through heartbeat expiry", async () => {
+    const office = { connection_id: "office", name: "Office", url: "https://vpn.example.test", username: "sample", has_password: true };
+    const active = {
+      vpn_id: "office", connection_id: "office", state: "connected", running: true,
+      endpoint: "sample-proxy", container_name: "sample", shared_container: true, locally_connected: true,
+    };
+    const released = { ...active, locally_connected: false };
+    api.loadVpnConnections.mockResolvedValue({ revision: "one", connections: [office] });
+    api.vpnStatus.mockResolvedValue({ supports_multiple: true, connections: [active] });
+    api.stopVpn.mockImplementationOnce(async () => {
+      const snapshot = { supports_multiple: true, connections: [released] };
+      api.vpnStatus.mockResolvedValue(snapshot);
+      return { ...released, message: "The shared container can run until the last heartbeat expires.", snapshot };
+    });
+    render(<TerminalPage />);
+    const vpn = await screen.findByRole("button", { name: "VPN" });
+    fireEvent.click(vpn);
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect Office" }));
+    const row = within(screen.getByRole("region", { name: "Office" }));
+    const off = await row.findByRole("button", { name: "Join Office" });
+    expect(api.stopVpn).toHaveBeenCalledExactlyOnceWith("office");
+    expect(off.matches(".vpn-switch:not(.on)")).toBe(true);
+    expect(row.getByText("Disconnected")).toBeTruthy();
+    expect(row.queryByText(/shared/i)).toBeNull();
+    expect(vpn.getAttribute("aria-description")).toBe("Disconnected");
+    expect(vpn.querySelector(".vpn-activity-indicator")).toBeNull();
+    fireEvent.click(row.getByRole("button", { name: "Details for Office" }));
+    expect(screen.getByText("sample-proxy")).toBeTruthy();
+    const refresh = screen.getByRole("button", { name: "Refresh VPN" });
+    await act(async () => fireEvent.click(refresh));
+    expect(row.getByRole("button", { name: "Join Office" })).toBe(off);
+    off.focus();
+    api.vpnStatus.mockResolvedValue({ supports_multiple: true, connections: [] });
+    await act(async () => fireEvent.click(refresh));
+    expect(row.getByRole("button", { name: "Connect Office" })).toBe(off);
+    expect(document.activeElement).toBe(off);
+    expect(row.getByText("Disconnected")).toBeTruthy();
+    expect(screen.queryByText("sample-proxy")).toBeNull();
+    expect(vpn.getAttribute("aria-description")).toBe("Disconnected");
+    expect(api.connectVpn).not.toHaveBeenCalled();
+  });
+
   it("shows concurrent CLI VPNs and disconnects only the selected item", async () => {
     const first = {
       vpn_id: "sample-alpha", state: "connected", running: true, connection_id: null,

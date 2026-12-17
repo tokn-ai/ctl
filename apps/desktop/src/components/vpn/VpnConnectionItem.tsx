@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { vpnNeedsSignIn, vpnRuntimeId, vpnServer, vpnStateLabel, vpnProfileUnavailable, vpn_provider_labels } from "../../features/vpn/status";
+import { vpnLocalState, vpnNeedsSignIn, vpnRouteReady, vpnRuntimeId, vpnServer, vpnStateLabel, vpnProfileUnavailable, vpn_provider_labels } from "../../features/vpn/status";
 import type { VpnTab, VpnUsage } from "../../features/vpn/usage";
 import type { VpnController } from "../../features/vpn/useVpn";
 import type { VpnConnection, VpnStatus } from "../../lib/types";
@@ -38,9 +38,10 @@ export function VpnConnectionItem({ connection, runtime, model, usage, tabs, ins
   const action = model.actions.get(vpn_id);
   const connecting = action?.kind === "connect";
   const action_error = model.action_errors.get(vpn_id);
-  const state = action?.kind === "stop" ? "stopping" : connecting ? "starting" : runtime?.state ?? "stopped";
+  const state = action?.kind === "stop" ? "stopping" : connecting ? "starting" : vpnLocalState(runtime);
   const name = connection?.name ?? t(state === "connected" ? "vpn.connected_vpn" : "vpn.connection");
   const uncertain = model.uncertain_ids.has(vpn_id);
+  // Even after disconnecting, a running container still locks profile edits.
   const active = runtime !== null || uncertain || Boolean(action);
   const checking = (!model.status_loaded || (uncertain && !runtime)) && !action && !model.status_stale;
   const stale = !action && !checking && vpnProfileUnavailable(connection, runtime, model);
@@ -49,7 +50,7 @@ export function VpnConnectionItem({ connection, runtime, model, usage, tabs, ins
   const signing_in = model.signing_in_ids.has(vpn_id);
   const provider = runtime?.provider ?? connection?.provider ?? "openconnect";
   const label = connection?.name ?? (runtime?.hostname || vpnServer(runtime?.vpn_url)?.host || name);
-  const can_copy = !stale && !checking && state === "connected";
+  const can_copy = !action && !stale && !checking && vpnRouteReady(runtime);
   const external_endpoint = !connection && can_copy ? runtime?.endpoint : null;
   const endpoint_id = `${details_id}-endpoint`;
   const identity = connection ? undefined : [`${details_id}-name`, external_endpoint && endpoint_id, `${details_id}-source`].filter(Boolean).join(" ");
@@ -60,7 +61,7 @@ export function VpnConnectionItem({ connection, runtime, model, usage, tabs, ins
     !uncertain && !runtime?.status_unavailable && (model.supports_multiple ||
       (model.statuses.length === 0 && model.actions.size === 0 && model.uncertain_ids.size === 0));
   const status_label = stale ? t("vpn.status_unavailable") : checking ? t("vpn.checking")
-    : needs_sign_in ? t("vpn.sign_in_required") : foreign && (state === "connected" || state === "starting") ? t(connection ? "vpn.shared_available" : "vpn.shared")
+    : needs_sign_in ? t("vpn.sign_in_required")
     : !active && missing_password ? t("vpn.missing_password") : vpnStateLabel(state, locale);
   const source_note = model.catalog_loading && !model.catalog_loaded ? t("vpn.loading_saved")
     : !model.catalog_loaded || model.catalog_error ? t("vpn.saved_unavailable") : t("vpn.not_saved");
@@ -125,9 +126,8 @@ export function VpnConnectionItem({ connection, runtime, model, usage, tabs, ins
 
   const canceling = state === "starting";
   const connected = !foreign && can_copy;
-  const tone = stale || needs_sign_in || (!active && missing_password) ? "attention"
-    : checking ? "idle" : foreign ? "shared" : connected ? "connected" : "idle";
-  const icon = stale ? "info" : needs_sign_in || (!active && missing_password) ? "key" : tone === "shared" ? "link"
+  const tone = stale || needs_sign_in || (!active && missing_password) ? "attention" : connected ? "connected" : "idle";
+  const icon = stale ? "info" : needs_sign_in || (!active && missing_password) ? "key"
     : connected ? "shield_check" : checking || state === "starting" || state === "stopping" ? "refresh" : "shield";
   const stop_label = connection ? t("vpn.cancel_or_disconnect", { canceling: String(canceling), name })
     : canceling ? t("vpn.cancel_connection") : t("vpn.disconnect_vpn");
@@ -153,12 +153,12 @@ export function VpnConnectionItem({ connection, runtime, model, usage, tabs, ins
     if (model.status_stale && !runtime) return null;
     if (runtime && stale) return <button key="refresh" ref={actionRef} type="button" className="vpn-action" disabled={model.status_loading}
       onClick={() => void model.refresh()} aria-label={t("vpn.refresh_status")}>{t("vpn.retry")}</button>;
-    if (!connection || (foreign && state !== "connected" && state !== "starting")) return null;
+    if (!connection || state === "stopping") return null;
     if (missing_password) return <button key="setup" ref={actionRef} type="button" disabled={!can_edit} onClick={() => model.editConnection(connection)}
       aria-label={t("vpn.setup_named", { name })}>{t("vpn.setup")}</button>;
     const label = t(foreign ? "vpn.join_named" : action_error ? "vpn.try_connect" : "vpn.connect_named", { name });
-    const toggle = !foreign && !action_error && !checking && !stale;
-    return <button key={foreign ? "join" : "connect"} ref={actionRef} type="button" className={toggle ? "vpn-switch" : "vpn-action"} disabled={!can_connect}
+    const toggle = !action_error && !checking && !stale;
+    return <button key="connect" ref={actionRef} type="button" className={toggle ? "vpn-switch" : "vpn-action"} disabled={!can_connect}
       onClick={() => void model.connect(connection.connection_id)} aria-label={label} title={label}>
       {toggle ? <span aria-hidden="true" /> : t(foreign ? "vpn.join" : action_error ? "vpn.retry" : "vpn.connect")}
     </button>;
@@ -203,8 +203,8 @@ export function VpnConnectionItem({ connection, runtime, model, usage, tabs, ins
       {external_endpoint && !expanded ? <code id={endpoint_id}>{external_endpoint}</code> : null}
       <span id={`${details_id}-source`}>{source_note}</span>
     </small> : null}
-    {runtime && stale && model.status_loaded ? <small>{t("vpn.last_known_state", { state: vpnStateLabel(runtime.state, locale) })}</small> : null}
-    {runtime?.message && !runtime.auth_url && (!stale || runtime.status_unavailable) ? <small>{runtime.message}</small> : null}
+    {runtime && stale && model.status_loaded ? <small>{t("vpn.last_known_state", { state: vpnStateLabel(state, locale) })}</small> : null}
+    {runtime?.message && !runtime.auth_url && (runtime.status_unavailable || (!stale && !foreign)) ? <small>{runtime.message}</small> : null}
     {connection && !supported && model.status_loaded ? <small>{t("vpn.provider_requires_update", { provider: vpn_provider_labels[provider] })}</small> : null}
     {action_error ? <InlineFeedback>{formatText(action_error)}</InlineFeedback> : null}
     {confirming && connection ? <div className="vpn-delete" onKeyDown={(event) => {
@@ -226,8 +226,8 @@ export function VpnConnectionItem({ connection, runtime, model, usage, tabs, ins
         </button>
       </header>
       {needs_sign_in ? <small>{t("vpn.finish_sign_in_persistent")}</small> : null}
-      <VpnConnectionDetails connection={connection} runtime={runtime} active={active} usage={usage} tabs={tabs}
-        endpoint_id={endpoint_id} can_copy={can_copy} />
+      <VpnConnectionDetails connection={connection} runtime={runtime} usage={usage} tabs={tabs}
+        endpoint_id={endpoint_id} can_copy={can_copy} show_endpoint={foreign ? can_copy : active} />
     </div>, inspector)}
   </section>;
 }

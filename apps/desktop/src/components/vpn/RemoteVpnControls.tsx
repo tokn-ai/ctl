@@ -31,13 +31,14 @@ export function RemoteVpnControls({ connection, owner, owner_label }: {
   const verified = Boolean(target.remote_info?.remote_id.trim());
   const known = observation?.inventory === "checked" && !vpnUnavailable(status);
   const cold_start = observation?.inventory === "daemon_stopped";
-  const shared = status?.locally_connected === false;
   const stopped = !status || status.state === "stopped";
+  const shared = !stopped && status.locally_connected === false;
   const needs_sign_in = !shared && vpnNeedsSignIn(status);
   const can_start = verified && observation?.supported &&
     (cold_start || (known && (stopped || (shared && status.state !== "stopping"))));
   const can_release = known && verified && !shared && !stopped && status.state !== "stopping";
   const detail = !known ? t("route.status_unavailable") : stopped ? t("route.vpn_stopped")
+    : shared && status.state !== "stopping" ? t("vpn.disconnected")
     : needs_sign_in ? t("vpn.sign_in_required") : vpnRouteDetail(connection, [status], locale);
 
   async function perform(action: "status" | "stop" | "sign_in" | "connect") {

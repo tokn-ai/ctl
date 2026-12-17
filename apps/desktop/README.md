@@ -85,9 +85,10 @@ from a ctl source checkout on that machine. Expand **Container setup** to find i
 
 ### Connect and recover
 
-- Use the switch beside a profile to connect or disconnect. **Join** lets this daemon keep a
-  compatible shared container running. **Disconnect** releases this daemon's
-  interest. Another daemon can keep the same container running. Closing the app
+- The switch and activity dot show connections held by the local daemon.
+  Turning the switch off releases that connection. The proxy can keep running
+  for about 15 seconds or longer if another daemon uses it. Switch the profile
+  back on to join a compatible running proxy or start a new one. Closing the app
   leaves `ctld` running. A profile remains available after container removal.
 - For Tailscale, choose **Sign in with Tailscale**, finish in the browser,
   check the account and tailnet, then choose **Save connection**. Use **Open

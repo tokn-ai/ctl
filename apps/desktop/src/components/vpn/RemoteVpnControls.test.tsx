@@ -100,6 +100,7 @@ describe("Gateway VPN actions", () => {
     expect(connectVpn).toHaveBeenCalledExactlyOnceWith("office", owner);
     await user.click(screen.getByRole("button", { name: "Disconnect VPN" }));
     expect(stopVpn).toHaveBeenCalledExactlyOnceWith("runtime", owner);
+    expect(screen.getByText("Disconnected on Edge")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Join" })).toBeTruthy();
   });
 

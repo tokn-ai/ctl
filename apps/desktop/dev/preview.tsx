@@ -60,7 +60,7 @@ import {
 import { previewComponentVersions, previewComponentBundles, previewReplacementStatus } from "./aboutFixtures";
 import { previewRuntime, previewUpdateCatalog, sample_builds } from "./runtimeFixtures";
 import { previewCredentials, previewIdentityFiles } from "./credentialsFixtures";
-import { previewCredentialMode, previewSharedInterest, previewVpnMonitor, previewVpnSummary } from "./vpnFixtures";
+import { previewCredentialMode, previewVpnMonitor, previewVpnSummary } from "./vpnFixtures";
 
 // This entry is intentionally absent from index.html and the production build.
 // The official Tauri mocks intercept every IPC call; nothing reaches a daemon,
@@ -183,10 +183,11 @@ const signed_in_tailnets = new Set<string>();
 const vpn_enrollments = new Map<string, { connection: TailscaleVpnConnection; created_at: number; adopted: boolean }>();
 const enrollment_param = new URLSearchParams(location.search).get("enrollment");
 let next_vpn_port = 49160;
-if (vpn_routes || ["overview", "connected", "external", "legacy", "multiple"].includes(vpn_param ?? "")) {
+if (vpn_routes || ["overview", "connected", "release", "external", "legacy", "multiple"].includes(vpn_param ?? "")) {
   const external = vpn_param === "external" || vpn_param === "legacy";
   vpn_snapshot.connections.push({
     vpn_id: external ? "preview-external" : "sample-vpn", state: "connected", running: true,
+    ...(vpn_param === "release" && { shared_container: true, locally_connected: true }),
     connection_id: external ? null : "sample-vpn", vpn_url: "https://vpn.example.com", username: "sample",
     endpoint: "socks5h://127.0.0.1:49152", container_name: "preview-vpn",
   });
@@ -211,6 +212,7 @@ if (vpn_overview || vpn_param === "tailscale-sign-in" || vpn_param === "tailscal
   if (connected) signed_in_tailnets.add("tailnet-vpn");
   vpn_snapshot.connections.push({
     provider: "tailscale", vpn_id: "tailnet-vpn", connection_id: "tailnet-vpn",
+    ...(vpn_param === "tailscale-sign-in" && { shared_container: true, locally_connected: true }),
     state: connected ? "connected" : "starting", running: connected, hostname: "ctmux-preview",
     ...(connected ? tailnet_account : { tailnet: null, username: null }),
     auth_url: connected ? null : "https://login.tailscale.com/a/examplePreview",
@@ -525,13 +527,14 @@ mockIPC((command, payload) => {
       const connection = vpn_connections.connections.find((item) => item.connection_id === connection_id);
       if (!connection) throw new Error("This sample VPN connection no longer exists.");
       if (!vpn_snapshot.supports_multiple && vpn_snapshot.connections.length > 0) throw new Error("Update ctld to connect multiple VPNs.");
-      const joined = previewSharedInterest(vpn_snapshot.connections.find((item) => item.connection_id === connection_id), true);
+      const joined = vpn_monitor.interest(vpn_snapshot.connections.find((item) => item.connection_id === connection_id), true);
       if (joined) return joined;
       const tailscale = connection.provider === "tailscale";
       const connected = !tailscale || signed_in_tailnets.has(connection_id);
       const status: VpnStatus = {
         provider: connection.provider ?? "openconnect",
         vpn_id: connection_id, state: connected ? "connected" : "starting", running: connected, connection_id,
+        ...(vpn_param === "release" && { shared_container: true, locally_connected: true }),
         ...(tailscale && { hostname: connection.hostname, auth_url: connected ? null : "https://login.tailscale.com/a/examplePreview" }),
         ...(tailscale && connected && tailnet_account),
         ...("url" in connection && { vpn_url: connection.url, username: connection.username }),
@@ -555,7 +558,7 @@ mockIPC((command, payload) => {
       return vpn_monitor.status();
     case "stop_vpn": {
       const { vpn_id } = request<{ vpn_id: string }>(payload);
-      const shared = previewSharedInterest(vpn_snapshot.connections.find((item) => item.vpn_id === vpn_id), false);
+      const shared = vpn_monitor.interest(vpn_snapshot.connections.find((item) => item.vpn_id === vpn_id), false);
       if (shared) return shared;
       vpn_snapshot.connections = vpn_snapshot.connections.filter((item) => item.vpn_id !== vpn_id);
       return { ...stopped_vpn, vpn_id };

@@ -530,6 +530,22 @@ describe("Tailscale VPN items", () => {
     expect(region("Tailnet").queryByRole("button", { name: /Sign in/ })).toBeNull();
   });
 
+  it("clears sign-in and pending endpoint details when cancellation releases a starting container", async () => {
+    const user = userEvent.setup();
+    const state = model({ connections: [tailscale], statuses: [pending] });
+    const { rerender } = render(<VpnSidebar model={state} />);
+    await user.click(details("Tailnet"));
+    expect(inspector("Tailnet").getByText("Pending")).toBeTruthy();
+    await user.click(region("Tailnet").getByRole("button", { name: "Cancel connection to Tailnet" }));
+    expect(state.stop).toHaveBeenCalledExactlyOnceWith("tailnet");
+    rerender(<VpnSidebar model={{ ...state, statuses: [{ ...pending, shared_container: true, locally_connected: false }] }} />);
+    expect(region("Tailnet").getByText("Disconnected")).toBeTruthy();
+    expect(region("Tailnet").queryByRole("button", { name: /Sign in|Cancel connection/ })).toBeNull();
+    expect(inspector("Tailnet").queryByText("Pending")).toBeNull();
+    expect(inspector("Tailnet").queryByText(/Finish in your browser/)).toBeNull();
+    expect(region("Tailnet").getByRole("button", { name: "Join Tailnet" }).matches(".vpn-switch:not(.on)")).toBe(true);
+  });
+
   it("supports an external pending runtime and prevents sign-in from stale status", async () => {
     const user = userEvent.setup();
     const state = model({ connections: [], statuses: [{ ...pending, vpn_id: "cli-tailnet", connection_id: null, message: "Finish previous login" }] });
@@ -553,16 +569,18 @@ it("hides only the current enrollment from synthetic runtime items", () => {
 
 
 describe("shared VPN container items", () => {
-  it("shows a shared saved connection as connected and can join it but cannot release another daemon's interest", async () => {
+  it("keeps a joinable VPN switched off until this daemon joins it", async () => {
     const user = userEvent.setup();
     const state = model({ statuses: [runtime("work", { shared_container: true, locally_connected: false })] });
     const { rerender } = render(<VpnSidebar model={state} />);
-    expect(region().getByText("Shared")).toBeTruthy();
+    expect(region().getByText("Disconnected")).toBeTruthy();
     await user.click(details());
-    expect(inspector().getByText("Shared VPN · This ctld is not keeping it connected.")).toBeTruthy();
+    expect(inspector().getByText(/The proxy can stay active briefly/)).toBeTruthy();
     expect(inspector().getByText("socks5h://127.0.0.1:49152")).toBeTruthy();
     expect(region().queryByRole("button", { name: "Disconnect Work" })).toBeNull();
-    await user.click(region().getByRole("button", { name: "Join Work" }));
+    const join = region().getByRole("button", { name: "Join Work" });
+    expect(join.matches(".vpn-switch:not(.on)")).toBe(true);
+    await user.click(join);
     expect(state.connect).toHaveBeenCalledWith("work");
     await user.click(actions());
     expect(item("Edit Work").disabled).toBe(true);
@@ -570,15 +588,17 @@ describe("shared VPN container items", () => {
     await user.keyboard("{Escape}");
     rerender(<VpnSidebar model={{ ...state, statuses: [runtime("work", { shared_container: true, locally_connected: true })] }} />);
     expect(region().queryByRole("button", { name: "Join Work" })).toBeNull();
+    expect(region().getByText("Connected")).toBeTruthy();
+    expect(inspector().queryByText(/Shared VPN|The proxy can stay active briefly/)).toBeNull();
     await user.click(region().getByRole("button", { name: "Disconnect Work" }));
     expect(state.stop).toHaveBeenCalledWith("work");
   });
 
   it("shows unknown shared profiles without offering a configuration-free Connect or Disconnect", () => {
     render(<VpnSidebar model={model({ connections: [], statuses: [runtime("external", { connection_id: null, shared_container: true, locally_connected: false })] })} />);
-    expect(region("Connected VPN").getByText("Shared VPN")).toBeTruthy();
-    expect(region("Connected VPN").queryByRole("button", { name: /Connect / })).toBeNull();
-    expect(region("Connected VPN").queryByRole("button", { name: "Disconnect VPN" })).toBeNull();
+    expect(region("VPN connection").getByText("Disconnected")).toBeTruthy();
+    expect(region("VPN connection").queryByRole("button", { name: /Connect |Join / })).toBeNull();
+    expect(region("VPN connection").queryByRole("button", { name: "Disconnect VPN" })).toBeNull();
   });
 
   it("keeps confirmed local rows usable while warning about incomplete shared discovery", () => {
@@ -602,7 +622,7 @@ it("withdraws a stale shared endpoint until a new one is verified", async () => 
   expect(inspector().getByText(shared.endpoint!)).toBeTruthy();
   rerender(<VpnSidebar model={model({ statuses: [{ ...shared, status_unavailable: true }] })} />);
   expect(region().getByText("Status unavailable")).toBeTruthy();
-  expect(region().getByText("Last known state: Connected")).toBeTruthy();
+  expect(region().getByText("Last known state: Disconnected")).toBeTruthy();
   expect(inspector().queryByText(shared.endpoint!)).toBeNull();
   expect(inspector().queryByRole("button", { name: "Copy SOCKS endpoint" })).toBeNull();
   expect(region().queryByRole("button", { name: "Disconnect Work" })).toBeNull();

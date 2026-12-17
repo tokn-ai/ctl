@@ -211,7 +211,11 @@ async fn desktop_operation_child() {
     }
     "passive" => {
       assert_eq!(
-        crate::vpn::vpn_status(None).await.unwrap().connections,
+        crate::vpn::vpn_status(None)
+          .await
+          .unwrap()
+          .snapshot
+          .connections,
         Vec::<ctl_ipc::VpnStatus>::new()
       );
       assert!(matches!(
@@ -258,7 +262,7 @@ async fn desktop_operation_child() {
       };
       let (snapshot, ()) = tokio::join!(crate::vpn::vpn_status(None), owner);
       assert_eq!(
-        snapshot.unwrap().connections,
+        snapshot.unwrap().snapshot.connections,
         Vec::<ctl_ipc::VpnStatus>::new()
       );
     }

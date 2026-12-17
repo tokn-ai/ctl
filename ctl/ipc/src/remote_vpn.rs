@@ -306,8 +306,21 @@ impl Client {
   /// # Errors
   /// Returns SSH, identity, protocol, or VPN operation failures.
   pub async fn list(&self) -> Result<VpnSnapshot, Error> {
+    self
+      .list_with_identity()
+      .await
+      .map(|(snapshot, _)| snapshot)
+  }
+
+  /// Return the inventory and the account authenticated on the same SSH channel.
+  ///
+  /// # Errors
+  /// Returns SSH, identity, protocol, or VPN operation failures.
+  pub async fn list_with_identity(
+    &self,
+  ) -> Result<(VpnSnapshot, ctl_proto::RemoteIdentity), Error> {
     match self.request(Request::List, Duration::from_secs(30)).await? {
-      Response::Snapshot { snapshot } => Ok(snapshot),
+      (Response::Snapshot { snapshot }, identity) => Ok((snapshot, identity)),
       _ => Err(Error::UnexpectedResponse),
     }
   }
@@ -319,7 +332,7 @@ impl Client {
       .request(Request::Start { connection }, Duration::from_secs(180))
       .await?
     {
-      Response::Status { status } => Ok(status),
+      (Response::Status { status }, _) => Ok(status),
       _ => Err(Error::UnexpectedResponse),
     }
   }
@@ -336,7 +349,7 @@ impl Client {
       )
       .await?
     {
-      Response::Status { status } => Ok(status),
+      (Response::Status { status }, _) => Ok(status),
       _ => Err(Error::UnexpectedResponse),
     }
   }
@@ -364,12 +377,15 @@ impl Client {
     }
   }
 
-  async fn request(&self, request: Request, deadline: Duration) -> Result<Response, Error> {
+  async fn request(
+    &self,
+    request: Request,
+    deadline: Duration,
+  ) -> Result<(Response, ctl_proto::RemoteIdentity), Error> {
     request.validate().map_err(Error::InvalidRequest)?;
     let mut stream = self.open().await?;
     let response = send_request(&mut stream, &request, deadline).await?;
-    stream.finish().await?;
-    Ok(response)
+    Ok((response, stream.finish().await?))
   }
 
   async fn open(&self) -> Result<RemoteStream, Error> {
@@ -692,13 +708,13 @@ impl RemoteStream {
     }
   }
 
-  async fn finish(mut self) -> Result<(), Error> {
+  async fn finish(mut self) -> Result<ctl_proto::RemoteIdentity, Error> {
     self.input.take();
     match self.wait(Duration::from_secs(5)).await {
       Some(result) => {
         let status = result?;
         if status.success() {
-          Ok(())
+          self.identity.take().ok_or(Error::UnexpectedResponse)
         } else {
           Err(self.with_diagnostics(Error::SshFailed).await)
         }

@@ -9,6 +9,14 @@ import type { PropsWithChildren } from "react";
 import { NotificationProvider } from "../notifications/NotificationContext";
 import { NotificationStore } from "../notifications/NotificationStore";
 
+const events = vi.hoisted(() => new Map<string, () => void>());
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, callback: () => void) => {
+    events.set(name, callback);
+    return () => events.delete(name);
+  },
+}));
+
 vi.mock("../../lib/tauri", () => ({
   connectVpn: vi.fn(), deleteVpnConnection: vi.fn(), loadVpnConnections: vi.fn(),
   openVpnSignIn: vi.fn(), saveVpnConnection: vi.fn(), saveVpnEnrollment: vi.fn(), stopVpn: vi.fn(), vpnStatus: vi.fn(),
@@ -75,6 +83,23 @@ function notificationWrapper(store: NotificationStore) {
 }
 
 describe("VPN notification routing", () => {
+  it("keeps a released connection quiet when the last shared heartbeat expires", async () => {
+    const store = new NotificationStore();
+    const shared = runtime("work", { shared_container: true, locally_connected: false });
+    backend = observe({ ...shared, locally_connected: true });
+    const { result } = renderHook(() => useVpn(true), { wrapper: notificationWrapper(store) });
+    await ready(result);
+    vi.mocked(stopVpn).mockImplementationOnce(async () => {
+      backend = observe(shared);
+      return shared;
+    });
+    await act(async () => { await result.current.stop("work"); });
+    expect(result.current.statuses).toEqual([shared]);
+    backend = observe();
+    await act(async () => { await result.current.refresh(); });
+    expect(store.snapshot().entries).toHaveLength(0);
+  });
+
   it("notifies a proven loss once until recovery, without interpreting unknown inventory as disconnection", async () => {
     const store = new NotificationStore();
     backend = observe(runtime());
@@ -126,6 +151,98 @@ describe("VPN notification routing", () => {
 });
 
 describe("VPN controller", () => {
+  it("saves a new profile offline while keeping existing settings protected", async () => {
+    backend = { ...observe(), discovery_warnings: ["Daemon unavailable"] };
+    const { result } = renderHook(() => useVpn(true));
+    await ready(result);
+    act(() => result.current.addConnection());
+    const draft = { ...input, connection_id: "draft", name: "New", password: "sample" };
+    await act(async () => { expect(await result.current.saveConnection(draft)).toBe(true); });
+    expect(saveVpnConnection).toHaveBeenCalledWith("revision-1", { ...draft, connection_id: null });
+    act(() => result.current.editConnection(connection));
+    expect(result.current.editor).toBeNull();
+  });
+
+  it("coalesces host starts and ignores a stale poll that was in progress", async () => {
+    vi.useFakeTimers();
+    const first = deferred<VpnSnapshot>();
+    vi.mocked(vpnStatus).mockReturnValueOnce(first.promise);
+    const { result, unmount } = renderHook(() => useVpn(true, false));
+    await act(async () => {});
+    expect(result.current.status_loading).toBe(true);
+    backend = observe(runtime());
+    await act(async () => {
+      events.get("vpn-runtime-changed")!();
+      events.get("vpn-runtime-changed")!();
+      await vi.advanceTimersByTimeAsync(100);
+      first.resolve(observe());
+    });
+    expect(vpnStatus).toHaveBeenCalledTimes(2);
+    expect(status(result, "work")?.running).toBe(true);
+    expect(result.current.status_loading).toBe(false);
+    unmount();
+    expect(events.has("vpn-runtime-changed")).toBe(false);
+  });
+
+  it("refreshes a new draft revision without replacing an edited profile after a conflict", async () => {
+    const { result } = renderHook(() => useVpn(true));
+    await ready(result);
+    const conflict = { code: "vpn_connections_conflict", message: "Connections changed" };
+    vi.mocked(loadVpnConnections).mockResolvedValueOnce({ ...catalog, revision: "new" });
+    vi.mocked(saveVpnConnection).mockRejectedValueOnce(conflict);
+    act(() => result.current.addConnection());
+    await act(async () => { await result.current.saveConnection(input); });
+    expect(result.current.editor?.expected_revision).toBe("new");
+    expect(result.current.editor_error).toEqual(message("vpn.save_conflict"));
+    act(() => result.current.closeEditor());
+    act(() => result.current.editConnection(connection));
+    vi.mocked(loadVpnConnections).mockResolvedValueOnce({ connections: [{ ...connection, name: "Changed" }], revision: "changed" });
+    vi.mocked(saveVpnConnection).mockRejectedValueOnce(conflict);
+    await act(async () => { await result.current.saveConnection(input); });
+    expect(loadVpnConnections).toHaveBeenCalledTimes(3);
+    expect(result.current.editor?.expected_revision).toBe("new");
+    expect(result.current.editor_error).toEqual(message("vpn.edit_conflict"));
+    expect(result.current.editor?.connection?.name).toBe("Work");
+    act(() => result.current.editConnection(connection));
+    expect(result.current.editor?.connection?.name).toBe("Changed");
+    expect(result.current.editor?.expected_revision).toBe("changed");
+  });
+
+  it("quickly finds a transition and returns to normal checks for a pending login", async () => {
+    vi.useFakeTimers();
+    backend = observe(runtime("work", { provider: "tailscale", state: "starting", running: false, endpoint: null }));
+    const { result } = renderHook(() => useVpn(true, false));
+    await act(async () => {});
+    vi.mocked(vpnStatus).mockClear();
+    backend.connections[0] = { ...backend.connections[0], auth_url: "https://login.tailscale.com/a/example" };
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(vpnStatus).toHaveBeenCalledOnce();
+    expect(status(result, "work")?.auth_url).toBeTruthy();
+    vi.mocked(vpnStatus).mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(vpnStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps idle background polling cheap and refreshes when the panel opens", async () => {
+    vi.useFakeTimers();
+    let renders = 0;
+    const { rerender, result } = renderHook(({ visible }) => {
+      renders++;
+      return useVpn(true, visible);
+    }, { initialProps: { visible: false } });
+    await act(async () => {});
+    const initial = renders;
+    vi.mocked(vpnStatus).mockClear();
+    for (let second = 0; second < 60; second++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    }
+    expect({ reads: vi.mocked(vpnStatus).mock.calls.length, renders: renders - initial }).toEqual({ reads: 2, renders: 0 });
+    backend = observe(runtime());
+    rerender({ visible: true });
+    await act(async () => {});
+    expect(result.current.statuses).toEqual(backend.connections);
+  });
+
   it("observes only while enabled and never owns a VPN's lifetime", async () => {
     const { result, rerender, unmount } = renderHook(({ enabled }) => useVpn(enabled), { initialProps: { enabled: false } });
     expect(vpnStatus).not.toHaveBeenCalled();
@@ -244,6 +361,19 @@ describe("VPN controller", () => {
     expect(vi.mocked(vpnStatus).mock.calls.length).toBeGreaterThan(calls);
     await act(async () => { old.resolve(observe()); await refresh; });
     expect(status(result, "work")?.state).toBe("connected");
+  });
+
+  it("uses the native post-action inventory for connect and release without another list", async () => {
+    const { result } = renderHook(() => useVpn(true));
+    await ready(result);
+    const other = runtime("research");
+    vi.mocked(connectVpn).mockResolvedValueOnce({ ...runtime(), snapshot: observe(runtime(), other) });
+    await act(async () => { await result.current.connect("work"); });
+    expect(result.current.statuses).toEqual([runtime(), other]);
+    vi.mocked(stopVpn).mockResolvedValueOnce({ ...stopped, snapshot: observe(other) });
+    await act(async () => { await result.current.stop("work"); });
+    expect(result.current.statuses).toEqual([other]);
+    expect(vpnStatus).toHaveBeenCalledOnce();
   });
 
   it("keeps a failed start uncertain until observed and does not freeze another profile", async () => {

@@ -1,0 +1,118 @@
+import { useState } from "react";
+import { useLocale } from "../../features/i18n/LocaleContext";
+import { LocalizedError, message } from "../../features/i18n/messages";
+import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
+import { vpnRuntimeId } from "../../features/vpn/status";
+import type { VpnUsage } from "../../features/vpn/usage";
+import { localizedErrorText } from "../../lib/errors";
+import type { VpnConnection, VpnProvider, VpnStatus } from "../../lib/types";
+import { Icon } from "../ui/Icon";
+import { RemoteVpnControls } from "./RemoteVpnControls";
+
+export function VpnSetup({ provider }: { provider: VpnProvider }) {
+  const { t } = useLocale();
+  return <details className="vpn-setup">
+    <summary>{t("vpn.engine_help")}</summary>
+    {provider === "tailscale" ? <p>{t("vpn.tailscale_setup")}</p> : <>
+      <p>{t("vpn.engine_note")}</p>
+      <code>./docker/{provider}/run.sh build</code>
+    </>}
+  </details>;
+}
+
+export function VpnDependencies({ usage }: { usage: VpnUsage }) {
+  const { t } = useLocale();
+  return <div className="vpn-dependencies">
+    <strong>{t("vpn.used_by")}</strong>
+    <ul>{usage.methods.map(({ host, method, forwards }, index) => (
+      <li key={index}>{host} · {method}
+        {forwards.length > 0 ? <small>{t("vpn.forwards", { names: forwards.join(", ") })}</small> : null}
+      </li>
+    ))}</ul>
+  </div>;
+}
+
+interface Props {
+  connection: VpnConnection | null;
+  runtime: VpnStatus | null;
+  usage?: VpnUsage;
+  can_copy: boolean;
+  active: boolean;
+}
+
+export function VpnConnectionDetails({ connection, runtime, usage, can_copy, active }: Props) {
+  const { t } = useLocale();
+  const notifications = useNotificationEnvironment()?.store;
+  const [copied_endpoint, setCopiedEndpoint] = useState<string | null>(null);
+  const provider = runtime?.provider ?? connection?.provider ?? "openconnect";
+  const saved = connection?.provider === "tailscale" || connection?.provider === "openvpn" ? null : connection;
+  const hostname = runtime?.hostname ?? (connection?.provider === "tailscale" ? connection.hostname : null);
+  const endpoint = runtime?.endpoint;
+  const vpn_url = vpnServerLabel(runtime?.vpn_url ?? saved?.url);
+  const username = runtime?.username ?? saved?.username;
+
+  async function copyEndpoint() {
+    if (!runtime || !endpoint || !can_copy) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new LocalizedError("vpn.clipboard_unavailable");
+      await navigator.clipboard.writeText(endpoint);
+      setCopiedEndpoint(endpoint);
+    } catch (failure) {
+      notifications?.notify(`vpn:copy:${vpnRuntimeId(runtime)}`, {
+        severity: "error", title: message("vpn.copy_failed"), source: message("vpn.source"),
+        message: message("vpn.named_error", { name: connection?.name ?? message("vpn.connection"), error: localizedErrorText(failure) }),
+      });
+    }
+  }
+
+  return <>
+    <div className="vpn-owner">{t("vpn.local")}</div>
+    {runtime?.shared_container ? <small>{runtime.locally_connected === false ? t("vpn.shared_foreign") : runtime.locally_connected === true ? t("vpn.shared_local") : t("vpn.shared")}</small> : null}
+    <dl className="vpn-connection-details">
+      {provider === "tailscale" ? <>
+        <div><dt>{t("vpn.tailscale_device_name")}</dt><dd>{hostname ?? t("vpn.device_name_later")}</dd></div>
+        {runtime?.tailnet ? <div><dt>{t("vpn.tailnet")}</dt><dd>{runtime.tailnet}</dd></div> : null}
+      </> : provider === "openconnect" ? <div>
+        <dt>{t("vpn.server")}</dt>
+        <dd>{vpn_url ?? t("vpn.unavailable")}</dd>
+      </div> : null}
+      {connection?.provider === "openvpn" ? <div>
+        <dt>{t("vpn.config_label")}</dt>
+        <dd>{t(connection.has_credentials ? "vpn.imported_credentials" : "vpn.imported_config")}</dd>
+      </div> : null}
+      {provider !== "openvpn" ? <div>
+        <dt>{t("vpn.username")}</dt>
+        <dd>{username ?? t("vpn.unavailable")}</dd>
+      </div> : null}
+      {active ? <div>
+        <dt className="vpn-endpoint-heading">
+          <span>{t("vpn.socks_endpoint")}</span>
+          {endpoint ? <button type="button" onClick={() => void copyEndpoint()} disabled={!can_copy} aria-label={t("vpn.copy_endpoint")} title={t("vpn.copy_endpoint")}>
+            <Icon name={copied_endpoint === endpoint ? "check" : "copy"} size={12} />
+          </button> : null}
+        </dt>
+        <dd><code>{endpoint ?? (runtime?.state === "starting" ? t("vpn.pending") : t("vpn.unavailable"))}</code></dd>
+      </div> : null}
+    </dl>
+    {usage ? <VpnDependencies usage={usage} /> : null}
+    {connection && usage?.owners.size ? <div className="vpn-gateways">
+      <strong>{t("vpn.other_hosts")}</strong>
+      {[...usage.owners].map(([key, { name, target }]) =>
+        <div key={key}>
+          <span>{name}</span>
+          <RemoteVpnControls connection={connection} owner={target} owner_label={name} />
+        </div>)}
+    </div> : null}
+    <VpnSetup provider={provider} />
+  </>;
+}
+
+function vpnServerLabel(value: string | null | undefined): string | null {
+  if (!value) return null;
+  try {
+    const gateway = new URL(value.includes("://") ? value : `https://${value}`);
+    return gateway.protocol === "https:" ? gateway.origin : null;
+  } catch {
+    return null;
+  }
+}

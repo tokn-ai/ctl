@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -79,7 +78,7 @@ pub(super) struct Enrollments {
 struct Enrollment {
   id: String,
   window_label: String,
-  directory: PathBuf,
+  repository: Repository,
   connection: VpnConnection,
   runtime: Arc<dyn Runtime>,
   coordinator: Arc<Coordinator>,
@@ -107,12 +106,12 @@ enum Lifecycle {
 impl Enrollments {
   pub(super) fn begin(
     &self,
-    directory: PathBuf,
+    repository: Repository,
     window_label: String,
     request: BeginVpnEnrollmentRequest,
   ) -> CommandResult<VpnEnrollmentSnapshot> {
     self.begin_with(
-      directory,
+      repository,
       window_label,
       request,
       Arc::new(NativeRuntime(client::client())),
@@ -121,7 +120,7 @@ impl Enrollments {
 
   fn begin_with(
     &self,
-    directory: PathBuf,
+    repository: Repository,
     window_label: String,
     request: BeginVpnEnrollmentRequest,
     runtime: Arc<dyn Runtime>,
@@ -142,7 +141,7 @@ impl Enrollments {
     let enrollment = Arc::new(Enrollment {
       id: enrollment_id.clone(),
       window_label,
-      directory,
+      repository,
       coordinator: COORDINATORS.get(&connection_id),
       connection,
       runtime,
@@ -336,8 +335,8 @@ impl Enrollment {
 
   async fn save(&self, expected_revision: Option<String>) -> CommandResult<VpnConnectionsSnapshot> {
     self
-      .save_with(expected_revision, |directory, revision, connection| {
-        Repository::new(directory).save_enrollment(revision.as_deref(), connection)
+      .save_with(expected_revision, |repository, revision, connection| {
+        repository.save_enrollment(revision.as_deref(), connection)
       })
       .await
   }
@@ -348,7 +347,7 @@ impl Enrollment {
     persist: F,
   ) -> CommandResult<VpnConnectionsSnapshot>
   where
-    F: FnOnce(PathBuf, Option<String>, VpnConnection) -> CommandResult<VpnConnectionsSnapshot>
+    F: FnOnce(Repository, Option<String>, VpnConnection) -> CommandResult<VpnConnectionsSnapshot>
       + Send
       + 'static,
   {
@@ -372,24 +371,21 @@ impl Enrollment {
       ));
     }
     if !snapshot.connections.iter().any(|status| {
-      matches_connection(status, &self.connection.connection_id)
-        && status.state == VpnState::Connected
-        && status.running
-        && status.endpoint.is_some()
+      matches_connection(status, &self.connection.connection_id) && status.is_route_ready()
     }) {
       return Err(CommandErrorDto::new(
         "vpn_sign_in_required",
         "Finish Tailscale sign-in and any device approval before saving this connection.",
       ));
     }
-    let directory = self.directory.clone();
+    let repository = self.repository.clone();
     let connection = self.connection.clone();
     let state = Arc::clone(&self.state);
     let saved = tauri::async_runtime::spawn_blocking(move || {
       // The worker owns cancellation serialization through the actual commit,
       // even if the caller/window disappears while the blocking write runs.
       let _operation = operation;
-      let saved = persist(directory, expected_revision, connection)?;
+      let saved = persist(repository, expected_revision, connection)?;
       lock(&state).lifecycle = Lifecycle::Adopted;
       Ok::<_, CommandErrorDto>(saved)
     })
@@ -399,20 +395,18 @@ impl Enrollment {
   }
 
   async fn load(&self) -> CommandResult<VpnConnectionsSnapshot> {
-    let directory = self.directory.clone();
-    tauri::async_runtime::spawn_blocking(move || Repository::new(directory).load())
+    let repository = self.repository.clone();
+    tauri::async_runtime::spawn_blocking(move || repository.load())
       .await
       .map_err(super::task_error)?
   }
 
   async fn persisted(&self) -> CommandResult<bool> {
-    let directory = self.directory.clone();
+    let repository = self.repository.clone();
     let connection_id = self.connection.connection_id.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-      Repository::new(directory).contains(&connection_id)
-    })
-    .await
-    .map_err(super::task_error)?
+    tauri::async_runtime::spawn_blocking(move || repository.contains(&connection_id))
+      .await
+      .map_err(super::task_error)?
   }
 
   async fn cancel(&self) -> CommandResult<()> {

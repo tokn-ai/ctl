@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { beginVpnEnrollment, cancelVpnEnrollment, openVpnSignIn, vpnEnrollmentStatus } from "../../lib/tauri";
+import { validateOpenvpnProfile, beginVpnEnrollment, cancelVpnEnrollment, openVpnSignIn, vpnEnrollmentStatus } from "../../lib/tauri";
 import type { VpnConnection, VpnEnrollmentSnapshot } from "../../lib/types";
 import { VpnConnectionEditor } from "./VpnConnectionEditor";
 
@@ -105,8 +105,23 @@ describe("VPN connection editor", () => {
   });
 });
 
+it("requires explicit reload after a concurrent change and keeps the edited draft until then", async () => {
+  const user = userEvent.setup();
+  const on_reload = vi.fn();
+  const props = { connection: { provider: "openvpn" as const, connection_id: "office", name: "Office", has_credentials: false },
+    saving: false, error: null, on_save: vi.fn(), on_close: vi.fn(), on_reload };
+  const { rerender } = render(<VpnConnectionEditor {...props} />);
+  await user.type(screen.getByLabelText("Name"), " draft");
+  rerender(<VpnConnectionEditor {...props} changed />);
+  expect(screen.getByLabelText("Name")).toHaveProperty("value", "Office draft");
+  expect(screen.getByRole("button", { name: "Save connection" })).toHaveProperty("disabled", true);
+  await user.click(screen.getByRole("button", { name: "Reload saved settings" }));
+  expect(on_reload).toHaveBeenCalledOnce();
+  expect(props.on_save).not.toHaveBeenCalled();
+});
+
 describe("OpenVPN connection editor", () => {
-  it("reads only the selected configuration on save and clears the password field", async () => {
+  it("validates the selected file before save, reads it again on submit and clears the password field", async () => {
     const user = userEvent.setup();
     const on_save = vi.fn().mockResolvedValue(true);
     render(<VpnConnectionEditor connection={null} saving={false} error={null} on_save={on_save} on_close={vi.fn()} />);
@@ -120,18 +135,50 @@ describe("OpenVPN connection editor", () => {
     const read = vi.fn().mockResolvedValue(config);
     Object.defineProperty(file, "text", { value: read });
     await user.upload(screen.getByLabelText(/OpenVPN configuration/), file);
-    expect(read).not.toHaveBeenCalled();
+    expect(validateOpenvpnProfile).toHaveBeenCalledExactlyOnceWith(config);
+    expect(read).toHaveBeenCalledOnce();
     await user.type(screen.getByLabelText("Username"), "example-user");
     const password = screen.getByLabelText("Password") as HTMLInputElement;
     await user.type(password, "example-password");
     await user.click(screen.getByRole("button", { name: "Save connection" }));
-    expect(read).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledTimes(2);
     expect(on_save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       provider: "openvpn", name: "Office VPN", config, replace_credentials: true,
       username: "example-user", password: "example-password",
     }));
     expect(password.value).toBe("");
     expect(screen.queryByText(config)).toBeNull();
+  });
+
+  it("rejects invalid configuration on selection and adjusts credential fields for the replacement file", async () => {
+    const user = userEvent.setup();
+    const on_save = vi.fn().mockResolvedValue(true);
+    render(<VpnConnectionEditor connection={null} saving={false} error={null} on_save={on_save} on_close={vi.fn()} />);
+    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "openvpn");
+    await user.type(screen.getByLabelText("Name"), "Office VPN");
+    const upload = async (text: string) => {
+      const file = new File([text], "sample.ovpn");
+      Object.defineProperty(file, "text", { value: async () => text });
+      await user.upload(screen.getByLabelText(/OpenVPN configuration/), file);
+    };
+    vi.mocked(validateOpenvpnProfile).mockRejectedValueOnce({ code: "vpn_connections_invalid", message: "Unsupported option at line 4." });
+    await upload("invalid");
+    expect(screen.getByRole("alert").textContent).toContain("line 4");
+    expect(screen.getByRole("button", { name: "Save connection" })).toHaveProperty("disabled", true);
+    vi.mocked(validateOpenvpnProfile).mockResolvedValueOnce({ credentials: "required" });
+    await upload("required");
+    await user.click(screen.getByRole("button", { name: "Save connection" }));
+    expect(screen.getByRole("alert").textContent).toContain("Enter your username");
+    expect(on_save).not.toHaveBeenCalled();
+    await user.type(screen.getByLabelText("Password"), "sample-password");
+    vi.mocked(validateOpenvpnProfile).mockResolvedValueOnce({ credentials: "inline" });
+    await upload("with-inline-login");
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(screen.queryByLabelText("Username")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Save connection" }));
+    expect(on_save).toHaveBeenCalledWith(expect.objectContaining({
+      config: "with-inline-login", username: null, password: null, replace_credentials: true,
+    }));
   });
 
   it("preserves existing settings unless credential removal is chosen", async () => {
@@ -180,7 +227,6 @@ describe("OpenVPN connection editor", () => {
     const reading = new Promise<string>((resolve) => { finish = resolve; });
     Object.defineProperty(file, "text", { value: () => reading });
     await user.upload(screen.getByLabelText(/OpenVPN configuration/), file);
-    await user.click(screen.getByRole("button", { name: "Save connection" }));
     expect(screen.getByRole("button", { name: "Reading configuration…" })).toBeTruthy();
     unmount();
     finish(config);
@@ -191,6 +237,7 @@ describe("OpenVPN connection editor", () => {
 
 
 vi.mock("../../lib/tauri", () => ({
+  validateOpenvpnProfile: vi.fn().mockResolvedValue({ credentials: "optional" }),
   beginVpnEnrollment: vi.fn(), cancelVpnEnrollment: vi.fn(), openVpnSignIn: vi.fn(), vpnEnrollmentStatus: vi.fn(),
 }));
 const enrollment: VpnEnrollmentSnapshot = {

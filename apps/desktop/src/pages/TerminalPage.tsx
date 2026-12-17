@@ -499,7 +499,9 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     workspace.startupRoutes,
   );
   const sidebarTargets = workspaceSidebarTargets(workspace);
-  const vpn = useVpn(workspace.ready && !workspace.closing);
+  const [vpn_reveal, setVpnReveal] = useState<{ connection_id: string } | null>(null);
+  const vpn = useVpn(workspace.ready && !workspace.closing,
+    sidebar_visible && !focus_requested && workspace.sidebar_view === "vpn");
   const vpn_activity = vpnActivity(vpn.statuses, vpn.uncertain_ids, vpn.discovery_warnings);
   const credential_targets = useMemo(
     () => credentialTargets(workspace.hosts, workspace.ssh_gateways),
@@ -1019,9 +1021,9 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     getView: () => workspace.viewRef.current,
     ready: workspace.ready,
     closing: workspace.closing,
+    startupRoutes: workspace.startupRoutes,
     tabs,
     attached_tabs: workspace.attached_tabs,
-    startupRoutes: workspace.startupRoutes,
     active_tab_key: activeTabKey,
     startupStatus: (target) => {
       if (target.kind === "local") return "ready";
@@ -2649,7 +2651,8 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
                 workspace.update("sidebar_view", view);
                 if (view === "ports") void portForwarding.refreshAll();
               }}
-              vpn={<VpnSidebar model={vpn} />}
+              vpn={<VpnSidebar model={vpn} hosts={workspace.hosts} gateways={workspace.ssh_gateways}
+                forwards={workspace.port_forwards} reveal={vpn_reveal} on_reveal={() => setVpnReveal(null)} />}
               vpn_state={vpn.status_loaded ? vpn_activity.state : undefined}
               vpn_active_count={vpn_activity.active_count}
               vpn_status_stale={vpn.status_stale}
@@ -2873,10 +2876,11 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
               on_dialog_change={setCredentialsDialogOpen}
               on_manage_vpn={(connection_id) => {
                 setUtilityPage(null);
+                setFocusRequested(false);
+                setSidebarVisible(true);
                 workspace.update("sidebar_view", "vpn");
-                const connection = vpn.connections.find((item) => item.connection_id === connection_id);
-                if (connection && connection.provider !== "tailscale") vpn.editConnection(connection);
-                else void vpn.refresh();
+                setVpnReveal(connection_id ? { connection_id } : null);
+                void vpn.refresh();
               }}
             />
             <AboutPage
@@ -3107,6 +3111,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
             hosts={workspace.hosts}
             vpn_connections={vpn.connections}
             vpn_statuses={vpn.statuses}
+            vpn_observation={vpn}
             vpn_loading={!vpn.catalog_loaded && vpn.catalog_loading}
             vpn_error={vpn.catalog_error ?? vpn.status_error}
             onSaveNewHost={saveNewHost}
@@ -3138,6 +3143,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
             editing_host_id={methodDraft.host_id}
             vpn_connections={vpn.connections}
             vpn_statuses={vpn.statuses}
+            vpn_observation={vpn}
             vpn_loading={!vpn.catalog_loaded && vpn.catalog_loading}
             vpn_error={vpn.catalog_error ?? vpn.status_error}
             initialTarget={methodDraft.initial_target}

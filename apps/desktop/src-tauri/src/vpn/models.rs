@@ -72,7 +72,8 @@ pub struct VpnConnectionsSnapshot {
 
 // Secret-bearing types deliberately do not implement Debug or Serialize.
 pub struct VpnConnectionInput {
-  pub(super) connection_id: String,
+  /// A missing ID requests a fresh native allocation, never an upsert.
+  pub(super) connection_id: Option<String>,
   pub(super) name: String,
   pub(super) settings: VpnSettingsInput,
 }
@@ -105,7 +106,7 @@ impl<'de> Deserialize<'de> for VpnConnectionInput {
   fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
     #[derive(Deserialize)]
     struct Tagged {
-      connection_id: String,
+      connection_id: Option<String>,
       name: String,
       #[serde(flatten)]
       settings: VpnSettingsInput,
@@ -134,7 +135,7 @@ impl<'de> Deserialize<'de> for VpnConnectionInput {
         settings: value.settings,
       }),
       Wire::Legacy(value) => Ok(Self {
-        connection_id: value.connection_id,
+        connection_id: Some(value.connection_id),
         name: value.name,
         settings: VpnSettingsInput::Openconnect {
           url: value.url,

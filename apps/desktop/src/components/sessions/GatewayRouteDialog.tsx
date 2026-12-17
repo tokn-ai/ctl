@@ -1,9 +1,10 @@
+import type { VpnObservation } from "../../features/vpn/status";
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { vpnNeedsSignIn, vpnRouteDetail } from "../../features/vpn/status";
+import { vpnRouteDetail } from "../../features/vpn/status";
 import { isHostRouteStep, isVpnRouteStep, orderedSshRoute, resolvedVpnExecutionTarget } from "../../features/workspace/sshRoute";
 import { resolveSshGateways } from "../../features/workspace/workspaceModel";
-import { openVpnSignIn, stopVpn, vpnStatus } from "../../lib/tauri";
+import { RemoteVpnControls } from "../vpn/RemoteVpnControls";
 import { localizedErrorText } from "../../lib/errors";
 import { useMemo, useState } from "react";
 import type {
@@ -31,6 +32,7 @@ interface Props {
   targets: readonly SshConnectionTarget[];
   vpn_connections?: readonly VpnConnection[];
   vpn_statuses?: readonly VpnStatus[];
+  vpn_observation?: VpnObservation;
   vpn_loading?: boolean;
   vpn_error?: string | null;
   hostSetup?: {
@@ -92,6 +94,7 @@ export function GatewayRouteDialog({
   targets,
   vpn_connections = [],
   vpn_statuses = [],
+  vpn_observation,
   vpn_loading = false,
   vpn_error,
   hostSetup,
@@ -419,7 +422,7 @@ export function GatewayRouteDialog({
             {onlyVpn && missingVpn ? <option value={`vpn:${onlyVpn}`}>{t("route.missing_vpn")}</option> : null}
             {vpn_connections.length ? <optgroup label={t("route.saved_vpns")}>
               {vpn_connections.map((connection) => <option key={connection.connection_id} value={`vpn:${connection.connection_id}`}>
-                {connection.name} · {vpnRouteDetail(connection, vpn_statuses, locale)}
+                {connection.name} · {vpnRouteDetail(connection, vpn_statuses, locale, vpn_observation)}
               </option>)}
             </optgroup> : null}
             {draftGateways.length ? <optgroup label={t("route.saved_gateways")}>
@@ -458,8 +461,8 @@ export function GatewayRouteDialog({
                     <button type="button" onClick={() => move(index, 1)} disabled={index === route.length - 1} aria-label={t("route.move_down", { name: name })}>↓</button>
                     <button type="button" onClick={() => setRoute((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={t("route.remove_from_route", { name: name })}>{t("route.remove")}</button>
                   </div>
-                  {owner && vpn ? <RemoteVpnControls key={JSON.stringify(owner)} connection={vpn} owner={owner} owner_label={ownerLabel} />
-                    : index === 0 && vpn ? <small>{t("route.manage_vpn", { detail: vpnRouteDetail(vpn, vpn_statuses, locale) })}</small> : null}
+                  {owner && vpn ? <RemoteVpnControls key={JSON.stringify([vpn.connection_id, owner])} connection={vpn} owner={owner} owner_label={ownerLabel} />
+                    : index === 0 && vpn ? <small>{t("route.manage_vpn", { detail: vpnRouteDetail(vpn, vpn_statuses, locale, vpn_observation) })}</small> : null}
                 </div>
               </div>
             );
@@ -493,8 +496,8 @@ export function GatewayRouteDialog({
                   const owner_label = prefix.gateways[expanded_index - 1]?.name ?? t("route.computer");
                   return <div className="gateway-inherited-vpn" key={`inherited-vpn:${expanded_index}`}>
                     <small>{t("route.inherited_vpn", { name: vpn.name, owner: owner_label })}</small>
-                    {owner ? <RemoteVpnControls key={JSON.stringify(owner)} connection={vpn} owner={owner} owner_label={owner_label} />
-                      : <small>{t("route.manage_vpn", { detail: vpnRouteDetail(vpn, vpn_statuses, locale) })}</small>}
+                    {owner ? <RemoteVpnControls key={JSON.stringify([vpn.connection_id, owner])} connection={vpn} owner={owner} owner_label={owner_label} />
+                      : <small>{t("route.manage_vpn", { detail: vpnRouteDetail(vpn, vpn_statuses, locale, vpn_observation) })}</small>}
                   </div>;
                 })}
                 <div className="gateway-route-controls">
@@ -673,59 +676,6 @@ export function GatewayRouteDialog({
 
 function RouteNode({ label, detail }: { label: string; detail: string }) {
   return <div className="gateway-route-node"><strong>{label}</strong><small>{detail}</small></div>;
-}
-
-function RemoteVpnControls({ connection, owner, owner_label }: {
-  connection: VpnConnection;
-  owner: SshConnectionTarget;
-  owner_label: string;
-}) {
-  const { t, locale, formatText } = useLocale();
-  const [status, setStatus] = useState<VpnStatus | null>(null);
-  const [checked, setChecked] = useState(false);
-  const [unavailable, setUnavailable] = useState(false);
-  const [inventory_warnings, setInventoryWarnings] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<DisplayText | null>(null);
-  async function perform(action: "status" | "stop" | "sign_in") {
-    setBusy(true);
-    setError(null);
-    try {
-      if (action === "stop") {
-        setStatus(await stopVpn(status?.vpn_id ?? connection.connection_id, owner));
-        setUnavailable(false);
-      }
-      else if (action === "sign_in") await openVpnSignIn(status?.vpn_id ?? connection.connection_id, owner);
-      else {
-        const snapshot = await vpnStatus(owner);
-        const observed = snapshot.connections.find((item) => item.connection_id === connection.connection_id) ?? null;
-        const warnings = snapshot.discovery_warnings ?? [];
-        setStatus(observed);
-        setInventoryWarnings(warnings);
-        setUnavailable(!observed && warnings.length > 0);
-        setChecked(true);
-      }
-    } catch (failure) {
-      setError(localizedErrorText(failure));
-      if (action !== "sign_in") {
-        setUnavailable(true);
-        setChecked(true);
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <div className="gateway-remote-vpn">
-    {checked ? <small>{t("route.vpn_owner_status", { owner: owner_label, status: unavailable || status?.status_unavailable
-      ? t("route.status_unavailable") : status && status.state !== "stopped" ? vpnRouteDetail(connection, [status], locale) : t("route.vpn_stopped") })}</small> : null}
-    {inventory_warnings.length ? <InlineFeedback severity="warning">{t("route.remote_inventory_partial", { detail: inventory_warnings.join(" ") })}</InlineFeedback> : null}
-    <div className="gateway-route-controls">
-      <button type="button" disabled={busy} onClick={() => void perform("status")}>{t("route.check_vpn")}</button>
-      {status?.running ? <button type="button" disabled={busy || unavailable || status.status_unavailable} onClick={() => void perform("stop")}>{t("route.disconnect_vpn")}</button> : null}
-      {vpnNeedsSignIn(status) ? <button type="button" disabled={busy || unavailable} onClick={() => void perform("sign_in")}>{t("route.sign_in_vpn")}</button> : null}
-    </div>
-    {error ? <InlineFeedback>{formatText(error)}</InlineFeedback> : null}
-  </div>;
 }
 
 function GatewayForm({

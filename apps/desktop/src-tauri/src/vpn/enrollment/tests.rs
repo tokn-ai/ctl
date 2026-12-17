@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use tokio::sync::Notify;
@@ -8,6 +9,10 @@ use super::*;
 
 struct Fixture(PathBuf);
 impl Fixture {
+  fn repository(&self) -> Repository {
+    Repository::new(self.0.join("vpns.json"), self.0.join("hosts.json"))
+  }
+
   fn new() -> Self {
     Self(std::env::temp_dir().join(format!("ctmux-enrollment-{}", uuid::Uuid::new_v4())))
   }
@@ -100,7 +105,7 @@ fn begin(
 ) -> VpnEnrollmentSnapshot {
   registry
     .begin_with(
-      fixture.0.clone(),
+      fixture.repository(),
       "window-one".into(),
       BeginVpnEnrollmentRequest {
         name: "Team".into(),
@@ -183,7 +188,8 @@ async fn authenticated_save_keeps_exact_runtime_and_late_cancel_preserves_it() {
     .save("window-one", &draft.enrollment_id, None)
     .await
     .unwrap();
-  let stored = Repository::new(fixture.0.clone())
+  let stored = fixture
+    .repository()
     .connection(&draft.connection_id)
     .unwrap();
   assert!(Some(&stored) == lock(&runtime.started).as_ref());
@@ -210,7 +216,7 @@ async fn stale_revision_preserves_enrollment_for_retry_and_never_overwrites_prof
   let draft = begin(&registry, &fixture, &runtime);
   started(&registry, &draft.enrollment_id).await;
   authenticate(&runtime);
-  let repository = Repository::new(fixture.0.clone());
+  let repository = fixture.repository();
   let other = VpnConnection {
     connection_id: "other-profile".into(),
     name: "Other".into(),
@@ -326,7 +332,8 @@ async fn persisted_profile_protects_identity_even_when_save_reply_was_interrupte
   let draft = begin(&registry, &fixture, &runtime);
   started(&registry, &draft.enrollment_id).await;
   let connection = lock(&runtime.started).clone().unwrap();
-  Repository::new(fixture.0.clone())
+  fixture
+    .repository()
     .save_enrollment(None, connection)
     .unwrap();
   registry.close_window("another-window").await;
@@ -349,10 +356,10 @@ async fn an_aborted_save_caller_cannot_release_identity_before_its_disk_write_fi
   let (release, wait) = std::sync::mpsc::channel();
   let saving = tokio::spawn(async move {
     entry
-      .save_with(None, move |directory, revision, connection| {
+      .save_with(None, move |repository, revision, connection| {
         writing.send(()).unwrap();
         wait.recv().unwrap();
-        Repository::new(directory).save_enrollment(revision.as_deref(), connection)
+        repository.save_enrollment(revision.as_deref(), connection)
       })
       .await
   });
@@ -369,11 +376,7 @@ async fn an_aborted_save_caller_cannot_release_identity_before_its_disk_write_fi
   assert_eq!(runtime.forget_count.load(Ordering::SeqCst), 0);
   release.send(()).unwrap();
   cancelling.await.unwrap();
-  assert!(
-    Repository::new(fixture.0.clone())
-      .contains(&draft.connection_id)
-      .unwrap()
-  );
+  assert!(fixture.repository().contains(&draft.connection_id).unwrap());
   assert!(lock(&runtime.snapshot).connections[0].running);
   assert_eq!(runtime.stop_count.load(Ordering::SeqCst), 0);
   assert_eq!(runtime.forget_count.load(Ordering::SeqCst), 0);
@@ -411,11 +414,7 @@ async fn disk_failure_keeps_the_authenticated_enrollment_ready_for_save_retry() 
     .save("window-one", &draft.enrollment_id, None)
     .await
     .unwrap();
-  assert!(
-    Repository::new(fixture.0.clone())
-      .contains(&draft.connection_id)
-      .unwrap()
-  );
+  assert!(fixture.repository().contains(&draft.connection_id).unwrap());
   assert_eq!(runtime.start_count.load(Ordering::SeqCst), 1);
   assert_eq!(runtime.forget_count.load(Ordering::SeqCst), 0);
 }
@@ -561,7 +560,8 @@ async fn closed_window_cleanup_rechecks_adoption_and_is_bounded_while_shared_con
     tokio::task::yield_now().await;
     if adopt {
       let connection = lock(&runtime.started).clone().unwrap();
-      Repository::new(fixture.0.clone())
+      fixture
+        .repository()
         .save_enrollment(None, connection)
         .unwrap();
     }

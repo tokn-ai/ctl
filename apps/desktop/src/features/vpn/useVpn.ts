@@ -1,13 +1,16 @@
+import { listen } from "@tauri-apps/api/event";
 import { message, type DisplayText } from "../i18n/messages";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorCode, errorMessage, localizedErrorText } from "../../lib/errors";
 import { connectVpn, deleteVpnConnection, loadVpnConnections, openVpnSignIn, saveVpnConnection, saveVpnEnrollment, stopVpn, vpnStatus } from "../../lib/tauri";
-import type { VpnConnection, VpnConnectionInput, VpnConnectionsSnapshot, VpnProvider, VpnStatus } from "../../lib/types";
-import { vpnNeedsSignIn, vpnRuntimeId } from "./status";
+import type { VpnActionResult, VpnConnection, VpnConnectionInput, VpnConnectionsSnapshot, VpnProvider, VpnSnapshot, VpnStatus } from "../../lib/types";
+import { vpnNeedsSignIn, vpnRuntimeId, vpnRouteReady, vpnUnavailable } from "./status";
 import { useNotificationEnvironment } from "../notifications/NotificationContext";
 import { onWindowFocus } from "../window/windowActivity";
 
 export const VPN_STATUS_INTERVAL_MS = 5_000;
+const idle_interval_ms = 30_000;
+const transition_interval_ms = 2_000;
 
 export interface VpnEditor {
   editor_id: number;
@@ -27,6 +30,7 @@ interface PendingRefresh {
 
 export interface VpnController {
   connections: readonly VpnConnection[];
+  revision: string | null;
   catalog_loaded: boolean;
   catalog_loading: boolean;
   catalog_error: string | null;
@@ -64,7 +68,7 @@ export interface VpnController {
 }
 
 /** Observe ctld while the workspace is ready. Component lifetime never owns or stops VPNs. */
-export function useVpn(enabled: boolean): VpnController {
+export function useVpn(enabled: boolean, panel_visible = true): VpnController {
   const notifications = useNotificationEnvironment()?.store;
   const [catalog, setCatalog] = useState<VpnConnectionsSnapshot>({ revision: null, connections: [] });
   const [catalog_loaded, setCatalogLoaded] = useState(false);
@@ -106,6 +110,8 @@ export function useVpn(enabled: boolean): VpnController {
   const discovery_warnings_ref = useRef<readonly string[]>([]);
   const status_generation = useRef(0);
   const status_request = useRef<PendingRefresh | null>(null);
+  const last_observation = useRef<string | null>(null);
+  const last_displayed_minute = useRef<number | null>(null);
   const actions_ref = useRef(new Map<string, VpnAction>());
   const action_errors_ref = useRef(new Map<string, string>());
   const uncertain_ids_ref = useRef(new Set<string>());
@@ -133,6 +139,7 @@ export function useVpn(enabled: boolean): VpnController {
   }, []);
 
   const publishRuntime = useCallback((vpn_id: string, next: VpnStatus | undefined) => {
+    last_observation.current = null;
     const updated = new Map(statuses_ref.current);
     updated.delete(vpn_id);
     if (next && next.state !== "stopped") updated.set(vpnRuntimeId(next), next);
@@ -159,20 +166,33 @@ export function useVpn(enabled: boolean): VpnController {
     return pending;
   }, [publishCatalog]);
 
-  const refreshStatus = useCallback(async () => {
+  const refreshStatus = useCallback(async (poll: "manual" | "panel" | "background" = "manual", supplied?: VpnSnapshot) => {
     if (!mounted.current) return;
     if (status_request.current?.generation === status_generation.current) return status_request.current.pending;
     const generation = ++status_generation.current;
     const observed_generations = new Map(runtime_generations.current);
-    setStatusLoading(true);
+    if (poll === "manual") setStatusLoading(true);
     const pending = (async () => {
       try {
-        const snapshot = await vpnStatus();
+        const snapshot = await (supplied ?? vpnStatus());
         if (!mounted.current || generation !== status_generation.current) return;
+        // A periodic check must not invalidate the entire terminal workbench when
+        // the daemon returns the same small, metadata-only snapshot.
+        const now = Date.now();
+        const minute = Math.floor(now / 60_000);
+        const observation = JSON.stringify(snapshot);
+        const unchanged = observation === last_observation.current;
+        if (!unchanged || poll === "manual" || (poll === "panel" && minute !== last_displayed_minute.current)) {
+          last_displayed_minute.current = minute;
+          setLastCheckedAt(now);
+        }
+        if (unchanged) return;
+        // A pending action may have masked part of this response.
+        last_observation.current = actions_ref.current.size ? null : observation;
         const warnings = snapshot.discovery_warnings ?? [];
         const next = new Map(snapshot.connections.filter((status) => status.state !== "stopped").map((status) => [vpnRuntimeId(status), status]));
         for (const [vpn_id, status] of next) {
-          if (status.status_unavailable) uncertain_ids_ref.current.add(vpn_id);
+          if (vpnUnavailable(status)) uncertain_ids_ref.current.add(vpn_id);
         }
         if (warnings.length > 0) {
           // An unavailable container engine cannot prove a previously seen VPN disappeared.
@@ -193,10 +213,10 @@ export function useVpn(enabled: boolean): VpnController {
           }
           const failure = failed_actions.current.get(vpn_id);
           const observed = next.get(vpn_id);
-          if (!observed?.status_unavailable && (!warnings.length || snapshot.connections.some((status) => vpnRuntimeId(status) === vpn_id))) uncertain_ids_ref.current.delete(vpn_id);
+          if (!vpnUnavailable(observed) && (!warnings.length || snapshot.connections.some((status) => vpnRuntimeId(status) === vpn_id))) uncertain_ids_ref.current.delete(vpn_id);
           if (failure?.generation === current_generation && (
             (failure.kind === "stop" && ((!observed && !warnings.length) || observed?.locally_connected === false)) ||
-            (failure.kind === "connect" && observed?.state === "connected" && !observed.status_unavailable && observed.locally_connected !== false && observed.connection_id === failure.connection_id)
+            (failure.kind === "connect" && observed && vpnRouteReady(observed) && observed.locally_connected !== false && observed.connection_id === failure.connection_id)
           )) {
             failed_actions.current.delete(vpn_id);
             action_errors_ref.current.delete(vpn_id);
@@ -204,7 +224,7 @@ export function useVpn(enabled: boolean): VpnController {
         }
         for (const vpn_id of uncertain_ids_ref.current) {
           if (!actions_ref.current.has(vpn_id) && !failed_actions.current.has(vpn_id) &&
-            !next.get(vpn_id)?.status_unavailable &&
+            !vpnUnavailable(next.get(vpn_id)) &&
             (!warnings.length || snapshot.connections.some((status) => vpnRuntimeId(status) === vpn_id))) uncertain_ids_ref.current.delete(vpn_id);
         }
         for (const vpn_id of sign_in_failed_ids.current) {
@@ -215,12 +235,16 @@ export function useVpn(enabled: boolean): VpnController {
         }
         // A failed or incomplete observation cannot establish that a VPN stopped.
         for (const [vpn_id, previous] of observed_active.current) {
-          if (previous.connection_id === enrollment_connection_id_ref.current) continue;
+          if (previous.connection_id && previous.connection_id === enrollment_connection_id_ref.current) continue;
           if (actions_ref.current.has(vpn_id) ||
             observed_generations.get(vpn_id) !== runtime_generations.current.get(vpn_id)) continue;
           const observed = snapshot.connections.find((status) => vpnRuntimeId(status) === vpn_id);
-          if (observed?.status_unavailable || !observed && warnings.length > 0) continue;
+          if (vpnUnavailable(observed) || !observed && warnings.length > 0) continue;
           if (observed?.state === "connected") continue;
+          if (observed?.locally_connected === false || observed?.state === "stopping") {
+            observed_active.current.delete(vpn_id);
+            continue;
+          }
           observed_active.current.delete(vpn_id);
           if (degraded_runtimes.current.has(vpn_id)) continue;
           degraded_runtimes.current.add(vpn_id);
@@ -235,8 +259,14 @@ export function useVpn(enabled: boolean): VpnController {
           });
         }
         for (const [vpn_id, observed] of next) {
-          if (observed.state !== "connected" || !observed.running || observed.status_unavailable ||
-            observed.connection_id === enrollment_connection_id_ref.current ||
+          // Releasing our heartbeat leaves a container visible until its last
+          // owner expires. Its eventual removal is not a connection failure.
+          if (observed.locally_connected === false) {
+            observed_active.current.delete(vpn_id);
+            continue;
+          }
+          if (!vpnRouteReady(observed) ||
+            (observed.connection_id && observed.connection_id === enrollment_connection_id_ref.current) ||
             actions_ref.current.has(vpn_id)) continue;
           observed_active.current.set(vpn_id, observed);
           if (degraded_runtimes.current.delete(vpn_id)) notifications?.resolve(`vpn:runtime:${vpn_id}`);
@@ -254,17 +284,17 @@ export function useVpn(enabled: boolean): VpnController {
         setStatusStale(false);
         setStatusError(null);
         setDiscoveryWarnings(warnings);
-        setLastCheckedAt(Date.now());
         setActionErrors(new Map(action_errors_ref.current));
         setUncertainIds(new Set(uncertain_ids_ref.current));
       } catch (failure) {
         if (mounted.current && generation === status_generation.current) {
+          last_observation.current = null;
           status_stale_ref.current = true;
           setStatusStale(true);
           setStatusError(errorMessage(failure));
         }
       } finally {
-        if (mounted.current && generation === status_generation.current) setStatusLoading(false);
+        if (poll === "manual" && mounted.current && generation === status_generation.current) setStatusLoading(false);
         if (status_request.current?.generation === generation) status_request.current = null;
       }
     })();
@@ -274,6 +304,7 @@ export function useVpn(enabled: boolean): VpnController {
 
   const setEnrollmentConnectionId = useCallback((connection_id: string | null) => {
     const previous = enrollment_connection_id_ref.current;
+    if (previous !== connection_id) last_observation.current = null;
     enrollment_connection_id_ref.current = connection_id;
     if (previous && previous !== connection_id && !catalog_ref.current.connections.some((connection) => connection.connection_id === previous)) {
       observed_active.current.delete(previous);
@@ -303,24 +334,65 @@ export function useVpn(enabled: boolean): VpnController {
 
   useEffect(() => {
     if (!enabled) return;
+    // Host restores can complete together. Ignore any poll that started
+    // before the last change, then reconcile the burst with one fresh read.
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stop: (() => void) | undefined;
+    void listen("vpn-runtime-changed", () => {
+      if (disposed) return;
+      status_generation.current += 1;
+      if (status_request.current) setStatusLoading(false);
+      clearTimeout(timer);
+      timer = setTimeout(() => void refreshStatus("background"), 80);
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else stop = unlisten;
+    }).catch(() => { /* Periodic reconciliation remains available. */ });
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      stop?.();
+    };
+  }, [enabled, refreshStatus]);
+
+  const was_visible = useRef(false);
+  useEffect(() => {
+    if (!enabled) return;
     void refresh();
     const unsubscribe = onWindowFocus(refresh, { also_on_show: true });
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void refreshStatus();
-    }, VPN_STATUS_INTERVAL_MS);
-    return () => {
-      window.clearInterval(timer);
-      unsubscribe();
-    };
-  }, [enabled, refresh, refreshStatus]);
+    return unsubscribe;
+  }, [enabled, refresh]);
 
-  const isActive = useCallback((connection_id: string) =>
+  useEffect(() => {
+    if (enabled && panel_visible && !was_visible.current) void refresh();
+    was_visible.current = panel_visible;
+  }, [enabled, panel_visible, refresh]);
+
+  const transitioning = statuses.some((status) =>
+    (status.state === "starting" || status.state === "stopping") &&
+    (!enrollment_connection_id || status.connection_id !== enrollment_connection_id) && !status.status_unavailable && !vpnNeedsSignIn(status));
+  const interval = transitioning ? transition_interval_ms
+    : panel_visible || statuses.length > 0 || actions.size > 0 ? VPN_STATUS_INTERVAL_MS : idle_interval_ms;
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refreshStatus(panel_visible ? "panel" : "background");
+    }, interval);
+    return () => window.clearInterval(timer);
+  }, [enabled, interval, panel_visible, refreshStatus]);
+
+  const profileLocked = useCallback((connection_id: string) =>
+    !status_loaded_ref.current || !supports_multiple_ref.current || status_stale_ref.current ||
+    !supported_providers_ref.current.includes(catalog_ref.current.connections.find((item) => item.connection_id === connection_id)?.provider ?? "openconnect") ||
     discovery_warnings_ref.current.length > 0 ||
     uncertain_ids_ref.current.has(connection_id) ||
     [...statuses_ref.current.values()].some((status) => status.connection_id === connection_id) ||
     [...actions_ref.current.values()].some((action) => action.connection_id === connection_id), []);
 
-  const runAction = useCallback(async (vpn_id: string, action: VpnAction, optimistic: VpnStatus, operation: () => Promise<VpnStatus>) => {
+  const runAction = useCallback(async (vpn_id: string, action: VpnAction, optimistic: VpnStatus, operation: () => Promise<VpnActionResult>) => {
+    const initial_observation = status_generation.current;
+    let reconciliation: VpnSnapshot | undefined;
     const generation = (runtime_generations.current.get(vpn_id) ?? 0) + 1;
     const started_lifetime = lifetime.current;
     runtime_generations.current.set(vpn_id, generation);
@@ -337,8 +409,13 @@ export function useVpn(enabled: boolean): VpnController {
     publishRuntime(vpn_id, optimistic);
     const current = () => mounted.current && started_lifetime === lifetime.current && runtime_generations.current.get(vpn_id) === generation;
     try {
-      const next = await operation();
+      const { snapshot, ...next } = await operation();
       if (current()) {
+        // Reuse only an uncontested observation. A concurrent action or poll
+        // might already have fresher information about another profile.
+        if (initial_observation === status_generation.current && actions_ref.current.size === 1) {
+          reconciliation = snapshot;
+        }
         publishRuntime(vpn_id, next);
         if (next.status_unavailable) {
           uncertain_ids_ref.current.add(vpnRuntimeId(next));
@@ -364,7 +441,8 @@ export function useVpn(enabled: boolean): VpnController {
         actions_ref.current.delete(vpn_id);
         setActions(new Map(actions_ref.current));
         status_generation.current += 1;
-        void refreshStatus();
+        last_observation.current = null;
+        void refreshStatus("manual", reconciliation);
       }
     }
   }, [publishRuntime, refreshStatus]);
@@ -438,7 +516,11 @@ export function useVpn(enabled: boolean): VpnController {
   }, []);
 
   const editConnection = useCallback((connection: VpnConnection) => {
-    if (profile_busy_ref.current || isActive(connection.connection_id)) return;
+    if (profile_busy_ref.current) return;
+    if (profileLocked(connection.connection_id)) {
+      if (editor_ref.current) setEditorError(message("vpn.refresh_before_edit"));
+      return;
+    }
     const current = catalog_ref.current.connections.find((item) => item.connection_id === connection.connection_id);
     if (!current) return;
     const next: VpnEditor = {
@@ -449,7 +531,7 @@ export function useVpn(enabled: boolean): VpnController {
     editor_ref.current = next;
     setEditor(next);
     setEditorError(null);
-  }, [isActive]);
+  }, [profileLocked]);
 
   const closeEditor = useCallback(() => {
     if (profile_busy_ref.current) return;
@@ -460,7 +542,7 @@ export function useVpn(enabled: boolean): VpnController {
     setEditorError(null);
   }, []);
 
-  const saveEditor = useCallback(async (operation: (expected_revision: string | null) => Promise<VpnConnectionsSnapshot>, refresh_enrollment_conflict = false) => {
+  const saveEditor = useCallback(async (operation: (expected_revision: string | null) => Promise<VpnConnectionsSnapshot>) => {
     const selected = editor_ref.current;
     if (!mounted.current || !selected || profile_busy_ref.current) return false;
     profile_busy_ref.current = true;
@@ -484,12 +566,18 @@ export function useVpn(enabled: boolean): VpnController {
     } catch (failure) {
       if (mounted.current && editor_ref.current?.editor_id === selected.editor_id) {
         setEditorError(localizedErrorText(failure));
-        if (refresh_enrollment_conflict && errorCode(failure) === "vpn_connections_conflict") {
+        if (errorCode(failure) === "vpn_connections_conflict") {
           try {
             const latest = await loadVpnConnections();
             if (mounted.current && editor_ref.current?.editor_id === selected.editor_id) {
               catalog_generation.current += 1;
               publishCatalog(latest);
+              if (selected.connection) {
+                // Never rebase edits onto a different saved profile implicitly.
+                const existing = latest.connections.some((item) => item.connection_id === selected.connection?.connection_id);
+                setEditorError(message(existing ? "vpn.edit_conflict" : "vpn.edit_missing"));
+                return false;
+              }
               const updated = { ...selected, expected_revision: latest.revision };
               editor_ref.current = updated;
               setEditor(updated);
@@ -511,18 +599,30 @@ export function useVpn(enabled: boolean): VpnController {
   }, [publishCatalog]);
 
   const saveConnection = useCallback(async (connection: VpnConnectionInput) => {
-    if (isActive(connection.connection_id)) {
+    const editor = editor_ref.current;
+    if (!editor) return false;
+    if (!editor.connection && connection.provider !== "tailscale") {
+      return saveEditor((expected_revision) =>
+        saveVpnConnection(expected_revision, { ...connection, connection_id: null }));
+    }
+    if (editor.connection?.connection_id !== connection.connection_id) return false;
+    if (!status_loaded_ref.current || !supports_multiple_ref.current || discovery_warnings_ref.current.length || status_stale_ref.current ||
+      !supported_providers_ref.current.includes(connection.provider ?? "openconnect")) {
+      setEditorError(message("vpn.refresh_before_edit"));
+      return false;
+    }
+    if (profileLocked(connection.connection_id)) {
       setEditorError(message("vpn.must_disconnect"));
       return false;
     }
     return saveEditor((expected_revision) => saveVpnConnection(expected_revision, connection));
-  }, [isActive, saveEditor]);
+  }, [profileLocked, saveEditor]);
 
   const saveEnrollment = useCallback(async (enrollment_id: string) =>
-    saveEditor((expected_revision) => saveVpnEnrollment(enrollment_id, expected_revision), true), [saveEditor]);
+    saveEditor((expected_revision) => saveVpnEnrollment(enrollment_id, expected_revision)), [saveEditor]);
 
   const deleteConnection = useCallback(async (connection_id: string) => {
-    if (!mounted.current || profile_busy_ref.current || isActive(connection_id)) return;
+    if (!mounted.current || profile_busy_ref.current || profileLocked(connection_id)) return;
     profile_busy_ref.current = true;
     const revision = catalog_ref.current.revision;
     catalog_generation.current += 1;
@@ -552,10 +652,10 @@ export function useVpn(enabled: boolean): VpnController {
         setDeletingId(null);
       }
     }
-  }, [isActive, notifications, publishCatalog]);
+  }, [profileLocked, notifications, publishCatalog]);
 
   return {
-    connections: catalog.connections,
+    connections: catalog.connections, revision: catalog.revision,
     catalog_loaded, catalog_loading, catalog_error,
     statuses, supports_multiple, supported_providers, supports_tailscale_enrollment, enrollment_connection_id, signing_in_ids, status_loaded, status_loading, status_stale, status_error, discovery_warnings, last_checked_at,
     actions, action_errors, uncertain_ids, profile_busy, deleting_id, editor, editor_error, editor_saving,

@@ -1,3 +1,4 @@
+import type { VpnObservation } from "../../features/vpn/status";
 import { message, LocalizedError, type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { useEffect, useRef, useState } from "react";
@@ -9,9 +10,9 @@ import { SshRemotePlatformSelect } from "./SshRemotePlatformSelect";
 import { tailscaleDeviceDetail } from "./hostChoices";
 import { connectionMethodOptions, connectionSettings, resolveSshGateways, tailscaleTarget } from "../../features/workspace/workspaceModel";
 import { vpnRouteDetail } from "../../features/vpn/status";
-import { hasVpnRoute, localVpnConnectionId } from "../../features/workspace/sshRoute";
+import { hasVpnRoute } from "../../features/workspace/sshRoute";
 import { sameSshEndpoint } from "../../features/workspace/remoteRecovery";
-import { remoteVpnUpdateOwner } from "../../features/workspace/remoteVpnRecovery";
+import { remoteVpnUpdateOwner, vpnSignInRecovery, type VpnSignIn } from "../../features/workspace/remoteVpnRecovery";
 import { parseHostAddress } from "../../features/targets/hostAddress";
 import { useSshIdentityFiles } from "../../features/targets/useSshIdentityFiles";
 import {
@@ -83,6 +84,7 @@ export interface SshHostFlowProps {
   hosts?: readonly WorkspaceHost[];
   vpn_connections?: readonly VpnConnection[];
   vpn_statuses?: readonly VpnStatus[];
+  vpn_observation?: VpnObservation;
   vpn_loading?: boolean;
   vpn_error?: string | null;
   onSaveRoutedHost?(
@@ -147,6 +149,7 @@ export function SshHostFlow({
   hosts = [],
   vpn_connections = [],
   vpn_statuses = [],
+  vpn_observation,
   vpn_loading = false,
   vpn_error,
   onSaveRoutedHost,
@@ -193,8 +196,7 @@ export function SshHostFlow({
   const [vpnConnectionId, setVpnConnectionId] = useState(initialTarget?.vpn_connection_id);
   const [gatewayRoute, setGatewayRoute] = useState<SshGatewayRouteStep[]>(initialTarget?.gateway_route ?? []);
   const [error, setError] = useState<DisplayText | null>(null);
-  const [needs_vpn_sign_in, setNeedsVpnSignIn] = useState(false);
-  const [needs_remote_vpn_sign_in, setNeedsRemoteVpnSignIn] = useState(false);
+  const [vpn_sign_in, setVpnSignIn] = useState<VpnSignIn | null>(null);
   const [vpn_update_owner, setVpnUpdateOwner] = useState<ReturnType<typeof remoteVpnUpdateOwner>>(null);
   const [opening_vpn_sign_in, setOpeningVpnSignIn] = useState(false);
   const [prompt, setPrompt] = useState<SshPrompt | null>(null);
@@ -271,8 +273,7 @@ export function SshHostFlow({
     attemptRef.current = attempt;
     setError(null);
     setCanInstallAgent(false);
-    setNeedsVpnSignIn(false);
-    setNeedsRemoteVpnSignIn(false);
+    setVpnSignIn(null);
     setVpnUpdateOwner(null);
     setNeedsDaemonRestart(false);
     setPrompt(null);
@@ -351,8 +352,7 @@ export function SshHostFlow({
       attemptRef.current = null;
       setPrompt(null);
       const code = errorCode(failure);
-      setNeedsVpnSignIn(code === "vpn_sign_in_required");
-      setNeedsRemoteVpnSignIn(code === "remote_vpn_sign_in_required");
+      setVpnSignIn(vpnSignInRecovery(candidate, failure));
       const vpn_owner = remoteVpnUpdateOwner(candidate, failure);
       setVpnUpdateOwner(!windows_client && vpn_owner?.target.remote_platform !== "windows" ? vpn_owner : null);
       const update = code === "ctl_agent_identity_unsupported" || code === "ctl_agent_update_required" || code === "protocol_version_mismatch";
@@ -365,7 +365,7 @@ export function SshHostFlow({
         && (code === "windows_remote_agent_setup_required" || update);
       const detail = windows_setup && code === "windows_remote_agent_setup_required"
         ? message("ssh_flow.windows_default_shell")
-        : localizedErrorText(failure);
+        : connectionFailure(failure);
       setError(detail);
       onConnectionChange?.(candidate, "error", detail);
       setNeedsUpdate(update);
@@ -376,6 +376,12 @@ export function SshHostFlow({
     } finally {
       if (!closedRef.current) setSaving(false);
     }
+  }
+
+  function connectionFailure(failure: unknown) {
+    // Older agents included a browser URL. Only the native command may read a fresh one.
+    return errorCode(failure) === "remote_vpn_sign_in_required"
+      ? message("ssh_flow.remote_vpn_login_required") : localizedErrorText(failure);
   }
 
   function installAgent(candidate: ConnectionTarget, reconnect_candidate = candidate) {
@@ -397,9 +403,8 @@ export function SshHostFlow({
     } catch (failure) {
       if (attemptRef.current !== attempt || closedRef.current) return;
       setNeedsDaemonRestart(false);
-      setError(localizedErrorText(failure));
-      setNeedsVpnSignIn(errorCode(failure) === "vpn_sign_in_required");
-      setNeedsRemoteVpnSignIn(errorCode(failure) === "remote_vpn_sign_in_required");
+      setError(connectionFailure(failure));
+      setVpnSignIn(vpnSignInRecovery(candidate, failure));
       setStep("retry");
     } finally {
       if (attemptRef.current === attempt) {
@@ -430,10 +435,10 @@ export function SshHostFlow({
       if (attemptRef.current !== attempt || closedRef.current) return;
       attemptRef.current = null;
       setPrompt(null);
-      setError(localizedErrorText(failure));
-      setNeedsVpnSignIn(errorCode(failure) === "vpn_sign_in_required");
-      setNeedsRemoteVpnSignIn(errorCode(failure) === "remote_vpn_sign_in_required");
-      onConnectionChange?.(candidate, "error", localizedErrorText(failure));
+      const detail = connectionFailure(failure);
+      setError(detail);
+      setVpnSignIn(vpnSignInRecovery(candidate, failure));
+      onConnectionChange?.(candidate, "error", detail);
       setStep("retry");
     } finally {
       restartingRef.current = false;
@@ -643,6 +648,7 @@ export function SshHostFlow({
         target={{ kind: "ssh", host_id: editing_host_id ?? initialTarget?.host_id, destination: route_settings?.destination || address.trim() || preferred_endpoint?.destination || t("ssh_flow.new_host"), remote_platform, gateway_route: gatewayRoute, vpn_connection_id: vpnConnectionId }}
         vpn_connections={vpn_connections}
         vpn_statuses={vpn_statuses}
+        vpn_observation={vpn_observation}
         vpn_loading={vpn_loading}
         vpn_error={vpn_error}
         gateways={draftGateways}
@@ -778,7 +784,7 @@ export function SshHostFlow({
           ...(onSaveNewHost ? vpn_connections.map((connection) => ({
             id: `vpn:${connection.connection_id}`,
             label: connection.name,
-            detail: t("ssh_flow.vpn_detail", { detail: vpnRouteDetail(connection, vpn_statuses, locale) }),
+            detail: t("ssh_flow.vpn_detail", { detail: vpnRouteDetail(connection, vpn_statuses, locale, vpn_observation) }),
             group: t("ssh_flow.saved_vpns"),
           })) : []),
           ...(onSaveNewHost ? gateways.map((gateway) => ({
@@ -887,9 +893,11 @@ export function SshHostFlow({
         : step === "retry"
           ? t("ssh_flow.connect_failed")
           : t("ssh_flow.connect_host");
-      description = needs_remote_vpn_sign_in
+      description = vpn_sign_in?.kind === "remote"
+        ? t("ssh_flow.remote_vpn_retry", { host: vpn_sign_in.owner.name })
+        : vpn_sign_in?.kind === "route_hint"
         ? t("ssh_flow.remote_vpn_sign_in")
-        : needs_vpn_sign_in
+        : vpn_sign_in?.kind === "local"
         ? t("ssh_flow.tailscale_sign_in")
         : vpn_update_owner
         ? t("ssh_flow.vpn_update", { host: vpn_update_owner.name })
@@ -912,7 +920,9 @@ export function SshHostFlow({
         choices: [
           ...(vpn_update_owner ? [{ id: "update_vpn_host", label: t("ssh_flow.update_on_host", { host: vpn_update_owner.name }),
             detail: t("ssh_flow.install_on_vpn_host") }] : []),
-          ...(needs_vpn_sign_in ? [{ id: "vpn_sign_in", label: t("ssh_flow.sign_in") }] : []),
+          ...(vpn_sign_in && vpn_sign_in.kind !== "route_hint" ? [{ id: "vpn_sign_in",
+            label: vpn_sign_in.kind === "remote" ? t("ssh_flow.sign_in_on", { host: vpn_sign_in.owner.name }) : t("ssh_flow.sign_in"),
+          }] : []),
           ...((step === "retry" || step === "update") && canInstallAgent
             ? [
                 {
@@ -1113,13 +1123,11 @@ export function SshHostFlow({
       if (value === "change_method") {
         retry_method?.onChange();
       } else if (value === "vpn_sign_in") {
-        const candidate = candidateRef.current;
-        if (candidate.kind !== "ssh" || opening_vpn_sign_in) return;
-        const vpn_id = localVpnConnectionId(candidate);
-        if (!vpn_id) return;
+        if (opening_vpn_sign_in || !vpn_sign_in || vpn_sign_in.kind === "route_hint") return;
         setOpeningVpnSignIn(true);
         try {
-          await openVpnSignIn(vpn_id);
+          if (vpn_sign_in.kind === "remote") await openVpnSignIn(vpn_sign_in.connection_id, vpn_sign_in.owner.target);
+          else await openVpnSignIn(vpn_sign_in.connection_id);
         } catch (failure) {
           if (!closedRef.current) setError(localizedErrorText(failure));
         } finally {
@@ -1140,8 +1148,7 @@ export function SshHostFlow({
     candidateRef.current = pending_update.reconnect_candidate;
     setNeedsUpdate(false);
     setCanInstallAgent(false);
-    setNeedsRemoteVpnSignIn(false);
-    setNeedsVpnSignIn(false);
+    setVpnSignIn(null);
     setVpnUpdateOwner(null);
     if (component_mode) on_components_complete?.(true);
   }} on_close={() => {

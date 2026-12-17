@@ -36,7 +36,7 @@ import type {
   ViewAction,
   WorkspaceDocument,
   WorkspaceSnapshot,
-  VpnConnectionInput,
+  VpnSaveInput,
   VpnEnrollmentInput,
   VpnEnrollmentSnapshot,
   TailscaleVpnConnection,
@@ -150,6 +150,8 @@ let vpn_connections: VpnConnectionsSnapshot = {
     connection_id: "research-vpn", name: "Research", url: "https://research.example.com",
     username: "researcher", has_password: true, auth_method: null, target_ip: null,
   }, {
+    provider: "openvpn", connection_id: "studio-vpn", name: "Studio", has_credentials: false,
+  }, {
     provider: "tailscale", connection_id: "tailnet-vpn", name: "Tailnet", hostname: "ctmux-preview", accept_routes: false,
   }],
 };
@@ -168,7 +170,7 @@ const signed_in_tailnets = new Set<string>();
 const vpn_enrollments = new Map<string, { connection: TailscaleVpnConnection; created_at: number; adopted: boolean }>();
 const enrollment_param = new URLSearchParams(location.search).get("enrollment");
 let next_vpn_port = 49160;
-if (["connected", "external", "legacy", "multiple"].includes(vpn_param ?? "")) {
+if (["overview", "connected", "external", "legacy", "multiple"].includes(vpn_param ?? "")) {
   const external = vpn_param === "external" || vpn_param === "legacy";
   vpn_snapshot.connections.push({
     vpn_id: external ? "preview-external" : "sample-vpn", state: "connected", running: true,
@@ -184,7 +186,14 @@ if (vpn_param === "multiple") {
   });
 }
 
-if (vpn_param === "tailscale-sign-in" || vpn_param === "tailscale-connected") {
+if (vpn_param === "overview") {
+  vpn_snapshot.connections.push({
+    vpn_id: "research-vpn", state: "connected", running: true, connection_id: "research-vpn",
+    shared_container: true, locally_connected: false, endpoint: "socks5h://127.0.0.1:49153", container_name: "preview-shared",
+  });
+}
+
+if (vpn_param === "overview" || vpn_param === "tailscale-sign-in" || vpn_param === "tailscale-connected") {
   const connected = vpn_param === "tailscale-connected";
   if (connected) signed_in_tailnets.add("tailnet-vpn");
   vpn_snapshot.connections.push({
@@ -427,6 +436,8 @@ mockIPC((command, payload) => {
       return structuredClone(workspace);
     case "load_hosts":
       return structuredClone(hosts);
+    case "validate_openvpn_profile":
+      return { credentials: "optional" };
     case "load_vpn_connections":
       return structuredClone(vpn_connections);
     case "begin_vpn_enrollment": {
@@ -475,7 +486,8 @@ mockIPC((command, payload) => {
       return;
     }
     case "save_vpn_connection": {
-      const { connection } = request<{ connection: VpnConnectionInput }>(payload);
+      const { connection: input } = request<{ connection: VpnSaveInput }>(payload);
+      const connection = { ...input, connection_id: input.connection_id ?? crypto.randomUUID() };
       const summary = previewVpnSummary(connection, vpn_connections.connections);
       vpn_connections = {
         revision: `preview-vpn-${++revision}`,

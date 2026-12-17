@@ -159,6 +159,12 @@
   white-space: nowrap;
 }
 
+.vpn-summary[aria-expanded="true"] strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
 .vpn-summary svg {
   flex: none;
   color: var(--muted);

@@ -46,15 +46,20 @@ function actions(name = "Work") {
 function item(name: string) {
   return screen.getByRole<HTMLButtonElement>("menuitem", { name });
 }
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe("VPN sidebar", () => {
   it("connects an imported OpenVPN profile without requiring a separate password", async () => {
     const user = userEvent.setup();
-    const openvpn: VpnConnection = { provider: "openvpn", connection_id: "office", name: "Office", has_credentials: false };
+    const openvpn: VpnConnection = { provider: "openvpn", connection_id: "office", name: "Office", has_credentials: false, credential_mode: "inline" };
     const state = model({ connections: [openvpn], supported_providers: ["openconnect", "tailscale", "openvpn"] });
     const { rerender } = render(<VpnSidebar model={state} />);
     expect(region("Office").getByText("OpenVPN")).toBeTruthy();
+    await user.click(details("Office"));
+    expect(region("Office").getByText("Login included in the .ovpn file")).toBeTruthy();
     await user.click(region("Office").getByRole("button", { name: "Connect Office" }));
     expect(state.connect).toHaveBeenCalledExactlyOnceWith("office");
     rerender(<VpnSidebar model={{ ...state, supported_providers: ["openconnect", "tailscale"] }} />);
@@ -273,7 +278,8 @@ describe("VPN sidebar", () => {
     expect(region().getByText("Status unavailable")).toBeTruthy();
     expect(region().getByText("Last known state: Connected")).toBeTruthy();
     await user.click(details());
-    expect((region().getByRole("button", { name: "Copy SOCKS endpoint" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(region().queryByText(/socks5h:/)).toBeNull();
+    expect(region().queryByRole("button", { name: "Copy SOCKS endpoint" })).toBeNull();
     expect((region().getByRole("button", { name: "Disconnect Work" }) as HTMLButtonElement).disabled).toBe(false);
     rerender(<VpnSidebar model={model({ connections: [], status_stale: true })} />);
     expect(screen.queryByRole("region")).toBeNull();
@@ -355,12 +361,13 @@ describe("Tailscale VPN items", () => {
 
   it("supports an external pending runtime and prevents sign-in from stale status", async () => {
     const user = userEvent.setup();
-    const state = model({ connections: [], statuses: [{ ...pending, vpn_id: "cli-tailnet", connection_id: null }] });
+    const state = model({ connections: [], statuses: [{ ...pending, vpn_id: "cli-tailnet", connection_id: null, message: "Finish previous login" }] });
     const { rerender } = render(<VpnSidebar model={state} />);
     await user.click(screen.getByRole("button", { name: "Sign in to Tailscale" }));
     expect(state.signIn).toHaveBeenCalledWith("cli-tailnet");
     rerender(<VpnSidebar model={{ ...state, status_stale: true }} />);
     expect(screen.queryByRole("button", { name: "Sign in to Tailscale" })).toBeNull();
+    expect(screen.queryByText("Finish previous login")).toBeNull();
   });
 });
 
@@ -416,15 +423,23 @@ describe("shared VPN container items", () => {
   });
 });
 
-it("shows retained released shared metadata as unavailable and disables copying until confirmed", async () => {
+it("withdraws a stale shared endpoint until a new one is verified", async () => {
   const user = userEvent.setup();
-  render(<VpnSidebar model={model({ statuses: [runtime("work", { shared_container: true, locally_connected: false, status_unavailable: true })] })} />);
+  const shared = runtime("work", { shared_container: true, locally_connected: false });
+  const { rerender } = render(<VpnSidebar model={model({ statuses: [shared] })} />);
+  await user.click(details());
+  expect(region().getByText(shared.endpoint!)).toBeTruthy();
+  rerender(<VpnSidebar model={model({ statuses: [{ ...shared, status_unavailable: true }] })} />);
   expect(region().getByText("Status unavailable")).toBeTruthy();
   expect(region().getByText("Last known state: Connected")).toBeTruthy();
-  await user.click(details());
-  expect(region().getByText("socks5h://127.0.0.1:49152")).toBeTruthy();
-  expect((region().getByRole("button", { name: "Copy SOCKS endpoint" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(region().queryByText(shared.endpoint!)).toBeNull();
+  expect(region().queryByRole("button", { name: "Copy SOCKS endpoint" })).toBeNull();
   expect(region().queryByRole("button", { name: "Disconnect Work" })).toBeNull();
   expect(region().queryByRole("button", { name: "Join Work" })).toBeNull();
   expect(region().getByRole("button", { name: "Refresh status" })).toBeTruthy();
+  const replacement = "socks5h://127.0.0.1:49154";
+  rerender(<VpnSidebar model={model({ statuses: [{ ...shared, endpoint: replacement }] })} />);
+  await user.click(region().getByRole("button", { name: "Copy SOCKS endpoint" }));
+  expect(await navigator.clipboard.readText()).toBe(replacement);
+  expect(region().getByRole("button", { name: "Join Work" })).toBeTruthy();
 });

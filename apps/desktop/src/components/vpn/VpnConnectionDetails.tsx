@@ -47,12 +47,13 @@ export function VpnConnectionDetails({ connection, runtime, usage, can_copy, act
   const provider = runtime?.provider ?? connection?.provider ?? "openconnect";
   const saved = connection?.provider === "tailscale" || connection?.provider === "openvpn" ? null : connection;
   const hostname = runtime?.hostname ?? (connection?.provider === "tailscale" ? connection.hostname : null);
-  const endpoint = runtime?.endpoint;
+  // A previous loopback port can be reassigned while the engine is unreachable.
+  const endpoint = can_copy ? runtime?.endpoint : null;
   const vpn_url = vpnServerLabel(runtime?.vpn_url ?? saved?.url);
   const username = runtime?.username ?? saved?.username;
 
   async function copyEndpoint() {
-    if (!runtime || !endpoint || !can_copy) return;
+    if (!runtime || !endpoint) return;
     try {
       if (!navigator.clipboard?.writeText) throw new LocalizedError("vpn.clipboard_unavailable");
       await navigator.clipboard.writeText(endpoint);
@@ -78,7 +79,8 @@ export function VpnConnectionDetails({ connection, runtime, usage, can_copy, act
       </div> : null}
       {connection?.provider === "openvpn" ? <div>
         <dt>{t("vpn.config_label")}</dt>
-        <dd>{t(connection.has_credentials ? "vpn.imported_credentials" : "vpn.imported_config")}</dd>
+        <dd>{t(connection.credential_mode === "inline" ? "vpn.imported_inline"
+          : connection.has_credentials ? "vpn.imported_credentials" : "vpn.imported_config")}</dd>
       </div> : null}
       {provider !== "openvpn" ? <div>
         <dt>{t("vpn.username")}</dt>
@@ -87,7 +89,7 @@ export function VpnConnectionDetails({ connection, runtime, usage, can_copy, act
       {active ? <div>
         <dt className="vpn-endpoint-heading">
           <span>{t("vpn.socks_endpoint")}</span>
-          {endpoint ? <button type="button" onClick={() => void copyEndpoint()} disabled={!can_copy} aria-label={t("vpn.copy_endpoint")} title={t("vpn.copy_endpoint")}>
+          {endpoint ? <button type="button" onClick={() => void copyEndpoint()} aria-label={t("vpn.copy_endpoint")} title={t("vpn.copy_endpoint")}>
             <Icon name={copied_endpoint === endpoint ? "check" : "copy"} size={12} />
           </button> : null}
         </dt>

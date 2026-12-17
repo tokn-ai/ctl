@@ -316,7 +316,8 @@ fn openvpn_import_keeps_configuration_and_credentials_out_of_summaries() {
   let summary = serde_json::to_value(&edited).unwrap();
   assert_eq!(
     summary["connections"][0],
-    json!({"connection_id": id, "name": "OpenVPN fixture", "provider": "openvpn", "has_credentials": true}),
+    json!({"connection_id": id, "name": "OpenVPN fixture", "provider": "openvpn",
+      "has_credentials": true, "credential_mode": "optional"}),
   );
   let connection = repository.connection(id).unwrap();
   let VpnSettings::Openvpn {
@@ -339,7 +340,8 @@ fn openvpn_import_keeps_configuration_and_credentials_out_of_summaries() {
   assert!(matches!(
     removed.connections[0].settings,
     models::VpnSettingsSummary::Openvpn {
-      has_credentials: false
+      has_credentials: false,
+      ..
     },
   ));
   assert!(
@@ -347,6 +349,41 @@ fn openvpn_import_keeps_configuration_and_credentials_out_of_summaries() {
       .unwrap()
       .contains("password-fixture")
   );
+}
+
+#[test]
+fn reopening_openvpn_preserves_the_login_mode_without_returning_secrets() {
+  for (directive, mode, separate) in [
+    ("auth-user-pass\n", "required", true),
+    (
+      "<auth-user-pass>\nfixture-user\nfixture-password\n</auth-user-pass>\n",
+      "inline",
+      false,
+    ),
+  ] {
+    let fixture = Fixture::new();
+    let config = format!(
+      "client\ndev tun\nremote vpn.example.test\n<ca>\ncertificate-fixture\n</ca>\n{directive}"
+    );
+    let request = serde_json::from_value(json!({
+      "connection": {
+        "name": "Lab", "provider": "openvpn", "config": config,
+        "username": separate.then_some("fixture-user"),
+        "password": separate.then_some("fixture-password"),
+      }
+    }))
+    .unwrap();
+    let saved = fixture.repository().create(request).unwrap();
+    let reopened = fixture.repository().load().unwrap();
+    assert_eq!(saved, reopened);
+    assert_eq!(
+      serde_json::to_value(&reopened.connections[0]).unwrap(),
+      json!({
+        "connection_id": saved.connections[0].connection_id,
+        "provider": "openvpn", "name": "Lab", "credential_mode": mode, "has_credentials": separate,
+      })
+    );
+  }
 }
 
 #[tokio::test]
@@ -747,6 +784,26 @@ async fn cancelling_a_host_wait_keeps_the_shared_vpn_start_owned() {
     .await
     .unwrap()
     .unwrap();
+}
+
+#[test]
+fn explicit_starts_reject_a_released_lease_even_when_the_shared_proxy_is_ready() {
+  let mut status = VpnStatus {
+    state: VpnState::Connected,
+    running: true,
+    endpoint: Some("socks5h://127.0.0.1:49152".into()),
+    ..VpnStatus::default()
+  };
+  assert!(require_start_lease(&status).is_ok());
+  status.shared_container = true;
+  status.locally_connected = Some(true);
+  assert!(require_start_lease(&status).is_ok());
+  status.locally_connected = Some(false);
+  assert!(status.is_route_ready());
+  assert_eq!(
+    require_start_lease(&status).unwrap_err().code,
+    "vpn_released"
+  );
 }
 
 #[test]

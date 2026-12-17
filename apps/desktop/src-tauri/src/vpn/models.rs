@@ -1,4 +1,4 @@
-use ctl_ipc::{VpnConnection, VpnSettings};
+use ctl_ipc::{VpnConnection, VpnSettings, openvpn_profile};
 use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::Zeroizing;
 
@@ -26,6 +26,7 @@ pub(super) enum VpnSettingsSummary {
   },
   Openvpn {
     has_credentials: bool,
+    credential_mode: Option<openvpn_profile::CredentialMode>,
   },
 }
 
@@ -52,8 +53,12 @@ impl From<&VpnConnection> for VpnConnectionSummary {
         hostname: hostname.clone(),
         accept_routes: *accept_routes,
       },
-      VpnSettings::Openvpn { username, .. } => VpnSettingsSummary::Openvpn {
+      VpnSettings::Openvpn {
+        config, username, ..
+      } => VpnSettingsSummary::Openvpn {
         has_credentials: username.is_some(),
+        // The editor must know which fields to offer without reading the file or its secrets.
+        credential_mode: openvpn_profile::credential_mode(config).ok(),
       },
     };
     Self {
@@ -203,6 +208,17 @@ pub struct VpnEnrollmentRequest {
 pub struct SaveVpnEnrollmentRequest {
   pub(super) enrollment_id: String,
   pub(super) expected_revision: Option<String>,
+  pub(super) name: Option<String>,
+}
+
+/// Reuse the inventory checked at adoption so the newly saved profile is live
+/// immediately, even when the sidebar last observed it before sign-in.
+#[derive(Debug, serde::Serialize)]
+pub struct VpnEnrollmentSaveResult {
+  #[serde(flatten)]
+  pub(super) profiles: VpnConnectionsSnapshot,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) snapshot: Option<ctl_ipc::VpnSnapshot>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

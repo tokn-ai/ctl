@@ -98,6 +98,7 @@ export function VpnSidebar({ model, hosts, gateways, forwards, reveal, on_reveal
         <VpnConnectionEditor
           key={model.editor.editor_id}
           connection={model.editor.connection}
+          connections={model.connections}
           saving={model.editor_saving}
           error={model.editor_error}
           on_save={model.saveConnection}

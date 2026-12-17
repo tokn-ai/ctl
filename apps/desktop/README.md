@@ -92,7 +92,9 @@ from a ctl source checkout on that machine. Expand **Container setup** to find i
 - For Tailscale, choose **Sign in with Tailscale**, finish in the browser,
   check the account and tailnet, then choose **Save connection**. Use **Open
   browser** to try again. If your tailnet requires device approval, wait for
-  approval. A failed save keeps the signed-in draft available. Cancel releases
+  approval. If another profile takes the name during sign-in, change the
+  connection name and save again. The signed-in device and subnet settings
+  stay the same. A failed save keeps the signed-in draft available. Cancel releases
   it and removes its unused local identity when safe. If **VPN cleanup pending**
   appears, wait for the container to stop and choose **Retry cleanup**.
   Closing the dialog retries cleanup in the background for up to 25 seconds.
@@ -116,7 +118,8 @@ For a remote VPN, find **VPN on gateways** in the profile details or open the
 host's route editor. Choose **Check VPN status** for the intended gateway.
 The app queries that route only on request. It checks the account identity
 returned by the gateway before connecting, joining, signing in or disconnecting.
-If the identity changes, the action stops. If a connection
+If the gateway daemon is stopped, **Connect** starts it. If the identity
+changes, the action stops. If a connection
 attempt asks for Tailscale login, sign in on the named gateway, then choose
 **Retry** to resume the same SSH route. For older errors without a gateway
 name, check the route in the editor first.
@@ -136,7 +139,9 @@ selects another file. Protect it and imported files as secrets. They can
 contain passwords and private keys. The app reads saved profile metadata
 without returning stored passwords or OpenVPN file contents to the editor.
 Leaving the OpenConnect password blank while editing keeps it. Importing an
-OpenVPN file with inline login details replaces separate credentials.
+OpenVPN file with inline login details replaces separate credentials. Choose
+**Keep saved configuration** to discard a replacement file without losing
+the rest of your edits.
 
 Signed development uses its persistent per-worktree daemon. Set
 `CTLD_VPN_SOCKET_PATH` to select another VPN daemon. The default follows

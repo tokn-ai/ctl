@@ -12,6 +12,10 @@ use crate::{
   VpnStatus,
 };
 
+/// The passive status result for a missing or stale daemon socket. The current
+/// remote VPN contract carries this condition as a discovery warning.
+pub const DAEMON_NOT_RUNNING_WARNING: &str = "The selected ctld is not running; VPN container inventory is unavailable. Connect a saved VPN or start ctld to inspect it.";
+
 impl VpnStatus {
   /// Whether this observation is ready to route traffic. A shared VPN can
   /// be ready even if a different daemon is keeping the container alive.
@@ -316,7 +320,7 @@ impl Client {
             ) =>
         {
           let mut snapshot = VpnSnapshot {
-            discovery_warnings: vec!["The selected ctld is not running; VPN container inventory is unavailable. Connect a saved VPN or start ctld to inspect it.".into()],
+            discovery_warnings: vec![DAEMON_NOT_RUNNING_WARNING.into()],
             ..VpnSnapshot::default()
           };
           if !self.allow_openvpn {

@@ -10,7 +10,7 @@ use ctl_ipc::{VpnConnection, VpnProvider, VpnSettings, VpnSnapshot, VpnState, Vp
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::coordinator::{Coordinator, cancelled};
-use super::models::{BeginVpnEnrollmentRequest, VpnEnrollmentSnapshot};
+use super::models::{BeginVpnEnrollmentRequest, VpnEnrollmentSaveResult, VpnEnrollmentSnapshot};
 use super::{COORDINATORS, Repository, VpnConnectionsSnapshot, client, runtime_error};
 use crate::error::{CommandErrorDto, CommandResult};
 
@@ -202,10 +202,21 @@ impl Enrollments {
     window_label: &str,
     enrollment_id: &str,
     expected_revision: Option<String>,
-  ) -> CommandResult<VpnConnectionsSnapshot> {
+    name: Option<String>,
+  ) -> CommandResult<VpnEnrollmentSaveResult> {
     self
       .get(window_label, enrollment_id)?
-      .save(expected_revision)
+      .save_with(
+        expected_revision,
+        move |repository, revision, mut connection| {
+          // Another writer can claim the name during sign-in. Only the display
+          // name may change here. Keep the authenticated identity and settings.
+          if let Some(name) = name {
+            name.trim().clone_into(&mut connection.name);
+          }
+          repository.save_enrollment(revision.as_deref(), connection)
+        },
+      )
       .await
   }
 
@@ -329,23 +340,21 @@ impl Enrollment {
       status.auth_url = None;
       status.message =
         Some("Tailscale container status is unavailable. Refresh to check it again.".into());
+    } else if state.lifecycle == Lifecycle::Draft
+      && !status.status_unavailable
+      && let Err(released) = super::require_start_lease(&status)
+    {
+      status.auth_url = None;
+      error = Some(released);
     }
     Ok(self.snapshot(status, error))
-  }
-
-  async fn save(&self, expected_revision: Option<String>) -> CommandResult<VpnConnectionsSnapshot> {
-    self
-      .save_with(expected_revision, |repository, revision, connection| {
-        repository.save_enrollment(revision.as_deref(), connection)
-      })
-      .await
   }
 
   async fn save_with<F>(
     &self,
     expected_revision: Option<String>,
     persist: F,
-  ) -> CommandResult<VpnConnectionsSnapshot>
+  ) -> CommandResult<VpnEnrollmentSaveResult>
   where
     F: FnOnce(Repository, Option<String>, VpnConnection) -> CommandResult<VpnConnectionsSnapshot>
       + Send
@@ -353,7 +362,10 @@ impl Enrollment {
   {
     let operation = Arc::clone(&self.operations).lock_owned().await;
     if lock(&self.state).lifecycle == Lifecycle::Adopted {
-      return self.load().await;
+      return Ok(VpnEnrollmentSaveResult {
+        profiles: self.load().await?,
+        snapshot: None,
+      });
     }
     if lock(&self.state).lifecycle == Lifecycle::Discarding {
       return Err(cancelled());
@@ -370,9 +382,14 @@ impl Enrollment {
         "Tailscale status could not be confirmed. Refresh before saving this connection.",
       ));
     }
-    if !snapshot.connections.iter().any(|status| {
-      matches_connection(status, &self.connection.connection_id) && status.is_route_ready()
-    }) {
+    let current = snapshot
+      .connections
+      .iter()
+      .find(|status| matches_connection(status, &self.connection.connection_id));
+    if let Some(status) = current {
+      super::require_start_lease(status)?;
+    }
+    if !current.is_some_and(VpnStatus::is_route_ready) {
       return Err(CommandErrorDto::new(
         "vpn_sign_in_required",
         "Finish Tailscale sign-in and any device approval before saving this connection.",
@@ -391,7 +408,10 @@ impl Enrollment {
     })
     .await
     .map_err(super::task_error)??;
-    Ok(saved)
+    Ok(VpnEnrollmentSaveResult {
+      profiles: saved,
+      snapshot: Some(snapshot),
+    })
   }
 
   async fn load(&self) -> CommandResult<VpnConnectionsSnapshot> {

@@ -61,8 +61,8 @@ it("enrolls, observes, saves, and cancels through scoped native IDs", async () =
   expect(ipc.invoke).toHaveBeenLastCalledWith("begin_vpn_enrollment", { request: { name: "Tailnet", hostname: null, accept_routes: false } });
   await vpnEnrollmentStatus("draft-one");
   expect(ipc.invoke).toHaveBeenLastCalledWith("vpn_enrollment_status", { request: { enrollment_id: "draft-one" } });
-  await saveVpnEnrollment("draft-one", "revision");
-  expect(ipc.invoke).toHaveBeenLastCalledWith("save_vpn_enrollment", { request: { enrollment_id: "draft-one", expected_revision: "revision" } });
+  await saveVpnEnrollment("draft-one", "revision", "Renamed");
+  expect(ipc.invoke).toHaveBeenLastCalledWith("save_vpn_enrollment", { request: { enrollment_id: "draft-one", expected_revision: "revision", name: "Renamed" } });
   await cancelVpnEnrollment("draft-one");
   expect(ipc.invoke).toHaveBeenLastCalledWith("cancel_vpn_enrollment", { request: { enrollment_id: "draft-one" } });
 });

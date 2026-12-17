@@ -16,7 +16,7 @@ describe("VPN activity observations", () => {
   });
 
   it("keeps SSH choices consistent with the profile controls for shared, old, and incomplete inventories", () => {
-    const connection = { provider: "openvpn" as const, name: "Office", connection_id: "work", has_credentials: false };
+    const connection = { provider: "openvpn" as const, name: "Office", connection_id: "work", has_credentials: false, credential_mode: "optional" as const };
     const observed = { status_loaded: true, supports_multiple: true, supported_providers: ["openvpn" as const],
       status_stale: false, discovery_warnings: [], uncertain_ids: new Set<string>() };
     const ready = runtime("owner-runtime", { provider: "openvpn", connection_id: "work" });

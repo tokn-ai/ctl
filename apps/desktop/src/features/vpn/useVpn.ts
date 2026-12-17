@@ -62,7 +62,7 @@ export interface VpnController {
   editConnection(connection: VpnConnection): void;
   closeEditor(): void;
   saveConnection(connection: VpnConnectionInput): Promise<boolean>;
-  saveEnrollment(enrollment_id: string): Promise<boolean>;
+  saveEnrollment(enrollment_id: string, name: string): Promise<boolean>;
   setEnrollmentConnectionId(connection_id: string | null): void;
   deleteConnection(connection_id: string): Promise<void>;
 }
@@ -448,8 +448,10 @@ export function useVpn(enabled: boolean, panel_visible = true): VpnController {
   }, [publishRuntime, refreshStatus]);
 
   const signIn = useCallback(async (vpn_id: string) => {
+    const status = statuses_ref.current.get(vpn_id);
     if (!mounted.current || status_stale_ref.current || signing_in_ref.current.has(vpn_id) ||
-      actions_ref.current.get(vpn_id)?.kind === "stop" || !vpnNeedsSignIn(statuses_ref.current.get(vpn_id))) return;
+      status?.locally_connected === false || uncertain_ids_ref.current.has(vpn_id) ||
+      actions_ref.current.get(vpn_id)?.kind === "stop" || !vpnNeedsSignIn(status)) return;
     const generation = runtime_generations.current.get(vpn_id);
     const started_lifetime = lifetime.current;
     signing_in_ref.current.add(vpn_id);
@@ -552,7 +554,9 @@ export function useVpn(enabled: boolean, panel_visible = true): VpnController {
     setEditorSaving(true);
     setEditorError(null);
     try {
-      const next = await operation(selected.expected_revision);
+      // A draft only appends a fresh ID. Use the names just shown on return
+      // from browser sign-in, while edits stay pinned to their original data.
+      const next = await operation(selected.connection ? selected.expected_revision : catalog_ref.current.revision);
       if (!mounted.current) return true;
       catalog_generation.current += 1;
       publishCatalog(next);
@@ -618,8 +622,24 @@ export function useVpn(enabled: boolean, panel_visible = true): VpnController {
     return saveEditor((expected_revision) => saveVpnConnection(expected_revision, connection));
   }, [profileLocked, saveEditor]);
 
-  const saveEnrollment = useCallback(async (enrollment_id: string) =>
-    saveEditor((expected_revision) => saveVpnEnrollment(enrollment_id, expected_revision)), [saveEditor]);
+  const saveEnrollment = useCallback(async (enrollment_id: string, name: string) => {
+    const generation = status_generation.current;
+    let inventory: VpnSnapshot | undefined;
+    const saved = await saveEditor(async (expected_revision) => {
+      const { snapshot, ...profiles } = await saveVpnEnrollment(enrollment_id, expected_revision, name);
+      inventory = snapshot;
+      return profiles;
+    });
+    if (saved && mounted.current) {
+      // Sign-in can finish before the next normal poll. Reconcile immediately
+      // and fence any observation that predates adoption of this device.
+      const uncontested = generation === status_generation.current && !actions_ref.current.size;
+      status_generation.current += 1;
+      last_observation.current = null;
+      void refreshStatus("manual", uncontested ? inventory : undefined);
+    }
+    return saved;
+  }, [refreshStatus, saveEditor]);
 
   const deleteConnection = useCallback(async (connection_id: string) => {
     if (!mounted.current || profile_busy_ref.current || profileLocked(connection_id)) return;

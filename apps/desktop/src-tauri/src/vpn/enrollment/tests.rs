@@ -162,7 +162,7 @@ async fn begin_is_immediate_window_scoped_and_does_not_save_before_authenticatio
   assert!(pending.status.auth_url.is_some());
   assert_eq!(
     registry
-      .save("window-one", &draft.enrollment_id, None)
+      .save("window-one", &draft.enrollment_id, None, None)
       .await
       .unwrap_err()
       .code,
@@ -185,7 +185,7 @@ async fn authenticated_save_keeps_exact_runtime_and_late_cancel_preserves_it() {
   started(&registry, &draft.enrollment_id).await;
   authenticate(&runtime);
   let saved = registry
-    .save("window-one", &draft.enrollment_id, None)
+    .save("window-one", &draft.enrollment_id, None, None)
     .await
     .unwrap();
   let stored = fixture
@@ -194,10 +194,12 @@ async fn authenticated_save_keeps_exact_runtime_and_late_cancel_preserves_it() {
     .unwrap();
   assert!(Some(&stored) == lock(&runtime.started).as_ref());
   let repeated = registry
-    .save("window-one", &draft.enrollment_id, None)
+    .save("window-one", &draft.enrollment_id, None, None)
     .await
     .unwrap();
-  assert_eq!(saved, repeated);
+  assert_eq!(saved.profiles, repeated.profiles);
+  assert_eq!(saved.snapshot.unwrap(), *lock(&runtime.snapshot));
+  assert!(repeated.snapshot.is_none());
   registry
     .cancel("window-one", &draft.enrollment_id)
     .await
@@ -228,7 +230,7 @@ async fn stale_revision_preserves_enrollment_for_retry_and_never_overwrites_prof
   let other_saved = repository.save_enrollment(None, other.clone()).unwrap();
   assert_eq!(
     registry
-      .save("window-one", &draft.enrollment_id, None)
+      .save("window-one", &draft.enrollment_id, None, None)
       .await
       .unwrap_err()
       .code,
@@ -236,11 +238,51 @@ async fn stale_revision_preserves_enrollment_for_retry_and_never_overwrites_prof
   );
   assert!(!repository.contains(&draft.connection_id).unwrap());
   let saved = registry
-    .save("window-one", &draft.enrollment_id, other_saved.revision)
+    .save(
+      "window-one",
+      &draft.enrollment_id,
+      other_saved.revision,
+      None,
+    )
     .await
     .unwrap();
-  assert_eq!(saved.connections.len(), 2);
+  assert_eq!(saved.profiles.connections.len(), 2);
   assert!(repository.connection("other-profile").unwrap() == other);
+  assert_eq!(runtime.forget_count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_name_taken_during_login_can_be_changed_without_restarting_the_device() {
+  let fixture = Fixture::new();
+  let registry = Enrollments::default();
+  let runtime = Arc::new(FakeRuntime::default());
+  let draft = begin(&registry, &fixture, &runtime);
+  started(&registry, &draft.enrollment_id).await;
+  let repository = fixture.repository();
+  let mut other = lock(&runtime.started).clone().unwrap();
+  other.connection_id = "other-profile".into();
+  let previous = repository.save_enrollment(None, other.clone()).unwrap();
+  authenticate(&runtime);
+
+  let save = |name: &str| {
+    registry.save(
+      "window-one",
+      &draft.enrollment_id,
+      previous.revision.clone(),
+      Some(name.into()),
+    )
+  };
+  assert_eq!(save(" Team ").await.unwrap_err().code, "vpn_duplicate_name");
+  assert_eq!(save(" ").await.unwrap_err().code, "vpn_connections_invalid");
+  assert_eq!(repository.load().unwrap(), previous);
+  let saved = save(" Team VPN ").await.unwrap();
+  let stored = repository.connection(&draft.connection_id).unwrap();
+  assert_eq!(stored.name, "Team VPN");
+  assert!(stored.settings == lock(&runtime.started).as_ref().unwrap().settings);
+  assert!(repository.connection("other-profile").unwrap() == other);
+  assert_eq!(save("Later change").await.unwrap().profiles, saved.profiles);
+  assert_eq!(runtime.start_count.load(Ordering::SeqCst), 1);
+  assert_eq!(runtime.stop_count.load(Ordering::SeqCst), 0);
   assert_eq!(runtime.forget_count.load(Ordering::SeqCst), 0);
 }
 
@@ -411,7 +453,7 @@ async fn disk_failure_keeps_the_authenticated_enrollment_ready_for_save_retry() 
       .running
   );
   registry
-    .save("window-one", &draft.enrollment_id, None)
+    .save("window-one", &draft.enrollment_id, None, None)
     .await
     .unwrap();
   assert!(fixture.repository().contains(&draft.connection_id).unwrap());
@@ -477,6 +519,34 @@ async fn cancellation_cannot_forget_an_identity_while_container_inventory_is_inc
 }
 
 #[tokio::test]
+async fn a_released_enrollment_neither_prompts_for_login_nor_adopts_a_shared_device() {
+  let fixture = Fixture::new();
+  let registry = Enrollments::default();
+  let runtime = Arc::new(FakeRuntime::default());
+  let draft = begin(&registry, &fixture, &runtime);
+  started(&registry, &draft.enrollment_id).await;
+  {
+    let mut snapshot = lock(&runtime.snapshot);
+    snapshot.connections[0].shared_container = true;
+    snapshot.connections[0].locally_connected = Some(false);
+  }
+  let observed = registry
+    .status("window-one", &draft.enrollment_id)
+    .await
+    .unwrap();
+  assert!(observed.status.auth_url.is_none());
+  assert_eq!(observed.error.unwrap().code, "vpn_released");
+  authenticate(&runtime);
+  let error = registry
+    .save("window-one", &draft.enrollment_id, None, None)
+    .await
+    .unwrap_err();
+  assert_eq!(error.code, "vpn_released");
+  assert!(!fixture.0.join("vpns.json").exists());
+  assert_eq!(runtime.forget_count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn incomplete_enrollment_inventory_never_confirms_login_or_disconnect() {
   let fixture = Fixture::new();
   let registry = Enrollments::default();
@@ -496,7 +566,7 @@ async fn incomplete_enrollment_inventory_never_confirms_login_or_disconnect() {
     }
     assert_eq!(
       registry
-        .save("window-one", &draft.enrollment_id, None)
+        .save("window-one", &draft.enrollment_id, None, None)
         .await
         .unwrap_err()
         .code,

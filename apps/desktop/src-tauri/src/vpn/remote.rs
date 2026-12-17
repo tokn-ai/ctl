@@ -81,6 +81,7 @@ pub(super) async fn connect_saved(
         .await
         .map_err(runtime_error)?;
       cancellation.check()?;
+      super::require_start_lease(&status)?;
       Ok(status)
     })
     .await
@@ -160,9 +161,10 @@ mod tests {
   fn only_remote_status_adds_the_checked_account_to_the_flat_snapshot() {
     let snapshot = ctl_ipc::VpnSnapshot::default();
     let mut expected = serde_json::to_value(&snapshot).unwrap();
-    let mut result = VpnStatusResult {
+    let result = VpnStatusResult {
       snapshot,
       remote_info: None,
+      remote_daemon_stopped: false,
     };
     assert_eq!(serde_json::to_value(&result).unwrap(), expected);
     let identity = json!({
@@ -174,9 +176,36 @@ mod tests {
     }))
     .unwrap();
     require_verified_owner(&target).unwrap();
-    result.remote_info = Some(serde_json::from_value(identity.clone()).unwrap());
+    let result = VpnStatusResult::remote(
+      result.snapshot,
+      serde_json::from_value(identity.clone()).unwrap(),
+    );
     expected["remote_info"] = identity;
     assert_eq!(serde_json::to_value(&result).unwrap(), expected);
+  }
+
+  #[test]
+  fn only_an_absent_gateway_daemon_allows_a_start_without_inventory() {
+    let identity: ctl_proto::RemoteIdentity = serde_json::from_value(json!({
+      "remote_id": "a060a4f4-2225-4d3c-8c8b-c9c8c2b3bc69", "agent_version": "0.1.0",
+    }))
+    .unwrap();
+    let mut snapshot = ctl_ipc::VpnSnapshot {
+      discovery_warnings: vec![ctl_ipc::vpn::DAEMON_NOT_RUNNING_WARNING.to_owned()],
+      ..ctl_ipc::VpnSnapshot::default()
+    };
+    let checked =
+      |snapshot| serde_json::to_value(VpnStatusResult::remote(snapshot, identity.clone())).unwrap();
+    assert_eq!(checked(snapshot.clone())["remote_daemon_stopped"], true);
+    snapshot.discovery_warnings.push("Inspection failed".into());
+    assert!(
+      checked(snapshot.clone())
+        .get("remote_daemon_stopped")
+        .is_none()
+    );
+    snapshot.discovery_warnings.pop();
+    snapshot.connections.push(VpnStatus::default());
+    assert!(checked(snapshot).get("remote_daemon_stopped").is_none());
   }
 
   #[tokio::test]

@@ -1,8 +1,8 @@
 import { formatText as formatMessageText, message, type DisplayText, type Locale } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import type { VpnConnection, VpnConnectionInput, VpnProvider } from "../../lib/types";
-import { validateOpenvpnProfile, type OpenvpnCredentials } from "../../lib/tauri";
+import type { OpenvpnCredentials, VpnConnection, VpnConnectionInput, VpnProvider } from "../../lib/types";
+import { validateOpenvpnProfile } from "../../lib/tauri";
 import { VpnSetup } from "./VpnConnectionDetails";
 import { useVpnEnrollment } from "../../features/vpn/useVpnEnrollment";
 import { vpn_provider_labels } from "../../features/vpn/status";
@@ -13,6 +13,7 @@ import { InlineFeedback } from "../feedback/InlineFeedback";
 
 interface Props {
   connection: VpnConnection | null;
+  connections?: readonly VpnConnection[];
   saving: boolean;
   error: DisplayText | null;
   on_save(connection: VpnConnectionInput): Promise<boolean>;
@@ -21,7 +22,7 @@ interface Props {
   on_reload?(): void;
   enrollment_supported?: boolean;
   on_enrollment_change?(connection_id: string | null): void;
-  on_save_enrollment?(enrollment_id: string): Promise<boolean>;
+  on_save_enrollment?(enrollment_id: string, name: string): Promise<boolean>;
 }
 
 type ValidationField = "name" | "url" | "username" | "password" | "hostname" | "auth_method" | "target_ip" | "config" | "form";
@@ -30,7 +31,7 @@ interface VpnValidation { field: ValidationField; message: DisplayText }
 const openvpn_config_max_bytes = 24 * 1024;
 
 /** Passwords remain in the masked input, never in a recoverable React draft. */
-export function VpnConnectionEditor({ connection, saving, error, on_save, on_close, changed, on_reload, enrollment_supported = false, on_enrollment_change, on_save_enrollment }: Props) {
+export function VpnConnectionEditor({ connection, connections = [], saving, error, on_save, on_close, changed, on_reload, enrollment_supported = false, on_enrollment_change, on_save_enrollment }: Props) {
   const { t, formatText } = useLocale();
   const [connection_id] = useState(() => connection?.connection_id ?? crypto.randomUUID());
   const openconnect = connection?.provider === "tailscale" || connection?.provider === "openvpn" ? null : connection;
@@ -45,24 +46,37 @@ export function VpnConnectionEditor({ connection, saving, error, on_save, on_clo
   const [auth_method, setAuthMethod] = useState(openconnect?.auth_method ?? "");
   const [target_ip, setTargetIp] = useState(openconnect?.target_ip ?? "");
   const [advanced, setAdvanced] = useState(Boolean(openconnect?.auth_method || openconnect?.target_ip));
-  const [validation_error, setValidationError] = useState<VpnValidation | null>(null);
+  const [submit_error, setValidationError] = useState<VpnValidation | null>(null);
+  const display_name = name.trim();
+  // Preserve unchanged names from older files that allowed duplicates.
+  const duplicate_name = display_name !== connection?.name && connections.some((saved) => saved.name === display_name);
+  const validation_error: VpnValidation | null = duplicate_name
+    ? { field: "name", message: message("vpn.validation_duplicate_name") }
+    : submit_error;
   const validation_id = useId();
   const [password_retry, setPasswordRetry] = useState(false);
   const [config_file, setConfigFile] = useState<File | null>(null);
+  const config_input = useRef<HTMLInputElement>(null);
   const [credentials, setCredentials] = useState<OpenvpnCredentials | null>(null);
   const [config_error, setConfigError] = useState<DisplayText | null>(null);
-  const inline = credentials === "inline";
-  const required = credentials === "required";
+  const mode = credentials ?? openvpn?.credential_mode;
+  const inline = mode === "inline";
+  const required = mode === "required";
   const [reading_config, setReadingConfig] = useState(false);
   const [replace_credentials, setReplaceCredentials] = useState(false);
   const password_input = useRef<HTMLInputElement>(null);
   const openvpn_username_input = useRef<HTMLInputElement>(null);
   const mounted = useRef(false);
   const submitting = useRef(false);
-  const enrollment = useVpnEnrollment({ on_connection_id: on_enrollment_change, on_save: on_save_enrollment, on_close });
+  const enrollment = useVpnEnrollment({
+    on_connection_id: on_enrollment_change,
+    on_save: on_save_enrollment && ((id) => on_save_enrollment(id, display_name)),
+    on_close,
+  });
   const enrolling = !connection && provider === "tailscale";
   const locked = saving || reading_config || (enrolling && enrollment.started);
   const enrollment_failed = Boolean(enrollment.snapshot?.error || (enrollment.error && !enrollment.snapshot));
+  const name_locked = saving || reading_config || (enrolling && enrollment.started && !enrollment.ready && !enrollment_failed);
 
   useEffect(() => {
     mounted.current = true;
@@ -105,7 +119,11 @@ export function VpnConnectionEditor({ connection, saving, error, on_save, on_clo
       }
       const result = await validateOpenvpnProfile(config);
       if (mounted.current) {
-        if (result.credentials === "inline") clearPassword();
+        if (result.credentials === "inline") {
+          clearPassword();
+          setReplaceCredentials(false);
+          setPasswordRetry(false);
+        }
         setCredentials(result.credentials);
       }
     } catch (failure) {
@@ -117,9 +135,9 @@ export function VpnConnectionEditor({ connection, saving, error, on_save, on_clo
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (saving || changed || submitting.current || reading_config || config_error) return;
+    if (saving || changed || submitting.current || reading_config || config_error || duplicate_name) return;
     const password = password_input.current?.value ?? "";
-    const common = { provider, connection_id, name: name.trim() };
+    const common = { provider, connection_id, name: display_name };
     let input: VpnConnectionInput;
     switch (provider) {
       case "tailscale":
@@ -128,7 +146,7 @@ export function VpnConnectionEditor({ connection, saving, error, on_save, on_clo
       case "openvpn":
         input = {
           ...common, provider, config: null,
-          replace_credentials: inline || replace_credentials || !openvpn?.has_credentials,
+          replace_credentials: inline ? Boolean(config_file) : replace_credentials || !openvpn?.has_credentials,
           username: openvpn_username_input.current?.value || null,
           password: password || null,
         };
@@ -234,7 +252,10 @@ export function VpnConnectionEditor({ connection, saving, error, on_save, on_clo
           {connection ? <small>{t("vpn.different_provider")}</small> : null}
         </label>
         <label>{t("vpn.name")}
-          <input autoFocus aria-label={t("vpn.name")} value={name} onChange={(event) => setName(event.target.value)} disabled={locked} autoComplete="off" placeholder={t("vpn.work_vpn")} {...fieldAttributes("name")} />
+          <input autoFocus aria-label={t("vpn.name")} value={name} onChange={(event) => {
+            setName(event.target.value);
+            if (submit_error?.field === "name") setValidationError(null);
+          }} disabled={name_locked} autoComplete="off" placeholder={t("vpn.work_vpn")} {...fieldAttributes("name")} />
           {fieldError("name")}
         </label>
         {provider === "openconnect" ? <Fragment key="openconnect">
@@ -271,16 +292,21 @@ export function VpnConnectionEditor({ connection, saving, error, on_save, on_clo
           ) : null}
         </Fragment> : provider === "openvpn" ? <Fragment key="openvpn">
           <label>{t("vpn.config_label")}
-            <input type="file" accept=".ovpn" disabled={locked} onChange={(event) => void selectFile(event.currentTarget.files?.[0] ?? null)}
+            <input ref={config_input} type="file" accept=".ovpn" disabled={locked} onChange={(event) => void selectFile(event.currentTarget.files?.[0] ?? null)}
               {...(config_error ? { "aria-invalid": true, "aria-describedby": validation_id } : fieldAttributes("config"))} />
             {fieldError("config")}
             {config_error ? <small className="vpn-field-error" id={validation_id} role="alert">{formatText(config_error)}</small>
               : credentials ? <small role="status">{t(inline ? "vpn.config_inline" : required ? "vpn.config_required_auth" : "vpn.config_ready")}</small>
-                : <small>{openvpn ? t("vpn.config_keep") : t("vpn.config_hint")}</small>}
+                : <small>{openvpn ? t(inline ? "vpn.config_keep_inline" : "vpn.config_keep") : t("vpn.config_hint")}</small>}
           </label>
+          {openvpn && config_file ? <button type="button" className="vpn-advanced-toggle" disabled={locked} onClick={() => {
+            if (config_input.current) config_input.current.value = "";
+            void selectFile(null);
+          }}>{t("vpn.config_restore")}</button> : null}
           {!inline && openvpn?.has_credentials ? <label className="vpn-checkbox-option">
             <input type="checkbox" checked={replace_credentials} disabled={locked} onChange={(event) => {
               clearPassword();
+              setPasswordRetry(false);
               setReplaceCredentials(event.target.checked);
               setValidationError(null);
             }} />
@@ -299,7 +325,7 @@ export function VpnConnectionEditor({ connection, saving, error, on_save, on_clo
             </label>
           </> : null}
         </Fragment> : <Fragment key="tailscale">
-          <p className="vpn-editor-note">{t("vpn.tailscale_login_hint")}</p>
+          {enrolling && !enrollment.started ? <p className="vpn-editor-note">{t("vpn.tailscale_login_hint")}</p> : null}
           <button type="button" className="vpn-advanced-toggle" aria-expanded={advanced} aria-controls="tailscale-advanced-fields" onClick={() => setAdvanced((current) => !current)} disabled={saving}>
             {advanced ? t("vpn.hide_advanced") : t("vpn.advanced")}
           </button>
@@ -319,14 +345,14 @@ export function VpnConnectionEditor({ connection, saving, error, on_save, on_clo
           {enrolling && !enrollment_supported ? <InlineFeedback>{t("vpn.enrollment_requires_update")}</InlineFeedback> : null}
         </Fragment>}
         <VpnSetup provider={provider} />
-        <p className="vpn-editor-note">{enrolling ? t("vpn.save_enrollment_hint") : t("vpn.settings_privacy")}</p>
+        {!enrolling || !enrollment.started ? <p className="vpn-editor-note">{enrolling ? t("vpn.save_enrollment_hint") : t("vpn.settings_privacy")}</p> : null}
         {changed ? <InlineFeedback severity="warning" action={on_reload ? {
           label: t("vpn.reload_saved"), on_click: on_reload, disabled: saving || reading_config,
         } : undefined}>{t(on_reload ? "vpn.edit_conflict" : "vpn.edit_missing")}</InlineFeedback>
           : form_error ? <InlineFeedback>{formatText(form_error)}</InlineFeedback> : null}
         <footer className="vpn-editor-actions">
           <button type="button" onClick={close} disabled={saving || reading_config || enrollment.cancelling}>{enrollment.cancelling ? t("vpn.canceling") : t("vpn.cancel")}</button>
-          <button type="submit" className="button-primary" disabled={saving || changed || reading_config || Boolean(config_error) || (enrolling && (!enrollment_supported || enrollment.starting || enrollment.cancelling || (enrollment.started && !enrollment.ready && !enrollment_failed)))}>
+          <button type="submit" className="button-primary" disabled={saving || changed || duplicate_name || reading_config || Boolean(config_error) || (enrolling && (!enrollment_supported || enrollment.starting || enrollment.cancelling || (enrollment.started && !enrollment.ready && !enrollment_failed)))}>
             {reading_config ? t("vpn.config_reading") : saving ? t("vpn.saving") : !enrolling || enrollment.ready ? t("vpn.save") : enrollment_failed ? t("vpn.retry") : enrollment.started ? t("vpn.waiting_sign_in") : t("vpn.sign_in_tailscale")}
           </button>
         </footer>

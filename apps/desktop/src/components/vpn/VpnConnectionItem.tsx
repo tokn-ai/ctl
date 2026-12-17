@@ -129,7 +129,7 @@ export function VpnConnectionItem({ connection, runtime, model, usage, reveal, o
     {!connection ? <small>{source_note}</small> : null}
     {runtime && stale && model.status_loaded ? <small>{t("vpn.last_known_state", { state: vpnStateLabel(runtime.state, locale) })}</small> : null}
     {needs_sign_in ? <div className="vpn-login"><small>{t("vpn.finish_sign_in_persistent")}</small>{stop}</div> : null}
-    {runtime?.message && !needs_sign_in ? <small>{runtime.message}</small> : null}
+    {runtime?.message && !runtime.auth_url && (!stale || runtime.status_unavailable) ? <small>{runtime.message}</small> : null}
     {connection && !supported && model.status_loaded ? <small>{t("vpn.provider_requires_update", { provider: vpn_provider_labels[provider] })}</small> : null}
     {action_error ? <InlineFeedback>{formatText(action_error)}</InlineFeedback> : null}
     {confirming && connection ? <div className="vpn-delete" onKeyDown={(event) => {

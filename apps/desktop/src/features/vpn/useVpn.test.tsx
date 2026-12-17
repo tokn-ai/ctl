@@ -1,9 +1,11 @@
 import { message } from "../i18n/messages";
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { VpnSidebar } from "../../components/vpn/VpnSidebar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VpnConnection, VpnConnectionInput, VpnConnectionsSnapshot, VpnSnapshot, VpnStatus } from "../../lib/types";
-import { connectVpn, deleteVpnConnection, loadVpnConnections, openVpnSignIn, saveVpnConnection, saveVpnEnrollment, stopVpn, vpnStatus } from "../../lib/tauri";
+import { beginVpnEnrollment, cancelVpnEnrollment, connectVpn, deleteVpnConnection, loadVpnConnections, openVpnSignIn, saveVpnConnection, saveVpnEnrollment, stopVpn, vpnStatus } from "../../lib/tauri";
 import { useVpn, VPN_STATUS_INTERVAL_MS } from "./useVpn";
 import type { PropsWithChildren } from "react";
 import { NotificationProvider } from "../notifications/NotificationContext";
@@ -18,6 +20,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 vi.mock("../../lib/tauri", () => ({
+  beginVpnEnrollment: vi.fn(), cancelVpnEnrollment: vi.fn(), vpnEnrollmentStatus: vi.fn(),
   connectVpn: vi.fn(), deleteVpnConnection: vi.fn(), loadVpnConnections: vi.fn(),
   openVpnSignIn: vi.fn(), saveVpnConnection: vi.fn(), saveVpnEnrollment: vi.fn(), stopVpn: vi.fn(), vpnStatus: vi.fn(),
 }));
@@ -529,6 +532,21 @@ describe("Tailscale VPN controller", () => {
     expect(result.current.statuses).toEqual([]);
   });
 
+  it("does not open another owner's login prompt when joining its VPN fails", async () => {
+    vi.mocked(loadVpnConnections).mockResolvedValue({ revision: "1", connections: [tailscale] });
+    const shared = { ...pending, shared_container: true, locally_connected: false };
+    backend = { ...observe(shared), supported_providers: ["tailscale"] };
+    vi.mocked(connectVpn).mockRejectedValueOnce(new Error("VPN released while joining"));
+    const { result } = renderHook(() => useVpn(true));
+    await ready(result);
+    await act(async () => { await result.current.connect("tailnet"); });
+    expect(connectVpn).toHaveBeenCalledWith("tailnet");
+    expect(result.current.action_errors.get("tailnet")).toContain("released");
+    expect(openVpnSignIn).not.toHaveBeenCalled();
+    await act(async () => { await result.current.signIn("tailnet"); });
+    expect(openVpnSignIn).not.toHaveBeenCalled();
+  });
+
   it("does not undo a stop or block cancellation while browser opening is pending", async () => {
     backend = { ...observe(pending), supported_providers: ["openconnect", "tailscale"] };
     const opening = deferred<void>();
@@ -599,18 +617,22 @@ describe("adopting an authenticated Tailscale enrollment", () => {
     await act(async () => {});
   });
 
-  it("uses the editor revision, publishes the saved profile, and retains the live runtime", async () => {
+  it("uses profiles refreshed during sign-in when appending and retains the live runtime", async () => {
     const tailnet: VpnConnection = { provider: "tailscale", connection_id: "enrolled", name: "Tailnet", hostname: null, accept_routes: false };
     const enrolled_runtime = runtime("enrolled", { provider: "tailscale" });
     backend = { ...observe(enrolled_runtime), supports_tailscale_enrollment: true };
-    vi.mocked(saveVpnEnrollment).mockResolvedValue({ revision: "revision-2", connections: [...catalog.connections, tailnet] });
     const { result } = renderHook(() => useVpn(true));
     await ready(result);
     act(() => { result.current.addConnection(); result.current.setEnrollmentConnectionId("enrolled"); });
     expect(result.current.supports_tailscale_enrollment).toBe(true);
-    await act(async () => { expect(await result.current.saveEnrollment("draft-one")).toBe(true); });
-    expect(saveVpnEnrollment).toHaveBeenCalledExactlyOnceWith("draft-one", "revision-1");
-    expect(result.current.connections).toContainEqual(tailnet);
+    const other = { ...connection, connection_id: "other", name: "Other" };
+    const refreshed = [...catalog.connections, other];
+    vi.mocked(loadVpnConnections).mockResolvedValueOnce({ revision: "revision-2", connections: refreshed });
+    await act(async () => { await result.current.refresh(); });
+    vi.mocked(saveVpnEnrollment).mockResolvedValue({ revision: "revision-3", connections: [...refreshed, tailnet] });
+    await act(async () => { expect(await result.current.saveEnrollment("draft-one", "Tailnet")).toBe(true); });
+    expect(saveVpnEnrollment).toHaveBeenCalledExactlyOnceWith("draft-one", "revision-2", "Tailnet");
+    expect(result.current.connections).toEqual([...refreshed, tailnet]);
     expect(result.current.statuses).toContainEqual(enrolled_runtime);
     expect(result.current.editor).toBeNull();
     expect(result.current.enrollment_connection_id).toBeNull();
@@ -618,20 +640,51 @@ describe("adopting an authenticated Tailscale enrollment", () => {
     expect(stopVpn).not.toHaveBeenCalled();
   });
 
-  it("refreshes a conflicted enrollment revision and retries the same authenticated draft", async () => {
+  it("checks names before sign-in and saves the same authenticated draft after a naming conflict", async () => {
+    const user = userEvent.setup();
+    const tailnet = { provider: "tailscale" as const, connection_id: "enrolled", name: "Team VPN", hostname: null, accept_routes: false };
+    const other = { ...connection, name: "Team", connection_id: "other" };
+    backend = { ...observe(), supports_tailscale_enrollment: true, supported_providers: ["openconnect", "tailscale"] };
+    const connected = runtime("enrolled", { provider: "tailscale" });
+    vi.mocked(beginVpnEnrollment).mockResolvedValue({
+      enrollment_id: "draft-one", connection_id: "enrolled", error: null,
+      status: connected,
+    });
     vi.mocked(saveVpnEnrollment).mockRejectedValueOnce({ code: "vpn_connections_conflict", message: "Connections changed" })
-      .mockResolvedValueOnce({ revision: "revision-3", connections: catalog.connections });
-    const { result } = renderHook(() => useVpn(true));
-    await ready(result);
-    act(() => { result.current.addConnection(); result.current.setEnrollmentConnectionId("enrolled"); });
-    vi.mocked(loadVpnConnections).mockResolvedValue({ ...catalog, revision: "revision-2" });
-    await act(async () => { expect(await result.current.saveEnrollment("draft-one")).toBe(false); });
-    expect(result.current.editor?.expected_revision).toBe("revision-2");
-    expect(result.current.editor_error).toEqual(message("vpn.save_conflict"));
-    expect(result.current.enrollment_connection_id).toBe("enrolled");
-    await act(async () => { expect(await result.current.saveEnrollment("draft-one")).toBe(true); });
-    expect(saveVpnEnrollment).toHaveBeenNthCalledWith(1, "draft-one", "revision-1");
-    expect(saveVpnEnrollment).toHaveBeenNthCalledWith(2, "draft-one", "revision-2");
+      .mockResolvedValueOnce({
+        revision: "revision-3", connections: [...catalog.connections, other, tailnet],
+        snapshot: { ...backend, connections: [connected] },
+      });
+    function Panel() { return <VpnSidebar model={useVpn(true)} />; }
+    render(<Panel />);
+    await screen.findByRole("region", { name: "Work" });
+    await user.click(screen.getByRole("button", { name: "Add VPN connection" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "tailscale");
+    const name = screen.getByLabelText("Name");
+    await user.type(name, " Work ");
+    const sign_in = screen.getByRole("button", { name: "Sign in with Tailscale" });
+    expect(sign_in).toHaveProperty("disabled", true);
+    expect(name.getAttribute("aria-invalid")).toBe("true");
+    expect(beginVpnEnrollment).not.toHaveBeenCalled();
+    await user.clear(name);
+    await user.type(name, "Team");
+    await user.click(sign_in);
+    await screen.findByText("Signed in to Tailscale");
+    vi.mocked(loadVpnConnections).mockResolvedValue({ revision: "revision-2", connections: [...catalog.connections, other] });
+    const save = screen.getByRole("button", { name: "Save connection" });
+    await user.click(save);
+    await screen.findByText(/Another VPN connection uses this name/);
+    expect(save).toHaveProperty("disabled", true);
+    await user.type(name, " VPN ");
+    const prior_reads = vi.mocked(vpnStatus).mock.calls.length;
+    await user.click(save);
+    const saved = await screen.findByRole("region", { name: "Team VPN" });
+    expect(within(saved).getByRole("button", { name: "Disconnect Team VPN" })).toBeTruthy();
+    expect(vpnStatus).toHaveBeenCalledTimes(prior_reads);
+    expect(beginVpnEnrollment).toHaveBeenCalledOnce();
+    expect(saveVpnEnrollment).toHaveBeenNthCalledWith(1, "draft-one", "revision-1", "Team");
+    expect(saveVpnEnrollment).toHaveBeenNthCalledWith(2, "draft-one", "revision-2", "Team VPN");
+    expect(cancelVpnEnrollment).not.toHaveBeenCalled();
     expect(stopVpn).not.toHaveBeenCalled();
   });
 
@@ -641,7 +694,7 @@ describe("adopting an authenticated Tailscale enrollment", () => {
     await ready(result);
     expect(result.current.supports_tailscale_enrollment).toBe(false);
     act(() => { result.current.addConnection(); result.current.setEnrollmentConnectionId("enrolled"); });
-    await act(async () => { expect(await result.current.saveEnrollment("draft-one")).toBe(false); });
+    await act(async () => { expect(await result.current.saveEnrollment("draft-one", "Tailnet")).toBe(false); });
     expect(result.current.editor).not.toBeNull();
     expect(result.current.enrollment_connection_id).toBe("enrolled");
     expect(result.current.editor_error).toBe("Settings changed");

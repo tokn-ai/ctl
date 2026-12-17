@@ -59,7 +59,7 @@ import {
 import { previewComponentVersions, previewComponentBundles, previewReplacementStatus } from "./aboutFixtures";
 import { previewRuntime, previewUpdateCatalog, sample_builds } from "./runtimeFixtures";
 import { previewCredentials, previewIdentityFiles } from "./credentialsFixtures";
-import { previewVpnSummary } from "./vpnFixtures";
+import { previewCredentialMode, previewVpnSummary } from "./vpnFixtures";
 
 // This entry is intentionally absent from index.html and the production build.
 // The official Tauri mocks intercept every IPC call; nothing reaches a daemon,
@@ -150,7 +150,7 @@ let vpn_connections: VpnConnectionsSnapshot = {
     connection_id: "research-vpn", name: "Research", url: "https://research.example.com",
     username: "researcher", has_password: true, auth_method: null, target_ip: null,
   }, {
-    provider: "openvpn", connection_id: "studio-vpn", name: "Studio", has_credentials: false,
+    provider: "openvpn", connection_id: "studio-vpn", name: "Studio", has_credentials: false, credential_mode: "inline",
   }, {
     provider: "tailscale", connection_id: "tailnet-vpn", name: "Tailnet", hostname: "ctmux-preview", accept_routes: false,
   }],
@@ -437,7 +437,7 @@ mockIPC((command, payload) => {
     case "load_hosts":
       return structuredClone(hosts);
     case "validate_openvpn_profile":
-      return { credentials: "optional" };
+      return { credentials: previewCredentialMode((payload as { config: string }).config) };
     case "load_vpn_connections":
       return structuredClone(vpn_connections);
     case "begin_vpn_enrollment": {
@@ -465,14 +465,15 @@ mockIPC((command, payload) => {
       return structuredClone({ enrollment_id, connection_id: draft.connection.connection_id, status, error: null } satisfies VpnEnrollmentSnapshot);
     }
     case "save_vpn_enrollment": {
-      const { enrollment_id } = request<{ enrollment_id: string }>(payload);
+      const { enrollment_id, name } = request<{ enrollment_id: string; name: string }>(payload);
       const draft = vpn_enrollments.get(enrollment_id);
       if (!draft) throw new Error("This sign-in was canceled.");
       const status = vpn_snapshot.connections.find((item) => item.connection_id === draft.connection.connection_id);
       if (status?.state !== "connected") throw new Error("Finish signing in before saving this connection.");
       if (!draft.adopted) {
-        vpn_connections = { revision: `preview-vpn-${++revision}`, connections: [...vpn_connections.connections, draft.connection] };
+        vpn_connections = { revision: `preview-vpn-${++revision}`, connections: [...vpn_connections.connections, { ...draft.connection, name }] };
         draft.adopted = true;
+        return structuredClone({ ...vpn_connections, snapshot: vpn_snapshot });
       }
       return structuredClone(vpn_connections);
     }
@@ -491,10 +492,9 @@ mockIPC((command, payload) => {
       const summary = previewVpnSummary(connection, vpn_connections.connections);
       vpn_connections = {
         revision: `preview-vpn-${++revision}`,
-        connections: [
-          ...vpn_connections.connections.filter((item) => item.connection_id !== connection.connection_id),
-          summary,
-        ],
+        connections: input.connection_id === null
+          ? [...vpn_connections.connections, summary]
+          : vpn_connections.connections.map((item) => item.connection_id === connection.connection_id ? summary : item),
       };
       return structuredClone(vpn_connections);
     }

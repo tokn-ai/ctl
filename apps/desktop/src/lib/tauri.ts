@@ -25,6 +25,7 @@ import type {
   KillSessionRequest,
   OpenAttachmentRequest,
   OpenAttachmentResponse,
+  OpenvpnCredentials,
   RenameSessionRequest,
   RestartLocalDaemonResponse,
   SaveSshConfigHostResponse,
@@ -61,6 +62,7 @@ import type {
   SshReachability,
   VpnSaveInput,
   VpnEnrollmentInput,
+  VpnEnrollmentSaveResult,
   VpnEnrollmentSnapshot,
   VpnConnectionsSnapshot,
   VpnActionResult,
@@ -224,8 +226,6 @@ export async function loadHosts(): Promise<HostCatalogSnapshot> {
   return invoke("load_hosts");
 }
 
-export type OpenvpnCredentials = "required" | "inline" | "optional";
-
 export function validateOpenvpnProfile(config: string): Promise<{ credentials: OpenvpnCredentials }> {
   return invoke("validate_openvpn_profile", { config });
 }
@@ -260,8 +260,8 @@ export async function vpnEnrollmentStatus(enrollment_id: string): Promise<VpnEnr
   return invoke("vpn_enrollment_status", { request: { enrollment_id } });
 }
 
-export async function saveVpnEnrollment(enrollment_id: string, expected_revision: string | null): Promise<VpnConnectionsSnapshot> {
-  return invoke("save_vpn_enrollment", { request: { enrollment_id, expected_revision } });
+export async function saveVpnEnrollment(enrollment_id: string, expected_revision: string | null, name: string): Promise<VpnEnrollmentSaveResult> {
+  return invoke("save_vpn_enrollment", { request: { enrollment_id, expected_revision, name } });
 }
 
 export async function cancelVpnEnrollment(enrollment_id: string): Promise<void> {

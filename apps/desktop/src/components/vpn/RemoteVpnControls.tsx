@@ -11,7 +11,7 @@ interface Observation {
   target: SshConnectionTarget;
   supported: boolean;
   can_stop: boolean;
-  unavailable: boolean;
+  inventory: "checked" | "daemon_stopped" | "unavailable";
   warnings: string[];
   status: VpnStatus | null;
 }
@@ -29,12 +29,13 @@ export function RemoteVpnControls({ connection, owner, owner_label }: {
   const status = observation?.status;
   const target = observation?.target ?? owner;
   const verified = Boolean(target.remote_info?.remote_id.trim());
-  const known = observation && !observation.unavailable && !vpnUnavailable(status);
+  const known = observation?.inventory === "checked" && !vpnUnavailable(status);
+  const cold_start = observation?.inventory === "daemon_stopped";
   const shared = status?.locally_connected === false;
   const stopped = !status || status.state === "stopped";
   const needs_sign_in = !shared && vpnNeedsSignIn(status);
-  const can_start = known && verified && observation.supported &&
-    (stopped || (shared && status.state !== "stopping"));
+  const can_start = verified && observation?.supported &&
+    (cold_start || (known && (stopped || (shared && status.state !== "stopping"))));
   const can_release = known && verified && !shared && !stopped && status.state !== "stopping";
   const detail = !known ? t("route.status_unavailable") : stopped ? t("route.vpn_stopped")
     : needs_sign_in ? t("vpn.sign_in_required") : vpnRouteDetail(connection, [status], locale);
@@ -57,20 +58,26 @@ export function RemoteVpnControls({ connection, owner, owner_label }: {
           supported: (snapshot.supported_providers ?? ["openconnect"]).includes(connection.provider ?? "openconnect"),
           warnings,
           status: matching.length === 1 ? matching[0] : null,
-          unavailable: matching.length > 1 || (!matching.length && warnings.length > 0),
+          inventory: snapshot.remote_daemon_stopped && !snapshot.connections.length ? "daemon_stopped"
+            : matching.length > 1 || (!matching.length && warnings.length > 0) ? "unavailable" : "checked",
         });
-      } else if (verified && observation && known) {
+      } else if (action === "connect" && can_start) {
+        const result = await connectVpn(connection.connection_id, target);
+        setObservation({
+          ...observation, status: result, inventory: "checked",
+          warnings: cold_start ? [] : observation.warnings,
+        });
+      } else if (can_release) {
         const id = status?.vpn_id ?? connection.connection_id;
-        if (action === "sign_in") await openVpnSignIn(id, target);
-        else {
-          const result = action === "stop" ? await stopVpn(id, target) : await connectVpn(connection.connection_id, target);
-          setObservation({ ...observation, status: result });
+        if (action === "sign_in" && needs_sign_in) await openVpnSignIn(id, target);
+        else if (action === "stop" && observation.can_stop) {
+          setObservation({ ...observation, status: await stopVpn(id, target) });
         }
       }
     } catch (failure) {
       setError(localizedErrorText(failure));
       if (action !== "sign_in") setObservation({
-        target, status: null, unavailable: true, supported: false, can_stop: false, warnings: [],
+        target, status: null, inventory: "unavailable", supported: false, can_stop: false, warnings: [],
       });
     } finally {
       setBusy(false);
@@ -80,8 +87,8 @@ export function RemoteVpnControls({ connection, owner, owner_label }: {
   return <div className="gateway-remote-vpn">
     {observation ? <small>{t("route.vpn_owner_status", { owner: owner_label, status: detail })}</small> : null}
     {observation?.warnings.length ? <InlineFeedback severity="warning">{t("route.remote_inventory_partial", { detail: observation.warnings.join(" ") })}</InlineFeedback> : null}
-    {known && !observation.supported && stopped ? <small>{t("vpn.remote_update")}</small> : null}
-    {known && !verified ? <small>{t("vpn.verify_owner")}</small> : null}
+    {(known || cold_start) && !observation.supported && stopped ? <small>{t("vpn.remote_update")}</small> : null}
+    {(known || cold_start) && !verified ? <small>{t("vpn.verify_owner")}</small> : null}
     <div className="gateway-route-controls">
       <button type="button" disabled={busy} onClick={() => void perform("status")}>{t("route.check_vpn")}</button>
       {can_start ? <button type="button" disabled={busy} onClick={() => void perform("connect")}>{t(shared ? "vpn.join" : "vpn.connect")}</button> : null}

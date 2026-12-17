@@ -595,7 +595,13 @@ async fn list_on_absent_owner_never_starts_the_companion_and_full_broker_request
       .unwrap()
       .unwrap()
     {
-      Response::Snapshot { snapshot } => assert_eq!(snapshot.connections, []),
+      Response::Snapshot { snapshot } => {
+        assert_eq!(snapshot.connections, []);
+        assert_eq!(
+          snapshot.discovery_warnings,
+          [ctl_ipc::vpn::DAEMON_NOT_RUNNING_WARNING]
+        );
+      }
       Response::Error { code, .. } => assert_eq!(code, "invalid_request"),
       _ => panic!("unexpected response"),
     }

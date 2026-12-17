@@ -10,7 +10,19 @@ describe("preview VPN summaries", () => {
 
   it("discards the imported configuration and credentials when saving OpenVPN", () => {
     expect(previewVpnSummary(profile, [])).toEqual({
-      provider: "openvpn", connection_id: "sample", name: "Lab", has_credentials: true,
+      provider: "openvpn", connection_id: "sample", name: "Lab", has_credentials: true, credential_mode: "optional",
+    });
+  });
+
+  it("keeps only the login mode when a saved file is reused or replaced", () => {
+    const required = previewVpnSummary({ ...profile, config: "client\nauth-user-pass\n" }, []);
+    const edit = { ...profile, config: null, username: null, password: null, replace_credentials: false };
+    expect(previewVpnSummary(edit, [required])).toMatchObject({ credential_mode: "required", has_credentials: true });
+    const inline = previewVpnSummary({
+      ...edit, config: "client\n<auth-user-pass>\nsample\nfixture\n</auth-user-pass>\n", replace_credentials: true,
+    }, [required]);
+    expect(previewVpnSummary(edit, [inline])).toEqual({
+      provider: "openvpn", connection_id: "sample", name: "Lab", has_credentials: false, credential_mode: "inline",
     });
   });
 

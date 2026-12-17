@@ -23,7 +23,7 @@ use models::VpnSettingsInput;
 pub use models::{
   BeginVpnEnrollmentRequest, ConnectVpnRequest, DeleteVpnConnectionRequest, OpenVpnSignInRequest,
   SaveVpnConnectionRequest, SaveVpnEnrollmentRequest, StopVpnRequest, VpnConnectionsSnapshot,
-  VpnEnrollmentRequest, VpnEnrollmentSnapshot,
+  VpnEnrollmentRequest, VpnEnrollmentSaveResult, VpnEnrollmentSnapshot,
 };
 use repository::Repository;
 
@@ -105,12 +105,13 @@ pub async fn vpn_enrollment_status(
 pub async fn save_vpn_enrollment(
   window: tauri::WebviewWindow,
   request: SaveVpnEnrollmentRequest,
-) -> CommandResult<VpnConnectionsSnapshot> {
+) -> CommandResult<VpnEnrollmentSaveResult> {
   ENROLLMENTS
     .save(
       window.label(),
       &request.enrollment_id,
       request.expected_revision,
+      request.name,
     )
     .await
 }
@@ -329,6 +330,18 @@ impl VpnActionResult {
   }
 }
 
+/// A shared proxy can still answer after a concurrent disconnect has released
+/// this daemon's lease. Never open SSH or prompt for login on that result.
+fn require_start_lease(status: &VpnStatus) -> CommandResult<()> {
+  if status.locally_connected == Some(false) {
+    return Err(CommandErrorDto::new(
+      "vpn_released",
+      "The VPN was released while connecting. Try connecting again.",
+    ));
+  }
+  Ok(())
+}
+
 #[tauri::command]
 pub async fn connect_vpn(
   app: tauri::AppHandle,
@@ -351,7 +364,7 @@ async fn connect_saved(
   let coordinator = COORDINATORS.get(&request.connection_id);
   coordinator
     .connect(|cancellation| async move {
-      connect_with_cancellation(
+      let (status, snapshot) = connect_with_cancellation(
         repository,
         request,
         |connection| async move {
@@ -361,8 +374,9 @@ async fn connect_saved(
         },
         Some(cancellation),
       )
-      .await
-      .map(|(status, snapshot)| VpnActionResult { status, snapshot })
+      .await?;
+      require_start_lease(&status)?;
+      Ok(VpnActionResult { status, snapshot })
     })
     .await
 }
@@ -418,6 +432,23 @@ pub struct VpnStatusResult {
   pub(crate) snapshot: VpnSnapshot,
   #[serde(skip_serializing_if = "Option::is_none")]
   remote_info: Option<ctl_proto::RemoteIdentity>,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  remote_daemon_stopped: bool,
+}
+
+impl VpnStatusResult {
+  fn remote(snapshot: VpnSnapshot, identity: ctl_proto::RemoteIdentity) -> Self {
+    // A passive gateway check never starts ctld. Only this exact response
+    // permits a cold start while the inventory is still unknown.
+    let remote_daemon_stopped = snapshot.connections.is_empty()
+      && snapshot.supports_multiple
+      && snapshot.discovery_warnings == [ctl_ipc::vpn::DAEMON_NOT_RUNNING_WARNING];
+    Self {
+      snapshot,
+      remote_info: Some(identity),
+      remote_daemon_stopped,
+    }
+  }
 }
 
 #[tauri::command]
@@ -430,14 +461,12 @@ pub async fn vpn_status(
       .list_with_identity()
       .await
       .map_err(remote::runtime_error)?;
-    return Ok(VpnStatusResult {
-      snapshot,
-      remote_info: Some(identity),
-    });
+    return Ok(VpnStatusResult::remote(snapshot, identity));
   }
   Ok(VpnStatusResult {
     snapshot: client::client().list().await.map_err(runtime_error)?,
     remote_info: None,
+    remote_daemon_stopped: false,
   })
 }
 

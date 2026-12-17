@@ -1,5 +1,6 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useReorderDrag, type ReorderDrag } from "../ui/useReorderDrag";
 import type { AttachmentViewState, SessionSummary, ShellStateSummary, TaskRun, ViewLayout } from "../../lib/types";
 import { terminalTabStatus } from "../../features/tabs/terminalTabStatus";
 import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
@@ -209,19 +210,6 @@ interface TabActions {
   close_groups?: Record<TabCloseScope, ReadonlySet<string>>;
 }
 
-interface TabDrag {
-  key: string;
-  pointer: number;
-  trigger: HTMLButtonElement;
-  list: HTMLDivElement;
-  start_x: number;
-  start_y: number;
-  x: number;
-  y: number;
-  started: boolean;
-  frame: number | null;
-}
-
 function tabButton(target: EventTarget | null): HTMLButtonElement | null {
   return target instanceof Element ? target.closest<HTMLButtonElement>('button[role="tab"]') : null;
 }
@@ -235,14 +223,15 @@ function closeFromTab(trigger: HTMLElement, close: () => void) {
   close();
 }
 
-function insideList(bounds: DOMRect, x: number, y: number): boolean {
-  return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
+function tabSource(target: Element) {
+  const trigger = tabButton(target);
+  const key = trigger && buttonTabKey(trigger);
+  return trigger && key ? { trigger, key } : null;
 }
 
-function dropPlacement(drag: TabDrag, pinned_tab_keys: readonly string[]): TabPlacement | null {
-  const { list, key, x, y } = drag;
+function dropPlacement(drag: ReorderDrag, pinned_tab_keys: readonly string[]): TabPlacement | null {
+  const { list, key, x } = drag;
   const bounds = list.getBoundingClientRect();
-  if (!insideList(bounds, x, y)) return null;
   const order: string[] = [];
   let placement: TabPlacement | null = null;
   let last_visible: string | undefined;
@@ -259,141 +248,6 @@ function dropPlacement(drag: TabDrag, pinned_tab_keys: readonly string[]): TabPl
   }
   if (!placement && last_visible) placement = { anchor_key: last_visible, side: "after" };
   return placement && reorderTab(order, key, placement, pinned_tab_keys) !== order ? placement : null;
-}
-
-function edgeScroll(drag: TabDrag): number {
-  const { list, x, y } = drag;
-  if (list.scrollWidth <= list.clientWidth) return 0;
-  const bounds = list.getBoundingClientRect();
-  if (!insideList(bounds, x, y)) return 0;
-  const edge = Math.min(36, bounds.width / 3);
-  if (edge <= 0) return 0;
-  const penetration = Math.max(0, edge - Math.min(x - bounds.left, bounds.right - x));
-  return Math.sign(x - (bounds.left + bounds.right) / 2) * Math.ceil(16 * penetration / edge);
-}
-
-function useTabDrag(on_drop: ((key: string, placement: TabPlacement) => void) | undefined, pinned_tab_keys: readonly string[]) {
-  const drag = useRef<TabDrag | null>(null);
-  const suppress_pointer_click = useRef(false);
-  const [preview, setPreview] = useState<{ key: string; placement: TabPlacement | null } | null>(null);
-
-  const releaseDrag = useCallback(() => {
-    const current = drag.current;
-    if (!current) return false;
-    drag.current = null;
-    if (current.frame !== null) cancelAnimationFrame(current.frame);
-    if (current.trigger.hasPointerCapture?.(current.pointer)) current.trigger.releasePointerCapture(current.pointer);
-    return true;
-  }, []);
-
-  const cancel = useCallback(() => {
-    if (!releaseDrag()) return false;
-    suppress_pointer_click.current = true;
-    setPreview(null);
-    return true;
-  }, [releaseDrag]);
-
-  useEffect(() => {
-    const cancelOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape" && cancel()) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    };
-    window.addEventListener("blur", cancel);
-    window.addEventListener("keydown", cancelOnEscape, true);
-    return () => {
-      window.removeEventListener("blur", cancel);
-      window.removeEventListener("keydown", cancelOnEscape, true);
-      releaseDrag();
-    };
-  }, [cancel, releaseDrag]);
-
-  function updatePreview(current: TabDrag) {
-    const placement = dropPlacement(current, pinned_tab_keys);
-    setPreview((previous) => previous?.key === current.key &&
-      previous.placement?.anchor_key === placement?.anchor_key && previous.placement?.side === placement?.side
-      ? previous : { key: current.key, placement });
-  }
-
-  function scrollAtEdge(current: TabDrag) {
-    if (current.frame !== null || !edgeScroll(current)) return;
-    current.frame = requestAnimationFrame(() => {
-      current.frame = null;
-      if (drag.current !== current) return;
-      const previous = current.list.scrollLeft;
-      current.list.scrollLeft += edgeScroll(current);
-      if (current.list.scrollLeft !== previous) {
-        updatePreview(current);
-        scrollAtEdge(current);
-      }
-    });
-  }
-
-  function updatePosition(current: TabDrag, event: PointerEvent<HTMLDivElement>) {
-    current.x = event.clientX;
-    current.y = event.clientY;
-    current.started ||= Math.hypot(current.x - current.start_x, current.y - current.start_y) >= 6;
-    if (current.started) {
-      suppress_pointer_click.current = true;
-      event.preventDefault();
-    }
-  }
-
-  return {
-    preview,
-    handlers: {
-      onPointerDown(event: PointerEvent<HTMLDivElement>) {
-        if (event.button !== 0 || event.isPrimary === false) return;
-        // Touch can keep its native swipe-to-scroll behavior on the strip.
-        if (drag.current) cancel();
-        suppress_pointer_click.current = false;
-        if (!on_drop || event.pointerType === "touch") return;
-        const trigger = tabButton(event.target);
-        const key = trigger && buttonTabKey(trigger);
-        if (!trigger || !key || event.ctrlKey || trigger.getAttribute("aria-disabled") === "true") return;
-        const { pointerId: pointer, clientX: x, clientY: y } = event;
-        drag.current = { key, trigger, pointer, list: event.currentTarget, start_x: x, start_y: y, x, y, started: false, frame: null };
-        try { trigger.setPointerCapture?.(pointer); }
-        catch { releaseDrag(); }
-      },
-      onPointerMove(event: PointerEvent<HTMLDivElement>) {
-        const current = drag.current;
-        if (!current || current.pointer !== event.pointerId) return;
-        updatePosition(current, event);
-        if (current.started) {
-          updatePreview(current);
-          scrollAtEdge(current);
-        }
-      },
-      onPointerUp(event: PointerEvent<HTMLDivElement>) {
-        const current = drag.current;
-        if (!current || current.pointer !== event.pointerId) return;
-        updatePosition(current, event);
-        const placement = current.started ? dropPlacement(current, pinned_tab_keys) : null;
-        const trigger_bounds = current.trigger.getBoundingClientRect();
-        if (!current.started && trigger_bounds.width > 0 && !insideList(trigger_bounds, current.x, current.y)) {
-          suppress_pointer_click.current = true;
-        }
-        releaseDrag();
-        setPreview(null);
-        if (placement) on_drop?.(current.key, placement);
-      },
-      onPointerCancel(event: PointerEvent<HTMLDivElement>) {
-        if (drag.current?.pointer === event.pointerId) cancel();
-      },
-      onLostPointerCapture(event: PointerEvent<HTMLDivElement>) {
-        if (drag.current?.pointer === event.pointerId) cancel();
-      },
-      onClickCapture(event: MouseEvent<HTMLDivElement>) {
-        if (event.detail > 0 && suppress_pointer_click.current) {
-          suppress_pointer_click.current = false;
-          event.preventDefault();
-          event.stopPropagation();
-        }
-      },
-    },
-  };
 }
 
 export function TerminalTabs({
@@ -433,7 +287,10 @@ export function TerminalTabs({
   const pin_trigger = useRef<HTMLButtonElement | null>(null);
   const pending_move = useRef<{ key: string; position: number; focus?: HTMLButtonElement } | null>(null);
   const reorderable = Boolean(on_reorder && tabs.length + extra_tabs.length > 1);
-  const drag = useTabDrag(reorderable ? applyMove : undefined, pinned_tab_keys);
+  const drag = useReorderDrag({
+    axis: "horizontal", source: tabSource, placement: (current) => dropPlacement(current, pinned_tab_keys),
+    on_drop: reorderable ? applyMove : undefined,
+  });
   const pinned_keys = new Set(pinned_tab_keys);
 
   function openActions(tab_key: string, trigger: HTMLButtonElement) {

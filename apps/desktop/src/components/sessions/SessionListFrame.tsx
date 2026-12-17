@@ -6,6 +6,7 @@ import { SessionListHeader, type SessionListActions } from "./SessionListHeader"
 import { handleSessionFilterKeys, SessionFilter } from "./SessionFilter";
 import { navigableRows, pageRow } from "./sessionListNavigation";
 import { useSessionListScroll } from "./useSessionListScroll";
+import type { useSidebarReorder } from "./useSidebarReorder";
 import "./SessionListFrame.css";
 
 export interface SessionListHandle {
@@ -55,6 +56,7 @@ function handleListKeys(event: KeyboardEvent<HTMLDivElement>) {
 }
 
 interface Props {
+  reorder: ReturnType<typeof useSidebarReorder>;
   list_ref?: Ref<SessionListHandle>;
   actions: SessionListActions;
   children: ReactNode;
@@ -69,11 +71,11 @@ interface Props {
 }
 
 export function SessionListFrame({
-  actions, children, query, selected_key, active_row, on_query, compact, on_compact, reveal, on_return_to_tab, list_ref,
+  actions, children, query, selected_key, active_row, on_query, compact, on_compact, reveal, on_return_to_tab, list_ref, reorder,
 }: Props) {
   const { t } = useLocale();
   const list_id = useId();
-  const { list, offscreen, rememberRow, rememberVisibleRow, rememberScroll, revealControl } = useSessionListScroll({
+  const { list, offscreen, rememberRow, rememberVisibleRow, rememberScroll, revealControl, trackVisibility } = useSessionListScroll({
     selected_key, active_row, query,
   });
   const trigger = useRef<HTMLButtonElement>(null);
@@ -82,6 +84,21 @@ export function SessionListFrame({
   const [focus_request, requestFocus] = useState<{ kind: "origin"; key: string } | { kind: "active" } | null>(null);
   const [open, setOpen] = useState(false);
   const filtering = !!query.trim();
+
+  // Moving an existing DOM node can discard focus in WebKit. Restore only
+  // keyboard/menu moves, leaving terminal focus alone after a pointer drag.
+  useLayoutEffect(() => {
+    if (!reorder.moved) return;
+    const key = reorder.moved.focus_key;
+    if (!key) return trackVisibility();
+    const row = [...list.current!.querySelectorAll<HTMLElement>("[data-order-key]")]
+      .find((item) => item.dataset.orderKey === key);
+    const control = row?.querySelector<HTMLElement>(host_selector + ", .session-select");
+    if (control) {
+      control.focus({ preventScroll: true });
+      revealControl(control);
+    }
+  }, [list, reorder.moved, revealControl, trackVisibility]);
 
   function change(value: string) {
     rememberScroll(value);
@@ -174,6 +191,8 @@ export function SessionListFrame({
         ref={list}
         id={list_id}
         className="session-list"
+        {...reorder.handlers}
+        data-dragging={reorder.dragging || undefined}
         onClick={(event) => {
           // Left and Right also activate the disclosure button via click().
           const target = event.target;
@@ -188,6 +207,7 @@ export function SessionListFrame({
       >
         {children}
       </div>
+      <span className="sidebar-order-announcement" role="status" aria-atomic="true">{reorder.moved?.announcement}</span>
     </aside>
   );
 }

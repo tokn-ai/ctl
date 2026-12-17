@@ -156,6 +156,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   localStorage.removeItem(collapsed_hosts_key);
+  localStorage.removeItem("ctmux.desktop.sidebar_order");
 });
 
 it("keeps a session refresh error beside remembered data with a local retry", async () => {
@@ -169,6 +170,181 @@ it("keeps a session refresh error beside remembered data with a local retry", as
 });
 
 describe("SessionSidebar", () => {
+  describe("sidebar reordering", () => {
+    function sidebar(remote_state: "expanded" | "collapsed" | "empty" = "expanded") {
+      vi.stubGlobal("PointerEvent", class extends MouseEvent {
+        readonly pointerId = 7;
+        readonly pointerType = "mouse";
+        readonly isPrimary = true;
+      });
+      const remote_session = { ...session, target: remoteHost, name: "remote" };
+      const props = renderHostConnection(undefined, {
+        sessions: [session, secondSession, ...(remote_state === "empty" ? [] : [remote_session])],
+        selectedSessionKey: sessionKey(session), on_return_to_tab: vi.fn(),
+      });
+      if (remote_state === "collapsed") fireEvent.click(screen.getByRole("button", { name: "Collapse Build machine" }));
+      const { list, place } = listGeometry(300);
+      const groups = () => [...list.querySelectorAll<HTMLElement>(".host-group")];
+      let top = 0;
+      for (const group of groups()) {
+        const children = group.querySelector<HTMLElement>(".host-group-children");
+        const rows = children && !children.hidden ? [...children.children] : [];
+        place(group, top, 32 + rows.length * 40);
+        place(group.querySelector(".host-group-header")!, top, 32);
+        place(group.querySelector(".host-group-label, .host-group-toggle")!, top, 32);
+        top += 32;
+        if (children) place(children, top, rows.length * 40);
+        for (const row of rows) {
+          place(row, top);
+          place(row.querySelector(".session-select")!, top);
+          top += 40;
+        }
+      }
+      const local = screen.getByRole("region", { name: "local sessions" });
+      const remote = screen.getByRole("region", { name: "Build machine sessions" });
+      return {
+        ...props, list, groups, local, remote,
+        first: screen.getByRole("button", { name: "Shell — first" }),
+        second: screen.getByRole("button", { name: "Shell — second" }),
+        localRows: () => [...local.querySelectorAll(".session-select")],
+      };
+    }
+
+    const point = (target: Element) => ({ button: 0, clientX: 110, clientY: target.getBoundingClientRect().top + 8 });
+
+    function drag(source: HTMLElement, target: Element) {
+      fireEvent.pointerDown(source, point(source));
+      fireEvent.pointerMove(source, point(target));
+    }
+
+    function drop(source: HTMLElement, target: Element) {
+      fireEvent.pointerUp(source, point(target));
+      fireEvent.click(source, { detail: 1 });
+    }
+
+    it("previews a session move and commits it on release without opening the tab", () => {
+      const { first, second, localRows, onSelect } = sidebar();
+      Object.assign(second, { setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn() });
+      drag(second, first);
+      expect(second.setPointerCapture).toHaveBeenCalledWith(7);
+      expect(first.closest(".session-row")?.getAttribute("data-drop-placement")).toBe("before");
+      expect(localRows()).toEqual([first, second]);
+      drop(second, first);
+      expect(second.releasePointerCapture).toHaveBeenCalledWith(7);
+      expect(localRows()).toEqual([second, first]);
+      expect(first.getAttribute("aria-current")).toBe("true");
+      expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it("keeps typing focus when a drag moves the active row outside the viewport", () => {
+      const { first, second, localRows, remote, list } = sidebar("empty");
+      render(<div className="terminal-container"><textarea aria-label="Typing pane" /></div>);
+      const input = screen.getByLabelText("Typing pane");
+      input.focus();
+      expect(fireEvent.mouseDown(remote.querySelector(".host-group-label")!, { button: 0 })).toBe(false);
+      expect(fireEvent.mouseDown(second, { button: 0 })).toBe(false);
+      listGeometry(70);
+      const active = first.closest(".session-row")!;
+      active.getBoundingClientRect = () => new DOMRect(10, localRows()[0] === first ? 56 : 96, 220, 40);
+      drag(second, first);
+      drop(second, first);
+      expect(document.activeElement).toBe(input);
+      expect(list.scrollTop).toBe(0);
+      expect(screen.getByRole("button", { name: "Show active session below · first" })).toBeTruthy();
+    });
+
+    it("scrolls vertically at the edge, then cancels when the source disappears", () => {
+      const { first, list, update } = sidebar();
+      listGeometry(100);
+      Object.defineProperties(list, { scrollHeight: { value: 190 }, clientHeight: { value: 100 } });
+      let frame: FrameRequestCallback | undefined;
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frame = callback; return 1; });
+      const cancel = vi.fn();
+      vi.stubGlobal("cancelAnimationFrame", cancel);
+      fireEvent.pointerDown(first, point(first));
+      fireEvent.pointerMove(first, { ...point(first), clientY: 122 });
+      expect(list.querySelector('[data-drop-placement="after"]')).toBeTruthy();
+      act(() => frame?.(0));
+      expect(list.scrollTop).toBeGreaterThan(0);
+      update({ sessions: [secondSession] });
+      expect(cancel).toHaveBeenCalledWith(1);
+      expect(list.hasAttribute("data-dragging")).toBe(false);
+      expect(localStorage.getItem("ctmux.desktop.sidebar_order")).toBeNull();
+    });
+
+    it.each(["collapsed", "empty"] as const)("moves a %s host above Local without toggling or connecting", (state) => {
+      const { local, remote, groups, onSelect, onConnectHost } = sidebar(state);
+      const heading = remote.querySelector<HTMLElement>(".host-group-label, .host-group-toggle")!;
+      drag(heading, local);
+      expect(local.getAttribute("data-drop-placement")).toBe("before");
+      drop(heading, local);
+      expect(groups()).toEqual([remote, local]);
+      expect(heading.getAttribute("aria-expanded")).toBe(state === "collapsed" ? "false" : null);
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(onConnectHost).not.toHaveBeenCalled();
+    });
+
+    it.each(["other host", "outside", "Escape", "lost capture"])("cancels a session drag on %s and keeps the next click", (reason) => {
+      const { list, remote, first, second, localRows, onSelect, on_return_to_tab } = sidebar();
+      drag(second, first);
+      const end = point(reason === "other host" ? remote.querySelector(".session-select")! : first);
+      if (reason === "outside") end.clientX = 400;
+      if (reason === "Escape") fireEvent.keyDown(second, { key: "Escape" });
+      if (reason === "lost capture") fireEvent.lostPointerCapture(second);
+      fireEvent.pointerMove(second, end);
+      expect(list.querySelector("[data-drop-placement]")).toBeNull();
+      fireEvent.pointerUp(second, end);
+      fireEvent.click(second, { detail: 1 });
+      expect(localRows()).toEqual([first, second]);
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(on_return_to_tab).not.toHaveBeenCalled();
+      fireEvent.pointerDown(second, point(second));
+      fireEvent.pointerMove(second, { ...point(second), clientX: 112 });
+      drop(second, second);
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith(secondSession);
+    });
+
+    it("keeps keyboard focus on the moved row and restores both orders after remount", () => {
+      const view = sidebar();
+      view.second.focus();
+      fireEvent.keyDown(view.second, { shiftKey: true, key: "ArrowUp" });
+      expect(document.activeElement).toBe(view.second);
+      expect(view.localRows()).toEqual([view.second, view.first]);
+      const heading = screen.getByRole("button", { name: "Collapse local" });
+      act(() => heading.focus());
+      fireEvent.keyDown(heading, { shiftKey: true, key: "ArrowDown" });
+      expect(document.activeElement).toBe(heading);
+      expect(view.groups()).toEqual([view.remote, view.local]);
+      expect(screen.getByText("Local moved to position 2 of 2")).toBeTruthy();
+      expect(view.onSelect).not.toHaveBeenCalled();
+      cleanup();
+      const restored = sidebar();
+      expect(restored.groups()).toEqual([restored.remote, restored.local]);
+      expect(restored.localRows()).toEqual([restored.second, restored.first]);
+    });
+
+    it("offers only valid directions in a session's actions menu", () => {
+      const { first, second, localRows, onSelect } = sidebar();
+      fireEvent.contextMenu(first);
+      expect(screen.getByRole("menuitem", { name: "Move up" })).toHaveProperty("disabled", true);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Move down" }));
+      expect(localRows()).toEqual([second, first]);
+      expect(document.activeElement).toBe(first);
+      expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it("leaves filtered results in place for pointer and keyboard moves", () => {
+      const { first, second, localRows } = sidebar();
+      fireEvent.click(screen.getByRole("button", { name: "Search hosts and sessions" }));
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: "local" } });
+      drag(second, first);
+      drop(second, first);
+      expect(localRows()).toEqual([first, second]);
+      fireEvent.keyDown(second, { shiftKey: true, key: "ArrowUp" });
+      expect(localRows()).toEqual([first, second]);
+    });
+  });
+
   describe("Hosts heading", () => {
     it.each([
       ["Add or manage sessions", "menu"],
@@ -1335,7 +1511,7 @@ describe("SessionSidebar", () => {
     expect(props.onSelect).not.toHaveBeenCalled();
   });
 
-  it("dismisses host details before returning to the terminal and ignores modified navigation", async () => {
+  it("dismisses host details before returning to the terminal and leaves other modified arrows alone", async () => {
     const user = userEvent.setup();
     const leave = vi.fn();
     renderHostConnection(undefined, { sessions: [session], on_return_to_tab: leave });
@@ -1344,7 +1520,7 @@ describe("SessionSidebar", () => {
     act(() => host.focus());
     for (const modifier of ["isComposing", "ctrlKey", "metaKey", "altKey", "shiftKey"]) {
       expect(fireEvent.keyDown(host, { key: "ArrowLeft", [modifier]: true })).toBe(true);
-      expect(fireEvent.keyDown(host, { key: "ArrowDown", [modifier]: true })).toBe(true);
+      if (modifier !== "shiftKey") expect(fireEvent.keyDown(host, { key: "ArrowDown", [modifier]: true })).toBe(true);
     }
     expect(host.getAttribute("aria-expanded")).toBe("true");
     expect(document.activeElement).toBe(host);
@@ -1652,13 +1828,15 @@ describe("SessionSidebar", () => {
     expect(props.onConnectHost).toHaveBeenCalledWith(remoteHost);
   });
 
-  it("offers only Add existing session on an empty local host, including from the keyboard", async () => {
+  it("offers import and reordering on an empty local host, including from the keyboard", async () => {
     const user = userEvent.setup();
     const props = renderHostConnection(undefined, {
       connectableHostKeys: new Set([targetKey(remoteHost)]), onPortForward: vi.fn(), onHostSettings: vi.fn(),
     });
     const actions = openHostActions("local");
-    expect(actions.getAllByRole("menuitem")).toEqual([actions.getByRole("menuitem", { name: "Add existing session" })]);
+    expect(actions.getAllByRole("menuitem")).toHaveLength(3);
+    expect(actions.getByRole("menuitem", { name: "Move up" })).toHaveProperty("disabled", true);
+    expect(actions.getByRole("menuitem", { name: "Move down" })).toHaveProperty("disabled", false);
     await user.keyboard("{Escape}");
     const heading = screen.getByLabelText("Local");
     act(() => heading.focus());
@@ -2769,6 +2947,8 @@ describe("SessionSidebar", () => {
       expect(document.activeElement).toBe(within(menu("second")).getByRole("menuitem", { name: "Open tab" }));
       await user.keyboard("{ArrowDown}");
       expect(document.activeElement).toBe(within(menu("second")).getByRole("menuitem", { name: "Rename session…" }));
+      await user.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(within(menu("second")).getByRole("menuitem", { name: "Move up" }));
       await user.keyboard("{ArrowDown}");
       expect(document.activeElement).toBe(within(menu("second")).getByRole("menuitem", { name: "Remove from workspace…" }));
       await user.keyboard("{Escape}");

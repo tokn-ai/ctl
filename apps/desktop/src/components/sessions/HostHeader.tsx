@@ -14,8 +14,11 @@ import type { MenuAction } from "../ui/ActionMenu";
 import { preserveTerminalFocus, terminalHasFocus } from "../ui/controlFocus";
 import { useActionMenu } from "../ui/useActionMenu";
 import { SidebarMenu } from "./SidebarMenu";
+import { moveActions, moveWithKeys, move_shortcuts, type SidebarMoves } from "./useSidebarReorder";
 
 interface Props {
+  moves?: SidebarMoves;
+  dragging?: boolean;
   target: ConnectionTarget;
   host_name: string;
   name_offset?: number;
@@ -61,6 +64,7 @@ function hostTitle(target: ConnectionTarget, locale: Locale): string {
 }
 
 export function HostHeader({
+  moves, dragging,
   target, host_name, name_offset, source_kind, connection, error, connectable, session_count, unseen_count,
   active_session, active_row, children_id, expanded, query, color, color_picker_disabled,
   creating, on_toggle, on_color_change, on_new_shell, on_add_existing, on_connect, on_disconnect, on_forward, on_settings,
@@ -94,7 +98,7 @@ export function HostHeader({
       icon: "terminal", title: t("sidebar.add_existing"),
       disabled: cannot_connect, run: () => on_add_existing(target),
     }];
-    if (target.kind === "local") return items;
+    if (target.kind === "local") return [...items, ...moveActions(t, moves)];
 
     const disconnect = on_disconnect && (connection?.state === "connected" ||
       connection?.state === "disconnecting" ||
@@ -112,6 +116,7 @@ export function HostHeader({
       icon: "settings", title: t("host_settings.title"), label: t("sidebar.settings_for", { host: label }),
       run: () => on_settings(target),
     });
+    items.push(...moveActions(t, moves));
     if (disconnect) items.push({
       icon: "unplug", title: t("sidebar.disconnect"), label: t("sidebar.disconnect_host", { host: label }),
       tooltip: t("sidebar.disconnect_host_hint"), detail: t("sidebar.disconnect_host_hint"),
@@ -160,17 +165,19 @@ export function HostHeader({
         tone={presentation.tone}
         details={presentation.details}
         description={description}
-        suppressed={!!menu.trigger}
+        suppressed={!!menu.trigger || dragging}
       >{(trigger_props) => {
         const props = {
           ...trigger_props,
           "data-search-key": `host:${key}`,
           "aria-description": details_description,
-          "aria-keyshortcuts": "Shift+F10",
+          "aria-keyshortcuts": moves ? move_shortcuts : "Shift+F10",
+          onMouseDown: preserveTerminalFocus,
           onContextMenu: menu.context_actions.onContextMenu,
           onKeyDown(event: KeyboardEvent<HTMLElement>) {
             trigger_props.onKeyDown(event);
             menu.context_actions.onKeyDown(event);
+            moveWithKeys(event, moves);
           },
         };
         return can_expand ? (
@@ -178,7 +185,6 @@ export function HostHeader({
             aria-expanded={expanded} aria-current={active_session !== undefined ? "true" : undefined}
             aria-controls={children_id}
             aria-label={t("sidebar.toggle_host", { expanded: String(expanded), host: label })}
-            onMouseDown={preserveTerminalFocus}
             onClick={(event) => {
               // Left and Right also toggle this heading via click().
               if (!event.detail || !terminalHasFocus()) event.currentTarget.focus({ preventScroll: true });

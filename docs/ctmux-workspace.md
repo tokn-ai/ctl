@@ -290,6 +290,21 @@ an error and require manual restart. Closing the progress dialog cannot undo a
 restart already requested. Local attachment errors offer the existing confirmed daemon
 restart action.
 
+## Sidebar order
+
+Drag a host heading to move the host and its sessions together, including
+Local. Drag a session row to reorder it within its host. The horizontal line
+shows the drop position. Press Escape to cancel, or clear the search filter
+to enable reordering again.
+
+With a host heading or session row focused, use Shift+↑ or Shift+↓ to move
+one position. **Move up** and **Move down** are also in the row menu.
+These changes leave open tabs, task order and remote sessions untouched.
+
+The desktop remembers the order on this device using stable host and session
+IDs. New entries follow the ones you arranged. Hosts without a stable ID and
+their sessions keep their order only in the current window.
+
 ## Lifecycle
 
 | Action | Workspace effect | Remote effect |

@@ -19,8 +19,11 @@ import { closeOnMiddleClick } from "../tabs/closeOnMiddleClick";
 import { useTabIndicator } from "../tabs/TabActivityIndicator";
 import { matchesMenuShortcut } from "../ui/menuShortcut";
 import type { MenuAction } from "../ui/ActionMenu";
+import { preserveTerminalFocus } from "../ui/controlFocus";
+import { moveActions, moveWithKeys, move_shortcuts, type SidebarOrderRow } from "./useSidebarReorder";
 
 interface SessionRowProps extends SessionTabProps {
+  reorder: SidebarOrderRow;
   session: SessionSummary;
   session_key: string;
   name_offset?: number;
@@ -66,6 +69,7 @@ function sidebarTitle(
 }
 
 export function SessionRow({
+  reorder,
   session,
   session_key,
   name_offset,
@@ -182,6 +186,7 @@ export function SessionRow({
       });
     }
     actions.push(...(folder_actions?.(session) ?? []));
+    actions.push(...moveActions(t, reorder.moves));
     actions.push({
       icon: "minus", title: t("sidebar.remove_session"),
       detail: t(ended ? "sidebar.remove_ended_hint" : "sidebar.remove_session_hint"),
@@ -200,6 +205,7 @@ export function SessionRow({
   return (
     <div
       className={`session-row ${selected ? "active" : ""}`}
+      {...reorder.attributes}
       data-rename-key={busy ? "" : session_key}
       data-close-tab-key={tab_open && !busy ? session_key : ""}
       data-compact={compact ? (attached ? "attached" : "observed") : undefined}
@@ -210,12 +216,14 @@ export function SessionRow({
       <button
         {...menu.context_actions}
         {...closeOnMiddleClick(tab_open && !busy ? () => on_disconnect(session) : undefined)}
+        onMouseDownCapture={reorder.moves ? preserveTerminalFocus : undefined}
         className="session-select"
         ref={row_button}
         data-search-key={session_key}
         type="button"
         onKeyDown={(event) => {
           menu.context_actions.onKeyDown(event);
+          if (!busy) moveWithKeys(event, reorder.moves);
           if (busy || !matchesMenuShortcut(event, rename_shortcut) || !can_rename(session_key)) return;
           event.preventDefault();
           event.stopPropagation();
@@ -228,7 +236,7 @@ export function SessionRow({
         disabled={closing}
         aria-disabled={disconnecting || undefined}
         aria-busy={busy || undefined}
-        aria-keyshortcuts={busy ? undefined : "Shift+F10"}
+        aria-keyshortcuts={busy ? undefined : reorder.moves ? move_shortcuts : "Shift+F10"}
         aria-current={selected ? "true" : undefined}
         aria-label={t("sidebar.session_label", { title: full_title, name: session.name })}
         aria-description={description}

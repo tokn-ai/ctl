@@ -156,5 +156,5 @@ export function useSessionListScroll({ selected_key, active_row, query }: Option
     trackVisibility();
   }, [trackVisibility]);
 
-  return { list, offscreen, rememberRow, rememberVisibleRow, rememberScroll, revealControl };
+  return { list, offscreen, rememberRow, rememberVisibleRow, rememberScroll, revealControl, trackVisibility };
 }

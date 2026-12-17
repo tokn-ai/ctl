@@ -81,7 +81,8 @@ export function expandSshRoute(
         if (!host || host.host_id === "local") throw new LocalizedError("workspace.route_host_missing");
         if (active_hosts.has(host.host_id)) throw new LocalizedError("workspace.route_cycle", { host: host.name });
         if (depth >= 8) throw new LocalizedError("workspace.route_too_long");
-        const method = host.connection_methods.find((candidate) => candidate.method_id === step.method_id);
+        const method = host.source === "unavailable" ? host.connection_methods[0]
+          : host.connection_methods.find((candidate) => candidate.method_id === step.method_id);
         if (!method) throw new LocalizedError("workspace.route_method_missing", { host: host.name });
         if (host.source === "unavailable" || method.target.unavailable) {
           throw new LocalizedError("workspace.route_hop_unavailable", { host: host.name, detail: method.target.unavailable ?? message("workspace.route_restore_hop") });

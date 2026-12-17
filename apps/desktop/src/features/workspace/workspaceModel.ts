@@ -289,6 +289,7 @@ function composeHosts(
   catalog: HostCatalogDocument | undefined,
   ssh_config_hosts: readonly SshConfigHost[],
   tailscale_devices: readonly TailscaleDevice[],
+  tailscale_unavailable: string,
 ): WorkspaceHost[] {
   const saved = catalog?.hosts ?? (document.hosts ?? []).map(normalizeWorkspaceHost);
   const referenced = referencedHostIds(document);
@@ -308,7 +309,7 @@ function composeHosts(
       ...(device ? { tailscale_device: device } : {}),
       connection_methods: host.connection_methods.map((saved_method) => {
         const method = restoreSshConfigBinding(saved_method, original_alias, aliases);
-        if (method.tailscale_node_id) return resolveTailscaleMethod(method, devices.get(method.tailscale_node_id));
+        if (method.tailscale_node_id) return resolveTailscaleMethod(method, devices.get(method.tailscale_node_id), tailscale_unavailable);
         if (method.ssh_config_alias && !aliases.has(method.ssh_config_alias) && !method.target.hostname) {
           return { ...method, target: {
               ...method.target,
@@ -336,7 +337,7 @@ function composeHosts(
     const alias = projectedAlias(host_id);
     const node_id = tailscaleNodeId(host_id);
     const name = alias ?? node_id ?? host_id;
-    const unavailable = node_id ? TAILSCALE_UNAVAILABLE : alias
+    const unavailable = node_id ? tailscale_unavailable : alias
       ? `The SSH config alias ${alias} is missing. Restore it in ~/.ssh/config before connecting.`
       : "This saved host is missing from hosts.json. Restore its definition before connecting.";
     hosts.set(host_id, {
@@ -400,8 +401,9 @@ export function refreshHostCatalog(
   catalog: HostCatalogDocument,
   ssh_config_hosts: readonly SshConfigHost[],
   tailscale_devices: readonly TailscaleDevice[] = [],
+  tailscale_unavailable = TAILSCALE_UNAVAILABLE,
 ): WorkspaceView {
-  const restored = restoreWorkspace(workspaceDocument(view), catalog, ssh_config_hosts, tailscale_devices);
+  const restored = restoreWorkspace(workspaceDocument(view), catalog, ssh_config_hosts, tailscale_devices, tailscale_unavailable);
   const previousHosts = new Map(view.hosts.map((host) => [host.host_id, host]));
   const hosts = restored.hosts.map((host) => {
     const previous = previousHosts.get(host.host_id);
@@ -416,10 +418,15 @@ export function refreshHostCatalog(
     const next = hostTarget(host, catalog.ssh_gateways, undefined, hosts);
     const previous = view.targets.find((target) => targetKey(target) === targetKey(next));
     if (next.kind !== "ssh" || previous?.kind !== "ssh") return next;
-    // Missing aliases may return later. Their placeholder is never a usable transport.
-    if (previous.method_id === "unavailable") return next;
+    // A discovery placeholder has no transport to preserve. Resolve the full
+    // selected route, including any linked hops that were missing at startup.
+    if (previous.method_id === "unavailable" && previous.unavailable) return next;
     const selected_method = host.connection_methods.find((method) => method.method_id === previous.method_id);
-    const unavailable = host.source === "unavailable" ? next.unavailable : selected_method?.target.unavailable;
+    const selected = selected_method && selected_method.method_id !== host.preferred_method_id
+      ? hostTarget(host, catalog.ssh_gateways, selected_method.method_id, hosts)
+      : next;
+    if (selected.kind !== "ssh" || previous.unavailable && selected_method) return selected;
+    const unavailable = host.source === "unavailable" || selected_method ? selected.unavailable : previous.unavailable;
     const { unavailable: _previous_unavailable, ...snapshot } = previous;
     return {
       ...snapshot,
@@ -521,9 +528,10 @@ export function restoreWorkspace(
   catalog?: HostCatalogDocument,
   ssh_config_hosts: readonly SshConfigHost[] = [],
   tailscale_devices: readonly TailscaleDevice[] = [],
+  tailscale_unavailable = TAILSCALE_UNAVAILABLE,
 ): WorkspaceView {
   const ssh_gateways = catalog?.ssh_gateways ?? document.ssh_gateways ?? [];
-  const hosts = composeHosts(document, catalog, ssh_config_hosts, tailscale_devices);
+  const hosts = composeHosts(document, catalog, ssh_config_hosts, tailscale_devices, tailscale_unavailable);
   const targets = hosts.map((host) => hostTarget(host, ssh_gateways, undefined, hosts));
   const targetsById = new Map(
     targets.map((target) => [

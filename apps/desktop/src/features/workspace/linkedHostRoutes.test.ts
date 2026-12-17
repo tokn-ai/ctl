@@ -130,6 +130,26 @@ describe("linked saved host routes", () => {
     expect(missing.targets[1]).toMatchObject({ unavailable: expect.stringContaining("jump"), gateway_route: target.connection_methods[0].target.gateway_route });
   });
 
+  it("keeps an unresolved Tailscale hop blocked until its entire route can be built", () => {
+    const device = { node_id: "node", name: "Jump", dns_name: "jump.tail.net", addresses: ["100.1.2.3"], online: true, os: "linux" };
+    const jump_id = tailscaleHostId(device.node_id);
+    const target = host("target", { kind: "ssh", destination: "build", gateway_route: [
+      { host_id: jump_id, method_id: "tailscale", mode: "automatic" }, { vpn_connection_id: "work" },
+    ] });
+    const catalog: HostCatalogDocument = { schema_version: 1, hosts: [target], ssh_gateways: [] };
+    const saved = { ...document, host_identities: [{ host_id: jump_id, remote_info: pin }] };
+    const initial = restoreWorkspace(saved, catalog);
+    const missing = refreshHostCatalog(initial, catalog, [], []);
+    expect(missing.targets[1]).toMatchObject({ unavailable: expect.any(String) });
+    expect(() => hostConnectionTargets(missing.hosts[1], { ...missing, gateways: missing.ssh_gateways })).toThrow();
+    const returned = refreshHostCatalog(missing, catalog, [], [device]);
+    expect(returned.targets[1]).not.toHaveProperty("unavailable");
+    expect(returned.targets[1]).toMatchObject({ gateways: [
+      { destination: device.dns_name, hostname: device.addresses[0], remote_info: pin },
+      { kind: "vpn", vpn_connection_id: "work" },
+    ] });
+  });
+
   it("refreshes Tailscale hop addresses for new connections while existing sessions keep their route", () => {
     const device = { node_id: "node", name: "Jump", dns_name: "old.tail.net", addresses: ["100.1.2.3"], online: true, os: "linux" };
     const target = host("target", { kind: "ssh", destination: "build", gateway_route: [{ host_id: tailscaleHostId("node"), method_id: "tailscale", mode: "automatic" }] });

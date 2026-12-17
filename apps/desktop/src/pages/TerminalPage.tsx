@@ -492,10 +492,11 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     [workspace.update],
   );
   const portForwarding = usePortForwarding(
-    workspace.ready,
+    workspace.ready && !workspace.closing,
     targets,
     workspace.port_forwards,
     updatePortForwards,
+    workspace.startupRoutes,
   );
   const sidebarTargets = workspaceSidebarTargets(workspace);
   const vpn = useVpn(workspace.ready && !workspace.closing);
@@ -1020,6 +1021,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     closing: workspace.closing,
     tabs,
     attached_tabs: workspace.attached_tabs,
+    startupRoutes: workspace.startupRoutes,
     active_tab_key: activeTabKey,
     startupStatus: (target) => {
       if (target.kind === "local") return "ready";

@@ -55,11 +55,12 @@ import {
   previewTasks,
   previewTargets,
   previewWorkspace,
+  routeDevelopmentSessions,
 } from "./fixtures";
 import { previewComponentVersions, previewComponentBundles, previewReplacementStatus } from "./aboutFixtures";
 import { previewRuntime, previewUpdateCatalog, sample_builds } from "./runtimeFixtures";
 import { previewCredentials, previewIdentityFiles } from "./credentialsFixtures";
-import { previewCredentialMode, previewVpnSummary } from "./vpnFixtures";
+import { previewCredentialMode, previewSharedInterest, previewVpnMonitor, previewVpnSummary } from "./vpnFixtures";
 
 // This entry is intentionally absent from index.html and the production build.
 // The official Tauri mocks intercept every IPC call; nothing reaches a daemon,
@@ -159,18 +160,30 @@ const stopped_vpn: VpnStatus = {
   state: "stopped", running: false, connection_id: null, endpoint: null, container_name: null,
   vpn_url: null, username: null,
 };
-const vpn_param = new URLSearchParams(location.search).get("vpn");
+const vpn_param = params.get("vpn");
+const vpn_routes = vpn_param === "routes" || vpn_param === "offline";
+const vpn_overview = vpn_param === "overview" || vpn_param === "routes";
+if (vpn_routes) {
+  routeDevelopmentSessions(hosts.document, sessions, "sample-vpn");
+  vpn_connections.connections.push({
+    provider: "openvpn", connection_id: "engineering-vpn", name: "Product engineering network",
+    has_credentials: true, credential_mode: "required",
+  });
+}
+if (vpn_param === "empty") vpn_connections.connections = [];
 const vpn_snapshot: VpnSnapshot = {
   supports_multiple: vpn_param !== "legacy",
   supports_tailscale_enrollment: vpn_param !== "legacy",
   supported_providers: vpn_param === "legacy" ? ["openconnect"] : ["openconnect", "tailscale", "openvpn"],
   connections: [],
 };
+const vpn_monitor = previewVpnMonitor(vpn_param, vpn_snapshot);
+const tailnet_account = { tailnet: "example.test", username: "sample" };
 const signed_in_tailnets = new Set<string>();
 const vpn_enrollments = new Map<string, { connection: TailscaleVpnConnection; created_at: number; adopted: boolean }>();
 const enrollment_param = new URLSearchParams(location.search).get("enrollment");
 let next_vpn_port = 49160;
-if (["overview", "connected", "external", "legacy", "multiple"].includes(vpn_param ?? "")) {
+if (vpn_routes || ["overview", "connected", "external", "legacy", "multiple"].includes(vpn_param ?? "")) {
   const external = vpn_param === "external" || vpn_param === "legacy";
   vpn_snapshot.connections.push({
     vpn_id: external ? "preview-external" : "sample-vpn", state: "connected", running: true,
@@ -186,20 +199,20 @@ if (vpn_param === "multiple") {
   });
 }
 
-if (vpn_param === "overview") {
+if (vpn_overview) {
   vpn_snapshot.connections.push({
     vpn_id: "research-vpn", state: "connected", running: true, connection_id: "research-vpn",
     shared_container: true, locally_connected: false, endpoint: "socks5h://127.0.0.1:49153", container_name: "preview-shared",
   });
 }
 
-if (vpn_param === "overview" || vpn_param === "tailscale-sign-in" || vpn_param === "tailscale-connected") {
+if (vpn_overview || vpn_param === "tailscale-sign-in" || vpn_param === "tailscale-connected") {
   const connected = vpn_param === "tailscale-connected";
   if (connected) signed_in_tailnets.add("tailnet-vpn");
   vpn_snapshot.connections.push({
     provider: "tailscale", vpn_id: "tailnet-vpn", connection_id: "tailnet-vpn",
     state: connected ? "connected" : "starting", running: connected, hostname: "ctmux-preview",
-    tailnet: connected ? "example.test" : null, username: connected ? "sample@example.test" : null,
+    ...(connected ? tailnet_account : { tailnet: null, username: null }),
     auth_url: connected ? null : "https://login.tailscale.com/a/examplePreview",
     message: connected ? null : "Sign in to finish connecting.",
     endpoint: connected ? "socks5h://127.0.0.1:49154" : null, container_name: "preview-tailscale",
@@ -439,6 +452,7 @@ mockIPC((command, payload) => {
     case "validate_openvpn_profile":
       return { credentials: previewCredentialMode((payload as { config: string }).config) };
     case "load_vpn_connections":
+      vpn_monitor.profilesLoaded();
       return structuredClone(vpn_connections);
     case "begin_vpn_enrollment": {
       const input = request<VpnEnrollmentInput>(payload);
@@ -511,12 +525,15 @@ mockIPC((command, payload) => {
       const connection = vpn_connections.connections.find((item) => item.connection_id === connection_id);
       if (!connection) throw new Error("This sample VPN connection no longer exists.");
       if (!vpn_snapshot.supports_multiple && vpn_snapshot.connections.length > 0) throw new Error("Update ctld to connect multiple VPNs.");
+      const joined = previewSharedInterest(vpn_snapshot.connections.find((item) => item.connection_id === connection_id), true);
+      if (joined) return joined;
       const tailscale = connection.provider === "tailscale";
       const connected = !tailscale || signed_in_tailnets.has(connection_id);
       const status: VpnStatus = {
         provider: connection.provider ?? "openconnect",
         vpn_id: connection_id, state: connected ? "connected" : "starting", running: connected, connection_id,
         ...(tailscale && { hostname: connection.hostname, auth_url: connected ? null : "https://login.tailscale.com/a/examplePreview" }),
+        ...(tailscale && connected && tailnet_account),
         ...("url" in connection && { vpn_url: connection.url, username: connection.username }),
         endpoint: connected ? `socks5h://127.0.0.1:${next_vpn_port++}` : null, container_name: `preview-${connection_id}`,
       };
@@ -530,14 +547,16 @@ mockIPC((command, payload) => {
       signed_in_tailnets.add(vpn_id);
       vpn_snapshot.connections = vpn_snapshot.connections.map((status) => status.vpn_id === vpn_id ? {
         ...status, state: "connected", running: true, auth_url: null, message: null,
-        tailnet: "example.test", username: "sample@example.test", endpoint: `socks5h://127.0.0.1:${next_vpn_port++}`,
+        ...tailnet_account, endpoint: `socks5h://127.0.0.1:${next_vpn_port++}`,
       } : status);
       return;
     }
     case "vpn_status":
-      return structuredClone(vpn_snapshot);
+      return vpn_monitor.status();
     case "stop_vpn": {
       const { vpn_id } = request<{ vpn_id: string }>(payload);
+      const shared = previewSharedInterest(vpn_snapshot.connections.find((item) => item.vpn_id === vpn_id), false);
+      if (shared) return shared;
       vpn_snapshot.connections = vpn_snapshot.connections.filter((item) => item.vpn_id !== vpn_id);
       return { ...stopped_vpn, vpn_id };
     }

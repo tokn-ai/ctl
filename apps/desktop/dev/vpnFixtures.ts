@@ -1,4 +1,31 @@
-import type { OpenvpnCredentials, VpnConnection, VpnConnectionInput } from "../src/lib/types";
+import type { OpenvpnCredentials, VpnConnection, VpnConnectionInput, VpnSnapshot, VpnStatus } from "../src/lib/types";
+
+/** Polls read status only. A second full refresh (Retry) restores discovery. */
+export function previewVpnMonitor(mode: string | null, snapshot: VpnSnapshot) {
+  let profile_reads = 0;
+  return {
+    profilesLoaded() { profile_reads++; },
+    status(): VpnSnapshot {
+      const current = structuredClone(snapshot);
+      if (mode === "offline" && profile_reads < 2) {
+        current.discovery_warnings = ["The container engine is unavailable. Start it and retry."];
+        for (const status of current.connections) {
+          status.status_unavailable = true;
+          status.endpoint = null;
+          status.auth_url = null;
+        }
+      }
+      return current;
+    },
+  };
+}
+
+/** Another owner keeps the same runtime available after this client leaves. */
+export function previewSharedInterest(runtime: VpnStatus | undefined, joined: boolean) {
+  if (!runtime?.shared_container) return;
+  runtime.locally_connected = joined;
+  return structuredClone(runtime);
+}
 
 /** Simulate login prompts for sample files. Native OpenVPN validation runs only in the app. */
 export function previewCredentialMode(config: string): OpenvpnCredentials {

@@ -1,6 +1,51 @@
 import { describe, expect, it } from "vitest";
-import type { OpenvpnVpnConnectionInput } from "../src/lib/types";
-import { previewVpnSummary } from "./vpnFixtures";
+import type { OpenvpnVpnConnectionInput, VpnStatus } from "../src/lib/types";
+import { vpnUsage } from "../src/features/vpn/usage";
+import { restoreWorkspace } from "../src/features/workspace/workspaceModel";
+import { previewHostCatalog, previewSessions, previewWorkspace, routeDevelopmentSessions } from "./fixtures";
+import { previewSharedInterest, previewVpnMonitor, previewVpnSummary } from "./vpnFixtures";
+
+describe("VPN sidebar previews", () => {
+  const office: VpnStatus = {
+    vpn_id: "office", connection_id: "office", state: "connected", running: true,
+    endpoint: "sample-proxy", container_name: "sample-container",
+  };
+
+  it("routes the saved tab, live session and two preferred-method forwards through one profile", () => {
+    const hosts = previewHostCatalog();
+    const sessions = structuredClone(previewSessions);
+    routeDevelopmentSessions(hosts, sessions, "office");
+    const view = restoreWorkspace(previewWorkspace("vpn"), hosts);
+    const target = view.tabs.find((tab) => tab.name === "api")?.target;
+    expect(target).toMatchObject({ gateways: [{ kind: "vpn", vpn_connection_id: "office" }] });
+    expect(sessions.find((item) => item.name === "api")?.target).toEqual(target);
+    expect(vpnUsage(view.hosts, view.ssh_gateways, view.port_forwards).get("office")?.methods).toEqual([
+      { host: "Development server", method: "SSH", forwards: ["API server", "PostgreSQL"] },
+    ]);
+  });
+
+  it("retains the offline state through polls and restores fresh details on retry", () => {
+    const snapshot = { supports_multiple: true, connections: [office] };
+    const monitor = previewVpnMonitor("offline", snapshot);
+    monitor.profilesLoaded();
+    expect(monitor.status().discovery_warnings).toHaveLength(1);
+    expect(monitor.status().connections[0]).toMatchObject({
+      status_unavailable: true, state: "connected", endpoint: null,
+    });
+    monitor.profilesLoaded();
+    expect(monitor.status()).toEqual(snapshot);
+    expect(monitor.status().connections[0].endpoint).toBe("sample-proxy");
+  });
+
+  it("joins and leaves an existing shared runtime without replacing it", () => {
+    const shared = { ...office, shared_container: true, locally_connected: false };
+    const joined = previewSharedInterest(shared, true);
+    expect(shared.locally_connected).toBe(true);
+    expect(previewSharedInterest(shared, false)).toMatchObject({ ...office, locally_connected: false });
+    expect(joined).toMatchObject({ ...office, locally_connected: true });
+    expect(previewSharedInterest(office, false)).toBeUndefined();
+  });
+});
 
 describe("preview VPN summaries", () => {
   const profile: OpenvpnVpnConnectionInput = {

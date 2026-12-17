@@ -37,6 +37,15 @@ sign-in pending, `&vpn=tailscale-connected` for an authenticated tailnet, or
 button simulates a successful login in memory without opening a browser or
 contacting Tailscale. Disconnect and reconnect keep that simulated identity.
 
+Use `?view=vpn&vpn=routes` to inspect **Office** with the Development server’s
+SSH method, its **api** tab, and the **API server** and **PostgreSQL** forwards.
+Join **Research** and disconnect again to see the shared runtime stay available.
+**Tailnet** awaits sign-in, while **Studio** and **Product engineering network**
+are idle OpenVPN profiles. Use `?view=vpn&vpn=offline` for an unavailable engine
+with Office’s last known state. Status polls retain the warning until a full
+refresh, such as **Retry VPN check** or refocusing the preview. Use `?view=vpn&vpn=empty`
+to start without profiles.
+
 Add a new Tailscale connection to preview enrollment before saving. It starts,
 simulates browser sign-in, displays the sample account and tailnet, and only
 adds the profile to the list after **Save connection**. The optional `enrollment`

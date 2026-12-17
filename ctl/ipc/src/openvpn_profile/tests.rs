@@ -5,7 +5,9 @@ const PROFILE: &str = "client\r\ndev tun\r\nproto udp\r\nremote vpn.example.test
 
 #[test]
 fn renders_certificates_and_both_supported_password_inputs() {
+  assert_eq!(credential_mode(PROFILE), Ok(CredentialMode::Optional));
   let with_prompt = format!("{PROFILE}auth-user-pass\n");
+  assert_eq!(credential_mode(&with_prompt), Ok(CredentialMode::Required));
   assert!(validate(&with_prompt, None, None).is_err());
   let output = render(&with_prompt, Some("fixture-user"), Some("fixture-password")).unwrap();
   assert!(output.contains("<auth-user-pass>\nfixture-user\nfixture-password\n</auth-user-pass>\n"));
@@ -15,6 +17,11 @@ fn renders_certificates_and_both_supported_password_inputs() {
 
   let inline =
     format!("{PROFILE}<auth-user-pass>\nfixture-user\nfixture-secret\n</auth-user-pass>\n");
+  assert_eq!(credential_mode(&inline), Ok(CredentialMode::Inline));
+  assert_eq!(
+    credential_mode(&format!("{inline}auth-user-pass\n")),
+    Ok(CredentialMode::Inline)
+  );
   assert!(validate(&inline, None, None).is_ok());
   assert!(validate(&inline, Some("replacement"), Some("replacement")).is_err());
   let public = public_settings(&inline).unwrap().join("\n");
@@ -55,6 +62,10 @@ fn rejects_file_references_hooks_and_ambiguous_inline_boundaries() {
   ] {
     let error = validate(&format!("{PROFILE}{private}\n"), None, None).unwrap_err();
     assert!(!error.contains(private));
+    assert_eq!(
+      credential_mode(&format!("{PROFILE}{private}\n")),
+      Err(error)
+    );
   }
   let long = format!("{PROFILE}<key>\n{}\n</key>\n", "k".repeat(255));
   assert!(validate(&long, None, None).is_err());

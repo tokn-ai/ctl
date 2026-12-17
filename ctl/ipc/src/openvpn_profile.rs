@@ -23,6 +23,23 @@ const INLINE_OPTIONS: &[&str] = &[
   "auth-user-pass",
 ];
 
+/// Whether a profile accepts or needs separate login fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialMode {
+  Required,
+  Inline,
+  Optional,
+}
+
+/// Validate an imported file before asking for login fields.
+///
+/// # Errors
+/// Returns the same sanitized file diagnostics as [`validate`].
+pub fn credential_mode(config: &str) -> Result<CredentialMode, String> {
+  parse(config).map(|profile| profile.credential_mode())
+}
+
 /// Check that a profile can be started without prompts, external files or hooks.
 ///
 /// # Errors
@@ -45,8 +62,9 @@ pub fn render(
   password: Option<&str>,
 ) -> Result<Zeroizing<String>, String> {
   let mut profile = parse(config)?;
+  let mode = profile.credential_mode();
   match (username, password) {
-    (Some(username), Some(password)) if !profile.inline_auth => {
+    (Some(username), Some(password)) if mode != CredentialMode::Inline => {
       for value in [username, password] {
         if !valid_credential(value) {
           return Err(
@@ -60,7 +78,7 @@ pub fn render(
       profile.output.push_str(password);
       profile.output.push_str("\n</auth-user-pass>\n");
     }
-    (None, None) if !profile.needs_auth || profile.inline_auth => {}
+    (None, None) if mode != CredentialMode::Required => {}
     (Some(_), Some(_)) => {
       return Err(
         "Use either inline OpenVPN credentials or the username and password fields".into(),
@@ -97,6 +115,16 @@ struct Profile {
 }
 
 impl Profile {
+  fn credential_mode(&self) -> CredentialMode {
+    if self.inline_auth {
+      CredentialMode::Inline
+    } else if self.needs_auth {
+      CredentialMode::Required
+    } else {
+      CredentialMode::Optional
+    }
+  }
+
   fn push_option(&mut self, option: String) {
     self.output.push_str(&option);
     self.output.push('\n');

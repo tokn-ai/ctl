@@ -4,8 +4,9 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use crate::hosts::SavedVpnDocument;
-use ctl_ipc::VpnConnection;
+use crate::hosts::{ConnectionTargetDto, SavedVpnDocument, storage};
+use ctl_ipc::{VpnConnection, VpnSnapshot, VpnState};
+use sha2::{Digest as _, Sha256};
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -24,16 +25,61 @@ pub fn path() -> Result<PathBuf, Error> {
   )
 }
 
-/// Reads and validates the private VPN profiles, using an empty catalog when absent.
+/// Read the private VPN profiles, returning an empty list when absent.
 ///
 /// # Errors
-/// Returns an error for an unreadable, unsafe, oversized, or invalid catalog.
+/// Returns an error for an unreadable, unsafe, oversized, or invalid file.
 pub fn load(path: &Path) -> Result<SavedVpnDocument, Error> {
+  match fs::symlink_metadata(parent(path)) {
+    Ok(metadata) if !metadata.is_dir() || !safe_directory_permissions(&metadata) => {
+      return Err(Error::UnsafeDirectory);
+    }
+    Ok(_) => {}
+    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SavedVpnDocument::default()),
+    Err(_) => return Err(Error::Unreadable),
+  }
+  read(path).map(|(document, _)| document)
+}
+
+/// Check the latest local runtime inventory before editing or deleting a profile.
+///
+/// # Errors
+/// Returns an error when the runtime is active or cannot be verified as stopped.
+pub fn require_stopped(connection: &VpnConnection, snapshot: &VpnSnapshot) -> Result<(), Error> {
+  if !snapshot.supports_multiple
+    || !snapshot
+      .supported_providers
+      .contains(&connection.provider())
+    || !snapshot.discovery_warnings.is_empty()
+  {
+    return Err(Error::InventoryUnavailable);
+  }
+  let id = connection.connection_id.as_str();
+  for status in &snapshot.connections {
+    // Older owned containers only have a runtime ID. A shared container
+    // belongs to a saved profile only when its explicit connection ID matches.
+    if status.connection_id.as_deref() == Some(id)
+      || (status.connection_id.is_none()
+        && !status.shared_container
+        && status.vpn_id.as_deref() == Some(id))
+    {
+      if status.status_unavailable {
+        return Err(Error::InventoryUnavailable);
+      }
+      if status.running || status.state != VpnState::Stopped {
+        return Err(Error::Active(id.to_owned()));
+      }
+    }
+  }
+  Ok(())
+}
+
+fn read(path: &Path) -> Result<(SavedVpnDocument, Option<String>), Error> {
   match fs::symlink_metadata(path) {
     Ok(metadata) if !metadata.is_file() => return Err(Error::UnsafeFile),
     Ok(_) => {}
     Err(error) if error.kind() == io::ErrorKind::NotFound => {
-      return Ok(SavedVpnDocument::default());
+      return Ok((SavedVpnDocument::default(), None));
     }
     Err(_) => return Err(Error::Unreadable),
   }
@@ -51,43 +97,170 @@ pub fn load(path: &Path) -> Result<SavedVpnDocument, Error> {
   if bytes.len() as u64 > MAX_BYTES {
     return Err(Error::TooLarge);
   }
-  // JSON parser diagnostics can contain passwords; expose only a fixed error.
+  // Expose a fixed error because JSON parser diagnostics can contain passwords.
   let document: SavedVpnDocument = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
   document.validate()?;
-  Ok(document)
+  Ok((document, Some(revision(&bytes))))
+}
+
+fn revision(bytes: &[u8]) -> String {
+  format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
+}
+
+/// A private profile snapshot pinned to the writer lock. Never hold it while
+/// waiting for an interactive prompt or a daemon response.
+pub struct LockedProfiles<'a> {
+  path: &'a Path,
+  _lock: File,
+  document: SavedVpnDocument,
+  revision: Option<String>,
+}
+
+impl<'a> LockedProfiles<'a> {
+  /// # Errors
+  /// Returns an error for an unsafe path, failed lock, or invalid profile file.
+  pub fn open(path: &'a Path) -> Result<Self, Error> {
+    let directory = parent(path);
+    prepare_directory(directory)?;
+    let lock = lock_directory(directory)?;
+    let (document, revision) = read(path)?;
+    Ok(Self {
+      path,
+      _lock: lock,
+      document,
+      revision,
+    })
+  }
+
+  #[must_use]
+  pub fn revision(&self) -> Option<&str> {
+    self.revision.as_deref()
+  }
+
+  #[must_use]
+  pub fn connections(&self) -> &[VpnConnection] {
+    &self.document.connections
+  }
+
+  #[must_use]
+  pub fn find(&self, id: &str) -> Option<&VpnConnection> {
+    self
+      .connections()
+      .iter()
+      .find(|saved| saved.connection_id == id)
+  }
+
+  /// Append without ever replacing a profile with the same identifier.
+  ///
+  /// # Errors
+  /// Returns an error for duplicate IDs or names, invalid profiles or write failures.
+  pub fn append(mut self, connection: VpnConnection) -> Result<Self, Error> {
+    if self.find(&connection.connection_id).is_some() {
+      return Err(Error::DuplicateId);
+    }
+    self.check_name(&connection.name)?;
+    self.document.connections.push(connection);
+    self.commit()
+  }
+
+  /// Replace the settings of an existing profile, preserving its ID and provider.
+  ///
+  /// # Errors
+  /// Returns an error for a missing profile, provider change or invalid update.
+  pub fn replace(mut self, connection: VpnConnection) -> Result<Self, Error> {
+    let index = self
+      .document
+      .connections
+      .iter()
+      .position(|saved| saved.connection_id == connection.connection_id)
+      .ok_or(Error::RemovalConflict)?;
+    let previous = &self.document.connections[index];
+    if previous.provider() != connection.provider() {
+      return Err(Error::ProviderChanged);
+    }
+    // Keep previously saved duplicate names usable until explicitly renamed.
+    if previous.name != connection.name {
+      self.check_name(&connection.name)?;
+    }
+    self.document.connections[index] = connection;
+    self.commit()
+  }
+
+  fn check_name(&self, name: &str) -> Result<(), Error> {
+    if self.connections().iter().any(|saved| saved.name == name) {
+      return Err(Error::DuplicateName);
+    }
+    Ok(())
+  }
+
+  /// Remove a profile while holding both locks through the atomic commit.
+  ///
+  /// # Errors
+  /// Returns an error if the profile is missing, referenced, or cannot be safely removed.
+  pub fn delete(mut self, hosts_path: &Path, id: &str) -> Result<Self, Error> {
+    let index = self
+      .document
+      .connections
+      .iter()
+      .position(|saved| saved.connection_id == id)
+      .ok_or(Error::RemovalConflict)?;
+    let directory = parent(hosts_path);
+    let _hosts = storage::lock_directory(directory).map_err(|_| Error::HostsUnavailable)?;
+    storage::check_workspace_migrated(directory)?;
+    let hosts = storage::load(hosts_path).map_err(|_| Error::HostsUnavailable)?;
+    // Every linked route ultimately names a concrete method. Inspect every
+    // method, including non-preferred ones, and point at the one to edit.
+    for host in &hosts.document.hosts {
+      for method in &host.connection_methods {
+        if let ConnectionTargetDto::Ssh {
+          vpn_connection_id,
+          gateway_route,
+          ..
+        } = &method.target
+          && (vpn_connection_id.as_deref() == Some(id)
+            || gateway_route
+              .iter()
+              .any(|step| step.vpn_connection_id() == Some(id)))
+        {
+          return Err(Error::InUse {
+            host: host.name.clone(),
+            method: method.name.clone(),
+          });
+        }
+      }
+    }
+    self.document.connections.remove(index);
+    self.commit()
+  }
+
+  fn commit(mut self) -> Result<Self, Error> {
+    self.document.schema_version = 2;
+    self.document.validate()?;
+    let bytes = zeroize::Zeroizing::new(
+      serde_json::to_vec_pretty(&self.document).map_err(|_| Error::EncodingFailed)?,
+    );
+    if bytes.len() as u64 > MAX_BYTES {
+      return Err(Error::TooLarge);
+    }
+    persist_under_lock(self.path, &bytes)?;
+    self.revision = Some(revision(&bytes));
+    Ok(self)
+  }
 }
 
 /// Append one new profile under the same writer lock used by the desktop.
-/// Prompting happens before this call; the catalog is reread only after locking
-/// so unrelated edits made while the questionnaire was open are preserved.
+/// Read profiles after locking so unrelated edits made during the questionnaire
+/// are preserved.
 ///
 /// # Errors
 /// Returns an error for invalid or duplicate profiles or when loading, locking,
-/// or saving the catalog fails.
+/// or saving the file fails.
 pub fn create(path: &Path, connection: &VpnConnection) -> Result<(), Error> {
   connection
     .validate()
     .map_err(|_| Error::InvalidConnection)?;
-  let directory = parent(path);
-  prepare_directory(directory)?;
-  let _lock = lock_directory(directory)?;
-  let mut document = load(path)?;
-  if document
-    .connections
-    .iter()
-    .any(|saved| saved.connection_id == connection.connection_id)
-  {
-    return Err(Error::DuplicateId);
-  }
-  if document
-    .connections
-    .iter()
-    .any(|saved| saved.name == connection.name)
-  {
-    return Err(Error::DuplicateName);
-  }
-  document.connections.push(connection.clone());
-  persist_under_lock(path, directory, document)
+  LockedProfiles::open(path)?.append(connection.clone())?;
+  Ok(())
 }
 
 /// Remove only the confirmed profile, preserving edits to other profiles.
@@ -95,23 +268,23 @@ pub fn create(path: &Path, connection: &VpnConnection) -> Result<(), Error> {
 /// from deleting a profile that was edited or replaced while the prompt was open.
 ///
 /// # Errors
-/// Returns an error if the profile changed or if loading, locking, or saving the
-/// catalog fails.
+/// Returns an error if the profile changed, is in use by a host, or cannot be
+/// safely loaded, locked, or saved.
 pub fn remove(path: &Path, expected: &VpnConnection) -> Result<(), Error> {
-  let directory = parent(path);
-  prepare_directory(directory)?;
-  let _lock = lock_directory(directory)?;
-  let mut document = load(path)?;
-  let index = document
-    .connections
-    .iter()
-    .position(|connection| connection.connection_id == expected.connection_id)
-    .ok_or(Error::RemovalConflict)?;
-  if &document.connections[index] != expected {
+  remove_with_hosts(path, &storage::path()?, expected)
+}
+
+fn remove_with_hosts(
+  path: &Path,
+  hosts_path: &Path,
+  expected: &VpnConnection,
+) -> Result<(), Error> {
+  let current = LockedProfiles::open(path)?;
+  if current.find(&expected.connection_id) != Some(expected) {
     return Err(Error::RemovalConflict);
   }
-  document.connections.remove(index);
-  persist_under_lock(path, directory, document)
+  current.delete(hosts_path, &expected.connection_id)?;
+  Ok(())
 }
 
 fn parent(path: &Path) -> &Path {
@@ -121,19 +294,8 @@ fn parent(path: &Path) -> &Path {
     .unwrap_or_else(|| Path::new("."))
 }
 
-fn persist_under_lock(
-  path: &Path,
-  directory: &Path,
-  mut document: SavedVpnDocument,
-) -> Result<(), Error> {
-  document.schema_version = 2;
-  document.validate()?;
-  let bytes = zeroize::Zeroizing::new(
-    serde_json::to_vec_pretty(&document).map_err(|_| Error::EncodingFailed)?,
-  );
-  if bytes.len() as u64 > MAX_BYTES {
-    return Err(Error::TooLarge);
-  }
+fn persist_under_lock(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+  let directory = parent(path);
   let temporary = TemporaryFile(directory.join(format!(".vpns-{}.tmp", uuid::Uuid::new_v4())));
   let mut file = private_options()
     .create_new(true)
@@ -141,7 +303,7 @@ fn persist_under_lock(
     .open(&temporary.0)
     .map_err(|_| Error::WriteFailed)?;
   require_private_file(&file.metadata().map_err(|_| Error::WriteFailed)?)?;
-  file.write_all(&bytes).map_err(|_| Error::WriteFailed)?;
+  file.write_all(bytes).map_err(|_| Error::WriteFailed)?;
   file.sync_all().map_err(|_| Error::WriteFailed)?;
   drop(file);
   require_private_file_or_absent(path)?;
@@ -176,8 +338,8 @@ fn prepare_directory(directory: &Path) -> Result<(), Error> {
 }
 
 fn lock_directory(directory: &Path) -> Result<File, Error> {
-  // Desktop VPN mutations use this exact name, independently of the host and
-  // workspace catalogs. Retain the descriptor until after the atomic commit.
+  // Keep the VPN lock separate from workspace.lock and retain both during
+  // removal until the atomic commit finishes.
   let path = directory.join("vpns.lock");
   require_private_file_or_absent(&path)?;
   let file = private_options()
@@ -297,7 +459,7 @@ pub fn resolve(mut document: SavedVpnDocument, selector: &str) -> Result<VpnConn
 pub enum Error {
   #[error("Could not locate the home directory for saved VPN profiles.")]
   HomeUnavailable,
-  #[error("Could not read saved VPN profiles; the file has been preserved.")]
+  #[error("Could not read saved VPN profiles. The file is unchanged.")]
   Unreadable,
   #[error("VPN settings must be a regular file owned by the current user and private (mode 0600).")]
   UnsafeFile,
@@ -305,29 +467,43 @@ pub enum Error {
     "The VPN settings directory must be owned by the current user, not writable by other users, and not a symlink."
   )]
   UnsafeDirectory,
-  #[error("Saved VPN profiles exceed the size limit; the file has been preserved.")]
+  #[error("Saved VPN profiles exceed the 2 MiB size limit. The file is unchanged.")]
   TooLarge,
-  #[error("Could not read vpns.json; the file has been preserved.")]
+  #[error("Could not parse the VPN profiles file. Check its JSON before retrying.")]
   Invalid,
-  #[error("The new VPN profile has invalid settings; the saved catalog has not been changed.")]
+  #[error("The new VPN profile has invalid settings. Saved profiles are unchanged.")]
   InvalidConnection,
-  #[error("A saved VPN already uses this connection ID; the saved catalog has not been changed.")]
+  #[error("A saved VPN already uses this connection ID. Saved profiles are unchanged.")]
   DuplicateId,
-  #[error("A saved VPN already uses this name; choose another name.")]
+  #[error("A saved VPN already uses this name. Choose another name.")]
   DuplicateName,
+  #[error("Create a new connection to use a different VPN provider.")]
+  ProviderChanged,
   #[error(
-    "The selected VPN profile changed or was removed. Reload the catalog before removing it."
+    "VPN status is incomplete. Check the container engine and ctld version, then refresh before changing this profile."
   )]
+  InventoryUnavailable,
+  #[error(
+    "VPN {0:?} is active. Stop it and wait for its container to exit before changing this profile."
+  )]
+  Active(String),
+  #[error(
+    "Change the VPN route for host {host:?}, method {method:?}, before removing this profile."
+  )]
+  InUse { host: String, method: String },
+  #[error("Could not check saved host routes. Repair the host settings before removing this VPN.")]
+  HostsUnavailable,
+  #[error("The selected VPN profile changed or was removed. Reload profiles before trying again.")]
   RemovalConflict,
-  #[error("Could not encode the VPN profiles; the saved catalog has not been changed.")]
+  #[error("Could not encode the VPN profiles. The file is unchanged.")]
   EncodingFailed,
-  #[error("Could not finish saving the VPN profiles; reload the catalog before retrying.")]
+  #[error("Could not finish saving the VPN profiles. Reload them before retrying.")]
   WriteFailed,
   #[error(transparent)]
   Validation(#[from] crate::hosts::HostError),
   #[error("No saved VPN matches {0:?}. Use `ctl vpn list` to see saved profiles.")]
   NotFound(String),
-  #[error("More than one saved VPN matches {0:?}; use its VPN ID from `ctl vpn list`.")]
+  #[error("More than one saved VPN matches {0:?}. Use its VPN ID from `ctl vpn list`.")]
   Ambiguous(String),
 }
 
@@ -340,6 +516,10 @@ mod tests {
   use std::time::Duration;
 
   struct Fixture(PathBuf);
+
+  fn remove(path: &Path, expected: &VpnConnection) -> Result<(), Error> {
+    remove_with_hosts(path, &parent(path).join("hosts.json"), expected)
+  }
 
   impl Fixture {
     fn new() -> Self {
@@ -407,6 +587,82 @@ mod tests {
         accept_routes: true,
       },
     }
+  }
+
+  #[test]
+  fn removal_protects_every_host_method_and_allows_unrelated_profiles() {
+    use serde_json::json;
+
+    for (key, value) in [
+      ("vpn_connection_id", json!("work")),
+      ("gateway_route", json!([{ "vpn_connection_id": "work" }])),
+    ] {
+      let fixture = Fixture::new();
+      let hosts = fixture.0.join("workspace").join("routes.json");
+      let selected = profile("work");
+      let other = tailscale_profile("tailnet");
+      fixture.write_document(vec![selected.clone(), other.clone()]);
+      let document = serde_json::from_value(json!({
+        "schema_version": 1, "ssh_gateways": [],
+        "hosts": [
+          {
+            "host_id": "builder", "name": "Builder", "preferred_method_id": "linked",
+            "connection_methods": [{
+              "method_id": "linked", "name": "Via relay",
+              "target": {
+                "kind": "ssh", "destination": "builder.example.test",
+                "gateway_route": [{"host_id": "relay", "method_id": "private", "mode": "automatic"}]
+              }
+            }]
+          },
+          {
+            "host_id": "relay", "name": "Relay", "preferred_method_id": "direct",
+            "connection_methods": [
+              {
+                "method_id": "direct", "name": "Direct SSH",
+                "target": { "kind": "ssh", "destination": "relay.example.test" }
+              },
+              {
+                "method_id": "private", "name": "Private SSH",
+                "target": { "kind": "ssh", "destination": "relay.example.test", (key): value }
+              }
+            ]
+          }
+        ]
+      }))
+      .unwrap();
+      storage::update(&hosts, None, document).unwrap();
+      let before = fs::read(fixture.path()).unwrap();
+      assert!(matches!(
+        remove_with_hosts(&fixture.path(), &hosts, &selected),
+        Err(Error::InUse { host, method }) if host == "Relay" && method == "Private SSH"
+      ));
+      assert_eq!(fs::read(fixture.path()).unwrap(), before);
+      remove_with_hosts(&fixture.path(), &hosts, &other).unwrap();
+      assert!(load(&fixture.path()).unwrap().connections == [selected]);
+    }
+  }
+
+  #[test]
+  fn unresolved_hosts_or_pending_workspace_migration_fail_closed() {
+    let fixture = Fixture::new();
+    let selected = profile("work");
+    fixture.write_document(vec![selected.clone()]);
+    let before = fs::read(fixture.path()).unwrap();
+    fs::write(fixture.0.join("hosts.json"), "private-value").unwrap();
+    let error = remove(&fixture.path(), &selected).unwrap_err();
+    assert!(matches!(error, Error::HostsUnavailable));
+    assert!(!error.to_string().contains("private-value"));
+    assert_eq!(fs::read(fixture.path()).unwrap(), before);
+    fs::remove_file(fixture.0.join("hosts.json")).unwrap();
+    fs::write(
+      fixture.0.join("workspace.json"),
+      br#"{"document":{"schema_version":7}}"#,
+    )
+    .unwrap();
+    let error = remove(&fixture.path(), &selected).unwrap_err();
+    assert!(error.to_string().contains("migrate"));
+    assert_eq!(fs::read(fixture.path()).unwrap(), before);
   }
 
   #[test]
@@ -771,7 +1027,7 @@ mod tests {
   }
 
   #[test]
-  fn existing_duplicate_names_remain_readable_when_creating_a_unique_profile() {
+  fn existing_duplicate_names_remain_usable_but_new_collisions_are_rejected() {
     let fixture = Fixture::new();
     let first = profile("first");
     let second = VpnConnection {
@@ -786,6 +1042,16 @@ mod tests {
       resolve(saved, "Profile first"),
       Err(Error::Ambiguous(_))
     ));
+    let path = fixture.path();
+    let current = LockedProfiles::open(&path).unwrap();
+    let mut edit = current.find("second").unwrap().clone();
+    if let VpnSettings::Openconnect { username, .. } = &mut edit.settings {
+      *username = "another-fixture".into();
+    }
+    let current = current.replace(edit).unwrap();
+    let mut third = profile("third");
+    third.name = "Profile first".into();
+    assert!(matches!(current.replace(third), Err(Error::DuplicateName)));
   }
 
   #[test]
@@ -888,6 +1154,10 @@ mod tests {
     fs::DirBuilder::new().mode(0o700).create(&actual).unwrap();
     let link = fixture.0.join("directory-link");
     symlink(&actual, &link).unwrap();
+    assert!(matches!(
+      load(&link.join("vpns.json")),
+      Err(Error::UnsafeDirectory)
+    ));
     assert!(matches!(
       create(&link.join("vpns.json"), &profile("work")),
       Err(Error::UnsafeDirectory)

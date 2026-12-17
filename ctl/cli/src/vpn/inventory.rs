@@ -30,7 +30,21 @@ pub(super) enum State {
 }
 
 impl State {
-  fn label(self) -> &'static str {
+  pub(super) fn observed(runtime: &VpnStatus) -> Self {
+    if runtime.status_unavailable {
+      return Self::Unavailable;
+    }
+    match runtime.state {
+      VpnState::Stopped => Self::Disconnected,
+      VpnState::Starting if super::sign_in_url(runtime).is_some() => Self::SignInRequired,
+      VpnState::Starting => Self::Starting,
+      VpnState::Connected if runtime.is_route_ready() => Self::Connected,
+      VpnState::Connected => Self::Unavailable,
+      VpnState::Stopping => Self::Stopping,
+    }
+  }
+
+  pub(super) fn label(self) -> &'static str {
     match self {
       Self::Disconnected => "disconnected",
       Self::Starting => "starting",
@@ -121,25 +135,17 @@ fn entry(
   };
   let state = runtime.map_or_else(
     || {
-      // Legacy replies are local-only and cannot rule out a shared container.
-      if snapshot.supports_multiple && snapshot.discovery_warnings.is_empty() {
+      // Legacy replies cannot rule out a shared container or omitted provider.
+      if snapshot.supports_multiple
+        && snapshot.supported_providers.contains(&provider)
+        && snapshot.discovery_warnings.is_empty()
+      {
         State::Disconnected
       } else {
         State::Unavailable
       }
     },
-    |runtime| {
-      if runtime.status_unavailable {
-        return State::Unavailable;
-      }
-      match runtime.state {
-        VpnState::Stopped => State::Disconnected,
-        VpnState::Starting if super::sign_in_url(runtime).is_some() => State::SignInRequired,
-        VpnState::Starting => State::Starting,
-        VpnState::Connected => State::Connected,
-        VpnState::Stopping => State::Stopping,
-      }
-    },
+    State::observed,
   );
   Entry {
     vpn_id: runtime
@@ -165,14 +171,19 @@ fn entry(
       .and_then(|runtime| runtime.username.as_deref())
       .or(saved_username)
       .map(str::to_owned),
-    endpoint: runtime
-      .filter(|runtime| !runtime.status_unavailable && runtime.state == VpnState::Connected)
-      .and_then(|runtime| runtime.endpoint.clone()),
+    endpoint: runtime.and_then(usable_endpoint).map(str::to_owned),
     hostname,
   }
 }
 
-fn gateway_origin(value: &str) -> Option<String> {
+pub(super) fn usable_endpoint(runtime: &VpnStatus) -> Option<&str> {
+  runtime
+    .endpoint
+    .as_deref()
+    .filter(|_| runtime.is_route_ready())
+}
+
+pub(super) fn gateway_origin(value: &str) -> Option<String> {
   let value = if value.contains("://") {
     value.to_owned()
   } else {
@@ -419,6 +430,39 @@ mod tests {
   }
 
   #[test]
+  fn hides_stale_proxy_addresses_in_inventory_and_action_results() {
+    for observed in [
+      VpnStatus {
+        running: false,
+        ..runtime("exited")
+      },
+      VpnStatus {
+        state: VpnState::Starting,
+        ..runtime("starting")
+      },
+      VpnStatus {
+        state: VpnState::Stopping,
+        ..runtime("stopping")
+      },
+      VpnStatus {
+        status_unavailable: true,
+        ..runtime("unknown")
+      },
+    ] {
+      let row = super::super::status_row(&observed);
+      assert_eq!(row[5], "unavailable");
+      if observed.state == VpnState::Connected {
+        assert_eq!(row[2], "unavailable");
+      }
+      assert!(
+        entries(None, &snapshot(vec![observed]))[0]
+          .endpoint
+          .is_none()
+      );
+    }
+  }
+
+  #[test]
   fn legacy_local_only_inventory_cannot_prove_other_profiles_disconnected() {
     let observed = VpnSnapshot {
       supports_multiple: false,
@@ -441,6 +485,10 @@ mod tests {
       username: Some("runtime-user".into()),
       ..runtime("work")
     };
+    assert_eq!(
+      super::super::status_row(&observed)[3],
+      "https://runtime.example.test"
+    );
     let rows = entries(
       Some(&document(vec![profile("work"), profile("research")])),
       &snapshot(vec![observed]),

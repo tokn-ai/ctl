@@ -14,6 +14,21 @@ use super::{HostCatalogDocument, HostCatalogSnapshot, HostError};
 
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Return the configured host file used by CLI commands.
+///
+/// # Errors
+/// Returns an error when there is no override and the home directory is unavailable.
+pub fn path() -> Result<PathBuf, HostError> {
+  std::env::var_os("CTL_HOSTS_PATH").map_or_else(
+    || {
+      ctl_core::paths::config_directory()
+        .map(|directory| directory.join("hosts.json"))
+        .map_err(|_| HostError::new("home_unavailable", "Could not find the home directory."))
+    },
+    |path| Ok(PathBuf::from(path)),
+  )
+}
+
 /// Read a snapshot without creating directories or lock files.
 ///
 /// # Errors
@@ -64,6 +79,23 @@ pub fn update(
   document.validate()?;
   let directory = parent(path);
   let _lock = lock_directory(directory)?;
+  check_workspace_migrated(directory)?;
+  let current = load(path)?;
+  if current.revision.as_deref() != expected_revision {
+    return Err(HostError::new(
+      "hosts_conflict",
+      "Another app instance or editor changed the hosts. Reload before saving further changes.",
+    ));
+  }
+  let snapshot = HostCatalogSnapshot {
+    revision: Some(revision(&document)?),
+    document,
+  };
+  persist_under_lock(path, &snapshot)?;
+  Ok(snapshot)
+}
+
+pub(super) fn check_workspace_migrated(directory: &Path) -> Result<(), HostError> {
   // Legacy desktop workspaces still own their host definitions. Let the
   // desktop finish its existing migration before allowing independent edits.
   let workspace = directory.join("workspace.json");
@@ -95,19 +127,7 @@ pub fn update(
       ));
     }
   }
-  let current = load(path)?;
-  if current.revision.as_deref() != expected_revision {
-    return Err(HostError::new(
-      "hosts_conflict",
-      "Another app instance or editor changed the hosts. Reload before saving further changes.",
-    ));
-  }
-  let snapshot = HostCatalogSnapshot {
-    revision: Some(revision(&document)?),
-    document,
-  };
-  persist_under_lock(path, &snapshot)?;
-  Ok(snapshot)
+  Ok(())
 }
 
 /// Acquire the lock used by all catalog and desktop workspace writers.

@@ -289,7 +289,7 @@ async fn remove(profile: Option<String>, json: bool) -> Result<(), Error> {
     return Ok(());
   };
   #[cfg(unix)]
-  require_removable(&connection, &ctl_ipc::vpn::list().await?)?;
+  profiles::require_stopped(&connection, &ctl_ipc::vpn::list().await?)?;
   let removed = worker(move || {
     profiles::remove(&profiles::path()?, &connection)?;
     cliclack::outro("VPN profile removed.")?;
@@ -309,28 +309,6 @@ async fn remove(profile: Option<String>, json: bool) -> Result<(), Error> {
       crate::table::text(&removed.name),
       crate::table::text(&removed.connection_id)
     );
-  }
-  Ok(())
-}
-
-#[cfg(unix)]
-fn require_removable(
-  connection: &ctl_ipc::VpnConnection,
-  snapshot: &ctl_ipc::VpnSnapshot,
-) -> Result<(), Error> {
-  if !snapshot.discovery_warnings.is_empty() || !snapshot.supports_multiple {
-    return Err(Error::RemovalInventoryUnavailable);
-  }
-  let id = Some(connection.connection_id.as_str());
-  if snapshot.connections.iter().any(|status| {
-    let matches = status.connection_id.as_deref() == id
-      || (status.connection_id.is_none()
-        && !status.shared_container
-        && status.vpn_id.as_deref() == id);
-    matches
-      && (status.running || status.state != ctl_ipc::VpnState::Stopped || status.status_unavailable)
-  }) {
-    return Err(Error::ProfileActive(connection.connection_id.clone()));
   }
   Ok(())
 }
@@ -496,22 +474,10 @@ fn provider_name(provider: ctl_ipc::VpnProvider) -> &'static str {
 }
 
 fn status_row(status: &ctl_ipc::VpnStatus) -> [String; 6] {
-  use ctl_ipc::VpnState;
-
-  let state = if status.status_unavailable {
-    "unavailable"
-  } else {
-    match status.state {
-      VpnState::Stopped => "disconnected",
-      VpnState::Starting if sign_in_url(status).is_some() => "sign-in required",
-      VpnState::Starting => "starting",
-      VpnState::Connected => "connected",
-      VpnState::Stopping => "stopping",
-    }
-  };
+  let state = inventory::State::observed(status).label();
   let vpn_id = display_value(status.vpn_id.as_deref().or(Some("-")));
   let provider = provider_name(status.provider);
-  if status.state == VpnState::Stopped {
+  if status.state == ctl_ipc::VpnState::Stopped {
     [
       vpn_id,
       "-".into(),
@@ -521,13 +487,17 @@ fn status_row(status: &ctl_ipc::VpnStatus) -> [String; 6] {
       "-".into(),
     ]
   } else {
+    let gateway = status
+      .vpn_url
+      .as_deref()
+      .and_then(inventory::gateway_origin);
     [
       vpn_id,
       provider.to_owned(),
       state.to_owned(),
-      display_value(status.tailnet.as_deref().or(status.vpn_url.as_deref())),
+      display_value(status.tailnet.as_deref().or(gateway.as_deref())),
       display_value(status.username.as_deref()),
-      display_value(status.endpoint.as_deref()),
+      display_value(inventory::usable_endpoint(status)),
     ]
   }
 }
@@ -625,14 +595,6 @@ pub enum Error {
   NoOwnedVpn,
   #[error("VPN runtime inventory is unavailable. Specify a VPN name or ID to stop one.")]
   InventoryUnavailable,
-  #[cfg(unix)]
-  #[error("VPN runtime inventory is incomplete. Start or update ctld, then retry removal.")]
-  RemovalInventoryUnavailable,
-  #[cfg(unix)]
-  #[error(
-    "VPN {0:?} is active. Stop it and wait for its container to exit before removing its profile."
-  )]
-  ProfileActive(String),
   #[error("The VPN questionnaire stopped unexpectedly.")]
   QuestionnaireWorkerStopped,
   #[error("Could not complete the VPN questionnaire: {0}")]

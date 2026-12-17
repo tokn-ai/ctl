@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { SshGatewayRouteStep, WorkspaceHost, WorkspacePortForward } from "../../lib/types";
-import { vpnUsage } from "./usage";
+import type { ConnectionTarget, SessionSummary, SshGatewayRouteStep, WorkspaceHost, WorkspacePortForward } from "../../lib/types";
+import { resolveVpnRouteStep } from "../workspace/sshRoute";
+import { vpnOpenTabs, vpnUsage } from "./usage";
 
 function host(host_id: string, gateway_route: SshGatewayRouteStep[]): WorkspaceHost {
   return {
@@ -20,7 +21,53 @@ const viaEdge = { gateway_id: edge.gateway_id, mode: "automatic" as const };
 const via = (host_id: string) => ({ host_id, method_id: "ssh", mode: "automatic" as const });
 const office = { vpn_connection_id: "office" };
 
+function tab(target: ConnectionTarget, name = "Shell", session_id = "one"): SessionSummary {
+  return {
+    target, name, session_id, status: "unknown", next_sequence: "0",
+    terminal_size: { columns: 80, rows: 24, pixel_width: null, pixel_height: null },
+  };
+}
+
+describe("VPN open tabs", () => {
+  it("uses the retained route including inherited and legacy profiles, once per tab", () => {
+    const build = tab({
+      kind: "ssh", destination: "builder", host_name: "Build", host_id: "build", vpn_connection_id: "local",
+      gateway_route: [{ vpn_connection_id: "replacement" }],
+      gateways: [{ ...edge, ...viaEdge }, resolveVpnRouteStep(office), { ...edge, ...viaEdge }, resolveVpnRouteStep(office)],
+    });
+    const tabs = vpnOpenTabs([build, build, tab({ kind: "local" }), tab({ kind: "ssh", destination: "direct" })]);
+    expect([...tabs.keys()]).toEqual(["local", "office"]);
+    expect(tabs.get("office")).toEqual([{ host: "Build", name: "Shell" }]);
+    expect(tabs.get("local")).toEqual(tabs.get("office"));
+  });
+
+  it("keeps tab order and distinct host and session IDs when only saved route steps are available", () => {
+    const route = { kind: "ssh" as const, destination: "builder", gateway_route: [office, via("edge"), { vpn_connection_id: " " }] };
+    const tabs = vpnOpenTabs([
+      tab({ ...route, host_id: "a" }),
+      tab({ ...route, host_id: "b" }, "Logs"),
+      tab({ ...route, host_id: "a" }, "Worker", "two"),
+    ]);
+    expect([...tabs.keys()]).toEqual(["office"]);
+    expect(tabs.get("office")).toEqual([
+      { host: "builder", name: "Shell" },
+      { host: "builder", name: "Logs" },
+      { host: "builder", name: "Worker" },
+    ]);
+  });
+});
+
 describe("VPN profile dependencies", () => {
+  it("counts distinct host IDs even when labels match and several methods use the profile", () => {
+    const build = host("build", [office]);
+    build.connection_methods.push({
+      method_id: "backup", name: "Backup", target: { kind: "ssh", destination: "backup", ...office },
+    });
+    const usage = vpnUsage([build, { ...host("other", [office]), name: build.name }], [], []).get("office")!;
+    expect(usage.host_count).toBe(2);
+    expect(usage.methods).toHaveLength(3);
+  });
+
   it("includes local and legacy fields and assigns forwards to the preferred method only", () => {
     const build = host("build", [office]);
     build.connection_methods.push({
@@ -66,6 +113,7 @@ describe("VPN profile dependencies", () => {
     const jump = host("jump", [via("build"), office]);
     const build = host("build", [via("jump"), { vpn_connection_id: " " }]);
     const usage = vpnUsage([jump, build], [], [forward]);
+    expect(usage.get("office")?.host_count).toBe(2);
     expect([...usage.keys()]).toEqual(["office"]);
     expect(usage.get("office")?.methods.map((item) => item.host)).toEqual(["jump", "build"]);
     expect(usage.get("office")?.owners.size).toBe(0);

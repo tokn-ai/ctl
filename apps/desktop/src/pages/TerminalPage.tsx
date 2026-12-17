@@ -2651,7 +2651,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
                 workspace.update("sidebar_view", view);
                 if (view === "ports") void portForwarding.refreshAll();
               }}
-              vpn={<VpnSidebar model={vpn} hosts={workspace.hosts} gateways={workspace.ssh_gateways}
+              vpn={<VpnSidebar model={vpn} tabs={tabs} hosts={workspace.hosts} gateways={workspace.ssh_gateways}
                 forwards={workspace.port_forwards} reveal={vpn_reveal} on_reveal={() => setVpnReveal(null)} />}
               vpn_state={vpn.status_loaded ? vpn_activity.state : undefined}
               vpn_active_count={vpn_activity.active_count}

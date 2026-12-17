@@ -85,7 +85,7 @@ from a ctl source checkout on that machine. Expand **Container setup** to find i
 
 ### Connect and recover
 
-- **Connect** starts the saved profile. **Join** lets this daemon keep a
+- Use the switch beside a profile to connect or disconnect. **Join** lets this daemon keep a
   compatible shared container running. **Disconnect** releases this daemon's
   interest. Another daemon can keep the same container running. Closing the app
   leaves `ctld` running. A profile remains available after container removal.
@@ -98,7 +98,9 @@ from a ctl source checkout on that machine. Expand **Container setup** to find i
   it and removes its unused local identity when safe. If **VPN cleanup pending**
   appears, wait for the container to stop and choose **Retry cleanup**.
   Closing the dialog retries cleanup in the background for up to 25 seconds.
-- Expand a connection to see its status on **This device**. Copy the current
+- Select a profile name to see details below the list. Press Enter on the name
+  to move into the details, then Escape to return. For profiles that also run on
+  gateways, **This device** identifies the local settings. Copy the current
   SOCKS5 endpoint only when connected. Its loopback port can change. Applications
   using the proxy follow the container's routes. System routes stay unchanged.
 - **Status unavailable** means the latest check could not verify the connection.
@@ -126,8 +128,9 @@ name, check the route in the editor first.
 
 ### Edit or delete a profile
 
-Review **Used by** in the profile details for host methods, linked routes
-and forwards on preferred methods. Disconnect remote instances you no longer need
+Review **Saved routes** for host methods, linked routes and forwards on preferred
+methods. **Open tabs** shows the routes those tabs opened with, which may differ
+from the current settings. Disconnect remote instances you no longer need
 before changing the routes. Use the connection's actions menu to edit or
 delete. Both require a complete local status check and a stopped local
 container. To delete, first replace or remove the profile from every saved

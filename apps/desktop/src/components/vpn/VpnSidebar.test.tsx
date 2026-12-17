@@ -1,10 +1,10 @@
-import { message } from "../../features/i18n/messages";
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { message } from "../../features/i18n/messages";
 import type { VpnController } from "../../features/vpn/useVpn";
-import type { VpnConnection, VpnStatus } from "../../lib/types";
+import type { SessionSummary, VpnConnection, VpnStatus, WorkspaceHost, WorkspacePortForward } from "../../lib/types";
 import { VpnSidebar } from "./VpnSidebar";
 import { NotificationProvider } from "../../features/notifications/NotificationContext";
 import { NotificationStore } from "../../features/notifications/NotificationStore";
@@ -14,6 +14,15 @@ const connection: VpnConnection = {
   has_password: true, auth_method: null, target_ip: null,
 };
 const research = { ...connection, connection_id: "research", name: "Research" };
+const build: WorkspaceHost = {
+  host_id: "build", name: "Build", preferred_method_id: "ssh", connection_methods: [{
+    method_id: "ssh", name: "Via office", target: { kind: "ssh", destination: "build", vpn_connection_id: "work" },
+  }],
+};
+const forward: WorkspacePortForward = {
+  host_id: "build", name: "Demo", forward_id: "web", enabled: true, bind_address: "127.0.0.1",
+  local_port: 8080, remote_host: "localhost", remote_port: 80,
+};
 function runtime(vpn_id = "work", overrides: Partial<VpnStatus> = {}): VpnStatus {
   return {
     vpn_id, connection_id: vpn_id, state: "connected", running: true,
@@ -40,6 +49,9 @@ function region(name = "Work") { return within(screen.getByRole("region", { name
 function details(name = "Work") {
   return region(name).getByRole("button", { name: `Details for ${name}` });
 }
+function inspector(name = "Work") {
+  return within(screen.getByRole("group", { name: `Details for ${name}` }));
+}
 function actions(name = "Work") {
   return region(name).getByRole("button", { name: `Actions for ${name}` });
 }
@@ -52,6 +64,121 @@ afterEach(() => {
 });
 
 describe("VPN sidebar", () => {
+  it("switches a single inspector between profiles and restores keyboard focus on Escape", async () => {
+    const user = userEvent.setup();
+    const state = model({ connections: [connection, research], statuses: [runtime(), runtime("research")] });
+    const { rerender } = render(<VpnSidebar model={state} />);
+    const work = details();
+    const other = details("Research");
+    expect(screen.queryByRole("group", { name: /^Details for / })).toBeNull();
+    await user.click(work);
+    expect(work.getAttribute("aria-expanded")).toBe("true");
+    const panel = screen.getByRole("group", { name: "Details for Work" });
+    expect(document.getElementById(work.getAttribute("aria-controls")!)).toBe(panel);
+    expect(region().queryByRole("group", { name: "Details for Work" })).toBeNull();
+    expect(inspector().getByText(runtime().endpoint!)).toBeTruthy();
+    const scroller = panel.parentElement!;
+    scroller.scrollTop = 80;
+    rerender(<VpnSidebar model={{ ...state, status_loading: true }} />);
+    expect(scroller.scrollTop).toBe(80);
+    await user.click(other);
+    expect(screen.getByRole("group", { name: "Details for Research" }).parentElement?.scrollTop).toBe(0);
+    expect(work.getAttribute("aria-expanded")).toBe("false");
+    expect(work.hasAttribute("aria-controls")).toBe(false);
+    expect(other.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getAllByRole("group", { name: /^Details for / })).toHaveLength(1);
+    expect(screen.queryByText(runtime().endpoint!)).toBeNull();
+    expect(inspector("Research").getByText(runtime("research").endpoint!)).toBeTruthy();
+    inspector("Research").getByRole("button", { name: "Copy SOCKS endpoint" }).focus();
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(other);
+    expect(other.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("group", { name: /^Details for / })).toBeNull();
+    expect(state.stop).not.toHaveBeenCalled();
+  });
+
+  it("takes the keyboard straight to the inspector and back even with other rows below", async () => {
+    const user = userEvent.setup();
+    render(<VpnSidebar model={model({ connections: [connection, research], statuses: [runtime()] })} />);
+    details().focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(inspector().getByRole("button", { name: "Close connection details" }));
+    await user.tab();
+    expect(document.activeElement).toBe(inspector().getByRole("button", { name: "Copy SOCKS endpoint" }));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(details());
+    await user.click(actions());
+    await user.click(item("Details for Work"));
+    expect(document.activeElement).toBe(inspector().getByRole("button", { name: "Close connection details" }));
+  });
+
+  it("toggles the actions menu without changing the selected profile", async () => {
+    const user = userEvent.setup();
+    render(<VpnSidebar model={model({ connections: [connection, research] })} />);
+    await user.click(details());
+    const trigger = actions("Research");
+    await user.click(trigger);
+    const menu = screen.getByRole("menu", { name: "Actions for Research" });
+    expect(trigger.getAttribute("aria-controls")).toBe(menu.id);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    await user.click(trigger);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(details().getAttribute("aria-expanded")).toBe("true");
+    expect(details("Research").getAttribute("aria-expanded")).toBe("false");
+    await user.click(actions());
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(actions());
+    expect(details().getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("blocks a held Enter from activating Disconnect after a connection starts", async () => {
+    const user = userEvent.setup();
+    const state = model();
+    const { rerender } = render(<VpnSidebar model={state} />);
+    region().getByRole("button", { name: "Connect Work" }).focus();
+    await user.keyboard("{Enter>}");
+    expect(state.connect).toHaveBeenCalledExactlyOnceWith("work");
+    rerender(<VpnSidebar model={{ ...state, statuses: [runtime()] }} />);
+    const disconnect = region().getByRole("button", { name: "Disconnect Work" });
+    expect(fireEvent.keyDown(disconnect, { code: "Enter", key: "Enter", repeat: true })).toBe(false);
+    await user.keyboard("{/Enter}");
+    expect(state.stop).not.toHaveBeenCalled();
+    disconnect.focus();
+    await user.keyboard("{Enter}");
+    expect(state.stop).toHaveBeenCalledExactlyOnceWith("work");
+  });
+
+  it("shows tab route snapshots separately from current host and forward dependencies", async () => {
+    const user = userEvent.setup();
+    const state = model({ connections: [connection, research] });
+    const direct: SessionSummary = {
+      target: { kind: "ssh", host_id: "build", host_name: "Build", destination: "build" },
+      session_id: "direct", name: "Direct shell", status: "running", next_sequence: "0",
+      terminal_size: { columns: 80, rows: 24, pixel_width: null, pixel_height: null },
+    };
+    const previous: SessionSummary = {
+      ...direct, session_id: "previous", name: "Training job",
+      target: { kind: "ssh", host_id: "build", host_name: "Build", destination: "build", vpn_connection_id: "research" },
+    };
+    render(<VpnSidebar model={state} hosts={[build]} forwards={[forward]} tabs={[direct, previous]} />);
+    expect(region().getByText("1 host")).toBeTruthy();
+    expect(region("Research").queryByText("1 host")).toBeNull();
+    await user.click(details());
+    expect(inspector().getByText("Saved routes")).toBeTruthy();
+    expect(inspector().getByText("Build · Via office")).toBeTruthy();
+    expect(inspector().getByText("Forwards · Demo")).toBeTruthy();
+    expect(inspector().queryByText("Open tabs")).toBeNull();
+    await user.click(details("Research"));
+    expect(inspector("Research").getByText("Open tabs")).toBeTruthy();
+    expect(inspector("Research").getByText("Training job · Build")).toBeTruthy();
+    expect(inspector("Research").queryByText(/Direct shell|Saved routes|Demo/)).toBeNull();
+    await user.click(actions("Research"));
+    await user.click(item("Delete Research"));
+    expect(region("Research").getByRole("button", { name: "Delete Research" })).toBeTruthy();
+    expect(state.deleteConnection).not.toHaveBeenCalled();
+  });
+
   it("connects an imported OpenVPN profile without requiring a separate password", async () => {
     const user = userEvent.setup();
     const openvpn: VpnConnection = { provider: "openvpn", connection_id: "office", name: "Office", has_credentials: false, credential_mode: "inline" };
@@ -59,7 +186,7 @@ describe("VPN sidebar", () => {
     const { rerender } = render(<VpnSidebar model={state} />);
     expect(region("Office").getByText("OpenVPN")).toBeTruthy();
     await user.click(details("Office"));
-    expect(region("Office").getByText("Login included in the .ovpn file")).toBeTruthy();
+    expect(inspector("Office").getByText("Login included in the .ovpn file")).toBeTruthy();
     await user.click(region("Office").getByRole("button", { name: "Connect Office" }));
     expect(state.connect).toHaveBeenCalledExactlyOnceWith("office");
     rerender(<VpnSidebar model={{ ...state, supported_providers: ["openconnect", "tailscale"] }} />);
@@ -92,6 +219,7 @@ describe("VPN sidebar", () => {
     render(<VpnSidebar model={state} reveal={{ connection_id: "research" }} on_reveal={on_reveal} />);
     expect(document.activeElement).toBe(details("Research"));
     expect(details("Research").getAttribute("aria-expanded")).toBe("true");
+    expect(inspector("Research").getByText(runtime("research").endpoint!)).toBeTruthy();
     expect(details().getAttribute("aria-expanded")).toBe("false");
     expect(on_reveal).toHaveBeenCalledOnce();
     expect(state.editConnection).not.toHaveBeenCalled();
@@ -100,12 +228,7 @@ describe("VPN sidebar", () => {
   it("shows required route changes instead of a destructive action, with a safe keyboard exit", async () => {
     const state = model();
     const user = userEvent.setup();
-    render(<VpnSidebar model={state} hosts={[{
-      host_id: "build", name: "Build", preferred_method_id: "ssh", connection_methods: [{
-        method_id: "ssh", name: "Via office", target: { kind: "ssh", destination: "build", vpn_connection_id: "work" },
-      }],
-    }]} forwards={[{ host_id: "build", name: "Demo", forward_id: "web", enabled: true, bind_address: "127.0.0.1",
-      local_port: 8080, remote_host: "localhost", remote_port: 80 }]} />);
+    render(<VpnSidebar model={state} hosts={[build]} forwards={[forward]} />);
     await user.click(actions());
     await user.click(item("Delete Work"));
     expect(region().getByText("Build · Via office")).toBeTruthy();
@@ -139,16 +262,17 @@ describe("VPN sidebar", () => {
     expect(screen.getAllByRole("region")).toHaveLength(1);
     expect(region().getByText("Connected")).toBeTruthy();
     await user.click(details());
-    expect(region().getByText("https://gateway.example.test")).toBeTruthy();
-    expect(region().queryByText(connection.url)).toBeNull();
-    await user.click(region().getByRole("button", { name: "Copy SOCKS endpoint" }));
+    expect(inspector().getByText("https://gateway.example.test")).toBeTruthy();
+    expect(inspector().queryByText(connection.url)).toBeNull();
+    await user.click(inspector().getByRole("button", { name: "Copy SOCKS endpoint" }));
     expect(clipboard).toHaveBeenCalledWith("socks5h://127.0.0.1:49152");
     await user.click(region().getByRole("button", { name: "Disconnect Work" }));
     expect(state.stop).toHaveBeenCalledWith("work");
     rerender(<VpnSidebar model={state} />);
     expect(screen.getAllByRole("region")).toHaveLength(1);
     expect(region().getByText("Disconnected")).toBeTruthy();
-    expect(region().queryByText("socks5h://127.0.0.1:49152")).toBeNull();
+    expect(screen.queryByText("socks5h://127.0.0.1:49152")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy SOCKS endpoint" })).toBeNull();
   });
 
   it("allows another profile to connect and be edited while one is active", async () => {
@@ -173,7 +297,7 @@ describe("VPN sidebar", () => {
     const { container } = render(<VpnSidebar model={state} />);
     expect(container.querySelector(".vpn-count")?.textContent).toBe("2");
     await user.click(details("Research"));
-    await user.click(region("Research").getByRole("button", { name: "Copy SOCKS endpoint" }));
+    await user.click(inspector("Research").getByRole("button", { name: "Copy SOCKS endpoint" }));
     expect(clipboard).toHaveBeenLastCalledWith("socks5h://127.0.0.1:49153");
     await user.click(region("Research").getByRole("button", { name: "Disconnect Research" }));
     expect(state.stop).toHaveBeenCalledExactlyOnceWith("research");
@@ -192,6 +316,27 @@ describe("VPN sidebar", () => {
     }
     rerender(<VpnSidebar model={model()} />);
     expect(screen.getAllByRole("region")).toHaveLength(1);
+  });
+
+  it("describes CLI actions with the safe server name and current port in the list and details", async () => {
+    const user = userEvent.setup();
+    const first = runtime("work", { connection_id: null, vpn_url: "https://example:secret@gateway.example.test/private" });
+    const second = runtime("other", { connection_id: null });
+    const state = model({ connections: [], statuses: [first, second] });
+    const { rerender } = render(<VpnSidebar model={state} />);
+    const identity = /gateway\.example\.test socks5h:\/\/127\.0\.0\.1:49152/;
+    const summary = () => screen.getByRole("button", { name: "Details for Connected VPN", description: identity });
+    const stop = () => screen.getByRole("button", { name: "Disconnect VPN", description: identity });
+    expect(stop()).toBeTruthy();
+    await user.click(summary());
+    expect(summary().getAttribute("aria-expanded")).toBe("true");
+    expect(document.body.innerHTML).not.toContain("secret");
+    expect(document.body.innerHTML).not.toContain("/private");
+    await user.click(stop());
+    expect(state.stop).toHaveBeenCalledExactlyOnceWith("work");
+    rerender(<VpnSidebar model={{ ...state, status_stale: true }} />);
+    expect(screen.queryByRole("button", { description: /49152/ })).toBeNull();
+    expect(screen.queryByText(first.endpoint!)).toBeNull();
   });
 
   it("keeps CLI runtimes manageable when the saved catalog cannot load", async () => {
@@ -224,7 +369,7 @@ describe("VPN sidebar", () => {
     render(<VpnSidebar model={state} />);
     expect(region().getByText("Connecting…")).toBeTruthy();
     await user.click(details());
-    expect(region().getByText("Pending")).toBeTruthy();
+    expect(inspector().getByText("Pending")).toBeTruthy();
     await user.click(region().getByRole("button", { name: "Cancel connection to Work" }));
     expect(state.stop).toHaveBeenCalledWith("work");
     expect((region("Research").getByRole("button", { name: "Connect Research" }) as HTMLButtonElement).disabled).toBe(false);
@@ -243,7 +388,7 @@ describe("VPN sidebar", () => {
   it("keeps older-daemon runtimes visible but disables unsafe targeted stop and additional connects", async () => {
     const user = userEvent.setup();
     const state = model({ supports_multiple: false, statuses: [runtime("legacy", { connection_id: null })] });
-    render(<VpnSidebar model={state} />);
+    const { rerender } = render(<VpnSidebar model={state} />);
     const stop = region("Connected VPN").getByRole("button", { name: "Disconnect VPN" }) as HTMLButtonElement;
     expect(stop.disabled).toBe(true);
     expect(stop.title).toContain("Update ctld");
@@ -251,7 +396,13 @@ describe("VPN sidebar", () => {
     await user.click(stop);
     expect(state.stop).not.toHaveBeenCalled();
     expect(screen.getByText(/Update ctld to manage individual VPNs/)).toBeTruthy();
-    expect(region("Connected VPN").getByText("socks5h://127.0.0.1:49153")).toBeTruthy();
+    expect(details("Connected VPN").getAttribute("aria-expanded")).toBe("true");
+    expect(inspector("Connected VPN").getByText("socks5h://127.0.0.1:49153")).toBeTruthy();
+    await user.click(inspector("Connected VPN").getByRole("button", { name: "Close connection details" }));
+    expect(document.activeElement).toBe(details("Connected VPN"));
+    rerender(<VpnSidebar model={{ ...state, status_loading: true }} />);
+    expect(details("Connected VPN").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("group", { name: "Details for Connected VPN" })).toBeNull();
   });
 
   it("keeps errors and uncertainty on the affected item", async () => {
@@ -278,11 +429,12 @@ describe("VPN sidebar", () => {
     expect(region().getByText("Status unavailable")).toBeTruthy();
     expect(region().getByText("Last known state: Connected")).toBeTruthy();
     await user.click(details());
-    expect(region().queryByText(/socks5h:/)).toBeNull();
-    expect(region().queryByRole("button", { name: "Copy SOCKS endpoint" })).toBeNull();
+    expect(inspector().queryByText(/socks5h:/)).toBeNull();
+    expect(inspector().queryByRole("button", { name: "Copy SOCKS endpoint" })).toBeNull();
     expect((region().getByRole("button", { name: "Disconnect Work" }) as HTMLButtonElement).disabled).toBe(false);
     rerender(<VpnSidebar model={model({ connections: [], status_stale: true })} />);
     expect(screen.queryByRole("region")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Details for Work" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Disconnect/ })).toBeNull();
   });
 
@@ -294,11 +446,11 @@ describe("VPN sidebar", () => {
     });
     const { container, rerender } = render(<VpnSidebar model={state} />);
     await user.click(details());
-    expect(region().getByText("https://gateway.example.test")).toBeTruthy();
+    expect(inspector().getByText("https://gateway.example.test")).toBeTruthy();
     for (const hidden of ["url-user", "url-password", "private-path", "other-token", "private-group", "example-token"]) expect(container.textContent).not.toContain(hidden);
     rerender(<VpnSidebar model={{ ...state, statuses: [runtime("work", { vpn_url: undefined, username: undefined })] }} />);
-    expect(region().getByText("https://vpn.example.test")).toBeTruthy();
-    expect(region().getByText(connection.username)).toBeTruthy();
+    expect(inspector().getByText("https://vpn.example.test")).toBeTruthy();
+    expect(inspector().getByText(connection.username)).toBeTruthy();
   });
 
   it("reports a copy failure as a standalone event without marking either VPN failed", async () => {
@@ -307,7 +459,7 @@ describe("VPN sidebar", () => {
     vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("Clipboard unavailable"));
     render(<NotificationProvider store={store}><VpnSidebar model={model({ connections: [connection, research], statuses: [runtime(), runtime("research")] })} /></NotificationProvider>);
     await user.click(details("Research"));
-    await user.click(region("Research").getByRole("button", { name: "Copy SOCKS endpoint" }));
+    await user.click(inspector("Research").getByRole("button", { name: "Copy SOCKS endpoint" }));
     expect(store.snapshot().entries).toMatchObject([{ title: message("vpn.copy_failed"), message: message("vpn.named_error", { name: "Research", error: "Clipboard unavailable" }) }]);
     expect(region("Research").queryByRole("alert")).toBeNull();
     expect(region().queryByRole("alert")).toBeNull();
@@ -332,10 +484,29 @@ describe("Tailscale VPN items", () => {
     await user.click(region("Tailnet").getByRole("button", { name: "Connect Tailnet" }));
     expect(state.connect).toHaveBeenCalledWith("tailnet");
     expect(region("Tailnet").getByText("Tailscale")).toBeTruthy();
-    expect(region("Tailnet").queryByText("VPN server")).toBeNull();
+    await user.click(details("Tailnet"));
+    expect(inspector("Tailnet").getByText("ctmux-work")).toBeTruthy();
+    expect(inspector("Tailnet").queryByText("VPN server")).toBeNull();
     rerender(<VpnSidebar model={{ ...state, supported_providers: ["openconnect"] }} />);
     expect((region("Tailnet").getByRole("button", { name: "Connect Tailnet" }) as HTMLButtonElement).disabled).toBe(true);
     expect(region("Tailnet").getByText("Update ctld to connect with Tailscale.")).toBeTruthy();
+  });
+
+  it.each([false, true])("keeps a sign-in poll from turning keyboard focus into Cancel (open menu %s)", async (open) => {
+    const user = userEvent.setup();
+    const state = model({ connections: [tailscale] });
+    const { rerender } = render(<VpnSidebar model={state} />);
+    actions("Tailnet").focus();
+    if (open) await user.keyboard("{Enter}");
+    rerender(<VpnSidebar model={{ ...state, statuses: [pending] }} />);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(details("Tailnet"));
+    await user.keyboard("{Enter}");
+    expect(state.stop).not.toHaveBeenCalled();
+    region("Tailnet").getByRole("button", { name: "Sign in to Tailnet" }).focus();
+    rerender(<VpnSidebar model={{ ...state, statuses: [runtime("tailnet", { provider: "tailscale" })] }} />);
+    expect(document.activeElement).toBe(details("Tailnet"));
+    expect(actions("Tailnet").getAttribute("aria-expanded")).toBe("false");
   });
 
   it("opens native sign-in by runtime ID and keeps cancellation available", async () => {
@@ -354,8 +525,8 @@ describe("Tailscale VPN items", () => {
     rerender(<VpnSidebar model={{ ...state, statuses: [{ ...pending, state: "connected", running: true, endpoint: "socks5h://127.0.0.1:49152", auth_url: null, hostname: "ctmux-node", tailnet: "example.test", username: "user@example.test" }] }} />);
     expect(region("Tailnet").getByText("Connected")).toBeTruthy();
     await user.click(details("Tailnet"));
-    expect(region("Tailnet").getByText("ctmux-node")).toBeTruthy();
-    expect(region("Tailnet").getByText("example.test")).toBeTruthy();
+    expect(inspector("Tailnet").getByText("ctmux-node")).toBeTruthy();
+    expect(inspector("Tailnet").getByText("example.test")).toBeTruthy();
     expect(region("Tailnet").queryByRole("button", { name: /Sign in/ })).toBeNull();
   });
 
@@ -388,8 +559,8 @@ describe("shared VPN container items", () => {
     const { rerender } = render(<VpnSidebar model={state} />);
     expect(region().getByText("Shared")).toBeTruthy();
     await user.click(details());
-    expect(region().getByText("Shared VPN · This ctld is not keeping it connected.")).toBeTruthy();
-    expect(region().getByText("socks5h://127.0.0.1:49152")).toBeTruthy();
+    expect(inspector().getByText("Shared VPN · This ctld is not keeping it connected.")).toBeTruthy();
+    expect(inspector().getByText("socks5h://127.0.0.1:49152")).toBeTruthy();
     expect(region().queryByRole("button", { name: "Disconnect Work" })).toBeNull();
     await user.click(region().getByRole("button", { name: "Join Work" }));
     expect(state.connect).toHaveBeenCalledWith("work");
@@ -428,18 +599,18 @@ it("withdraws a stale shared endpoint until a new one is verified", async () => 
   const shared = runtime("work", { shared_container: true, locally_connected: false });
   const { rerender } = render(<VpnSidebar model={model({ statuses: [shared] })} />);
   await user.click(details());
-  expect(region().getByText(shared.endpoint!)).toBeTruthy();
+  expect(inspector().getByText(shared.endpoint!)).toBeTruthy();
   rerender(<VpnSidebar model={model({ statuses: [{ ...shared, status_unavailable: true }] })} />);
   expect(region().getByText("Status unavailable")).toBeTruthy();
   expect(region().getByText("Last known state: Connected")).toBeTruthy();
-  expect(region().queryByText(shared.endpoint!)).toBeNull();
-  expect(region().queryByRole("button", { name: "Copy SOCKS endpoint" })).toBeNull();
+  expect(inspector().queryByText(shared.endpoint!)).toBeNull();
+  expect(inspector().queryByRole("button", { name: "Copy SOCKS endpoint" })).toBeNull();
   expect(region().queryByRole("button", { name: "Disconnect Work" })).toBeNull();
   expect(region().queryByRole("button", { name: "Join Work" })).toBeNull();
   expect(region().getByRole("button", { name: "Refresh status" })).toBeTruthy();
   const replacement = "socks5h://127.0.0.1:49154";
   rerender(<VpnSidebar model={model({ statuses: [{ ...shared, endpoint: replacement }] })} />);
-  await user.click(region().getByRole("button", { name: "Copy SOCKS endpoint" }));
+  await user.click(inspector().getByRole("button", { name: "Copy SOCKS endpoint" }));
   expect(await navigator.clipboard.readText()).toBe(replacement);
   expect(region().getByRole("button", { name: "Join Work" })).toBeTruthy();
 });

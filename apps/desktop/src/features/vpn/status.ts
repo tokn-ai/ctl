@@ -11,6 +11,17 @@ export function vpnRuntimeId(status: VpnStatus): string {
   return status.vpn_id ?? status.connection_id ?? status.container_name ?? "legacy";
 }
 
+/** Only expose the host and origin. URLs can contain credentials or sign-in tokens. */
+export function vpnServer(value: string | null | undefined) {
+  if (!value) return null;
+  try {
+    const gateway = new URL(value.includes("://") ? value : `https://${value}`);
+    return gateway.protocol === "https:" ? { host: gateway.host, origin: gateway.origin } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function vpnAggregateState(statuses: readonly VpnStatus[]): VpnState {
   if (statuses.some((status) => status.state === "connected")) return "connected";
   if (statuses.some((status) => status.state === "starting")) return "starting";

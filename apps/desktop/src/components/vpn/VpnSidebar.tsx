@@ -1,11 +1,12 @@
-import { useLocale } from "../../features/i18n/LocaleContext";
-import { useMemo } from "react";
-import type { WorkspaceHost, WorkspacePortForward, WorkspaceSshGateway } from "../../lib/types";
-import { vpnUsage } from "../../features/vpn/usage";
+import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { useLocale } from "../../features/i18n/LocaleContext";
 import { vpnRuntimeId } from "../../features/vpn/status";
+import { vpnOpenTabs, vpnUsage } from "../../features/vpn/usage";
 import type { VpnController } from "../../features/vpn/useVpn";
+import type { SessionSummary, WorkspaceHost, WorkspacePortForward, WorkspaceSshGateway } from "../../lib/types";
 import { Icon } from "../ui/Icon";
+import { guardButtonPress } from "../ui/keyRelease";
 import { VpnConnectionEditor } from "./VpnConnectionEditor";
 import { VpnConnectionItem } from "./VpnConnectionItem";
 import { InlineFeedback } from "../feedback/InlineFeedback";
@@ -16,19 +17,33 @@ interface Props {
   hosts?: readonly WorkspaceHost[];
   gateways?: readonly WorkspaceSshGateway[];
   forwards?: readonly WorkspacePortForward[];
+  tabs?: readonly SessionSummary[];
   reveal?: { connection_id: string } | null;
   on_reveal?(): void;
 }
 
-export function VpnSidebar({ model, hosts, gateways, forwards, reveal, on_reveal }: Props) {
+export function VpnSidebar({ model, hosts, gateways, forwards, tabs, reveal, on_reveal }: Props) {
   const usage = useMemo(() => vpnUsage(hosts ?? [], gateways ?? [], forwards ?? []), [hosts, gateways, forwards]);
+  const open_tabs = useMemo(() => vpnOpenTabs(tabs ?? []), [tabs]);
+  const [inspector, setInspector] = useState<HTMLDivElement | null>(null);
+  const [selection, setSelection] = useState<string | null>();
   const { t, intl, formatText } = useLocale();
   const edited = model.editor?.connection;
   const changed = edited != null && model.editor?.expected_revision !== model.revision;
   const latest = changed ? model.connections.find((item) => item.connection_id === edited.connection_id) : undefined;
-  const external = model.statuses.filter((status) => (model.enrollment_connection_id === null || status.connection_id !== model.enrollment_connection_id) && !model.connections.some((connection) => connection.connection_id === status.connection_id));
-  const item_count = model.connections.length + external.length;
-  const assigned_ids = new Set([...model.connections.map((connection) => connection.connection_id), ...model.statuses.map(vpnRuntimeId)]);
+  const saved = new Set(model.connections.map((connection) => connection.connection_id));
+  const by_id = new Map(model.statuses.map((runtime) => [runtime.connection_id, runtime]));
+  const external = model.statuses.filter(({ connection_id }) => connection_id === null ||
+    (connection_id !== model.enrollment_connection_id && !saved.has(connection_id)));
+  const rows = [
+    ...external.map((runtime) => ({ key: `runtime:${vpnRuntimeId(runtime)}`, connection: null, runtime })),
+    ...model.connections.map((connection) => ({
+      key: `saved:${connection.connection_id}`, connection, runtime: by_id.get(connection.connection_id) ?? null,
+    })),
+  ];
+  // A single external connection has no saved name, so show its identity on first inspection.
+  const selected = selection === undefined && external.length === 1 ? rows[0].key : selection;
+  const assigned_ids = new Set([...saved, ...model.statuses.map(vpnRuntimeId)]);
   const detached_errors = [...model.action_errors].filter(([vpn_id]) => !assigned_ids.has(vpn_id));
   const refreshing = model.catalog_loading || model.status_loading;
   const monitoring_errors = [...new Set([model.status_error, ...model.discovery_warnings, model.catalog_error].filter((message): message is string => Boolean(message)))];
@@ -38,10 +53,9 @@ export function VpnSidebar({ model, hosts, gateways, forwards, reveal, on_reveal
 
   return (
     <>
-      <aside className="vpn-sidebar" aria-label={t("vpn.connections")}>
+      <aside className="vpn-sidebar" aria-label={t("vpn.connections")} onKeyDownCapture={guardButtonPress}>
         <header className="sidebar-header">
-          <strong>{t("vpn.source")}</strong>
-          <span className="vpn-count">{intl.formatNumber(item_count)}</span>
+          <strong>{t("vpn.connections")} <span className="vpn-count">{intl.formatNumber(rows.length)}</span></strong>
           <button className="icon-button" type="button" onClick={() => void model.refresh()} disabled={refreshing} aria-label={t("vpn.refresh")} title={t("vpn.refresh")}>
             <Icon name="refresh" class_name={refreshing ? "vpn-refreshing" : undefined} />
           </button>
@@ -69,20 +83,22 @@ export function VpnSidebar({ model, hosts, gateways, forwards, reveal, on_reveal
           {detached_errors.map(([vpn_id, message]) => <InlineFeedback key={vpn_id}>{formatText(message)}</InlineFeedback>)}
           {model.catalog_loading && !model.catalog_loaded && external.length === 0 ? <p className="vpn-loading" role="status">{t("vpn.loading_saved")}</p> : null}
           <div className="vpn-connection-list">
-            {external.map((runtime) => <VpnConnectionItem key={`runtime-${vpnRuntimeId(runtime)}`} connection={null} runtime={runtime} model={model} />)}
-            {model.connections.map((connection) => (
+            {rows.map(({ key, connection, runtime }) => (
               <VpnConnectionItem
-                key={connection.connection_id}
+                key={key}
                 connection={connection}
-                usage={usage.get(connection.connection_id)}
-                reveal={reveal?.connection_id === connection.connection_id}
+                usage={connection ? usage.get(connection.connection_id) : undefined}
+                tabs={connection ? open_tabs.get(connection.connection_id) : undefined}
+                reveal={Boolean(connection && reveal?.connection_id === connection.connection_id)}
                 on_reveal={on_reveal}
-                runtime={model.statuses.find((status) => status.connection_id === connection.connection_id) ?? null}
+                inspector={key === selected ? inspector : null}
+                on_select={(open) => setSelection(open ? key : null)}
+                runtime={runtime}
                 model={model}
               />
             ))}
           </div>
-          {model.catalog_loaded && model.status_loaded && !model.status_stale && model.discovery_warnings.length === 0 && item_count === 0 ? (
+          {model.catalog_loaded && model.status_loaded && !model.status_stale && model.discovery_warnings.length === 0 && rows.length === 0 ? (
             <div className="sidebar-state vpn-empty">
               <Icon name="vpn" size={28} class_name="empty-glyph" />
               <p>{t("vpn.empty")}</p>
@@ -90,6 +106,7 @@ export function VpnSidebar({ model, hosts, gateways, forwards, reveal, on_reveal
             </div>
           ) : null}
         </div>
+        <div className="vpn-inspector" ref={setInspector} />
         <footer className="vpn-footer">
           <small>{model.last_checked_at === null ? t("vpn.unchecked") : t("vpn.check_time", { stale: String(model.status_stale), time: intl.formatTime(model.last_checked_at, { hour: "2-digit", minute: "2-digit" }) })}</small>
         </footer>

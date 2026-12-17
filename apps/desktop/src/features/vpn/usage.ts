@@ -1,9 +1,42 @@
-import type { SshConnectionTarget, WorkspaceHost, WorkspacePortForward, WorkspaceSshGateway } from "../../lib/types";
+import type { SessionSummary, SshConnectionTarget, WorkspaceHost, WorkspacePortForward, WorkspaceSshGateway } from "../../lib/types";
+import { sessionKey, targetLabel } from "../targets/targets";
 import { expandSshRoute, hasVpnRoute, isHostRouteStep, isVpnRouteStep, orderedSshRoute, resolvedVpnExecutionTarget } from "../workspace/sshRoute";
 
 export interface VpnUsage {
+  host_count: number;
   methods: { host: string; method: string; forwards: string[] }[];
   owners: Map<string, { name: string; target: SshConnectionTarget }>;
+}
+
+export interface VpnTab {
+  host: string;
+  name: string;
+}
+
+/** Open tabs retain their own route snapshots after a saved method changes.
+ * These references describe tabs, not active connections or deletion guards. */
+export function vpnOpenTabs(tabs: readonly SessionSummary[]) {
+  const by_profile = new Map<string, VpnTab[]>();
+  const seen = new Set<string>();
+  for (const tab of tabs) {
+    const { target } = tab;
+    if (target.kind !== "ssh" || !hasVpnRoute(target)) continue;
+    const key = sessionKey(tab);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const ids = new Set<string>();
+    if (target.vpn_connection_id) ids.add(target.vpn_connection_id);
+    for (const step of target.gateways ?? target.gateway_route ?? []) {
+      if (isVpnRouteStep(step)) ids.add(step.vpn_connection_id);
+    }
+    for (const id of ids) {
+      if (!id?.trim()) continue;
+      const entries = by_profile.get(id) ?? [];
+      entries.push({ host: targetLabel(target), name: tab.name });
+      by_profile.set(id, entries);
+    }
+  }
+  return by_profile;
 }
 
 /** Index every method, including inherited routes. Never turn a partially
@@ -16,7 +49,7 @@ export function vpnUsage(
   function entry(id: string) {
     let item = usage.get(id);
     if (!item) {
-      item = { methods: [], owners: new Map() };
+      item = { host_count: 0, methods: [], owners: new Map() };
       usage.set(id, item);
     }
     return item;
@@ -36,7 +69,8 @@ export function vpnUsage(
       }
     }
   }
-  for (const host of hosts) {
+  for (const host of by_host.values()) {
+    const profiles = new Set<string>();
     for (const method of host.connection_methods) {
       const target = method.target;
       if (!hasVpnRoute(target) && !target.gateway_route?.some(isHostRouteStep)) continue;
@@ -54,6 +88,7 @@ export function vpnUsage(
         references(target, ids);
       }
       for (const id of ids) {
+        profiles.add(id);
         entry(id).methods.push({
           host: host.name, method: method.name,
           forwards: host.preferred_method_id === method.method_id
@@ -61,6 +96,7 @@ export function vpnUsage(
         });
       }
     }
+    for (const id of profiles) entry(id).host_count++;
   }
   return usage;
 }

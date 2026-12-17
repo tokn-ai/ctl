@@ -551,8 +551,8 @@ export async function restartLocalDaemon(): Promise<RestartLocalDaemonResponse> 
   return invoke<RestartLocalDaemonResponse>("restart_local_daemon");
 }
 
-export async function closeAttachmentWindow(): Promise<void> {
-  await invoke("close_attachment_window");
+export async function closeAttachmentWindow(quit = false): Promise<void> {
+  await invoke("close_attachment_window", { quit });
 }
 
 const ATTACHMENT_DELIVERY_CHECK_MS = 5_000;

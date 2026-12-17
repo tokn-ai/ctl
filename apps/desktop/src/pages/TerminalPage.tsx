@@ -58,6 +58,7 @@ import { SessionSidebar } from "../components/sessions/SessionSidebar";
 import type { SessionListHandle } from "../components/sessions/SessionListFrame";
 import type { MenuAction } from "../components/ui/ActionMenu";
 import { directoryDraftKey, sessionFolder, shellFolders } from "../features/sessions/shellFolders";
+import { useSidebarOrder } from "../features/sessions/sidebarOrder";
 import { StatusBar } from "../components/status/StatusBar";
 import type { ControlPopoverHandle } from "../components/ui/ControlPopover";
 import { TerminalStatisticsProvider } from "../features/statistics/TerminalStatisticsContext";
@@ -266,6 +267,8 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     notifications.notify(`operation:${key}`, { severity: "error", title, source, message: detail ?? localizedErrorText(failure) });
   }, [notifications]);
   const workspace = useWorkspace();
+  const sidebarOrder = useSidebarOrder();
+  const { insertAfter } = sidebarOrder;
   const {
     targets,
     setTargets,
@@ -1219,6 +1222,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
         try {
           const save = rememberSession(session, cwd, display);
           if (!save) return;
+          if (after_tab_key) insertAfter(sessionsRef.current, session, after_tab_key);
           await save;
         } catch {
           // Workspace persistence owns its notification-center error and retry.
@@ -1250,7 +1254,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
         }
       }
     },
-    [captureDaemonOperation, activateTab, renderer, workspace.ready, workspace.isClosing, workspace.viewRef, rememberSession],
+    [captureDaemonOperation, activateTab, renderer, workspace.ready, workspace.isClosing, workspace.viewRef, rememberSession, insertAfter],
   );
 
   const rememberPromotedSession = useCallback(
@@ -2653,6 +2657,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
               running_task_count={taskWorkspace.tasks.filter((task) => !!task.active_run).length}
               sessions={
                 <SessionSidebar
+                  ordering={sidebarOrder}
                   list_ref={session_list}
                   on_archives={() => dispatcher.execute(COMMAND_IDS.showArchives)}
                   targets={sidebarTargets}

@@ -15,7 +15,7 @@ use ctmux_client::{
 };
 use ctmux_proto::ErrorCode;
 use tauri::ipc::Channel;
-use tauri::{State, WebviewWindow};
+use tauri::{Manager as _, State, WebviewWindow};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -698,7 +698,14 @@ pub async fn detach_attachment(
 pub async fn close_attachment_window(
   window: WebviewWindow,
   state: State<'_, AppState>,
+  quit: Option<bool>,
 ) -> CommandResult<()> {
+  if quit == Some(true) && window.label() == "main" {
+    // The workspace has finished saving. The application exit handler
+    // drains every attachment before exiting, including pending opens.
+    window.app_handle().exit(0);
+    return Ok(());
+  }
   state.retire_attachment_window(window.label()).await;
   if let Err(error) = window.destroy() {
     state.reopen_after_close_failure(window.label());

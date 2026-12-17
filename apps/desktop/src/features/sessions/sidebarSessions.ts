@@ -24,7 +24,7 @@ interface SidebarSources {
   locale: Locale;
 }
 
-interface SidebarGroup {
+export interface SidebarGroup {
   target: ConnectionTarget;
   host?: WorkspaceHost;
   sessions: SessionSummary[];

@@ -2,6 +2,53 @@
   container: sessions / size;
 }
 
+.session-list .host-group[data-order-key] {
+  position: relative;
+}
+
+.host-group[data-order-key] > .host-group-header :is(.host-group-toggle, .host-group-label),
+.session-row[data-order-key] .session-select:not(:disabled, [aria-disabled="true"]) {
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: grab;
+}
+
+.session-list[data-dragging] [data-order-key] :is(.host-group-toggle, .host-group-label, .session-select) {
+  cursor: grabbing;
+}
+
+.session-list [data-dragging] {
+  opacity: 0.58;
+}
+
+.session-list [data-drop-placement]::after {
+  content: "";
+  position: absolute;
+  z-index: 3;
+  inset-inline: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent-strong);
+  pointer-events: none;
+}
+
+.session-list .session-row[data-drop-placement]::after { inset-inline-start: 24px; }
+.session-list [data-drop-placement="before"]::after { top: 0; }
+.session-list [data-drop-placement="after"]::after { bottom: 0; }
+
+@media (forced-colors: active) {
+  .session-list [data-drop-placement]::after { background: Highlight; }
+}
+
+.sidebar-order-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* Leave enough room for a complete row as well as its host or task heading. */
 @container sessions (min-height: 96px) {
   .session-list .host-group-header,

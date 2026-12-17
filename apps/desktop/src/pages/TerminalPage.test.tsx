@@ -51,6 +51,7 @@ const nativeEvents = vi.hoisted(() => ({
 }));
 const nativeWindow = vi.hoisted(() => ({
   onCloseRequested: vi.fn(),
+  listen: vi.fn(),
 }));
 const terminalSurface = vi.hoisted(() => ({
   on_input: null as ((data: Uint8Array) => void) | null,
@@ -265,6 +266,7 @@ beforeEach(() => {
   attachment.selectExisting.mockReset().mockImplementation((key: string) => attachment.session_keys.has(key));
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   nativeWindow.onCloseRequested.mockResolvedValue(() => {});
+  nativeWindow.listen.mockResolvedValue(() => {});
   api.closeAttachmentWindow.mockResolvedValue(undefined);
   api.restartTaskDaemon.mockResolvedValue(undefined);
   api.taskRequest.mockResolvedValue({ type: "task_list", tasks: [] });
@@ -393,6 +395,11 @@ function nativeCommand(commandId: string, count = 1) {
       listener!({ payload: commandId });
     }
   });
+}
+
+function localSidebarNames() {
+  const group = screen.getByRole("region", { name: "local sessions" });
+  return Array.from(group.querySelectorAll(".session-row .session-title strong"), (title) => title.textContent);
 }
 
 function newTabWorkspace() {
@@ -6271,6 +6278,7 @@ describe("workspace-backed terminal page", () => {
       target: { kind: "local" }, working_directory: null,
     }));
     expect(screen.getAllByRole("tab")[2]).toBe(tab);
+    expect(localSidebarNames()).toEqual(["first", "source", "created-shell", "last"]);
     await waitFor(() => expect(api.updateWorkspace).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       tabs: [...saved.document.tabs.slice(0, 2), { kind: "session", host_id: "local", session_id: created.session_id },
         ...saved.document.tabs.slice(2)],
@@ -6433,9 +6441,15 @@ describe("workspace-backed terminal page", () => {
     expect(api.createSession).not.toHaveBeenCalled();
   });
 
-  it.each(["shortcut", "button"])("opens the new tab after its source among task tabs and restores that order (%s)", async (trigger) => {
+  it.each(["shortcut", "button"])("opens the tab and sidebar row after their source and restores both orders (%s)", async (trigger) => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     const { saved } = newTabWorkspace();
+    const manual = trigger === "shortcut";
+    if (manual) window.localStorage.setItem("ctmux.desktop.sidebar_order", JSON.stringify({
+      local: ["last", "source", "first"],
+    }));
+    const expected_rows = manual ? ["last", "source", "created-shell", "first"]
+      : ["first", "source", "created-shell", "last"];
     const created = newSession();
     api.createSession.mockResolvedValue(created);
     let disk = saved;
@@ -6458,6 +6472,7 @@ describe("workspace-backed terminal page", () => {
       ...saved.document.tabs.slice(2),
     ];
     await waitFor(() => expect(disk.document.tabs).toEqual(expected_tabs));
+    expect(localSidebarNames()).toEqual(expected_rows);
     expect(api.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       target: { kind: "local" }, working_directory: "/source",
     }));
@@ -6474,6 +6489,7 @@ describe("workspace-backed terminal page", () => {
     api.loadWorkspace.mockResolvedValue(disk);
     render(<TerminalPage />);
     const restored = await screen.findByRole("tab", { name: "created-shell on local" });
+    expect(localSidebarNames()).toEqual(expected_rows);
     expect(restored.getAttribute("aria-description")).toContain("~/source");
     expect(screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual([
       "first on local", "source on local", "created-shell on local", "Saved task on Local", "last on local",
@@ -7509,6 +7525,7 @@ describe("workspace-backed terminal page", () => {
     }));
     const workspace: WorkspaceDocument = api.updateWorkspace.mock.lastCall![1];
     expect(workspace.sessions.filter((session) => session.session_id === created.session_id)).toHaveLength(1);
+    expect(localSidebarNames()).toEqual(["first", "source", "created-shell", "last"]);
     if (action === "switch during save") expect(workspace.pinned_tabs).toEqual([source, task]);
     expect(screen.getByRole("tab", { selected: true })).toBe(selected);
     expect(document.activeElement).toBe(selected);

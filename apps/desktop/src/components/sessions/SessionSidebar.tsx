@@ -2,6 +2,8 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import { useId, useMemo, useRef, useState, type Ref } from "react";
 import { TaskSessionRow } from "./TaskSessionRow";
 import { buildSidebarSessions, sidebarTaskKey } from "../../features/sessions/sidebarSessions";
+import { orderedSidebarGroups, type useSidebarOrder } from "../../features/sessions/sidebarOrder";
+import { useSidebarReorder } from "./useSidebarReorder";
 import { readCollapsedHosts, rememberHostDisclosure, withHostDisclosure } from "../../features/sessions/collapsedHosts";
 import { labelOffsets } from "../../features/tabs/sharedPrefixes";
 import { tabDirectoryLabels } from "../../features/tabs/tabDirectories";
@@ -36,6 +38,7 @@ import {
 const compact_key = "ctmux.desktop.compact_sessions";
 
 interface SessionSidebarProps {
+  ordering: Pick<ReturnType<typeof useSidebarOrder>, "order" | "move">;
   list_ref?: Ref<SessionListHandle>;
   targets: readonly ConnectionTarget[];
   hosts?: readonly WorkspaceHost[];
@@ -87,6 +90,7 @@ interface SessionSidebarProps {
 }
 
 export function SessionSidebar({
+  ordering: { order, move },
   list_ref,
   targets,
   hosts = [],
@@ -164,17 +168,19 @@ export function SessionSidebar({
       selected_key: selectedSessionKey,
     });
     // Compare host names across the list, session names within each host.
-    const host_names = sidebar.groups.map(({ target }) =>
+    const ordered = orderedSidebarGroups(sidebar.groups, order);
+    const host_names = ordered.map(({ target }) =>
       target.kind === "local" ? t("sidebar.local") : targetLabel(target, locale));
     const host_offsets = labelOffsets(host_names);
-    const groups = sidebar.groups.map((group, index) => ({
+    const groups = ordered.map((group, index) => ({
       ...group,
       host_name: host_names[index],
       host_offset: host_offsets.get(host_names[index]),
       offsets: labelOffsets(group.sessions.map(({ name }) => name)),
     }));
     return { ...sidebar, groups };
-  }, [targets, hosts, sessions, interactiveTasks, shellStates, query, locale, t, selectedSessionKey]);
+  }, [targets, hosts, sessions, interactiveTasks, shellStates, query, locale, t, selectedSessionKey, order]);
+  const reorder = useSidebarReorder(sessionGroups, move, filtering);
   const task_offsets = useMemo(() => labelOffsets(taskSessions.map(({ definition }) => definition.name)), [taskSessions]);
   const now_ms = useLastSeenClock(sessionGroups.some((group) => group.sessions.some((session) =>
     isObservationTime(session.last_seen_at_ms) && attachmentStates?.get(sessionKey(session))?.phase !== "attached",
@@ -214,6 +220,7 @@ export function SessionSidebar({
 
   return (
     <SessionListFrame
+      reorder={reorder}
       list_ref={list_ref}
       selected_key={selectedSessionKey}
       on_return_to_tab={on_return_to_tab}
@@ -277,8 +284,9 @@ export function SessionSidebar({
           })}
         </section>
       ) : null}
-      {sessionGroups.map(({ target, host, sessions: groupSessions, host_name, host_offset, offsets }) => {
+      {sessionGroups.map(({ target, host, sessions: groupSessions, host_name, host_offset, offsets }, index) => {
         const key = targetKey(target);
+        const host_order = reorder.row(key, index, sessionGroups.length);
         const host_id = target.kind === "local" ? "local" : target.host_id ?? key;
         const can_expand = groupSessions.length > 0;
         const expanded = can_expand && !collapsed.has(key);
@@ -296,10 +304,13 @@ export function SessionSidebar({
         return (
           <section
             className="session-group host-group"
+            {...host_order.attributes}
             key={key}
             aria-label={t("sidebar.host_sessions", { host: targetLabel(target, locale) })}
           >
             <HostHeader
+              moves={host_order.moves}
+              dragging={reorder.dragging}
               target={target}
               host_name={host_name}
               name_offset={host_offset}
@@ -330,11 +341,12 @@ export function SessionSidebar({
               {t("sidebar.host_failed", { detail: formatText(host_error.message), cached: String(groupSessions.length > 0) })}
             </InlineFeedback> : null}
             {can_expand && <div className="host-group-children" id={childrenId} hidden={!expanded}>
-              {groupSessions.map((session) => {
+              {groupSessions.map((session, row_index) => {
                 const identity = sessionKey(session);
                 return (
                   <SessionRow
                     key={identity}
+                    reorder={reorder.row(identity, row_index, groupSessions.length)}
                     session_key={identity}
                     name_offset={offsets.get(session.name)}
                     summary={summaries?.get(identity)}

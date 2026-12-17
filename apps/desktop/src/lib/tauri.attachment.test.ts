@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Channel } from "@tauri-apps/api/core";
 import type { AttachmentEvent, OpenAttachmentRequest, OpenAttachmentResponse } from "./types";
-import { openAttachment, resizeAttachmentDivider, resizeAttachmentPane, requestAttachmentCheckpoint, setAttachmentDeliveryMode, watchTaskLogs } from "./tauri";
+import { closeAttachmentWindow, openAttachment, resizeAttachmentDivider, resizeAttachmentPane, requestAttachmentCheckpoint, setAttachmentDeliveryMode, watchTaskLogs } from "./tauri";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async (load) => ({
@@ -41,6 +41,15 @@ afterEach(() => {
 });
 
 describe("attachment IPC cancellation", () => {
+  it("closes only the window unless the workspace explicitly approves Quit", async () => {
+    await closeAttachmentWindow();
+    await closeAttachmentWindow(true);
+    expect(ipc.invoke.mock.calls).toEqual([
+      ["close_attachment_window", { quit: false }],
+      ["close_attachment_window", { quit: true }],
+    ]);
+  });
+
   it("keeps the verified environment while retaining saved alias metadata", async () => {
     const target = { kind: "ssh" as const, destination: "alias", host_id: "saved-host", host_name: "My host", method_id: "ssh-method" };
     const remote_info = { remote_id: "verified-environment", agent_version: "0.1.0" };

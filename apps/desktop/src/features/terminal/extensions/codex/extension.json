@@ -13,6 +13,7 @@
   },
   "osc": [7501, { "code": 9, "exclude_prefix": "4;" }],
   "activation_osc": 7501,
+  "unread_on_failure": false,
   "title": true,
   "screen": { "region": "footer", "interval_ms": 150, "changes_only": true }
 }

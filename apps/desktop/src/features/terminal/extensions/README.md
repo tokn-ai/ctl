@@ -108,10 +108,11 @@ or Windows `.exe` and `.cmd` suffixes. For scripts, add entry point names to
   Return `"skip"` from `onOutput` to cancel a pending read, or `"now"` to inspect
   the live screen with these hints as soon as the worker replies. Deferred reads receive only the lines.
 - Set `screen.changes_only` to `true` if identical samples are interchangeable.
-  The host compares the sampled rows with the last ordinary sample for this
-  pane. Signals and transitions between replay and live output invalidate it.
-  Immediate reads always reach the worker. Leave this off for a time series
-  like htop, where repeated values advance the graph.
+  Immediate reads always reach the worker and become the new comparison
+  point, so an identical redraw preserves the result of a title change.
+  Switching between replay and live output forces a fresh sample.
+  Leave this off for a time series like htop, where repeated values advance
+  the graph.
 - Each pane has one indicator. Use `setMetric` for a trail of up to 16 percentage
   readings, `setRunning` for a spinner, `setProgress` for a fraction or an unknown
   total, and `setAttention` for a question, approval or other request. Across
@@ -120,25 +121,30 @@ or Windows `.exe` and `.cmd` suffixes. For scripts, add entry point names to
 - Choose `output` (default), `silent` or `completion` for unread dots. With
   `completion`, call `complete()` once per finished task. Replayed output never
   creates a dot. See [Cargo](./cargo/index.ts) for a completion example.
+- The host normally falls back to ordinary output alerts when a worker is
+  unavailable or a write overflows. Set `unread_on_failure` to `false` when
+  an alert would falsely signal completion, as it would for Codex.
 
 ## Limits and recovery
 
 - Each worker handles one request at a time for up to 64 panes. Idle workers
-  exit after their last pane closes. Other panes keep ordinary output alerts.
+  exit after their last pane closes. Extra panes use the fallback policy.
 - Screen reads are at least 100 ms apart for ordinary redraws. Each pane queues
   at most 32 writes while awaiting a reply. Consecutive redraws coalesce.
   Signals stay ordered, and replay stays separate from live writes. Queue
-  overflow falls back to regular alerts until the program changes or detaches.
+  overflow pauses that pane for five seconds. The next write after the pause
+  can resume tracking without waiting for the program to exit.
 - Up to 16 queued writes for one pane can share a worker request. Hooks still
   see individual writes in order. A screen request or release stops processing
   the batch. The host handles the result before forwarding any remaining writes.
 - Titles are capped at 256 code units. OSC payloads longer than 512 code units
   are ignored. Each write holds up to 32 messages per subscribed OSC number.
-  An overflowing write resets the affected indicator and uses ordinary alerts.
+  An overflowing write resets the affected indicator and uses the fallback policy.
 - The first request has a two-second deadline, including worker startup.
   Later requests have 500 ms. A timeout or worker crash clears that extension's
   state. New output can start a replacement. A second failure within one minute
-  disables that extension until the desktop window reloads.
+  pauses that extension for five seconds. Recovery waits for new output
+  without a polling timer.
 
 Keep hooks synchronous and read-only. Avoid retaining terminal content or
 performing I/O. Test matching, ambiguous output, replay and cleanup with the

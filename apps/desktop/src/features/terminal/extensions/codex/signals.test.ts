@@ -85,6 +85,14 @@ describe("Codex fallback activity", () => {
     expect(detect([], "Working")).toBe("working");
   });
 
+  it("recognizes a timer-only working status near the composer, without matching arbitrary durations", () => {
+    expect(detect(["• Working (10s)", composer, "? for shortcuts"])).toBe("working");
+    expect(detect(["Working (1h 02m 33s)", composer, "? for shortcuts"])).toBe("working");
+    expect(detect(["• Ran tests (10s)", composer, "? for shortcuts"])).toBe("idle");
+    expect(detect(["• Working (10s)", "Done", composer, "? for shortcuts"])).toBe("idle");
+    expect(detect(["I saw Working (10s)", composer, "? for shortcuts"])).toBe("idle");
+  });
+
   it("recognizes both blinking action titles even with a stale busy row", () => {
     expect(detect([], "Action Required")).toBe("other");
     expect(detect([active], "[ ! ] Action Required | project")).toBe("other");

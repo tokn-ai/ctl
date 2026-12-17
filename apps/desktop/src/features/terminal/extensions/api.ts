@@ -52,6 +52,8 @@ export interface ActivityManifest {
     launchers?: readonly string[];
   };
   readonly title?: boolean;
+  /** If false, a missing worker or dropped sample cannot produce a generic unread dot. */
+  readonly unread_on_failure?: boolean;
   /** Only this self-identifying OSC code can start a worker before a process match. */
   readonly activation_osc?: number;
   readonly osc?: readonly OscSubscription[];

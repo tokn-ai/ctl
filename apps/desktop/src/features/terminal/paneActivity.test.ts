@@ -114,10 +114,16 @@ describe("per-pane application activity", () => {
     expect(worker.requests[0]).toMatchObject({ kind: "screen", lines });
     worker.reply();
     expect(p.current()).toMatchObject({ kind: "running" });
-    // The same rows without the title can change the result.
+    // A plain redraw doesn't clear the last title.
     p.write(lines);
     vi.advanceTimersByTime(150);
+    expect(worker.requests).toHaveLength(0);
+    expect(p.current()).toMatchObject({ kind: "running" });
+    expect(p.dots()).toHaveLength(0);
+    p.write(lines, { title: "Ready" });
     worker.reply();
+    worker.reply();
+    expect(p.current()).toBeNull();
     expect(p.dots()).toHaveLength(1);
     p.write(lines, undefined, false);
     worker.reply();
@@ -208,6 +214,18 @@ describe("per-pane application activity", () => {
     build.write([], { osc: [[9, "4;1;55"]] });
     build.write([], codex("clear:id=startup/trust"));
     expect(build.current()).toMatchObject({ kind: "progress", percent: 55 });
+  });
+
+  it("keeps a signal-selected worker across a shell metadata refresh until the foreground changes", () => {
+    const p = pane(null);
+    p.write([], codex("working"));
+    p.tracker.syncShell({ ...p.shell, revision: "2", cwd: "/project" }, p.source);
+    p.write(["› Ask Codex", "? for shortcuts"]);
+    vi.advanceTimersByTime(150);
+    expect(p.current()).toMatchObject({ kind: "running" });
+    expect(p.dots()).toHaveLength(0);
+    p.tracker.syncShell({ ...p.shell, foreground_process_name: "vim" }, p.source);
+    expect(p.current()).toBeNull();
   });
 
   it.each(["working", "other"] as const)("lets an unanswered question override %s until a plain redraw removes it", (state) => {
@@ -646,7 +664,7 @@ describe("worker scheduling and recovery", () => {
     expect(p.dots()).toHaveLength(0);
   });
 
-  it("terminates a hung worker, restarts on demand, then disables just the failing extension", () => {
+  it("terminates a hung worker, restarts on demand, then pauses just the failing extension", () => {
     const { workers, pool } = delayedWorkers();
     const broken = pane("cargo", undefined, pool);
     const healthy = pane("htop", undefined, pool);
@@ -673,6 +691,34 @@ describe("worker scheduling and recovery", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("recovers the ring on the next active screen after repeated worker timeouts without a false dot", () => {
+    const { workers, pool } = delayedWorkers();
+    const p = pane("codex", undefined, pool);
+    const lines = [
+      "• Checking tests (3h 09m 26s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close",
+      "", "", "› Ask Codex to do anything", "", "GPT-6.3-Astra persistent · project", "← for agents · ? for shortcuts",
+    ];
+    for (let i = 0; i < 2; ++i) {
+      p.write(lines);
+      vi.advanceTimersByTime(2000);
+    }
+    p.write(lines);
+    expect(workers).toHaveLength(2);
+    expect(p.dots()).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(5000);
+    expect(workers).toHaveLength(2);
+    p.write(lines);
+    workers[2].reply();
+    expect(p.current()).toMatchObject({ kind: "running" });
+    expect(p.dots()).toHaveLength(0);
+    p.write(["› Ask Codex to do anything", "GPT-6.3-Astra persistent · project"]);
+    vi.advanceTimersByTime(150);
+    workers[2].reply();
+    expect(p.current()).toBeNull();
+    expect(p.dots()).toHaveLength(1);
+  });
+
   it("does not run hooks on the main thread if workers are unavailable", () => {
     const factory = vi.fn(() => { throw new Error("worker unavailable"); });
     const pool = new ActivityWorkerPool(factory);
@@ -683,6 +729,27 @@ describe("worker scheduling and recovery", () => {
     expect(factory).toHaveBeenCalledTimes(2);
     expect(p.current()).toBeNull();
     expect(p.dots()).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps a confirmed signal match through a worker crash until release", () => {
+    const { workers, pool } = delayedWorkers();
+    const p = pane(null, undefined, pool);
+    p.write([], codex("working"));
+    workers[0].reply();
+    workers[0].reply();
+    expect(p.current()).toMatchObject({ kind: "running" });
+    workers[0].worker.onerror?.(new Event("error") as ErrorEvent);
+    p.write(["• Reading (5s • esc to interrupt)"]);
+    expect(p.dots()).toHaveLength(0);
+    workers[1].reply();
+    expect(p.current()).toMatchObject({ kind: "running" });
+    p.write([], codex("clear"));
+    workers[1].reply();
+    workers[1].reply(); // close
+    expect(p.current()).toBeNull();
+    p.write(["ordinary shell output"]);
+    expect(p.dots()).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -704,14 +771,14 @@ describe("worker scheduling and recovery", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("bounds each signal and uses ordinary alerts for overflowing writes", () => {
+  it("bounds each signal without treating a Codex overflow as a completed turn", () => {
     const { workers, pool } = delayedWorkers();
     const p = pane("codex", undefined, pool);
     p.write([], { title: "x".repeat(300), osc: [[9, "a".repeat(513)]] });
     expect(workers[0].requests[0]).toMatchObject({ signals: { title: "x".repeat(256) } });
     expect(workers[0].requests[0]).not.toHaveProperty("signals.osc.0");
     p.write([], { osc: Array.from({ length: 33 }, () => [7501, "app=codex:state=working"]) });
-    expect(p.dots()).toHaveLength(1);
+    expect(p.dots()).toHaveLength(0);
     workers[0].reply();
     workers[0].reply();
     expect(workers[0].worker.terminate).toHaveBeenCalledOnce();
@@ -735,5 +802,10 @@ describe("worker scheduling and recovery", () => {
     expect(a.current()).toBeNull();
     expect(b.current()).toMatchObject({ percent: 50 });
     expect(shared.requests).toHaveLength(0);
+    vi.advanceTimersByTime(5000);
+    a.write([], { osc: [[9, "4;1;75"]] });
+    shared.reply();
+    expect(a.current()).toMatchObject({ percent: 75 });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

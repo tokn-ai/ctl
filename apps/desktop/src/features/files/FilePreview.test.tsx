@@ -4,10 +4,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FilePreviewRequest, PreviewSnapshot } from "../../lib/types";
 import { LocaleProvider } from "../i18n/LocaleContext";
 import { FilePreviewProvider, PreviewPanel, PreviewWindowPage, useFilePreview } from "./FilePreview";
+import type { HighlightRequest, HighlightResult } from "./highlight";
 
 const api = vi.hoisted(() => ({ openPreviewWindow: vi.fn(), closePreviewWindow: vi.fn(), openExternalUrl: vi.fn(), loadPreviewWindow: vi.fn(), loadFilePreview: vi.fn() }));
+const syntax = vi.hoisted(() => ({ terminate: vi.fn(), request: vi.fn() }));
 vi.mock("../../lib/tauri", () => ({ ...api, setNativeWindowTitle: vi.fn() }));
 vi.mock("./previewModel", () => ({ loadFilePreview: api.loadFilePreview }));
+vi.mock("./highlight.worker?worker&inline", async () => {
+  const { highlightCode } = await import("./highlight");
+  return { default: class {
+    onmessage?: (event: { data: HighlightResult }) => void;
+    postMessage(request: HighlightRequest) {
+      syntax.request(request);
+      queueMicrotask(() => this.onmessage?.({ data: highlightCode(request) }));
+    }
+    terminate() { syntax.terminate(); this.onmessage = undefined; }
+  } };
+});
 
 const snapshot: PreviewSnapshot = { target: { kind: "local" }, path: "/work/readme.md", title: "readme.md", line: null,
   column: null, content: "# Read me", kind: "markdown", scroll_top: 0, truncated: false };
@@ -141,6 +154,94 @@ describe("file preview", () => {
     await screen.findByRole("heading", { name: "Read me" });
     fireEvent.click(screen.getByRole("button", { name: "打开窗口" }));
     await waitFor(() => expect(api.openPreviewWindow).toHaveBeenCalledExactlyOnceWith(snapshot, "readme.md — 预览"));
+  });
+
+  it("scrolls to line 10 and highlights Rust using the visible filename, including for symlinks", async () => {
+    const content = "\n".repeat(9) + 'fn main() { println!("<script>"); }\n';
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return { top: this.matches("mark") ? 310 : 110 } as DOMRect;
+    });
+    const view = render(<PreviewPanel snapshot={{ ...snapshot, title: "main.rs", path: "/store/content",
+      kind: "text", content, line: 10 }} error={null} on_retry={() => {}} />);
+    const container = view.container.querySelector(".file-preview-content")!;
+    expect(screen.getByText("main.rs:10")).toBeTruthy();
+    expect(container.scrollTop).toBe(152);
+    expect(container.querySelector("mark")?.textContent).toBe(content.trim());
+    container.scrollTop = 80;
+    await waitFor(() => expect(container.querySelector("mark .hljs-keyword")?.textContent).toBe("fn"));
+    expect(container.querySelector("code")?.textContent).toBe(content);
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.scrollTop).toBe(80);
+  });
+
+  it("preserves multiline syntax, blank lines and CRLF around the marker", async () => {
+    const content = "/* start\r\n  body\r\n\r\nend */\r\n";
+    const preview = (line: number) => <PreviewPanel snapshot={{ ...snapshot, kind: "text", title: "test.ts",
+      content, line }} error={null} on_retry={() => {}} />;
+    const view = render(preview(2));
+    const code = view.container.querySelector("code")!;
+    await waitFor(() => expect(code.querySelector("mark .hljs-comment")?.textContent).toBe("  body"));
+    expect(code.textContent).toBe(content);
+    view.rerender(preview(3));
+    expect(code.querySelector("mark")?.textContent).toBe("");
+    expect(code.textContent).toBe(content);
+    view.rerender(preview(20));
+    expect(code.querySelector("mark")).toBeNull();
+    expect(code.textContent).toBe(content);
+  });
+
+  it("keeps a large file's line visible without sending it to the highlighter", () => {
+    const content = "a".repeat(300_000) + "\nconst value = 1;";
+    const view = render(<PreviewPanel snapshot={{ ...snapshot, kind: "text", title: "example.js",
+      content, line: 2 }} error={null} on_retry={() => {}} />);
+    expect(view.container.querySelector("mark")?.textContent).toBe("const value = 1;");
+    expect(view.container.querySelector("code")?.textContent).toBe(content);
+    expect(syntax.request).not.toHaveBeenCalled();
+  });
+
+  it("renders the addressed Markdown block and preserves the source toggle in a separate window", async () => {
+    const linked = { ...snapshot, content: "# Guide\n\n- First\n- **Second**\n  - Nested", line: 4 };
+    const promote = vi.fn();
+    const view = render(<PreviewPanel snapshot={linked} error={null} on_retry={() => {}} on_promote={promote} />);
+    expect(screen.getByRole("heading", { name: "Guide" })).toBeTruthy();
+    expect(view.container.querySelector("li.file-preview-target > strong")?.textContent).toBe("Second");
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    expect(view.container.querySelector("mark")?.textContent).toBe("- **Second**");
+    fireEvent.click(screen.getByRole("button", { name: "Open window" }));
+    await waitFor(() => expect(promote).toHaveBeenCalledExactlyOnceWith({ ...linked, kind: "text" }));
+    view.unmount();
+    const dedicated = render(<PreviewPanel dedicated snapshot={promote.mock.calls[0][0]} error={null} on_retry={() => {}} />);
+    expect(dedicated.container.querySelector("mark")?.textContent).toBe("- **Second**");
+    fireEvent.click(screen.getByRole("button", { name: "Rendered" }));
+    expect(screen.getByRole("heading", { name: "Guide" })).toBeTruthy();
+    expect(dedicated.container.querySelector("li.file-preview-target > strong")?.textContent).toBe("Second");
+  });
+
+  it("renders Markdown tables, tasks and highlighted fences while leaving unknown code as text", async () => {
+    const content = [
+      "|File|Language|", "|---|---|", "|main.rs|Rust|", "", "- [x] Ready", "",
+      "```rust", "fn main() {}", "```", "", "```unknown", "<img src=x>", "```",
+    ].join("\n");
+    const view = render(<PreviewPanel snapshot={{ ...snapshot, content }} error={null} on_retry={() => {}} />);
+    expect(screen.getByRole("cell", { name: "Rust" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { checked: true })).toHaveProperty("disabled", true);
+    await waitFor(() => expect(view.container.querySelector("pre code .hljs-keyword")?.textContent).toBe("fn"));
+    expect(screen.getByText("<img src=x>").tagName).toBe("CODE");
+    expect(view.container.querySelector("img")).toBeNull();
+    expect(syntax.request).toHaveBeenCalledTimes(2);
+    expect(syntax.terminate).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["src/main.rs#L10", "src/main.rs"],
+    ["src/main.rs:10", "src/main.rs"],
+    ["src/版本%201.rs#L10", "src/版本 1.rs"],
+  ])("opens %s relative to the current Markdown file", (link, path) => {
+    const open_file = vi.fn();
+    render(<PreviewPanel snapshot={{ ...snapshot, content: `[Source](${link})` }} error={null} on_retry={() => {}} on_open_file={open_file} />);
+    fireEvent.click(screen.getByRole("link", { name: "Source" }));
+    expect(open_file).toHaveBeenCalledExactlyOnceWith({ target: snapshot.target, cwd: "/work", path, line: 10, column: null });
+    expect(api.openExternalUrl).not.toHaveBeenCalled();
   });
 
   it("renders Markdown without running HTML or loading referenced images", async () => {

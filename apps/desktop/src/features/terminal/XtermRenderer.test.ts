@@ -275,6 +275,19 @@ describe("terminal links", () => {
     return on_file;
   }
 
+  it.each(["src/main.rs#L10", "src/main.rs:10"])("opens %s when clicking its wrapped line number", async (text) => {
+    const on_file = enableFileLinks();
+    await renderer.write(encoder.encode(`source: ${text}: error`), "1", "0");
+    const terminal = activeTerminal();
+    expect(linksAt(terminal, 2).map((link) => link.text)).toEqual([text]);
+    const mouse = terminalMouse(terminal);
+    mouse("mousemove", 2, 2);
+    mouse("mousedown", 2, 2, { metaKey: true, buttons: 1 });
+    mouse("mouseup", 2, 2, { metaKey: true });
+    expect(on_file).toHaveBeenCalledExactlyOnceWith({ path: "src/main.rs", line: 10, column: null });
+    expect(on_open_link).not.toHaveBeenCalled();
+  });
+
   it("detects wrapped file paths after wide characters and uses the shared modifier gesture", async () => {
     const on_file = enableFileLinks();
     await renderer.write(encoder.encode("界 (src/terminal/main.rs:12:3),"), "1", "0");
@@ -322,6 +335,11 @@ describe("terminal links", () => {
       name: "a printed break after a filename separator without padding",
       output: "src/terminal-\r\nselection.ts",
       path: "src/terminal-selection.ts", wraps: [false, false],
+    },
+    {
+      name: "a printed break in a filename with a line fragment",
+      output: "src/termi\r\n  nal.rs#L10:",
+      path: "src/terminal.rs#L10", wraps: [false, false],
     },
     {
       name: "a soft wrap padded on both sides",

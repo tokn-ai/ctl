@@ -724,18 +724,25 @@ platform/recovery operations, outside the configurable app command registry.
 ## Visual preview
 
 Cmd-click on macOS or Ctrl-click elsewhere opens terminal file paths in a
-floating, draggable, resizable preview. Paths may include `:line:column`, and
-OSC 8 `file://` links use the same gesture. Files are checked on the originating
-pane's host, with relative paths resolved against that pane's raw shell-reported
-working directory. You can click either part of a wrapped path. For example,
+floating, draggable, resizable preview. Both `src/main.rs#L10` and
+`src/main.rs:10` jump to line 10. Append a column as in `src/main.rs:10:4`
+or `src/main.rs#L10:4`. OSC 8 `file://` links use the same gesture.
+The preview checks files on the originating pane's host and resolves relative
+paths against the working directory reported by that pane's shell.
+You can click either part of a wrapped path. For example,
 when a tool prints `src/terminal/` and an indented `main.rs:12` on the next
 line, both fragments open `src/terminal/main.rs` at line 12. Recovery from
 printed line breaks is best effort. Missing, unreadable, and unsupported files
 show an inline error. Web links continue opening in the system browser.
 
-Previews support UTF-8 text/code, rendered Markdown with a source toggle, and
-raster images. Text is limited to the first 1 MiB with a visible notice; images
-must fit within 4 MiB. Markdown never executes embedded HTML or fetches images.
+Previews highlight source code by filename and Markdown code fences by language.
+Unknown languages and very large or densely tokenized files stay readable as
+plain text. Markdown opens rendered, including tables and task lists. A line
+link highlights the corresponding block. Choose **Source** to see the exact
+line and **Rendered** to switch back. Markdown never executes embedded HTML
+or fetches images. UTF-8 text is limited to the first 1 MiB with a visible
+notice. Raster images must fit within 4 MiB.
+
 The terminal remains usable beside the preview. Close or Escape cancels pending
 reads; opening another file cancels the previous request. **Open window** moves
 the loaded preview and its scroll position into a dedicated native window.

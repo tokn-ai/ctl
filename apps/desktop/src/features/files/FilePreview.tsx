@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
 import { Icon } from "../../components/ui/Icon";
 import { localizedErrorText } from "../../lib/errors";
 import { useLocale } from "../i18n/LocaleContext";
@@ -11,6 +10,9 @@ import type { FilePreviewRequest, PreviewSnapshot } from "../../lib/types";
 import { targetLabel } from "../targets/targets";
 import { useWindowTitle } from "../window/useWindowTitle";
 import { parseFileLink } from "./fileLinks";
+import { MarkdownPreview } from "./MarkdownPreview";
+import { PreviewCode } from "./PreviewCode";
+import { previewLanguage } from "./previewLanguage";
 import { loadFilePreview } from "./previewModel";
 import "./filePreview.css";
 
@@ -121,9 +123,8 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   const previews = useFilePreview();
   const panel = useRef<HTMLElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  const selected_line = useRef<HTMLElement>(null);
   const restored_image = useRef<PreviewSnapshot | null>(null);
-  const [source, setSource] = useState(false);
+  const [mode, setMode] = useState<"text" | "markdown" | null>(null);
   const [promoting, setPromoting] = useState(false);
   const [action_error, setActionError] = useState<DisplayText | null>(null);
   const [image_failed, setImageFailed] = useState(false);
@@ -132,6 +133,9 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   const target = snapshot?.target ?? request?.target;
   const path = snapshot?.path ?? request?.path ?? "";
   const title = snapshot?.title ?? (path.split(/[/\\]/).pop() || t("files.preview_title"));
+  const language = previewLanguage(title);
+  const markdown = snapshot?.kind === "markdown" || snapshot?.kind === "text" && language === "markdown";
+  const rendered = (mode ?? snapshot?.kind) === "markdown";
   const location = snapshot?.line ? `:${snapshot.line}${snapshot.column ? `:${snapshot.column}` : ""}` : "";
   useLayoutEffect(() => {
     const content = scroll.current;
@@ -159,16 +163,25 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
     };
   }, [dedicated]);
   useEffect(() => {
-    setSource(false);
+    setMode(null);
     setActionError(null);
     setImageFailed(false);
+  }, [snapshot]);
+  useLayoutEffect(() => {
     const container = scroll.current;
-    if (container && snapshot) {
-      container.scrollTop = dedicated ? snapshot.scroll_top
-        : snapshot.scroll_top || Math.max(0, (selected_line.current?.offsetTop ?? 0) - container.offsetTop - 48);
+    if (!container || !snapshot) return;
+    if (dedicated && !mode) {
+      container.scrollTop = snapshot.scroll_top;
+      return;
     }
-  }, [snapshot, dedicated]);
-  const openLink = (href: string) => {
+    const selected = container.querySelector<HTMLElement>(".file-preview-target");
+    if (selected) {
+      const top = selected.getBoundingClientRect().top - container.getBoundingClientRect().top;
+      container.scrollTop = Math.max(0, container.scrollTop + top - 48);
+    }
+  }, [snapshot, dedicated, mode]);
+  const openFile = on_open_file ?? previews?.open;
+  const openLink = useCallback((href: string) => {
     if (href.startsWith("#")) {
       try { scroll.current?.querySelector(`[id="${CSS.escape(decodeURIComponent(href.slice(1)))}"]`)?.scrollIntoView(); } catch { /* Invalid fragment. */ }
       return;
@@ -177,24 +190,21 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
       void openExternalUrl(href).catch((failure) => setActionError(localizedErrorText(failure)));
       return;
     }
-    const file = parseFileLink(href);
+    const file = parseFileLink(href, "markdown");
     if (!file || !snapshot) return;
     const separator = snapshot.path.includes("\\") ? "\\" : "/";
     const cwd = snapshot.path.slice(0, snapshot.path.lastIndexOf(separator)) || separator;
-    (on_open_file ?? previews?.open)?.({ ...file, cwd, target: snapshot.target });
-  };
+    openFile?.({ ...file, cwd, target: snapshot.target });
+  }, [openFile, snapshot]);
   const promote = async () => {
     if (!snapshot || !on_promote || promoting) return;
     setPromoting(true);
     setActionError(null);
     try {
-      await on_promote({ ...snapshot, kind: source ? "text" : snapshot.kind, scroll_top: scroll.current?.scrollTop ?? 0 });
+      await on_promote({ ...snapshot, kind: mode ?? snapshot.kind, scroll_top: scroll.current?.scrollTop ?? 0 });
     } catch (failure) { setActionError(localizedErrorText(failure)); }
     finally { setPromoting(false); }
   };
-  const text = snapshot?.content ?? "";
-  const line_start = snapshot?.line ? nthLineOffset(text, snapshot.line) : -1;
-  const line_end = line_start < 0 ? -1 : text.indexOf("\n", line_start);
   return <section ref={panel} role={dedicated ? "region" : "dialog"} aria-modal={dedicated ? undefined : false} data-local-shortcuts
     aria-label={t("files.preview_title")} className={`file-preview ${dedicated ? "file-preview-dedicated" : "file-preview-floating"}`}
     style={position && !dedicated ? { left: position.left, top: position.top, right: "auto" } : undefined}
@@ -214,7 +224,7 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
         top: Math.max(0, Math.min(window.innerHeight - 48, drag.current.top + event.clientY - drag.current.y)) });
     }} onPointerUp={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}>
       <div className="file-preview-heading"><strong>{title}{location}</strong><span title={path}>{target && (target.kind === "local" ? t("files.local_host") : targetLabel(target))}{path && ` · ${path}`}</span></div>
-      {snapshot?.kind === "markdown" && <button type="button" aria-pressed={source} onClick={() => setSource((value) => !value)}>{source ? t("files.rendered") : t("files.source")}</button>}
+      {markdown && <button type="button" aria-pressed={!rendered} onClick={() => setMode(rendered ? "text" : "markdown")}>{rendered ? t("files.source") : t("files.rendered")}</button>}
       {on_promote && <button type="button" disabled={!snapshot || promoting} onClick={() => void promote()} title={t("files.open_window_tooltip")}><Icon name="monitor" />{promoting ? t("files.opening") : t("files.open_window")}</button>}
       {on_close && <button type="button" disabled={promoting} onClick={on_close} aria-label={t("files.close")}><Icon name="close" /></button>}
     </header>
@@ -230,27 +240,9 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
             if (scroll.current) scroll.current.scrollTop = snapshot.scroll_top;
           }
         }} /></div>
-        : snapshot.kind === "markdown" && !source ? <article className="file-preview-markdown"><ReactMarkdown skipHtml
-          urlTransform={(url) => url.startsWith("#") || validWebUrl(url) || parseFileLink(url) ? url : ""}
-          components={{ a: ({ href, children }) => {
-            const local_file = !!href && !href.startsWith("#") && !validWebUrl(href);
-            return <a href={local_file ? "#" : href || undefined}
-              onClick={(event) => { event.preventDefault(); if (href) openLink(href); }}
-              onAuxClick={(event) => { if (local_file) event.preventDefault(); }}>{children}</a>;
-          },
-            img: ({ alt }) => <span className="file-preview-image-label">{t("files.image_label", { alt: alt ?? "" })}</span> }}>{snapshot.content}</ReactMarkdown></article>
-        : <pre className="file-preview-code"><code>{line_start < 0 ? text : <>{text.slice(0, line_start)}<mark ref={selected_line}>{text.slice(line_start, line_end < 0 ? text.length : line_end) || " "}</mark>{line_end < 0 ? "" : text.slice(line_end)}</>}</code></pre>}
+        : rendered ? <MarkdownPreview text={snapshot.content} line={snapshot.line} on_link={openLink} />
+        : <pre className="file-preview-code"><PreviewCode text={snapshot.content} language={language} line={snapshot.line} /></pre>}
       {snapshot && snapshot.kind !== "image" && !snapshot.content && <p className="file-preview-empty">{t("files.empty")}</p>}
     </div>
   </section>;
-}
-
-function nthLineOffset(text: string, line: number): number {
-  let offset = 0;
-  for (let current = 1; current < line; current += 1) {
-    const next = text.indexOf("\n", offset);
-    if (next < 0) return -1;
-    offset = next + 1;
-  }
-  return offset;
 }

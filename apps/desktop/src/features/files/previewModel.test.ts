@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FilePreviewRequest, FileResponse } from "../../lib/types";
+import { parseFileLink } from "./fileLinks";
 import { IMAGE_PREVIEW_LIMIT, loadFilePreview, TEXT_PREVIEW_LIMIT } from "./previewModel";
 
 const api = vi.hoisted(() => ({ fileRequest: vi.fn() }));
 vi.mock("../../lib/tauri", () => api);
 
 const request: FilePreviewRequest = { target: { kind: "ssh", destination: "test-host" }, cwd: "/work/project", path: "readme.md", line: null, column: null };
-const metadata = (name = "readme.md", size = 8): FileResponse => ({ kind: "metadata", path: `/work/project/${name}`,
-  entry: { name, path: `/work/project/${name}`, entry_type: "file", size, is_symlink: false } });
+const metadata = (name = "readme.md", size = 8, path = `/work/project/${name}`): FileResponse => ({ kind: "metadata", path,
+  entry: { name, path, entry_type: "file", size, is_symlink: false } });
 const file = (content: string, eof = true): FileResponse => ({ kind: "file", path: "/work/project/readme.md",
   data_base64: btoa(content), offset: 0, total_size: content.length, eof });
 
@@ -26,10 +27,22 @@ describe("file preview loading", () => {
     expect(result.snapshot).toMatchObject({ target: request.target, kind: "markdown", content: "# Hello", truncated: false });
   });
 
-  it("uses source view when a diagnostic names a line", async () => {
+  it.each(["src/main.rs#L10", "src/main.rs:10"])("reads the file without the location in %s", async (link) => {
+    const source = "\n".repeat(9) + "fn main() {}";
+    const path = "/work/project/src/main.rs";
+    api.fileRequest.mockResolvedValueOnce(metadata("main.rs", source.length, path)).mockResolvedValueOnce({ ...file(source), path });
+    const { snapshot } = await loadFilePreview({ ...request, ...parseFileLink(link)! }, new AbortController().signal);
+    expect(api.fileRequest.mock.calls[0][0]).toMatchObject({
+      target: request.target, operation: { kind: "metadata", path: "src/main.rs", cwd: request.cwd },
+    });
+    expect(api.fileRequest.mock.calls[1][0].operation).toMatchObject({ kind: "read_file", path });
+    expect(snapshot).toMatchObject({ kind: "text", title: "main.rs", content: source, line: 10, column: null });
+  });
+
+  it("preserves the requested location while rendering Markdown", async () => {
     api.fileRequest.mockResolvedValueOnce(metadata()).mockResolvedValueOnce(file("# Hello"));
     const { snapshot } = await loadFilePreview({ ...request, line: 4, column: 2 }, new AbortController().signal);
-    expect(snapshot).toMatchObject({ kind: "text", line: 4, column: 2 });
+    expect(snapshot).toMatchObject({ kind: "markdown", line: 4, column: 2 });
   });
 
   it.each([

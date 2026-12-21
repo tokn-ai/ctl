@@ -1,6 +1,7 @@
-//! Open validated web links and local HTML files with the system's default browser.
+//! Open validated web links and HTML files with the system's default browser.
 
 pub(crate) mod local_html;
+pub(crate) mod ssh_html;
 
 use std::future::Future;
 use std::process::Stdio;

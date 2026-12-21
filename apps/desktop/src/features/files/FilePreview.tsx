@@ -1,15 +1,15 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Icon } from "../../components/ui/Icon";
 import { localizedErrorText } from "../../lib/errors";
 import { useLocale } from "../i18n/LocaleContext";
 import { message, type DisplayText } from "../i18n/messages";
 import { validWebUrl } from "../../lib/links";
-import { closePreviewWindow, loadPreviewWindow, openExternalUrl, openLocalHtml, openPreviewWindow } from "../../lib/tauri";
+import { closePreviewWindow, loadPreviewWindow, openExternalUrl, openLocalHtml, openPreviewWindow, openSshHtml } from "../../lib/tauri";
 import type { FilePreviewRequest, PreviewSnapshot } from "../../lib/types";
 import { targetLabel } from "../targets/targets";
 import { useWindowTitle } from "../window/useWindowTitle";
-import { decodeMarkdownAnchor, isHtmlPage, parseFileLink } from "./fileLinks";
+import { decodeMarkdownAnchor, isHtmlFile, isHtmlPage, parseFileLink } from "./fileLinks";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { SourcePreview } from "./PreviewCode";
 import { previewLanguage } from "./previewLanguage";
@@ -131,6 +131,8 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   const [jump, setJump] = useState<{ anchor: string } | null>(null);
   const [heading_line, setHeadingLine] = useState<number | null>(null);
   const [promoting, setPromoting] = useState(false);
+  const [opening_browser, setOpeningBrowser] = useState(false);
+  const browser_notice_id = useId();
   const [action_error, setActionError] = useState<DisplayText | null>(null);
   const link_generation = useRef(0);
   const [image_failed, setImageFailed] = useState(false);
@@ -140,6 +142,8 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   const path = snapshot?.path ?? request?.path ?? "";
   const title = snapshot?.title ?? (path.split(/[/\\]/).pop() || t("files.preview_title"));
   const language = previewLanguage(title);
+  const ssh_html_target = !error && snapshot?.kind === "text" && snapshot.target.kind === "ssh"
+    && isHtmlFile(snapshot.title) && isHtmlFile(snapshot.path) ? snapshot.target : null;
   const markdown = snapshot?.kind === "markdown" || snapshot?.kind === "text" && language === "markdown";
   const rendered = (mode ?? snapshot?.kind) === "markdown";
   const anchor = jump?.anchor ?? request?.anchor;
@@ -174,6 +178,7 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
     link_generation.current++;
     setMode(null);
     setJump(null);
+    setOpeningBrowser(false);
     setActionError(null);
     setImageFailed(false);
   }, [snapshot]);
@@ -227,8 +232,21 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
       if (generation === link_generation.current) setActionError(localizedErrorText(failure));
     }
   }, [openFile, snapshot]);
+  const openInBrowser = async () => {
+    if (!ssh_html_target || !snapshot || opening_browser || promoting) return;
+    const generation = ++link_generation.current;
+    setOpeningBrowser(true);
+    setActionError(null);
+    try {
+      await openSshHtml(ssh_html_target, snapshot);
+    } catch (failure) {
+      if (generation === link_generation.current) setActionError(localizedErrorText(failure));
+    } finally {
+      if (generation === link_generation.current) setOpeningBrowser(false);
+    }
+  };
   const promote = async () => {
-    if (!snapshot || !on_promote || promoting) return;
+    if (!snapshot || !on_promote || promoting || opening_browser) return;
     setPromoting(true);
     setActionError(null);
     try {
@@ -257,9 +275,15 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
     }} onPointerUp={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}>
       <div className="file-preview-heading"><strong>{title}{location}</strong><span title={path}>{target && (target.kind === "local" ? t("files.local_host") : targetLabel(target))}{path && ` · ${path}`}</span></div>
       {markdown && <button type="button" aria-pressed={!rendered} onClick={() => setMode(rendered ? "text" : "markdown")}>{rendered ? t("files.source") : t("files.rendered")}</button>}
-      {on_promote && <button type="button" disabled={!snapshot || promoting} onClick={() => void promote()} title={t("files.open_window_tooltip")}><Icon name="monitor" />{promoting ? t("files.opening") : t("files.open_window")}</button>}
+      {on_promote && <button type="button" disabled={!snapshot || promoting || opening_browser} onClick={() => void promote()} title={t("files.open_window_tooltip")}><Icon name="monitor" />{promoting ? t("files.opening") : t("files.open_window")}</button>}
       {on_close && <button type="button" disabled={promoting} onClick={on_close} aria-label={t("files.close")}><Icon name="close" /></button>}
     </header>
+    {ssh_html_target && <div className="file-preview-browser">
+      <span id={browser_notice_id}>{t("files.ssh_html_notice")}{snapshot?.truncated && <> {t("files.ssh_html_full_file")}</>}</span>
+      <button type="button" aria-describedby={browser_notice_id} disabled={opening_browser || promoting} onClick={() => void openInBrowser()}>
+        {opening_browser ? t("files.opening") : t("files.open_in_browser")}
+      </button>
+    </div>}
     {(action_error || truncated || snapshot?.truncated) && <div className="file-preview-notice" role={action_error ? "alert" : "status"}>{action_error ? formatText(action_error) : t("files.truncated")}</div>}
     <div className="file-preview-content" ref={scroll} tabIndex={0}>
       {error ? <div className="file-preview-message" role="alert"><strong>{t("files.failed")}</strong><p>{formatText(error)}</p><button type="button" onClick={on_retry}>{t("files.retry")}</button></div>

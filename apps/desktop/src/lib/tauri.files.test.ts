@@ -19,6 +19,18 @@ describe("file request bridge", () => {
     expect(api.invoke).toHaveBeenCalledExactlyOnceWith("open_local_html", file);
   });
 
+  it("binds the browser action to the resolved SSH file and visible source", async () => {
+    api.invoke.mockResolvedValueOnce(undefined);
+    const { openSshHtml } = await import("./tauri");
+    const target = { kind: "ssh", destination: "test-host" } as const;
+    const path = "/work/report #1.htm";
+    const snapshot = { path, content: "<p>Report</p>", truncated: false };
+    await openSshHtml(target, snapshot);
+    expect(api.invoke).toHaveBeenCalledExactlyOnceWith("open_ssh_html", { target, path, source: snapshot.content, truncated: false });
+    await expect(openSshHtml({ ...target, unavailable: "Disconnected" }, snapshot)).rejects.toThrow("Disconnected");
+    expect(api.invoke).toHaveBeenCalledOnce();
+  });
+
   it("shares the current document token while each request keeps an independent identity", async () => {
     api.invoke.mockImplementation(async (command: string) => command === "file_document" ? "document-token" : { kind: "metadata", path: "/work/file", entry: null });
     const { fileRequest } = await import("./tauri");

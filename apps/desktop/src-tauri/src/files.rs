@@ -205,7 +205,10 @@ pub fn cancel_file_request(
   state.cancel(window.label(), &request.document_id, &request.request_id);
 }
 
-async fn execute(target: ConnectionTargetDto, operation: Request) -> CommandResult<Response> {
+pub(crate) async fn execute(
+  target: ConnectionTargetDto,
+  operation: Request,
+) -> CommandResult<Response> {
   if target.is_local() {
     return ctl_files::execute(operation)
       .await

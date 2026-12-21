@@ -9,6 +9,9 @@
 .file-preview button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 5px 7px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-3); cursor: pointer; white-space: nowrap; }
 .file-preview button:disabled { opacity: .5; cursor: default; }
 .file-preview button:focus-visible, .file-preview-content:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: -2px; }
+.file-preview-floating:has(.file-preview-browser) { min-height: min(240px, calc(100vh - 16px)); }
+.file-preview-browser { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.file-preview-browser span { color: var(--muted); font-size: 12px; line-height: 1.4; }
 .file-preview-content { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; user-select: text; }
 .file-preview-notice { flex: none; padding: 8px 14px; border-bottom: 1px solid var(--border); color: var(--warning); font-size: 12px; }
 .file-preview-message { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 180px; padding: 24px; text-align: center; color: var(--muted); }

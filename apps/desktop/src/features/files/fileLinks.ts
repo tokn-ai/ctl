@@ -3,11 +3,14 @@ import { previewLanguage } from "./previewLanguage";
 
 const named_file = /^(?:README|LICENSE|COPYING|NOTICE|Makefile|Dockerfile|Containerfile|Gemfile|Justfile)$/i;
 const trailing_punctuation = /[.,;!:]+$/;
-const html_filename = /\.html?$/i;
 const token_delimiter = /[\s<>"'`|()[\]{}]+/;
 
+export function isHtmlFile(path: string): boolean {
+  return /\.html?$/i.test(path);
+}
+
 export function isHtmlPage(file: FileLink): boolean {
-  return !file.source_only && file.line === null && file.column === null && html_filename.test(file.path);
+  return !file.source_only && file.line === null && file.column === null && isHtmlFile(file.path);
 }
 
 function positive(value: string | undefined): number | null {
@@ -129,7 +132,7 @@ export function detectFileLinks(text: string): DetectedFileLink[] {
     const token = (quoted ?? match[0]).replace(trailing_punctuation, "");
     if (!token || /^(?:https?:\/\/|[\w.+-]+@)/i.test(token)) continue;
     const file = parseFileLink(token);
-    if (!file || !(file.anchor || /[/\\]/.test(file.path) || /(?:^|\.)[\w-]+\.[\w-]+$/.test(file.path) || /^\.[\w-]+$/.test(file.path) || named_file.test(file.path) || html_filename.test(file.path))) continue;
+    if (!file || !(file.anchor || /[/\\]/.test(file.path) || /(?:^|\.)[\w-]+\.[\w-]+$/.test(file.path) || /^\.[\w-]+$/.test(file.path) || named_file.test(file.path) || isHtmlFile(file.path))) continue;
     const start = match.index! + (quoted === undefined ? 0 : 1);
     found.push({ text: token, start, end: start + token.length, file });
     if (found.length === 32) break;

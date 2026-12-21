@@ -9,7 +9,7 @@ import type { HighlightRequest, HighlightResult } from "./highlight";
 
 const api = vi.hoisted(() => ({
   openPreviewWindow: vi.fn(), closePreviewWindow: vi.fn(), openExternalUrl: vi.fn(),
-  openLocalHtml: vi.fn(), loadPreviewWindow: vi.fn(), loadFilePreview: vi.fn(),
+  openLocalHtml: vi.fn(), openSshHtml: vi.fn(), loadPreviewWindow: vi.fn(), loadFilePreview: vi.fn(),
 }));
 const syntax = vi.hoisted(() => ({ terminate: vi.fn(), request: vi.fn() }));
 vi.mock("../../lib/tauri", () => ({ ...api, setNativeWindowTitle: vi.fn() }));
@@ -56,6 +56,8 @@ describe("file preview", () => {
     ["report.htm:2:4", "local"],
     ["file://other-host/work/report.html", "local"],
     ["report.html", "ssh"],
+    ["report.htm#L2", "ssh"],
+    ["file://other-host/work/report.html", "ssh"],
   ])("shows only numbered source for %s on %s", async (link, host) => {
     const first: FilePreviewRequest = { ...request, ...parseFileLink(link)!,
       target: host === "ssh" ? { kind: "ssh", destination: "test-host" } : request.target };
@@ -71,7 +73,66 @@ describe("file preview", () => {
     if (first.line) expect(view.container.querySelector("mark")?.textContent).toBe(content.split("\n")[1]);
     expect(view.container.querySelector("iframe,object,embed,script,img,link")).toBeNull();
     expect(api.openLocalHtml).not.toHaveBeenCalled();
+    expect(api.openSshHtml).not.toHaveBeenCalled();
+    expect(!!screen.queryByRole("button", { name: "Open in browser" })).toBe(host === "ssh");
     expect(api.openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it("opens SSH HTML only on request and keeps the selected source line through errors and retries", async () => {
+    const target = { kind: "ssh", destination: "test-host" } as const;
+    const first = { ...request, ...parseFileLink("report.htm:2:4")!, target };
+    const path = "/work/build/report.HTML";
+    const source = { ...snapshot, target, path, title: "report.htm", kind: "text", line: 2, column: 4,
+      content: '<!doctype html>\n<script src="app.js"></script>' };
+    api.loadFilePreview.mockResolvedValueOnce({ snapshot: source, truncated: false });
+    let reject!: (error: Error) => void;
+    api.openSshHtml.mockReturnValueOnce(new Promise<void>((_, fail) => { reject = fail; })).mockResolvedValueOnce(undefined);
+    const view = render(<FilePreviewProvider><Actions first={first} /></FilePreviewProvider>);
+    fireEvent.click(screen.getByText("First"));
+    const button = await screen.findByRole("button", { name: "Open in browser", description: /run scripts and load web assets from this SSH folder/i });
+    expect(api.openSshHtml).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(button).toHaveProperty("disabled", true);
+    expect(button.textContent).toBe("Opening…");
+    fireEvent.click(button);
+    expect(api.openSshHtml).toHaveBeenCalledExactlyOnceWith(target, source);
+    await act(async () => reject(new Error("Browser unavailable")));
+    expect(screen.getByRole("alert").textContent).toBe("Browser unavailable");
+    expect(button).toHaveProperty("disabled", false);
+    await act(async () => { fireEvent.click(button); });
+    expect(api.openSshHtml).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(view.container.querySelector("mark")?.textContent).toBe('<script src="app.js"></script>');
+    expect(view.container.querySelector("script,iframe,a")).toBeNull();
+    expect(api.openLocalHtml).not.toHaveBeenCalled();
+    expect(api.openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it("offers the same explicit SSH browser action in a dedicated window", async () => {
+    localStorage.setItem("ctmux.desktop.language", "zh-Hans");
+    const target = { kind: "ssh", destination: "test-host" };
+    const path = "/work/report.htm";
+    const source = { ...snapshot, target, path, title: "report.htm", kind: "text", content: "<p>Report</p>", truncated: true };
+    api.loadPreviewWindow.mockResolvedValueOnce(source);
+    api.openSshHtml.mockResolvedValueOnce(undefined);
+    render(<LocaleProvider><PreviewWindowPage /></LocaleProvider>);
+    const button = await screen.findByRole("button", { name: "在浏览器中打开", description: /运行脚本/ });
+    expect(api.openSshHtml).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(button); });
+    expect(api.openSshHtml).toHaveBeenCalledExactlyOnceWith(target, source);
+    expect(screen.getByText(/完整文件/)).toBeTruthy();
+    expect(api.loadFilePreview).not.toHaveBeenCalled();
+    expect(api.closePreviewWindow).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["report.html", "/work/report.txt"],
+    ["report.txt", "/work/report.html"],
+    ["report.xhtml", "/work/report.xhtml"],
+  ])("requires HTML extensions on both SSH file name %s and resolved path %s", (title, path) => {
+    render(<PreviewPanel snapshot={{ ...snapshot, target: { kind: "ssh", destination: "test-host" },
+      kind: "text", path, title }} error={null} on_retry={() => {}} />);
+    expect(screen.queryByRole("button", { name: "Open in browser" })).toBeNull();
   });
 
   it("keeps a dedicated Markdown preview open when launching relative HTML and reports failures inline", async () => {

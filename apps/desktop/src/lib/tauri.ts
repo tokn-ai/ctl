@@ -17,6 +17,7 @@ import type {
   CreateSessionRequest,
   ConnectionTarget,
   FilePreviewRequest,
+  PreviewSnapshot,
   ComponentUpdateRequest,
   ComponentUpdateProgress,
   ComponentUpdateHostResult,
@@ -100,6 +101,14 @@ export function openLocalHtml({ target, path, cwd }: FilePreviewRequest): Promis
   return invoke("open_local_html", { target, path, cwd });
 }
 
+export function openSshHtml(
+  target: SshConnectionTarget,
+  { path, content, truncated }: Pick<PreviewSnapshot, "path" | "content" | "truncated">,
+): Promise<void> {
+  if (target.unavailable) return Promise.reject(new Error(target.unavailable));
+  return invoke("open_ssh_html", { target, path, source: content, truncated });
+}
+
 let file_document: Promise<string> | null = null;
 
 function fileDocument(): Promise<string> {
@@ -125,11 +134,11 @@ export async function fileRequest(
   }
 }
 
-export function openPreviewWindow(snapshot: import("./types").PreviewSnapshot, window_title?: string): Promise<string> {
+export function openPreviewWindow(snapshot: PreviewSnapshot, window_title?: string): Promise<string> {
   return invoke("open_preview_window", { request: { snapshot, window_title } });
 }
 
-export function loadPreviewWindow(): Promise<import("./types").PreviewSnapshot> {
+export function loadPreviewWindow(): Promise<PreviewSnapshot> {
   return invoke("load_preview_window");
 }
 

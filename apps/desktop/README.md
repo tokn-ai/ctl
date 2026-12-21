@@ -742,9 +742,23 @@ show an inline error. Web links continue opening in the system browser.
 Local `.html` and `.htm` links in terminals and Markdown open directly in the
 default browser. Only open pages you trust. The browser can run JavaScript
 and load resources relative to the resolved file. To inspect the source in
-ctmux, use a line link such as `index.html#L1` or `index.html:10`. HTML from
-SSH sessions and file URLs naming another host always opens as source.
-ctmux never embeds the page or loads its scripts, styles, or images.
+ctmux, use a line link such as `index.html#L1` or `index.html:10`. File URLs
+naming another host also open as source.
+
+SSH HTML opens as source first. In either preview window, choose **Open in
+browser** to run a trusted page in your default browser. ctmux checks that
+the visible source still matches the remote file. The browser opens the full
+page, even when the source preview shows only the first 1 MiB. Neither ctmux
+window renders the page or runs its scripts.
+
+Each browser launch gets a private loopback URL for up to 10 minutes or 128
+connections. Reopen the page from ctmux when the URL expires. The browser
+can load relative scripts, styles, fonts, images and media from the page's
+directory and its subdirectories through the read-only SSH file service.
+The page and each asset must fit within 4 MiB. Hidden paths, symlinked assets
+and paths outside the directory are excluded. Pages at the filesystem root or
+under a hidden directory have no relative assets. Pages that need external
+resources, browser storage, workers or network requests may not work.
 
 Source previews show line numbers beside the code. The numbers stay visible
 when scrolling horizontally and stay out of copied text. Previews highlight

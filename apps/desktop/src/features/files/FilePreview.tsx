@@ -11,7 +11,7 @@ import { targetLabel } from "../targets/targets";
 import { useWindowTitle } from "../window/useWindowTitle";
 import { parseFileLink } from "./fileLinks";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { PreviewCode } from "./PreviewCode";
+import { SourcePreview } from "./PreviewCode";
 import { previewLanguage } from "./previewLanguage";
 import { loadFilePreview } from "./previewModel";
 import "./filePreview.css";
@@ -241,7 +241,7 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
           }
         }} /></div>
         : rendered ? <MarkdownPreview text={snapshot.content} line={snapshot.line} on_link={openLink} />
-        : <pre className="file-preview-code"><PreviewCode text={snapshot.content} language={language} line={snapshot.line} /></pre>}
+        : <SourcePreview text={snapshot.content} language={language} line={snapshot.line} />}
       {snapshot && snapshot.kind !== "image" && !snapshot.content && <p className="file-preview-empty">{t("files.empty")}</p>}
     </div>
   </section>;

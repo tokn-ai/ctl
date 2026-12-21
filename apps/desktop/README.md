@@ -735,7 +735,9 @@ line, both fragments open `src/terminal/main.rs` at line 12. Recovery from
 printed line breaks is best effort. Missing, unreadable, and unsupported files
 show an inline error. Web links continue opening in the system browser.
 
-Previews highlight source code by filename and Markdown code fences by language.
+Source previews show line numbers beside the code. The numbers stay visible
+when scrolling horizontally and stay out of copied text. Previews highlight
+source code by filename and Markdown code fences by language.
 Unknown languages and very large or densely tokenized files stay readable as
 plain text. Markdown opens rendered, including tables and task lists. A line
 link highlights the corresponding block. Choose **Source** to see the exact

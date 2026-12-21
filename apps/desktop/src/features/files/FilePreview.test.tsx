@@ -166,6 +166,10 @@ describe("file preview", () => {
     const container = view.container.querySelector(".file-preview-content")!;
     expect(screen.getByText("main.rs:10")).toBeTruthy();
     expect(container.scrollTop).toBe(152);
+    const gutter = container.querySelector(".file-preview-gutter")!;
+    expect(gutter.getAttribute("aria-hidden")).toBe("true");
+    expect(gutter.textContent).toBe("1\n2\n3\n4\n5\n6\n7\n8\n9\n10");
+    expect(gutter.querySelector(".file-preview-line-number")?.textContent).toBe("10");
     expect(container.querySelector("mark")?.textContent).toBe(content.trim());
     container.scrollTop = 80;
     await waitFor(() => expect(container.querySelector("mark .hljs-keyword")?.textContent).toBe("fn"));
@@ -180,14 +184,46 @@ describe("file preview", () => {
       content, line }} error={null} on_retry={() => {}} />;
     const view = render(preview(2));
     const code = view.container.querySelector("code")!;
+    expect(view.container.querySelector(".file-preview-gutter")?.textContent).toBe("1\n2\n3\n4");
     await waitFor(() => expect(code.querySelector("mark .hljs-comment")?.textContent).toBe("  body"));
     expect(code.textContent).toBe(content);
     view.rerender(preview(3));
+    expect(view.container.querySelector(".file-preview-line-number")?.textContent).toBe("3");
     expect(code.querySelector("mark")?.textContent).toBe("");
     expect(code.textContent).toBe(content);
+    view.rerender(preview(5));
+    expect(view.container.querySelector(".file-preview-line-number")?.textContent).toBe("5");
+    expect(code.querySelector("mark")?.textContent).toBe("");
     view.rerender(preview(20));
+    expect(view.container.querySelector(".file-preview-line-number")).toBeNull();
     expect(code.querySelector("mark")).toBeNull();
     expect(code.textContent).toBe(content);
+  });
+
+  it("numbers plain text with no linked line and skips the gutter for an empty file", () => {
+    const preview = (content: string) => <PreviewPanel snapshot={{ ...snapshot, kind: "text", title: "notes.txt",
+      content }} error={null} on_retry={() => {}} />;
+    const view = render(preview("start\n\nfinish"));
+    expect(view.container.querySelector(".file-preview-gutter")?.textContent).toBe("1\n2\n3");
+    expect(view.container.querySelector(".file-preview-code")?.textContent).toBe("start\n\nfinish");
+    view.rerender(preview(""));
+    expect(view.container.querySelector(".file-preview-gutter")).toBeNull();
+  });
+
+  it("keeps the gutter bounded while scrolling through a newline-heavy file", () => {
+    const content = "\n".repeat(99_999) + "last";
+    const view = render(<PreviewPanel dedicated snapshot={{ ...snapshot, kind: "text", title: "output.log",
+      content, line: 100_000 }} error={null} on_retry={() => {}} />);
+    const scroll = view.container.querySelector(".file-preview-content")!;
+    const gutter = scroll.querySelector(".file-preview-gutter")!;
+    expect(gutter.textContent?.split("\n").length).toBeLessThan(1000);
+    expect(gutter.textContent?.startsWith("1\n2\n")).toBe(true);
+    fireEvent.scroll(scroll, { target: { scrollTop: 99_980 * 20 } });
+    expect(gutter.textContent?.endsWith("99999\n100000")).toBe(true);
+    expect(gutter.querySelector(".file-preview-line-number")?.textContent).toBe("100000");
+    expect(scroll.querySelector("code")?.textContent).toBe(content);
+    fireEvent.scroll(scroll, { target: { scrollTop: 0 } });
+    expect(gutter.textContent?.startsWith("1\n2\n")).toBe(true);
   });
 
   it("keeps a large file's line visible without sending it to the highlighter", () => {
@@ -207,12 +243,15 @@ describe("file preview", () => {
     expect(view.container.querySelector("li.file-preview-target > strong")?.textContent).toBe("Second");
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
     expect(view.container.querySelector("mark")?.textContent).toBe("- **Second**");
+    expect(view.container.querySelector(".file-preview-line-number")?.textContent).toBe("4");
     fireEvent.click(screen.getByRole("button", { name: "Open window" }));
     await waitFor(() => expect(promote).toHaveBeenCalledExactlyOnceWith({ ...linked, kind: "text" }));
     view.unmount();
     const dedicated = render(<PreviewPanel dedicated snapshot={promote.mock.calls[0][0]} error={null} on_retry={() => {}} />);
     expect(dedicated.container.querySelector("mark")?.textContent).toBe("- **Second**");
+    expect(dedicated.container.querySelector(".file-preview-line-number")?.textContent).toBe("4");
     fireEvent.click(screen.getByRole("button", { name: "Rendered" }));
+    expect(dedicated.container.querySelector(".file-preview-gutter")).toBeNull();
     expect(screen.getByRole("heading", { name: "Guide" })).toBeTruthy();
     expect(dedicated.container.querySelector("li.file-preview-target > strong")?.textContent).toBe("Second");
   });
@@ -226,6 +265,7 @@ describe("file preview", () => {
     expect(screen.getByRole("cell", { name: "Rust" })).toBeTruthy();
     expect(screen.getByRole("checkbox", { checked: true })).toHaveProperty("disabled", true);
     await waitFor(() => expect(view.container.querySelector("pre code .hljs-keyword")?.textContent).toBe("fn"));
+    expect(view.container.querySelector(".file-preview-gutter")).toBeNull();
     expect(screen.getByText("<img src=x>").tagName).toBe("CODE");
     expect(view.container.querySelector("img")).toBeNull();
     expect(syntax.request).toHaveBeenCalledTimes(2);

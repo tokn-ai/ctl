@@ -13,7 +13,10 @@
 .file-preview-notice { flex: none; padding: 8px 14px; border-bottom: 1px solid var(--border); color: var(--warning); font-size: 12px; }
 .file-preview-message { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 180px; padding: 24px; text-align: center; color: var(--muted); }
 .file-preview-message p { margin: 0; max-width: 460px; overflow-wrap: anywhere; }
-.file-preview-code { margin: 0; padding: 16px 20px; min-height: 100%; font: 12px/1.65 "Berkeley Mono", "SFMono-Regular", Consolas, monospace; tab-size: 2; }
+.file-preview-source { display: flex; width: max-content; min-width: 100%; min-height: 100%; padding: 16px 20px 16px 0; font: 12px "Berkeley Mono", "SFMono-Regular", Consolas, monospace; }
+.file-preview-gutter { position: sticky; left: 0; z-index: 1; flex: none; box-sizing: content-box; padding: 0 12px 0 16px; border-right: 1px solid var(--border); background: var(--surface-1); color: var(--muted); white-space: pre; text-align: right; font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none; }
+.file-preview-line-number { color: var(--accent-strong); font-weight: 600; }
+.file-preview-code { margin: 0; padding-left: 16px; font: inherit; tab-size: 2; }
 .file-preview-code code { font: inherit; }
 .file-preview .file-preview-target { color: inherit; background: #476b9155; box-shadow: -3px 0 var(--accent-strong); }
 .file-preview-code mark:empty::before { content: "\00a0"; }

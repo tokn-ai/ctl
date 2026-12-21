@@ -1705,6 +1705,7 @@ dependencies = [
  "ctmux-proto",
  "dirs",
  "flate2",
+ "gio",
  "glob",
  "hex",
  "objc2 0.6.5",
@@ -1724,6 +1725,7 @@ dependencies = [
  "tokio",
  "tokn-ctl-core",
  "uuid",
+ "webbrowser",
  "windows",
  "zeroize",
 ]

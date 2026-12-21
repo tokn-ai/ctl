@@ -735,6 +735,13 @@ line, both fragments open `src/terminal/main.rs` at line 12. Recovery from
 printed line breaks is best effort. Missing, unreadable, and unsupported files
 show an inline error. Web links continue opening in the system browser.
 
+Local `.html` and `.htm` links in terminals and Markdown open directly in the
+default browser. Only open pages you trust. The browser can run JavaScript
+and load resources relative to the resolved file. To inspect the source in
+ctmux, use a line link such as `index.html#L1` or `index.html:10`. HTML from
+SSH sessions and file URLs naming another host always opens as source.
+ctmux never embeds the page or loads its scripts, styles, or images.
+
 Source previews show line numbers beside the code. The numbers stay visible
 when scrolling horizontally and stay out of copied text. Previews highlight
 source code by filename and Markdown code fences by language.

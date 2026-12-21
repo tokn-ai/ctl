@@ -4,9 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FilePreviewRequest, PreviewSnapshot } from "../../lib/types";
 import { LocaleProvider } from "../i18n/LocaleContext";
 import { FilePreviewProvider, PreviewPanel, PreviewWindowPage, useFilePreview } from "./FilePreview";
+import { parseFileLink } from "./fileLinks";
 import type { HighlightRequest, HighlightResult } from "./highlight";
 
-const api = vi.hoisted(() => ({ openPreviewWindow: vi.fn(), closePreviewWindow: vi.fn(), openExternalUrl: vi.fn(), loadPreviewWindow: vi.fn(), loadFilePreview: vi.fn() }));
+const api = vi.hoisted(() => ({
+  openPreviewWindow: vi.fn(), closePreviewWindow: vi.fn(), openExternalUrl: vi.fn(),
+  openLocalHtml: vi.fn(), loadPreviewWindow: vi.fn(), loadFilePreview: vi.fn(),
+}));
 const syntax = vi.hoisted(() => ({ terminate: vi.fn(), request: vi.fn() }));
 vi.mock("../../lib/tauri", () => ({ ...api, setNativeWindowTitle: vi.fn() }));
 vi.mock("./previewModel", () => ({ loadFilePreview: api.loadFilePreview }));
@@ -29,12 +33,84 @@ const request: FilePreviewRequest = { target: { kind: "local" }, path: "readme.m
 beforeEach(() => { vi.clearAllMocks(); api.openPreviewWindow.mockResolvedValue("preview-id"); api.openExternalUrl.mockResolvedValue(undefined); api.closePreviewWindow.mockResolvedValue(undefined); });
 afterEach(() => { cleanup(); localStorage.removeItem("ctmux.desktop.language"); vi.restoreAllMocks(); });
 
-function Actions() {
+function Actions({ first = request }: { first?: FilePreviewRequest }) {
   const previews = useFilePreview()!;
-  return <><button onClick={() => previews.open(request)}>First</button><button onClick={() => previews.open({ ...request, path: "other.md" })}>Second</button></>;
+  return <><button onClick={() => previews.open(first)}>First</button><button onClick={() => previews.open({ ...request, path: "other.md" })}>Second</button></>;
 }
 
 describe("file preview", () => {
+  it.each(["report.html", "docs/intro.HTM", "file:///work/a%20b.HtMl"])("hands %s to the browser without loading a preview", (link) => {
+    const first = { ...request, ...parseFileLink(link)! };
+    render(<FilePreviewProvider><Actions first={first} /></FilePreviewProvider>);
+    expect(api.openLocalHtml).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("First"));
+    expect(api.openLocalHtml).toHaveBeenCalledExactlyOnceWith(first);
+    expect(api.openExternalUrl).not.toHaveBeenCalled();
+    expect(api.loadFilePreview).not.toHaveBeenCalled();
+    expect(api.openPreviewWindow).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    ["report.html#L2", "local"],
+    ["report.htm:2:4", "local"],
+    ["file://other-host/work/report.html", "local"],
+    ["report.html", "ssh"],
+  ])("shows only numbered source for %s on %s", async (link, host) => {
+    const first: FilePreviewRequest = { ...request, ...parseFileLink(link)!,
+      target: host === "ssh" ? { kind: "ssh", destination: "test-host" } : request.target };
+    const content = '<script src="app.js"></script>\n<iframe src="other.html"></iframe>\n<img src="pixel.png">\n<link rel="stylesheet" href="app.css">';
+    const source = { ...snapshot, ...first, kind: "text", title: first.path.split("/").pop(), content };
+    api.loadFilePreview.mockResolvedValueOnce({ snapshot: source, truncated: false });
+    const view = render(<FilePreviewProvider><Actions first={first} /></FilePreviewProvider>);
+    fireEvent.click(screen.getByText("First"));
+    await waitFor(() => expect(view.container.querySelector("code .hljs-name")).toBeTruthy());
+    expect(api.loadFilePreview).toHaveBeenCalledExactlyOnceWith(first, expect.any(AbortSignal));
+    expect(view.container.querySelector("code")?.textContent).toBe(content);
+    expect(view.container.querySelector(".file-preview-gutter")?.textContent).toBe("1\n2\n3\n4");
+    if (first.line) expect(view.container.querySelector("mark")?.textContent).toBe(content.split("\n")[1]);
+    expect(view.container.querySelector("iframe,object,embed,script,img,link")).toBeNull();
+    expect(api.openLocalHtml).not.toHaveBeenCalled();
+    expect(api.openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it("keeps a dedicated Markdown preview open when launching relative HTML and reports failures inline", async () => {
+    api.loadPreviewWindow.mockResolvedValueOnce({ ...snapshot, content: "[Report](docs/a%20b.html)" });
+    api.openLocalHtml.mockRejectedValueOnce(new Error("Browser unavailable")).mockResolvedValueOnce(undefined);
+    render(<PreviewWindowPage />);
+    const link = await screen.findByRole("link", { name: "Report" });
+    expect(link.getAttribute("href")).toBe("#");
+    expect(api.openLocalHtml).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(link); });
+    expect(api.openLocalHtml).toHaveBeenCalledExactlyOnceWith({ ...request, path: "docs/a b.html" });
+    expect(screen.getByRole("alert")).toHaveProperty("textContent", "Browser unavailable");
+    fireEvent.click(link);
+    expect(api.openLocalHtml).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("link", { name: "Report" })).toBe(link);
+    expect(api.loadFilePreview).not.toHaveBeenCalled();
+  });
+
+  it("ignores a delayed browser failure after a successful retry", async () => {
+    let reject!: (error: Error) => void;
+    api.loadPreviewWindow.mockResolvedValueOnce({ ...snapshot, content: "[Report](report.html)" });
+    api.openLocalHtml.mockReturnValueOnce(new Promise<void>((_, fail) => { reject = fail; })).mockResolvedValueOnce(undefined);
+    render(<PreviewWindowPage />);
+    const link = await screen.findByRole("link", { name: "Report" });
+    fireEvent.click(link);
+    fireEvent.click(link);
+    await act(async () => reject(new Error("Earlier attempt failed")));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(api.openLocalHtml).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["C:\\", "\\\\?\\C:\\"])("resolves relative HTML from Markdown at a Windows drive root %s", async (cwd) => {
+    api.loadPreviewWindow.mockResolvedValueOnce({ ...snapshot, path: cwd + "readme.md", content: "[Report](report.html)" });
+    render(<PreviewWindowPage />);
+    fireEvent.click(await screen.findByRole("link", { name: "Report" }));
+    expect(api.openLocalHtml).toHaveBeenCalledExactlyOnceWith({ ...request, cwd, path: "report.html" });
+  });
+
   it("finishes the originating gesture's focus handoff while a remote file is loading", () => {
     let next_frame: FrameRequestCallback = () => {};
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { next_frame = callback; return 1; });

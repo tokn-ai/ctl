@@ -11,6 +11,14 @@ const request: FileRequest = { request_id: "request-1", target: { kind: "local" 
 beforeEach(() => { vi.resetModules(); vi.clearAllMocks(); });
 
 describe("file request bridge", () => {
+  it("sends local HTML as a path with its pane context through a dedicated command", async () => {
+    api.invoke.mockResolvedValueOnce(undefined);
+    const { openLocalHtml } = await import("./tauri");
+    const file = { target: request.target, path: "report #1.html", cwd: "/work" };
+    await openLocalHtml({ ...file, line: null, column: null });
+    expect(api.invoke).toHaveBeenCalledExactlyOnceWith("open_local_html", file);
+  });
+
   it("shares the current document token while each request keeps an independent identity", async () => {
     api.invoke.mockImplementation(async (command: string) => command === "file_document" ? "document-token" : { kind: "metadata", path: "/work/file", entry: null });
     const { fileRequest } = await import("./tauri");

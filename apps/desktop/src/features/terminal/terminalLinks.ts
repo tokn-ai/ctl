@@ -2,7 +2,7 @@ import { translate, type Locale } from "../i18n/messages";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import type { IBufferRange, IDisposable, Terminal } from "@xterm/xterm";
 import { installTerminalMouse } from "./terminalMouse";
-import { parseFileLink } from "../files/fileLinks";
+import { isHtmlPage, parseFileLink } from "../files/fileLinks";
 import { terminalFileLinks } from "./terminalFileLinks";
 import type { FileLink } from "../../lib/types";
 import { validWebUrl } from "../../lib/links";
@@ -44,12 +44,14 @@ export function installTerminalLinks(
     element.removeAttribute("title");
   };
   const hover = (_event: MouseEvent, url: string, range: IBufferRange) => {
-    if (!validWebUrl(url) && !(on_open_file && parseFileLink(url))) {
+    const web = validWebUrl(url);
+    const file = !web && on_open_file ? parseFileLink(url) : null;
+    if (!web && !file) {
       leave();
       return;
     }
     hovered = { url, range };
-    element.title = translate(getLocale(), validWebUrl(url) ? "session.open_link_hint" : "session.preview_link_hint", {
+    element.title = translate(getLocale(), file && !isHtmlPage(file) ? "session.preview_link_hint" : "session.open_link_hint", {
       key: is_mac ? "Cmd" : "Ctrl", url,
     });
   };

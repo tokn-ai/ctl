@@ -512,6 +512,22 @@ describe("native terminal paste", () => {
 });
 
 describe("terminal browser links", () => {
+  it("reports a failed local HTML launch without sending the path to the web URL opener", async () => {
+    const store = new NotificationStore();
+    const file_context = { target: { kind: "local" as const }, cwd: "/work" };
+    render(<NotificationProvider store={store}>
+      <TerminalSurface phase="attached" hasSession has_cached_content onInput={vi.fn()} onReady={vi.fn()} file_context={file_context} />
+    </NotificationProvider>);
+    const file = { path: "index.html", line: null, column: null };
+    mocks.preview.mockRejectedValueOnce(new Error("Browser unavailable."));
+    await act(async () => { mocks.open_file?.(file); });
+    expect(mocks.preview).toHaveBeenCalledExactlyOnceWith({ ...file, ...file_context });
+    expect(mocks.open_external_url).not.toHaveBeenCalled();
+    expect(store.snapshot().entries).toEqual([expect.objectContaining({
+      title: { id: "session.open_link_failed" }, message: "Browser unavailable.", severity: "error", toast_visible: true,
+    })]);
+  });
+
   it("keeps file resolution scoped to the original pane and its raw working directory", () => {
     const props = { phase: "attached" as const, hasSession: true, has_cached_content: true, onInput: vi.fn(), onReady: vi.fn() };
     render(<TerminalSurface {...props} file_context={{ target: { kind: "ssh", destination: "test-host" }, cwd: "/remote/project" }} />);

@@ -16,6 +16,7 @@ import type {
   AttachmentViewZoomRequest,
   CreateSessionRequest,
   ConnectionTarget,
+  FilePreviewRequest,
   ComponentUpdateRequest,
   ComponentUpdateProgress,
   ComponentUpdateHostResult,
@@ -93,6 +94,10 @@ function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> 
 
 export function openExternalUrl(url: string): Promise<void> {
   return invoke("open_external_url", { url });
+}
+
+export function openLocalHtml({ target, path, cwd }: FilePreviewRequest): Promise<void> {
+  return invoke("open_local_html", { target, path, cwd });
 }
 
 let file_document: Promise<string> | null = null;

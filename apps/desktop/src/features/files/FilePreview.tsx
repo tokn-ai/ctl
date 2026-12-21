@@ -5,11 +5,11 @@ import { localizedErrorText } from "../../lib/errors";
 import { useLocale } from "../i18n/LocaleContext";
 import type { DisplayText } from "../i18n/messages";
 import { validWebUrl } from "../../lib/links";
-import { closePreviewWindow, loadPreviewWindow, openExternalUrl, openPreviewWindow } from "../../lib/tauri";
+import { closePreviewWindow, loadPreviewWindow, openExternalUrl, openLocalHtml, openPreviewWindow } from "../../lib/tauri";
 import type { FilePreviewRequest, PreviewSnapshot } from "../../lib/types";
 import { targetLabel } from "../targets/targets";
 import { useWindowTitle } from "../window/useWindowTitle";
-import { parseFileLink } from "./fileLinks";
+import { isHtmlPage, parseFileLink } from "./fileLinks";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { SourcePreview } from "./PreviewCode";
 import { previewLanguage } from "./previewLanguage";
@@ -25,7 +25,7 @@ interface PreviewState {
 }
 
 interface PreviewActions {
-  open(request: FilePreviewRequest): void;
+  open(request: FilePreviewRequest): Promise<void>;
   focused: boolean;
 }
 
@@ -39,18 +39,21 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
   const pending = useRef<AbortController | null>(null);
   const generation = useRef(0);
   const previous_focus = useRef<HTMLElement | null>(null);
-  const open = useCallback((request: FilePreviewRequest) => {
+  const open = useCallback(async (request: FilePreviewRequest) => {
+    // Hand the path to the browser before reading content or changing a preview.
+    if (request.target.kind === "local" && isHtmlPage(request)) return openLocalHtml(request);
     pending.current?.abort();
     if (document.activeElement instanceof HTMLElement && !document.activeElement.closest(".file-preview")) previous_focus.current = document.activeElement;
     const controller = new AbortController();
     pending.current = controller;
     const id = ++generation.current;
     setState({ id, request, snapshot: null, error: null, truncated: false });
-    void loadFilePreview(request, controller.signal).then((loaded) => {
+    try {
+      const loaded = await loadFilePreview(request, controller.signal);
       if (!controller.signal.aborted) setState((current) => current?.id === id ? { ...current, ...loaded } : current);
-    }, (failure) => {
+    } catch (failure) {
       if (!controller.signal.aborted) setState((current) => current?.id === id ? { ...current, error: localizedErrorText(failure) } : current);
-    });
+    }
   }, []);
   const close = useCallback(() => {
     pending.current?.abort();
@@ -114,7 +117,7 @@ interface PanelProps {
   on_close?(): void;
   on_retry(): void;
   on_promote?(snapshot: PreviewSnapshot): Promise<void>;
-  on_open_file?(request: FilePreviewRequest): void;
+  on_open_file?(request: FilePreviewRequest): Promise<void>;
   on_focus?(focused: boolean): void;
 }
 
@@ -127,6 +130,7 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   const [mode, setMode] = useState<"text" | "markdown" | null>(null);
   const [promoting, setPromoting] = useState(false);
   const [action_error, setActionError] = useState<DisplayText | null>(null);
+  const link_generation = useRef(0);
   const [image_failed, setImageFailed] = useState(false);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
@@ -162,7 +166,8 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
       document.removeEventListener("keydown", interrupt, true);
     };
   }, [dedicated]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    link_generation.current++;
     setMode(null);
     setActionError(null);
     setImageFailed(false);
@@ -181,20 +186,27 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
     }
   }, [snapshot, dedicated, mode]);
   const openFile = on_open_file ?? previews?.open;
-  const openLink = useCallback((href: string) => {
+  const openLink = useCallback(async (href: string) => {
+    const generation = ++link_generation.current;
+    setActionError(null);
     if (href.startsWith("#")) {
       try { scroll.current?.querySelector(`[id="${CSS.escape(decodeURIComponent(href.slice(1)))}"]`)?.scrollIntoView(); } catch { /* Invalid fragment. */ }
       return;
     }
-    if (validWebUrl(href)) {
-      void openExternalUrl(href).catch((failure) => setActionError(localizedErrorText(failure)));
-      return;
+    try {
+      if (validWebUrl(href)) {
+        await openExternalUrl(href);
+        return;
+      }
+      const file = parseFileLink(href, "markdown");
+      if (!file || !snapshot) return;
+      const separator = snapshot.path.includes("\\") ? "\\" : "/";
+      const parent = snapshot.path.slice(0, snapshot.path.lastIndexOf(separator));
+      const cwd = parent.endsWith(":") ? parent + separator : parent || separator;
+      await openFile?.({ ...file, cwd, target: snapshot.target });
+    } catch (failure) {
+      if (generation === link_generation.current) setActionError(localizedErrorText(failure));
     }
-    const file = parseFileLink(href, "markdown");
-    if (!file || !snapshot) return;
-    const separator = snapshot.path.includes("\\") ? "\\" : "/";
-    const cwd = snapshot.path.slice(0, snapshot.path.lastIndexOf(separator)) || separator;
-    openFile?.({ ...file, cwd, target: snapshot.target });
   }, [openFile, snapshot]);
   const promote = async () => {
     if (!snapshot || !on_promote || promoting) return;

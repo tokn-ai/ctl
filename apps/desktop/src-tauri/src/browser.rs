@@ -1,10 +1,46 @@
-//! Open validated web links with the system's default browser.
+//! Open validated web links and local HTML files with the system's default browser.
+
+pub(crate) mod local_html;
 
 use std::future::Future;
 use std::process::Stdio;
 use std::time::Duration;
 
 use crate::error::{CommandErrorDto, CommandResult};
+
+/// Both the workspace and dedicated preview windows run the same app document.
+/// The content policy blocks frames, but top-level navigation needs its own guard.
+pub(crate) fn navigation_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+  use tauri::Manager as _;
+  tauri::plugin::Builder::new("app-navigation")
+    .on_navigation(|webview, url| {
+      let dev_url = if tauri::is_dev() {
+        webview.app_handle().config().build.dev_url.as_ref()
+      } else {
+        None
+      };
+      is_app_document(url, dev_url)
+    })
+    .build()
+}
+
+fn is_app_document(url: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
+  if !matches!(url.path(), "" | "/" | "/index.html")
+    || !url.username().is_empty()
+    || url.password().is_some()
+  {
+    return false;
+  }
+  if let Some(dev) = dev_url {
+    return url.scheme() == dev.scheme() && url.origin() == dev.origin();
+  }
+  // Tauri represents its custom protocol as an HTTP origin on WebView2.
+  #[cfg(windows)]
+  let origin = ("http", Some("tauri.localhost"), None);
+  #[cfg(not(windows))]
+  let origin = ("tauri", Some("localhost"), None);
+  (url.scheme(), url.host_str(), url.port()) == origin
+}
 
 #[tauri::command]
 pub async fn open_external_url(url: String) -> CommandResult<()> {
@@ -115,6 +151,37 @@ fn browser_error() -> CommandErrorDto {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn restricts_navigation_to_the_workspace_and_snapshot_document() {
+    let app = if cfg!(windows) {
+      "http://tauri.localhost"
+    } else {
+      "tauri://localhost"
+    };
+    let dev = tauri::Url::parse("http://localhost:1430/").unwrap();
+    for path in ["", "/", "/index.html?preview_id=fixture"] {
+      let packaged = tauri::Url::parse(&format!("{app}{path}")).unwrap();
+      assert!(is_app_document(&packaged, None));
+      let development = dev.join(path).unwrap();
+      assert!(is_app_document(&development, Some(&dev)));
+      assert!(!is_app_document(&development, None));
+    }
+    for value in [
+      "file:///index.html",
+      "data:text/html,hello",
+      "about:blank",
+      "https://example.com/",
+      "http://localhost:1431/",
+      "http://localhost:1430/report.html",
+      "tauri://localhost/report.html",
+      "http://tauri.localhost/report.html",
+    ] {
+      let url = tauri::Url::parse(value).unwrap();
+      assert!(!is_app_document(&url, None), "{value}");
+      assert!(!is_app_document(&url, Some(&dev)), "{value}");
+    }
+  }
 
   #[test]
   fn accepts_web_urls_and_preserves_their_content() {

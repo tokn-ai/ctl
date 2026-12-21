@@ -393,6 +393,22 @@ describe("terminal links", () => {
     for (const line of [1, 2]) expect(linksAt(terminal, line).map((link) => link.text)).toEqual([path]);
   });
 
+  it("routes HTML through the originating pane only on a modified click", async () => {
+    const on_file = enableFileLinks();
+    await renderer.write(encoder.encode("index.html"), "1", "0");
+    const terminal = activeTerminal();
+    const mouse = terminalMouse(terminal);
+    mouse("mousemove", 2);
+    expect(terminal.element!.title).toBe("Cmd-click to open\nindex.html");
+    mouse("mousedown", 2, 1, { buttons: 1 });
+    mouse("mouseup", 2);
+    expect(on_file).not.toHaveBeenCalled();
+    mouse("mousedown", 2, 1, { metaKey: true, buttons: 1 });
+    mouse("mouseup", 2, 1, { metaKey: true });
+    expect(on_file).toHaveBeenCalledExactlyOnceWith({ path: "index.html", line: null, column: null });
+    expect(on_open_link).not.toHaveBeenCalled();
+  });
+
   it("previews OSC 8 file URLs on the owning terminal without sending them to a browser", async () => {
     const on_file = enableFileLinks();
     await renderer.write(encoder.encode("\u001b]8;;file://terminal-host/work/a%20b.rs#L9\u0007Open source\u001b]8;;\u0007"), "1", "0");

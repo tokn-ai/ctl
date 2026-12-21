@@ -151,30 +151,31 @@ export function TerminalSurface({
         });
       }
     };
+    const trackLink = async (opening: Promise<void>) => {
+      const generation = ++open_generation;
+      const store = notificationsRef.current;
+      store?.report(link_notification_key, null);
+      try {
+        await opening;
+        if (!disposed && generation === open_generation) store?.resolve(link_notification_key);
+      } catch (failure) {
+        if (!disposed && generation === open_generation) store?.report(link_notification_key, {
+          severity: "error",
+          title: message("session.open_link_failed"),
+          message: localizedErrorText(failure),
+          source: message("session.terminal"),
+        });
+      }
+    };
     const renderer = new XtermRenderer(
       container,
       (data) => inputRef.current(data),
       INITIAL_SIZE,
-      (url) => {
-        if (disposed) return;
-        const generation = ++open_generation;
-        const store = notificationsRef.current;
-        store?.report(link_notification_key, null);
-        void openExternalUrl(url).then(() => {
-          if (!disposed && generation === open_generation) store?.resolve(link_notification_key);
-        }, (failure) => {
-          if (!disposed && generation === open_generation) store?.report(link_notification_key, {
-            severity: "error",
-            title: message("session.open_link_failed"),
-            message: localizedErrorText(failure),
-            source: message("session.terminal"),
-          });
-        });
-      },
+      (url) => { if (!disposed) void trackLink(openExternalUrl(url)); },
       (text) => { void copyText(text); },
       (file) => {
         const { previews, file_context } = file_preview_ref.current;
-        if (!disposed && previews && file_context) previews.open({ ...file, ...file_context });
+        if (!disposed && previews && file_context) void trackLink(previews.open({ ...file, ...file_context }));
       },
       locale_ref.current,
     );

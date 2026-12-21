@@ -39,6 +39,21 @@ describe("terminal file links", () => {
     for (const link of links) expect(text.slice(link.start, link.end)).toBe(link.text);
   });
 
+  it("detects quoted HTML filenames with spaces and non-ASCII characters", () => {
+    const links = detectFileLinks('"my page.html" 报告.HTM:2');
+    expect(links.map(({ file }) => file)).toEqual([
+      { path: "my page.html", line: null, column: null },
+      { path: "报告.HTM", line: 2, column: null },
+    ]);
+  });
+
+  it.each(['"my page.html":10:3', "'report.htm'#L10:3"])("keeps a source location outside the quotes in %s", (link) => {
+    const text = `error in ${link}: no such element`;
+    const [found] = detectFileLinks(text);
+    expect(text.slice(found.start, found.end)).toBe(link);
+    expect(parseFileLink(found.text)).toEqual({ path: link.slice(1, link.lastIndexOf(link[0])), line: 10, column: 3 });
+  });
+
   it("keeps web links separate and finds quoted paths, dotfiles and diagnostic locations", () => {
     const text = 'error in src/main.rs:12:3, "a folder/readme.md" .gitignore https://example.com/main.rs';
     const links = detectFileLinks(text);

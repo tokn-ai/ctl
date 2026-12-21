@@ -38,9 +38,9 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, line, on_li
       components={{
         a: ({ href, children }) => {
           const local_file = !!href && !href.startsWith("#") && !validWebUrl(href);
-          return <a href={local_file ? "#" : href || undefined}
+          return <a href={local_file ? "#" : href || undefined} title={local_file ? href : undefined}
             onClick={(event) => { event.preventDefault(); if (href) on_link(href); }}
-            onAuxClick={(event) => { if (local_file) event.preventDefault(); }}>{children}</a>;
+            onAuxClick={(event) => event.preventDefault()}>{children}</a>;
         },
         img: ({ alt }) => <span className="file-preview-image-label">{t("files.image_label", { alt: alt ?? "" })}</span>,
         code: ({ className, children }) => {

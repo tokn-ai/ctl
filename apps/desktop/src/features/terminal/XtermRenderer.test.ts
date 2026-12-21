@@ -288,6 +288,22 @@ describe("terminal links", () => {
     expect(on_open_link).not.toHaveBeenCalled();
   });
 
+  it("opens the Markdown heading when clicking the wrapped end of a section link", async () => {
+    const on_file = enableFileLinks();
+    const text = "docs/engine.md#one-game-and-several-ui-clients";
+    await renderer.write(encoder.encode(text), "1", "0");
+    const terminal = activeTerminal();
+    for (const row of [1, 2, 3]) expect(linksAt(terminal, row).map((link) => link.text)).toEqual([text]);
+    const mouse = terminalMouse(terminal);
+    mouse("mousemove", 2, 2);
+    mouse("mousedown", 2, 2, { metaKey: true, buttons: 1 });
+    mouse("mouseup", 2, 2, { metaKey: true });
+    expect(on_file).toHaveBeenCalledExactlyOnceWith({
+      path: "docs/engine.md", anchor: "one-game-and-several-ui-clients", line: null, column: null,
+    });
+    expect(on_open_link).not.toHaveBeenCalled();
+  });
+
   it("detects wrapped file paths after wide characters and uses the shared modifier gesture", async () => {
     const on_file = enableFileLinks();
     await renderer.write(encoder.encode("界 (src/terminal/main.rs:12:3),"), "1", "0");

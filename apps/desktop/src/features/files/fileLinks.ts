@@ -1,4 +1,5 @@
 import type { FileLink } from "../../lib/types";
+import { previewLanguage } from "./previewLanguage";
 
 const named_file = /^(?:README|LICENSE|COPYING|NOTICE|Makefile|Dockerfile|Containerfile|Gemfile|Justfile)$/i;
 const trailing_punctuation = /[.,;!:]+$/;
@@ -15,35 +16,52 @@ function positive(value: string | undefined): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= 0xffff_ffff ? parsed : null;
 }
 
+/** Decode a heading fragment once, after separating it from the file path. */
+export function decodeMarkdownAnchor(value: string): string | null {
+  try {
+    const anchor = decodeURIComponent(value);
+    return anchor && !/[\u0000-\u001f\u007f-\u009f#/\\:]/.test(anchor) ? anchor : null;
+  } catch { return null; }
+}
+
 /** File URLs always refer to the terminal's host; they never select another host. */
 export function parseFileLink(value: string, source: "terminal" | "markdown" = "terminal"): FileLink | null {
   if (!value || value.trim() !== value || /[\u0000-\u001f\u007f-\u009f]/.test(value)) return null;
   // Diagnostics may put the source location just outside a quoted filename.
-  const quoted = source === "terminal" && /^(["'])(.+)\1((?:#L|:)\d+(?::\d+)?)$/.exec(value);
+  const quoted = source === "terminal" && /^(["'])(.+)\1(#\S+|:\d+(?::\d+)?)$/.exec(value);
   if (quoted) value = quoted[2] + quoted[3];
   if (/^(?:https?|ftp|ssh|mailto|data|javascript|vbscript):/i.test(value)) return null;
   let path = value;
   const file_url = /^file:\/\//i.test(value);
   let named_host = false;
-  let fragment: RegExpExecArray | null;
+  let hash = "";
   if (file_url) {
     try {
       const url = new URL(value);
       if (url.protocol !== "file:" || url.username || url.password || url.port || url.search) return null;
       named_host = !!url.hostname;
       path = decodeURIComponent(url.pathname);
-      fragment = /^#L?(\d+)(?::(\d+))?$/.exec(url.hash);
-      if (url.hash && !fragment) return null;
+      hash = url.hash;
       if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
     } catch { return null; }
   } else {
-    // Only plain paths carry the fragment in the filename. An encoded %23
-    // in a file URL is a literal part of the path.
-    fragment = /#L(\d+)(?::(\d+))?$/.exec(path);
-    if (fragment) path = path.slice(0, fragment.index);
+    // Hashes in directory names and escaped %23 in Markdown are literal.
+    const basename = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+    const first = path.indexOf("#", basename);
+    if (first >= 0) {
+      const index = source === "markdown" || previewLanguage(path.slice(0, first)) === "markdown" ? first : path.lastIndexOf("#");
+      hash = path.slice(index);
+      path = path.slice(0, index);
+    }
+  }
+  const fragment = (file_url ? /^#L?(\d+)(?::(\d+))?$/ : /^#L(\d+)(?::(\d+))?$/).exec(hash);
+  // Outside Markdown, a hash in a terminal filename is literal.
+  if (hash && !fragment && !file_url && source === "terminal" && previewLanguage(path) !== "markdown") {
+    path += hash;
+    hash = "";
   }
   const suffix = /:(\d+)(?::(\d+))?$/.exec(path);
-  if (suffix && fragment) return null;
+  if (suffix && hash) return null;
   if (suffix) path = path.slice(0, suffix.index);
   const location = fragment ?? suffix;
   const line = positive(location?.[1]);
@@ -54,10 +72,21 @@ export function parseFileLink(value: string, source: "terminal" | "markdown" = "
   if (source === "markdown" && !file_url) {
     try { path = decodeURIComponent(path); } catch { return null; }
   }
+  let anchor: string | null = null;
+  if (hash && !fragment) {
+    if (previewLanguage(path) === "markdown") {
+      anchor = decodeMarkdownAnchor(hash.slice(1));
+      if (!anchor) return null;
+    } else {
+      if (file_url) return null;
+      try { path += decodeURIComponent(hash); } catch { return null; }
+    }
+  }
   if (/^[A-Za-z][A-Za-z\d+.-]*:/.test(path) && !/^[A-Za-z]:[\\/]/.test(path)) return null;
   if (!file_url && path.includes(":") && !/^[A-Za-z]:[\\/]/.test(path)) return null;
   if (!path || /[\u0000-\u001f\u007f-\u009f]/.test(path)) return null;
   const file: FileLink = { path, line, column };
+  if (anchor) file.anchor = anchor;
   if (named_host && isHtmlPage(file)) file.source_only = true;
   return file;
 }
@@ -93,14 +122,14 @@ export function looksLikePathContinuation(before: string, after: string): boolea
 /** Conservative candidates; the file service confirms existence before preview. */
 export function detectFileLinks(text: string): DetectedFileLink[] {
   const found: DetectedFileLink[] = [];
-  const tokens = /(?:"([^"\r\n]+)"|'([^'\r\n]+)')((?:#L|:)\d+(?::\d+)?)?|[^\s<>"'`|()[\]{}]+/g;
+  const tokens = /(?:"([^"\r\n]+)"|'([^'\r\n]+)')(#[^\s<>"'`|()[\]{}]+|:\d+(?::\d+)?)?|[^\s<>"'`|()[\]{}]+/g;
   for (const match of text.matchAll(tokens)) {
     // Keep both quotes in the hit area when the suffix follows them.
     const quoted = match[3] ? undefined : match[1] ?? match[2];
     const token = (quoted ?? match[0]).replace(trailing_punctuation, "");
     if (!token || /^(?:https?:\/\/|[\w.+-]+@)/i.test(token)) continue;
     const file = parseFileLink(token);
-    if (!file || !(/[/\\]/.test(file.path) || /(?:^|\.)[\w-]+\.[\w-]+$/.test(file.path) || /^\.[\w-]+$/.test(file.path) || named_file.test(file.path) || html_filename.test(file.path))) continue;
+    if (!file || !(file.anchor || /[/\\]/.test(file.path) || /(?:^|\.)[\w-]+\.[\w-]+$/.test(file.path) || /^\.[\w-]+$/.test(file.path) || named_file.test(file.path) || html_filename.test(file.path))) continue;
     const start = match.index! + (quoted === undefined ? 0 : 1);
     found.push({ text: token, start, end: start + token.length, file });
     if (found.length === 32) break;

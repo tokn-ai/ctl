@@ -411,6 +411,7 @@
   "files.directory": "此路径是目录。请选择要预览的文件。",
   "files.empty": "此文件为空。",
   "files.failed": "无法预览此文件",
+  "files.heading_missing": "在当前预览中找不到标题 #{anchor}。",
   "files.host_title": "{filename} — {host}",
   "files.image_failed": "无法显示此格式的图片。",
   "files.image_label": "[图片：{alt}]",

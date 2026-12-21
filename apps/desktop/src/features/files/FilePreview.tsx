@@ -3,13 +3,13 @@ import type { ReactNode } from "react";
 import { Icon } from "../../components/ui/Icon";
 import { localizedErrorText } from "../../lib/errors";
 import { useLocale } from "../i18n/LocaleContext";
-import type { DisplayText } from "../i18n/messages";
+import { message, type DisplayText } from "../i18n/messages";
 import { validWebUrl } from "../../lib/links";
 import { closePreviewWindow, loadPreviewWindow, openExternalUrl, openLocalHtml, openPreviewWindow } from "../../lib/tauri";
 import type { FilePreviewRequest, PreviewSnapshot } from "../../lib/types";
 import { targetLabel } from "../targets/targets";
 import { useWindowTitle } from "../window/useWindowTitle";
-import { isHtmlPage, parseFileLink } from "./fileLinks";
+import { decodeMarkdownAnchor, isHtmlPage, parseFileLink } from "./fileLinks";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { SourcePreview } from "./PreviewCode";
 import { previewLanguage } from "./previewLanguage";
@@ -128,6 +128,8 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   const scroll = useRef<HTMLDivElement>(null);
   const restored_image = useRef<PreviewSnapshot | null>(null);
   const [mode, setMode] = useState<"text" | "markdown" | null>(null);
+  const [jump, setJump] = useState<{ anchor: string } | null>(null);
+  const [heading_line, setHeadingLine] = useState<number | null>(null);
   const [promoting, setPromoting] = useState(false);
   const [action_error, setActionError] = useState<DisplayText | null>(null);
   const link_generation = useRef(0);
@@ -140,7 +142,9 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   const language = previewLanguage(title);
   const markdown = snapshot?.kind === "markdown" || snapshot?.kind === "text" && language === "markdown";
   const rendered = (mode ?? snapshot?.kind) === "markdown";
-  const location = snapshot?.line ? `:${snapshot.line}${snapshot.column ? `:${snapshot.column}` : ""}` : "";
+  const anchor = jump?.anchor ?? request?.anchor;
+  const line = anchor ? heading_line : snapshot?.line;
+  const location = anchor ? `#${anchor}` : snapshot?.line ? `:${snapshot.line}${snapshot.column ? `:${snapshot.column}` : ""}` : "";
   useLayoutEffect(() => {
     const content = scroll.current;
     if (dedicated || !content) return;
@@ -169,28 +173,43 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   useLayoutEffect(() => {
     link_generation.current++;
     setMode(null);
+    setJump(null);
     setActionError(null);
     setImageFailed(false);
   }, [snapshot]);
   useLayoutEffect(() => {
     const container = scroll.current;
     if (!container || !snapshot) return;
-    if (dedicated && !mode) {
+    if (dedicated && !mode && !jump) {
       container.scrollTop = snapshot.scroll_top;
       return;
     }
     const selected = container.querySelector<HTMLElement>(".file-preview-target");
+    if (rendered && anchor) {
+      // Carry the resolved line through Source and window promotion. The
+      // native snapshot need not know about Markdown fragment syntax.
+      setHeadingLine(Number(selected?.dataset.sourceLine) || null);
+      if (!selected) setActionError(message("files.heading_missing", { anchor }));
+    }
     if (selected) {
       const top = selected.getBoundingClientRect().top - container.getBoundingClientRect().top;
       container.scrollTop = Math.max(0, container.scrollTop + top - 48);
     }
-  }, [snapshot, dedicated, mode]);
+  }, [snapshot, dedicated, mode, jump, anchor, rendered]);
   const openFile = on_open_file ?? previews?.open;
   const openLink = useCallback(async (href: string) => {
     const generation = ++link_generation.current;
     setActionError(null);
     if (href.startsWith("#")) {
-      try { scroll.current?.querySelector(`[id="${CSS.escape(decodeURIComponent(href.slice(1)))}"]`)?.scrollIntoView(); } catch { /* Invalid fragment. */ }
+      // GFM footnote IDs are already URL-encoded, just like their links.
+      const fragment = href.slice(1);
+      const footnote = Array.from(scroll.current?.querySelectorAll("[id]") ?? []).find((node) => node.id === fragment);
+      if (footnote) {
+        footnote.scrollIntoView();
+        return;
+      }
+      const anchor = decodeMarkdownAnchor(fragment);
+      if (anchor) setJump({ anchor });
       return;
     }
     try {
@@ -213,7 +232,8 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
     setPromoting(true);
     setActionError(null);
     try {
-      await on_promote({ ...snapshot, kind: mode ?? snapshot.kind, scroll_top: scroll.current?.scrollTop ?? 0 });
+      await on_promote({ ...snapshot, line: line ?? null, column: anchor ? null : snapshot.column,
+        kind: mode ?? snapshot.kind, scroll_top: scroll.current?.scrollTop ?? 0 });
     } catch (failure) { setActionError(localizedErrorText(failure)); }
     finally { setPromoting(false); }
   };
@@ -252,8 +272,8 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
             if (scroll.current) scroll.current.scrollTop = snapshot.scroll_top;
           }
         }} /></div>
-        : rendered ? <MarkdownPreview text={snapshot.content} line={snapshot.line} on_link={openLink} />
-        : <SourcePreview text={snapshot.content} language={language} line={snapshot.line} />}
+        : rendered ? <MarkdownPreview text={snapshot.content} line={snapshot.line} anchor={anchor} on_link={openLink} />
+        : <SourcePreview text={snapshot.content} language={language} line={line} />}
       {snapshot && snapshot.kind !== "image" && !snapshot.content && <p className="file-preview-empty">{t("files.empty")}</p>}
     </div>
   </section>;

@@ -727,6 +727,10 @@ Cmd-click on macOS or Ctrl-click elsewhere opens terminal file paths in a
 floating, draggable, resizable preview. Both `src/main.rs#L10` and
 `src/main.rs:10` jump to line 10. Append a column as in `src/main.rs:10:4`
 or `src/main.rs#L10:4`. OSC 8 `file://` links use the same gesture.
+Markdown links such as `docs/engine.md#one-game-and-several-ui-clients`
+jump to the matching heading. Within a document, `#setup` jumps to the first
+**Setup** heading and `#setup-1` to the second. Choose **Source** to see the
+heading's line. If the heading is missing, the document stays open with a notice.
 The preview checks files on the originating pane's host and resolves relative
 paths against the working directory reported by that pane's shell.
 You can click either part of a wrapped path. For example,

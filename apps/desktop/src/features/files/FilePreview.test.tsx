@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FilePreviewRequest, PreviewSnapshot } from "../../lib/types";
 import { LocaleProvider } from "../i18n/LocaleContext";
@@ -309,6 +309,67 @@ describe("file preview", () => {
     expect(view.container.querySelector("mark")?.textContent).toBe("const value = 1;");
     expect(view.container.querySelector("code")?.textContent).toBe(content);
     expect(syntax.request).not.toHaveBeenCalled();
+  });
+
+  it("follows a Markdown heading link and carries its line into source and a dedicated window", async () => {
+    const href = "docs/engine.md#one-game-and-several-ui-clients";
+    const heading = "## One game and several **UI** clients";
+    const engine = { ...snapshot, title: "engine.md", path: "/work/docs/engine.md",
+      content: ["# Engine", "", "Intro", "", heading, "", "Details."].join("\n") };
+    api.loadPreviewWindow.mockResolvedValueOnce({ ...snapshot, content: `[Engine](${href})` });
+    api.loadFilePreview.mockResolvedValueOnce({ snapshot: engine, truncated: false });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return { top: this.matches("h2") ? 510 : 110 } as DOMRect;
+    });
+    const view = render(<PreviewWindowPage />);
+    fireEvent.click(await screen.findByRole("link", { name: "Engine" }));
+    const result = await screen.findByRole("heading", { name: "One game and several UI clients" });
+    expect(api.loadFilePreview).toHaveBeenCalledExactlyOnceWith({ ...request, path: "docs/engine.md",
+      anchor: "one-game-and-several-ui-clients" }, expect.any(AbortSignal));
+    expect(result.classList.contains("file-preview-target")).toBe(true);
+    expect(result.closest(".file-preview-content")?.scrollTop).toBe(352);
+    expect(api.openLocalHtml).not.toHaveBeenCalled();
+    expect(api.openExternalUrl).not.toHaveBeenCalled();
+    const panel = within(screen.getByRole("dialog"));
+    fireEvent.click(panel.getByRole("button", { name: "Source" }));
+    expect(view.container.querySelector("mark")?.textContent).toBe(heading);
+    expect(view.container.querySelector(".file-preview-line-number")?.textContent).toBe("5");
+    fireEvent.click(panel.getByRole("button", { name: "Rendered" }));
+    fireEvent.click(panel.getByRole("button", { name: "Open window" }));
+    await waitFor(() => expect(api.openPreviewWindow).toHaveBeenCalledExactlyOnceWith(
+      { ...engine, line: 5, scroll_top: expect.any(Number) }, "engine.md — Preview"));
+    view.unmount();
+    const dedicated = render(<PreviewPanel dedicated snapshot={api.openPreviewWindow.mock.calls[0][0]} error={null} on_retry={() => {}} />);
+    expect(dedicated.container.querySelector("h2.file-preview-target")?.textContent).toBe("One game and several UI clients");
+  });
+
+  it("jumps within the same document to duplicate and encoded headings without reopening the file", () => {
+    const content = ["[Again](#setup-1) [Guide](#%E6%8C%87%E5%8D%97) [Missing](#absent)", "",
+      "## Setup!", "", "> ## Setup", "", "指南", "---"].join("\n");
+    const view = render(<PreviewPanel dedicated snapshot={{ ...snapshot, content, line: 1 }} error={null} on_retry={() => {}} />);
+    fireEvent.click(screen.getByRole("link", { name: "Again" }));
+    expect(view.container.querySelector("blockquote h2.file-preview-target")?.textContent).toBe("Setup");
+    expect(view.container.querySelectorAll(".file-preview-target")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("link", { name: "Missing" }));
+    expect(screen.getByRole("alert").textContent).toContain("#absent");
+    expect(view.container.querySelector(".file-preview-target")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Guide" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(view.container.querySelector("h2.file-preview-target")?.textContent).toBe("指南");
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    expect(view.container.querySelector(".file-preview-line-number")?.textContent).toBe("7");
+    expect(api.loadFilePreview).not.toHaveBeenCalled();
+    expect(api.openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it("keeps encoded footnote destinations scoped to the rendered preview", () => {
+    const content = "Details[^指南].\n\n[^指南]: More details.";
+    const view = render(<PreviewPanel snapshot={{ ...snapshot, content }} error={null} on_retry={() => {}} />);
+    const destination = view.container.querySelector<HTMLElement>("li[id]")!;
+    destination.scrollIntoView = vi.fn();
+    fireEvent.click(view.container.querySelector("sup a")!);
+    expect(destination.scrollIntoView).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("renders the addressed Markdown block and preserves the source toggle in a separate window", async () => {

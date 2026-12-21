@@ -411,6 +411,7 @@
   "files.directory": "This path is a directory. Choose a file to preview.",
   "files.empty": "This file is empty.",
   "files.failed": "Could not preview this file",
+  "files.heading_missing": "Heading #{anchor} was not found in this preview.",
   "files.host_title": "{filename} — {host}",
   "files.image_failed": "This image format could not be displayed.",
   "files.image_label": "[Image: {alt}]",

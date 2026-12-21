@@ -39,6 +39,18 @@ describe("file preview loading", () => {
     expect(snapshot).toMatchObject({ kind: "text", title: "main.rs", content: source, line: 10, column: null });
   });
 
+  it("keeps heading fragments out of SSH file operations", async () => {
+    const link = parseFileLink("docs/engine.md#one-game-and-several-ui-clients")!;
+    const path = "/work/project/docs/engine.md";
+    api.fileRequest.mockResolvedValueOnce(metadata("engine.md", 36, path))
+      .mockResolvedValueOnce({ ...file("## One game and several UI clients"), path });
+    const { snapshot } = await loadFilePreview({ ...request, ...link }, new AbortController().signal);
+    expect(api.fileRequest.mock.calls.map(([call]) => [call.target, call.operation.path])).toEqual([
+      [request.target, "docs/engine.md"], [request.target, path],
+    ]);
+    expect(snapshot).toMatchObject({ title: "engine.md", kind: "markdown", line: null, path });
+  });
+
   it("preserves the requested location while rendering Markdown", async () => {
     api.fileRequest.mockResolvedValueOnce(metadata()).mockResolvedValueOnce(file("# Hello"));
     const { snapshot } = await loadFilePreview({ ...request, line: 4, column: 2 }, new AbortController().signal);

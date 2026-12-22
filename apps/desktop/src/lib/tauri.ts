@@ -29,6 +29,7 @@ import type {
   KillSessionRequest,
   OpenAttachmentRequest,
   OpenAttachmentResponse,
+  OpenvpnCredentials,
   RenameSessionRequest,
   RestartLocalDaemonResponse,
   SaveSshConfigHostResponse,
@@ -63,11 +64,12 @@ import type {
   HostCatalogSnapshot,
   SshConnectionStatus,
   SshReachability,
-  VpnConnectionInput,
+  VpnSaveInput,
   VpnEnrollmentInput,
+  VpnEnrollmentSaveResult,
   VpnEnrollmentSnapshot,
   VpnConnectionsSnapshot,
-  VpnStatus,
+  VpnActionResult,
   VpnSnapshot,
   ComponentVersionsSnapshot,
   DesktopBuildInfo,
@@ -248,13 +250,17 @@ export async function loadHosts(): Promise<HostCatalogSnapshot> {
   return invoke("load_hosts");
 }
 
+export function validateOpenvpnProfile(config: string): Promise<{ credentials: OpenvpnCredentials }> {
+  return invoke("validate_openvpn_profile", { config });
+}
+
 export async function loadVpnConnections(): Promise<VpnConnectionsSnapshot> {
   return invoke("load_vpn_connections");
 }
 
 export async function saveVpnConnection(
   expected_revision: string | null,
-  connection: VpnConnectionInput,
+  connection: VpnSaveInput,
 ): Promise<VpnConnectionsSnapshot> {
   return invoke("save_vpn_connection", { request: { expected_revision, connection } });
 }
@@ -266,7 +272,7 @@ export async function deleteVpnConnection(
   return invoke("delete_vpn_connection", { request: { expected_revision, connection_id } });
 }
 
-export async function connectVpn(connection_id: string, target?: SshConnectionTarget): Promise<VpnStatus> {
+export async function connectVpn(connection_id: string, target?: SshConnectionTarget): Promise<VpnActionResult> {
   return invoke("connect_vpn", { request: { connection_id, ...(target ? { target } : {}) } });
 }
 
@@ -278,8 +284,8 @@ export async function vpnEnrollmentStatus(enrollment_id: string): Promise<VpnEnr
   return invoke("vpn_enrollment_status", { request: { enrollment_id } });
 }
 
-export async function saveVpnEnrollment(enrollment_id: string, expected_revision: string | null): Promise<VpnConnectionsSnapshot> {
-  return invoke("save_vpn_enrollment", { request: { enrollment_id, expected_revision } });
+export async function saveVpnEnrollment(enrollment_id: string, expected_revision: string | null, name: string): Promise<VpnEnrollmentSaveResult> {
+  return invoke("save_vpn_enrollment", { request: { enrollment_id, expected_revision, name } });
 }
 
 export async function cancelVpnEnrollment(enrollment_id: string): Promise<void> {
@@ -294,7 +300,7 @@ export async function vpnStatus(target?: SshConnectionTarget): Promise<VpnSnapsh
   return target ? invoke("vpn_status", { target }) : invoke("vpn_status");
 }
 
-export async function stopVpn(vpn_id: string, target?: SshConnectionTarget): Promise<VpnStatus> {
+export async function stopVpn(vpn_id: string, target?: SshConnectionTarget): Promise<VpnActionResult> {
   return invoke("stop_vpn", { request: { vpn_id, ...(target ? { target } : {}) } });
 }
 

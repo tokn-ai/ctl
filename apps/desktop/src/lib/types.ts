@@ -604,14 +604,22 @@ export interface TailscaleVpnConnection {
   accept_routes: boolean;
 }
 
+export type OpenvpnCredentials = "required" | "inline" | "optional";
+
 export interface OpenvpnVpnConnection {
   provider: "openvpn";
   connection_id: string;
   name: string;
   has_credentials: boolean;
+  credential_mode: OpenvpnCredentials | null;
 }
 
 export type VpnConnectionInput = OpenconnectVpnConnectionInput | TailscaleVpnConnection | OpenvpnVpnConnectionInput;
+
+/** Only native storage may assign the ID of a new offline profile. */
+export type VpnSaveInput = VpnConnectionInput |
+  ((Omit<OpenconnectVpnConnectionInput, "connection_id"> | Omit<OpenvpnVpnConnectionInput, "connection_id">)
+    & { connection_id: null });
 
 export interface OpenvpnVpnConnectionInput {
   provider: "openvpn";
@@ -654,6 +662,11 @@ export interface VpnConnectionsSnapshot {
   connections: VpnConnection[];
 }
 
+export interface VpnEnrollmentSaveResult extends VpnConnectionsSnapshot {
+  /** Native inventory verified on first save. A repeat save only returns profiles. */
+  snapshot?: VpnSnapshot;
+}
+
 export type VpnState = "stopped" | "starting" | "connected" | "stopping";
 
 export interface VpnStatus {
@@ -681,12 +694,21 @@ export interface VpnStatus {
 }
 
 export interface VpnSnapshot {
+  /** Desktop only. Identity returned by this gateway status check. */
+  remote_info?: RemoteIdentity;
+  /** Desktop only. A verified gateway can start its daemon on explicit Connect. */
+  remote_daemon_stopped?: boolean;
   /** Missing on older daemons, which support only OpenConnect. */
   supported_providers?: VpnProvider[];
   supports_tailscale_enrollment?: boolean;
   connections: VpnStatus[];
   supports_multiple: boolean;
   discovery_warnings?: string[];
+}
+
+export interface VpnActionResult extends VpnStatus {
+  /** Included by local owners that observed the inventory after this action. */
+  snapshot?: VpnSnapshot;
 }
 
 export type PortForwardProtocol = "tcp" | "udp" | "any";

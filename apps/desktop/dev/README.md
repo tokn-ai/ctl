@@ -29,13 +29,27 @@ window.dispatchEvent(new CustomEvent("ctmux-preview:append-find-output", { detai
 ```
 
 The VPN preview uses sample connections and simulated status; it never starts a container
-or saves credentials to disk. Add `&vpn=connected` for a saved connection or
+or saves credentials to disk. Use `?view=vpn&vpn=overview` to compare a connected profile, a shared VPN, an idle OpenVPN profile and a pending Tailscale sign-in. Add `&vpn=connected` for a saved connection or
 `&vpn=external` for a CLI connection, including when previewing another sidebar
 view to check the VPN activity indicator. Use `&vpn=tailscale-sign-in` for browser
 sign-in pending, `&vpn=tailscale-connected` for an authenticated tailnet, or
 `&vpn=legacy` to inspect provider capability warnings. The preview's **Sign in**
 button simulates a successful login in memory without opening a browser or
 contacting Tailscale. Disconnect and reconnect keep that simulated identity.
+
+Use `?view=vpn&vpn=routes` to inspect **Office** with the Development server’s
+SSH method, its **api** tab, and the **API server** and **PostgreSQL** forwards.
+Switch **Research** on and off again to see a proxy kept running by another daemon.
+**Tailnet** awaits sign-in, while **Studio** and **Product engineering network**
+are idle OpenVPN profiles. Use `?view=vpn&vpn=offline` for an unavailable engine
+with Office’s last known state. Status polls retain the warning until a full
+refresh, such as **Retry VPN check** or refocusing the preview. Use `?view=vpn&vpn=empty`
+to start without profiles.
+
+Use `?view=vpn&vpn=release` to turn **Office** off while its proxy stays up
+for 15 seconds. The switch and activity dot should stay off through cleanup.
+Select **Office** to inspect the endpoint or turn the switch back on before expiry
+to reuse the running container.
 
 Add a new Tailscale connection to preview enrollment before saving. It starts,
 simulates browser sign-in, displays the sample account and tailnet, and only

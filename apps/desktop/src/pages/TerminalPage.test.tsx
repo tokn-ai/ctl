@@ -1487,6 +1487,48 @@ describe("workspace-backed terminal page", () => {
     expect(api.connectVpn).not.toHaveBeenCalled();
   });
 
+  it("keeps the switch off and the VPN badge clear from local release through heartbeat expiry", async () => {
+    const office = { connection_id: "office", name: "Office", url: "https://vpn.example.test", username: "sample", has_password: true };
+    const active = {
+      vpn_id: "office", connection_id: "office", state: "connected", running: true,
+      endpoint: "sample-proxy", container_name: "sample", shared_container: true, locally_connected: true,
+    };
+    const released = { ...active, locally_connected: false };
+    api.loadVpnConnections.mockResolvedValue({ revision: "one", connections: [office] });
+    api.vpnStatus.mockResolvedValue({ supports_multiple: true, connections: [active] });
+    api.stopVpn.mockImplementationOnce(async () => {
+      const snapshot = { supports_multiple: true, connections: [released] };
+      api.vpnStatus.mockResolvedValue(snapshot);
+      return { ...released, message: "The shared container can run until the last heartbeat expires.", snapshot };
+    });
+    render(<TerminalPage />);
+    const vpn = await screen.findByRole("button", { name: "VPN" });
+    fireEvent.click(vpn);
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect Office" }));
+    const row = within(screen.getByRole("region", { name: "Office" }));
+    const off = await row.findByRole("button", { name: "Join Office" });
+    expect(api.stopVpn).toHaveBeenCalledExactlyOnceWith("office");
+    expect(off.matches(".vpn-switch:not(.on)")).toBe(true);
+    expect(row.getByText("Disconnected")).toBeTruthy();
+    expect(row.queryByText(/shared/i)).toBeNull();
+    expect(vpn.getAttribute("aria-description")).toBe("Disconnected");
+    expect(vpn.querySelector(".vpn-activity-indicator")).toBeNull();
+    fireEvent.click(row.getByRole("button", { name: "Details for Office" }));
+    expect(screen.getByText("sample-proxy")).toBeTruthy();
+    const refresh = screen.getByRole("button", { name: "Refresh VPN" });
+    await act(async () => fireEvent.click(refresh));
+    expect(row.getByRole("button", { name: "Join Office" })).toBe(off);
+    off.focus();
+    api.vpnStatus.mockResolvedValue({ supports_multiple: true, connections: [] });
+    await act(async () => fireEvent.click(refresh));
+    expect(row.getByRole("button", { name: "Connect Office" })).toBe(off);
+    expect(document.activeElement).toBe(off);
+    expect(row.getByText("Disconnected")).toBeTruthy();
+    expect(screen.queryByText("sample-proxy")).toBeNull();
+    expect(vpn.getAttribute("aria-description")).toBe("Disconnected");
+    expect(api.connectVpn).not.toHaveBeenCalled();
+  });
+
   it("shows concurrent CLI VPNs and disconnects only the selected item", async () => {
     const first = {
       vpn_id: "sample-alpha", state: "connected", running: true, connection_id: null,
@@ -3590,6 +3632,67 @@ describe("workspace-backed terminal page", () => {
     node_id: "n-tail-builder", name: "Tailnet builder", dns_name: "builder.tail.ts.net",
     addresses: ["100.64.0.8"], online: true, os: "linux",
   };
+
+  it.each(["method", "linked", "missing", "disconnected", "unverified"])(
+    "defers only Tailscale-dependent startup work until discovery completes (%s)", async (scenario) => {
+      const hosts = hostSnapshot();
+      const method = hosts.document.hosts[0].connection_methods[0];
+      if (scenario === "linked") {
+        method.target.gateway_route = [
+          { host_id: tailscaleHostId(tailscaleDevice.node_id), method_id: "tailscale", mode: "automatic" },
+          { vpn_connection_id: "office" },
+        ];
+      } else method.tailscale_node_id = tailscaleDevice.node_id;
+      api.loadHosts.mockResolvedValue(hosts);
+      const saved = snapshot();
+      const local = { host_id: "local", session_id: "other" };
+      saved.document.schema_version = 10;
+      if (scenario !== "unverified") saved.document.host_identities = [{ host_id: "test-id", remote_info: remoteInfo }];
+      saved.document.sessions.push({ ...local, name: "other", last_known_cwd: null, last_known_cwd_display: null });
+      saved.document.tabs.push(local);
+      saved.document.attached_tabs = [
+        { host_id: "test-id", session_id: "known-id", resize_with_window: true },
+        { ...local, resize_with_window: false },
+      ];
+      const forward: WorkspacePortForward = {
+        host_id: "test-id", forward_id: "web", enabled: true, name: "Web", bind_address: "127.0.0.1",
+        local_port: 8400, remote_host: "localhost", remote_port: 80,
+      };
+      saved.document.port_forwards = [forward, { ...forward, host_id: "unused-id", forward_id: "other", local_port: 8401 }];
+      api.loadWorkspace.mockResolvedValue(saved);
+      let finish!: (value: TailscaleDeviceCatalog) => void;
+      api.listTailscaleDevices.mockReturnValue(new Promise<TailscaleDeviceCatalog>((resolve) => { finish = resolve; }));
+      if (scenario === "disconnected") api.sshConnectionStatus.mockResolvedValue({ connected: false, manually_disconnected: false });
+      render(<StrictMode><TerminalPage /></StrictMode>);
+      await waitFor(() => expect(attachment.restoreBackground).toHaveBeenCalledOnce());
+      await waitFor(() => expect(api.configurePortForward).toHaveBeenCalled());
+      expect(api.configurePortForward).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ host_id: "unused-id" }), expect.anything(), true);
+      expect(attachment.connect).not.toHaveBeenCalled();
+      await act(async () => finish({ devices: scenario === "missing" ? [] : [tailscaleDevice], warnings: [], state: "available" }));
+      if (scenario === "missing") {
+        expect(api.configurePortForward).toHaveBeenCalledOnce();
+        expect(api.sshConnectionStatus).not.toHaveBeenCalledWith(expect.objectContaining({ host_id: "test-id" }));
+      } else {
+        const expected = expect.objectContaining(scenario === "linked" ? {
+          host_id: "test-id", gateways: [
+            expect.objectContaining({ hostname: tailscaleDevice.addresses[0] }),
+            expect.objectContaining({ kind: "vpn", vpn_connection_id: "office" }),
+          ],
+        } : { host_id: "test-id", tailscale_node_id: tailscaleDevice.node_id, hostname: tailscaleDevice.addresses[0] });
+        await waitFor(() => expect(api.sshConnectionStatus).toHaveBeenCalledWith(expected));
+        await waitFor(() => expect(api.configurePortForward).toHaveBeenCalledWith(expected, forward, true));
+        expect(api.configurePortForward).toHaveBeenCalledTimes(2);
+      }
+      if (scenario === "method" || scenario === "linked") {
+        await waitFor(() => expect(attachment.connect).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ session_id: "known-id", target: expect.objectContaining({ remote_info: remoteInfo }) }),
+          { resize_with_window: true, resize_control: true, exact_session_id: true },
+        ));
+      } else expect(attachment.connect).not.toHaveBeenCalled();
+      expect(api.probeSshHost).not.toHaveBeenCalled();
+      expect(api.connectVpn).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["Add host", "Choose host to connect", "New shell", "Add existing session"])("offers Tailscale separately in %s without connecting or saving", async (button) => {
     api.listTailscaleDevices.mockResolvedValue({ devices: [

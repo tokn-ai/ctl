@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -11,7 +10,7 @@ use ctl_ipc::{VpnConnection, VpnProvider, VpnSettings, VpnSnapshot, VpnState, Vp
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::coordinator::{Coordinator, cancelled};
-use super::models::{BeginVpnEnrollmentRequest, VpnEnrollmentSnapshot};
+use super::models::{BeginVpnEnrollmentRequest, VpnEnrollmentSaveResult, VpnEnrollmentSnapshot};
 use super::{COORDINATORS, Repository, VpnConnectionsSnapshot, client, runtime_error};
 use crate::error::{CommandErrorDto, CommandResult};
 
@@ -79,7 +78,7 @@ pub(super) struct Enrollments {
 struct Enrollment {
   id: String,
   window_label: String,
-  directory: PathBuf,
+  repository: Repository,
   connection: VpnConnection,
   runtime: Arc<dyn Runtime>,
   coordinator: Arc<Coordinator>,
@@ -107,12 +106,12 @@ enum Lifecycle {
 impl Enrollments {
   pub(super) fn begin(
     &self,
-    directory: PathBuf,
+    repository: Repository,
     window_label: String,
     request: BeginVpnEnrollmentRequest,
   ) -> CommandResult<VpnEnrollmentSnapshot> {
     self.begin_with(
-      directory,
+      repository,
       window_label,
       request,
       Arc::new(NativeRuntime(client::client())),
@@ -121,7 +120,7 @@ impl Enrollments {
 
   fn begin_with(
     &self,
-    directory: PathBuf,
+    repository: Repository,
     window_label: String,
     request: BeginVpnEnrollmentRequest,
     runtime: Arc<dyn Runtime>,
@@ -142,7 +141,7 @@ impl Enrollments {
     let enrollment = Arc::new(Enrollment {
       id: enrollment_id.clone(),
       window_label,
-      directory,
+      repository,
       coordinator: COORDINATORS.get(&connection_id),
       connection,
       runtime,
@@ -203,10 +202,21 @@ impl Enrollments {
     window_label: &str,
     enrollment_id: &str,
     expected_revision: Option<String>,
-  ) -> CommandResult<VpnConnectionsSnapshot> {
+    name: Option<String>,
+  ) -> CommandResult<VpnEnrollmentSaveResult> {
     self
       .get(window_label, enrollment_id)?
-      .save(expected_revision)
+      .save_with(
+        expected_revision,
+        move |repository, revision, mut connection| {
+          // Another writer can claim the name during sign-in. Only the display
+          // name may change here. Keep the authenticated identity and settings.
+          if let Some(name) = name {
+            name.trim().clone_into(&mut connection.name);
+          }
+          repository.save_enrollment(revision.as_deref(), connection)
+        },
+      )
       .await
   }
 
@@ -330,31 +340,32 @@ impl Enrollment {
       status.auth_url = None;
       status.message =
         Some("Tailscale container status is unavailable. Refresh to check it again.".into());
+    } else if state.lifecycle == Lifecycle::Draft
+      && !status.status_unavailable
+      && let Err(released) = super::require_start_lease(&status)
+    {
+      status.auth_url = None;
+      error = Some(released);
     }
     Ok(self.snapshot(status, error))
-  }
-
-  async fn save(&self, expected_revision: Option<String>) -> CommandResult<VpnConnectionsSnapshot> {
-    self
-      .save_with(expected_revision, |directory, revision, connection| {
-        Repository::new(directory).save_enrollment(revision.as_deref(), connection)
-      })
-      .await
   }
 
   async fn save_with<F>(
     &self,
     expected_revision: Option<String>,
     persist: F,
-  ) -> CommandResult<VpnConnectionsSnapshot>
+  ) -> CommandResult<VpnEnrollmentSaveResult>
   where
-    F: FnOnce(PathBuf, Option<String>, VpnConnection) -> CommandResult<VpnConnectionsSnapshot>
+    F: FnOnce(Repository, Option<String>, VpnConnection) -> CommandResult<VpnConnectionsSnapshot>
       + Send
       + 'static,
   {
     let operation = Arc::clone(&self.operations).lock_owned().await;
     if lock(&self.state).lifecycle == Lifecycle::Adopted {
-      return self.load().await;
+      return Ok(VpnEnrollmentSaveResult {
+        profiles: self.load().await?,
+        snapshot: None,
+      });
     }
     if lock(&self.state).lifecycle == Lifecycle::Discarding {
       return Err(cancelled());
@@ -371,48 +382,51 @@ impl Enrollment {
         "Tailscale status could not be confirmed. Refresh before saving this connection.",
       ));
     }
-    if !snapshot.connections.iter().any(|status| {
-      matches_connection(status, &self.connection.connection_id)
-        && status.state == VpnState::Connected
-        && status.running
-        && status.endpoint.is_some()
-    }) {
+    let current = snapshot
+      .connections
+      .iter()
+      .find(|status| matches_connection(status, &self.connection.connection_id));
+    if let Some(status) = current {
+      super::require_start_lease(status)?;
+    }
+    if !current.is_some_and(VpnStatus::is_route_ready) {
       return Err(CommandErrorDto::new(
         "vpn_sign_in_required",
         "Finish Tailscale sign-in and any device approval before saving this connection.",
       ));
     }
-    let directory = self.directory.clone();
+    let repository = self.repository.clone();
     let connection = self.connection.clone();
     let state = Arc::clone(&self.state);
     let saved = tauri::async_runtime::spawn_blocking(move || {
       // The worker owns cancellation serialization through the actual commit,
       // even if the caller/window disappears while the blocking write runs.
       let _operation = operation;
-      let saved = persist(directory, expected_revision, connection)?;
+      let saved = persist(repository, expected_revision, connection)?;
       lock(&state).lifecycle = Lifecycle::Adopted;
       Ok::<_, CommandErrorDto>(saved)
     })
     .await
     .map_err(super::task_error)??;
-    Ok(saved)
+    Ok(VpnEnrollmentSaveResult {
+      profiles: saved,
+      snapshot: Some(snapshot),
+    })
   }
 
   async fn load(&self) -> CommandResult<VpnConnectionsSnapshot> {
-    let directory = self.directory.clone();
-    tauri::async_runtime::spawn_blocking(move || Repository::new(directory).load())
+    let repository = self.repository.clone();
+    tauri::async_runtime::spawn_blocking(move || repository.load())
       .await
       .map_err(super::task_error)?
   }
 
   async fn persisted(&self) -> CommandResult<bool> {
-    let directory = self.directory.clone();
+    let repository = self.repository.clone();
     let connection_id = self.connection.connection_id.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-      Repository::new(directory).contains(&connection_id)
-    })
-    .await
-    .map_err(super::task_error)?
+    tauri::async_runtime::spawn_blocking(move || repository.contains(&connection_id))
+      .await
+      .map_err(super::task_error)?
   }
 
   async fn cancel(&self) -> CommandResult<()> {

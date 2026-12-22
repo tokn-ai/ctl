@@ -3,8 +3,8 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
+use ctl_ipc::VpnSnapshot;
 use ctl_ipc::remote_vpn::{PREFACE, Request, Response, STARTUP_TIMEOUT};
-use ctl_ipc::{VpnSnapshot, VpnState};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Serves the disposable process's SSH descriptors, preserving TCP half-close.
@@ -222,19 +222,13 @@ fn connected_endpoint(snapshot: &VpnSnapshot, connection_id: &str) -> io::Result
   let status = matches
     .next()
     .ok_or_else(|| io::Error::other("Selected VPN is not connected"))?;
-  if matches.next().is_some()
-    || !status.running
-    || status.state != VpnState::Connected
-    || status.status_unavailable
-  {
+  if matches.next().is_some() || !status.is_route_ready() {
     return Err(io::Error::other("Selected VPN is not connected"));
   }
   status
     .endpoint
     .as_deref()
-    .and_then(|endpoint| endpoint.strip_prefix("socks5h://"))
-    .and_then(|address| address.parse::<SocketAddr>().ok())
-    .filter(|address| address.ip().is_loopback() && address.port() != 0)
+    .and_then(ctl_ipc::vpn::parse_loopback_endpoint)
     .ok_or_else(|| io::Error::other("Selected VPN has an invalid loopback SOCKS5 endpoint"))
 }
 

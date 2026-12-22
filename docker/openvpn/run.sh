@@ -20,16 +20,5 @@ done
 cp "$repo_dir/ctl/daemon/assets/vpn/heartbeat.sh" "$repo_dir/ctl/daemon/assets/vpn/watchdog.sh" \
   "$context/ctl/daemon/assets/vpn/"
 
-if command -v docker >/dev/null 2>&1; then
-  engine=docker
-else
-  engine=podman
-fi
-
-# Podman may also be installed under the docker name. Its default OCI image
-# format discards Dockerfile health checks.
-set -- --file "$context/docker/openvpn/Dockerfile" --tag localhost/ctl-openvpn:local
-if "$engine" build --help | grep -q BUILDAH_FORMAT; then
-  set -- --format=docker "$@"
-fi
-"$engine" build "$@" "$context"
+sh "$repo_dir/docker/build-vpn-image.sh" \
+  --file "$context/docker/openvpn/Dockerfile" --tag localhost/ctl-openvpn:local "$context"

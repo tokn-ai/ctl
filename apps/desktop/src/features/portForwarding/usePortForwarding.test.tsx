@@ -61,6 +61,33 @@ function notificationWrapper(store: NotificationStore) {
 }
 
 describe("port-forward feedback ownership", () => {
+  it.each(["paused", "removed", "changed identity"])(
+    "drops a %s pending forward without starting a second restoration", async (change) => {
+      const original: SshConnectionTarget = { ...target, unavailable: "Checking", tailscale_node_id: "node" };
+      const expected = { ...target, tailscale_node_id: "node", hostname: "remote.test" };
+      const routes = new Map<SshConnectionTarget, SshConnectionTarget | null>([[original, null]]);
+      const update = vi.fn();
+      const { result, rerender } = renderHook(({ current, rules, routes }) =>
+        usePortForwarding(true, [current], rules, update, routes), {
+        initialProps: { current: original, rules: [forward], routes },
+      });
+      await act(async () => result.current.refreshAll());
+      if (change === "paused") {
+        await act(async () => result.current.pauseHost("remote"));
+        result.current.resumeHost("remote");
+      }
+      if (change === "removed") rerender({ current: original, rules: [], routes });
+      const ready = new Map([[original, expected]]);
+      const current = change === "changed identity"
+        ? { ...expected, remote_info: { remote_id: "other", agent_version: "1" } } : expected;
+      rerender({ current, rules: [forward], routes: ready });
+      rerender({ current: expected, rules: [forward], routes: ready });
+      await act(async () => {});
+      expect(configurePortForward).not.toHaveBeenCalled();
+      expect(listPortForwards).not.toHaveBeenCalled();
+    },
+  );
+
   it("routes a standalone operation to notifications and lets the dialog own inline failures", async () => {
     const store = new NotificationStore();
     vi.mocked(configurePortForward).mockRejectedValue(new Error("Forward unavailable"));

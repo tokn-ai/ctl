@@ -3,6 +3,7 @@ import { configurePortForward, listPortForwards } from "../../lib/tauri";
 import { localizedErrorText } from "../../lib/errors";
 import { LocalizedError, message, type DisplayText } from "../i18n/messages";
 import { sameSshEndpoint } from "../workspace/remoteRecovery";
+import { startupRoute, type StartupRoutes } from "../workspace/startupRoutes";
 import { useNotificationEnvironment } from "../notifications/NotificationContext";
 import type {
   ConnectionTarget,
@@ -53,6 +54,7 @@ export function usePortForwarding(
   targets: readonly ConnectionTarget[],
   forwards: readonly WorkspacePortForward[],
   updateForwards: UpdateForwards,
+  startupRoutes?: StartupRoutes,
 ): PortForwardingController {
   const notifications = useNotificationEnvironment()?.store;
   const [runtime_forwards, setRuntimeForwards] = useState<ReadonlyMap<string, {
@@ -70,7 +72,7 @@ export function usePortForwarding(
   const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(null);
   const targetsRef = useRef(targets);
   const forwardsRef = useRef(forwards);
-  const restoredRef = useRef(false);
+  const pendingRestore = useRef<Map<string, SshConnectionTarget> | null>(null);
   const operationsRef = useRef(new Map<string, HostOperation>());
   const pausedHostsRef = useRef(new Set<string>());
   const busyCountsRef = useRef(new Map<string, number>());
@@ -83,8 +85,8 @@ export function usePortForwarding(
   for (const [hostId, previous] of runtimeTargetsRef.current) {
     const next = runtimeTargets.get(hostId);
     const operation = operationsRef.current.get(hostId);
-    if (operation && (!next || !sameSshEndpoint(previous, next)) &&
-      (!next || !sameSshEndpoint(operation.target, next))) {
+    if (operation && (!next || !sameSshEndpoint(previous, next) || previous.unavailable !== next.unavailable) &&
+      (!next || !sameSshEndpoint(operation.target, next) || operation.target.unavailable !== next.unavailable)) {
       operation.generation += 1;
       if (next) operation.target = next;
     }
@@ -125,6 +127,7 @@ export function usePortForwarding(
   }, []);
 
   const pauseHost = useCallback((host_id: string) => {
+    pendingRestore.current?.delete(host_id);
     const operation = operationsRef.current.get(host_id);
     if (!pausedHostsRef.current.has(host_id)) {
       pausedHostsRef.current.add(host_id);
@@ -155,6 +158,7 @@ export function usePortForwarding(
       };
       setHostErrors((current) => isCurrent() ? withoutKey(current, hostId) : current);
       try {
+        if (target.unavailable) throw new Error(target.unavailable);
         const restore_failures: { name: string; error: string | null }[] = [];
         for (const forward of forwardsRef.current) {
           if (!isCurrent()) return;
@@ -219,19 +223,16 @@ export function usePortForwarding(
     });
   }, [notifications, runHostOperation]);
 
-  const refreshAll = useCallback(async (include_runtime = true, restore = false) => {
+  const refreshAll = useCallback(async (restore?: readonly SshConnectionTarget[]) => {
     const generation = ++refreshGenerationRef.current;
     refreshCountRef.current += 1;
     setRefreshing(true);
-    const hostIds = new Set(
-      forwardsRef.current.map((forward) => forward.host_id),
-    );
-    const sshTargets = targetsRef.current.filter(
+    const sshTargets = restore ?? targetsRef.current.filter(
       (target): target is SshConnectionTarget =>
-        target.kind === "ssh" && (include_runtime || hostIds.has(target.host_id!)),
+        target.kind === "ssh" && !pendingRestore.current?.has(target.host_id!),
     );
     try {
-      await Promise.all(sshTargets.map((target) => refreshTarget(selectedTarget(target), { restore })));
+      await Promise.all(sshTargets.map((target) => refreshTarget(selectedTarget(target), { restore: !!restore })));
       if (refreshGenerationRef.current === generation) setLastRefreshedAt(Date.now());
     } finally {
       refreshCountRef.current -= 1;
@@ -327,10 +328,21 @@ export function usePortForwarding(
   );
 
   useEffect(() => {
-    if (!ready || restoredRef.current) return;
-    restoredRef.current = true;
-    void refreshAll(false, true);
-  }, [ready, refreshAll]);
+    if (!ready || pendingRestore.current?.size === 0) return;
+    const saved = new Set(forwards.map((forward) => forward.host_id));
+    pendingRestore.current ??= new Map([...runtimeTargetsRef.current].filter(([id]) => saved.has(id)));
+    const batch: SshConnectionTarget[] = [];
+    for (const [id, original] of pendingRestore.current) {
+      const target = runtimeTargetsRef.current.get(id);
+      if (target && saved.has(id) && !pausedHostsRef.current.has(id)) {
+        const route = startupRoute(original, target, startupRoutes);
+        if (route === "pending") continue;
+        if (route === "same") batch.push(target);
+      }
+      pendingRestore.current.delete(id);
+    }
+    if (batch.length) void refreshAll(batch);
+  }, [ready, refreshAll, targets, forwards, startupRoutes]);
 
   useEffect(() => {
     const valid = new Set(forwards.map((forward) => forward.forward_id));

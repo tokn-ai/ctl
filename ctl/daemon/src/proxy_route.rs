@@ -8,9 +8,7 @@ use std::process::Stdio;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use ctl_ipc::{
-  ClientMessage, GatewayKind, ServerMessage, SshGateway, SshTarget, VpnGateway, VpnState,
-};
+use ctl_ipc::{ClientMessage, GatewayKind, ServerMessage, SshGateway, SshTarget, VpnGateway};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use zeroize::Zeroizing;
@@ -260,27 +258,13 @@ async fn vpn_endpoint(vpn: &VpnGateway) -> io::Result<SocketAddr> {
   let status = matches
     .next()
     .ok_or_else(|| io::Error::other("selected VPN is not connected"))?;
-  if matches.next().is_some()
-    || !status.running
-    || status.state != VpnState::Connected
-    || status.status_unavailable
-  {
+  if matches.next().is_some() || !status.is_route_ready() {
     return Err(io::Error::other("selected VPN is not connected"));
   }
-  let endpoint = status
+  status
     .endpoint
     .as_deref()
-    .ok_or_else(|| io::Error::other("selected VPN has no SOCKS5 endpoint"))?;
-  parse_vpn_endpoint(endpoint)
-}
-
-fn parse_vpn_endpoint(endpoint: &str) -> io::Result<SocketAddr> {
-  // Parsing a numeric socket address also rejects DNS names, credentials,
-  // paths, queries, and fragments. The managed listener is always local.
-  endpoint
-    .strip_prefix("socks5h://")
-    .and_then(|address| address.parse::<SocketAddr>().ok())
-    .filter(|address| address.ip().is_loopback() && address.port() != 0)
+    .and_then(ctl_ipc::vpn::parse_loopback_endpoint)
     .ok_or_else(|| io::Error::other("selected VPN has an invalid loopback SOCKS5 endpoint"))
 }
 

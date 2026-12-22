@@ -1,5 +1,5 @@
 use super::*;
-use ctl_ipc::{SshGatewayMode, VpnSnapshot, VpnStatus};
+use ctl_ipc::{SshGatewayMode, VpnSnapshot, VpnState, VpnStatus};
 use tokio::net::TcpListener;
 
 fn endpoint(address: SocketAddr) -> config::Endpoint {
@@ -264,6 +264,31 @@ fn connected_vpn(endpoint: &str) -> VpnStatus {
 }
 
 #[test]
+fn incomplete_vpn_inventory_allows_only_a_verified_route() {
+  let mut snapshot = VpnSnapshot {
+    discovery_warnings: vec!["One container could not be inspected".into()],
+    ..VpnSnapshot::default()
+  };
+  assert_eq!(
+    connected_vpn_endpoint(&snapshot, "fixture-vpn")
+      .unwrap_err()
+      .state,
+    SshReachabilityState::Unknown
+  );
+  let mut status = connected_vpn("socks5h://127.0.0.1:1080");
+  status.status_unavailable = true;
+  snapshot.connections.push(status);
+  assert_eq!(
+    connected_vpn_endpoint(&snapshot, "fixture-vpn")
+      .unwrap_err()
+      .state,
+    SshReachabilityState::Unknown
+  );
+  snapshot.connections[0].status_unavailable = false;
+  assert!(connected_vpn_endpoint(&snapshot, "fixture-vpn").is_ok());
+}
+
+#[test]
 fn vpn_selection_requires_exact_unique_active_owner_and_loopback_endpoint() {
   let status = connected_vpn("socks5h://127.0.0.1:1080");
   let snapshot = |connections| VpnSnapshot {
@@ -317,10 +342,18 @@ fn vpn_selection_requires_exact_unique_active_owner_and_loopback_endpoint() {
 }
 
 #[cfg(unix)]
+fn vpn_socket_path() -> std::path::PathBuf {
+  std::env::temp_dir().join(format!(
+    "vpn-{:016x}.sock",
+    uuid::Uuid::new_v4().as_u64_pair().0
+  ))
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn managed_vpn_uses_only_status_request_and_existing_socks_listener() {
   use ctl_ipc::{ClientMessage, ServerMessage};
-  let path = std::path::PathBuf::from(format!("/tmp/ctl-probe-{}.sock", uuid::Uuid::new_v4()));
+  let path = vpn_socket_path();
   let owner = tokio::net::UnixListener::bind(&path).unwrap();
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let address = listener.local_addr().unwrap();
@@ -391,10 +424,7 @@ async fn managed_vpn_uses_only_status_request_and_existing_socks_listener() {
 async fn missing_vpn_owner_is_not_started_and_cannot_fall_back_direct() {
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let address = listener.local_addr().unwrap();
-  let path = std::path::PathBuf::from(format!(
-    "/tmp/ctl-probe-missing-{}.sock",
-    uuid::Uuid::new_v4()
-  ));
+  let path = vpn_socket_path();
   let gateway = SshGateway {
     kind: GatewayKind::Vpn,
     destination: "fixture-vpn".into(),
@@ -410,7 +440,8 @@ async fn missing_vpn_owner_is_not_started_and_cannot_fall_back_direct() {
     mode: SshGatewayMode::Automatic,
   };
   let result = check(&[gateway], &endpoint(address)).await;
-  assert_eq!(result.reason, Some(SshReachabilityReason::VpnDisconnected));
+  assert_eq!(result.state, SshReachabilityState::Unknown);
+  assert_eq!(result.reason, Some(SshReachabilityReason::CheckFailed));
   assert!(!path.exists());
   assert!(
     tokio::time::timeout(Duration::from_millis(10), listener.accept())

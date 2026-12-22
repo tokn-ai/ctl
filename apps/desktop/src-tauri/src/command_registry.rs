@@ -52,6 +52,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
     keybindings::load_keybindings,
     keybindings::save_keybindings,
     vpn::load_vpn_connections,
+    vpn::validate_openvpn_profile,
     vpn::save_vpn_connection,
     vpn::delete_vpn_connection,
     vpn::connect_vpn,

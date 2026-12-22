@@ -238,12 +238,34 @@ async fn negotiation_peer_child() {
     crate::read_frame::<_, Request>(&mut reader).await.unwrap(),
     Some(Request::List)
   ));
-  if mode == "noisy_live" {
+  if mode == "list_identity" {
+    let snapshot = VpnSnapshot::default();
+    crate::write_frame(&mut writer, &Response::Snapshot { snapshot })
+      .await
+      .unwrap();
+  } else if mode == "noisy_live" {
     noisy_diagnostics();
     crate::write_frame(&mut writer, &Response::Connected)
       .await
       .unwrap();
   }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn successful_inventory_keeps_the_identity_of_its_channel() {
+  let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
+  let client = Client::new(fixture_target(), None).with_terminal_interaction(false);
+  let mut stream = client
+    .open_command(negotiation_command("list_identity"))
+    .await
+    .unwrap();
+  let identity = stream.identity().clone();
+  let result = send_request(&mut stream, &Request::List, Duration::from_secs(3))
+    .await
+    .unwrap();
+  assert!(matches!(result, Response::Snapshot { snapshot } if snapshot == VpnSnapshot::default()));
+  assert_eq!(stream.finish().await.unwrap(), identity);
 }
 
 #[cfg(unix)]

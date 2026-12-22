@@ -1,4 +1,5 @@
 import { LocalizedError, message, type DisplayText } from "../i18n/messages";
+import { useLocale } from "../i18n/LocaleContext";
 import {
   useCallback,
   useEffect,
@@ -22,6 +23,7 @@ import {
   type ClosedTabPosition, type ClosedWorkspaceTab,
 } from "./workspaceTabs";
 import { sameSshEndpoint } from "./remoteRecovery";
+import { pendingStartupRoutes, resolvedStartupRoutes, type StartupRoutes } from "./startupRoutes";
 import {
   emptyWorkspaceView,
   restoreWorkspace,
@@ -43,6 +45,10 @@ function withoutLastSeen(document: WorkspaceDocument) {
 }
 
 export function useWorkspace() {
+  const { t } = useLocale();
+  // A language change must not reload or overwrite the open workspace.
+  const translate = useRef(t);
+  translate.current = t;
   const [view, setView] = useState(emptyWorkspaceView);
   const viewRef = useRef(view);
   const writerRef = useRef<WorkspaceWriter | null>(null);
@@ -53,6 +59,8 @@ export function useWorkspace() {
   const [tailscaleCatalog, setTailscaleCatalog] = useState<Omit<TailscaleDeviceCatalog, "warnings"> & { warnings: DisplayText[] }>({ devices: [], warnings: [], state: "not_installed" });
   const sshConfigHostsRef = useRef<SshConfigHost[]>([]);
   const discoveryGeneration = useRef(0);
+  const startup = useRef<{ view: WorkspaceView; aliases: SshConfigHost[]; pending: StartupRoutes } | null>(null);
+  const [startupRoutes, setStartupRoutes] = useState<StartupRoutes>(new Map());
   const [discoveryLoading, setDiscoveryLoading] = useState(false);
   const workspaceIdRef = useRef("default");
   const [ready, setReady] = useState(false);
@@ -84,7 +92,7 @@ export function useWorkspace() {
           listSshConfigHosts().catch((failure: unknown) => ({ hosts: [], warnings: [errorMessage(failure)] })),
         ]);
         if (cancelled) return;
-        let restored = restoreWorkspace(snapshot.document, catalog.document, ssh.hosts);
+        let restored = restoreWorkspace(snapshot.document, catalog.document, ssh.hosts, [], translate.current("target.tailscale_checking"));
         const writer = new WorkspaceWriter(snapshot, updateWorkspace);
         // Normalize native field order before comparing serialized snapshots.
         let savedCatalog = hostCatalogDocument(restored);
@@ -119,6 +127,9 @@ export function useWorkspace() {
         sshConfigHostsRef.current = ssh.hosts;
         setSshConfigWarning(ssh.warnings.join("\n") || null);
         workspaceIdRef.current = snapshot.document.workspace_id;
+        const pending = pendingStartupRoutes(restored);
+        startup.current = pending.size ? { view: restored, aliases: ssh.hosts, pending } : null;
+        setStartupRoutes(pending);
         viewRef.current = restored;
         setView(restored);
         setReady(true);
@@ -252,13 +263,35 @@ export function useWorkspace() {
       // its promotion is saving must not erase the newly saved host.
       await queueOperation(async () => {
         if (generation !== discoveryGeneration.current) return;
-        const next = refreshHostCatalog(viewRef.current, hostCatalogDocument(viewRef.current), sshConfigHostsRef.current, tailscale.devices);
+        const current = viewRef.current;
+        const unavailable = translate.current({
+          available: "target.tailscale_missing",
+          not_installed: "target.tailscale_not_installed",
+          not_running: "target.tailscale_not_running",
+          needs_login: "target.tailscale_needs_login",
+          error: "target.tailscale_discovery_failed",
+        }[tailscale.state]);
+        const next = refreshHostCatalog(current, hostCatalogDocument(current), sshConfigHostsRef.current, tailscale.devices, unavailable);
+        const initial = startup.current;
+        if (initial) {
+          // An edit during discovery must not redirect a queued startup action.
+          const expected = initial.view.hosts === current.hosts && initial.view.ssh_gateways === current.ssh_gateways &&
+            initial.aliases === sshConfigHostsRef.current ? next :
+            refreshHostCatalog(initial.view, hostCatalogDocument(initial.view), initial.aliases, tailscale.devices, unavailable);
+          setStartupRoutes(resolvedStartupRoutes(initial.pending, expected));
+          startup.current = null;
+        }
         viewRef.current = next;
         if (mounted.current) setView(next);
       }, "read");
     } catch (failure) {
-      if (mounted.current && generation === discoveryGeneration.current)
+      if (mounted.current && generation === discoveryGeneration.current) {
         setTailscaleCatalog({ devices: [], warnings: [localizedErrorText(failure)], state: "error" });
+        if (startup.current) {
+          startup.current = null;
+          setStartupRoutes(new Map());
+        }
+      }
     } finally {
       if (mounted.current && generation === discoveryGeneration.current) setDiscoveryLoading(false);
     }
@@ -426,6 +459,7 @@ export function useWorkspace() {
     tailscaleDevices: tailscaleCatalog.devices,
     tailscaleWarnings: tailscaleCatalog.warnings,
     tailscaleState: tailscaleCatalog.state,
+    startupRoutes,
     discoveryLoading,
     refreshHostDiscovery,
     ready,

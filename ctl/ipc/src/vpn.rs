@@ -1,6 +1,7 @@
 //! Shared local VPN client for the CLI and desktop application.
 
 use std::io;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -10,6 +11,33 @@ use crate::{
   ClientMessage, ConnectError, ServerMessage, VpnConnection, VpnProvider, VpnSnapshot, VpnState,
   VpnStatus,
 };
+
+/// The passive status result for a missing or stale daemon socket. The current
+/// remote VPN contract carries this condition as a discovery warning.
+pub const DAEMON_NOT_RUNNING_WARNING: &str = "The selected ctld is not running; VPN container inventory is unavailable. Connect a saved VPN or start ctld to inspect it.";
+
+impl VpnStatus {
+  /// Whether this observation is ready to route traffic. A shared VPN can
+  /// be ready even if a different daemon is keeping the container alive.
+  /// Validate the address on the VPN host before opening a socket.
+  #[must_use]
+  pub fn is_route_ready(&self) -> bool {
+    self.state == VpnState::Connected
+      && self.running
+      && self.endpoint.is_some()
+      && !self.status_unavailable
+  }
+}
+
+/// Accept only a numeric loopback SOCKS5 listener on the VPN host. Parsing
+/// a socket address also excludes credentials, DNS names, paths and queries.
+#[must_use]
+pub fn parse_loopback_endpoint(endpoint: &str) -> Option<SocketAddr> {
+  endpoint
+    .strip_prefix("socks5h://")
+    .and_then(|address| address.parse::<SocketAddr>().ok())
+    .filter(|address| address.ip().is_loopback() && address.port() != 0)
+}
 
 /// Selects this client's daemon; shared containers are discovered by that daemon.
 #[must_use]
@@ -80,6 +108,21 @@ impl Client {
   /// # Errors
   /// Returns connection, protocol, configuration, or daemon startup failures.
   pub async fn start_connection(&self, connection: VpnConnection) -> Result<VpnStatus, VpnError> {
+    self
+      .start_connection_with_snapshot(connection)
+      .await
+      .map(|(status, _)| status)
+  }
+
+  /// Also return the daemon's post-start inventory when the owner supplies it.
+  /// Older owners send just the affected status.
+  ///
+  /// # Errors
+  /// Returns the same validation, connection and startup failures as `start_connection`.
+  pub async fn start_connection_with_snapshot(
+    &self,
+    connection: VpnConnection,
+  ) -> Result<(VpnStatus, Option<VpnSnapshot>), VpnError> {
     connection.validate().map_err(VpnError::InvalidConnection)?;
     let tailscale = connection.provider() == VpnProvider::Tailscale;
     if tailscale {
@@ -101,7 +144,7 @@ impl Client {
         Duration::from_secs(if tailscale { 150 } else { 100 }),
       )
       .await
-      .map(|response| response.status)
+      .map(|response| (response.status, response.snapshot))
   }
 
   /// Ensures the selected owner can safely clean up a cancelled Tailscale setup.
@@ -196,6 +239,21 @@ impl Client {
   /// Returns unsupported targeting, a target mismatch, connection, protocol,
   /// or timeout failure.
   pub async fn stop_id(&self, vpn_id: &str) -> Result<VpnStatus, VpnError> {
+    self
+      .stop_id_with_snapshot(vpn_id)
+      .await
+      .map(|(status, _)| status)
+  }
+
+  /// Return the inventory observed after an ID-specific release. The initial
+  /// capability check is never used as a substitute for a post-stop snapshot.
+  ///
+  /// # Errors
+  /// Returns the same targeting, connection and protocol failures as `stop_id`.
+  pub async fn stop_id_with_snapshot(
+    &self,
+    vpn_id: &str,
+  ) -> Result<(VpnStatus, Option<VpnSnapshot>), VpnError> {
     let snapshot = self.list().await?;
     if snapshot.supports_multiple {
       return self
@@ -207,10 +265,10 @@ impl Client {
           Duration::from_secs(15),
         )
         .await
-        .map(|response| response.status);
+        .map(|response| (response.status, response.snapshot));
     }
     if snapshot.connections.is_empty() {
-      return Ok(VpnStatus::default());
+      return Ok((VpnStatus::default(), None));
     }
     if snapshot.connections.len() != 1 || snapshot.connections[0].vpn_id.as_deref() != Some(vpn_id)
     {
@@ -262,7 +320,7 @@ impl Client {
             ) =>
         {
           let mut snapshot = VpnSnapshot {
-            discovery_warnings: vec!["The selected ctld is not running; VPN container inventory is unavailable. Connect a saved VPN or start ctld to inspect it.".into()],
+            discovery_warnings: vec![DAEMON_NOT_RUNNING_WARNING.into()],
             ..VpnSnapshot::default()
           };
           if !self.allow_openvpn {

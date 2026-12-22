@@ -288,7 +288,7 @@ async fn start_config(mut config: Config, engine: &Path) -> io::Result<ManagedVp
     tokio::select! {
       result = timeout(START_TIMEOUT, startup) => result.unwrap_or_else(|_| Err(io::Error::new(
         io::ErrorKind::TimedOut,
-        "Tailscale container did not start within 120 seconds; check the container engine and image download",
+        "The Tailscale container did not start within 120 seconds. Check the engine and access to docker.io on the VPN host.",
       ))),
       () = cancelled(cancellation) => Err(io::Error::new(io::ErrorKind::Interrupted, "Tailscale startup was cancelled")),
     }
@@ -390,9 +390,9 @@ async fn run_container(config: &Config, engine: &Path, token: &str) -> io::Resul
     .output()
     .await?;
   if !output.status.success() {
-    return Err(io::Error::other(
-      "Could not create the Tailscale container; check the engine and image availability",
-    ));
+    return Err(io::Error::other(format!(
+      "Could not create the Tailscale container. Check that Docker or Podman can pull {IMAGE} on the VPN host.",
+    )));
   }
   Ok(())
 }

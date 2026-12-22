@@ -43,7 +43,7 @@ It routes to separate skills that can also be used independently:
 - [ctl-session](ctl/cli/skills/ctl-session/SKILL.md) (`ctl skill ctl-session`): persistent shells, sessions, and panes.
 - [ctl-task](ctl/cli/skills/ctl-task/SKILL.md) (`ctl skill ctl-task`): managed tasks and reusable local definitions.
 - [ctl-port](ctl/cli/skills/ctl-port/SKILL.md) (`ctl skill ctl-port`): daemon-owned local SSH forwards.
-- [ctl-vpn](ctl/cli/skills/ctl-vpn/SKILL.md) (`ctl skill ctl-vpn`): local OpenConnect and Tailscale containers.
+- [ctl-vpn](ctl/cli/skills/ctl-vpn/SKILL.md) (`ctl skill ctl-vpn`) manages OpenConnect, OpenVPN and Tailscale containers locally or over SSH.
 
 ## Package names
 
@@ -992,10 +992,10 @@ incompatible master. Explicit proxy options override the saved route.
 as its SSH subprocess, retaining OpenSSH's paths, progress display, and transfer
 protocol; an explicit `scp -S` selects the user's own transport instead.
 
-Host settings are shared with the desktop in `~/.tokn/ctl/hosts.json`. CLI
-overrides `CTL_HOSTS_PATH` and `CTL_VPNS_PATH` select alternate catalog files;
-the default VPN file is `~/.tokn/ctl/vpns.json`. These commands do not edit SSH
-config.
+Host settings are shared with the desktop in `~/.tokn/ctl/hosts.json`.
+`CTL_HOSTS_PATH` selects another host file for the CLI. `CTL_VPNS_PATH`
+selects another VPN file for both clients. The default is
+`~/.tokn/ctl/vpns.json`. These commands leave SSH config unchanged.
 
 ### Managed port forwards
 
@@ -1045,8 +1045,10 @@ adopted or cancelled across those registries.
 
 ## Managed VPN
 
-Manage local OpenConnect, OpenVPN, and Tailscale containers through `ctld` using
-the `ctl` CLI:
+Manage OpenConnect, OpenVPN and Tailscale containers through `ctld`. These
+commands run VPNs locally by default. To manage one on an SSH gateway, use
+`ctl --host GATEWAY vpn list`, `start` or `stop`. Set up Docker or Podman and the
+provider image on that gateway under the account running the VPN.
 
 ```sh
 ctl vpn create
@@ -1056,11 +1058,11 @@ ctl vpn stop NAME_OR_ID
 ```
 
 `create` opens an interactive questionnaire. For OpenVPN, it imports a
-self-contained `.ovpn` client profile and accepts optional credentials. It masks
+self-contained `.ovpn` client profile and checks whether separate credentials
+are required, optional or already embedded. It masks
 password input and saves the profile privately to
 `~/.tokn/ctl/vpns.json`, shared with the desktop VPN page. Use `CTL_VPNS_PATH` to
-select another catalog. Creation only saves settings; it does not start `ctld`,
-build an image, or connect a VPN. Cancelling leaves the catalog unchanged.
+select another file. Creation works offline. Cancelling leaves the file unchanged.
 
 `list` combines saved VPN profiles from `~/.tokn/ctl/vpns.json` with local
 connections and compatible shared containers. It prints name, provider, state,
@@ -1111,12 +1113,13 @@ ctl vpn remove NAME_OR_ID
 
 Remove selects an exact saved profile ID before a unique exact name. Omitting
 the selector opens a saved-profile picker. It always requires interactive
-confirmation, defaulting to No; there is no `--yes` bypass. Removal deletes the
-saved catalog entry and retains Tailscale identity volumes. Cancelling leaves
-the catalog unchanged without querying the daemon. After confirmation, removal
-requires complete runtime inventory and a stopped VPN. Release its heartbeat
-interests and wait for the container to exit first. Remove never starts or stops
-a daemon or VPN; an unavailable or legacy inventory blocks deletion.
+confirmation, defaulting to No. There is no `--yes` bypass. Cancelling makes no
+changes and skips the daemon check. Stop unneeded remote instances on their
+gateways while those routes are available. Remove or replace references in
+all saved host methods, including alternatives. Deletion requires readable
+host settings, complete local inventory and a stopped local VPN. Wait for its
+container to exit after the last daemon releases it. Removal retains Tailscale
+identity volumes and never starts or stops a daemon or VPN.
 
 ## Managed tasks
 

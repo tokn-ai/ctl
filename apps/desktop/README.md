@@ -71,75 +71,86 @@ helper and does not install a newer build.
 
 ## VPN connections
 
-Open **VPN** in the sidebar to add a named OpenConnect or Tailscale connection.
-OpenConnect uses a server, username, and password; advanced settings include an
-authentication method and an optional SSH connectivity-check target. Save an
-OpenConnect connection, then choose **Connect**. For a new Tailscale connection,
-enter a name and choose **Sign in with Tailscale**. The dialog shows startup
-progress and opens your browser when sign-in is ready. Finish authentication,
-review the connected account and tailnet, then choose **Save connection**.
-**Open browser** lets you retry opening the sign-in page. Settings are saved only
-after login succeeds; Cancel releases the unsaved connection and removes its
-local identity once its container has stopped. If the shared container is still
-running or its status cannot be checked, the dialog reports **VPN cleanup
-pending** and offers **Retry cleanup**. A failed save keeps the authenticated
-setup available for retry.
-Closing the dialog also retries pending cleanup in the background for up to
-25 seconds. If the app exits first or cleanup remains unconfirmed, the unsaved
-identity is preserved; cleanup never forcibly removes a shared running container.
+Open **VPN** in the sidebar and choose **Add connection**. You can save a new
+OpenConnect or OpenVPN profile even when the container engine is offline.
+To connect, start Docker or Podman on the machine running the VPN, using the
+same account and engine as `ctld`. Run the build command for your provider
+from a ctl source checkout on that machine. Expand **Container setup** to find it.
 
-Tailscale's optional **Device name in Tailscale** is under Advanced options. It
-names this VPN device in the Tailscale device list; ctmux assigns a name if left
-blank. Advanced options also allow access to advertised subnet routes.
-Disconnecting a saved connection retains the Tailscale device's login.
-Each saved connection has one item combining its settings and live status,
-including the VPN server, username, and copyable SOCKS5 endpoint when connected.
-An active connection without a matching saved profile appears as a temporary item. The VPN tab shows an active
-indicator even while another panel is open. Connections started from the CLI are
-also visible, including their server and username. Multiple VPNs can run at once,
-each with its own SOCKS5 endpoint. A shared container appears as **Connected**
-even when this app's daemon has no heartbeat interest in it. **Connect** on a
-matching saved profile lets this daemon keep it alive. **Disconnect** releases
-only this daemon's interest and also cancels its pending startup; the container
-remains visible while it is running. Settings cannot be changed or deleted until
-the container stops. An older daemon can still be inspected, but must be
-updated to connect multiple VPNs or disconnect a connection by ID. The CLI's
-untargeted `ctl vpn stop` remains available for its current connection.
+| Provider | Profile settings | Setup on the VPN machine |
+| --- | --- | --- |
+| [OpenConnect](../../docker/openconnect/README.md) | Enter the Array Networks HTTPS server, username and password. Choose the authentication method and an optional SSH connectivity check under **Advanced options**. | `./docker/openconnect/run.sh build` |
+| [OpenVPN](../../docker/openvpn/README.md) | Import a self-contained TLS client `.ovpn` file up to 24 KiB. Include certificates and keys inline. The editor checks the file before requesting any separate login. | `./docker/openvpn/run.sh build` |
+| [Tailscale](../../docker/tailscale/README.md) | Set an optional device name and choose whether to accept subnet routes. Sign in before saving. | The engine downloads the pinned image on first use. Each VPN machine keeps its own device identity in a volume. |
 
-Only containers using the current shared-heartbeat protocol appear in inventory.
-Incomplete inventory shows **Status unavailable** rather than claiming all VPNs
-are disconnected.
+### Connect and recover
 
-Connection settings, including OpenConnect passwords, are stored in a private `vpns.json` file in
-the app's configuration directory. The webview receives metadata and a
-password-presence flag; editing with an empty password keeps the stored password.
-The OpenConnect adapter generates its environment file internally when connecting.
-Users do not need to create or select an environment file. Tailscale stores its
-device identity in a private Docker volume, separate from the JSON settings.
-Existing OpenConnect profiles remain readable and migrate on the next save.
+- The switch and activity dot show connections held by the local daemon.
+  Turning the switch off releases that connection. The proxy can keep running
+  for about 15 seconds or longer if another daemon uses it. Switch the profile
+  back on to join a compatible running proxy or start a new one. Closing the app
+  leaves `ctld` running. A profile remains available after container removal.
+- For Tailscale, choose **Sign in with Tailscale**, finish in the browser,
+  check the account and tailnet, then choose **Save connection**. Use **Open
+  browser** to try again. If your tailnet requires device approval, wait for
+  approval. If another profile takes the name during sign-in, change the
+  connection name and save again. The signed-in device and subnet settings
+  stay the same. A failed save keeps the signed-in draft available. Cancel releases
+  it and removes its unused local identity when safe. If **VPN cleanup pending**
+  appears, wait for the container to stop and choose **Retry cleanup**.
+  Closing the dialog retries cleanup in the background for up to 25 seconds.
+- Select a profile name to see details below the list. Press Enter on the name
+  to move into the details, then Escape to return. For profiles that also run on
+  gateways, **This device** identifies the local settings. Copy the current
+  SOCKS5 endpoint only when connected. Its loopback port can change. Applications
+  using the proxy follow the container's routes. System routes stay unchanged.
+- **Status unavailable** means the latest check could not verify the connection.
+  Check the engine and refresh VPN status. If a provider or targeted disconnect
+  requires a newer daemon, update the components where the VPN runs. Rebuild
+  a missing or incompatible image there, then try connecting again.
 
-Signed development uses its persistent, per-worktree signed daemon for VPN and
-SSH operations. Each daemon discovers shared VPN containers through the local
-Docker engine, so the CLI and app can see the same containers while keeping
-independent connections to them. Set `CTLD_VPN_SOCKET_PATH` to select a custom
-VPN daemon; otherwise VPN operations use `CTLD_SOCKET_PATH` like SSH operations.
+### Use a VPN in an SSH route
 
-This requires a running Docker-compatible engine. Build the OpenConnect image
-with `./docker/openconnect/run.sh build` from the repository root; Tailscale pulls
-its pinned official image on first use. Tailscale requires an updated `ctld`.
-On macOS and Linux, each connected `ctld` sends heartbeats to its VPN container.
-Closing the app leaves its daemon and VPN interest running. Disconnecting or
-exiting `ctld` releases that daemon's interest; after all heartbeats stop, the
-container exits automatically after its timeout. `ctl vpn list` combines saved
-profiles with runtime connections. When a displayed VPN is shared, its USE
-column distinguishes **owned** connections, whose heartbeat interest is held by
-the selected daemon, from discovered **shared** containers. Saved profiles remain
-visible after container removal; use `ctl vpn start NAME_OR_ID` to reconnect one.
-The SOCKS proxy follows the container's routes;
-it does not change the Mac's system routes. Choose a saved VPN in a host's
-**Connect through** step to route that host through its current SOCKS5 endpoint.
-See the [OpenConnect guide](../../docker/openconnect/README.md) or
-[Tailscale guide](../../docker/tailscale/README.md) for setup and identity retention.
+Select the profile in **Connect through**. A first VPN step runs locally.
+A VPN immediately after an SSH hop runs under that hop's account. Connecting
+the host prepares the route in order and sends the selected settings over
+SSH. The remote SOCKS5 endpoint belongs to the gateway. Cancelling the SSH
+attempt leaves shared VPNs running.
+
+For a remote VPN, find **VPN on gateways** in the profile details or open the
+host's route editor. Choose **Check VPN status** for the intended gateway.
+The app queries that route only on request. It checks the account identity
+returned by the gateway before connecting, joining, signing in or disconnecting.
+If the gateway daemon is stopped, **Connect** starts it. If the identity
+changes, the action stops. If a connection
+attempt asks for Tailscale login, sign in on the named gateway, then choose
+**Retry** to resume the same SSH route. For older errors without a gateway
+name, check the route in the editor first.
+
+### Edit or delete a profile
+
+Review **Saved routes** for host methods, linked routes and forwards on preferred
+methods. **Open tabs** shows the routes those tabs opened with, which may differ
+from the current settings. Disconnect remote instances you no longer need
+before changing the routes. Use the connection's actions menu to edit or
+delete. Both require a complete local status check and a stopped local
+container. To delete, first replace or remove the profile from every saved
+host method, including alternatives. Deleting the profile leaves Tailscale
+volumes and device registrations intact.
+
+The CLI and app share the private `vpns.json` settings file. `CTL_VPNS_PATH`
+selects another file. Protect it and imported files as secrets. They can
+contain passwords and private keys. The app reads saved profile metadata
+without returning stored passwords or OpenVPN file contents to the editor.
+Leaving the OpenConnect password blank while editing keeps it. Importing an
+OpenVPN file with inline login details replaces separate credentials. Choose
+**Keep saved configuration** to discard a replacement file without losing
+the rest of your edits.
+
+Signed development uses its persistent per-worktree daemon. Set
+`CTLD_VPN_SOCKET_PATH` to select another VPN daemon. The default follows
+`CTLD_SOCKET_PATH`. Use `ctl vpn list` with the same selection to inspect
+owned and shared connections.
 
 ## Develop
 
@@ -317,7 +328,13 @@ in the host selectors while local and saved hosts remain usable.
 
 Saved methods bind to the Tailscale device ID, resolving its current address for
 new connections without changing active session transports. A missing device stays
-unavailable until discovery finds it again. Connections use ordinary SSH over the
+unavailable until discovery finds it again. On restart, only tabs and forwards
+that depend on a missing device wait for its first lookup. This includes linked
+SSH hops. A previously attached tab can reattach only through a verified,
+connected host with the same route. If a device is still missing, check the
+installed Tailscale client and tailnet, refresh hosts, then reconnect explicitly.
+Signing in to a container VPN does not sign in this client.
+Connections use ordinary SSH over the
 tailnet, including the usual SSH user/config and credential settings; browser
 approval for Tailscale SSH check mode is a separate follow-up.
 

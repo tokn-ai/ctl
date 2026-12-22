@@ -892,13 +892,19 @@ async fn handle_vpn_request(
     .as_ref()
     .ok_or_else(|| RequestError::VpnFailed("VPN service is unavailable".into()))?;
   let allow_openvpn = ctl_ipc::openvpn_supported(protocol);
-  let status = match request {
-    ClientMessage::VpnStatus => None,
+  let (status, mut snapshot) = match request {
+    ClientMessage::VpnStatus => (None, service.list().await.map_err(RequestError::VpnFailed)?),
     request => {
-      let status = match request {
-        ClientMessage::StartVpn { env_file } => service.start(env_file).await,
+      let (status, snapshot) = match request {
+        ClientMessage::StartVpn { env_file } => {
+          service
+            .start_and_list(vpn_service::Source::EnvFile(env_file))
+            .await
+        }
         ClientMessage::StartVpnConnection { connection } => {
-          service.start_connection(connection).await
+          service
+            .start_and_list(vpn_service::Source::Connection(connection))
+            .await
         }
         ClientMessage::StopVpn => service.stop_for_contract(None, allow_openvpn).await,
         ClientMessage::StopVpnById { vpn_id } => {
@@ -916,12 +922,11 @@ async fn handle_vpn_request(
         _ => return Err(RequestError::InvalidRequest("expected a VPN request")),
       }
       .map_err(RequestError::VpnFailed)?;
-      Some(status)
+      (Some(status), snapshot)
     }
   };
   // One observation supplies both wire forms. Legacy clients cannot decode
   // the new provider even when it belongs to a separate active profile.
-  let mut snapshot = service.list().await.map_err(RequestError::VpnFailed)?;
   if !allow_openvpn {
     snapshot.omit_openvpn();
   }

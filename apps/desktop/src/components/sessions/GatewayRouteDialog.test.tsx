@@ -217,7 +217,7 @@ describe("GatewayRouteDialog", () => {
   });
 
   it("manages remote VPN status and disconnects only on its execution host", async () => {
-    vi.mocked(vpnStatus).mockResolvedValue({ supports_multiple: true, connections: [{
+    vi.mocked(vpnStatus).mockResolvedValue({ supports_multiple: true, remote_info: host.remote_info, connections: [{
       connection_id: vpn.connection_id, vpn_id: "remote-vpn", state: "connected", running: true,
       endpoint: "socks5h://127.0.0.1:1234", container_name: "vpn",
     }] });
@@ -229,7 +229,7 @@ describe("GatewayRouteDialog", () => {
     await user.click(screen.getByRole("button", { name: "Check VPN status" }));
     expect(vpnStatus).toHaveBeenCalledWith({ kind: "ssh", destination: gateway.destination, user: gateway.user, port: gateway.port, use_ssh_config_master: false });
     await user.click(await screen.findByRole("button", { name: "Disconnect VPN" }));
-    expect(stopVpn).toHaveBeenCalledWith("remote-vpn", { kind: "ssh", destination: gateway.destination, user: gateway.user, port: gateway.port, use_ssh_config_master: false });
+    expect(stopVpn).toHaveBeenCalledWith("remote-vpn", { kind: "ssh", remote_info: host.remote_info, destination: gateway.destination, user: gateway.user, port: gateway.port, use_ssh_config_master: false });
     expect(openVpnSignIn).not.toHaveBeenCalled();
   });
 
@@ -260,7 +260,7 @@ describe("GatewayRouteDialog", () => {
   });
 
   it("shows healthy selected VPN evidence alongside incomplete inventory warnings", async () => {
-    vi.mocked(vpnStatus).mockResolvedValueOnce({ supports_multiple: true, connections: [{
+    vi.mocked(vpnStatus).mockResolvedValueOnce({ supports_multiple: true, remote_info: host.remote_info, connections: [{
       connection_id: vpn.connection_id, state: "connected", running: true,
       endpoint: "socks5h://127.0.0.1:1234", container_name: "vpn",
     }], discovery_warnings: ["Another container could not be inspected."] });
@@ -276,7 +276,7 @@ describe("GatewayRouteDialog", () => {
   it("discards pending status and its runtime ID when the execution owner changes", async () => {
     let resolvePrevious!: (snapshot: VpnSnapshot) => void;
     vi.mocked(vpnStatus).mockReturnValueOnce(new Promise((resolve) => { resolvePrevious = resolve; }));
-    vi.mocked(vpnStatus).mockResolvedValueOnce({ supports_multiple: true, connections: [{
+    vi.mocked(vpnStatus).mockResolvedValueOnce({ supports_multiple: true, remote_info: host.remote_info, connections: [{
       connection_id: vpn.connection_id, vpn_id: "new-owner-vpn", state: "connected", running: true,
       endpoint: "socks5h://127.0.0.1:4567", container_name: "new-owner",
     }] });
@@ -299,7 +299,7 @@ describe("GatewayRouteDialog", () => {
     await user.click(screen.getByRole("button", { name: "Check VPN status" }));
     await user.click(await screen.findByRole("button", { name: "Disconnect VPN" }));
     expect(stopVpn).toHaveBeenCalledExactlyOnceWith("new-owner-vpn", {
-      kind: "ssh", destination: "replacement.example", user: gateway.user, port: gateway.port, use_ssh_config_master: false,
+      kind: "ssh", remote_info: host.remote_info, destination: "replacement.example", user: gateway.user, port: gateway.port, use_ssh_config_master: false,
     });
   });
 

@@ -4,7 +4,7 @@ import { message, type DisplayText } from "../i18n/messages";
 import { errorCode, errorMessage, localizedErrorText } from "../../lib/errors";
 import { beginVpnEnrollment, cancelVpnEnrollment, openVpnSignIn, vpnEnrollmentStatus } from "../../lib/tauri";
 import type { VpnEnrollmentInput, VpnEnrollmentSnapshot } from "../../lib/types";
-import { vpnNeedsSignIn } from "./status";
+import { vpnNeedsSignIn, vpnRouteReady } from "./status";
 
 export const VPN_ENROLLMENT_INTERVAL_MS = 1_000;
 
@@ -93,18 +93,20 @@ export function useVpnEnrollment(options: Options) {
     finally { if (status_pending.current === pending) status_pending.current = null; }
   }, [publish]);
 
+  const ready = vpnRouteReady(snapshot?.status) && !snapshot?.error && !error;
   useEffect(() => {
     if (!snapshot || cancelling || snapshot.error) return;
+    const unsubscribe = onWindowFocus(refresh, { also_on_show: true });
+    if (ready) return unsubscribe;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
-      await refresh();
+      if (document.visibilityState === "visible") await refresh();
       if (!disposed) timer = setTimeout(() => void tick(), VPN_ENROLLMENT_INTERVAL_MS);
     };
     timer = setTimeout(() => void tick(), VPN_ENROLLMENT_INTERVAL_MS);
-    const unsubscribe = onWindowFocus(refresh);
     return () => { disposed = true; clearTimeout(timer); unsubscribe(); };
-  }, [snapshot?.enrollment_id, Boolean(snapshot?.error), cancelling, refresh]);
+  }, [snapshot?.enrollment_id, Boolean(snapshot?.error), cancelling, ready, refresh]);
 
   const openBrowser = useCallback(async () => {
     const enrollment = current.current;
@@ -185,7 +187,6 @@ export function useVpnEnrollment(options: Options) {
     if (cancel_pending.current === pending) cancel_pending.current = null;
   }, [discard]);
 
-  const ready = snapshot?.status.state === "connected" && !snapshot.status.status_unavailable && snapshot.status.running && Boolean(snapshot.status.endpoint) && !snapshot.error && !error;
   const save = useCallback(async () => {
     if (!ready || !current.current || saving.current || cancel_requested.current || !callbacks.current.on_save) return false;
     saving.current = true;

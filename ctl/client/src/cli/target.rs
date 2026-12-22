@@ -1,5 +1,5 @@
+pub use crate::hosts::storage::path as catalog_path;
 use crate::hosts::{self, ConnectionTargetDto, HostError, ResolvedHost};
-use std::path::PathBuf;
 
 #[cfg(unix)]
 use super::ssh_broker;
@@ -118,23 +118,6 @@ fn temporary_destination(destination: &str) -> Result<ResolvedHost, HostError> {
   })
 }
 
-/// Returns the configured host catalog path.
-///
-/// # Errors
-/// Returns an error when there is no override and the home directory is unavailable.
-pub fn catalog_path() -> Result<PathBuf, HostError> {
-  std::env::var_os("CTL_HOSTS_PATH")
-    .map_or_else(
-      || {
-        ctl_core::paths::config_directory()
-          .ok()
-          .map(|directory| directory.join("hosts.json"))
-      },
-      |path| Some(PathBuf::from(path)),
-    )
-    .ok_or_else(|| HostError::new("home_unavailable", "Could not find the home directory."))
-}
-
 /// Starts any VPN prerequisites for the target with terminal interaction enabled.
 ///
 /// # Errors
@@ -178,14 +161,14 @@ pub async fn ensure_vpn_with_interaction(
     } else {
       vpn_runtime::Client::Local(ctl_ipc::vpn::Client::default())
     };
+    // A discovered proxy can disappear when another daemon releases it. Join
+    // it before opening SSH. Older daemons only report their own connections.
     if !remote_owner
       && client.list().await?.connections.iter().any(|status| {
         (status.connection_id.as_deref() == Some(&route.connection_id)
           || status.vpn_id.as_deref() == Some(&route.connection_id))
-          && status.state == ctl_ipc::VpnState::Connected
-          && status.running
-          && status.endpoint.is_some()
-          && !status.status_unavailable
+          && status.locally_connected != Some(false)
+          && status.is_route_ready()
       })
     {
       continue;
@@ -200,9 +183,18 @@ pub async fn ensure_vpn_with_interaction(
       eprintln!("Connecting VPN {}…", connection.name);
     }
     let status = client.start_connection(connection).await?;
-    if status.state != ctl_ipc::VpnState::Connected || !status.running || status.endpoint.is_none()
-    {
-      if let Some(url) = status.auth_url {
+    // A concurrent disconnect can win between start and the readiness check.
+    if status.locally_connected == Some(false) {
+      return Err(Error::VpnReleased);
+    }
+    if !status.is_route_ready() {
+      if !status.status_unavailable
+        && status.provider == ctl_ipc::VpnProvider::Tailscale
+        && status.state == ctl_ipc::VpnState::Starting
+        && let Some(url) = status
+          .auth_url
+          .filter(|url| ctl_ipc::vpn::is_tailscale_auth_url(url))
+      {
         if interactive {
           eprintln!("Sign in to the VPN: {url}");
         } else {
@@ -235,6 +227,8 @@ pub enum Error {
   Profile(#[from] vpn_profiles::Error),
   #[error("The selected VPN is not connected. Complete sign-in and retry.")]
   VpnUnavailable,
+  #[error("The VPN was released while connecting. Reconnect the host to try again.")]
+  VpnReleased,
   #[error("The selected VPN requires sign-in at {0}. Complete sign-in and reconnect.")]
   VpnAuthenticationRequired(String),
 }

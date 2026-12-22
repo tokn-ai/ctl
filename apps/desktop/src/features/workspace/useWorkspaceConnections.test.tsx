@@ -2,7 +2,7 @@
 import { StrictMode } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ConnectionTarget, SessionSummary } from "../../lib/types";
+import type { ConnectionTarget, SessionSummary, SshConnectionTarget } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
 import { sessionReference } from "./workspaceModel";
 import { useWorkspaceConnections } from "./useWorkspaceConnections";
@@ -100,6 +100,32 @@ describe("workspace connection policy", () => {
     expect(initial.activateTab).not.toHaveBeenCalled();
     expect(initial.refreshHost).not.toHaveBeenCalled();
   });
+
+  it.each(["identity", "node", "endpoint", "method"])(
+    "discards a delayed startup attachment if its %s changed during discovery", (change) => {
+      const original: SshConnectionTarget = {
+        kind: "ssh", host_id: "remote", destination: "remote", unavailable: "Checking",
+        method_id: "unavailable", tailscale_node_id: "node",
+        remote_info: { remote_id: "original", agent_version: "1" },
+      };
+      const expected = { ...original, method_id: "tailscale", unavailable: undefined, hostname: "remote.test" };
+      const changed = change === "identity" ? { ...expected, remote_info: { remote_id: "other", agent_version: "1" } }
+        : change === "node" ? { ...expected, tailscale_node_id: "other" }
+        : change === "endpoint" ? { ...expected, hostname: "other.test" }
+        : { ...expected, method_id: "other" };
+      const tab = session(original, "shell");
+      const { initial, rerender } = setup([tab], tab, {
+        attached_tabs: [{ ...sessionReference(tab), resize_with_window: false }],
+        startupRoutes: new Map([[original, null]]),
+        startupStatus: vi.fn(() => "ready" as const),
+      });
+      const ready = { ...initial, startupRoutes: new Map([[original, expected]]) };
+      rerender({ ...ready, tabs: [session(changed, "shell")] });
+      rerender({ ...ready, tabs: [session(expected, "shell")] });
+      expect(initial.startupStatus).not.toHaveBeenCalled();
+      expect(initial.restoreTab).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["closed", "detached", "missing", "exited", "edited", "paused", "offline"])(
     "drops the pending startup request when the tab is %s", (change) => {

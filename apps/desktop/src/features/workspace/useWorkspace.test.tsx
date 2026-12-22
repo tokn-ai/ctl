@@ -775,6 +775,31 @@ const tailscaleCatalog: TailscaleDeviceCatalog = {
 };
 
 describe("optional Tailscale discovery", () => {
+  it.each([
+    ["available", "correct tailnet"],
+    ["not_running", "Start Tailscale"],
+    ["not_installed", "Install the Tailscale CLI"],
+    ["needs_login", "Sign in to Tailscale"],
+    ["error", "Check the local Tailscale client"],
+  ] as const)("explains a missing device when discovery returns %s", async (state, detail) => {
+    const saved = structuredClone(initialHosts);
+    saved.document.hosts[0].connection_methods[0].tailscale_node_id = "n-builder";
+    api.loadHosts.mockResolvedValue(saved);
+    let finish!: (catalog: TailscaleDeviceCatalog) => void;
+    api.listTailscaleDevices.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { result } = renderHook(() => useWorkspace());
+    await waitFor(() => expect(result.current.discoveryLoading).toBe(true));
+    expect(result.current.tabs[0].target).toMatchObject({ unavailable: expect.stringContaining("Checking") });
+    await act(async () => finish({ state, devices: [], warnings: [] }));
+    expect(result.current.tabs[0].target).toMatchObject({ unavailable: expect.stringContaining(detail) });
+    api.listTailscaleDevices.mockResolvedValue(tailscaleCatalog);
+    await act(async () => result.current.refreshHostDiscovery());
+    expect(result.current.tabs[0].target).not.toHaveProperty("unavailable");
+    expect(result.current.tabs[0].target).toMatchObject({ hostname: tailscaleCatalog.devices[0].addresses[0] });
+    expect(api.updateHosts).not.toHaveBeenCalled();
+    expect(api.updateWorkspace).not.toHaveBeenCalled();
+  });
+
   it("loads the workspace while discovery is pending and keeps discovered definitions virtual", async () => {
     let finish!: (catalog: TailscaleDeviceCatalog) => void;
     api.listTailscaleDevices.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));

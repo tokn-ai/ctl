@@ -13,6 +13,7 @@ mod target;
 mod tests;
 mod transport;
 mod vpn;
+pub mod vpn_profiles;
 pub use vpn::SavedVpnDocument;
 
 pub use catalog::{HostCatalogDocument, HostCatalogSnapshot};

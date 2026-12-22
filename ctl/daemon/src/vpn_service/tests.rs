@@ -9,6 +9,9 @@ use super::*;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[cfg(unix)]
+mod discovery;
+
 #[test]
 fn distinct_immutable_containers_are_not_hidden_by_a_reused_profile_id() {
   let mut snapshot = VpnSnapshot {
@@ -31,23 +34,29 @@ fn distinct_immutable_containers_are_not_hidden_by_a_reused_profile_id() {
 }
 
 #[test]
-fn release_without_inventory_retains_uncertain_container_metadata() {
+fn unverified_login_keeps_the_identity_but_discards_the_sign_in_prompt() {
   let local = VpnSnapshot {
     connections: vec![VpnStatus {
+      provider: VpnProvider::Tailscale,
       vpn_id: Some("profile".into()),
       container_id: Some("immutable-id".into()),
-      endpoint: Some("socks5h://127.0.0.1:54321".into()),
-      running: true,
-      state: VpnState::Connected,
+      auth_url: Some("https://login.tailscale.com/a/example".into()),
+      message: Some("Sign in to Tailscale in your browser".into()),
+      state: VpnState::Starting,
       locally_connected: Some(true),
       ..VpnStatus::default()
     }],
     ..VpnSnapshot::default()
   };
+  let mut unverified = local.connections[0].clone();
+  mark_unverified(&mut unverified);
+  assert_eq!(unverified.auth_url, None);
+  assert_eq!(unverified.message, None);
+
   let status = released_without_inventory(&local, "profile").unwrap();
   assert_eq!(status.container_id, local.connections[0].container_id);
-  assert_eq!(status.endpoint, local.connections[0].endpoint);
-  assert_eq!(status.state, VpnState::Connected);
+  assert_eq!(status.auth_url, None);
+  assert_eq!(status.state, VpnState::Starting);
   assert_eq!(status.locally_connected, Some(false));
   assert!(status.status_unavailable);
   assert!(released_without_inventory(&local, "foreign").is_err());

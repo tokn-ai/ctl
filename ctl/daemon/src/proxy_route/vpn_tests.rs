@@ -1,5 +1,5 @@
 use super::*;
-use ctl_ipc::{ClientMessage, ServerMessage, SshGatewayMode, VpnSnapshot, VpnStatus};
+use ctl_ipc::{ClientMessage, ServerMessage, SshGatewayMode, VpnSnapshot, VpnState, VpnStatus};
 use std::path::PathBuf;
 use tokio::net::{TcpListener, UnixListener};
 use tokio::task::JoinHandle;
@@ -11,8 +11,11 @@ struct OwnerFixture {
 
 impl OwnerFixture {
   fn new(snapshots: Vec<Vec<VpnStatus>>) -> Self {
-    // Keep the Unix socket short enough for macOS regardless of TMPDIR.
-    let path = PathBuf::from(format!("/tmp/ctld-vpn-route-{}.sock", uuid::Uuid::new_v4()));
+    // Leave room for a worktree-specific TMPDIR on macOS.
+    let path = std::env::temp_dir().join(format!(
+      "vpn-{:016x}.sock",
+      uuid::Uuid::new_v4().as_u64_pair().0
+    ));
     let listener = UnixListener::bind(&path).unwrap();
     let task = tokio::spawn(async move {
       for connections in snapshots {
@@ -159,28 +162,6 @@ async fn unavailable_or_unready_vpns_never_fall_back_to_the_destination() {
         assert!(result.is_err());
       }
     }
-  }
-}
-
-#[test]
-fn vpn_endpoints_require_a_numeric_loopback_socks5h_address() {
-  for valid in ["socks5h://127.0.0.1:1080", "socks5h://[::1]:1080"] {
-    assert!(parse_vpn_endpoint(valid).is_ok());
-  }
-  for invalid in [
-    "socks5://127.0.0.1:1080",
-    "socks5h://localhost:1080",
-    "socks5h://192.0.2.1:1080",
-    "socks5h://[2001:db8::1]:1080",
-    "socks5h://127.0.0.1:0",
-    "socks5h://127.0.0.1",
-    "socks5h://user@127.0.0.1:1080",
-    "socks5h://@127.0.0.1:1080",
-    "socks5h://127.0.0.1:1080/",
-    "socks5h://127.0.0.1:1080?ignored",
-    "socks5h://127.0.0.1:1080#ignored",
-  ] {
-    assert!(parse_vpn_endpoint(invalid).is_err(), "{invalid}");
   }
 }
 

@@ -15,7 +15,23 @@ impl Fixture {
   }
 
   fn repository(&self) -> Repository {
-    Repository::new(self.0.clone())
+    Repository::new(self.0.join("vpns.json"), self.0.join("hosts.json"))
+  }
+
+  fn seed_openconnect(&self, password: &str) -> VpnConnectionsSnapshot {
+    let connection = VpnConnection {
+      connection_id: "connection-one".into(),
+      name: "Work VPN".into(),
+      settings: VpnSettings::Openconnect {
+        url: "https://vpn.example.test/group".into(),
+        username: "test-user".into(),
+        password: Zeroizing::new(password.to_owned()),
+        auth_method: None,
+        target_ip: None,
+      },
+    };
+    ctl_client::hosts::vpn_profiles::create(&self.0.join("vpns.json"), &connection).unwrap();
+    self.repository().load().unwrap()
   }
 
   fn bytes(&self) -> Vec<u8> {
@@ -31,7 +47,7 @@ impl Drop for Fixture {
 
 fn input(password: Option<&str>) -> VpnConnectionInput {
   VpnConnectionInput {
-    connection_id: "connection-one".into(),
+    connection_id: Some("connection-one".into()),
     name: "Work VPN".into(),
     settings: VpnSettingsInput::Openconnect {
       url: "https://vpn.example.test/group".into(),
@@ -59,6 +75,172 @@ fn save_request(revision: Option<String>, password: Option<&str>) -> SaveVpnConn
   }
 }
 
+fn new_request(password: Option<&str>) -> SaveVpnConnectionRequest {
+  let mut request = save_request(None, password);
+  request.connection.connection_id = None;
+  request
+}
+
+fn enrolled_tailnet() -> VpnConnection {
+  VpnConnection {
+    connection_id: "connection-one".into(),
+    name: "Tailnet".into(),
+    settings: VpnSettings::Tailscale {
+      hostname: Some("ctmux-test".into()),
+      accept_routes: true,
+    },
+  }
+}
+
+#[tokio::test]
+async fn offline_create_allocates_new_ids_and_edits_always_verify_the_runtime() {
+  let fixture = Fixture::new();
+  let repository = fixture.repository();
+  let mut revision = None;
+  for connection in [
+    json!({
+      "provider": "openconnect", "connection_id": null, "name": "Work VPN",
+      "url": "https://vpn.example.test", "username": "test-user", "password": "test-secret",
+    }),
+    json!({
+      "provider": "openvpn", "connection_id": null, "name": "OpenVPN",
+      "config": "client\ndev tun\nremote vpn.example.test 1194\n<ca>\ncertificate-fixture\n</ca>\n",
+    }),
+  ] {
+    let request = serde_json::from_value(json!({
+      "expected_revision": revision, "connection": connection,
+    }))
+    .unwrap();
+    let saved = save_with_inventory(repository.clone(), request, || async {
+      panic!("offline creation must not query the daemon")
+    })
+    .await
+    .unwrap();
+    let id = &saved.connections.last().unwrap().connection_id;
+    assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 4);
+    revision = saved.revision;
+  }
+  let saved = repository.load().unwrap();
+  assert_eq!(saved.connections.len(), 2);
+  let id = &saved.connections[0].connection_id;
+  assert_ne!(id, &saved.connections[1].connection_id);
+  let before = fixture.bytes();
+  for (supplied, expected) in [
+    (id.as_str(), "vpn_discovery_incomplete"),
+    ("caller-supplied-id", "vpn_connection_not_found"),
+  ] {
+    let mut request = save_request(revision.clone(), Some("changed-test-secret"));
+    request.connection.connection_id = Some(supplied.into());
+    let error = save_with_inventory(repository.clone(), request, || async {
+      Ok(VpnSnapshot {
+        supports_multiple: false,
+        ..VpnSnapshot::default()
+      })
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, expected);
+    assert_eq!(fixture.bytes(), before);
+  }
+}
+
+#[test]
+fn offline_create_respects_revisions_names_and_tailscale_enrollment() {
+  let fixture = Fixture::new();
+  let repository = fixture.repository();
+  let saved = fixture.seed_openconnect("test-secret");
+  let before = fixture.bytes();
+  let mut stale = save_request(None, Some("another-password"));
+  stale.connection.connection_id = None;
+  assert_eq!(
+    repository.create(stale).unwrap_err().code,
+    "vpn_connections_conflict"
+  );
+  let mut duplicate = save_request(saved.revision.clone(), Some("another-password"));
+  duplicate.connection.connection_id = None;
+  assert_eq!(
+    repository.create(duplicate).unwrap_err().code,
+    "vpn_duplicate_name"
+  );
+  let mut tailscale = save_request(saved.revision, None);
+  tailscale.connection.connection_id = None;
+  tailscale.connection.settings = VpnSettingsInput::Tailscale {
+    hostname: None,
+    accept_routes: false,
+  };
+  let enrolled = VpnConnection {
+    connection_id: "new-tailnet".into(),
+    name: "Work VPN".into(),
+    settings: VpnSettings::Tailscale {
+      hostname: None,
+      accept_routes: false,
+    },
+  };
+  assert_eq!(
+    repository
+      .save_enrollment(tailscale.expected_revision.as_deref(), enrolled)
+      .unwrap_err()
+      .code,
+    "vpn_duplicate_name"
+  );
+  assert_eq!(
+    repository.create(tailscale).unwrap_err().code,
+    "vpn_sign_in_required"
+  );
+  assert_eq!(fixture.bytes(), before);
+}
+
+#[test]
+fn custom_profiles_share_cli_storage_and_protect_hosts_in_the_workspace() {
+  use ctl_client::hosts::vpn_profiles;
+
+  let fixture = Fixture::new();
+  let path = fixture.0.join("private").join("custom.json");
+  let hosts = fixture.0.join("hosts.json");
+  let repository = Repository::new(path.clone(), hosts.clone());
+  let saved = repository.create(new_request(Some("test-secret"))).unwrap();
+  let profiles = vpn_profiles::load(&path).unwrap();
+  assert_eq!(password(&profiles.connections[0]), "test-secret");
+  let another = VpnConnection {
+    connection_id: "tailnet".into(),
+    name: "Tailnet".into(),
+    settings: VpnSettings::Tailscale {
+      hostname: None,
+      accept_routes: false,
+    },
+  };
+  vpn_profiles::create(&path, &another).unwrap();
+  let updated = repository.load().unwrap();
+  assert_ne!(saved.revision, updated.revision);
+  assert!(repository.connection("tailnet").unwrap() == another);
+  assert!(!fixture.0.join("vpns.json").exists());
+  fs::write(&hosts, json!({
+    "revision": "test",
+    "document": {
+      "schema_version": 1, "ssh_gateways": [],
+      "hosts": [{
+        "host_id": "builder", "name": "Builder", "preferred_method_id": "ssh",
+        "connection_methods": [{
+          "method_id": "ssh", "name": "Private SSH",
+          "target": { "kind": "ssh", "destination": "builder.example.test", "vpn_connection_id": saved.connections[0].connection_id }
+        }]
+      }]
+    }
+  }).to_string()).unwrap();
+  let error = repository
+    .delete(
+      &DeleteVpnConnectionRequest {
+        expected_revision: updated.revision.clone(),
+        connection_id: saved.connections[0].connection_id.clone(),
+      },
+      &VpnSnapshot::default(),
+    )
+    .unwrap_err();
+  assert_eq!(error.code, "vpn_connection_in_use");
+  assert!(error.message.contains("Builder") && error.message.contains("Private SSH"));
+  assert_eq!(repository.load().unwrap(), updated);
+}
+
 #[test]
 fn round_trip_returns_summaries_and_an_opaque_revision() {
   let fixture = Fixture::new();
@@ -70,7 +252,7 @@ fn round_trip_returns_summaries_and_an_opaque_revision() {
     Vec::<models::VpnConnectionSummary>::new()
   );
   let password = "test '$literal' #password";
-  let saved = repository.save(save_request(None, Some(password))).unwrap();
+  let saved = repository.create(new_request(Some(password))).unwrap();
   assert_eq!(repository.load().unwrap(), saved);
   assert!(matches!(
     saved.connections[0].settings,
@@ -101,23 +283,25 @@ fn openvpn_import_keeps_configuration_and_credentials_out_of_summaries() {
     "client\ndev tun\nremote vpn.example.test 1194\n<ca>\ncertificate-fixture\n</ca>\n";
   let fixture = Fixture::new();
   let repository = fixture.repository();
-  let request = |expected_revision, config, replace_credentials, username, password| {
-    serde_json::from_value::<SaveVpnConnectionRequest>(json!({
-      "expected_revision": expected_revision,
-      "connection": {
-        "connection_id": "openvpn-fixture", "name": "OpenVPN fixture",
-        "provider": "openvpn", "config": config, "replace_credentials": replace_credentials,
-        "username": username, "password": password,
-      }
-    }))
-    .unwrap()
-  };
+  let request =
+    |id: Option<&str>, expected_revision, config, replace_credentials, username, password| {
+      serde_json::from_value::<SaveVpnConnectionRequest>(json!({
+        "expected_revision": expected_revision,
+        "connection": {
+          "connection_id": id, "name": "OpenVPN fixture",
+          "provider": "openvpn", "config": config, "replace_credentials": replace_credentials,
+          "username": username, "password": password,
+        }
+      }))
+      .unwrap()
+    };
   let missing = repository
-    .save(request(None, None, false, None, None))
+    .create(request(None, None, None, false, None, None))
     .unwrap_err();
   assert_eq!(missing.code, "vpn_connections_invalid");
   let saved = repository
-    .save(request(
+    .create(request(
+      None,
       None,
       Some(CONFIG),
       true,
@@ -125,15 +309,17 @@ fn openvpn_import_keeps_configuration_and_credentials_out_of_summaries() {
       Some("password-fixture"),
     ))
     .unwrap();
+  let id = &saved.connections[0].connection_id;
   let edited = repository
-    .save(request(saved.revision, None, false, None, None))
+    .save(request(Some(id), saved.revision, None, false, None, None))
     .unwrap();
   let summary = serde_json::to_value(&edited).unwrap();
   assert_eq!(
     summary["connections"][0],
-    json!({"connection_id": "openvpn-fixture", "name": "OpenVPN fixture", "provider": "openvpn", "has_credentials": true}),
+    json!({"connection_id": id, "name": "OpenVPN fixture", "provider": "openvpn",
+      "has_credentials": true, "credential_mode": "optional"}),
   );
-  let connection = repository.connection("openvpn-fixture").unwrap();
+  let connection = repository.connection(id).unwrap();
   let VpnSettings::Openvpn {
     config,
     username,
@@ -149,12 +335,13 @@ fn openvpn_import_keeps_configuration_and_credentials_out_of_summaries() {
     Some("password-fixture")
   );
   let removed = repository
-    .save(request(edited.revision, None, true, None, None))
+    .save(request(Some(id), edited.revision, None, true, None, None))
     .unwrap();
   assert!(matches!(
     removed.connections[0].settings,
     models::VpnSettingsSummary::Openvpn {
-      has_credentials: false
+      has_credentials: false,
+      ..
     },
   ));
   assert!(
@@ -165,16 +352,75 @@ fn openvpn_import_keeps_configuration_and_credentials_out_of_summaries() {
 }
 
 #[test]
+fn reopening_openvpn_preserves_the_login_mode_without_returning_secrets() {
+  for (directive, mode, separate) in [
+    ("auth-user-pass\n", "required", true),
+    (
+      "<auth-user-pass>\nfixture-user\nfixture-password\n</auth-user-pass>\n",
+      "inline",
+      false,
+    ),
+  ] {
+    let fixture = Fixture::new();
+    let config = format!(
+      "client\ndev tun\nremote vpn.example.test\n<ca>\ncertificate-fixture\n</ca>\n{directive}"
+    );
+    let request = serde_json::from_value(json!({
+      "connection": {
+        "name": "Lab", "provider": "openvpn", "config": config,
+        "username": separate.then_some("fixture-user"),
+        "password": separate.then_some("fixture-password"),
+      }
+    }))
+    .unwrap();
+    let saved = fixture.repository().create(request).unwrap();
+    let reopened = fixture.repository().load().unwrap();
+    assert_eq!(saved, reopened);
+    assert_eq!(
+      serde_json::to_value(&reopened.connections[0]).unwrap(),
+      json!({
+        "connection_id": saved.connections[0].connection_id,
+        "provider": "openvpn", "name": "Lab", "credential_mode": mode, "has_credentials": separate,
+      })
+    );
+  }
+}
+
+#[tokio::test]
+async fn openvpn_file_validation_only_returns_credential_mode_or_a_safe_diagnostic() {
+  let config = "client\ndev tun\nremote vpn.example.test\n<ca>\ncertificate-fixture\n</ca>\n";
+  for (suffix, mode) in [
+    ("", "optional"),
+    ("auth-user-pass\n", "required"),
+    (
+      "<auth-user-pass>\nfixture-user\nfixture-password\n</auth-user-pass>\n",
+      "inline",
+    ),
+  ] {
+    let input = Zeroizing::new(format!("{config}{suffix}"));
+    let result = validate_openvpn_profile(input).await.unwrap();
+    assert_eq!(
+      serde_json::to_value(result).unwrap(),
+      json!({ "credentials": mode })
+    );
+  }
+  let malformed = Zeroizing::new(format!("{config}auth-user-pass private-file-name\n"));
+  let error = validate_openvpn_profile(malformed).await.unwrap_err();
+  assert_eq!(error.code, "vpn_connections_invalid");
+  assert!(error.message.contains("line 7"));
+  assert!(!error.message.contains("private-file-name"));
+  assert!(!error.message.contains("certificate-fixture"));
+}
+
+#[test]
 fn null_password_preserves_edits_and_new_connections_require_a_password() {
   let fixture = Fixture::new();
   let repository = fixture.repository();
   assert_eq!(
-    repository.save(save_request(None, None)).unwrap_err().code,
+    repository.create(new_request(None)).unwrap_err().code,
     "vpn_connections_invalid"
   );
-  let saved = repository
-    .save(save_request(None, Some("original-test-secret")))
-    .unwrap();
+  let saved = fixture.seed_openconnect("original-test-secret");
   let mut edit = save_request(saved.revision, None);
   edit.connection.name = "Renamed VPN".into();
   let edited = repository.save(edit).unwrap();
@@ -204,9 +450,7 @@ fn null_password_preserves_edits_and_new_connections_require_a_password() {
 fn external_edits_and_stale_deletes_do_not_overwrite_the_file() {
   let fixture = Fixture::new();
   let repository = fixture.repository();
-  let saved = repository
-    .save(save_request(None, Some("test-secret")))
-    .unwrap();
+  let saved = fixture.seed_openconnect("test-secret");
   let mut bytes = fixture.bytes();
   bytes.push(b'\n');
   fs::write(fixture.0.join("vpns.json"), &bytes).unwrap();
@@ -237,9 +481,7 @@ fn external_edits_and_stale_deletes_do_not_overwrite_the_file() {
 fn deleting_an_active_connection_is_rejected_for_each_active_state() {
   let fixture = Fixture::new();
   let repository = fixture.repository();
-  let saved = repository
-    .save(save_request(None, Some("test-secret")))
-    .unwrap();
+  let saved = fixture.seed_openconnect("test-secret");
   for state in [VpnState::Starting, VpnState::Connected, VpnState::Stopping] {
     let status = VpnSnapshot {
       connections: vec![
@@ -298,9 +540,7 @@ fn deleting_an_active_connection_is_rejected_for_each_active_state() {
 fn unrelated_active_vpns_do_not_block_saved_connection_changes() {
   let fixture = Fixture::new();
   let repository = fixture.repository();
-  let saved = repository
-    .save(save_request(None, Some("test-secret")))
-    .unwrap();
+  let saved = fixture.seed_openconnect("test-secret");
   let status = VpnSnapshot {
     supports_multiple: true,
     connections: vec![VpnStatus {
@@ -333,9 +573,7 @@ fn unrelated_active_vpns_do_not_block_saved_connection_changes() {
 fn invalid_fields_and_corrupt_json_are_rejected_without_exposing_secrets() {
   let fixture = Fixture::new();
   let repository = fixture.repository();
-  let saved = repository
-    .save(save_request(None, Some("valid-test-secret")))
-    .unwrap();
+  let saved = fixture.seed_openconnect("valid-test-secret");
   let original = fixture.bytes();
   for value in ["injected\nVPN_URL=bad", "carriage\rreturn", "zero\0byte"] {
     let error = repository
@@ -360,7 +598,7 @@ fn invalid_fields_and_corrupt_json_are_rejected_without_exposing_secrets() {
   assert!(!error.message.contains("hidden-test-secret"));
   assert!(
     repository
-      .save(save_request(None, Some("another-test-secret")))
+      .create(new_request(Some("another-test-secret")))
       .is_err()
   );
   assert_eq!(fixture.bytes(), malformed);
@@ -370,9 +608,7 @@ fn invalid_fields_and_corrupt_json_are_rejected_without_exposing_secrets() {
 fn unsupported_versions_duplicate_ids_and_oversized_fields_are_preserved() {
   let fixture = Fixture::new();
   let repository = fixture.repository();
-  let saved = repository
-    .save(save_request(None, Some("test-secret")))
-    .unwrap();
+  let saved = fixture.seed_openconnect("test-secret");
   let original = fixture.bytes();
   let mut request = save_request(saved.revision, None);
   request.connection.name = "x".repeat(257);
@@ -413,9 +649,7 @@ fn storage_files_are_private_and_insecure_loads_are_rejected() {
 
   let fixture = Fixture::new();
   let repository = fixture.repository();
-  repository
-    .save(save_request(None, Some("test-secret")))
-    .unwrap();
+  repository.create(new_request(Some("test-secret"))).unwrap();
   assert_eq!(
     fs::metadata(&fixture.0).unwrap().permissions().mode() & 0o777,
     0o700
@@ -461,11 +695,7 @@ fn settings_and_lock_symlinks_are_never_followed() {
   fs::write(&target, "private-test-data").unwrap();
   symlink(&target, fixture.0.join("vpns.json")).unwrap();
   assert!(repository.load().is_err());
-  assert!(
-    repository
-      .save(save_request(None, Some("test-secret")))
-      .is_err()
-  );
+  assert!(repository.create(new_request(Some("test-secret"))).is_err());
   fs::remove_file(fixture.0.join("vpns.json")).unwrap();
   fs::remove_file(fixture.0.join("vpns.lock")).unwrap();
   symlink(&target, fixture.0.join("vpns.lock")).unwrap();
@@ -476,15 +706,12 @@ fn settings_and_lock_symlinks_are_never_followed() {
 #[tokio::test]
 async fn native_connect_adapter_loads_the_secret_and_preserves_structured_errors() {
   let fixture = Fixture::new();
-  fixture
-    .repository()
-    .save(save_request(None, Some("adapter-test-secret")))
-    .unwrap();
+  fixture.seed_openconnect("adapter-test-secret");
   let request = ConnectVpnRequest {
     connection_id: "connection-one".into(),
     target: None,
   };
-  let status = connect_with(fixture.0.clone(), request, |connection| async move {
+  let status = connect_with(fixture.repository(), request, |connection| async move {
     assert_eq!(password(&connection), "adapter-test-secret");
     let VpnSettings::Openconnect { url, username, .. } = connection.settings else {
       panic!("expected OpenConnect connection");
@@ -509,7 +736,7 @@ async fn native_connect_adapter_loads_the_secret_and_preserves_structured_errors
       .contains("adapter-test-secret")
   );
   let error = connect_with(
-    fixture.0.clone(),
+    fixture.repository(),
     ConnectVpnRequest {
       connection_id: "connection-one".into(),
       target: None,
@@ -526,7 +753,7 @@ async fn native_connect_adapter_loads_the_secret_and_preserves_structured_errors
   assert_eq!(error.code, "vpn_start_failed");
   assert!(!error.message.contains("adapter-test-secret"));
   let missing = connect_with(
-    fixture.0.clone(),
+    fixture.repository(),
     ConnectVpnRequest {
       connection_id: "missing".into(),
       target: None,
@@ -560,6 +787,26 @@ async fn cancelling_a_host_wait_keeps_the_shared_vpn_start_owned() {
 }
 
 #[test]
+fn explicit_starts_reject_a_released_lease_even_when_the_shared_proxy_is_ready() {
+  let mut status = VpnStatus {
+    state: VpnState::Connected,
+    running: true,
+    endpoint: Some("socks5h://127.0.0.1:49152".into()),
+    ..VpnStatus::default()
+  };
+  assert!(require_start_lease(&status).is_ok());
+  status.shared_container = true;
+  status.locally_connected = Some(true);
+  assert!(require_start_lease(&status).is_ok());
+  status.locally_connected = Some(false);
+  assert!(status.is_route_ready());
+  assert_eq!(
+    require_start_lease(&status).unwrap_err().code,
+    "vpn_released"
+  );
+}
+
+#[test]
 fn host_connections_require_a_ready_vpn_proxy() {
   let connected = VpnStatus {
     state: VpnState::Connected,
@@ -569,6 +816,10 @@ fn host_connections_require_a_ready_vpn_proxy() {
   };
   assert!(require_connected(&connected).is_ok());
   for status in [
+    VpnStatus {
+      status_unavailable: true,
+      ..connected.clone()
+    },
     VpnStatus::default(),
     VpnStatus {
       state: VpnState::Starting,
@@ -631,17 +882,7 @@ fn tailscale_profiles_store_settings_without_openconnect_credentials() {
   let fixture = Fixture::new();
   let repository = fixture.repository();
   let saved = repository
-    .save(SaveVpnConnectionRequest {
-      expected_revision: None,
-      connection: VpnConnectionInput {
-        connection_id: "tailscale-one".into(),
-        name: "Tailnet".into(),
-        settings: VpnSettingsInput::Tailscale {
-          hostname: Some("ctmux-test".into()),
-          accept_routes: true,
-        },
-      },
-    })
+    .save_enrollment(None, enrolled_tailnet())
     .unwrap();
   let summary = serde_json::to_value(&saved.connections[0]).unwrap();
   let stored: serde_json::Value = serde_json::from_slice(&fixture.bytes()).unwrap();
@@ -687,22 +928,64 @@ fn tailscale_profiles_store_settings_without_openconnect_credentials() {
 }
 
 #[test]
+fn supplied_ids_can_edit_existing_profiles_but_never_recreate_deleted_identities() {
+  let fixture = Fixture::new();
+  let repository = fixture.repository();
+  let saved = repository
+    .save_enrollment(None, enrolled_tailnet())
+    .unwrap();
+  let mut input = serde_json::to_value(&saved.connections[0]).unwrap();
+  input["name"] = json!("Renamed");
+  let edit = |revision| SaveVpnConnectionRequest {
+    expected_revision: revision,
+    connection: serde_json::from_value(input.clone()).unwrap(),
+  };
+  let updated = repository.save(edit(saved.revision)).unwrap();
+  assert_eq!(updated.connections[0].name, "Renamed");
+  let deleted = repository
+    .delete(
+      &DeleteVpnConnectionRequest {
+        expected_revision: updated.revision,
+        connection_id: "connection-one".into(),
+      },
+      &VpnSnapshot::default(),
+    )
+    .unwrap();
+  let before = fixture.bytes();
+  let openconnect = save_request(deleted.revision.clone(), Some("test-password"));
+  let mut openvpn = save_request(deleted.revision.clone(), None);
+  openvpn.connection.settings = VpnSettingsInput::Openvpn {
+    config: Some(Zeroizing::new(
+      "client\nremote vpn.example.test\n<ca>\ncertificate-fixture\n</ca>\n".into(),
+    )),
+    replace_credentials: false,
+    username: None,
+    password: None,
+  };
+  for request in [edit(deleted.revision), openconnect, openvpn] {
+    let error = repository.save(request).unwrap_err();
+    assert_eq!(error.code, "vpn_connection_not_found");
+    assert_eq!(fixture.bytes(), before);
+  }
+}
+
+#[test]
 fn saved_connection_identity_cannot_switch_vpn_provider() {
   for starts_as_tailscale in [false, true] {
     let fixture = Fixture::new();
     let repository = fixture.repository();
-    let mut original = save_request(None, Some("previous-test-secret"));
     let mut replacement = save_request(None, Some("replacement-test-secret"));
-    let tailscale = VpnSettingsInput::Tailscale {
-      hostname: None,
-      accept_routes: false,
-    };
-    if starts_as_tailscale {
-      original.connection.settings = tailscale;
+    let saved = if starts_as_tailscale {
+      repository
+        .save_enrollment(None, enrolled_tailnet())
+        .unwrap()
     } else {
-      replacement.connection.settings = tailscale;
-    }
-    let saved = repository.save(original).unwrap();
+      replacement.connection.settings = VpnSettingsInput::Tailscale {
+        hostname: None,
+        accept_routes: false,
+      };
+      fixture.seed_openconnect("previous-test-secret")
+    };
     let bytes = fixture.bytes();
     replacement.expected_revision = saved.revision;
     assert_eq!(
@@ -770,9 +1053,7 @@ fn input_accepts_legacy_openconnect_but_rejects_unknown_provider_fields() {
 fn shared_foreign_container_and_incomplete_inventory_protect_saved_profiles() {
   let fixture = Fixture::new();
   let repository = fixture.repository();
-  let saved = repository
-    .save(save_request(None, Some("test-secret")))
-    .unwrap();
+  let saved = fixture.seed_openconnect("test-secret");
   let bytes = fixture.bytes();
   let active = VpnSnapshot {
     connections: vec![VpnStatus {
@@ -788,9 +1069,23 @@ fn shared_foreign_container_and_incomplete_inventory_protect_saved_profiles() {
     discovery_warnings: vec!["Container inventory unavailable".into()],
     ..VpnSnapshot::default()
   };
+  let unavailable = VpnSnapshot {
+    connections: vec![VpnStatus {
+      vpn_id: Some("connection-one".into()),
+      status_unavailable: true,
+      ..VpnStatus::default()
+    }],
+    ..VpnSnapshot::default()
+  };
+  let unsupported = VpnSnapshot {
+    supported_providers: vec![VpnProvider::Tailscale],
+    ..VpnSnapshot::default()
+  };
   for (snapshot, code) in [
     (active, "vpn_connection_active"),
     (incomplete, "vpn_discovery_incomplete"),
+    (unavailable, "vpn_discovery_incomplete"),
+    (unsupported, "vpn_discovery_incomplete"),
   ] {
     assert_eq!(
       repository

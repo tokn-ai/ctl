@@ -99,15 +99,29 @@ pub(super) fn create(names: Vec<String>) -> Result<Option<VpnConnection>, super:
 }
 
 fn openvpn_settings() -> io::Result<VpnSettings> {
+  use openvpn_profile::CredentialMode;
+
   let path: String = cliclack::input("Path to the .ovpn profile")
     .validate(|value: &String| text(value, 4096, false))
     .interact()?;
   let config = read_openvpn_profile(Path::new(path.trim()))?;
-  let username: String = cliclack::input("OpenVPN username (optional)")
-    .required(false)
-    .validate(|value: &String| text(value, 254, true))
-    .interact()?;
-  let username = optional(&username);
+  let mode = openvpn_profile::credential_mode(&config)
+    .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+  let username = if mode == CredentialMode::Inline {
+    None
+  } else {
+    let required = mode == CredentialMode::Required;
+    let label = if required {
+      "OpenVPN username"
+    } else {
+      "OpenVPN username (optional)"
+    };
+    let username: String = cliclack::input(label)
+      .required(required)
+      .validate(move |value: &String| text(value, 254, !required))
+      .interact()?;
+    optional(&username)
+  };
   let password = if username.is_some() {
     Some(Zeroizing::new(
       cliclack::password("OpenVPN password")

@@ -293,9 +293,12 @@ actors against the original environment and session before reporting success.
 
 `ctl vpn create` opens a provider-specific questionnaire and saves a private
 OpenConnect, OpenVPN, or Tailscale profile without starting a daemon or container.
-OpenVPN imports a self-contained `.ovpn` client profile. The desktop VPN editor
-offers the same import. See [OpenVPN setup](../docker/openvpn/README.md) for the
-container and supported profile options.
+The desktop editor also saves new OpenConnect and OpenVPN profiles offline.
+Desktop Tailscale creation requires enrollment. The CLI and desktop validate
+a self-contained [OpenVPN profile](../docker/openvpn/README.md) before asking
+for separate credentials. The native validation result identifies required,
+optional or inline credentials without echoing keys or passwords.
+
 `ctl vpn start NAME_OR_ID` asks the local `ctld` to acquire heartbeat interest in
 the saved profile's container, starting the daemon and recreating a missing
 container when needed. Its SOCKS5 listener uses a
@@ -308,7 +311,7 @@ snapshot adds sanitized merged `entries` to the runtime `connections`, capabilit
 fields, and discovery warnings. Saved metadata excludes OpenVPN profile contents,
 passwords, and URL credentials, paths, queries, and fragments. A saved profile
 without a runtime connection is disconnected only when inventory is complete; otherwise it is
-unavailable. If the catalog cannot be read, runtime entries remain available with
+unavailable. If saved profiles cannot be read, runtime entries remain available with
 `profile_warnings`. `ctl vpn stop NAME_OR_ID` accepts a saved profile's exact ID
 or unique exact name, or a runtime VPN ID, and releases only the selected local
 interest while keeping the broker running. An omitted start selector opens a
@@ -317,8 +320,8 @@ the daemon reports `supports_multiple: true`; a legacy daemon's single local
 connection uses untargeted stop directly. Scripts must specify a start selector;
 an untargeted stop requires zero or one local connection.
 List, stop, and remove never start a daemon. An absent daemon or incomplete engine
-inventory reports a discovery warning rather than a confident empty result. VPN
-commands use the owner-only local IPC endpoint by default, selectable through
+inventory reports a discovery warning. Local VPN commands use the owner-only
+IPC endpoint selected by `CTLD_VPN_SOCKET_PATH`, falling back to
 `CTLD_SOCKET_PATH`. `ctl --host HOST vpn list/start/stop` selects a saved SSH
 account's VPN owner through `ctl-agent vpn`; use top-level `--destination`
 instead for a temporary SSH destination or config alias. Profiles stay local and startup
@@ -326,27 +329,28 @@ sends settings over the identified SSH channel. Create and remove edit local
 profiles and reject remote targets. Remote list and stop do not start the remote
 daemon or a prerequisite VPN.
 
-`ctl vpn remove NAME_OR_ID` deletes a saved catalog entry after interactive
+`ctl vpn remove NAME_OR_ID` deletes a saved profile after interactive
 confirmation, defaulting to No. It resolves an exact profile ID before a unique
 exact name; an omitted selector opens a saved-profile picker. There is no `--yes`
 bypass, including with `--json`. Removal retains Tailscale identity volumes and
 does not revoke devices in the remote tailnet. Choosing No or cancelling makes
-no IPC request or catalog write. After confirmation, remove checks complete
-runtime inventory and refuses active containers (including shared ones), stopping,
-or unverified state. The
-VPN must be stopped and its container gone before the catalog entry is deleted.
-Missing, incomplete, or legacy inventory blocks deletion; remove never starts
-ctld or stops the VPN automatically. JSON success contains exactly `removed: true`,
+no IPC request or write. Editing or deleting an existing profile requires
+complete local inventory from an owner supporting that provider and a stopped
+VPN. A shared or unverified instance blocks the change. Deletion also locks
+the saved host definitions through the profile commit and checks every method
+for legacy and ordered route references. An unreadable host file or a remaining
+reference blocks deletion. This check does not contact remote owners. Stop
+unneeded remote instances on their gateways before removing those routes.
+Remove never starts ctld or stops a VPN. JSON success contains exactly `removed: true`,
 `connection_id`, `name`, and `provider`.
 
-The desktop VPN panel stores named connection details in private, schema-versioned
-`vpns.json` under the app configuration directory. Native commands return metadata
-and password-presence flags, use hashed revisions for optimistic writes, and load
-the saved secret only when connecting. Both desktop and CLI use the shared
+The desktop and CLI share a locked, bounded profile store and atomically replace
+the private `vpns.json` file. Native profile reads return metadata and
+password-presence flags, and desktop writes check hashed revisions.
+The file can contain passwords and private keys. Both clients use the shared
 `ctl-ipc::vpn` client. CLI start resolves an exact saved profile ID before a unique
-exact name, then connects through that client. CLI create, start, list, remove,
-and host VPN routes share a bounded private profile reader accepting schema 1 and 2. The
-catalog defaults to `~/.tokn/ctl/vpns.json`; `CTL_VPNS_PATH` selects another file.
+exact name, then connects through that client. The default location is
+`~/.tokn/ctl/vpns.json`. `CTL_VPNS_PATH` selects another file.
 OpenConnect structured starts send the configuration to the container
 over its attached stdin; the container writes a mode-0600 environment file on
 private tmpfs. No generated credential file is left on the host. Saved CLI
@@ -361,22 +365,30 @@ collection while preserving legacy single-connection responses. Old owners remai
 readable as singleton snapshots with `supports_multiple: false`; targeted stop
 requires an updated daemon. Explicit `ctl vpn stop` remains available for a legacy
 owner, without risking a different connection through an implicit fallback.
-Desktop status polling continues while other panels are open and updates the VPN
-tab indicator. Signed development keeps its isolated daemon endpoint;
-`CTLD_VPN_SOCKET_PATH` explicitly selects another daemon for native VPN operations.
+The desktop checks status on focus and when the panel opens. Visible panels
+and active connections poll every five seconds, with a two-second interval
+during startup or shutdown. An idle workspace with the panel closed checks
+every 30 seconds. Local host startup signals the desktop to refresh. Local
+Connect and Disconnect use the returned snapshot unless another observation
+overlaps. Remote controls query the gateway only on request and use the
+account identity received in that SSH exchange for subsequent actions.
+Signed development uses an isolated daemon endpoint unless
+`CTLD_VPN_SOCKET_PATH` selects another daemon for native VPN operations.
 Every ctld discovers the same protocol-compatible containers for its user and
 engine. `locally_connected` distinguishes local interest from passive discovery.
 Containers without the current protocol and ownership labels are unsupported
-and excluded from inventory. Each status request observes shared inventory once
-and derives its singleton response from that same snapshot.
-OpenConnect creation verifies the local image's protocol label before sending
-credentials and uses its immutable image ID, so a mutable tag cannot replace the
+and excluded from inventory. Overlapping status requests can share an in-flight
+container scan. The daemon never reuses a completed scan or one preceding a
+change in heartbeat interest. When a connection cannot be verified, the daemon
+marks its status unavailable and withholds the endpoint and login URL.
+OpenConnect and OpenVPN verify the image's protocol label on the VPN owner before
+sending credentials and use its immutable image ID, so a mutable tag cannot replace the
 verified image. Adopting a compatible running container does not require that
 image tag to remain installed. Tailscale installs the shared scripts from the
-daemon's embedded entrypoint rather than relying on its upstream image.
+daemon's embedded entrypoint.
 Connect takes interest even when a compatible container is already running;
 Disconnect releases it and keeps globally running status visible. Status never
-renews interest. Profile mutations require complete inventory. Closing the app
+renews interest. Closing the app
 does not terminate a durable daemon or its renewal tasks.
 
 Tailscale uses the same per-profile owner and stable route IDs. Profiles carry a
@@ -407,7 +419,7 @@ already written to disk is never removed by delayed enrollment cancellation.
 
 Starting a saved Tailscale profile from the CLI or desktop app launches a pinned official
 image in userspace mode, with a random loopback SOCKS5 port and no host route
-changes. Both providers use the same in-container heartbeat watchdog. Every
+changes. All three providers use the same in-container heartbeat watchdog. Every
 interested ctld renews through an independent engine exec addressed to an immutable
 container ID, every two seconds. A monotonic 15-second deadline expires only after
 all senders stop; startup has its own 15-second grace. Stdin EOF and creator CLI
@@ -418,11 +430,13 @@ then returns when connected or when browser sign-in or device approval is needed
 Browser authentication can remain pending without a deadline.
 Status reports `starting` plus an optional `auth_url` until Tailscale is running,
 then exposes the endpoint only while the backend and proxy are ready. Stop also
-cancels pending sign-in. The app asks native code to open sign-in by runtime ID;
-native code fetches fresh owner status and validates the HTTPS Tailscale login
-URL before opening the default browser. No caller-supplied URL is accepted.
-Host connection attempts that need login return an actionable sign-in-and-retry
-result, while preserving their selected VPN ID.
+cancels pending sign-in. The app asks native code to open sign-in by runtime or
+profile ID. Native code fetches owner status, requires exactly one verified
+pending Tailscale login, then validates its HTTPS URL before opening the default
+browser. A remote login error identifies the VPN step by its ordinal in the
+expanded VPN sequence. The app reconstructs its SSH owner and route prefix,
+opens sign-in on request and waits for an explicit retry of the original route.
+An absent or invalid ordinal leads to the route editor without guessing an owner.
 
 IPC 11 snapshots add `supported_providers`, defaulting to OpenConnect when absent,
 and `supports_tailscale_enrollment`, defaulting to false for older owners.
@@ -447,6 +461,10 @@ SOCKS proxy remain unsupported. Native mapping includes stable profile and
 execution-owner identity in broker, master, and credential identities. Explicit
 connection, install, and restart prepare VPNs in route order, authenticating each
 remote execution host through the exact preceding route before starting its VPN.
+The desktop sidebar polls local status. For remote owners it lists resolved
+routes and waits for **Check VPN status** on the selected gateway. Remote
+Connect and Join require a verified gateway identity. Broken links and cycles
+retain their saved dependencies without producing partial execution routes.
 Cancelling the host attempt stops waiting without cancelling shared VPN startup.
 Status, disconnect, and credential cleanup only map the stable route and never
 start the VPN. The proxy helper resolves the current connected SOCKS5 endpoint

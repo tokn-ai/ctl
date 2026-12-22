@@ -4,8 +4,7 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use ctl_ipc::{ClientMessage, ServerMessage, VpnSnapshot, VpnState, VpnStatus};
 use rustix::termios::LocalModes;
@@ -22,16 +21,9 @@ struct Fixture {
 
 impl Fixture {
   fn new() -> Self {
-    static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
-    let directory = PathBuf::from("/tmp").join(format!(
-      "ctl-vpn-{}-{}-{}",
-      std::process::id(),
-      NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed),
-      SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
-    ));
+    // Leave room for the socket name on platforms with a short sun_path.
+    let directory =
+      std::env::temp_dir().join(format!("vpn-{:08x}", uuid::Uuid::new_v4().as_fields().0));
     std::fs::create_dir(&directory).unwrap();
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
     Self {
@@ -70,6 +62,7 @@ impl Fixture {
       .env("CTLD_SOCKET_PATH", self.socket())
       .env("CTLD_BIN", self.directory.join("missing-ctld"))
       .env("CTL_VPNS_PATH", self.profiles_path())
+      .env("CTL_HOSTS_PATH", self.directory.join("hosts.json"))
       .env_remove("CTLD_ASKPASS")
       .env_remove("CTLD_VPN_SOCKET_PATH")
       .stdin(Stdio::null())
@@ -116,6 +109,7 @@ impl Terminal {
     command.env("CTLD_SOCKET_PATH", fixture.socket());
     command.env("CTLD_BIN", fixture.directory.join("missing-ctld"));
     command.env("CTL_VPNS_PATH", fixture.profiles_path());
+    command.env("CTL_HOSTS_PATH", fixture.directory.join("hosts.json"));
     command.env_remove("CTLD_ASKPASS");
     command.env_remove("CTLD_VPN_SOCKET_PATH");
     let child = pair.slave.spawn_command(command).unwrap();
@@ -548,7 +542,8 @@ async fn human_list_shows_lifecycle_and_unavailable_connection_details() {
   let listener = UnixListener::bind(fixture.socket()).unwrap();
   for (state, expected) in [
     (VpnState::Starting, "starting"),
-    (VpnState::Connected, "connected"),
+    // A connected status without a running proxy is unusable.
+    (VpnState::Connected, "unavailable"),
     (VpnState::Stopping, "stopping"),
   ] {
     let (output, _) = exchange(
@@ -1102,12 +1097,8 @@ async fn default_vpn_client_honors_the_vpn_socket_override() {
   );
 }
 
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn saved_host_reuses_connected_vpn_without_resolving_a_helper() {
-  use std::os::unix::fs::PermissionsExt as _;
+async fn saved_host_exec(initial: VpnStatus, join: Option<VpnStatus>) -> Output {
   let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
-
   let fixture = Fixture::new();
   let hosts = fixture.directory.join("hosts.json");
   std::fs::write(
@@ -1149,9 +1140,12 @@ async fn saved_host_reuses_connected_vpn_without_resolving_a_helper() {
     "invalid selection",
   )
   .unwrap();
-  let ssh = fixture.directory.join("ssh");
-  std::fs::write(&ssh, "#!/bin/sh\nexit 0\n").unwrap();
-  std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+  ctl_core::test_fixtures::shell_command(fixture.directory.join("ssh"), "exit 0\n").unwrap();
+  if join.is_some() {
+    let mut profile = saved_openconnect();
+    profile["connection_id"] = "test-vpn".into();
+    fixture.write_profiles(2, &[profile]);
+  }
   let listener = UnixListener::bind(fixture.socket()).unwrap();
   let mut command = fixture.command(&["-H", "work", "exec", "--", "true"]);
   command
@@ -1161,10 +1155,28 @@ async fn saved_host_reuses_connected_vpn_without_resolving_a_helper() {
     .env("CTLD_VPN_SOCKET_PATH", fixture.socket())
     .env("CTMUX_DEV_DAEMON_SUPERVISOR", "1");
   let server = async {
+    let inventory = if initial.locally_connected.is_none() {
+      ServerMessage::VpnStatus {
+        status: Box::new(initial),
+        snapshot: None,
+      }
+    } else {
+      response(initial)
+    };
     assert!(matches!(
-      reply(&listener, response(connected())).await,
+      reply(&listener, inventory).await,
       ClientMessage::VpnStatus
     ));
+    if let Some(join) = join {
+      let released = join.locally_connected == Some(false);
+      assert!(matches!(
+        reply(&listener, response(join)).await,
+        ClientMessage::StartVpnConnection { connection } if connection.connection_id == "test-vpn"
+      ));
+      if released {
+        return;
+      }
+    }
     let request = reply(
       &listener,
       ServerMessage::MasterReady {
@@ -1179,15 +1191,45 @@ async fn saved_host_reuses_connected_vpn_without_resolving_a_helper() {
   })
   .await
   .unwrap();
-  let output = output.unwrap();
-  assert!(output.status.success(), "{output:?}");
-  assert_eq!(output.stdout, Vec::<u8>::new());
-  assert_eq!(output.stderr, Vec::<u8>::new());
+  output.unwrap()
+}
+
+fn shared_vpn(owned: bool) -> VpnStatus {
+  VpnStatus {
+    connection_id: Some("test-vpn".into()),
+    locally_connected: Some(owned),
+    shared_container: true,
+    ..connected()
+  }
 }
 
 #[tokio::test]
-async fn released_shared_container_with_unavailable_status_retains_metadata_without_claiming_connected()
- {
+async fn saved_host_reuses_owned_or_legacy_vpn_without_resolving_a_helper() {
+  for initial in [connected(), shared_vpn(true)] {
+    let output = saved_host_exec(initial, None).await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, Vec::<u8>::new());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+  }
+}
+
+#[tokio::test]
+async fn saved_host_joins_a_shared_vpn_before_opening_ssh() {
+  let output = saved_host_exec(shared_vpn(false), Some(shared_vpn(true))).await;
+  assert!(output.status.success(), "{output:?}");
+  assert_eq!(output.stdout, Vec::<u8>::new());
+  assert!(String::from_utf8_lossy(&output.stderr).contains("Connecting VPN Work VPN"));
+}
+
+#[tokio::test]
+async fn saved_host_does_not_open_ssh_if_the_vpn_was_released_during_join() {
+  let output = saved_host_exec(shared_vpn(false), Some(shared_vpn(false))).await;
+  assert!(!output.status.success());
+  assert!(String::from_utf8_lossy(&output.stderr).contains("released"));
+}
+
+#[tokio::test]
+async fn released_shared_container_retains_metadata_but_hides_an_unverified_proxy() {
   let fixture = Fixture::new();
   let listener = UnixListener::bind(fixture.socket()).unwrap();
   let retained = VpnStatus {
@@ -1202,7 +1244,7 @@ async fn released_shared_container_with_unavailable_status_retains_metadata_with
   assert!(text.contains("unavailable"));
   assert!(text.contains("shared"));
   assert!(text.contains("https://vpn.example.com"));
-  assert!(text.contains("socks5h://127.0.0.1:43210"));
+  assert!(!text.contains("socks5h://"));
   assert!(!text.contains("connected"));
 }
 
@@ -1854,6 +1896,46 @@ async fn confirmed_remove_selects_saved_names_ids_or_picker_and_returns_only_rem
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirmed_remove_rechecks_host_routes_added_while_waiting_for_confirmation() {
+  let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
+  let fixture = Fixture::new();
+  let listener = UnixListener::bind(fixture.socket()).unwrap();
+  let original = fixture.write_profiles(2, &[saved_openconnect()]);
+  let mut terminal = Terminal::new(&fixture, &["vpn", "remove", "work-id"]);
+  terminal.wait_for("Remove VPN profile");
+  let hosts = serde_json::json!({
+    "revision": "test",
+    "document": {
+      "schema_version": 1, "ssh_gateways": [],
+      "hosts": [{
+        "host_id": "builder", "name": "Build server", "preferred_method_id": "ssh",
+        "connection_methods": [{
+          "method_id": "ssh", "name": "Private SSH",
+          "target": {
+            "kind": "ssh", "destination": "builder.example.test",
+            "gateway_route": [{ "vpn_connection_id": "work-id" }]
+          }
+        }]
+      }]
+    }
+  });
+  std::fs::write(fixture.directory.join("hosts.json"), hosts.to_string()).unwrap();
+  let server = tokio::spawn(async move { reply(&listener, response(VpnStatus::default())).await });
+  terminal.send("y");
+  assert!(!terminal.finish().success());
+  let request = timeout(Duration::from_secs(5), server)
+    .await
+    .unwrap()
+    .unwrap();
+  assert!(matches!(request, ClientMessage::VpnStatus));
+  let transcript = String::from_utf8_lossy(&terminal.transcript);
+  assert!(transcript.contains("Build server"), "{transcript}");
+  assert!(transcript.contains("Private SSH"));
+  assert!(!transcript.contains("saved-private-secret"));
+  assert_eq!(std::fs::read(fixture.profiles_path()).unwrap(), original);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn confirmed_remove_refuses_active_shared_or_unverifiable_inventory_without_stopping_a_vpn() {
   let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
   for scenario in [
@@ -2001,7 +2083,7 @@ async fn create_openconnect_in_a_terminal_masks_password_reprompts_and_only_save
   assert_eq!(value["schema_version"], 2);
   assert_eq!(value["connections"].as_array().unwrap().len(), 1);
   let profile = &value["connections"][0];
-  uuid::Uuid::parse_str(profile["connection_id"].as_str().unwrap()).unwrap();
+  assert_random_profile_id(profile);
   assert_eq!(profile["name"], "New work VPN");
   assert_eq!(profile["provider"], "openconnect");
   assert_eq!(profile["url"], "https://new-vpn.example.test/engineering");
@@ -2043,13 +2125,51 @@ async fn create_tailscale_in_a_terminal_saves_provider_settings_without_contacti
   assert_eq!(value["connections"].as_array().unwrap().len(), 2);
   assert_eq!(value["connections"][0], original["connections"][0]);
   let profile = &value["connections"][1];
-  uuid::Uuid::parse_str(profile["connection_id"].as_str().unwrap()).unwrap();
+  assert_random_profile_id(profile);
   assert_eq!(profile["name"], "New tailnet");
   assert_eq!(profile["provider"], "tailscale");
   assert_eq!(profile["hostname"], "ctl-pty");
   assert_eq!(profile["accept_routes"], true);
   assert!(profile.get("password").is_none());
   assert_no_daemon_contact(&listener).await;
+}
+
+fn assert_random_profile_id(profile: &serde_json::Value) {
+  let id = uuid::Uuid::parse_str(profile["connection_id"].as_str().unwrap()).unwrap();
+  assert_eq!(id.get_version_num(), 4);
+}
+
+#[tokio::test]
+async fn create_openvpn_checks_the_file_before_prompting_for_separate_credentials() {
+  let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
+  for (suffix, accepted) in [
+    (
+      "<auth-user-pass>\nfixture-name\nprivate-fixture\n</auth-user-pass>\n",
+      true,
+    ),
+    ("auth-user-pass private-fixture\n", false),
+  ] {
+    let fixture = Fixture::new();
+    let config = format!(
+      "client\ndev tun\nremote vpn.example.test\n<ca>\ncertificate-fixture\n</ca>\n{suffix}"
+    );
+    std::fs::write(fixture.directory.join("import.ovpn"), config).unwrap();
+    let mut terminal = Terminal::new(&fixture, &["vpn", "create"]);
+    terminal.wait_for("VPN name");
+    terminal.send("Imported VPN\r");
+    terminal.wait_for("VPN provider");
+    terminal.send("\u{1b}[B\u{1b}[B\r");
+    terminal.wait_for("Path to the .ovpn profile");
+    terminal.send("import.ovpn\r");
+    assert_eq!(terminal.finish().success(), accepted);
+    let output = String::from_utf8_lossy(&terminal.transcript);
+    assert!(!output.contains("OpenVPN username") && !output.contains("OpenVPN password"));
+    assert!(!output.contains("private-fixture"));
+    assert_eq!(fixture.profiles_path().exists(), accepted);
+    if !accepted {
+      assert!(output.contains("line 7"), "{output}");
+    }
+  }
 }
 
 #[tokio::test]
@@ -2088,6 +2208,7 @@ async fn create_openvpn_imports_a_profile_without_exposing_secrets_or_contacting
   assert!(output.get("config").is_none());
   let document: serde_json::Value =
     serde_json::from_slice(&std::fs::read(fixture.profiles_path()).unwrap()).unwrap();
+  assert_random_profile_id(&document["connections"][0]);
   assert_eq!(document["connections"][0]["config"], config);
   assert_eq!(
     document["connections"][0]["password"],

@@ -11,18 +11,21 @@ where
   F: FnOnce(String) -> S,
   S: Future<Output = CommandResult<()>>,
 {
-  let status = snapshot
-    .connections
-    .iter()
-    .find(|status| {
-      status.vpn_id.as_deref() == Some(vpn_id) || status.connection_id.as_deref() == Some(vpn_id)
-    })
-    .ok_or_else(|| {
-      CommandErrorDto::new(
-        "vpn_sign_in_unavailable",
-        "This VPN is no longer waiting for sign-in. Refresh its status.",
-      )
-    })?;
+  let mut matching = snapshot.connections.iter().filter(|status| {
+    status.vpn_id.as_deref() == Some(vpn_id) || status.connection_id.as_deref() == Some(vpn_id)
+  });
+  let status = matching.next().ok_or_else(|| {
+    CommandErrorDto::new(
+      "vpn_sign_in_unavailable",
+      "This VPN is no longer waiting for sign-in. Refresh its status.",
+    )
+  })?;
+  if vpn_id.is_empty() || status.status_unavailable || matching.next().is_some() {
+    return Err(CommandErrorDto::new(
+      "vpn_sign_in_unavailable",
+      "Could not identify a single current VPN sign-in. Refresh its status.",
+    ));
+  }
   if status.provider != VpnProvider::Tailscale || status.state != VpnState::Starting {
     return Err(CommandErrorDto::new(
       "vpn_sign_in_unavailable",
@@ -120,6 +123,31 @@ mod tests {
     })
     .await
     .unwrap();
+  }
+
+  #[tokio::test]
+  async fn rejects_unavailable_or_ambiguous_logins_without_opening_a_browser() {
+    let mut current = snapshot("https://login.tailscale.com/a/testToken123");
+    current.connections[0].status_unavailable = true;
+    assert!(
+      open(&current, "tailscale-one", |_| async {
+        panic!("an unavailable status must never open a browser")
+      })
+      .await
+      .is_err()
+    );
+    current.connections[0].status_unavailable = false;
+    let mut other = current.connections[0].clone();
+    other.vpn_id = Some("another-runtime".into());
+    other.connection_id = Some("tailscale-one".into());
+    current.connections.push(other);
+    assert!(
+      open(&current, "tailscale-one", |_| async {
+        panic!("an ambiguous profile/runtime ID must never open a browser")
+      })
+      .await
+      .is_err()
+    );
   }
 
   #[tokio::test]

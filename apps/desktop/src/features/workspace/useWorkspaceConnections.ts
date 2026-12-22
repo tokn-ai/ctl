@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import type { AttachedTab, AttachmentViewState, ConnectionTarget, SessionSummary } from "../../lib/types";
 import { sessionHasEnded } from "../sessions/sessionObservation";
 import { sameTarget, sessionKey } from "../targets/targets";
-import { sameSshEndpoint } from "./remoteRecovery";
+import { startupRoute, type StartupRoutes } from "./startupRoutes";
 import { sessionReference, workspaceTabKey } from "./workspaceModel";
 
 interface ConnectionView {
@@ -15,6 +15,7 @@ interface WorkspaceConnections extends ConnectionView {
   getView?(): ConnectionView;
   ready: boolean;
   closing: boolean;
+  startupRoutes?: StartupRoutes;
   startupStatus(target: ConnectionTarget): "pending" | "ready" | "offline";
   restoreTab(session: SessionSummary, resize_with_window: boolean, active: boolean): void;
   activateTab(session: SessionSummary): Promise<void>;
@@ -44,12 +45,6 @@ export function rememberAttachedTabs(
   return changed ? [...saved.values()] : view.attached_tabs;
 }
 
-function sameRoute(before: ConnectionTarget, after: ConnectionTarget) {
-  if (before.kind !== "ssh" || after.kind !== "ssh") return before.kind === after.kind;
-  return before.method_id === after.method_id &&
-    before.remote_info?.remote_id === after.remote_info?.remote_id && sameSshEndpoint(before, after);
-}
-
 /** Connection policy lives above storage: loading a document is still pure I/O. */
 export function useWorkspaceConnections(options: WorkspaceConnections) {
   const current = useRef(options);
@@ -71,16 +66,17 @@ export function useWorkspaceConnections(options: WorkspaceConnections) {
     const view = options.getView?.() ?? options;
     const tabs = new Map(view.tabs.map((tab) => [sessionKey(tab), tab]));
     const saved = new Map(view.attached_tabs.map((tab) => [workspaceTabKey(tab), tab]));
-    // Freeze the startup list. Only an outstanding passive host check may defer
+    // Freeze the startup list. Only initial discovery or a passive host check may defer
     // an attempt. A later reconnect, tab open or route change never adds one.
     pending.current ??= new Map([...tabs].filter(([key]) => saved.has(key))
       .map(([key, tab]) => [key, tab.target]));
     for (const [key, target] of pending.current) {
       const tab = tabs.get(key);
       const record = saved.get(key);
-      if (tab && record && !sessionHasEnded(tab) && sameRoute(target, tab.target) &&
-          options.canConnect?.(tab.target) !== false) {
-        const status = options.startupStatus(tab.target);
+      if (tab && record && !sessionHasEnded(tab) && options.canConnect?.(tab.target) !== false) {
+        const route = startupRoute(target, tab.target, options.startupRoutes);
+        if (route === "pending") continue;
+        const status = route === "same" ? options.startupStatus(tab.target) : "offline";
         if (status === "pending") continue;
         if (status === "ready") options.restoreTab(tab, record.resize_with_window, key === view.active_tab_key);
       }

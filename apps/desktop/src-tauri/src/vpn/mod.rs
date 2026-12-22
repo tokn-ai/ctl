@@ -23,7 +23,7 @@ use models::VpnSettingsInput;
 pub use models::{
   BeginVpnEnrollmentRequest, ConnectVpnRequest, DeleteVpnConnectionRequest, OpenVpnSignInRequest,
   SaveVpnConnectionRequest, SaveVpnEnrollmentRequest, StopVpnRequest, VpnConnectionsSnapshot,
-  VpnEnrollmentRequest, VpnEnrollmentSnapshot,
+  VpnEnrollmentRequest, VpnEnrollmentSaveResult, VpnEnrollmentSnapshot,
 };
 use repository::Repository;
 
@@ -88,7 +88,7 @@ pub async fn begin_vpn_enrollment(
   window: tauri::WebviewWindow,
   request: BeginVpnEnrollmentRequest,
 ) -> CommandResult<VpnEnrollmentSnapshot> {
-  ENROLLMENTS.begin(directory(&app)?, window.label().into(), request)
+  ENROLLMENTS.begin(repository(&app)?, window.label().into(), request)
 }
 
 #[tauri::command]
@@ -105,12 +105,13 @@ pub async fn vpn_enrollment_status(
 pub async fn save_vpn_enrollment(
   window: tauri::WebviewWindow,
   request: SaveVpnEnrollmentRequest,
-) -> CommandResult<VpnConnectionsSnapshot> {
+) -> CommandResult<VpnEnrollmentSaveResult> {
   ENROLLMENTS
     .save(
       window.label(),
       &request.enrollment_id,
       request.expected_revision,
+      request.name,
     )
     .await
 }
@@ -146,7 +147,7 @@ pub(crate) async fn ensure_for_host(
     crate::ssh_auth::check_route_support(&target.to_ssh_target()?).await?;
   }
   for (vpn_route_index, route) in target.vpn_route()?.into_iter().enumerate() {
-    let directory = directory(app)?;
+    let repository = repository(app)?;
     let connection_id = route.connection_id;
     let owner_destination = route.owner.as_ref().map(|owner| owner.destination.clone());
     let remote_owner = route.owner.is_some();
@@ -157,19 +158,25 @@ pub(crate) async fn ensure_for_host(
       let client = ctl_ipc::remote_vpn::Client::new(owner, route.expected_remote_id)
         .with_control_path(control_path);
       await_shared_start(async move {
-        remote::connect_saved(directory, connection_id, key, client).await
+        remote::connect_saved(repository, connection_id, key, client).await
       })
       .await
     } else {
+      let app = app.clone();
       await_shared_start(async move {
-        connect_saved(
-          directory,
+        use tauri::Emitter;
+        let result = connect_saved(
+          repository,
           ConnectVpnRequest {
             connection_id,
             target: None,
           },
         )
-        .await
+        .await;
+        // The host can cancel while the shared start completes. Invalidate
+        // inside its task and never broadcast credentials or login URLs.
+        let _ = app.emit("vpn-runtime-changed", ());
+        result.map(|result| result.status)
       })
       .await
     }
@@ -182,7 +189,9 @@ pub(crate) async fn ensure_for_host(
       remote::route_error(error, vpn_route_index, owner_destination.as_deref())
     })?;
     if remote_owner {
-      remote::require_connected(&status)?;
+      remote::require_connected(&status).map_err(|error| {
+        remote::route_error(error, vpn_route_index, owner_destination.as_deref())
+      })?;
     } else {
       require_connected(&status)?;
     }
@@ -204,10 +213,17 @@ where
 
 #[cfg(any(unix, test))]
 fn require_connected(status: &VpnStatus) -> CommandResult<()> {
-  if status.state == ctl_ipc::VpnState::Connected && status.running && status.endpoint.is_some() {
+  if status.is_route_ready() {
     return Ok(());
   }
-  if status.state == ctl_ipc::VpnState::Starting && status.auth_url.is_some() {
+  if status.provider == ctl_ipc::VpnProvider::Tailscale
+    && status.state == ctl_ipc::VpnState::Starting
+    && !status.status_unavailable
+    && status
+      .auth_url
+      .as_deref()
+      .is_some_and(ctl_ipc::vpn::is_tailscale_auth_url)
+  {
     return Err(CommandErrorDto::new(
       "vpn_sign_in_required",
       "Sign in to the selected VPN on the VPN page, then reconnect the host.",
@@ -219,17 +235,38 @@ fn require_connected(status: &VpnStatus) -> CommandResult<()> {
   ))
 }
 
-fn directory(_app: &tauri::AppHandle) -> CommandResult<PathBuf> {
-  ctl_core::paths::config_directory()
-    .map_err(|_| CommandErrorDto::new("vpn_storage_unavailable", "Could not locate VPN settings."))
+fn repository(_app: &tauri::AppHandle) -> CommandResult<Repository> {
+  let profiles = ctl_client::hosts::vpn_profiles::path()?;
+  let hosts = ctl_core::paths::config_directory()
+    .map_err(|_| {
+      CommandErrorDto::new("vpn_storage_unavailable", "Could not locate host settings.")
+    })?
+    .join("hosts.json");
+  Ok(Repository::new(profiles, hosts))
 }
 
 #[tauri::command]
 pub async fn load_vpn_connections(app: tauri::AppHandle) -> CommandResult<VpnConnectionsSnapshot> {
-  let directory = directory(&app)?;
-  tauri::async_runtime::spawn_blocking(move || Repository::new(directory).load())
+  let repository = repository(&app)?;
+  tauri::async_runtime::spawn_blocking(move || repository.load())
     .await
     .map_err(task_error)?
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct OpenVpnProfileValidation {
+  credentials: ctl_ipc::openvpn_profile::CredentialMode,
+}
+
+/// Only return the credential prompt to display. An imported file may contain
+/// private keys, certificates, and passwords, including in malformed blocks.
+#[tauri::command]
+pub async fn validate_openvpn_profile(
+  config: zeroize::Zeroizing<String>,
+) -> CommandResult<OpenVpnProfileValidation> {
+  let credentials = ctl_ipc::openvpn_profile::credential_mode(&config)
+    .map_err(|message| CommandErrorDto::new("vpn_connections_invalid", message))?;
+  Ok(OpenVpnProfileValidation { credentials })
 }
 
 #[tauri::command]
@@ -237,15 +274,27 @@ pub async fn save_vpn_connection(
   app: tauri::AppHandle,
   request: SaveVpnConnectionRequest,
 ) -> CommandResult<VpnConnectionsSnapshot> {
-  let directory = directory(&app)?;
-  let coordinator = COORDINATORS.get(&request.connection.connection_id);
+  save_with_inventory(repository(&app)?, request, mutation_status).await
+}
+
+async fn save_with_inventory<F: Future<Output = CommandResult<VpnSnapshot>>>(
+  repository: Repository,
+  request: SaveVpnConnectionRequest,
+  inventory: impl FnOnce() -> F,
+) -> CommandResult<VpnConnectionsSnapshot> {
+  // Only a native-generated ID can bypass runtime discovery. A supplied ID
+  // must refer to an existing profile and always takes its coordinator.
+  let Some(id) = request.connection.connection_id.as_deref() else {
+    return tauri::async_runtime::spawn_blocking(move || repository.create(request))
+      .await
+      .map_err(task_error)?;
+  };
+  let coordinator = COORDINATORS.get(id);
   let _change = coordinator.changes.lock().await;
-  let status = mutation_status().await?;
-  tauri::async_runtime::spawn_blocking(move || {
-    Repository::new(directory).save_with_status(request, &status)
-  })
-  .await
-  .map_err(task_error)?
+  let status = inventory().await?;
+  tauri::async_runtime::spawn_blocking(move || repository.save_with_status(request, &status))
+    .await
+    .map_err(task_error)?
 }
 
 #[tauri::command]
@@ -253,45 +302,88 @@ pub async fn delete_vpn_connection(
   app: tauri::AppHandle,
   request: DeleteVpnConnectionRequest,
 ) -> CommandResult<VpnConnectionsSnapshot> {
-  let directory = directory(&app)?;
+  let repository = repository(&app)?;
   let coordinator = COORDINATORS.get(&request.connection_id);
   let _change = coordinator.changes.lock().await;
   let status = mutation_status().await?;
-  tauri::async_runtime::spawn_blocking(move || Repository::new(directory).delete(&request, &status))
+  tauri::async_runtime::spawn_blocking(move || repository.delete(&request, &status))
     .await
     .map_err(task_error)?
+}
+
+/// Preserve the individual result for older callers. New desktop clients can
+/// reconcile the same local observation without a second engine inspection.
+#[derive(serde::Serialize)]
+pub struct VpnActionResult {
+  #[serde(flatten)]
+  status: VpnStatus,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  snapshot: Option<VpnSnapshot>,
+}
+
+impl VpnActionResult {
+  fn remote(status: VpnStatus) -> Self {
+    Self {
+      status,
+      snapshot: None,
+    }
+  }
+}
+
+/// A shared proxy can still answer after a concurrent disconnect has released
+/// this daemon's lease. Never open SSH or prompt for login on that result.
+fn require_start_lease(status: &VpnStatus) -> CommandResult<()> {
+  if status.locally_connected == Some(false) {
+    return Err(CommandErrorDto::new(
+      "vpn_released",
+      "The VPN was released while connecting. Try connecting again.",
+    ));
+  }
+  Ok(())
 }
 
 #[tauri::command]
 pub async fn connect_vpn(
   app: tauri::AppHandle,
   request: ConnectVpnRequest,
-) -> CommandResult<VpnStatus> {
-  connect_saved(directory(&app)?, request).await
+) -> CommandResult<VpnActionResult> {
+  connect_saved(repository(&app)?, request).await
 }
 
-async fn connect_saved(directory: PathBuf, request: ConnectVpnRequest) -> CommandResult<VpnStatus> {
+async fn connect_saved(
+  repository: Repository,
+  request: ConnectVpnRequest,
+) -> CommandResult<VpnActionResult> {
   if let Some(target) = &request.target {
+    remote::require_verified_owner(target)?;
     let (client, key) = remote::client_for_target(target, &request.connection_id).await?;
-    return remote::connect_saved(directory, request.connection_id, key, client).await;
+    return remote::connect_saved(repository, request.connection_id, key, client)
+      .await
+      .map(VpnActionResult::remote);
   }
   let coordinator = COORDINATORS.get(&request.connection_id);
   coordinator
     .connect(|cancellation| async move {
-      connect_with_cancellation(
-        directory,
+      let (status, snapshot) = connect_with_cancellation(
+        repository,
         request,
-        |connection| async move { client::client().start_connection(connection).await },
+        |connection| async move {
+          client::client()
+            .start_connection_with_snapshot(connection)
+            .await
+        },
         Some(cancellation),
       )
-      .await
+      .await?;
+      require_start_lease(&status)?;
+      Ok(VpnActionResult { status, snapshot })
     })
     .await
 }
 
 #[cfg(test)]
 async fn connect_with<F, S>(
-  directory: PathBuf,
+  repository: Repository,
   request: ConnectVpnRequest,
   start: F,
 ) -> CommandResult<VpnStatus>
@@ -299,22 +391,21 @@ where
   F: FnOnce(VpnConnection) -> S,
   S: Future<Output = Result<VpnStatus, ctl_ipc::vpn::VpnError>>,
 {
-  connect_with_cancellation(directory, request, start, None).await
+  connect_with_cancellation(repository, request, start, None).await
 }
 
-async fn connect_with_cancellation<F, S>(
-  directory: PathBuf,
+async fn connect_with_cancellation<F, S, T>(
+  repository: Repository,
   request: ConnectVpnRequest,
   start: F,
   cancellation: Option<Cancellation<'_>>,
-) -> CommandResult<VpnStatus>
+) -> CommandResult<T>
 where
   F: FnOnce(VpnConnection) -> S,
-  S: Future<Output = Result<VpnStatus, ctl_ipc::vpn::VpnError>>,
+  S: Future<Output = Result<T, ctl_ipc::vpn::VpnError>>,
 {
-  let load = tauri::async_runtime::spawn_blocking(move || {
-    Repository::new(directory).connection(&request.connection_id)
-  });
+  let load =
+    tauri::async_runtime::spawn_blocking(move || repository.connection(&request.connection_id));
   let connection = if let Some(cancellation) = cancellation {
     tokio::select! {
       () = cancellation.wait() => return Err(coordinator::cancelled()),
@@ -333,20 +424,56 @@ where
   result
 }
 
-#[tauri::command]
-pub async fn vpn_status(
-  target: Option<crate::dto::ConnectionTargetDto>,
-) -> CommandResult<VpnSnapshot> {
-  if let Some(target) = target {
-    let (client, _) = remote::client_for_target(&target, "status").await?;
-    return client.list().await.map_err(remote::runtime_error);
+/// Desktop-only metadata from the status channel. Keep the snapshot fields at
+/// the top level and the local response identical to the original snapshot.
+#[derive(serde::Serialize)]
+pub struct VpnStatusResult {
+  #[serde(flatten)]
+  pub(crate) snapshot: VpnSnapshot,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  remote_info: Option<ctl_proto::RemoteIdentity>,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  remote_daemon_stopped: bool,
+}
+
+impl VpnStatusResult {
+  fn remote(snapshot: VpnSnapshot, identity: ctl_proto::RemoteIdentity) -> Self {
+    // A passive gateway check never starts ctld. Only this exact response
+    // permits a cold start while the inventory is still unknown.
+    let remote_daemon_stopped = snapshot.connections.is_empty()
+      && snapshot.supports_multiple
+      && snapshot.discovery_warnings == [ctl_ipc::vpn::DAEMON_NOT_RUNNING_WARNING];
+    Self {
+      snapshot,
+      remote_info: Some(identity),
+      remote_daemon_stopped,
+    }
   }
-  client::client().list().await.map_err(runtime_error)
 }
 
 #[tauri::command]
-pub async fn stop_vpn(request: StopVpnRequest) -> CommandResult<VpnStatus> {
+pub async fn vpn_status(
+  target: Option<crate::dto::ConnectionTargetDto>,
+) -> CommandResult<VpnStatusResult> {
+  if let Some(target) = target {
+    let (client, _) = remote::client_for_target(&target, "status").await?;
+    let (snapshot, identity) = client
+      .list_with_identity()
+      .await
+      .map_err(remote::runtime_error)?;
+    return Ok(VpnStatusResult::remote(snapshot, identity));
+  }
+  Ok(VpnStatusResult {
+    snapshot: client::client().list().await.map_err(runtime_error)?,
+    remote_info: None,
+    remote_daemon_stopped: false,
+  })
+}
+
+#[tauri::command]
+pub async fn stop_vpn(request: StopVpnRequest) -> CommandResult<VpnActionResult> {
   if let Some(target) = &request.target {
+    remote::require_verified_owner(target)?;
     let (client, key) = remote::client_for_target(target, &request.vpn_id).await?;
     return COORDINATORS
       .get(&key)
@@ -354,6 +481,7 @@ pub async fn stop_vpn(request: StopVpnRequest) -> CommandResult<VpnStatus> {
         client
           .stop_id(&request.vpn_id)
           .await
+          .map(VpnActionResult::remote)
           .map_err(remote::runtime_error)
       })
       .await;
@@ -362,8 +490,9 @@ pub async fn stop_vpn(request: StopVpnRequest) -> CommandResult<VpnStatus> {
   coordinator
     .stop(|| async {
       client::client()
-        .stop_id(&request.vpn_id)
+        .stop_id_with_snapshot(&request.vpn_id)
         .await
+        .map(|(status, snapshot)| VpnActionResult { status, snapshot })
         .map_err(runtime_error)
     })
     .await
@@ -371,12 +500,15 @@ pub async fn stop_vpn(request: StopVpnRequest) -> CommandResult<VpnStatus> {
 
 #[tauri::command]
 pub async fn open_vpn_sign_in(request: OpenVpnSignInRequest) -> CommandResult<()> {
-  let snapshot = vpn_status(request.target).await?;
+  if let Some(target) = &request.target {
+    remote::require_verified_owner(target)?;
+  }
+  let snapshot = vpn_status(request.target).await?.snapshot;
   sign_in::open(&snapshot, &request.vpn_id, sign_in::open_browser).await
 }
 
 async fn mutation_status() -> CommandResult<VpnSnapshot> {
-  vpn_status(None).await
+  Ok(vpn_status(None).await?.snapshot)
 }
 
 // Owned adapter for Result::map_err.

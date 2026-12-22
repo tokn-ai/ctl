@@ -110,6 +110,9 @@ credential rows; they are not silently treated as verified identity entries.
   is the private VPN settings file, not Keychain. The native response excludes
   the password and strips user information, paths, and query parameters from the
   displayed gateway URL.
+- OpenVPN rows identify profiles saved in the private VPN settings file.
+  Credential inspection omits the imported configuration, private keys and
+  login details. Protect both the settings file and the original `.ovpn` file.
 - Tailscale rows identify saved connections whose sign-in is managed in a
   container volume. A saved connection alone does not prove that sign-in state
   still exists; these rows explicitly leave that state unverified.
@@ -280,8 +283,9 @@ can still be reused by its original route. Forget each unwanted copy explicitly.
 Host-wide cleanup removes the shared scope and the current route's exact legacy
 scope, leaving unknown historical copies untouched.
 
-VPN rows use **Manage VPN** to open existing VPN settings and sign-in controls.
-They do not remove a saved connection as a side effect of credential inspection.
+Use **Manage VPN** to open the matching profile in the VPN sidebar. Check
+remote instances under **VPN on gateways** with **Check VPN status**.
+Credential inspection leaves saved connections intact.
 
 ## Native boundary
 

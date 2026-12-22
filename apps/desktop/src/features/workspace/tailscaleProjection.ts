@@ -4,6 +4,7 @@ import type {
   WorkspaceConnectionMethod,
   WorkspaceHost,
 } from "../../lib/types";
+import { translate } from "../i18n/messages";
 
 const TAILSCALE_PREFIX = "tailscale:";
 
@@ -20,7 +21,7 @@ export function tailscaleNodeId(host_id: string): string | null {
   }
 }
 
-export const TAILSCALE_UNAVAILABLE = "This Tailscale device is no longer available. Check that Tailscale is running and signed in to the correct tailnet, then refresh hosts.";
+export const TAILSCALE_UNAVAILABLE = translate("en", "target.tailscale_missing");
 
 function isIpAddress(address: string): boolean {
   if (!address.includes(":")) {
@@ -40,11 +41,12 @@ function isIpAddress(address: string): boolean {
 export function resolveTailscaleMethod(
   method: WorkspaceConnectionMethod,
   device: TailscaleDevice | undefined,
+  unavailable = TAILSCALE_UNAVAILABLE,
 ): WorkspaceConnectionMethod {
   const { unavailable: _unavailable, hostname: _hostname, ...target } = method.target;
   if (!device) return {
     ...method,
-    target: { ...method.target, unavailable: TAILSCALE_UNAVAILABLE },
+    target: { ...method.target, unavailable },
   };
   const hostname = device.addresses.find(isIpAddress);
   const destination = device.dns_name || hostname;

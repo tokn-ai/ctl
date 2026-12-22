@@ -1710,6 +1710,43 @@ describe("SSH host quick-input flow", () => {
     expect(probeSshHost).toHaveBeenCalledTimes(2);
   });
 
+  it("opens sign-in only on the failed VPN's SSH owner and explicitly retries the same route", async () => {
+    const { target, owner, failure } = remoteVpnRecoveryFixture();
+    const candidate = { ...target, remote_info: remoteInfo };
+    const onConnected = vi.fn();
+    vi.mocked(probeSshHost).mockRejectedValueOnce({
+      ...failure, code: "remote_vpn_sign_in_required", message: "Stale sign-in URL",
+    }).mockResolvedValueOnce(remoteInfo);
+    vi.mocked(openVpnSignIn).mockRejectedValueOnce(new Error("Sign-in expired."));
+    render(<SshHostFlow suggestions={[]} warning={null} target={target} autoConnect expectedIdentity={remoteInfo}
+      onConnected={onConnected} onClose={vi.fn()} />);
+    const user = userEvent.setup();
+    const choice = { name: "Sign in to Tailscale on Jump host" };
+    await user.click(await screen.findByRole("option", choice));
+    expect(openVpnSignIn).toHaveBeenCalledExactlyOnceWith(vpn.connection_id, owner);
+    expect(await screen.findByText("Sign-in expired.")).toBeTruthy();
+    await user.click(screen.getByRole("option", choice));
+    expect(openVpnSignIn).toHaveBeenLastCalledWith(vpn.connection_id, owner);
+    expect(probeSshHost).toHaveBeenCalledOnce();
+    expect(onConnected).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("option", { name: "Retry" }));
+    await waitFor(() => expect(onConnected).toHaveBeenCalledExactlyOnceWith(candidate));
+    expect(vi.mocked(probeSshHost).mock.calls.map(([item]) => item)).toEqual([candidate, candidate]);
+  });
+
+  it.each([undefined, 0, 1, "2", 99])("keeps a route hint without guessing a remote VPN owner for ordinal %s", async (index) => {
+    const { target } = remoteVpnRecoveryFixture();
+    vi.mocked(probeSshHost).mockRejectedValueOnce({
+      code: "remote_vpn_sign_in_required", message: "Stale sign-in URL", vpn_route_index: index,
+    });
+    render(<SshHostFlow suggestions={[]} warning={null} target={target} autoConnect onClose={vi.fn()} />);
+    expect(await screen.findByText(/Open the connection route/)).toBeTruthy();
+    expect(screen.queryByText("Stale sign-in URL")).toBeNull();
+    expect(screen.queryByRole("option", { name: /Sign in/ })).toBeNull();
+    expect(openVpnSignIn).not.toHaveBeenCalled();
+    expect(probeSshHost).toHaveBeenCalledOnce();
+  });
+
   it("updates the failing VPN's SSH owner while preserving destination identity and reconnect callbacks", async () => {
     const { target, owner, failure } = remoteVpnRecoveryFixture();
     const candidate = { ...target, remote_info: remoteInfo };

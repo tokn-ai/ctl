@@ -146,6 +146,62 @@ mod engine {
     executable: PathBuf,
     config: PathBuf,
   }
+
+  #[test]
+  #[cfg(ctld_repository_vpn_tests)]
+  fn tun_builds_prefer_docker_and_keep_podman_health_checks() {
+    let fixture = FakeEngine::new();
+    // Never fall through to the host's Docker or Podman, even in the
+    // missing-engine case. Only expose the scripts' required utilities.
+    for name in ["sh", "dirname", "mktemp", "mkdir", "cp", "rm", "grep"] {
+      let utility = ["/usr/bin", "/bin"]
+        .map(|dir| Path::new(dir).join(name))
+        .into_iter()
+        .find(|path| path.is_file())
+        .unwrap();
+      std::os::unix::fs::symlink(utility, fixture.root.join(name)).unwrap();
+    }
+    let build = |provider: &str, alias: bool| {
+      std::process::Command::new("/bin/sh")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../docker/{provider}/run.sh")))
+        .arg("build")
+        .env("TMPDIR", &fixture.root)
+        .env("PATH", &fixture.root)
+        .env("PODMAN_ALIAS", if alias { "yes" } else { "no" })
+        .output()
+        .unwrap()
+    };
+    let missing = build("openconnect", false);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Install Docker or Podman"));
+    for name in ["podman", "docker"] {
+      ctl_core::test_fixtures::shell_command(
+        fixture.root.join(name),
+        r#"
+if [ "$2" = --help ]; then
+  if [ "$PODMAN_ALIAS" = yes ]; then echo BUILDAH_FORMAT; fi
+  exit 0
+fi
+printf '%s %s\n' "${0##*/}" "$*"
+"#,
+      )
+      .unwrap();
+      for provider in ["openconnect", "openvpn"] {
+        for alias in [true, false] {
+          let output = build(provider, alias);
+          assert!(output.status.success(), "{output:?}");
+          let command = String::from_utf8(output.stdout).unwrap();
+          assert!(command.starts_with(&format!("{name} build ")));
+          assert_eq!(
+            command.contains("--format=docker"),
+            name == "podman" || alias
+          );
+          assert!(command.contains(&format!("--tag localhost/ctl-{provider}:local ")));
+        }
+      }
+    }
+  }
+
   #[test]
   #[cfg(ctld_repository_vpn_tests)]
   fn tunnel_health_requires_stability_and_resets_on_reconnect() {
@@ -377,6 +433,23 @@ mod engine {
   }
 
   #[tokio::test]
+  async fn joining_an_exited_container_fails_promptly_without_removing_it() {
+    let engine = FakeEngine::new();
+    fs::write(engine.root.join("ready"), "").unwrap();
+    let mut first = timeout(TEST_TIMEOUT, engine.start())
+      .await
+      .unwrap()
+      .unwrap();
+    first.shutdown().await;
+    fs::write(engine.root.join("exited"), "").unwrap();
+    let Err(error) = timeout(TEST_TIMEOUT, engine.start()).await.unwrap() else {
+      panic!("the stopped reservation cannot accept heartbeats");
+    };
+    assert!(error.to_string().contains("reconnect"));
+    assert!(!engine.root.join("remove.args").exists());
+  }
+
+  #[tokio::test]
   async fn container_observation_survives_the_creator_cli_exiting() {
     let engine = FakeEngine::new();
     fs::write(engine.root.join("ready"), "").unwrap();
@@ -442,9 +515,15 @@ mod engine {
     vpn.shutdown().await;
     sleep(Duration::from_millis(100)).await;
     let before = fs::read_to_string(engine.root.join("heartbeats")).unwrap();
-    let containers = vpn_container::list(&engine.executable).await.unwrap();
-    assert_eq!(containers.len(), 1);
-    assert_eq!(containers[0].basic_status().locally_connected, Some(false));
+    let containers = vpn_container::list(&engine.executable, std::future::ready)
+      .await
+      .unwrap();
+    assert!(!containers.incomplete);
+    assert_eq!(containers.items.len(), 1);
+    assert_eq!(
+      containers.items[0].basic_status().locally_connected,
+      Some(false)
+    );
     assert_eq!(
       fs::read_to_string(engine.root.join("heartbeats")).unwrap(),
       before

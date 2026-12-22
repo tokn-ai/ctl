@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as RegistryMutex, Weak};
 use std::time::Duration;
 
+#[cfg(test)]
 use ctl_ipc::VpnStatus;
 use tokio::sync::{Mutex, Notify};
 
@@ -47,10 +48,10 @@ impl Coordinator {
     }
   }
 
-  pub(super) async fn connect<'a, F, S>(&'a self, start: F) -> CommandResult<VpnStatus>
+  pub(super) async fn connect<'a, F, S, T>(&'a self, start: F) -> CommandResult<T>
   where
     F: FnOnce(Cancellation<'a>) -> S,
-    S: Future<Output = CommandResult<VpnStatus>>,
+    S: Future<Output = CommandResult<T>>,
   {
     // Capture before the lock, so a Stop also cancels previously queued starts.
     let cancellation = Cancellation {
@@ -62,10 +63,10 @@ impl Coordinator {
     start(cancellation).await
   }
 
-  pub(super) async fn stop<F, S>(&self, stop: F) -> CommandResult<VpnStatus>
+  pub(super) async fn stop<F, S, T>(&self, stop: F) -> CommandResult<T>
   where
     F: Fn() -> S,
-    S: Future<Output = CommandResult<VpnStatus>>,
+    S: Future<Output = CommandResult<T>>,
   {
     self.generation.fetch_add(1, Ordering::SeqCst);
     self.cancelled.notify_waiters();
@@ -142,7 +143,7 @@ mod tests {
         .connect(|cancellation| async move {
           first_started.send(()).unwrap();
           cancellation.wait().await;
-          Err(cancelled())
+          Err::<VpnStatus, _>(cancelled())
         })
         .await
     });
@@ -236,7 +237,7 @@ mod tests {
             ready_to_dispatch.await.unwrap();
             active.store(true, Ordering::SeqCst);
             start_finished.notified().await;
-            Err(cancelled())
+            Err::<VpnStatus, _>(cancelled())
           })
           .await
       })

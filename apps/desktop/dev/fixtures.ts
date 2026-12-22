@@ -10,7 +10,7 @@ import type {
   WorkspaceDocument,
   WorkspaceSidebarView,
 } from "../src/lib/types";
-import { hostFromTarget } from "../src/features/workspace/workspaceModel";
+import { hostFromTarget, hostTarget } from "../src/features/workspace/workspaceModel";
 
 export const previewTargets: ConnectionTarget[] = [
   { kind: "local" },
@@ -165,6 +165,18 @@ export function previewHostCatalog(): HostCatalogDocument {
       return host;
     }),
   };
+}
+
+/** Match both the restored workspace and the sessions returned by the mock daemon. */
+export function routeDevelopmentSessions(hosts: HostCatalogDocument, sessions: SessionSummary[], connection_id: string) {
+  const host = hosts.hosts.find((item) => item.host_id === "preview-dev")!;
+  const method = host.connection_methods.find((item) => item.method_id === host.preferred_method_id)!;
+  method.name = "SSH";
+  method.target.gateway_route = [{ vpn_connection_id: connection_id }];
+  const target = hostTarget(host, hosts.ssh_gateways, method.method_id, hosts.hosts);
+  for (const session of sessions) {
+    if (session.target.kind === "ssh" && session.target.host_id === host.host_id) session.target = target;
+  }
 }
 
 export function previewWorkspace(view: WorkspaceSidebarView, show_staging_tab = false): WorkspaceDocument {

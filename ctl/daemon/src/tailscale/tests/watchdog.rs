@@ -14,8 +14,7 @@ struct Fixture {
 impl Fixture {
   fn new() -> Self {
     // Keep socket paths under the macOS Unix-domain path limit.
-    let root =
-      std::path::PathBuf::from("/tmp").join(format!("ctld-ts-watchdog-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("ts-{:08x}", uuid::Uuid::new_v4().as_fields().0));
     fs::create_dir(&root).unwrap();
     fs::create_dir(root.join("bin")).unwrap();
     fs::create_dir(root.join("run")).unwrap();

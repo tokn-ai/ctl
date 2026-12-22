@@ -7,8 +7,8 @@ pub mod openssh;
 pub mod ssh_broker;
 pub mod table;
 pub mod target;
-pub mod vpn_profiles;
 pub mod vpn_runtime;
+pub use crate::hosts::vpn_profiles;
 
 use clap::ValueEnum;
 use ctl_core::component_update::BundleChannel;

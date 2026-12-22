@@ -10,7 +10,9 @@ limit them to a test target.
 
 ## Manage in the desktop app
 
-Build the image once with `./docker/openconnect/run.sh build`, then open the
+Run `./docker/openconnect/run.sh build` from a source checkout on the machine
+where the VPN will run. The script uses Docker if installed, otherwise Podman.
+Use the same engine and account as ctld. Then open the
 **VPN** sidebar in ctmux. Add a named connection with its server, username, and
 password, save it, and choose **Connect**. Authentication method and the optional
 connectivity-check target are under advanced settings. The panel supports editing

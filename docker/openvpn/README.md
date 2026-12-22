@@ -1,14 +1,15 @@
 # OpenVPN with SOCKS5
 
-Build the local OpenVPN client image with Docker or Podman.
+Run this from a ctl source checkout on the machine where the VPN will run.
+The script uses Docker if installed, otherwise Podman. Use the same engine
+and account as ctld.
 
 ```sh
 ./docker/openvpn/run.sh build
 ```
 
 This builds `localhost/ctl-openvpn:local` from Debian Trixie with the distro's
-OpenVPN 2.6 package. Build the image on the machine where `ctld` will run the
-VPN. Its Linux container engine needs access to `/dev/net/tun` and support for
+OpenVPN 2.6 package. Its Linux container engine needs access to `/dev/net/tun` and support for
 nftables. Docker Desktop and Podman Machine use their Linux VM for both.
 
 In the desktop VPN editor, add **OpenVPN**, select an `.ovpn` file, and save

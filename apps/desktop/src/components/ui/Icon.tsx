@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 
 const paths = {
+  shield: <path d="M12 2 3.5 5.5v5C3.5 16 7 20 12 22c5-2 8.5-6 8.5-11.5v-5z" />,
+  shield_check: <path d="M12 2 3.5 5.5v5C3.5 16 7 20 12 22c5-2 8.5-6 8.5-11.5v-5zM8 12l2.5 2.5L16 9" />,
+  link: <path d="m9 15 6-6m-4 9-1.5 1.5a5 5 0 0 1-7-7L6 9m7-3 1.5-1.5a5 5 0 0 1 7 7L18 15" />,
   edit: <path d="m15 5 4 4M4 16 17 3a2.83 2.83 0 0 1 4 4L8 20l-5 1z" />,
   archive: <><rect x="3" y="3" width="18" height="5" rx="1" /><path d="M5 8v13h14V8M10 12h4" /></>,
   undo: <path d="m8 4-5 5 5 5M3 9h12a5 5 0 0 1 0 10h-4" />,

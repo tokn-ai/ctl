@@ -9,6 +9,18 @@ UDP uses ctld-owned loopback sockets and one negotiated remote `ctl-agent`
 datagram channel per rule, multiplexing independent peer sockets. Existing
 rules without a protocol retain TCP behavior.
 
+On Unix, ctld accepts local TCP clients and opens a stdio forwarding channel
+on the selected private or shared OpenSSH master. It uses the
+[OpenSSH multiplexing protocol](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.mux)
+directly, so accepting a client requires no additional SSH process.
+Stopping a rule closes its own listener and channels.
+
+The optional `last_used_at_ms` status records the latest local TCP accept or
+incoming UDP datagram, in Unix milliseconds. Any combines the two. The
+timestamp survives reconnects of the same rule and is returned on disable.
+It measures local use even if the destination refuses the connection. Status
+checks never send traffic to a forwarded destination.
+
 Windows runs a per-user owner on a restricted local named pipe. Component
 inspection, cooperative restart/stop, local identity inventory, and container-backed
 VPN management remain available; a missing Docker or Podman installation is

@@ -415,7 +415,7 @@ async fn a_missing_private_fallback_socket_does_not_block_reconnection_with_forw
       &self,
       _: &SshTarget,
       _: &LocalPortForward,
-      _: bool,
+      _: port_forwarding::ListenerChange,
     ) -> impl Future<Output = Result<(), RequestError>> + Send {
       ready(Ok(()))
     }

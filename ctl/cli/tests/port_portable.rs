@@ -188,6 +188,7 @@ async fn forwards_preserve_saved_and_temporary_targets_through_native_ipc() {
       },
       state: PortForwardState::Active,
       message: None,
+      last_used_at_ms: None,
     };
     let expected_status = status.clone();
     let peer = tokio::spawn(serve_forwarding(listener, expected_target, status));

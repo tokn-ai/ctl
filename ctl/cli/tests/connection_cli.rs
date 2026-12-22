@@ -624,6 +624,7 @@ async fn native_ports_add_list_and_remove_use_the_same_daemon_target() {
               forward,
               state: ctl_ipc::PortForwardState::Active,
               message: None,
+              last_used_at_ms: None,
             },
           }
         }
@@ -636,6 +637,7 @@ async fn native_ports_add_list_and_remove_use_the_same_daemon_target() {
                 forward: forward.clone(),
                 state: ctl_ipc::PortForwardState::Active,
                 message: None,
+                last_used_at_ms: None,
               })
               .collect(),
           }
@@ -742,6 +744,7 @@ fn implicit_port_add_broker(
             forward,
             state: active,
             message: None,
+            last_used_at_ms: None,
           };
           statuses.retain(|status| status.forward.forward_id != configured.forward.forward_id);
           statuses.push(configured.clone());
@@ -771,6 +774,7 @@ async fn repeated_implicit_port_add_reuses_the_exact_forward_and_prefers_active_
     forward: forward(id),
     state,
     message: None,
+    last_used_at_ms: None,
   };
   let active = ctl_ipc::PortForwardState::Active;
   let mut duplicates = vec![
@@ -808,6 +812,7 @@ async fn repeated_implicit_port_add_reuses_the_exact_forward_and_prefers_active_
       forward: different,
       state: active,
       message: None,
+      last_used_at_ms: None,
     });
   }
   for (initial, expected_id) in [

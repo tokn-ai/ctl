@@ -18,6 +18,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
 
+use super::port_forwarding::ForwardUsage;
 use super::shared_forwarding::{OwnedListener, relay_stream};
 use super::ssh_process::Process;
 use super::{RequestError, SSH_PROGRAM, append_target_arguments, remote_forward_host};
@@ -82,10 +83,17 @@ impl Registry {
     &mut self,
     target: &SshTarget,
     forward: &LocalPortForward,
+    usage: ForwardUsage,
   ) -> Result<(), RequestError> {
     let nonce = readiness_nonce();
     self
-      .start_with(target, forward, anchor_command(target, &nonce), nonce)
+      .start_with(
+        target,
+        forward,
+        anchor_command(target, &nonce),
+        nonce,
+        usage,
+      )
       .await
   }
 
@@ -95,6 +103,7 @@ impl Registry {
     forward: &LocalPortForward,
     command: Command,
     nonce: String,
+    usage: ForwardUsage,
   ) -> Result<(), RequestError> {
     if target.use_ssh_config_master == Some(true) {
       return Err(RequestError::UnsupportedPlatform("SSH ControlMaster reuse"));
@@ -110,7 +119,7 @@ impl Registry {
       .await
       .map_err(|error| super::port_forwarding::local_bind_error(forward, &error))?;
     self
-      .start_listener(target, forward, command, nonce, listener)
+      .start_listener(target, forward, command, nonce, listener, usage)
       .await
   }
 
@@ -121,6 +130,7 @@ impl Registry {
     command: Command,
     nonce: String,
     listener: TcpListener,
+    usage: ForwardUsage,
   ) -> Result<(), RequestError> {
     let mut anchor = Process::spawn(command).map_err(|error| {
       RequestError::PortForwardFailed(format!("Could not start native SSH forwarding: {error}"))
@@ -148,6 +158,7 @@ impl Registry {
     let channel_health = Arc::clone(&health);
     let owner = OwnedListener::spawn(
       listener,
+      usage,
       move |stream| {
         let target = channel_target.clone();
         let forward = channel_forward.clone();
@@ -331,7 +342,9 @@ async fn relay_process(
     return Err(io::Error::other(process.failure(&error.to_string()).await));
   }
   let stdin = process.stdin().expect("SSH channel stdin is piped");
-  if let Err(error) = relay_stream(stream, stdin, stdout).await {
+  let mut exit = None;
+  let channel_closed = async { exit = Some(process.wait().await) };
+  if let Err(error) = relay_stream(stream, stdin, stdout, channel_closed).await {
     // After authenticated startup, stream I/O combines the local TCP peer and
     // SSH pipes. These disconnect kinds commonly mean a browser cancelled a
     // request; they do not establish failure of the forwarding configuration.
@@ -347,7 +360,10 @@ async fn relay_process(
     }
     return Err(error);
   }
-  let status = process.wait().await?;
+  let status = match exit {
+    Some(status) => status?,
+    None => process.wait().await?,
+  };
   if status.success() {
     Ok(ChannelOutcome::Completed)
   } else {

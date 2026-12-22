@@ -394,6 +394,13 @@ fn validate_request_contract(
   message: &ClientMessage,
   protocol: ProtocolVersion,
 ) -> Result<(), Error> {
+  if matches!(
+    message,
+    ClientMessage::ListRemoteListeners { passive: true, .. }
+  ) && protocol < ctl_ipc::CONTRACT_V1_4_21
+  {
+    return Err(Error::UnsupportedPassiveDiscovery(protocol));
+  }
   let forwarding_protocol = match message {
     ClientMessage::ConfigurePortForward { forward, .. } => forward.protocol,
     ClientMessage::ListRemoteListeners { protocol, .. } => *protocol,
@@ -504,6 +511,8 @@ pub enum Error {
   UnsupportedServiceTransport(ProtocolVersion),
   #[error("file services require ctld 1.3.19; selected contract is {0}")]
   UnsupportedFileService(ProtocolVersion),
+  #[error("Passive listener discovery requires ctld 1.4.21. The selected contract is {0}.")]
+  UnsupportedPassiveDiscovery(ProtocolVersion),
   #[error(
     "SSH authentication is required. Detach and reconnect to answer the authentication prompt."
   )]
@@ -1349,6 +1358,15 @@ mod tests {
   #[tokio::test]
   async fn forwarding_protocol_contracts_are_checked_before_writing_requests() {
     for selected in ctl_ipc::SUPPORTED_PROTOCOL_VERSIONS.iter().copied() {
+      let passive = ClientMessage::ListRemoteListeners {
+        target: fixture_target(),
+        passive: true,
+        protocol: ctl_ipc::PortForwardProtocol::Tcp,
+      };
+      assert_eq!(
+        validate_request_contract(&passive, selected).is_ok(),
+        selected >= ctl_ipc::CONTRACT_V1_4_21
+      );
       for protocol in [
         ctl_ipc::PortForwardProtocol::Tcp,
         ctl_ipc::PortForwardProtocol::Udp,
@@ -1358,6 +1376,7 @@ mod tests {
           let request = if discovery {
             ClientMessage::ListRemoteListeners {
               target: fixture_target(),
+              passive: false,
               protocol,
             }
           } else {

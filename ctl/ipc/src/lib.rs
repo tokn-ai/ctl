@@ -221,7 +221,7 @@ fn register_provider(provider: DaemonProvider) -> io::Result<()> {
 }
 
 /// Internal evolution counter; advancing it alone does not publish a contract.
-pub const PROTOCOL_BUILD: u16 = 20;
+pub const PROTOCOL_BUILD: u16 = 21;
 pub const CONTRACT_V1_0_12: ProtocolVersion = ProtocolVersion::new(1, 0, 12);
 pub const CONTRACT_V1_1_13: ProtocolVersion = ProtocolVersion::new(1, 1, 13);
 pub const CONTRACT_V1_1_14: ProtocolVersion = ProtocolVersion::new(1, 1, 14);
@@ -231,7 +231,8 @@ pub const CONTRACT_V1_2_17: ProtocolVersion = ProtocolVersion::new(1, 2, 17);
 pub const CONTRACT_V1_2_18: ProtocolVersion = ProtocolVersion::new(1, 2, 18);
 pub const CONTRACT_V1_3_19: ProtocolVersion = ProtocolVersion::new(1, 3, 19);
 pub const CONTRACT_V1_3_20: ProtocolVersion = ProtocolVersion::new(1, 3, 20);
-pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_3_20;
+pub const CONTRACT_V1_4_21: ProtocolVersion = ProtocolVersion::new(1, 4, 21);
+pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_4_21;
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_0_12,
   CONTRACT_V1_1_13,
@@ -242,6 +243,7 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_2_18,
   CONTRACT_V1_3_19,
   CONTRACT_V1_3_20,
+  CONTRACT_V1_4_21,
 ];
 
 #[must_use]
@@ -600,6 +602,20 @@ pub struct PortForwardStatus {
   pub forward: LocalPortForward,
   pub state: PortForwardState,
   pub message: Option<String>,
+  /// Unix milliseconds of the most recent local TCP accept or incoming UDP datagram.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub last_used_at_ms: Option<u64>,
+}
+
+impl PortForwardStatus {
+  /// Limit replies to the fields negotiated with this client.
+  #[must_use]
+  pub fn for_protocol(mut self, protocol: ProtocolVersion) -> Self {
+    if protocol < CONTRACT_V1_4_21 {
+      self.last_used_at_ms = None;
+    }
+    self
+  }
 }
 
 /// The endpoint is available only after the managed VPN and SOCKS5 listener are ready.
@@ -761,6 +777,8 @@ pub enum ClientMessage {
   },
   ListRemoteListeners {
     target: SshTarget,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    passive: bool,
     #[serde(default, skip_serializing_if = "PortForwardProtocol::is_tcp")]
     protocol: PortForwardProtocol,
   },
@@ -1874,6 +1892,22 @@ mod tests {
     let mut forward: LocalPortForward = serde_json::from_value(legacy.clone()).unwrap();
     assert_eq!(forward.protocol, PortForwardProtocol::Tcp);
     assert_eq!(serde_json::to_value(&forward).unwrap(), legacy);
+    let historical = serde_json::json!({ "forward": legacy, "state": "active", "message": null });
+    let mut status: PortForwardStatus = serde_json::from_value(historical.clone()).unwrap();
+    assert_eq!(status.last_used_at_ms, None);
+    status.last_used_at_ms = Some(1_800_000_000_123);
+    for &selected in SUPPORTED_PROTOCOL_VERSIONS {
+      let wire = serde_json::to_value(status.clone().for_protocol(selected)).unwrap();
+      if selected < CONTRACT_V1_4_21 {
+        assert_eq!(wire, historical);
+      } else {
+        assert_eq!(wire["last_used_at_ms"], 1_800_000_000_123_u64);
+        assert_eq!(
+          serde_json::from_value::<PortForwardStatus>(wire).unwrap(),
+          status
+        );
+      }
+    }
     for (protocol, wire) in [
       (PortForwardProtocol::Udp, "udp"),
       (PortForwardProtocol::Any, "any"),
@@ -1895,16 +1929,14 @@ mod tests {
     assert!(matches!(
       legacy,
       ClientMessage::ListRemoteListeners {
+        passive: false,
         protocol: PortForwardProtocol::Tcp,
         ..
       }
     ));
-    assert!(
-      serde_json::to_value(legacy)
-        .unwrap()
-        .get("protocol")
-        .is_none()
-    );
+    let value = serde_json::to_value(legacy).unwrap();
+    assert!(value.get("protocol").is_none());
+    assert!(value.get("passive").is_none());
   }
 
   #[cfg(unix)]

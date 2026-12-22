@@ -160,7 +160,8 @@ async fn local_clients_keep_datagram_boundaries_and_cancellation_releases_the_so
   let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
   let address = socket.local_addr().unwrap();
   let forward = forward(address.port());
-  let listener = registry.listener(socket, echo_channel().unwrap());
+  let usage = ForwardUsage::default();
+  let listener = registry.listener(socket, echo_channel().unwrap(), usage.clone());
   registry
     .listeners
     .insert((target(), forward.clone()), listener);
@@ -169,6 +170,7 @@ async fn local_clients_keep_datagram_boundaries_and_cancellation_releases_the_so
   let second = UdpSocket::bind("127.0.0.1:0").await.unwrap();
   first.connect(address).await.unwrap();
   second.connect(address).await.unwrap();
+  assert_eq!(usage.last_used_at_ms(), None);
   // macOS limits real UDP writes below the protocol's maximum framing size.
   for bytes in [vec![], vec![0, 255, 10], vec![42; 8000]] {
     first.send(&bytes).await.unwrap();
@@ -184,6 +186,7 @@ async fn local_clients_keep_datagram_boundaries_and_cancellation_releases_the_so
       .unwrap()
       .unwrap();
     assert_eq!(&buffer[..count], bytes);
+    assert!(usage.last_used_at_ms().is_some());
   }
   let other = LocalPortForward {
     remote_port: 54,
@@ -211,6 +214,7 @@ async fn udp_collision_does_not_open_a_channel_or_disturb_tcp() {
       Some(Path::new("/fixture/missing-control")),
       &forward,
       &super::super::agent_transport::Registry::default(),
+      ForwardUsage::default(),
     )
     .await
     .err()
@@ -317,7 +321,7 @@ async fn dropping_uncommitted_udp_startup_releases_idle_and_active_channels() {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = socket.local_addr().unwrap();
     let (initial, pid) = echo_channel_with_pid().await;
-    let listener = registry.listener(socket, initial);
+    let listener = registry.listener(socket, initial, ForwardUsage::default());
     let prepared = Prepared {
       key: (target(), forward(address.port())),
       listener,
@@ -353,7 +357,11 @@ async fn disconnecting_a_missing_private_master_releases_owned_udp_listeners() {
   let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
   let address = socket.local_addr().unwrap();
   let (initial, pid) = echo_channel_with_pid().await;
-  let listener = state.udp_forwards.lock().await.listener(socket, initial);
+  let listener = state
+    .udp_forwards
+    .lock()
+    .await
+    .listener(socket, initial, ForwardUsage::default());
   state
     .udp_forwards
     .lock()
@@ -382,7 +390,7 @@ async fn more_than_ten_local_clients_share_one_channel_and_remain_isolated() {
   let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
   let address = socket.local_addr().unwrap();
   let (channel, pid) = echo_channel_with_pid().await;
-  let listener = registry.listener(socket, channel);
+  let listener = registry.listener(socket, channel, ForwardUsage::default());
   let mut clients = Vec::new();
   for index in 0_u8..16 {
     let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -404,6 +412,23 @@ async fn more_than_ten_local_clients_share_one_channel_and_remain_isolated() {
   assert_released(address, &[pid]).await;
 }
 
+async fn relay_test_channel(
+  socket: UdpSocket,
+  daemon: tokio::io::DuplexStream,
+  receiver: oneshot::Receiver<()>,
+) -> io::Result<()> {
+  let (mut reader, mut writer) = tokio::io::split(daemon);
+  relay_socket(
+    &socket,
+    &mut writer,
+    &mut reader,
+    receiver,
+    Registry::default().upload_budget,
+    ForwardUsage::default(),
+  )
+  .await
+}
+
 #[tokio::test]
 async fn remote_close_retires_a_peer_and_stale_replies_cannot_reach_its_replacement() {
   let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -411,17 +436,7 @@ async fn remote_close_retires_a_peer_and_stale_replies_cannot_reach_its_replacem
   let (daemon, remote) = tokio::io::duplex(4096);
   let (mut remote_reader, mut remote_writer) = tokio::io::split(remote);
   let (stop, receiver) = oneshot::channel();
-  let relay = tokio::spawn(async move {
-    let (mut reader, mut writer) = tokio::io::split(daemon);
-    relay_socket(
-      &socket,
-      &mut writer,
-      &mut reader,
-      receiver,
-      Registry::default().upload_budget,
-    )
-    .await
-  });
+  let relay = tokio::spawn(relay_test_channel(socket, daemon, receiver));
   let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
   client.send_to(b"first", address).await.unwrap();
   let first = next_packet(&mut remote_reader).await;
@@ -492,17 +507,7 @@ async fn closing_a_peer_releases_full_local_capacity_without_reusing_its_id() {
   let (daemon, remote) = tokio::io::duplex(4096);
   let (mut remote_reader, mut remote_writer) = tokio::io::split(remote);
   let (stop, receiver) = oneshot::channel();
-  let relay = tokio::spawn(async move {
-    let (mut reader, mut writer) = tokio::io::split(daemon);
-    relay_socket(
-      &socket,
-      &mut writer,
-      &mut reader,
-      receiver,
-      Registry::default().upload_budget,
-    )
-    .await
-  });
+  let relay = tokio::spawn(relay_test_channel(socket, daemon, receiver));
   let mut clients = Vec::new();
   let mut peer_ids = Vec::new();
   for index in 0..forwarding::MAX_PEERS {

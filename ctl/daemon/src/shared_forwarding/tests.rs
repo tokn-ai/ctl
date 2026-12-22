@@ -45,7 +45,12 @@ where
   // it lets another parallel test or process claim the port in between.
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let forward = forward(listener.local_addr().unwrap().port());
-  registry.start_listener((target.clone(), forward.clone()), listener, open_channel);
+  registry.start_listener(
+    (target.clone(), forward.clone()),
+    listener,
+    ForwardUsage::default(),
+    open_channel,
+  );
   forward
 }
 
@@ -54,13 +59,48 @@ async fn echo(stream: TcpStream) {
   let _ = tokio::io::copy(&mut read, &mut write).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn accept_retries_aborted_clients_and_descriptor_pressure_with_capped_delays() {
+  let mut attempts = vec![];
+  let stream = accept_with_backoff(|| {
+    attempts.push(tokio::time::Instant::now());
+    std::future::ready(match attempts.len() {
+      1 => Err(io::ErrorKind::ConnectionAborted.into()),
+      2..=10 => Err(io::Error::from(rustix::io::Errno::MFILE)),
+      _ => Ok("next client"),
+    })
+  })
+  .await
+  .unwrap();
+  assert_eq!(stream, "next client");
+  let delays = attempts
+    .windows(2)
+    .map(|pair| (pair[1] - pair[0]).as_millis())
+    .collect::<Vec<_>>();
+  assert_eq!(delays, [10, 20, 40, 80, 160, 320, 640, 1000, 1000, 1000]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_while_descriptors_are_exhausted_interrupts_backoff() {
+  let mut attempts = 0;
+  let retry = accept_with_backoff(|| {
+    attempts += 1;
+    std::future::ready(Err::<(), _>(io::Error::from(rustix::io::Errno::MFILE)))
+  });
+  tokio::select! {
+    result = retry => panic!("unexpected accept result {result:?}"),
+    () = tokio::time::sleep(Duration::from_millis(5)) => {}
+  }
+  assert_eq!(attempts, 1);
+}
+
 #[tokio::test]
 async fn occupied_ports_fail_without_disturbing_the_existing_listener() {
   let external = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let forward = forward(external.local_addr().unwrap().port());
   let mut registry = SharedForwardRegistry::default();
   let error = registry
-    .start_with(&target(), &forward, echo)
+    .start_with(&target(), &forward, ForwardUsage::default(), echo)
     .await
     .unwrap_err();
   assert_eq!(error.code(), "ssh_port_forward_failed");
@@ -97,7 +137,10 @@ async fn each_connection_has_its_own_channel_and_cancellation_closes_owned_clien
   .await;
 
   // Starting the same owner/spec again is idempotent.
-  registry.start_with(&target, &forward, echo).await.unwrap();
+  registry
+    .start_with(&target, &forward, ForwardUsage::default(), echo)
+    .await
+    .unwrap();
   let address = (forward.bind_address.as_str(), forward.local_port);
   let mut first = TcpStream::connect(address).await.unwrap();
   let mut second = TcpStream::connect(address).await.unwrap();
@@ -191,7 +234,9 @@ async fn listener_validation_prevents_implicit_or_public_bind_addresses() {
       ..forward(5432)
     };
     assert!(matches!(
-      registry.start_with(&target(), &forward, echo).await,
+      registry
+        .start_with(&target(), &forward, ForwardUsage::default(), echo)
+        .await,
       Err(RequestError::InvalidRequest(_))
     ));
   }
@@ -201,65 +246,58 @@ async fn listener_validation_prevents_implicit_or_public_bind_addresses() {
   );
 }
 
-#[cfg(unix)]
 #[tokio::test]
-async fn tcp_half_close_reaches_the_channel_child_and_drains_its_reply() {
-  let target = target();
-  let mut registry = SharedForwardRegistry::default();
-  let forward = start_test_listener(&mut registry, &target, |stream| async move {
-    let mut command = Command::new("cat");
-    command
-      .stdin(Stdio::piped())
-      .stdout(Stdio::piped())
-      .stderr(Stdio::null())
-      .kill_on_drop(true);
-    relay_channel(stream, command).await.unwrap();
-  })
-  .await;
-  let mut client = TcpStream::connect((forward.bind_address.as_str(), forward.local_port))
-    .await
-    .unwrap();
-  client.write_all(b"request then EOF").await.unwrap();
-  client.shutdown().await.unwrap();
-  let mut response = Vec::new();
-  timeout(Duration::from_secs(2), client.read_to_end(&mut response))
-    .await
-    .unwrap()
-    .unwrap();
-  assert_eq!(response, b"request then EOF");
-  assert!(registry.cancel(&target, &forward).await);
+async fn accepting_a_client_records_usage_even_if_the_destination_cannot_be_opened() {
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let addr = listener.local_addr().unwrap();
+  let usage = ForwardUsage::default();
+  let owner = OwnedListener::spawn(
+    listener,
+    usage.clone(),
+    |stream| async move {
+      drop(stream);
+    },
+    std::future::pending(),
+  );
+  assert_eq!(usage.last_used_at_ms(), None);
+  let mut client = TcpStream::connect(addr).await.unwrap();
+  assert_eq!(
+    timeout(Duration::from_secs(1), client.read(&mut [0; 1]))
+      .await
+      .unwrap()
+      .unwrap(),
+    0
+  );
+  owner.stop().await;
+  assert!(usage.last_used_at_ms().is_some());
 }
 
-#[test]
-fn channels_use_strict_mux_stdio_forwarding_without_changing_master_listeners() {
-  let forward = LocalPortForward {
-    remote_host: "fd7a:115c:a1e0::1".into(),
-    ..forward(15432)
+#[tokio::test]
+async fn tcp_half_close_reaches_the_channel_and_drains_its_reply() {
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let addr = listener.local_addr().unwrap();
+  let mut client = TcpStream::connect(addr).await.unwrap();
+  let (stream, _) = listener.accept().await.unwrap();
+  let (stdin, mut reader) = tokio::net::unix::pipe::pipe().unwrap();
+  let (mut writer, stdout) = tokio::net::unix::pipe::pipe().unwrap();
+  let relay = relay_stream(stream, stdin, stdout, std::future::pending());
+  let service = async move {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.unwrap();
+    assert_eq!(bytes, b"request");
+    writer.write_all(b"response").await.unwrap();
   };
-  let command = channel_command(&target(), Path::new("/tmp/shared control.sock"), &forward);
-  let arguments = command
-    .as_std()
-    .get_args()
-    .map(|arg| arg.to_str().unwrap())
-    .collect::<Vec<_>>();
-  assert_eq!(&arguments[..3], &["-S", "/tmp/shared control.sock", "-T"]);
-  for option in [
-    "ControlMaster=no",
-    "ProxyCommand=false",
-    "BatchMode=yes",
-    "StdinNull=no",
-    "ForkAfterAuthentication=no",
-    "ClearAllForwardings=yes",
-    "PermitLocalCommand=no",
-  ] {
-    assert!(arguments.windows(2).any(|args| args == ["-o", option]));
-  }
-  assert!(
-    arguments
-      .windows(2)
-      .any(|args| args == ["-W", "[fd7a:115c:a1e0::1]:5432"])
-  );
-  assert!(!arguments.contains(&"-O"));
-  assert!(!arguments.contains(&"-L"));
-  assert_eq!(&arguments[arguments.len() - 2..], &["--", "work-alias"]);
+  let request = async move {
+    client.write_all(b"request").await.unwrap();
+    client.shutdown().await.unwrap();
+    let mut bytes = Vec::new();
+    client.read_to_end(&mut bytes).await.unwrap();
+    assert_eq!(bytes, b"response");
+  };
+  let (result, (), ()) = timeout(Duration::from_secs(2), async {
+    tokio::join!(relay, service, request)
+  })
+  .await
+  .unwrap();
+  result.unwrap();
 }

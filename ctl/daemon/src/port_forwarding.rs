@@ -6,13 +6,13 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ctl_ipc::{LocalPortForward, PortForwardState, PortForwardStatus, SshTarget};
-use tokio::net::TcpListener;
 
-use super::{
-  RequestError, State, control_master_is_ready, remote_forward_host, run_forward_command,
-};
+use super::{RequestError, State, control_master_is_ready, remote_forward_host};
 
 fn occupied_port_message(forward: &LocalPortForward) -> String {
   format!(
@@ -34,27 +34,39 @@ pub(super) fn local_bind_error(forward: &LocalPortForward, error: &io::Error) ->
   })
 }
 
-pub(super) async fn forward_command_error(
-  forward: &LocalPortForward,
-  message: String,
-  cancel: bool,
-) -> RequestError {
-  // The mux reply omits the master's bind error. Probe only after a failed add;
-  // an occupied port does not identify its owner or authorize cancelling it.
-  // Failed cancellations must retain their original error and ownership.
-  if !cancel
-    && let Err(error) = TcpListener::bind((forward.bind_address.as_str(), forward.local_port)).await
-    && error.kind() == io::ErrorKind::AddrInUse
-  {
-    return RequestError::PortForwardFailed(format!(
-      "{} OpenSSH reported: {message}",
-      occupied_port_message(forward)
-    ));
+/// A single observable timestamp per rule, shared by both listeners of Any.
+/// This measures attempts by a local client, independent of remote health.
+/// Only a control response reads it. No events or disk writes on the data path.
+#[derive(Clone, Default)]
+pub(super) struct ForwardUsage(Arc<AtomicU64>);
+
+impl ForwardUsage {
+  pub(super) fn record(&self) {
+    if let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH)
+      && let Ok(ms) = u64::try_from(elapsed.as_millis())
+      && ms > self.0.load(Ordering::Relaxed)
+    {
+      self.0.fetch_max(ms, Ordering::Relaxed);
+    }
   }
-  RequestError::PortForwardFailed(message)
+
+  pub(super) fn last_used_at_ms(&self) -> Option<u64> {
+    match self.0.load(Ordering::Relaxed) {
+      0 => None,
+      ms => Some(ms),
+    }
+  }
 }
 
+pub(super) enum ListenerChange {
+  Start(ForwardUsage),
+  Stop,
+}
+
+use ListenerChange::{Start, Stop};
+
 struct OwnedForward {
+  usage: ForwardUsage,
   target: SshTarget,
   status: PortForwardStatus,
   // Status polls may report an unavailable master without proving that its
@@ -62,8 +74,17 @@ struct OwnedForward {
   listener_present: bool,
 }
 
-/// Callers hold `State::forwards` throughout each operation, including control
-/// commands. Master activation cannot replay a stale list after a move/disable.
+impl OwnedForward {
+  fn snapshot(&self) -> PortForwardStatus {
+    PortForwardStatus {
+      last_used_at_ms: self.usage.last_used_at_ms(),
+      ..self.status.clone()
+    }
+  }
+}
+
+/// Callers hold `State::forwards` throughout each operation, including listener
+/// teardown. Master activation cannot replay a stale list after a move/disable.
 #[derive(Default)]
 pub(super) struct ForwardRegistry {
   records: HashMap<String, OwnedForward>,
@@ -86,7 +107,7 @@ pub(super) trait ForwardControl: Sync {
     &self,
     target: &SshTarget,
     forward: &LocalPortForward,
-    cancel: bool,
+    change: ListenerChange,
   ) -> impl Future<Output = Result<(), RequestError>> + Send;
 }
 
@@ -123,6 +144,15 @@ impl ForwardControl for SshForwardControl<'_> {
         .await
         .check(target, forward)?;
     }
+    #[cfg(unix)]
+    if forward.protocol.includes_tcp() {
+      self
+        .state
+        .shared_forwards
+        .lock()
+        .await
+        .check(target, forward)?;
+    }
     #[cfg(windows)]
     if forward.protocol.includes_tcp() {
       self
@@ -139,14 +169,14 @@ impl ForwardControl for SshForwardControl<'_> {
     &self,
     target: &SshTarget,
     forward: &LocalPortForward,
-    cancel: bool,
+    change: ListenerChange,
   ) -> Result<(), RequestError> {
     if !forward.protocol.includes_udp() {
-      return self.change_tcp(target, forward, cancel).await;
+      return self.change_tcp(target, forward, change).await;
     }
-    if cancel {
+    let Start(usage) = change else {
       if forward.protocol.includes_tcp() {
-        self.change_tcp(target, forward, true).await?;
+        self.change_tcp(target, forward, Stop).await?;
       }
       self
         .state
@@ -156,7 +186,7 @@ impl ForwardControl for SshForwardControl<'_> {
         .cancel(target, forward)
         .await;
       return Ok(());
-    }
+    };
     let path = if cfg!(windows) {
       None
     } else {
@@ -176,10 +206,11 @@ impl ForwardControl for SshForwardControl<'_> {
         path.as_deref(),
         forward,
         &self.state.agent_transports,
+        usage.clone(),
       )
       .await?;
     if forward.protocol.includes_tcp()
-      && let Err(error) = self.change_tcp(target, forward, false).await
+      && let Err(error) = self.change_tcp(target, forward, Start(usage)).await
     {
       // Any is one rule: a TCP collision must release its newly bound UDP half.
       prepared.stop().await;
@@ -196,68 +227,39 @@ impl SshForwardControl<'_> {
     &self,
     target: &SshTarget,
     forward: &LocalPortForward,
-    cancel: bool,
+    change: ListenerChange,
   ) -> Result<(), RequestError> {
-    if cfg!(windows) {
-      #[cfg(windows)]
-      {
-        let mut native = self.state.native_forwards.lock().await;
-        return if cancel {
+    #[cfg(windows)]
+    {
+      let mut native = self.state.native_forwards.lock().await;
+      match change {
+        Stop => {
           native.cancel(target, forward).await;
           Ok(())
-        } else {
-          native.start(target, forward).await
-        };
+        }
+        Start(usage) => native.start(target, forward, usage).await,
       }
     }
-    self.change_master(target, forward, cancel).await
-  }
-  // Retain this path on every target: only Unix callers dispatch master work,
-  // and the same commands remain covered by platform-independent policy tests.
-  async fn change_master(
-    &self,
-    target: &SshTarget,
-    forward: &LocalPortForward,
-    cancel: bool,
-  ) -> Result<(), RequestError> {
-    if cancel
-      && self
-        .state
-        .shared_forwards
-        .lock()
-        .await
-        .cancel(target, forward)
-        .await
+    #[cfg(unix)]
     {
-      return Ok(());
+      let mut listeners = self.state.shared_forwards.lock().await;
+      match change {
+        Stop => {
+          listeners.cancel(target, forward).await;
+          Ok(())
+        }
+        Start(usage) => {
+          let endpoint = self
+            .state
+            .existing_endpoint(target)?
+            .ok_or(RequestError::HostDisconnected)?;
+          self.state.remember_endpoint(target, &endpoint, None);
+          listeners
+            .start(target, &endpoint.control_path, forward, usage)
+            .await
+        }
+      }
     }
-    let Some(endpoint) = self.state.existing_endpoint(target)? else {
-      return if cancel {
-        Ok(())
-      } else {
-        Err(RequestError::HostDisconnected)
-      };
-    };
-    // Listener ownership must stay tied to this endpoint until cleanup, even
-    // if the on-disk hint is later removed by an explicit disconnect.
-    self.state.remember_endpoint(target, &endpoint, None);
-    if endpoint.shared {
-      return if cancel {
-        Ok(())
-      } else {
-        self
-          .state
-          .shared_forwards
-          .lock()
-          .await
-          .start(target, &endpoint.control_path, forward)
-          .await
-      };
-    }
-    if cancel && !endpoint.control_path.exists() {
-      return Ok(());
-    }
-    run_forward_command(target, &endpoint.control_path, forward, cancel).await
   }
 }
 
@@ -269,7 +271,7 @@ impl ForwardRegistry {
     for record in self.records.values_mut() {
       if record.listener_present {
         if control
-          .change(&record.target, &record.status.forward, true)
+          .change(&record.target, &record.status.forward, Stop)
           .await
           .is_ok()
         {
@@ -303,39 +305,50 @@ impl ForwardRegistry {
           .is_ok()
       {
         existing.status = forward_status(existing.status.forward.clone(), Ok(()));
-        return Ok(existing.status.clone());
+        return Ok(existing.snapshot());
       }
       // Use the retained owner and definition, including an edited/deleted
       // connection method. A failed cancellation must retain that ownership.
       control
-        .change(&existing.target, &existing.status.forward, true)
+        .change(&existing.target, &existing.status.forward, Stop)
         .await?;
     }
 
+    let usage = self
+      .records
+      .get(&forward.forward_id)
+      .filter(|entry| entry.target == target && entry.status.forward == forward)
+      .map(|entry| entry.usage.clone());
     if !enabled {
       self.records.remove(&forward.forward_id);
       return Ok(PortForwardStatus {
         forward,
+        last_used_at_ms: usage.and_then(|usage| usage.last_used_at_ms()),
         state: PortForwardState::WaitingForAuthentication,
         message: None,
       });
     }
 
+    let usage = usage.unwrap_or_default();
     let status = if !self.paused.contains(&target) && control.is_ready(&target).await {
-      let result = control.change(&target, &forward, false).await;
+      let result = control
+        .change(&target, &forward, Start(usage.clone()))
+        .await;
       forward_status(forward, result)
     } else {
       waiting_status(forward)
     };
-    self.records.insert(
-      status.forward.forward_id.clone(),
-      OwnedForward {
-        target,
-        listener_present: status.state == PortForwardState::Active,
-        status: status.clone(),
-      },
-    );
-    Ok(status)
+    let record = OwnedForward {
+      target,
+      usage,
+      listener_present: status.state == PortForwardState::Active,
+      status,
+    };
+    let snapshot = record.snapshot();
+    self
+      .records
+      .insert(snapshot.forward.forward_id.clone(), record);
+    Ok(snapshot)
   }
 
   pub(super) async fn list(
@@ -358,7 +371,7 @@ impl ForwardRegistry {
           control.check(target, &record.status.forward).await,
         );
       }
-      statuses.push(record.status.clone());
+      statuses.push(record.snapshot());
     }
     statuses.sort_by(|left, right| left.forward.forward_id.cmp(&right.forward.forward_id));
     statuses
@@ -373,7 +386,9 @@ impl ForwardRegistry {
       .values_mut()
       .filter(|record| record.target == *target && !record.listener_present)
     {
-      let result = control.change(target, &record.status.forward, false).await;
+      let result = control
+        .change(target, &record.status.forward, Start(record.usage.clone()))
+        .await;
       record.listener_present = result.is_ok();
       record.status = forward_status(record.status.forward.clone(), result);
     }
@@ -404,7 +419,7 @@ impl ForwardRegistry {
       .filter(|record| record.target == *target)
     {
       if record.listener_present {
-        control.change(target, &record.status.forward, true).await?;
+        control.change(target, &record.status.forward, Stop).await?;
         record.listener_present = false;
       }
     }
@@ -414,25 +429,12 @@ impl ForwardRegistry {
   pub(super) fn resume(&mut self, target: &SshTarget) {
     self.paused.remove(target);
   }
-
-  /// Called under the same registry lock when an unavailable control socket
-  /// is replaced. New listeners may subsequently be created before auth's
-  /// save-offer UI finishes; `activate()` must leave those listeners alone.
-  pub(super) fn master_replaced(&mut self, target: &SshTarget) {
-    for record in self
-      .records
-      .values_mut()
-      .filter(|record| record.target == *target)
-    {
-      record.listener_present = false;
-      record.status = waiting_status(record.status.forward.clone());
-    }
-  }
 }
 
 fn waiting_status(forward: LocalPortForward) -> PortForwardStatus {
   PortForwardStatus {
     forward,
+    last_used_at_ms: None,
     state: PortForwardState::WaitingForAuthentication,
     message: Some("Connect this host to activate the forward.".into()),
   }
@@ -445,11 +447,13 @@ fn forward_status(
   match result {
     Ok(()) => PortForwardStatus {
       forward,
+      last_used_at_ms: None,
       state: PortForwardState::Active,
       message: None,
     },
     Err(error) => PortForwardStatus {
       forward,
+      last_used_at_ms: None,
       state: PortForwardState::Error,
       message: Some(error.to_string()),
     },

@@ -215,7 +215,7 @@ async fn desktop_operation_child() {
       })
       .await
       .unwrap();
-      assert!(forwards.is_empty());
+      assert_eq!(forwards, Vec::<ctl_ipc::PortForwardStatus>::new());
       assert_eq!(
         crate::vpn::vpn_status(None)
           .await

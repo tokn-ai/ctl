@@ -380,7 +380,7 @@ mod tests {
         ctl_ipc::write_frame(
           &mut server,
           &ServerMessage::RemoteListeners {
-            catalog: Default::default(),
+            catalog: ctl_proto::TcpListenerCatalog::default(),
           },
         )
         .await

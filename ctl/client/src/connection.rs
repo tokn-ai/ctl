@@ -743,7 +743,7 @@ mod tests {
       let result = client.list_port_forwards(fixture_target()).await;
       peer.await.unwrap();
       if reply {
-        assert!(result.unwrap().is_empty());
+        assert_eq!(result.unwrap(), Vec::<PortForwardStatus>::new());
       } else {
         assert!(matches!(result, Err(Error::ConnectionClosed)));
       }
@@ -752,7 +752,10 @@ mod tests {
 
   #[test]
   fn listing_port_forwards_distinguishes_an_absent_daemon_from_observation_errors() {
-    assert!(port_forwards_response(None).unwrap().is_empty());
+    assert_eq!(
+      port_forwards_response(None).unwrap(),
+      Vec::<PortForwardStatus>::new()
+    );
     assert!(matches!(
       port_forwards_response(Some(ServerMessage::Error {
         code: "ssh_status_unknown".into(),

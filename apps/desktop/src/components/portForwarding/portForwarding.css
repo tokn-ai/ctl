@@ -38,6 +38,12 @@
 
 .port-group header { padding: 0 4px 0 8px; }
 .port-group header .icon-button { width: 26px; height: 26px; }
+.port-group > .inline-feedback {
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 8px 10px;
+}
+.port-group .inline-feedback button { max-width: 100%; }
 
 .port-host,
 .port-summary,

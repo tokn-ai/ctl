@@ -94,6 +94,7 @@
   "ports.starting": "正在启动…",
   "ports.stop": "停止",
   "ports.stop_delete": "停止并删除",
+  "ports.stop_edit": "停止并编辑",
   "ports.stop_failed": "无法停止端口转发",
   "ports.stop_failed_summary": "无法停止端口转发：{name}。",
   "ports.stop_named": "停止 {name}",

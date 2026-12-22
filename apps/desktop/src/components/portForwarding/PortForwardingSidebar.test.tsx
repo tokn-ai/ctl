@@ -126,6 +126,25 @@ describe("Ports", () => {
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 
+  it("opens the failed rule for editing only after stop succeeds", async () => {
+    const model = controls();
+    const change = vi.fn().mockResolvedValueOnce(false).mockImplementationOnce(async () => {
+      model.saved = [{ ...db, enabled: false }];
+      model.controller.statuses = new Map();
+      return true;
+    });
+    model.change = change;
+    model.controller.statuses = new Map([[db.forward_id, { forward: db, state: "error", message: "Occupied" }]]);
+    const user = userEvent.setup();
+    render(<PortPanel model={model} initial={{ host_id: "dev", forward_id: "database" }} onConnect={vi.fn()} onClose={vi.fn()} />);
+    const button = screen.getByRole("button", { name: "Stop and edit" });
+    await user.click(button);
+    expect(change).toHaveBeenCalledWith(target, db, false);
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    await user.click(button);
+    expect(await screen.findByLabelText("Name")).toHaveProperty("value", "Database");
+  });
+
   it.each(["error", "waiting_for_authentication", "absent", "pending"] as const)(
     "agrees on the state and action when a listener is %s", async (state) => {
       const model = controls();

@@ -107,7 +107,11 @@ export function PortPanel({ model, initial, onConnect, onClose }: Props) {
             }} />
         </> : <PortDetails row={selected}
           onChange={(enabled) => void model.change(target, selected.forward, enabled)}
-          onEdit={() => setSelection({ host_id, forward_id: selected.forward.forward_id, mode: "edit" })}
+          onEdit={async () => {
+            if (selected.canStop && !await model.change(target, selected.forward, false)) return;
+            setSelection((current) => current === selection
+              ? { host_id, forward_id: selected.forward.forward_id, mode: "edit" } : current);
+          }}
           onConnect={() => onConnect(target, { host_id, forward_id: selected.forward.forward_id }, false)}
           onDelete={async () => {
             await model.remove(target, selected.forward);
@@ -132,6 +136,7 @@ function PortDetails({ row, onChange, onEdit, onConnect, onDelete }: {
   const retry = !external && !row.unavailable && (state === "error" || state === "retry_needed");
   const connect = !external && !row.unavailable && (row.paused || state === "waiting_ssh");
   const secondaryStop = canStop && (retry || connect);
+  const diagnostic = error ?? failure ?? row.detail;
   const explanation = external ? "ports.temporary" : forward.enabled ? "ports.restore_on" : "ports.restore_off";
   return <div className="port-details" onKeyDown={(event) => {
     if (event.key === "Escape" && confirm) {
@@ -155,10 +160,9 @@ function PortDetails({ row, onChange, onEdit, onConnect, onDelete }: {
     </dl>
     <p>{t(explanation)}</p>
     {row.paused && !canStop && <InlineFeedback severity="warning">{t("ports.connect_first")}</InlineFeedback>}
-    {row.detail && !failure && <InlineFeedback severity={state === "error" ? "error" : "warning"}>
-      {formatText(row.detail)}
+    {diagnostic && <InlineFeedback severity={state === "error" || error || failure ? "error" : "warning"}>
+      {formatText(diagnostic)}
     </InlineFeedback>}
-    {(error || failure) && <InlineFeedback>{formatText(error ?? failure!)}</InlineFeedback>}
     {confirm ? <div className="port-confirm">
       <p>{t(canStop ? "ports.confirm_stop_delete" : "ports.confirm_delete", { name: forward.name })}</p>
       <div className="port-actions">
@@ -174,7 +178,9 @@ function PortDetails({ row, onChange, onEdit, onConnect, onDelete }: {
         {t(connect ? "ports.connect" : retry ? "ports.retry_forward" : canStop ? "ports.stop" : "ports.start")}
       </button>
       {secondaryStop && <button type="button" disabled={busy} onClick={() => onChange(false)}>{t("ports.stop")}</button>}
-      {!external && !canStop && <button type="button" disabled={busy} onClick={onEdit}>{t("ports.edit")}</button>}
+      {!external && (!canStop || retry) && <button type="button" disabled={busy} onClick={onEdit}>
+        {t(canStop ? "ports.stop_edit" : "ports.edit")}
+      </button>}
       {!external && <button type="button" className="port-delete" disabled={busy}
         aria-label={t("ports.delete_forward", { name: forward.name })}
         onClick={() => { setError(null); setConfirm(true); }}>

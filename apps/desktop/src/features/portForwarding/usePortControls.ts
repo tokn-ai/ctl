@@ -60,8 +60,10 @@ export function usePortControls(
         const route = enabled ? await verify(target) : target;
         await controller.setEnabled(route, forward, enabled, { feedback: "inline" });
       });
+      return true;
     } catch (failure) {
       report(id, failure);
+      return false;
     }
   }
 

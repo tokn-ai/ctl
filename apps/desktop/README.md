@@ -388,7 +388,9 @@ port 3000 to local port 13000 makes the service available at
   hosts and fills in the address, port and protocol. Manual entry works without
   a scan. Windows hosts support manual TCP rules.
 - Switch a saved rule on or off in the sidebar. Select it for details, retry
-  or host sign-in. Stop it to edit the endpoints. **Delete** requests
+  or host sign-in. Stop it to edit its endpoints. **Stop and edit** takes a
+  failed forward straight back to its settings after a confirmed stop.
+  **Delete** requests
   confirmation and keeps the rule if the listener could not be stopped.
 - Starting a rule requests restoration on app launch and SSH reconnect. A rule
   waiting for SSH or reporting an error can still be switched off. **Stop**

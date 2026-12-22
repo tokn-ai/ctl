@@ -94,6 +94,7 @@
   "ports.starting": "Starting…",
   "ports.stop": "Stop",
   "ports.stop_delete": "Stop and delete",
+  "ports.stop_edit": "Stop and edit",
   "ports.stop_failed": "Could not stop port forward",
   "ports.stop_failed_summary": "Could not stop forwarding: {name}.",
   "ports.stop_named": "Stop {name}",

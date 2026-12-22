@@ -87,17 +87,6 @@ export function PreviewWindowPage() {
   const [attempt, setAttempt] = useState(0);
   useWindowTitle(snapshot ? t("files.host_title", { filename: snapshot.title, host: snapshot.target.kind === "local" ? t("files.local_host") : targetLabel(snapshot.target) }) : t("files.preview_title"));
   useEffect(() => {
-    const closeShortcut = (event: KeyboardEvent) => {
-      const primary = /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? event.metaKey : event.ctrlKey;
-      if (!primary || event.shiftKey || event.altKey || event.code !== "KeyW" && event.key.toLowerCase() !== "w") return;
-      event.preventDefault();
-      event.stopPropagation();
-      void closePreviewWindow().catch((failure) => setError(localizedErrorText(failure)));
-    };
-    window.addEventListener("keydown", closeShortcut, true);
-    return () => window.removeEventListener("keydown", closeShortcut, true);
-  }, []);
-  useEffect(() => {
     let disposed = false;
     setError(null);
     void loadPreviewWindow().then((value) => { if (!disposed) setSnapshot(value); },
@@ -132,6 +121,7 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   const [heading_line, setHeadingLine] = useState<number | null>(null);
   const [promoting, setPromoting] = useState(false);
   const [opening_browser, setOpeningBrowser] = useState(false);
+  const browser_request = useRef<AbortController | null>(null);
   const browser_notice_id = useId();
   const [action_error, setActionError] = useState<DisplayText | null>(null);
   const link_generation = useRef(0);
@@ -149,6 +139,19 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   const anchor = jump?.anchor ?? request?.anchor;
   const line = anchor ? heading_line : snapshot?.line;
   const location = anchor ? `#${anchor}` : snapshot?.line ? `:${snapshot.line}${snapshot.column ? `:${snapshot.column}` : ""}` : "";
+  useEffect(() => {
+    if (!dedicated) return;
+    const closeShortcut = (event: KeyboardEvent) => {
+      const primary = /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? event.metaKey : event.ctrlKey;
+      if (!primary || event.shiftKey || event.altKey || event.code !== "KeyW" && event.key.toLowerCase() !== "w") return;
+      event.preventDefault();
+      event.stopPropagation();
+      browser_request.current?.abort();
+      void closePreviewWindow().catch((failure) => setActionError(localizedErrorText(failure)));
+    };
+    window.addEventListener("keydown", closeShortcut, true);
+    return () => window.removeEventListener("keydown", closeShortcut, true);
+  }, [dedicated]);
   useLayoutEffect(() => {
     const content = scroll.current;
     if (dedicated || !content) return;
@@ -181,6 +184,10 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
     setOpeningBrowser(false);
     setActionError(null);
     setImageFailed(false);
+    return () => {
+      browser_request.current?.abort();
+      browser_request.current = null;
+    };
   }, [snapshot]);
   useLayoutEffect(() => {
     const container = scroll.current;
@@ -233,16 +240,23 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
     }
   }, [openFile, snapshot]);
   const openInBrowser = async () => {
-    if (!ssh_html_target || !snapshot || opening_browser || promoting) return;
-    const generation = ++link_generation.current;
+    if (!ssh_html_target || !snapshot || browser_request.current || promoting) return;
+    const controller = new AbortController();
+    browser_request.current = controller;
+    const abort = () => controller.abort();
+    window.addEventListener("pagehide", abort, { signal: controller.signal });
     setOpeningBrowser(true);
     setActionError(null);
     try {
-      await openSshHtml(ssh_html_target, snapshot);
+      await openSshHtml(ssh_html_target, snapshot, controller.signal);
     } catch (failure) {
-      if (generation === link_generation.current) setActionError(localizedErrorText(failure));
+      if (!controller.signal.aborted) setActionError(localizedErrorText(failure));
     } finally {
-      if (generation === link_generation.current) setOpeningBrowser(false);
+      window.removeEventListener("pagehide", abort);
+      if (browser_request.current === controller) {
+        browser_request.current = null;
+        setOpeningBrowser(false);
+      }
     }
   };
   const promote = async () => {

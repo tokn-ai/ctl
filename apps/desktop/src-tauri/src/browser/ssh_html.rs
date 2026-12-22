@@ -2,75 +2,108 @@
 //! loopback listener and unguessable path. No SSH credentials enter the URL.
 
 mod paths;
+mod remote;
 
 use std::convert::Infallible;
+use std::io;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ctl_proto::files::{EntryType, MAX_READ_BYTES, Request, Response};
-use http_body_util::Full;
-use hyper::body::Bytes;
+use ctl_proto::files::{Request, Response};
+use futures_util::stream::try_unfold;
+use http_body_util::combinators::UnsyncBoxBody;
+use http_body_util::{BodyExt as _, Full, StreamBody};
+use hyper::body::{Bytes, Frame};
 use hyper::header::{self, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, StatusCode};
 use hyper_util::rt::TokioIo;
-use tauri::Url;
+use serde::Deserialize;
+use tauri::{State, Url, WebviewWindow};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use self::paths::PagePath;
+use self::remote::{RemoteFile, read_html};
 use crate::dto::ConnectionTargetDto;
 use crate::error::{CommandErrorDto, CommandResult};
+use crate::files::FileRequests;
 
 const LIFETIME: Duration = Duration::from_secs(600);
-const REQUEST_TIME: Duration = Duration::from_secs(45);
+const HEADER_TIME: Duration = Duration::from_secs(45);
 const MAX_CONNECTIONS: usize = 4;
 const MAX_REQUESTS: usize = 128;
 const TEXT_PREVIEW_LIMIT: usize = 1024 * 1024;
 static SESSIONS: Semaphore = Semaphore::const_new(8);
 
-#[tauri::command]
-pub async fn open_ssh_html(
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenSshHtml {
+  document_id: String,
+  request_id: String,
   target: ConnectionTargetDto,
   path: String,
   source: String,
   truncated: bool,
-) -> CommandResult<()> {
+}
+
+fn ssh_page(target: &ConnectionTargetDto, path: &str) -> CommandResult<PagePath> {
   if target.is_local() {
-    return Err(invalid_file());
+    return Err(CommandErrorDto::new(
+      "invalid_ssh_html",
+      "Select an SSH host to open this page.",
+    ));
   }
-  let page = PagePath::new(&path).ok_or_else(invalid_file)?;
+  PagePath::new(path)
+}
+
+#[tauri::command]
+pub async fn open_ssh_html(
+  window: WebviewWindow,
+  state: State<'_, FileRequests>,
+  request: OpenSshHtml,
+) -> CommandResult<()> {
+  let page = ssh_page(&request.target, &request.path)?;
   let permit = SESSIONS.try_acquire().map_err(|_| {
     CommandErrorDto::new(
       "ssh_html_busy",
       "Too many active browser previews. Try again in a few minutes.",
     )
   })?;
-  let read = move |path: String| {
-    let target = target.clone();
-    async move {
-      timeout(
-        REQUEST_TIME,
-        read_file(&path, |op| crate::files::execute(target.clone(), op)),
-      )
-      .await
-      .map_err(|_| CommandErrorDto::new("file_request_timeout", "The file request timed out."))?
-    }
-  };
-  // Fail in the source preview before launching a browser on a missing,
-  // redirected, oversized or binary page. Reloads reuse these exact bytes.
-  let html = read(page.path().to_owned()).await?;
-  check_source(&html, &source, truncated)?;
-  let (listener, preview) = Preview::bind(page, html).await?;
+  let fetch = move |op| crate::files::execute(request.target.clone(), op);
+  // Validate the entire entry before launching. Browser reloads reuse the
+  // same bytes, even if the remote file is subsequently replaced.
+  let (listener, preview) = state
+    .run(
+      window.label(),
+      &request.document_id,
+      &request.request_id,
+      async {
+        let html = timeout(LIFETIME, read_html(page.path(), &fetch))
+          .await
+          .map_err(|_| {
+            CommandErrorDto::new(
+              "file_request_timeout",
+              "Reading the SSH HTML file took more than 10 minutes.",
+            )
+          })??;
+        check_source(&html, &request.source, request.truncated)?;
+        Preview::bind(page, html).await
+      },
+    )
+    .await?;
   let url = preview.url.clone();
   let server = tokio::spawn(async move {
     let _permit = permit;
-    let _ = timeout(LIFETIME, preview.serve(listener, read)).await;
+    let _ = timeout(
+      LIFETIME,
+      preview.serve(listener, move |path| read_asset(path, fetch.clone())),
+    )
+    .await;
   });
   if let Err(error) = super::open(url.as_str()).await {
     server.abort();
@@ -80,10 +113,21 @@ pub async fn open_ssh_html(
 }
 
 fn check_source(html: &[u8], source: &str, truncated: bool) -> CommandResult<()> {
-  if html.contains(&0) {
-    return Err(invalid_file());
+  if let Some(index) = html.iter().position(|byte| *byte == 0) {
+    return Err(CommandErrorDto::new(
+      "ssh_html_binary",
+      format!("The SSH HTML file contains a NUL byte at offset {index}."),
+    ));
   }
-  let text = std::str::from_utf8(html).map_err(|_| invalid_file())?;
+  let text = std::str::from_utf8(html).map_err(|error| {
+    CommandErrorDto::new(
+      "ssh_html_encoding",
+      format!(
+        "The SSH HTML file contains invalid UTF-8 at byte {}.",
+        error.valid_up_to()
+      ),
+    )
+  })?;
   // Match previewModel's TextDecoder, including a BOM and any incomplete
   // trailing code point at the preview boundary.
   let visible = &text[..text.floor_char_boundary(TEXT_PREVIEW_LIMIT)];
@@ -98,66 +142,41 @@ fn check_source(html: &[u8], source: &str, truncated: bool) -> CommandResult<()>
   Ok(())
 }
 
-fn invalid_file() -> CommandErrorDto {
-  CommandErrorDto::new(
-    "invalid_ssh_html",
-    "Open a regular UTF-8 HTML file up to 4 MiB on the SSH host.",
-  )
+type Body = UnsyncBoxBody<Bytes, io::Error>;
+
+fn full(bytes: Bytes) -> Body {
+  Full::new(bytes)
+    .map_err(|never| match never {})
+    .boxed_unsync()
 }
 
-async fn read_file<F: Future<Output = CommandResult<Response>>>(
-  path: &str,
-  request: impl Fn(Request) -> F,
-) -> CommandResult<Bytes> {
-  let Response::Metadata {
-    path: resolved,
-    entry: Some(entry),
-  } = request(Request::Metadata {
-    path: path.into(),
-    cwd: None,
+struct Asset {
+  size: u64,
+  body: Body,
+}
+
+async fn read_asset<F>(
+  path: String,
+  request: impl Fn(Request) -> F + Send + Sync + 'static,
+) -> CommandResult<Asset>
+where
+  F: Future<Output = CommandResult<Response>> + Send,
+{
+  let file = RemoteFile::open(path, &request).await?;
+  let size = file.size;
+  // Poll the next SSH range only when the browser is ready for more bytes.
+  // A disconnect drops the in-flight read. Keep transport errors private.
+  let stream = try_unfold((file, request), |(mut file, request)| async move {
+    let next = file
+      .next(&request)
+      .await
+      .map_err(|_| io::Error::other("SSH asset read failed"))?;
+    Ok::<_, io::Error>(next.map(|chunk| (Frame::data(chunk), (file, request))))
+  });
+  Ok(Asset {
+    size,
+    body: StreamBody::new(stream).boxed_unsync(),
   })
-  .await?
-  else {
-    return Err(invalid_file());
-  };
-  if resolved != path
-    || entry.path != path
-    || entry.is_symlink
-    || entry.entry_type != EntryType::File
-    || entry.size > u64::from(MAX_READ_BYTES)
-  {
-    return Err(invalid_file());
-  }
-  // The read is a separate SSH operation. Check the canonical path again.
-  let Response::File {
-    path: resolved,
-    offset: 0,
-    total_size,
-    eof: true,
-    data_base64,
-  } = request(Request::ReadFile {
-    path: path.into(),
-    cwd: None,
-    offset: 0,
-    length: u32::try_from(entry.size)
-      .map_err(|_| invalid_file())?
-      .max(1),
-  })
-  .await?
-  else {
-    return Err(invalid_file());
-  };
-  if resolved != path
-    || total_size != entry.size
-    || data_base64.len() as u64 != total_size.div_ceil(3) * 4
-  {
-    return Err(invalid_file());
-  }
-  let bytes = STANDARD.decode(data_base64).map_err(|_| invalid_file())?;
-  if bytes.len() as u64 != total_size {
-    return Err(invalid_file());
-  }
-  Ok(bytes.into())
 }
 
 struct Preview {
@@ -169,16 +188,21 @@ struct Preview {
   policy: HeaderValue,
 }
 
-type Reply = hyper::Response<Full<Bytes>>;
+type Reply = hyper::Response<Body>;
 
 impl Preview {
   async fn bind(page: PagePath, html: Bytes) -> CommandResult<(TcpListener, Self)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
       .await
-      .map_err(|_| super::browser_error())?;
+      .map_err(|error| {
+        CommandErrorDto::new(
+          "ssh_html_bind",
+          format!("Could not start the local preview server. {error}"),
+        )
+      })?;
     let host = listener
       .local_addr()
-      .map_err(|_| super::browser_error())?
+      .map_err(CommandErrorDto::backend)?
       .to_string();
     let prefix = format!("/{}/", uuid::Uuid::new_v4().simple());
     let root = format!("http://{host}{prefix}");
@@ -210,7 +234,7 @@ impl Preview {
 
   async fn serve<F>(self, listener: TcpListener, read: impl Fn(String) -> F + Send + Sync + 'static)
   where
-    F: Future<Output = CommandResult<Bytes>> + Send,
+    F: Future<Output = CommandResult<Asset>> + Send,
   {
     let state = Arc::new((self, read));
     let mut connections = JoinSet::new();
@@ -230,20 +254,22 @@ impl Preview {
         });
         let connection = http1::Builder::new()
           .keep_alive(false)
+          .timer(hyper_util::rt::TokioTimer::new())
+          .header_read_timeout(HEADER_TIME)
           .serve_connection(TokioIo::new(stream), service);
-        let _ = timeout(REQUEST_TIME, connection).await;
+        let _ = connection.await;
       });
     }
     while connections.join_next().await.is_some() {}
   }
 
-  async fn reply<B, F: Future<Output = CommandResult<Bytes>>>(
+  async fn reply<B, F: Future<Output = CommandResult<Asset>>>(
     &self,
     request: hyper::Request<B>,
     read: &impl Fn(String) -> F,
   ) -> Reply {
     let denied = || {
-      let mut reply = Reply::new(Full::default());
+      let mut reply = Reply::new(full(Bytes::new()));
       *reply.status_mut() = StatusCode::NOT_FOUND;
       reply
     };
@@ -270,22 +296,28 @@ impl Preview {
       return denied();
     };
     let is_page = uri.path() == self.url.path();
-    let (bytes, mime) = if is_page {
-      (self.html.clone(), "text/html; charset=utf-8")
+    let (asset, mime) = if is_page {
+      (
+        Asset {
+          size: self.html.len() as u64,
+          body: full(self.html.clone()),
+        },
+        "text/html; charset=utf-8",
+      )
     } else {
       let Some((path, mime)) = self.page.asset(relative) else {
         return denied();
       };
-      let Ok(bytes) = read(path).await else {
+      let Ok(asset) = read(path).await else {
         return denied();
       };
-      (bytes, mime)
+      (asset, mime)
     };
-    let length = bytes.len();
+    let length = asset.size;
     let mut reply = Reply::new(if request.method() == Method::HEAD {
-      Full::default()
+      full(Bytes::new())
     } else {
-      Full::new(bytes)
+      asset.body
     });
     let out = reply.headers_mut();
     out.insert(header::CONTENT_LENGTH, length.into());

@@ -20,15 +20,45 @@ describe("file request bridge", () => {
   });
 
   it("binds the browser action to the resolved SSH file and visible source", async () => {
-    api.invoke.mockResolvedValueOnce(undefined);
+    api.invoke.mockResolvedValueOnce("document-token").mockResolvedValueOnce(undefined);
     const { openSshHtml } = await import("./tauri");
     const target = { kind: "ssh", destination: "test-host" } as const;
     const path = "/work/report #1.htm";
     const snapshot = { path, content: "<p>Report</p>", truncated: false };
-    await openSshHtml(target, snapshot);
-    expect(api.invoke).toHaveBeenCalledExactlyOnceWith("open_ssh_html", { target, path, source: snapshot.content, truncated: false });
+    const controller = new AbortController();
+    await openSshHtml(target, snapshot, controller.signal);
+    controller.abort();
+    expect(api.invoke).toHaveBeenCalledWith("open_ssh_html", { request: {
+      target, path, source: snapshot.content, truncated: false, document_id: "document-token", request_id: expect.any(String),
+    } });
     await expect(openSshHtml({ ...target, unavailable: "Disconnected" }, snapshot)).rejects.toThrow("Disconnected");
-    expect(api.invoke).toHaveBeenCalledOnce();
+    expect(api.invoke.mock.calls.map(([command]) => command)).toEqual(["file_document", "open_ssh_html"]);
+  });
+
+  it("cancels only the pending SSH HTML transfer and uses a fresh identity on retry", async () => {
+    let finish!: () => void;
+    api.invoke.mockResolvedValueOnce("document-token")
+      .mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
+    const { openSshHtml } = await import("./tauri");
+    const target = { kind: "ssh", destination: "test-host" } as const;
+    const snapshot = { path: "/work/report.html", content: "<p>Report</p>", truncated: true };
+    const controller = new AbortController();
+    const pending = openSshHtml(target, snapshot, controller.signal);
+    await vi.waitFor(() => expect(api.invoke).toHaveBeenCalledWith("open_ssh_html", expect.anything()));
+    const { document_id, request_id } = api.invoke.mock.calls[1][1].request;
+    expect(document_id).toBe("document-token");
+    expect(request_id).toBeTruthy();
+    controller.abort();
+    expect(api.invoke).toHaveBeenCalledWith("cancel_file_request", { request: { document_id, request_id } });
+    finish();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await openSshHtml(target, snapshot);
+    expect(api.invoke.mock.calls.map(([command]) => command)).toEqual(["file_document", "open_ssh_html", "cancel_file_request", "open_ssh_html"]);
+    const retry = api.invoke.mock.calls[3][1].request;
+    expect(retry.document_id).toBe(document_id);
+    expect(retry.request_id).not.toBe(request_id);
+    expect(retry.truncated).toBe(true);
   });
 
   it("shares the current document token while each request keeps an independent identity", async () => {

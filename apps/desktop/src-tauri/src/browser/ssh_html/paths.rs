@@ -3,6 +3,13 @@
 use ctl_proto::files::MAX_PATH_BYTES;
 use percent_encoding::percent_decode_str;
 
+use crate::error::{CommandErrorDto, CommandResult};
+
+fn invalid_path(message: impl Into<String>) -> CommandErrorDto {
+  CommandErrorDto::new("invalid_ssh_html", message)
+}
+
+#[derive(Debug)]
 pub(super) struct PagePath {
   path: String,
   filename_start: usize,
@@ -11,38 +18,48 @@ pub(super) struct PagePath {
 }
 
 impl PagePath {
-  pub(super) fn new(path: &str) -> Option<Self> {
+  pub(super) fn new(path: &str) -> CommandResult<Self> {
     if path.len() > MAX_PATH_BYTES {
-      return None;
+      return Err(invalid_path(format!(
+        "The SSH HTML path exceeds the {MAX_PATH_BYTES}-byte limit."
+      )));
     }
-    let (separator, tail) = if let Some(tail) = path.strip_prefix('/') {
-      ('/', tail)
-    } else {
-      // Windows canonicalization can return a verbatim disk path. Exclude
-      // network shares, drive-relative paths and other device namespaces.
-      let disk = path.strip_prefix(r"\\?\").unwrap_or(path);
-      let [drive, b':', slash @ (b'\\' | b'/'), ..] = disk.as_bytes() else {
-        return None;
+    let (separator, tail) =
+      if let Some(tail) = path.strip_prefix('/').filter(|s| !s.starts_with('/')) {
+        ('/', tail)
+      } else {
+        // Windows canonicalization can return a verbatim disk path. Exclude
+        // network shares, drive-relative paths and other device namespaces.
+        let invalid_style =
+          || invalid_path("The SSH HTML file needs an absolute POSIX or Windows drive path.");
+        let disk = path.strip_prefix(r"\\?\").unwrap_or(path);
+        let [drive, b':', slash @ (b'\\' | b'/'), ..] = disk.as_bytes() else {
+          return Err(invalid_style());
+        };
+        if !drive.is_ascii_alphabetic() || (disk != path && *slash != b'\\') {
+          return Err(invalid_style());
+        }
+        (char::from(*slash), &disk[3..])
       };
-      if !drive.is_ascii_alphabetic() || (disk != path && *slash != b'\\') {
-        return None;
-      }
-      (char::from(*slash), &disk[3..])
-    };
-    if !tail.split(separator).all(valid_component) {
-      return None;
+    tail
+      .split(separator)
+      .try_for_each(validate_component)
+      .map_err(invalid_path)?;
+    let (directory, filename) = tail.rsplit_once(separator).unwrap_or(("", tail));
+    if filename.starts_with('.') {
+      return Err(invalid_path(
+        "Browser previews cannot open hidden SSH HTML files.",
+      ));
     }
-    let mut parts = tail.rsplit(separator);
-    let filename = parts.next()?;
-    let (_, extension) = filename.rsplit_once('.')?;
-    if filename.starts_with('.')
-      || !(extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm"))
-    {
-      return None;
+    if !filename.rsplit_once('.').is_some_and(|(_, extension)| {
+      extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
+    }) {
+      return Err(invalid_path("The SSH filename must end in .html or .htm."));
     }
     // A root-level page must not grant access to an entire remote disk.
-    let allow_assets = tail.contains(separator) && !parts.any(|part| part.starts_with('.'));
-    Some(Self {
+    let allow_assets =
+      !directory.is_empty() && !directory.split(separator).any(|part| part.starts_with('.'));
+    Ok(Self {
       path: path.to_owned(),
       filename_start: path.len() - filename.len(),
       separator,
@@ -71,7 +88,7 @@ impl PagePath {
     for (index, encoded) in encoded_relative.split('/').enumerate() {
       let part = percent_decode_str(encoded).decode_utf8().ok()?;
       // A leftover '%' could be malformed or introduce a second encoding.
-      if part.starts_with('.') || part.contains('%') || !valid_component(&part) {
+      if part.starts_with('.') || part.contains('%') || validate_component(&part).is_err() {
         return None;
       }
       if index > 0 {
@@ -87,14 +104,24 @@ impl PagePath {
   }
 }
 
-fn valid_component(name: &str) -> bool {
-  if name.is_empty()
-    || name.ends_with(['.', ' '])
-    || name
-      .chars()
-      .any(|ch| ch.is_control() || "/\\:<>\"|?*".contains(ch))
-  {
-    return false;
+fn validate_component(name: &str) -> Result<(), &'static str> {
+  if name.is_empty() {
+    return Err("The SSH HTML path contains an empty file or directory name.");
+  }
+  if matches!(name, "." | "..") {
+    return Err("The SSH HTML path contains a '.' or '..' directory.");
+  }
+  if name.ends_with(['.', ' ']) {
+    return Err("A name in the SSH HTML path ends with a period or space.");
+  }
+  if name.chars().any(char::is_control) {
+    return Err("The SSH HTML path contains a control character.");
+  }
+  if name.contains(['/', '\\']) {
+    return Err("The SSH HTML path contains mixed separators.");
+  }
+  if name.contains([':', '<', '>', '"', '|', '?', '*']) {
+    return Err("The SSH HTML path contains a reserved character.");
   }
   // Windows also treats these names with an extension as devices.
   let stem = name
@@ -103,15 +130,18 @@ fn valid_component(name: &str) -> bool {
     .unwrap_or_default()
     .trim_end_matches(' ')
     .to_ascii_uppercase();
-  !matches!(
+  if matches!(
     stem.as_str(),
     "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
-  ) && !matches!(
+  ) || matches!(
     stem
       .strip_prefix("COM")
       .or_else(|| stem.strip_prefix("LPT")),
     Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
-  )
+  ) {
+    return Err("The SSH HTML path contains a reserved device name.");
+  }
+  Ok(())
 }
 
 fn asset_mime(extension: &str) -> Option<&'static str> {
@@ -169,29 +199,38 @@ mod tests {
   }
 
   #[test]
-  fn rejects_noncanonical_or_non_html_pages() {
-    for path in [
-      "file:///site/index.html",
-      "index.html",
-      "../index.html",
-      "//host/index.html",
-      "/site//index.html",
-      "/site/./index.html",
-      "/site/../index.html",
-      "/site/\nindex.html",
-      "/site/index.html.js",
-      "/site/.private.html",
-      r"\\host\site\index.html",
-      r"\\?\UNC\host\site\index.html",
-      r"\\.\C:\site\index.html",
-      r"C:index.html",
-      r"C:\site\NUL.html",
-      r"C:\site\file:other.html",
-      r"C:\site/index.html",
+  fn explains_why_a_page_path_was_rejected() {
+    for (path, reason) in [
+      ("file:///site/index.html", "absolute"),
+      ("index.html", "absolute"),
+      ("../index.html", "absolute"),
+      ("//host/index.html", "absolute"),
+      ("/site//index.html", "empty"),
+      ("/site/./index.html", "'.' or '..'"),
+      ("/site/../index.html", "'.' or '..'"),
+      ("/site/name /index.html", "period or space"),
+      ("/site/\nindex.html", "control character"),
+      ("/site/index.html.js", ".html or .htm"),
+      ("/site/index", ".html or .htm"),
+      ("/site/.private.html", "hidden"),
+      (r"\\host\site\index.html", "absolute"),
+      (r"\\?\UNC\host\site\index.html", "absolute"),
+      (r"\\.\C:\site\index.html", "absolute"),
+      (r"C:index.html", "absolute"),
+      (r"C:\site\NUL.html", "reserved device"),
+      (r"C:\site\file:other.html", "reserved character"),
+      (r"C:\site/index.html", "mixed separators"),
     ] {
-      assert!(PagePath::new(path).is_none(), "{path:?}");
+      let error = PagePath::new(path).unwrap_err();
+      assert_eq!(error.code, "invalid_ssh_html");
+      assert!(error.message.contains(reason), "{path:?}: {error:?}");
     }
-    assert!(PagePath::new(&format!("/{}.html", "x".repeat(MAX_PATH_BYTES))).is_none());
+    let error = PagePath::new(&format!("/{}.html", "x".repeat(MAX_PATH_BYTES))).unwrap_err();
+    assert!(
+      error
+        .message
+        .contains(&format!("{MAX_PATH_BYTES}-byte limit"))
+    );
   }
 
   #[test]

@@ -751,14 +751,19 @@ the visible source still matches the remote file. The browser opens the full
 page, even when the source preview shows only the first 1 MiB. Neither ctmux
 window renders the page or runs its scripts.
 
+ctmux reads the page in chunks of up to 4 MiB. Closing or replacing the
+source preview cancels a pending transfer. If opening fails, the source stays
+visible with the reason so you can retry. Open pages share a 256 MiB memory
+budget for HTML snapshots. Reloading the browser tab uses the same snapshot.
+
 Each browser launch gets a private loopback URL for up to 10 minutes or 128
-connections. Reopen the page from ctmux when the URL expires. The browser
-can load relative scripts, styles, fonts, images and media from the page's
+connections. Reopen the page from ctmux when the URL expires. Relative
+scripts, styles, fonts, images and media stream on demand from the page's
 directory and its subdirectories through the read-only SSH file service.
-The page and each asset must fit within 4 MiB. Hidden paths, symlinked assets
-and paths outside the directory are excluded. Pages at the filesystem root or
-under a hidden directory have no relative assets. Pages that need external
-resources, browser storage, workers or network requests may not work.
+Hidden paths, symlinked assets and paths outside the directory are excluded.
+Pages at the filesystem root or under a hidden directory have no relative
+assets. Pages that need external resources, browser storage, workers or
+network requests may not work.
 
 Source previews show line numbers beside the code. The numbers stay visible
 when scrolling horizontally and stay out of copied text. Previews highlight

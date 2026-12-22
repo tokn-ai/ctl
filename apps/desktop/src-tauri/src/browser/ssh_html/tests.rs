@@ -1,7 +1,8 @@
 use std::future::ready;
 use std::net::SocketAddr;
 
-use ctl_proto::files::FileEntry;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ctl_proto::files::{EntryType, FileEntry, MAX_READ_BYTES};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
@@ -11,17 +12,14 @@ const PAGE: &str = "/site/report #1.html";
 const HTML: &str = r#"<link rel="stylesheet" href="./style.css">
   <script type="module" src="js/entry.mjs?v=1"></script>"#;
 
-#[tokio::test]
-async fn rejects_local_and_non_html_before_requesting_a_file() {
+#[test]
+fn rejects_local_and_non_html_before_requesting_a_file() {
   for (target, path) in [
     (ConnectionTargetDto::Local, PAGE),
     (ConnectionTargetDto::ssh("fixture"), "/site/other.js"),
   ] {
     assert_eq!(
-      open_ssh_html(target, path.into(), HTML.into(), false)
-        .await
-        .unwrap_err()
-        .code,
+      ssh_page(&target, path).unwrap_err().code,
       "invalid_ssh_html"
     );
   }
@@ -32,81 +30,221 @@ fn compares_the_visible_source_even_across_utf8_boundaries() {
   assert!(check_source(b"\xef\xbb\xbfhello", "hello", false).is_ok());
   assert!(check_source(b"hello!", "hello", false).is_err());
   assert!(check_source(b"hello", "hello", true).is_err());
-  assert!(check_source(b"\0", "\0", false).is_err());
+  assert_eq!(
+    check_source(b"\0", "\0", false).unwrap_err().code,
+    "ssh_html_binary"
+  );
+  assert!(
+    check_source(b"x\xff", "x", false)
+      .unwrap_err()
+      .message
+      .contains("UTF-8 at byte 1")
+  );
   let prefix = "a".repeat(1024 * 1024 - 1);
   let page = format!("{prefix}雪");
   assert!(check_source(page.as_bytes(), &prefix, true).is_ok());
   assert!(check_source(page.as_bytes(), "changed", true).is_err());
 }
 
-fn metadata() -> FileEntry {
+fn metadata(path: &str, size: u64) -> FileEntry {
   FileEntry {
-    name: "report #1.html".into(),
-    path: PAGE.into(),
+    name: path.rsplit('/').next().unwrap().into(),
+    path: path.into(),
     entry_type: EntryType::File,
-    size: HTML.len() as u64,
+    size,
     is_symlink: false,
   }
 }
 
+fn fixture(request: Request, bytes: &[u8]) -> Response {
+  assert_eq!(request.location().1, None);
+  let size = bytes.len() as u64;
+  match request {
+    Request::Metadata { path, .. } => Response::Metadata {
+      entry: Some(metadata(&path, size)),
+      path,
+    },
+    Request::ReadFile {
+      path,
+      offset,
+      length,
+      ..
+    } => {
+      assert!(length > 0 && length <= MAX_READ_BYTES);
+      assert_eq!(
+        u64::from(length),
+        (size - offset).min(u64::from(MAX_READ_BYTES))
+      );
+      let start = usize::try_from(offset).unwrap();
+      let end = start + length as usize;
+      Response::File {
+        path,
+        offset,
+        total_size: size,
+        eof: end == bytes.len(),
+        data_base64: STANDARD.encode(&bytes[start..end]),
+      }
+    }
+    _ => panic!("unexpected request"),
+  }
+}
+
 #[tokio::test]
-async fn checks_canonical_location_and_size_before_and_after_the_read() {
-  for entry in [
-    FileEntry {
-      is_symlink: true,
-      ..metadata()
-    },
-    FileEntry {
-      entry_type: EntryType::Other,
-      ..metadata()
-    },
-    FileEntry {
-      path: "/other/page.html".into(),
-      ..metadata()
-    },
-    FileEntry {
-      size: u64::from(MAX_READ_BYTES) + 1,
-      ..metadata()
-    },
+async fn explains_metadata_failures_before_requesting_data() {
+  let entry = metadata(PAGE, 10);
+  for (entry, code) in [
+    (None, "not_found"),
+    (
+      Some(FileEntry {
+        is_symlink: true,
+        ..entry.clone()
+      }),
+      "ssh_html_symlink",
+    ),
+    (
+      Some(FileEntry {
+        entry_type: EntryType::Other,
+        ..entry.clone()
+      }),
+      "ssh_html_not_file",
+    ),
+    (
+      Some(metadata("/other/page.html", 10)),
+      "ssh_html_path_changed",
+    ),
+    (Some(metadata(PAGE, u64::MAX)), "ssh_html_memory"),
   ] {
-    let result = read_file(PAGE, |request| {
+    let result = read_html(PAGE, &|request| {
       assert!(matches!(request, Request::Metadata { .. }));
       ready(Ok(Response::Metadata {
         path: PAGE.into(),
-        entry: Some(entry.clone()),
+        entry: entry.clone(),
       }))
     })
     .await;
-    assert!(result.is_err());
+    assert_eq!(result.unwrap_err().code, code);
   }
-  for (path, bytes, eof, valid) in [
-    (PAGE, HTML, true, true),
-    ("/other/page.html", HTML, true, false),
-    (PAGE, "incomplete", true, false),
-    (PAGE, HTML, false, false),
+}
+
+#[tokio::test]
+async fn propagates_ssh_failures_even_after_a_complete_first_chunk() {
+  let expected = CommandErrorDto::new(
+    "permission_denied",
+    "Permission denied by the SSH file service.",
+  );
+  let bytes = vec![b'a'; MAX_READ_BYTES as usize + 1];
+  let result = read_html(PAGE, &|request| {
+    if matches!(request, Request::ReadFile { offset, .. } if offset == u64::from(MAX_READ_BYTES)) {
+      return ready(Ok(Response::Error {
+        code: expected.code.clone(),
+        message: expected.message.clone(),
+      }));
+    }
+    ready(Ok(fixture(request, &bytes)))
+  })
+  .await;
+  assert_eq!(result.unwrap_err(), expected);
+  let result = read_html(PAGE, &|_| {
+    ready(Err(CommandErrorDto::new(
+      "ssh_connection",
+      "Connection lost.",
+    )))
+  })
+  .await;
+  assert_eq!(result.unwrap_err().message, "Connection lost.");
+}
+
+#[tokio::test]
+async fn rejects_unexpected_path_range_size_or_data_on_every_read() {
+  let bytes = b"test";
+  for (failure, description) in [
+    ("path", "different path"),
+    ("size", "changed size"),
+    ("offset", "instead of byte"),
+    ("eof", "end-of-file"),
+    ("short", "received 3"),
+    ("base64", "Invalid base64"),
   ] {
-    let result = read_file(PAGE, |request| {
-      assert_eq!(request.location(), (PAGE, None));
-      ready(Ok(match request {
-        Request::Metadata { .. } => Response::Metadata {
-          path: PAGE.into(),
-          entry: Some(metadata()),
-        },
-        Request::ReadFile {
-          offset: 0, length, ..
-        } if u64::from(length) == metadata().size => Response::File {
-          path: path.into(),
-          offset: 0,
-          total_size: metadata().size,
-          eof,
-          data_base64: STANDARD.encode(bytes),
-        },
-        _ => panic!("unexpected request"),
-      }))
+    let result = read_html(PAGE, &|request| {
+      let mut response = fixture(request, bytes);
+      if let Response::File {
+        path,
+        offset,
+        total_size,
+        eof,
+        data_base64,
+      } = &mut response
+      {
+        match failure {
+          "path" => *path = "/other/page.html".into(),
+          "size" => *total_size += 1,
+          "offset" => *offset += 1,
+          "eof" => *eof = false,
+          "short" => *data_base64 = STANDARD.encode(&bytes[..3]),
+          "base64" => *data_base64 = "!!!".into(),
+          _ => unreachable!(),
+        }
+      }
+      ready(Ok(response))
     })
     .await;
-    assert_eq!(result.is_ok(), valid);
+    assert!(
+      result.unwrap_err().message.contains(description),
+      "{failure}"
+    );
   }
+}
+
+#[tokio::test]
+async fn reads_html_across_multiple_chunks_and_keeps_utf8_boundaries_intact() {
+  let chunk = MAX_READ_BYTES as usize;
+  let page = format!("{}雪{}", "a".repeat(chunk - 1), "b".repeat(chunk));
+  let html = read_html(PAGE, &|op| ready(Ok(fixture(op, page.as_bytes()))))
+    .await
+    .unwrap();
+  assert_eq!(&html[..], page.as_bytes());
+  assert!(check_source(&html, &page[..TEXT_PREVIEW_LIMIT], true).is_ok());
+  assert!(
+    read_html(PAGE, &|op| ready(Ok(fixture(op, b""))))
+      .await
+      .unwrap()
+      .is_empty()
+  );
+}
+
+#[tokio::test]
+async fn streams_assets_on_demand_and_aborts_on_a_redirected_later_chunk() {
+  use std::sync::atomic::{AtomicUsize, Ordering};
+
+  let reads = Arc::new(AtomicUsize::new(0));
+  let seen = reads.clone();
+  let bytes = vec![b'a'; 2 * MAX_READ_BYTES as usize];
+  let mut asset = read_asset("/site/media.mp4".into(), move |op| {
+    let mut response = fixture(op, &bytes);
+    if let Response::File { path, offset, .. } = &mut response {
+      seen.fetch_add(1, Ordering::Relaxed);
+      if *offset > 0 {
+        *path = "/other/media.mp4".into();
+      }
+    }
+    ready(Ok(response))
+  })
+  .await
+  .unwrap();
+  assert_eq!(reads.load(Ordering::Relaxed), 0);
+  assert_eq!(asset.size, 2 * u64::from(MAX_READ_BYTES));
+  let frame = asset
+    .body
+    .frame()
+    .await
+    .unwrap()
+    .unwrap()
+    .into_data()
+    .unwrap();
+  assert_eq!(frame.len(), MAX_READ_BYTES as usize);
+  assert_eq!(reads.load(Ordering::Relaxed), 1);
+  assert!(asset.body.frame().await.unwrap().is_err());
+  assert_eq!(reads.load(Ordering::Relaxed), 2);
 }
 
 async fn get(addr: SocketAddr, path: &str, headers: &str) -> String {
@@ -129,15 +267,18 @@ async fn serves_the_selected_page_and_relative_assets_over_loopback() {
   assert!(addr.ip().is_loopback());
   let url = preview.url.clone();
   assert_eq!(url.path(), format!("{}report%20%231.html", preview.prefix));
-  let task = tokio::spawn(preview.serve(listener, |path| async move {
-    match path.as_str() {
-      "/site/js/entry.mjs" => Ok(Bytes::from_static(b"start();")),
-      "/site/style.css" => Ok(Bytes::from_static(b"body{}")),
-      _ => Err(CommandErrorDto::new(
-        "ssh_error",
-        "private remote transport error",
-      )),
-    }
+  let task = tokio::spawn(preview.serve(listener, |path| {
+    read_asset(path, |op| {
+      ready(match op.location().0 {
+        "/site/js/entry.mjs" => Ok(fixture(op, b"start();")),
+        "/site/style.css" => Ok(fixture(op, b"body{}")),
+        "/site/large.js" => Ok(fixture(op, &vec![b'x'; MAX_READ_BYTES as usize + 7])),
+        _ => Err(CommandErrorDto::new(
+          "ssh_error",
+          "private remote transport error",
+        )),
+      })
+    })
   }));
   let page = get(addr, url.path(), "").await;
   assert!(page.starts_with("HTTP/1.1 200") && page.ends_with(HTML));
@@ -156,6 +297,11 @@ async fn serves_the_selected_page_and_relative_assets_over_loopback() {
   assert!(script.contains("access-control-allow-origin: *"));
   let css = get(addr, url.join("style.css").unwrap().path(), "").await;
   assert!(css.contains("content-type: text/css") && css.ends_with("body{}"));
+  let large = get(addr, url.join("large.js").unwrap().path(), "").await;
+  let (headers, body) = large.split_once("\r\n\r\n").unwrap();
+  assert!(headers.contains(&format!("content-length: {}", MAX_READ_BYTES + 7)));
+  assert_eq!(body.len(), MAX_READ_BYTES as usize + 7);
+  assert!(body.bytes().all(|byte| byte == b'x'));
   let missing = get(addr, url.join("missing.js").unwrap().path(), "").await;
   assert!(missing.starts_with("HTTP/1.1 404") && !missing.contains("private"));
   task.abort();

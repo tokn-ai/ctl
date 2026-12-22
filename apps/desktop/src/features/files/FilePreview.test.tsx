@@ -95,7 +95,7 @@ describe("file preview", () => {
     expect(button).toHaveProperty("disabled", true);
     expect(button.textContent).toBe("Opening…");
     fireEvent.click(button);
-    expect(api.openSshHtml).toHaveBeenCalledExactlyOnceWith(target, source);
+    expect(api.openSshHtml).toHaveBeenCalledExactlyOnceWith(target, source, expect.any(AbortSignal));
     await act(async () => reject(new Error("Browser unavailable")));
     expect(screen.getByRole("alert").textContent).toBe("Browser unavailable");
     expect(button).toHaveProperty("disabled", false);
@@ -106,6 +106,62 @@ describe("file preview", () => {
     expect(view.container.querySelector("script,iframe,a")).toBeNull();
     expect(api.openLocalHtml).not.toHaveBeenCalled();
     expect(api.openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it("shows the native SSH read error unchanged and lets the user retry opening the full HTML file", async () => {
+    const source: PreviewSnapshot = { ...snapshot, target: { kind: "ssh", destination: "test-host" },
+      path: "/work/report.html", title: "report.html", kind: "text", content: "<p>Report</p>", truncated: true };
+    const failure = { code: "permission_denied", message: "Permission denied reading report.html at byte 1048576." };
+    api.loadPreviewWindow.mockResolvedValueOnce(source);
+    api.openSshHtml.mockRejectedValueOnce(failure).mockResolvedValueOnce(undefined);
+    const view = render(<PreviewWindowPage />);
+    const button = await screen.findByRole("button", { name: "Open in browser" });
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", failure.message);
+    expect(view.container.querySelector("code")?.textContent).toBe(source.content);
+    expect(button).toHaveProperty("disabled", false);
+    await act(async () => { fireEvent.click(button); });
+    expect(api.openSshHtml).toHaveBeenCalledTimes(2);
+    expect(api.openSshHtml).toHaveBeenLastCalledWith(source.target, source, expect.any(AbortSignal));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("first 1 MiB");
+  });
+
+  it("cancels the SSH browser transfer when the floating preview closes", async () => {
+    const first: FilePreviewRequest = { ...request, target: { kind: "ssh", destination: "test-host" }, path: "report.html" };
+    const source = { ...snapshot, target: first.target, path: "/work/report.html", title: first.path, kind: "text" };
+    api.loadFilePreview.mockResolvedValueOnce({ snapshot: source, truncated: false });
+    api.openSshHtml.mockReturnValueOnce(new Promise(() => {}));
+    render(<FilePreviewProvider><Actions first={first} /></FilePreviewProvider>);
+    fireEvent.click(screen.getByText("First"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open in browser" }));
+    const signal = api.openSshHtml.mock.calls[0][2];
+    expect(signal.aborted).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Close file preview" }));
+    expect(signal.aborted).toBe(true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("ignores an aborted SSH transfer's late failure while a replacement is opening", async () => {
+    const source: PreviewSnapshot = { ...snapshot, target: { kind: "ssh", destination: "test-host" },
+      path: "/work/report.html", title: "report.html", kind: "text" };
+    let reject!: (error: Error) => void;
+    api.openSshHtml.mockReturnValueOnce(new Promise<void>((_, fail) => { reject = fail; }))
+      .mockReturnValueOnce(new Promise(() => {}));
+    const preview = (file: PreviewSnapshot) => <PreviewPanel dedicated snapshot={file} error={null} on_retry={() => {}} />;
+    const view = render(preview(source));
+    fireEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    view.rerender(preview({ ...source, path: "/work/other.html", title: "other.html" }));
+    expect(api.openSshHtml.mock.calls[0][2].aborted).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    await act(async () => reject(new Error("Earlier transfer failed")));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Opening…" })).toHaveProperty("disabled", true);
+    const signal = api.openSshHtml.mock.calls[1][2];
+    expect(signal.aborted).toBe(false);
+    fireEvent.keyDown(screen.getByRole("region"), { key: "w", code: "KeyW", ctrlKey: true });
+    expect(signal.aborted).toBe(true);
+    expect(api.closePreviewWindow).toHaveBeenCalledOnce();
   });
 
   it("offers the same explicit SSH browser action in a dedicated window", async () => {
@@ -119,7 +175,7 @@ describe("file preview", () => {
     const button = await screen.findByRole("button", { name: "在浏览器中打开", description: /运行脚本/ });
     expect(api.openSshHtml).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(button); });
-    expect(api.openSshHtml).toHaveBeenCalledExactlyOnceWith(target, source);
+    expect(api.openSshHtml).toHaveBeenCalledExactlyOnceWith(target, source, expect.any(AbortSignal));
     expect(screen.getByText(/完整文件/)).toBeTruthy();
     expect(api.loadFilePreview).not.toHaveBeenCalled();
     expect(api.closePreviewWindow).not.toHaveBeenCalled();

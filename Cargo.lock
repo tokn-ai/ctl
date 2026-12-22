@@ -1705,6 +1705,7 @@ dependencies = [
  "ctmux-proto",
  "dirs",
  "flate2",
+ "futures-util",
  "gio",
  "glob",
  "hex",

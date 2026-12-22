@@ -17,6 +17,8 @@ import type {
   CreateSessionRequest,
   ConnectionTarget,
   FilePreviewRequest,
+  FileRequest,
+  FileResponse,
   PreviewSnapshot,
   ComponentUpdateRequest,
   ComponentUpdateProgress,
@@ -104,9 +106,12 @@ export function openLocalHtml({ target, path, cwd }: FilePreviewRequest): Promis
 export function openSshHtml(
   target: SshConnectionTarget,
   { path, content, truncated }: Pick<PreviewSnapshot, "path" | "content" | "truncated">,
+  signal?: AbortSignal,
 ): Promise<void> {
   if (target.unavailable) return Promise.reject(new Error(target.unavailable));
-  return invoke("open_ssh_html", { target, path, source: content, truncated });
+  return invokeFileCommand("open_ssh_html", {
+    target, path, source: content, truncated, request_id: crypto.randomUUID(),
+  }, signal);
 }
 
 let file_document: Promise<string> | null = null;
@@ -116,18 +121,23 @@ function fileDocument(): Promise<string> {
   return file_document;
 }
 
-export async function fileRequest(
-  request: import("./types").FileRequest,
+export function fileRequest(request: FileRequest, signal?: AbortSignal): Promise<FileResponse> {
+  return invokeFileCommand("file_request", request, signal);
+}
+
+async function invokeFileCommand<Request extends { request_id: string }, Response>(
+  command: "file_request" | "open_ssh_html",
+  request: Request,
   signal?: AbortSignal,
-): Promise<import("./types").FileResponse> {
-  if (signal?.aborted) throw new DOMException("Request cancelled", "AbortError");
+): Promise<Response> {
+  signal?.throwIfAborted();
   const document_id = await fileDocument();
-  if (signal?.aborted) throw new DOMException("Request cancelled", "AbortError");
+  signal?.throwIfAborted();
   const cancel = () => { void invoke("cancel_file_request", { request: { request_id: request.request_id, document_id } }).catch(() => {}); };
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    const response = await invoke<import("./types").FileResponse>("file_request", { request: { ...request, document_id } });
-    if (signal?.aborted) throw new DOMException("Request cancelled", "AbortError");
+    const response = await invoke<Response>(command, { request: { ...request, document_id } });
+    signal?.throwIfAborted();
     return response;
   } finally {
     signal?.removeEventListener("abort", cancel);

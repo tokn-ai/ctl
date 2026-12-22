@@ -210,6 +210,12 @@ async fn desktop_operation_child() {
       .unwrap();
     }
     "passive" => {
+      let forwards = crate::ssh_auth::commands::list_port_forwards(crate::dto::TargetRequestDto {
+        target: crate::dto::ConnectionTargetDto::ssh("fixture"),
+      })
+      .await
+      .unwrap();
+      assert!(forwards.is_empty());
       assert_eq!(
         crate::vpn::vpn_status(None)
           .await

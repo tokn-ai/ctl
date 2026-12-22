@@ -15,12 +15,13 @@ pub(super) async fn configure_port_forward(
   if enabled && forward.protocol.includes_udp() {
     require_unix_target(target, "UDP port forwarding")?;
   }
-  match request(ClientMessage::ConfigurePortForward {
+  match connection::request(ClientMessage::ConfigurePortForward {
     target: forwarding_target(target)?,
     forward,
     enabled,
   })
-  .await?
+  .await
+  .map_err(forwarding_error)?
   {
     ServerMessage::PortForwardConfigured { status } => Ok(status),
     _ => Err(CommandErrorDto::new(
@@ -33,17 +34,10 @@ pub(super) async fn configure_port_forward(
 pub(super) async fn list_port_forwards(
   target: &ConnectionTargetDto,
 ) -> CommandResult<Vec<PortForwardStatus>> {
-  match request(ClientMessage::ListPortForwards {
-    target: forwarding_target(target)?,
-  })
-  .await?
-  {
-    ServerMessage::PortForwards { statuses } => Ok(statuses),
-    _ => Err(CommandErrorDto::new(
-      "ctld_protocol_error",
-      "ctld returned an unexpected port-forward list.",
-    )),
-  }
+  connection::ConnectionClient::default()
+    .list_port_forwards(forwarding_target(target)?)
+    .await
+    .map_err(forwarding_error)
 }
 
 fn forwarding_target(target: &ConnectionTargetDto) -> CommandResult<SshTarget> {
@@ -65,19 +59,18 @@ fn forwarding_target(target: &ConnectionTargetDto) -> CommandResult<SshTarget> {
   target.to_ssh_target().map_err(Into::into)
 }
 
-async fn request(message: ClientMessage) -> CommandResult<ServerMessage> {
-  connection::request(message)
-    .await
-    .map_err(|error| match error {
-      Error::Daemon { code, message } => CommandErrorDto::new(code, message),
-      error @ (Error::UnsupportedGatewayRoute(_) | Error::UnsupportedForwardingProtocol(_)) => {
-        CommandErrorDto::new("ctld_protocol_feature_unsupported", error.to_string())
-      }
-      error @ Error::UnsupportedBrokerProtocol(_) => {
-        CommandErrorDto::new("ctld_protocol_version_mismatch", error.to_string())
-      }
-      error => CommandErrorDto::backend(error),
-    })
+fn forwarding_error(error: Error) -> CommandErrorDto {
+  match error {
+    Error::Daemon { code, message } => CommandErrorDto::new(code, message),
+    Error::UnexpectedResponse => CommandErrorDto::new("ctld_protocol_error", error.to_string()),
+    Error::UnsupportedGatewayRoute(_) | Error::UnsupportedForwardingProtocol(_) => {
+      CommandErrorDto::new("ctld_protocol_feature_unsupported", error.to_string())
+    }
+    Error::UnsupportedBrokerProtocol(_) => {
+      CommandErrorDto::new("ctld_protocol_version_mismatch", error.to_string())
+    }
+    error => CommandErrorDto::backend(error),
+  }
 }
 
 #[cfg(test)]

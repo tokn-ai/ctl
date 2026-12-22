@@ -756,9 +756,13 @@ source preview cancels a pending transfer. If opening fails, the source stays
 visible with the reason so you can retry. Open pages share a 256 MiB memory
 budget for HTML snapshots. Reloading the browser tab uses the same snapshot.
 
-Each browser launch gets a private loopback URL for up to 10 minutes or 128
-connections. Reopen the page from ctmux when the URL expires. Relative
-scripts, styles, fonts, images and media stream on demand from the page's
+The first SSH browser preview opens one temporary loopback port. All active
+previews in that ctmux instance share it. Each launch has its own random URL
+path and expires after 10 minutes or 128 requests. Closing a browser tab does
+not expire its URL. The port closes when the last preview expires. Reopen
+the page from ctmux to get a fresh URL.
+
+Relative scripts, styles, fonts, images and media stream on demand from the page's
 directory and its subdirectories through the read-only SSH file service.
 Hidden paths, symlinked assets and paths outside the directory are excluded.
 Pages at the filesystem root or under a hidden directory have no relative

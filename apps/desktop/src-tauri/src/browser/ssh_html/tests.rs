@@ -6,7 +6,23 @@ use ctl_proto::files::{EntryType, FileEntry, MAX_READ_BYTES};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
+use std::sync::Arc;
+
 use super::*;
+
+impl PreviewServer {
+  pub(super) async fn register<F>(
+    &self,
+    page: PagePath,
+    html: Bytes,
+    read: impl Fn(String) -> F + Send + Sync + 'static,
+  ) -> CommandResult<server::Launch>
+  where
+    F: Future<Output = CommandResult<Asset>> + Send + 'static,
+  {
+    self.publish(self.reserve()?, page, html, read).await
+  }
+}
 
 const PAGE: &str = "/site/report #1.html";
 const HTML: &str = r#"<link rel="stylesheet" href="./style.css">
@@ -247,7 +263,7 @@ async fn streams_assets_on_demand_and_aborts_on_a_redirected_later_chunk() {
   assert_eq!(reads.load(Ordering::Relaxed), 2);
 }
 
-async fn get(addr: SocketAddr, path: &str, headers: &str) -> String {
+pub(super) async fn get(addr: SocketAddr, path: &str, headers: &str) -> String {
   let mut socket = TcpStream::connect(addr).await.unwrap();
   socket
     .write_all(format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n{headers}\r\n").as_bytes())
@@ -260,26 +276,28 @@ async fn get(addr: SocketAddr, path: &str, headers: &str) -> String {
 
 #[tokio::test]
 async fn serves_the_selected_page_and_relative_assets_over_loopback() {
-  let (listener, preview) = Preview::bind(PagePath::new(PAGE).unwrap(), HTML.into())
-    .await
-    .unwrap();
-  let addr = listener.local_addr().unwrap();
-  assert!(addr.ip().is_loopback());
-  let url = preview.url.clone();
-  assert_eq!(url.path(), format!("{}report%20%231.html", preview.prefix));
-  let task = tokio::spawn(preview.serve(listener, |path| {
-    read_asset(path, |op| {
-      ready(match op.location().0 {
-        "/site/js/entry.mjs" => Ok(fixture(op, b"start();")),
-        "/site/style.css" => Ok(fixture(op, b"body{}")),
-        "/site/large.js" => Ok(fixture(op, &vec![b'x'; MAX_READ_BYTES as usize + 7])),
-        _ => Err(CommandErrorDto::new(
-          "ssh_error",
-          "private remote transport error",
-        )),
+  let server = PreviewServer::default();
+  let launch = server
+    .register(PagePath::new(PAGE).unwrap(), HTML.into(), |path| {
+      read_asset(path, |op| {
+        ready(match op.location().0 {
+          "/site/js/entry.mjs" => Ok(fixture(op, b"start();")),
+          "/site/style.css" => Ok(fixture(op, b"body{}")),
+          "/site/large.js" => Ok(fixture(op, &vec![b'x'; MAX_READ_BYTES as usize + 7])),
+          _ => Err(CommandErrorDto::new(
+            "ssh_error",
+            "private remote transport error",
+          )),
+        })
       })
     })
-  }));
+    .await
+    .unwrap();
+  let url = launch.url.clone();
+  let addr = url.socket_addrs(|| None).unwrap()[0];
+  assert!(addr.ip().is_loopback());
+  assert!(url.path().ends_with("/report%20%231.html"));
+  launch.keep();
   let page = get(addr, url.path(), "").await;
   assert!(page.starts_with("HTTP/1.1 200") && page.ends_with(HTML));
   assert!(page.contains("content-type: text/html; charset=utf-8"));
@@ -304,33 +322,34 @@ async fn serves_the_selected_page_and_relative_assets_over_loopback() {
   assert!(body.bytes().all(|byte| byte == b'x'));
   let missing = get(addr, url.join("missing.js").unwrap().path(), "").await;
   assert!(missing.starts_with("HTTP/1.1 404") && !missing.contains("private"));
-  task.abort();
-  assert!(task.await.unwrap_err().is_cancelled());
-  assert!(TcpStream::connect(addr).await.is_err());
 }
 
 #[tokio::test]
 async fn invalid_requests_never_trigger_ssh_reads() {
-  let (_listener, preview) = Preview::bind(PagePath::new(PAGE).unwrap(), HTML.into())
-    .await
-    .unwrap();
+  let host = "localhost:1234";
+  let preview = Preview::new(host, PagePath::new(PAGE).unwrap(), HTML.into()).unwrap();
   let asset = format!("{}app.js", preview.prefix);
-  let request = || hyper::Request::get(&asset).header(header::HOST, &preview.host);
+  let request = || hyper::Request::get(&asset).header(header::HOST, host);
   for builder in [
     hyper::Request::get(&asset).header(header::HOST, "other.invalid"),
-    hyper::Request::get("/wrong/app.js").header(header::HOST, &preview.host),
-    hyper::Request::post(&asset).header(header::HOST, &preview.host),
+    hyper::Request::get("/wrong/app.js").header(header::HOST, host),
+    hyper::Request::post(&asset).header(header::HOST, host),
     request().header(header::ORIGIN, "https://other.invalid"),
+    request()
+      .header(header::ORIGIN, "null")
+      .header(header::ORIGIN, "null"),
     request().header("Service-Worker", "script"),
     request().header(header::CONTENT_LENGTH, "1"),
     request().header(header::HOST, "other.invalid"),
     request().uri(format!("{}%2e%2e/app.js", preview.prefix)),
     request().uri(format!("{}private.json", preview.prefix)),
   ] {
+    let request = builder.body(()).unwrap();
+    if !valid_request(host, &request) {
+      continue;
+    }
     let response = preview
-      .reply(builder.body(()).unwrap(), &|_| async {
-        panic!("unexpected SSH read")
-      })
+      .reply(request, &|_| async { panic!("unexpected SSH read") })
       .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
   }

@@ -1,13 +1,13 @@
-//! A user-initiated, read-only browser preview. Each launch gets its own
-//! loopback listener and unguessable path. No SSH credentials enter the URL.
+//! SSH HTML stays in the external browser. A single loopback listener serves
+//! independent, unguessable paths without putting SSH credentials in the URL.
 
 mod paths;
 mod remote;
+mod server;
 
-use std::convert::Infallible;
+pub(crate) use server::PreviewServer;
+
 use std::io;
-use std::net::Ipv4Addr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use ctl_proto::files::{Request, Response};
@@ -16,15 +16,9 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Full, StreamBody};
 use hyper::body::{Bytes, Frame};
 use hyper::header::{self, HeaderValue};
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
 use hyper::{Method, StatusCode};
-use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use tauri::{State, Url, WebviewWindow};
-use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
-use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use self::paths::PagePath;
@@ -34,11 +28,7 @@ use crate::error::{CommandErrorDto, CommandResult};
 use crate::files::FileRequests;
 
 const LIFETIME: Duration = Duration::from_secs(600);
-const HEADER_TIME: Duration = Duration::from_secs(45);
-const MAX_CONNECTIONS: usize = 4;
-const MAX_REQUESTS: usize = 128;
 const TEXT_PREVIEW_LIMIT: usize = 1024 * 1024;
-static SESSIONS: Semaphore = Semaphore::const_new(8);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,19 +55,15 @@ fn ssh_page(target: &ConnectionTargetDto, path: &str) -> CommandResult<PagePath>
 pub async fn open_ssh_html(
   window: WebviewWindow,
   state: State<'_, FileRequests>,
+  server: State<'_, PreviewServer>,
   request: OpenSshHtml,
 ) -> CommandResult<()> {
   let page = ssh_page(&request.target, &request.path)?;
-  let permit = SESSIONS.try_acquire().map_err(|_| {
-    CommandErrorDto::new(
-      "ssh_html_busy",
-      "Too many active browser previews. Try again in a few minutes.",
-    )
-  })?;
+  let permit = server.reserve()?;
   let fetch = move |op| crate::files::execute(request.target.clone(), op);
   // Validate the entire entry before launching. Browser reloads reuse the
   // same bytes, even if the remote file is subsequently replaced.
-  let (listener, preview) = state
+  let launch = state
     .run(
       window.label(),
       &request.document_id,
@@ -92,23 +78,16 @@ pub async fn open_ssh_html(
             )
           })??;
         check_source(&html, &request.source, request.truncated)?;
-        Preview::bind(page, html).await
+        server
+          .publish(permit, page, html, move |path| {
+            read_asset(path, fetch.clone())
+          })
+          .await
       },
     )
     .await?;
-  let url = preview.url.clone();
-  let server = tokio::spawn(async move {
-    let _permit = permit;
-    let _ = timeout(
-      LIFETIME,
-      preview.serve(listener, move |path| read_asset(path, fetch.clone())),
-    )
-    .await;
-  });
-  if let Err(error) = super::open(url.as_str()).await {
-    server.abort();
-    return Err(error);
-  }
+  super::open(launch.url.as_str()).await?;
+  launch.keep();
   Ok(())
 }
 
@@ -182,7 +161,6 @@ where
 struct Preview {
   page: PagePath,
   html: Bytes,
-  host: String,
   prefix: String,
   url: Url,
   policy: HeaderValue,
@@ -190,20 +168,37 @@ struct Preview {
 
 type Reply = hyper::Response<Body>;
 
+fn denied() -> Reply {
+  let mut reply = Reply::new(full(Bytes::new()));
+  *reply.status_mut() = StatusCode::NOT_FOUND;
+  reply
+}
+
+// Reject malformed and cross-origin requests before charging any session.
+fn valid_request<B>(host: &str, request: &hyper::Request<B>) -> bool {
+  let headers = request.headers();
+  let uri = request.uri();
+  if !matches!(*request.method(), Method::GET | Method::HEAD)
+    || uri.authority().is_some()
+    || headers.get(header::HOST).is_none_or(|value| value != host)
+    || headers.get_all(header::HOST).iter().count() != 1
+    || headers
+      .get(header::ORIGIN)
+      .is_some_and(|value| value != "null")
+    || headers.get_all(header::ORIGIN).iter().count() > 1
+    || headers.contains_key("service-worker")
+    || headers.contains_key(header::TRANSFER_ENCODING)
+    || headers
+      .get(header::CONTENT_LENGTH)
+      .is_some_and(|value| value != "0")
+  {
+    return false;
+  }
+  true
+}
+
 impl Preview {
-  async fn bind(page: PagePath, html: Bytes) -> CommandResult<(TcpListener, Self)> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-      .await
-      .map_err(|error| {
-        CommandErrorDto::new(
-          "ssh_html_bind",
-          format!("Could not start the local preview server. {error}"),
-        )
-      })?;
-    let host = listener
-      .local_addr()
-      .map_err(CommandErrorDto::backend)?
-      .to_string();
+  fn new(host: &str, page: PagePath, html: Bytes) -> CommandResult<Self> {
     let prefix = format!("/{}/", uuid::Uuid::new_v4().simple());
     let root = format!("http://{host}{prefix}");
     let mut url = Url::parse(&root).map_err(|_| super::browser_error())?;
@@ -219,79 +214,22 @@ impl Preview {
        style-src 'unsafe-inline' {root}; img-src data: blob: {root}; font-src data: {root}; \
        media-src blob: {root}; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     )).map_err(|_| super::browser_error())?;
-    Ok((
-      listener,
-      Self {
-        page,
-        html,
-        host,
-        prefix,
-        url,
-        policy,
-      },
-    ))
-  }
-
-  async fn serve<F>(self, listener: TcpListener, read: impl Fn(String) -> F + Send + Sync + 'static)
-  where
-    F: Future<Output = CommandResult<Asset>> + Send,
-  {
-    let state = Arc::new((self, read));
-    let mut connections = JoinSet::new();
-    // One request per connection. Dropping this set at expiry also cancels
-    // outstanding SSH operations and stalled clients.
-    for _ in 0..MAX_REQUESTS {
-      if connections.len() >= MAX_CONNECTIONS {
-        connections.join_next().await;
-      }
-      let Ok((stream, _)) = listener.accept().await else {
-        break;
-      };
-      let state = state.clone();
-      connections.spawn(async move {
-        let service = service_fn(|request| async {
-          Ok::<_, Infallible>(state.0.reply(request, &state.1).await)
-        });
-        let connection = http1::Builder::new()
-          .keep_alive(false)
-          .timer(hyper_util::rt::TokioTimer::new())
-          .header_read_timeout(HEADER_TIME)
-          .serve_connection(TokioIo::new(stream), service);
-        let _ = connection.await;
-      });
-    }
-    while connections.join_next().await.is_some() {}
+    Ok(Self {
+      page,
+      html,
+      prefix,
+      url,
+      policy,
+    })
   }
 
   async fn reply<B, F: Future<Output = CommandResult<Asset>>>(
     &self,
     request: hyper::Request<B>,
-    read: &impl Fn(String) -> F,
+    read: &(impl Fn(String) -> F + ?Sized),
   ) -> Reply {
-    let denied = || {
-      let mut reply = Reply::new(full(Bytes::new()));
-      *reply.status_mut() = StatusCode::NOT_FOUND;
-      reply
-    };
     let headers = request.headers();
     let uri = request.uri();
-    if !matches!(*request.method(), Method::GET | Method::HEAD)
-      || uri.authority().is_some()
-      || headers
-        .get(header::HOST)
-        .is_none_or(|value| value != &self.host)
-      || headers.get_all(header::HOST).iter().count() != 1
-      || headers
-        .get(header::ORIGIN)
-        .is_some_and(|value| value != "null")
-      || headers.contains_key("service-worker")
-      || headers.contains_key(header::TRANSFER_ENCODING)
-      || headers
-        .get(header::CONTENT_LENGTH)
-        .is_some_and(|value| value != "0")
-    {
-      return denied();
-    }
     let Some(relative) = uri.path().strip_prefix(&self.prefix) else {
       return denied();
     };
@@ -347,5 +285,7 @@ impl Preview {
   }
 }
 
+#[cfg(test)]
+mod sharing_tests;
 #[cfg(test)]
 mod tests;

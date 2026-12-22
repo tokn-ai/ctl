@@ -83,6 +83,13 @@ function rowContainer(): HTMLElement {
   return container.querySelector<HTMLElement>(".xterm-rows")!;
 }
 
+function expectMeasuredSpacing(rows: HTMLElement): void {
+  const glyphs = [...rows.querySelectorAll<HTMLElement>("span")].filter((span) => span.textContent?.trim());
+  expect(glyphs.length).toBeGreaterThan(0);
+  expect(rows.style.letterSpacing).toBe("0px");
+  for (const span of glyphs) expect(span.style.letterSpacing || rows.style.letterSpacing).toBe("0px");
+}
+
 function activeTerminal(owner_container: HTMLElement = container): Terminal {
   return terminals.find((terminal) => terminal.element && owner_container.contains(terminal.element))!;
 }
@@ -1529,10 +1536,7 @@ describe("terminal font measurement", () => {
     expect(await pending).toBe(true);
     expect(rowContainer()).not.toBe(previous);
     await vi.waitFor(() => expect(rowContainer().textContent).toContain("live"));
-    const glyphs = [...rowContainer().querySelectorAll<HTMLElement>("span")].filter((span) => span.textContent?.trim());
-    expect(glyphs.length).toBeGreaterThan(0);
-    expect(glyphs.map((span) => span.style.letterSpacing || rowContainer().style.letterSpacing)).toEqual(glyphs.map(() => "0px"));
-    expect(rowContainer().style.letterSpacing).toBe("0px");
+    expectMeasuredSpacing(rowContainer());
     expect(document.querySelectorAll(".terminal-measurement")).toHaveLength(0);
   });
 
@@ -1595,13 +1599,11 @@ describe("terminal font measurement", () => {
     renderer.selectSession(session);
     const selected = container.querySelector<HTMLElement>(".terminal-session:not([hidden]) .xterm-rows")!;
     await vi.waitFor(() => expect(selected.textContent).toContain("background"));
-    const glyphs = [...selected.querySelectorAll<HTMLElement>("span")].filter((span) => span.textContent?.trim());
-    expect(glyphs.map((span) => span.style.letterSpacing || selected.style.letterSpacing)).toEqual(glyphs.map(() => "0px"));
-    expect(selected.style.letterSpacing).toBe("0px");
+    expectMeasuredSpacing(selected);
     expect(document.querySelectorAll(".terminal-measurement")).toHaveLength(0);
   });
 
-  it("remeasures cached checkpoint glyphs when their hidden session becomes visible", async () => {
+  it("shows a restored tab with correct spacing before its first visible refresh", async () => {
     const session: SessionSummary = { target: { kind: "local" }, session_id: "background", name: "background",
       status: "running", terminal_size: size, next_sequence: "0" };
     const background = renderer.sessionRenderer(session);
@@ -1609,9 +1611,18 @@ describe("terminal font measurement", () => {
     const rows = container.querySelector<HTMLElement>(".terminal-session[hidden] .xterm-rows")!;
     await vi.waitFor(() => expect(rows.textContent).toContain("background"));
     renderer.selectSession(session);
-    await vi.waitFor(() => {
-      const glyphs = [...rows.querySelectorAll<HTMLElement>("span")].filter((span) => span.textContent?.trim());
-      expect(glyphs.map((span) => span.style.letterSpacing || rows.style.letterSpacing)).toEqual(glyphs.map(() => "0px"));
-    });
+    // The browser can paint the cached rows before xterm processes refresh().
+    expect(rows.closest("[hidden]")).toBeNull();
+    expectMeasuredSpacing(rows);
+  });
+
+  it("measures new glyphs under a hidden pane and releases the measurements on disposal", async () => {
+    container.hidden = true;
+    await renderer.restoreCheckpoint(size, [], encoder.encode("plain \x1b[1mbold"), new Uint8Array(), "0");
+    await vi.waitFor(() => expect(rowContainer().textContent).toContain("plain bold"));
+    container.hidden = false;
+    expectMeasuredSpacing(rowContainer());
+    renderer.dispose();
+    await vi.waitFor(() => expect(document.querySelector(".xterm-width-cache-measure-container")).toBeNull());
   });
 });

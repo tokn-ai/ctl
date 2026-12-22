@@ -89,12 +89,14 @@ describe("PortForwardEditor", () => {
   });
 
   it("retries unavailable local checks and does not overlap pending saves", async () => {
-    vi.mocked(checkLocalPort).mockRejectedValueOnce(new Error("Unavailable"));
+    // The debounced check may run before the first click on a busy machine.
+    vi.mocked(checkLocalPort).mockRejectedValue(new Error("Unavailable"));
     const { user, onSave } = editor();
     await user.type(input("Remote port"), "7000");
     await user.click(button("Save and start"));
     expect(await screen.findByText(/Could not check this port/)).toBeTruthy();
     expect(onSave).not.toHaveBeenCalled();
+    vi.mocked(checkLocalPort).mockResolvedValue({ port: 7000, available: true, message: null });
     let finish!: () => void;
     onSave.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
     await user.click(button("Save and start"));

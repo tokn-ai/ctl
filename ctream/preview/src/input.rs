@@ -11,6 +11,17 @@ use std::{
   io::{self, Read, Write},
 };
 
+const MAX_WHEEL_STEPS: usize = 32;
+
+fn wheel_lines(unit: egui::MouseWheelUnit, delta: Vec2) -> Vec2 {
+  delta
+    * match unit {
+      egui::MouseWheelUnit::Point => 1.0 / 32.0,
+      egui::MouseWheelUnit::Line => 1.0,
+      egui::MouseWheelUnit::Page => 8.0,
+    }
+}
+
 pub(super) trait Sink {
   fn turn_state(&self) -> Option<bool> {
     None
@@ -460,21 +471,19 @@ impl<S: Sink> Forwarder<S> {
           .pointer
           .is_some_and(|pos| !is_local(pos, pointer_regions) && pixel(image, pos).is_some()) =>
         {
-          if let Some([x, y]) = self.pointer.and_then(|point| pixel(image, point)) {
+          self.scroll += wheel_lines(unit, delta);
+          // Sub-line trackpad samples need no pointer update or host receipt.
+          if (self.scroll.x.abs() >= 1.0 || self.scroll.y.abs() >= 1.0)
+            && let Some([x, y]) = self.pointer.and_then(|point| pixel(image, point))
+          {
             self.move_pointer(x, y, image.size())?;
           }
           self.sync_modifiers(modifiers)?;
-          self.scroll += delta
-            * match unit {
-              egui::MouseWheelUnit::Point => 1.0 / 32.0,
-              egui::MouseWheelUnit::Line => 1.0,
-              egui::MouseWheelUnit::Page => 8.0,
-            };
           for (steps, positive, negative) in
             [(&mut self.scroll.y, 4, 5), (&mut self.scroll.x, 6, 7)]
           {
             let code = if *steps > 0.0 { positive } else { negative };
-            let count = (steps.abs() as usize).min(32);
+            let count = (steps.abs() as usize).min(MAX_WHEEL_STEPS);
             for _ in 0..count {
               self.control.button(code, true)?;
               self.control.button(code, false)?;
@@ -614,7 +623,7 @@ mod tests {
   }
 
   #[test]
-  fn wheel_remaps_stationary_pointer_after_viewport_and_capture_resize() {
+  fn wheel_waits_for_a_full_step_and_remaps_stationary_pointer_after_resize() {
     let (session, observed) = crate::test_support::session(b"");
     let mut input = Forwarder::new(session.input().unwrap(), Default::default());
     let geometry = |width, height, frame| {
@@ -635,8 +644,8 @@ mod tests {
     assert_eq!(*observed.bytes.lock().unwrap(), b"move 200 200 800 400\n");
 
     let wheel = Event::MouseWheel {
-      unit: egui::MouseWheelUnit::Line,
-      delta: egui::vec2(0.0, 1.0),
+      unit: egui::MouseWheelUnit::Point,
+      delta: egui::vec2(0.0, 16.0),
       modifiers: Modifiers::NONE,
       phase: egui::TouchPhase::Move,
       source: egui::MouseWheelSource::Wheel,
@@ -654,6 +663,10 @@ mod tests {
     ] {
       observed.bytes.lock().unwrap().clear();
       // No PointerMoved event arrives between these geometry changes.
+      input
+        .forward(&image, std::slice::from_ref(&wheel), Modifiers::NONE, &[])
+        .unwrap();
+      assert!(observed.bytes.lock().unwrap().is_empty());
       input
         .forward(&image, std::slice::from_ref(&wheel), Modifiers::NONE, &[])
         .unwrap();

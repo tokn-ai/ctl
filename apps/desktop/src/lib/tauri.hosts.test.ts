@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { checkLocalPort, configurePortForward, createSession, listSessions, probeSshHost, sshReachability } from "./tauri";
+import { checkLocalPort, configurePortForward, createSession, listRemoteListeners, listSessions, probeSshHost, sshReachability } from "./tauri";
 import type { LocalPortForward, SshConnectionTarget } from "./types";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -24,6 +24,7 @@ describe("unavailable host transport boundary", () => {
     await expect(probeSshHost(target, "attempt", vi.fn())).rejects.toThrow(target.unavailable);
     await expect(sshReachability(target)).rejects.toThrow(target.unavailable);
     await expect(listSessions(target)).rejects.toThrow(target.unavailable);
+    await expect(listRemoteListeners(target, true)).rejects.toThrow(target.unavailable);
     await expect(createSession({
       target, working_directory: null,
       terminal_size: { columns: 80, rows: 24, pixel_width: null, pixel_height: null },
@@ -39,6 +40,14 @@ describe("unavailable host transport boundary", () => {
       request: { target, forward, enabled: false },
     });
   });
+});
+
+it("marks automatic listener reads as passive and keeps the editor request explicit", async () => {
+  const connected = { ...target, unavailable: undefined };
+  await listRemoteListeners(connected, true);
+  expect(ipc.invoke).toHaveBeenLastCalledWith("list_remote_listeners", { request: { target: connected, passive: true } });
+  await listRemoteListeners(connected);
+  expect(ipc.invoke).toHaveBeenLastCalledWith("list_remote_listeners", { request: { target: connected, passive: false } });
 });
 
 it("checks local availability for the selected forwarding protocol", async () => {

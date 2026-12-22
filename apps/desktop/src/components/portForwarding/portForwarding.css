@@ -36,14 +36,8 @@
   gap: 7px;
 }
 
-.port-group header { padding: 0 4px 0 8px; }
-.port-group header .icon-button { width: 26px; height: 26px; }
-.port-group > .inline-feedback {
-  flex-direction: column;
-  gap: 6px;
-  margin: 4px 8px 10px;
-}
-.port-group .inline-feedback button { max-width: 100%; }
+.port-group header { padding: 0 4px 0 8px; gap: 4px; }
+.port-group header .icon-button, .port-panel-header .icon-button { flex: none; }
 
 .port-host,
 .port-summary,
@@ -66,9 +60,9 @@
   min-height: 30px;
 }
 
+.port-host[aria-description] span { color: var(--warning); }
 .port-host span,
-.port-summary strong,
-.port-route code:last-of-type {
+.port-summary strong {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -90,6 +84,8 @@
 .port-group .port-summary:hover { background: transparent; }
 .port-summary {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  container: port-summary / inline-size;
   min-width: 0;
   gap: 4px;
   padding: 8px 0;
@@ -97,17 +93,37 @@
 }
 
 .port-summary strong { font-weight: 500; }
-.port-state { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.port-state,
+.port-summary .port-listener { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .port-state.active { color: var(--success); }
 .port-state.error { color: var(--danger); }
-.port-state:is(.waiting_ssh, .unavailable, .retry_needed) { color: var(--warning); }
+.port-listener:is(.not_listed, .partial),
+.port-state:is(.waiting_ssh, .retry_needed) { color: var(--warning); }
 .port-summary .port-state { margin-left: auto; }
+.port-summary-line[data-listener-warning] {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
 
 .port-route { gap: 5px; color: var(--muted); font-size: 11px; }
 .port-route code { font-size: 11.5px; }
 .port-route code:first-child { color: var(--text); }
 .port-route small { margin-left: 3px; font-size: 10px; }
-.port-route :not(code:last-of-type), .port-state, .port-host svg { flex: none; }
+.port-route .port-age {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.port-route > :not(.port-age), .port-state, .port-host svg { flex: none; }
+@container port-summary (max-width: 205px) {
+  .port-route .port-loopback { display: none; }
+}
+@container port-summary (max-width: 191px) {
+  .port-route { gap: 3px; }
+  .port-route small { margin-left: 0; }
+}
 .port-group .port-action { justify-self: center; }
 
 .port-switch {
@@ -224,6 +240,8 @@
 .port-endpoints small { color: var(--muted); font-size: 12px; }
 .port-details p { line-height: 1.5; margin: 0; overflow-wrap: anywhere; }
 .port-endpoints dd { margin: 0; justify-content: flex-end; }
+.port-endpoints .port-listener-details { flex-direction: column; align-items: flex-end; gap: 3px; }
+.port-listener.unknown { color: var(--muted); }
 .port-endpoints code { font-size: 12px; user-select: text; overflow-wrap: anywhere; }
 .port-address { flex-wrap: wrap; justify-content: flex-end; }
 .port-address .icon-button { width: 24px; height: 24px; }
@@ -254,4 +272,5 @@
   .port-panel-header > svg { display: none; }
   .port-endpoints > div { grid-template-columns: 1fr; }
   .port-endpoints dd, .port-address { justify-content: flex-start; }
+  .port-endpoints .port-listener-details { align-items: flex-start; }
 }

@@ -502,8 +502,9 @@ export async function listPortForwards(
 
 export async function listRemoteListeners(
   target: ConnectionTarget,
+  passive = false,
 ): Promise<TcpListenerCatalog> {
-  return invoke("list_remote_listeners", { request: { target } });
+  return invoke("list_remote_listeners", { request: { target, passive } });
 }
 
 export async function checkLocalPort(

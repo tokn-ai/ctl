@@ -4,14 +4,18 @@ import type { ConnectionTarget, SshConnectionTarget, WorkspacePortForward } from
 import { LocalizedError, type DisplayText } from "../i18n/messages";
 import type { useWorkspace } from "../workspace/useWorkspace";
 import type { PortForwardingController } from "./usePortForwarding";
+import { usePortInspection } from "./usePortInspection";
 
-type Workspace = Pick<ReturnType<typeof useWorkspace>, "viewRef" | "replaceView" | "isClosing" | "port_forwards" | "targets">;
+type Workspace = Pick<ReturnType<typeof useWorkspace>, "viewRef" | "replaceView" | "isClosing" | "port_forwards" |
+  "targets" | "refreshHostDiscovery" | "ready" | "closing">;
 type Change = "start" | "stop" | "save" | "delete";
 
 export function usePortControls(
   workspace: Workspace,
   controller: PortForwardingController,
   prepare: (target: ConnectionTarget) => Promise<ConnectionTarget>,
+  isConnected: (target: ConnectionTarget) => boolean,
+  visible: boolean,
 ) {
   // Include verification and durable writes in the same lock as the daemon action.
   const locks = useRef(new Map<string, Change>());
@@ -107,7 +111,9 @@ export function usePortControls(
   }
 
   const targets = workspace.targets.filter((target): target is SshConnectionTarget => target.kind === "ssh");
+  const inspection = usePortInspection(workspace, controller, targets, isConnected, visible);
   return {
+    ...inspection,
     targets, controller, pending, errors, verify, change, save, remove,
     isBusy: () => locks.current.size > 0 || controller.busy.size > 0,
     saved: workspace.port_forwards,

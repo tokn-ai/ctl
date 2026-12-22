@@ -4,13 +4,16 @@ import type { DisplayText } from "../../features/i18n/messages";
 import { endpoint, portRows, type PortRow } from "../../features/portForwarding/portRows";
 import { portForwardProtocolLabel } from "../../features/portForwarding/protocol";
 import type { PortControls } from "../../features/portForwarding/usePortControls";
+import { isObservationTime, useLastSeenClock } from "../../features/sessions/lastSeen";
 import { targetLabel } from "../../features/targets/targets";
 import { localizedErrorText } from "../../lib/errors";
 import type { SshConnectionTarget } from "../../lib/types";
 import { QuickInputFrame } from "../commands/QuickInputFrame";
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { Icon } from "../ui/Icon";
+import { PortActivity } from "./PortActivity";
 import { PortForwardEditor, type PortDraft } from "./PortForwardEditor";
+import { PortHostRefresh } from "./PortHostRefresh";
 import { LocalAddress, PortSummary } from "./PortSummary";
 import "./portForwarding.css";
 
@@ -35,6 +38,7 @@ export function PortPanel({ model, initial, onConnect, onClose }: Props) {
   const { host_id, forward_id, mode } = selection;
   const target = model.targets.find((item) => item.host_id === host_id);
   const rows = target ? portRows(model, target) : [];
+  const now_ms = useLastSeenClock(rows.some((row) => isObservationTime(row.last_used_at_ms)));
   const selected = rows.find((row) => row.forward.forward_id === forward_id) ?? rows[0];
   const editing = mode === "edit" && !!selected && selected.forward.forward_id === forward_id && !selected.canStop;
   const creating = mode === "new" || !selected;
@@ -76,6 +80,7 @@ export function PortPanel({ model, initial, onConnect, onClose }: Props) {
         {!target && <option value={host_id}>{t("ports.host_missing")}</option>}
         {model.targets.map((item) => <option key={item.host_id} value={item.host_id}>{targetLabel(item, locale)}</option>)}
       </select>
+      {target && <PortHostRefresh model={model} target={target} disabled={saving} />}
       <button type="button" className="icon-button" disabled={saving} aria-label={t("ports.close")} onClick={dismiss}>
         <Icon name="close" />
       </button>
@@ -86,15 +91,13 @@ export function PortPanel({ model, initial, onConnect, onClose }: Props) {
           onClick={() => setSelection({ host_id, mode: "new", forward_id: selected?.forward.forward_id })}>
           <Icon name="plus" size={15} />{t("ports.new")}
         </button>
-        {rows.map((row) => <PortSummary key={row.forward.forward_id} row={row}
+        {rows.map((row) => <PortSummary key={row.forward.forward_id} row={row} now_ms={now_ms}
           selected={!creating && selected === row}
           onClick={() => { if (!saving) setSelection({ host_id, forward_id: row.forward.forward_id }); }} />)}
         {!rows.length && <p>{t("ports.no_host_forwards")}</p>}
       </nav>
       <div className="port-inspector" ref={inspector} tabIndex={-1} key={host_id + (creating ? ":new" : ":" + selected.forward.forward_id)}>
-        {error && <InlineFeedback severity="warning" action={{
-          label: t("ports.retry_host"), on_click: () => void controller.refreshHost(target), disabled: controller.refreshing,
-        }}>{formatText(error)}</InlineFeedback>}
+        {error && <InlineFeedback severity="warning">{formatText(error)}</InlineFeedback>}
         {creating || editing ? <>
           <h2>{t(editing ? "ports.edit" : "ports.new")}</h2>
           <PortForwardEditor target={target} forward={editing ? selected.forward : undefined}
@@ -157,6 +160,7 @@ function PortDetails({ row, onChange, onEdit, onConnect, onDelete }: {
         <dd><code>{endpoint(forward.remote_host, forward.remote_port)}</code>
           <small>{portForwardProtocolLabel(forward.protocol)}</small></dd>
       </div>
+      <PortActivity row={row} />
     </dl>
     <p>{t(explanation)}</p>
     {row.paused && !canStop && <InlineFeedback severity="warning">{t("ports.connect_first")}</InlineFeedback>}

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { endpoint } from "../../features/portForwarding/portRows";
@@ -25,10 +25,13 @@ function controls(): PortControls {
   return {
     targets: [target, second], saved: [db, dns], pending: new Map(), errors: new Map(),
     save: vi.fn(), remove: vi.fn(), verify: vi.fn(), change: vi.fn(), isBusy: () => false,
+    refreshHost: vi.fn(), refreshAll: vi.fn(), refreshingHosts: new Set(),
+    listenerFor: () => ({ state: "unknown" }), lastUsedAt: () => undefined,
     controller: {
       hostErrors: new Map(), refreshing: false, lastRefreshedAt: null, runtime_forwards: [cli],
       pausedHosts: new Set(), checkedHosts: new Set(["dev", "other"]), pending: new Map(), busy: new Set(),
       statuses: new Map([db, cli].map((forward) => [forward.forward_id, { forward, state: "active", message: null }])),
+      selectedTarget: (target) => target, lastUsedAt: () => undefined,
       refreshHost: vi.fn(), refreshAll: vi.fn(), restoreAll: vi.fn(), refreshTarget: vi.fn(),
       pauseHost: vi.fn(), resumeHost: vi.fn(), selectTarget: vi.fn(), setEnabled: vi.fn(),
     },
@@ -41,13 +44,17 @@ function setup(model = controls()) {
   return { ...props, user: userEvent.setup() };
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe("Ports", () => {
   it("creates on a chosen host and preserves the selected rule across entry points", async () => {
     const { user, model, onNew, onOpen } = setup();
-    expect(screen.getByText("2 active")).toBeTruthy();
-    expect(screen.getByText("127.0.0.1:5432")).toBeTruthy();
+    expect(screen.getByText("1 enabled")).toBeTruthy();
+    expect(screen.getByTitle("Manage Database").textContent).toContain("127.0.0.1:5432");
     expect(screen.getByText("UDP")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "New forward on other.example" }));
     expect(onNew).toHaveBeenCalledWith(second);
@@ -87,16 +94,125 @@ describe("Ports", () => {
     expect(endpoint("[::1]", 80)).toBe("[::1]:80");
   });
 
-  it("keeps a host retry local even when no forwards were returned", async () => {
+  it("refreshes a failed host even when no forwards were returned and keeps other hosts independent", async () => {
     const model = controls();
     model.saved = [dns];
     model.controller.runtime_forwards = [];
     model.controller.hostErrors = new Map([["dev", "Could not check"]]);
     const { user } = setup(model);
-    await user.click(screen.getByRole("button", { name: "Retry forwarding check" }));
-    expect(model.controller.refreshHost).toHaveBeenCalledWith(target);
+    expect(screen.queryByText("Could not check")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Refresh ports on dev.example" }));
+    expect(model.refreshHost).toHaveBeenCalledExactlyOnceWith(target);
+    expect(model.refreshAll).not.toHaveBeenCalled();
     expect(model.controller.refreshAll).not.toHaveBeenCalled();
     expect(model.controller.refreshTarget).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Refresh ports on other.example" }));
+    expect(model.refreshHost).toHaveBeenLastCalledWith(second);
+    await user.click(screen.getByRole("button", { name: "Refresh port forwarding" }));
+    expect(model.refreshAll).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the other refresh action available while one host refreshes", () => {
+    const model = controls();
+    model.refreshingHosts = new Set(["dev"]);
+    setup(model);
+    expect(screen.getByRole("button", { name: "Refresh port forwarding" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Refresh ports on dev.example" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Refresh ports on other.example" })).toHaveProperty("disabled", false);
+  });
+
+  it("exposes the host warning through hover, keyboard focus and the panel without covering the host actions", () => {
+    vi.useFakeTimers();
+    const model = controls();
+    const warning = "Couldn’t list Tailscale devices.";
+    const unavailable = { ...target, unavailable: warning };
+    model.targets = [unavailable];
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 50, this.hasAttribute("data-host-header") ? 240 : 180, 30);
+    });
+    setup(model);
+    const host = screen.getByRole("button", { name: "dev.example" });
+    expect(host.getAttribute("aria-description")).toBe(warning);
+    expect(screen.queryByText(warning)).toBeNull();
+    fireEvent.pointerOver(host);
+    act(() => vi.advanceTimersByTime(250));
+    expect(within(screen.getByRole("tooltip")).getByText(warning)).toBeTruthy();
+    expect(screen.getByRole("tooltip").style.left).toBe("248px");
+    fireEvent.pointerOut(host, { relatedTarget: document.body });
+    act(() => vi.advanceTimersByTime(150));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => host.focus());
+    act(() => vi.advanceTimersByTime(400));
+    expect(host.getAttribute("aria-describedby")).toBe(screen.getByRole("tooltip").id);
+    fireEvent.keyDown(host, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    render(<PortPanel model={model} initial={{ host_id: "dev" }} onConnect={vi.fn()} onClose={vi.fn()} />);
+    const panel = within(screen.getByRole("dialog"));
+    expect(panel.getByText(warning)).toBeTruthy();
+    fireEvent.click(panel.getByRole("button", { name: "Refresh ports on dev.example" }));
+    expect(model.refreshHost).toHaveBeenCalledExactlyOnceWith(unavailable);
+  });
+
+  it("keeps a forward enabled when the remote listener disappears and comes back", () => {
+    const model = controls();
+    const checked_at_ms = Date.now();
+    model.listenerFor = () => ({ state: "not_listed", checked_at_ms });
+    model.controller.runtime_forwards = [];
+    const sidebar = () => <PortForwardingSidebar model={model} onAddHost={vi.fn()} onNew={vi.fn()} onOpen={vi.fn()} />;
+    const view = render(sidebar());
+    const row = within(screen.getByTitle("Manage Database"));
+    expect(row.getByText("Not listed on host").title).toMatch(/^Checked /);
+    expect(screen.getByRole("switch", { name: "Stop Database", checked: true })).toBeTruthy();
+    model.listenerFor = () => ({ state: "listening", checked_at_ms });
+    view.rerender(sidebar());
+    expect(row.getByText("Forwarding")).toBeTruthy();
+    expect(screen.queryByText("Not listed on host")).toBeNull();
+    expect(screen.getByRole("switch", { name: "Stop Database", checked: true })).toBeTruthy();
+    expect(model.change).not.toHaveBeenCalled();
+  });
+
+  it("keeps the full name available when a listener warning competes for space", () => {
+    const model = controls();
+    const name = "PostgreSQL reporting replica";
+    model.saved = [{ ...db, name }];
+    model.listenerFor = () => ({ state: "not_listed", checked_at_ms: Date.now() });
+    setup(model);
+    const row = screen.getByRole("button", { name: /PostgreSQL reporting replica.*Not listed on host/ });
+    expect(within(row).getByTitle(name).textContent).toBe(name);
+  });
+
+  it("shows the last local use separately from a remote check and keeps relative times current", () => {
+    vi.useFakeTimers();
+    const model = controls();
+    const used = Date.now() - 180_000;
+    model.lastUsedAt = (forward) => forward === db ? used : undefined;
+    model.listenerFor = () => ({ state: "listening", checked_at_ms: Date.now() });
+    setup(model);
+    const row = within(screen.getByTitle("Manage Database"));
+    expect(row.getByText("3m ago").getAttribute("datetime")).toBe(new Date(used).toISOString());
+    expect(within(screen.getByTitle("Manage DNS")).getByTitle("Last used · No usage recorded")).toBeTruthy();
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(row.getByText("4m ago")).toBeTruthy();
+    render(<PortPanel model={model} initial={{ host_id: "dev" }} onConnect={vi.fn()} onClose={vi.fn()} />);
+    const panel = within(screen.getByRole("dialog"));
+    expect(panel.getByText("Listening")).toBeTruthy();
+    expect(panel.getByText(/^Checked /)).toBeTruthy();
+    expect(panel.getByText(new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "medium" }).format(used))).toBeTruthy();
+  });
+
+  it("distinguishes an unknown listener from a partial TCP/UDP report and a missing listener", () => {
+    const model = controls();
+    model.saved = [{ ...db, protocol: "any" }];
+    model.controller.runtime_forwards = [];
+    const panel = () => <PortPanel model={model} initial={{ host_id: "dev" }} onConnect={vi.fn()} onClose={vi.fn()} />;
+    const view = render(panel());
+    expect(screen.getByText("Unknown")).toBeTruthy();
+    expect(screen.getByText("No usage recorded")).toBeTruthy();
+    expect(screen.queryByText("Not listed on host")).toBeNull();
+    model.listenerFor = () => ({ state: "partial", protocol: "udp", checked_at_ms: Date.now() });
+    view.rerender(panel());
+    expect(screen.getAllByText("Only UDP listed")).toHaveLength(2);
+    expect(screen.getByRole("status").textContent).toBe("Forwarding");
   });
 
   it("keeps a draft on screen when the first CLI discovery finishes late", async () => {
@@ -154,6 +270,12 @@ describe("Ports", () => {
         : new Map([[db.forward_id, { forward: db, state, message: null }]]);
       if (state === "pending") model.controller.pending = new Map([[db.forward_id, "stop"]]);
       const { user } = setup(model);
+      const toggle = screen.getByRole("switch", { name: "Stop Database", checked: true });
+      if (state === "pending") expect(toggle).toHaveProperty("disabled", true);
+      else {
+        await user.click(toggle);
+        expect(model.change).toHaveBeenCalledExactlyOnceWith(target, db, false);
+      }
       const connect = vi.fn();
       render(<PortPanel model={model} initial={{ host_id: "dev" }} onConnect={connect} onClose={vi.fn()} />);
       expect(screen.getAllByText(label)).toHaveLength(3);

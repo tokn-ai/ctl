@@ -25,6 +25,26 @@ const web: LocalPortForward = {
 };
 
 describe("Ports previews", () => {
+  it("recovers Tailscale discovery without starting the stopped rule", () => {
+    const { ports, staging } = sample("tailscale-recovery");
+    expect(ports.devices().state).toBe("error");
+    expect(ports.devices().devices[0].node_id).toBe("sample-staging");
+    expect(ports.list(staging)).toEqual([]);
+  });
+
+  it("restores a remote listener without restarting the local forward or changing its last use", () => {
+    const { ports, dev } = sample("service-stopped");
+    const before = ports.list(dev);
+    const db = before.find((item) => item.forward.local_port === 5432)!;
+    expect(db.state).toBe("active");
+    expect(db.last_used_at_ms).toBeGreaterThan(0);
+    const visible = () => ports.listeners(dev).listeners.some((item) => item.port === 5432);
+    expect(visible()).toBe(false);
+    expect(visible()).toBe(true);
+    expect(ports.list(dev)).toEqual(before);
+    expect(ports.configure(dev, db.forward, false, true).last_used_at_ms).toBe(db.last_used_at_ms);
+  });
+
   it("keeps a stopped saved rule and never adds the CLI listener to the workspace", () => {
     const { ports, dev, staging, port_forwards } = sample("overview");
     expect(port_forwards.map(({ name }) => name)).toEqual(["API server", "PostgreSQL", "Metrics"]);

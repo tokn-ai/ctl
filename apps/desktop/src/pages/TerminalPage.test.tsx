@@ -4132,10 +4132,15 @@ describe("workspace-backed terminal page", () => {
     // The daemon now lists no listeners. This is a missing record, not a request to start it again.
     api.listPortForwards.mockClear();
     fireEvent.click(sidebar.getByRole("button", { name: "Refresh port forwarding" }));
-    const retry = await sidebar.findByRole("button", { name: "Retry Reports" });
+    const missing = await sidebar.findByRole("button", { name: /Reports.*Not running/ });
+    expect(sidebar.getByRole("switch", { name: "Stop Reports", checked: true })).toBeTruthy();
     expect(api.listPortForwards).toHaveBeenCalledWith(expect.objectContaining({ host_id: "test-id" }));
     expect(api.configurePortForward).toHaveBeenCalledOnce();
-    fireEvent.click(retry);
+    fireEvent.click(missing);
+    const retryPanel = within(await screen.findByRole("dialog", { name: "Port forwarding" }));
+    fireEvent.click(await retryPanel.findByRole("button", { name: "Retry forward" }));
+    await retryPanel.findByRole("button", { name: "Stop" });
+    fireEvent.click(retryPanel.getByRole("button", { name: "Close" }));
     fireEvent.click(await sidebar.findByRole("switch", { name: "Stop Reports", checked: true }));
     await sidebar.findByRole("switch", { name: "Start Reports", checked: false });
     await waitFor(() => expect(latest()).toEqual([{ ...rule, enabled: false }]));
@@ -4149,7 +4154,36 @@ describe("workspace-backed terminal page", () => {
       [rule.forward_id, true], [rule.forward_id, true], [rule.forward_id, false],
     ]);
     expect(api.probeSshHost).not.toHaveBeenCalled();
-    expect(api.listRemoteListeners).not.toHaveBeenCalled();
+    expect(api.listRemoteListeners).toHaveBeenCalledWith(expect.objectContaining({ host_id: "test-id" }), true);
+  });
+
+  it("refreshes a failed Tailscale route before passively observing only that host", async () => {
+    const hosts = hostSnapshot();
+    hosts.document.hosts[0].connection_methods[0].tailscale_node_id = tailscaleDevice.node_id;
+    api.loadHosts.mockResolvedValue(hosts);
+    const saved = snapshot();
+    saved.document.sidebar_view = "ports";
+    saved.document.port_forwards = [{
+      host_id: "test-id", forward_id: "web", enabled: false, name: "Web",
+      bind_address: "127.0.0.1", local_port: 8080, remote_host: "localhost", remote_port: 80,
+    }];
+    api.loadWorkspace.mockResolvedValue(saved);
+    api.listTailscaleDevices.mockResolvedValueOnce({ devices: [], warnings: [], state: "error" })
+      .mockResolvedValue({ devices: [tailscaleDevice], warnings: [], state: "available" });
+    render(<TerminalPage />);
+    const sidebar = within(await screen.findByRole("complementary", { name: "Port forwarding" }));
+    const host = await sidebar.findByRole("button", { name: "test" });
+    await waitFor(() => expect(host.getAttribute("aria-description")).toMatch(/list Tailscale devices/));
+    expect(sidebar.queryByText(/list Tailscale devices/)).toBeNull();
+    api.listPortForwards.mockClear();
+    fireEvent.click(sidebar.getByRole("button", { name: "Refresh ports on test" }));
+    await waitFor(() => expect(host.hasAttribute("aria-description")).toBe(false));
+    expect(api.listTailscaleDevices).toHaveBeenCalledTimes(2);
+    expect(api.listPortForwards).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      host_id: "test-id", hostname: tailscaleDevice.addresses[0],
+    }));
+    expect(api.configurePortForward).not.toHaveBeenCalled();
+    expect(api.probeSshHost).not.toHaveBeenCalled();
   });
 
   it("restores only enabled forwards at startup and keeps a running rule if stop and delete fails", async () => {
@@ -4164,9 +4198,10 @@ describe("workspace-backed terminal page", () => {
     api.loadWorkspace.mockResolvedValue(saved);
     api.listPortForwards.mockImplementation(async (target: ConnectionTarget) =>
       target.kind === "ssh" && target.host_id === rule.host_id ? [{ forward: rule, state: "active", message: null }] : []);
+    api.listRemoteListeners.mockResolvedValue({ listeners: [{ bind_address: "127.0.0.1", port: 5432 }], warnings: [] });
     render(<TerminalPage />);
     const sidebar = within(await screen.findByRole("complementary", { name: "Port forwarding" }));
-    fireEvent.click(await sidebar.findByRole("button", { name: /Reports.*Active/ }));
+    fireEvent.click(await sidebar.findByRole("button", { name: /Reports.*Forwarding/ }));
     const panel = within(await screen.findByRole("dialog", { name: "Port forwarding" }));
     expect(panel.getByRole("heading", { name: "Reports" })).toBeTruthy();
     expect(api.configurePortForward).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ host_id: rule.host_id }), rule, true);

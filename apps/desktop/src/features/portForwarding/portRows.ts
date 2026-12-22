@@ -1,6 +1,7 @@
 import type { SshConnectionTarget, WorkspacePortForward } from "../../lib/types";
 import type { DisplayText } from "../i18n/messages";
 import type { PortControls } from "./usePortControls";
+import type { RemoteListenerObservation } from "./useRemoteListeners";
 
 export function endpoint(host: string, port: number) {
   return (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host) + ":" + port;
@@ -19,6 +20,8 @@ export interface PortRow {
   canStop: boolean;
   paused: boolean;
   unavailable: boolean;
+  last_used_at_ms?: number;
+  remote: RemoteListenerObservation;
 }
 
 const changing = { start: "starting", stop: "stopping", save: "saving", delete: "deleting" } as const;
@@ -44,6 +47,7 @@ export function portRows(model: PortControls, target: SshConnectionTarget): Port
     else state = controller.checkedHosts.has(host) ? "retry_needed" : "checking";
     return {
       forward, external, state, failure, canStop, detail: observed?.message,
+      last_used_at_ms: model.lastUsedAt(forward), remote: model.listenerFor(forward),
       paused: controller.pausedHosts.has(host), unavailable: !!target.unavailable, busy: !!operation,
     };
   }

@@ -597,6 +597,8 @@ mockIPC((command, payload) => {
       return target.kind === "local" && action.kind === "get" && action.session_id === split_view?.session_id
         ? split_view : null;
     }
+    case "list_tailscale_devices":
+      return ports.devices();
     case "list_ssh_config_hosts":
       return { hosts: structuredClone(ssh_config_hosts), warnings: [] };
     case "list_ssh_identity_files":

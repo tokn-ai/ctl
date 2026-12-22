@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { configurePortForward, listPortForwards } from "../../lib/tauri";
 import { errorMessage, localizedErrorText } from "../../lib/errors";
 import { LocalizedError, message, type DisplayText } from "../i18n/messages";
 import { sameSshEndpoint } from "../workspace/remoteRecovery";
 import { startupRoute, type StartupRoutes } from "../workspace/startupRoutes";
 import { useNotificationEnvironment } from "../notifications/NotificationContext";
+import { PortUsage, sameForward } from "./portUsage";
 import type {
   ConnectionTarget,
-  LocalPortForward,
   PortForwardStatus,
   SshConnectionTarget,
   WorkspacePortForward,
@@ -52,6 +52,8 @@ export interface PortForwardingController {
   hostErrors: ReadonlyMap<string, DisplayText>;
   refreshing: boolean;
   lastRefreshedAt: number | null;
+  lastUsedAt(forward: WorkspacePortForward): number | undefined;
+  selectedTarget(target: SshConnectionTarget): SshConnectionTarget;
   refreshAll(): Promise<void>;
   refreshHost(target: SshConnectionTarget): Promise<void>;
   selectTarget(target: SshConnectionTarget): Promise<void>;
@@ -73,12 +75,6 @@ function sameRoute(left: SshConnectionTarget, right: SshConnectionTarget) {
     left.remote_info?.remote_id === right.remote_info?.remote_id;
 }
 
-function sameForward(left: LocalPortForward, right: LocalPortForward) {
-  return left.forward_id === right.forward_id && left.bind_address === right.bind_address &&
-    left.local_port === right.local_port && left.remote_host === right.remote_host &&
-    left.remote_port === right.remote_port && (left.protocol ?? "tcp") === (right.protocol ?? "tcp");
-}
-
 export function usePortForwarding(
   ready: boolean,
   targets: readonly ConnectionTarget[],
@@ -86,8 +82,13 @@ export function usePortForwarding(
   updateForwards: UpdateForwards,
   startupRoutes?: StartupRoutes,
   currentWorkspace?: { readonly current: { port_forwards: readonly WorkspacePortForward[] } },
+  preferenceScope: string | null = null,
 ): PortForwardingController {
   const notifications = useNotificationEnvironment()?.store;
+  const usage = useMemo(() => new PortUsage(preferenceScope), [preferenceScope]);
+  useEffect(() => {
+    if (ready) usage.sync(forwards);
+  }, [ready, forwards, usage]);
   const [snapshots, setSnapshots] = useState<ReadonlyMap<string, HostSnapshot>>(new Map());
   const [pending, setPending] = useState<ReadonlyMap<string, PendingAction>>(new Map());
   const [refreshing, setRefreshing] = useState(false);
@@ -255,6 +256,7 @@ export function usePortForwarding(
           if (!saved.has(id)) runtimeIds.add(id);
           statuses.set(id, status);
         }
+        usage.observe(hostId, statuses.values());
         publish(hostId, { target, checked: true, statuses, runtimeIds });
         if (failures.length) {
           const names = failures.map(({ name }) => name).join(", ");
@@ -270,7 +272,7 @@ export function usePortForwarding(
         reportRestoreFailure(message("ports.diagnostic", { name: host, error }));
       }
     }, mode);
-  }, [currentForwards, notifications, publish, runHostOperation]);
+  }, [currentForwards, notifications, publish, runHostOperation, usage]);
 
   const checkBatch = useCallback(async (mode: CheckMode, batch: readonly SshConnectionTarget[]) => {
     const generation = ++refreshGenerationRef.current;
@@ -364,6 +366,8 @@ export function usePortForwarding(
             statuses.delete(id);
             runtimeIds.delete(id);
           }
+          // Removal replies include any activity since the previous listing.
+          usage.observe(hostId, [status]);
           publish(hostId, { checked: false, ...previous, target, statuses, runtimeIds });
           if (!runtime && currentForwards().some((item) => item.forward_id === id && item.enabled !== enabled)) {
             // Waiting and failed starts are retained by ctld. Preserve the user's
@@ -384,7 +388,7 @@ export function usePortForwarding(
         setPending(next);
       }
     },
-    [currentForwards, notifications, publish, runHostOperation, selectedTarget, updateForwards],
+    [currentForwards, notifications, publish, runHostOperation, selectedTarget, updateForwards, usage],
   );
 
   useEffect(() => {
@@ -441,6 +445,8 @@ export function usePortForwarding(
     hostErrors,
     refreshing,
     lastRefreshedAt,
+    lastUsedAt: (forward) => usage.lastUsedAt(forward) ?? statuses.get(forward.forward_id)?.last_used_at_ms,
+    selectedTarget,
     refreshAll,
     refreshHost,
     selectTarget,

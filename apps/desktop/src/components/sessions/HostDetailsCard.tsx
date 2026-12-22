@@ -99,7 +99,7 @@ export function HostDetailsCard({ host_name, suppressed, label, tone, descriptio
         return;
       }
       // Leave room for the row's connection/settings actions beside the name.
-      const row = trigger.current.closest<HTMLElement>(".host-group-header")?.getBoundingClientRect() ?? anchor;
+      const row = trigger.current.closest<HTMLElement>(".host-group-header, [data-host-header]")?.getBoundingClientRect() ?? anchor;
       const right = row.right + 8;
       const left = right + bounds.width <= width - 8 ? right : row.left - bounds.width - 8;
       const next = {

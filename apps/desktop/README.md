@@ -390,8 +390,8 @@ port 3000 to local port 13000 makes the service available at
 - Switch a saved rule on or off in the sidebar. Select it for details, retry
   or host sign-in. Stop it to edit its endpoints. **Stop and edit** takes a
   failed forward straight back to its settings after a confirmed stop.
-  **Delete** requests
-  confirmation and keeps the rule if the listener could not be stopped.
+  **Delete** requests confirmation and keeps the rule if the listener could
+  not be stopped.
 - Starting a rule requests restoration on app launch and SSH reconnect. A rule
   waiting for SSH or reporting an error can still be switched off. **Stop**
   clears the restore request. Disconnecting a host pauses its rules until it
@@ -400,6 +400,23 @@ port 3000 to local port 13000 makes the service available at
   or replaying saved rules. **Not running** means the rule was left on but
   the selected route has no listener. Retry or stop it explicitly. **Unknown**
   means the check failed.
+- Hover or focus an amber host name for the warning. Refresh beside **+**
+  checks that host, including device discovery if its route is unavailable.
+- **Enabled** counts saved rules switched on. **Forwarding** means the local
+  forward is established. A service on the other end may still be stopped.
+  For connected, supported SSH hosts with forwards, the app reads the host's
+  socket list on connection, hourly and on explicit refresh. It sends no
+  traffic to the forwarded ports. **Not listed on host** describes the last
+  snapshot. A service behind another host or an incomplete list can be
+  **Unknown**. Open details for the time of the check.
+  Automatic checks require ctld `1.4.21` and skip SSH masters that ask for
+  sharing confirmation. **Choose listener** remains available on older brokers.
+- **Last used** records a local TCP connection or incoming UDP datagram,
+  even if the destination was unavailable. A dash means no use was recorded.
+  This requires ctld `1.4.21` or later. The desktop rereads local status each
+  minute while Ports is visible. It remembers observed times for saved rules
+  across stops and app restarts. Editing an endpoint resets the time.
+  Isolated configurations keep these observations in memory only.
 - CLI listeners on this route are temporary. Stopping one removes the runtime
   entry. The desktop never adds it to the saved workspace.
 

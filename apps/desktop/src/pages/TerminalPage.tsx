@@ -495,6 +495,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     updatePortForwards,
     workspace.startupRoutes,
     workspace.viewRef,
+    workspace.preferenceScope,
   );
   const portsVisible = workspace.ready && !workspace.closing && sidebar_visible && !focus_requested && workspace.sidebar_view === "ports";
   useEffect(() => {
@@ -997,7 +998,8 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     }
   }, [workspace.replaceView, workspace.viewRef]);
 
-  const portControls = usePortControls(workspace, portForwarding, prepareHostTarget);
+  const portControls = usePortControls(workspace, portForwarding, prepareHostTarget,
+    hostConnections.isConnected, portsVisible || !!portSelection);
   workspace.closeBlockedRef.current = () =>
     !!pendingCreation.current || renaming_ref.current || restartingDaemonRef.current ||
     taskWorkspace.busy || hasPendingTabCloses() || portControls.isBusy();

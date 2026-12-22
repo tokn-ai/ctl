@@ -1,5 +1,5 @@
-import { message } from "../i18n/messages";
 // @vitest-environment jsdom
+import { message } from "../i18n/messages";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -38,6 +38,7 @@ const active: PortForwardStatus = {
   state: "active",
   message: null,
 };
+const stopped: PortForwardStatus = { ...active, state: "waiting_for_authentication" };
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -51,7 +52,8 @@ function deferred<T>() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(configurePortForward).mockResolvedValue(active);
+  vi.mocked(configurePortForward).mockImplementation(async (_target, forward, enabled) =>
+    ({ ...(enabled ? active : stopped), forward }));
   vi.mocked(listPortForwards).mockResolvedValue([active]);
 });
 afterEach(cleanup);
@@ -104,10 +106,13 @@ describe("port-forward feedback ownership", () => {
   it("notifies one failed startup restore and keeps subsequent manual checks local", async () => {
     const store = new NotificationStore();
     vi.mocked(configurePortForward).mockRejectedValue(new Error("Unsupported forwarding"));
+    vi.mocked(listPortForwards).mockResolvedValue([]);
     const { result } = renderHook(() => usePortForwarding(true, [target], [forward], vi.fn()), { wrapper: notificationWrapper(store) });
     await waitFor(() => expect(store.snapshot().entries).toHaveLength(1));
-    expect(result.current.hostErrors.get("remote")).toBe("Unsupported forwarding");
-    await act(async () => { await result.current.refreshAll(); await result.current.refreshTarget(target); });
+    expect(result.current.hostErrors.size).toBe(0);
+    expect(result.current.statuses.get(forward.forward_id)?.message).toBe("Unsupported forwarding");
+    await act(async () => { await result.current.refreshAll(); await result.current.refreshHost(target); });
+    expect(configurePortForward).toHaveBeenCalledOnce();
     expect(store.snapshot().entries).toMatchObject([{ title: message("ports.restore_failed"), occurrence_count: 1 }]);
     expect(result.current.statuses.has(forward.forward_id)).toBe(false);
   });
@@ -125,6 +130,177 @@ describe("port-forward feedback ownership", () => {
 });
 
 describe("port forwarding controller", () => {
+  it("observes one host or all hosts without changing enabled rules and restores them only on request", async () => {
+    const other = { ...target, host_id: "other", destination: "other.example" };
+    const disabled = { ...forward, host_id: "other", forward_id: "other-rule", enabled: false };
+    const update = vi.fn();
+    vi.mocked(listPortForwards).mockResolvedValue([]);
+    const { result } = renderHook(() => usePortForwarding(false, [target, other], [forward, disabled], update));
+    expect(result.current.checkedHosts.size).toBe(0);
+    await act(async () => result.current.refreshHost(target));
+    expect(listPortForwards).toHaveBeenCalledExactlyOnceWith(target);
+    expect(result.current.checkedHosts).toEqual(new Set(["remote"]));
+    expect(result.current.statuses.size).toBe(0);
+    await act(async () => result.current.refreshAll());
+    expect(result.current.checkedHosts).toEqual(new Set(["remote", "other"]));
+    expect(configurePortForward).not.toHaveBeenCalled();
+    await act(async () => result.current.restoreAll());
+    expect(configurePortForward).toHaveBeenCalledExactlyOnceWith(target, forward, true);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("selects a verified route without enabling other forwards and scopes observations to that route", async () => {
+    const verified = { ...target, remote_info: { remote_id: "same", agent_version: "1" } };
+    const { result, rerender } = renderHook(({ current }) =>
+      usePortForwarding(false, [current], [forward], vi.fn()), { initialProps: { current: target } });
+    await act(async () => result.current.selectTarget(verified));
+    await act(async () => result.current.refreshHost(target));
+    expect(configurePortForward).not.toHaveBeenCalled();
+    expect(vi.mocked(listPortForwards).mock.calls).toEqual([[verified], [verified]]);
+    expect(result.current.statuses.get("database")?.state).toBe("active");
+    rerender({ current: { ...verified, remote_info: { remote_id: "other", agent_version: "1" } } });
+    expect(result.current.checkedHosts.size).toBe(0);
+    expect(result.current.statuses.size).toBe(0);
+  });
+
+  it("keeps a failed host check distinct from a checked host with no records", async () => {
+    const { result } = renderHook(() => usePortForwarding(false, [target], [forward], vi.fn()));
+    await act(async () => result.current.refreshHost(target));
+    expect(result.current.checkedHosts.has("remote")).toBe(true);
+    vi.mocked(listPortForwards).mockRejectedValueOnce(new Error("Helper unavailable")).mockResolvedValue([]);
+    await act(async () => result.current.refreshHost(target));
+    expect(result.current.hostErrors.get("remote")).toBe("Helper unavailable");
+    expect(result.current.checkedHosts.has("remote")).toBe(false);
+    expect(result.current.statuses.size).toBe(0);
+    await act(async () => result.current.refreshHost(target));
+    expect(result.current.hostErrors.size).toBe(0);
+    expect(result.current.checkedHosts.has("remote")).toBe(true);
+    expect(result.current.statuses.size).toBe(0);
+    expect(configurePortForward).not.toHaveBeenCalled();
+  });
+
+  it("restores subsequent rules when one configure rejects and keeps row errors separate from host failures", async () => {
+    const other = { ...forward, forward_id: "other-rule", local_port: 7777, name: "API" };
+    const store = new NotificationStore();
+    vi.mocked(configurePortForward).mockRejectedValueOnce(new Error("Invalid port"));
+    vi.mocked(listPortForwards).mockResolvedValue([{ ...active, forward: other }]);
+    const { result } = renderHook(() => usePortForwarding(true, [target], [forward, other], vi.fn()),
+      { wrapper: notificationWrapper(store) });
+    await waitFor(() => expect(result.current.checkedHosts.has("remote")).toBe(true));
+    expect(vi.mocked(configurePortForward).mock.calls).toEqual([[target, forward, true], [target, other, true]]);
+    expect(result.current.statuses.get("database")).toMatchObject({ state: "error", message: "Invalid port" });
+    expect(result.current.statuses.get("other-rule")?.state).toBe("active");
+    expect(result.current.hostErrors.size).toBe(0);
+    expect(store.snapshot().entries).toHaveLength(1);
+  });
+
+  it.each(["error", "waiting_for_authentication"] as const)(
+    "keeps a just-created %s rule enabled until stop, with retry independent of saved state", async (state) => {
+      const saved = { ...forward, enabled: false };
+      vi.mocked(configurePortForward).mockResolvedValueOnce({ ...active, state, message: "Unavailable" });
+      const workspace = { current: { port_forwards: [] as WorkspacePortForward[] } };
+      const { result, rerender } = renderHook(() => usePortForwarding(false, [target], workspace.current.port_forwards,
+        (update) => { workspace.current.port_forwards = update(workspace.current.port_forwards); }, undefined, workspace));
+      await act(async () => {
+        workspace.current.port_forwards = [saved];
+        await result.current.setEnabled(target, saved, true);
+      });
+      rerender();
+      expect(workspace.current.port_forwards).toEqual([forward]);
+      expect(result.current.statuses.get("database")?.state).toBe(state);
+      await act(async () => result.current.setEnabled(target, forward, true));
+      expect(result.current.statuses.get("database")?.state).toBe("active");
+      await act(async () => result.current.setEnabled(target, forward, false));
+      expect(workspace.current.port_forwards).toEqual([saved]);
+      expect(result.current.statuses.size).toBe(0);
+    },
+  );
+
+  it.each([active, { ...active, state: "error" as const, message: "Stop failed" }, { ...stopped, message: "Still waiting" }])(
+    "refuses to forget a rule when stop returns $state with $message", async (status) => {
+      const update = vi.fn();
+      const { result } = renderHook(() => usePortForwarding(false, [target], [forward], update));
+      await act(async () => result.current.refreshAll());
+      vi.mocked(configurePortForward).mockResolvedValueOnce(status);
+      await act(async () => { await expect(result.current.setEnabled(target, forward, false)).rejects.toThrow(); });
+      expect(result.current.statuses.get("database")?.state).toBe("active");
+      expect(update).not.toHaveBeenCalled();
+      expect(result.current.pending.size).toBe(0);
+    },
+  );
+
+  it("rejects overlapping changes to the same ID and protects a replacement rule from a late stop", async () => {
+    const disabling = deferred<PortForwardStatus>();
+    vi.mocked(configurePortForward).mockReturnValueOnce(disabling.promise);
+    const update = vi.fn();
+    const { result, rerender } = renderHook(({ current }) =>
+      usePortForwarding(false, [target], [current], update), { initialProps: { current: forward } });
+    let stop!: Promise<void>;
+    act(() => { stop = result.current.setEnabled(target, forward, false); });
+    await waitFor(() => expect(configurePortForward).toHaveBeenCalledOnce());
+    expect(result.current.pending.get("database")).toBe("stop");
+    await act(async () => { await expect(result.current.setEnabled(target, forward, true)).rejects.toThrow(); });
+    expect(result.current.pending.get("database")).toBe("stop");
+    rerender({ current: { ...forward, local_port: 9876 } });
+    await act(async () => {
+      disabling.resolve(stopped);
+      await expect(stop).rejects.toThrow();
+    });
+    expect(update).not.toHaveBeenCalled();
+    expect(configurePortForward).toHaveBeenCalledOnce();
+    expect(result.current.pending.size).toBe(0);
+  });
+
+  it("rejects a queued stop when a disconnect invalidates the request before dispatch", async () => {
+    const listing = deferred<PortForwardStatus[]>();
+    vi.mocked(listPortForwards).mockReturnValueOnce(listing.promise);
+    const update = vi.fn();
+    const { result } = renderHook(() => usePortForwarding(false, [target], [forward], update));
+    let refresh!: Promise<void>;
+    act(() => { refresh = result.current.refreshHost(target); });
+    await waitFor(() => expect(listPortForwards).toHaveBeenCalledOnce());
+    await act(async () => {
+      const stop = result.current.setEnabled(target, forward, false);
+      const pausing = result.current.pauseHost("remote");
+      listing.resolve([active]);
+      await Promise.all([expect(stop).rejects.toThrow(), pausing, refresh]);
+    });
+    expect(configurePortForward).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    expect(result.current.pending.size).toBe(0);
+  });
+
+  it("does not restart a stopped listener when restoration was queued behind stop", async () => {
+    const workspace = { current: { port_forwards: [forward] } };
+    vi.mocked(listPortForwards).mockResolvedValue([]);
+    const { result } = renderHook(() => usePortForwarding(false, [target], [forward],
+      (update) => { workspace.current.port_forwards = update(workspace.current.port_forwards); }, undefined, workspace));
+    await act(async () => {
+      const stop = result.current.setEnabled(target, forward, false);
+      const restore = result.current.restoreAll();
+      await Promise.all([stop, restore]);
+    });
+    expect(configurePortForward).toHaveBeenCalledExactlyOnceWith(target, forward, false);
+    expect(workspace.current.port_forwards[0].enabled).toBe(false);
+    expect(result.current.statuses.size).toBe(0);
+  });
+
+  it("forgets the previous route and its CLI rows when a host ID returns", async () => {
+    const { result, rerender } = renderHook(({ targets }) => usePortForwarding(false, targets, [], vi.fn()),
+      { initialProps: { targets: [target] } });
+    await act(async () => result.current.refreshAll());
+    const row = result.current.runtime_forwards[0];
+    rerender({ targets: [] });
+    const next = { ...target, destination: "other.example" };
+    rerender({ targets: [next] });
+    expect(result.current.runtime_forwards).toEqual([]);
+    expect(result.current.checkedHosts.size).toBe(0);
+    await act(async () => { await expect(result.current.setEnabled(target, row, false)).rejects.toThrow(); });
+    expect(configurePortForward).not.toHaveBeenCalled();
+    await act(async () => result.current.refreshAll());
+    expect(listPortForwards).toHaveBeenLastCalledWith(next);
+  });
+
   it("discovers CLI forwards on refresh without saving or recreating them", async () => {
     const update = vi.fn();
     const { result } = renderHook(() => usePortForwarding(true, [target], [], update));
@@ -276,13 +452,14 @@ describe("port forwarding controller", () => {
     act(() => { enabling = result.current.setEnabled(target, disabled, true); });
     await waitFor(() => expect(configurePortForward).toHaveBeenCalledOnce());
     expect(result.current.busy.has(forward.forward_id)).toBe(true);
+    expect(result.current.pending.get(forward.forward_id)).toBe("start");
 
     rerender({ current_target: alternate });
     let refresh!: Promise<void>;
     act(() => { refresh = result.current.refreshTarget(alternate); });
     await act(async () => {
       oldConfigure.resolve(active);
-      await Promise.all([enabling, refresh]);
+      await Promise.all([expect(enabling).rejects.toThrow(), refresh]);
     });
 
     expect(vi.mocked(configurePortForward).mock.calls).toEqual([
@@ -310,7 +487,7 @@ describe("port forwarding controller", () => {
     });
     await waitFor(() => expect(configurePortForward).toHaveBeenCalledOnce());
     await act(async () => {
-      firstConfigure.resolve(active);
+      firstConfigure.resolve(stopped);
       await Promise.all([first, second]);
     });
     expect(vi.mocked(configurePortForward).mock.calls).toEqual([
@@ -361,9 +538,9 @@ describe("port forwarding controller", () => {
     });
 
     expect(vi.mocked(configurePortForward).mock.calls).toEqual([
-      [alternate, forward, true], [alternate, forward, true],
+      [alternate, forward, true],
     ]);
-    expect(vi.mocked(listPortForwards).mock.calls).toEqual([[alternate], [alternate]]);
+    expect(vi.mocked(listPortForwards).mock.calls).toEqual([[alternate]]);
     expect(result.current.statuses.get(forward.forward_id)).toEqual(active);
   });
 
@@ -452,8 +629,8 @@ describe("port forwarding controller", () => {
     expect(disconnected).not.toHaveBeenCalled();
 
     await act(async () => {
-      cleanup.resolve(active);
-      await Promise.all([enable, refresh, pause]);
+      cleanup.resolve(stopped);
+      await Promise.all([expect(enable).rejects.toThrow(), refresh, pause]);
     });
     expect(disconnected).toHaveBeenCalledOnce();
     expect(update).not.toHaveBeenCalled();
@@ -482,7 +659,7 @@ describe("port forwarding controller", () => {
     let repeatedPause!: Promise<void>;
     act(() => { repeatedPause = result.current.pauseHost(target.host_id!); });
     await act(async () => {
-      disabling.resolve(active);
+      disabling.resolve(stopped);
       await Promise.all([disable, repeatedPause]);
     });
     expect(configurePortForward).toHaveBeenCalledExactlyOnceWith(target, forward, false);

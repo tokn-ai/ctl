@@ -89,6 +89,15 @@ function visibleInPane(element: HTMLElement): boolean {
     element.closest<HTMLElement>(".view-pane")?.style.visibility !== "hidden";
 }
 
+function mountForMeasurement(element: HTMLElement): void {
+  element.setAttribute("aria-hidden", "true");
+  Object.assign(element.style, {
+    position: "fixed", left: "-100000px", top: "0", width: "1px", height: "1px",
+    visibility: "hidden", pointerEvents: "none", overflow: "hidden",
+  });
+  document.body.append(element);
+}
+
 function validDimensions(
   dimensions: ProposedDimensions | null,
 ): dimensions is ProposedDimensions {
@@ -512,8 +521,7 @@ export class XtermRenderer {
     this.bindActiveAdapter();
     terminal.container.hidden = false;
     this.publishLatestOutput();
-    // Cached checkpoints can paint while hidden. Refresh after showing so
-    // widths unavailable under display:none are measured with the real font.
+    // Apply any font change and repaint rows xterm skipped while hidden.
     terminal.presenter.refresh();
     this.scheduleCellMeasurement();
   }
@@ -767,18 +775,11 @@ export class XtermRenderer {
     const mount = document.createElement("div");
     mount.style.width = "100%";
     mount.style.height = "100%";
-    // xterm's DOM renderer measures glyph widths while opening and painting.
-    // Detached or display:none stages measure zero and retain an extra cell of
-    // letter spacing after activation. Keep them laid out outside cached tabs.
+    // Keep the whole terminal measurable during open and staged history replay.
     const measurement_host = document.createElement("div");
     measurement_host.className = "terminal-measurement";
-    measurement_host.setAttribute("aria-hidden", "true");
-    Object.assign(measurement_host.style, {
-      position: "fixed", left: "-100000px", top: "0", width: "1px", height: "1px",
-      visibility: "hidden", pointerEvents: "none", overflow: "hidden",
-    });
     measurement_host.append(mount);
-    document.body.append(measurement_host);
+    mountForMeasurement(measurement_host);
     const applyFontSize = () => {
       if (terminal.options.fontSize === this.font_size) return;
       // A split can still be hidden by its parent even when this adapter
@@ -858,6 +859,11 @@ export class XtermRenderer {
     Terminal.strings.promptLabel = translate(this.locale, "session.terminal_input");
     Terminal.strings.tooMuchOutput = translate(this.locale, "session.output_announcement_limit");
     terminal.open(mount);
+    // xterm 6 measures new glyphs even when a hidden tab replays a checkpoint.
+    // A zero width adds a full cell of spacing until the next visible refresh.
+    // Only the measuring element needs layout. xterm removes it on disposal.
+    const width_cache = mount.querySelector<HTMLElement>(".xterm-width-cache-measure-container");
+    if (width_cache) mountForMeasurement(width_cache);
     const activity = new ActivityReader(terminal);
     const links = installTerminalLinks(terminal, this.on_open_link, this.on_copy_text, this.on_open_file, () => this.locale);
     if (!options.background) activate();

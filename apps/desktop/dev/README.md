@@ -28,6 +28,29 @@ the bottom and append a batch with this event:
 window.dispatchEvent(new CustomEvent("ctmux-preview:append-find-output", { detail: "latest" }));
 ```
 
+### Port forwarding
+
+Open `?view=ports`. Development server starts with **API server** and **PostgreSQL**
+active. Its CLI listener forwards TCP 16379 to Redis on 6379. Stop it and refresh
+to see it disappear without changing the saved rules. **Metrics** on Staging
+server starts stopped.
+
+Create a forward on Development server with the TCP 5173 listener. Try TCP 3000
+to see a simulated conflict. UDP 3000 is free. TCP and UDP listeners on 5353
+can run separately, while **Any** needs both bindings. All endpoints, listeners
+and SSH state are simulated in memory.
+
+- `?view=ports&ports=empty` starts without saved rules or CLI listeners.
+- `?view=ports&ports=recovery` fails the first start of **PostgreSQL** and the
+  first stop of **API server**. Both succeed on retry. **Metrics** waits for
+  SSH until you connect Staging server.
+- `?view=ports&ports=offline` fails the initial Development server status check.
+  Retry to recover its running listeners.
+- `?view=ports&ports=windows` makes Staging server a Windows SSH host for
+  manual TCP forwarding.
+
+### VPN
+
 The VPN preview uses sample connections and simulated status; it never starts a container
 or saves credentials to disk. Use `?view=vpn&vpn=overview` to compare a connected profile, a shared VPN, an idle OpenVPN profile and a pending Tailscale sign-in. Add `&vpn=connected` for a saved connection or
 `&vpn=external` for a CLI connection, including when previewing another sidebar
@@ -60,6 +83,8 @@ step visible, with an **Open browser** retry. All enrollment state is in memory;
 Cancel removes the draft and never touches a real container or account.
 The Tasks variant also selects the sample web-development task and its output.
 The normal `index.html` entry and production build do not import these fixtures.
+
+### About
 
 Open **About ctmux** from the rail’s **Settings** menu or command palette.
 Under **Machines**, the local development build stays pinned on **Sync**.

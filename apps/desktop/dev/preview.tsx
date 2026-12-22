@@ -23,11 +23,12 @@ import type {
   KeybindingsDocument,
   LocalPortForward,
   OpenAttachmentRequest,
-  PortForwardStatus,
+  PortForwardProtocol,
   RenameSessionRequest,
   SavedTaskDefinition,
   SessionSummary,
   SessionView,
+  SshConnectionTarget,
   TaskDefinition,
   TaskDefinitionScope,
   TaskLogEvent,
@@ -61,6 +62,7 @@ import { previewComponentVersions, previewComponentBundles, previewReplacementSt
 import { previewRuntime, previewUpdateCatalog, sample_builds } from "./runtimeFixtures";
 import { previewCredentials, previewIdentityFiles } from "./credentialsFixtures";
 import { previewCredentialMode, previewVpnMonitor, previewVpnSummary } from "./vpnFixtures";
+import { previewPorts } from "./portFixtures";
 
 // This entry is intentionally absent from index.html and the production build.
 // The official Tauri mocks intercept every IPC call; nothing reaches a daemon,
@@ -141,7 +143,9 @@ const attachments = new Map<string, {
   uploaded_bytes: number;
   downloaded_bytes: number;
 }>();
-const forwards = new Map<string, PortForwardStatus>();
+const ports = previewPorts(
+  params.get("ports") ?? (initial_view === "ports" ? "overview" : null), workspace.document, hosts.document, sessions,
+);
 let vpn_connections: VpnConnectionsSnapshot = {
   revision: "preview-vpn-1",
   connections: [{
@@ -601,6 +605,7 @@ mockIPC((command, payload) => {
       const { target } = request<{ target: ConnectionTarget }>(payload);
       connectedHosts.add(connectionKey(target));
       pausedHosts.delete(connectionKey(target));
+      ports.connectionChanged(target, true);
       const configured = previewTargets.find((known) => sameTarget(known, target));
       return configured?.kind === "ssh" ? configured.remote_info : {
         remote_id: `sample-${target.kind === "ssh" ? target.destination : "local"}`, agent_version: "0.1.0",
@@ -615,6 +620,7 @@ mockIPC((command, payload) => {
       for (const target of targets) {
         connectedHosts.delete(connectionKey(target));
         pausedHosts.add(connectionKey(target));
+        ports.connectionChanged(target, false);
       }
       return;
     }
@@ -806,30 +812,18 @@ mockIPC((command, payload) => {
       }
       return subscription_id;
     }
-    case "list_port_forwards": {
-      const { target } = request<{ target: ConnectionTarget }>(payload);
-      const host_id = target.kind === "ssh" ? target.host_id : "local";
-      const ids = new Set(workspace.document.port_forwards?.filter((forward) => forward.host_id === host_id).map((forward) => forward.forward_id));
-      return [...forwards.values()].filter((status) => ids.has(status.forward.forward_id));
-    }
+    case "list_port_forwards":
+      return ports.list(request<{ target: SshConnectionTarget }>(payload).target);
     case "configure_port_forward": {
-      const { target, forward, enabled } = request<{ target: ConnectionTarget; forward: LocalPortForward; enabled: boolean }>(payload);
-      const connected = connectedHosts.has(connectionKey(target));
-      const status: PortForwardStatus = { forward, state: connected ? "active" : "waiting_for_authentication", message: connected ? null : "Connect this host to activate the forward." };
-      if (enabled) forwards.set(forward.forward_id, status);
-      else forwards.delete(forward.forward_id);
-      return status;
+      const { target, forward, enabled } = request<{ target: SshConnectionTarget; forward: LocalPortForward; enabled: boolean }>(payload);
+      return ports.configure(target, forward, enabled, connectedHosts.has(connectionKey(target)));
     }
     case "list_remote_listeners":
-      return {
-        listeners: [
-          ...[5432, 8080, 9090].map((port) => ({ bind_address: "127.0.0.1", port, protocol: "tcp" })),
-          { bind_address: "127.0.0.1", port: 5353, protocol: "udp" },
-        ],
-        warnings: [],
-      };
-    case "check_local_port":
-      return { port: request<{ port: number }>(payload).port, available: true, message: null };
+      return ports.listeners(request<{ target: SshConnectionTarget }>(payload).target);
+    case "check_local_port": {
+      const { port, protocol } = request<{ port: number; protocol: PortForwardProtocol }>(payload);
+      return ports.check(port, protocol);
+    }
     case "save_ssh_config_host": {
       const { alias } = request<{ alias: string }>(payload);
       if (!ssh_config_hosts.some((host) => host.destination === alias)) ssh_config_hosts.push({ destination: alias });

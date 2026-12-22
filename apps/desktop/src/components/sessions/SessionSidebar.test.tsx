@@ -2424,7 +2424,7 @@ describe("SessionSidebar", () => {
     expect(props.onConnectHost).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("uses saved host availability for Connect while retaining exact-route port availability (connectable: %s)", async (connectable) => {
+  it.each([true, false])("keeps saved port controls accessible even while SSH is unavailable (connectable: %s)", async (connectable) => {
     const user = userEvent.setup();
     const target = { ...remoteHost, ...(connectable ? { unavailable: "The preferred SSH alias is missing." } : {}) };
     const props = renderHostConnection(undefined, {
@@ -2434,7 +2434,7 @@ describe("SessionSidebar", () => {
     });
     const actions = openHostActions();
     const connect = actions.getByRole("menuitem", { name: "Connect to Build machine" });
-    expect(actions.getByRole("menuitem", { name: "Port forwarding for Build machine" })).toHaveProperty("disabled", connectable);
+    expect(actions.getByRole("menuitem", { name: "Port forwarding for Build machine" })).toHaveProperty("disabled", false);
     expect(actions.getByRole("menuitem", { name: "Add existing session" })).toHaveProperty("disabled", !connectable);
     expect(connect).toHaveProperty("disabled", !connectable);
     await user.click(connect);

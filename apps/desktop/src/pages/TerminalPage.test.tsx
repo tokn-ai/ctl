@@ -329,8 +329,8 @@ beforeEach(() => {
   api.vpnStatus.mockResolvedValue({ connections: [], supports_multiple: true });
   api.listRemoteListeners.mockResolvedValue({ listeners: [], warnings: [] });
   api.checkLocalPort.mockImplementation(async (port: number) => ({ port, available: true, message: null }));
-  api.configurePortForward.mockImplementation(async (_target: ConnectionTarget, forward: WorkspacePortForward) => ({
-    forward, state: "active", message: null,
+  api.configurePortForward.mockImplementation(async (_target: ConnectionTarget, forward: WorkspacePortForward, enabled: boolean) => ({
+    forward, state: enabled ? "active" : "waiting_for_authentication", message: null,
   }));
   api.inspectKnownSessions.mockResolvedValue([]);
   api.killSession.mockResolvedValue(undefined);
@@ -4068,7 +4068,7 @@ describe("workspace-backed terminal page", () => {
     expect(attachment.connect).not.toHaveBeenCalled();
   });
 
-  it("pins a projected host before adding a forward definition", async () => {
+  it.each(["save", "scan"])("pins a projected host only on the first forward %s", async (action) => {
     const host_id = projectedHostId("only-in-ssh-config");
     const savedWorkspace = snapshot();
     savedWorkspace.document.sessions[0].host_id = host_id;
@@ -4077,21 +4077,111 @@ describe("workspace-backed terminal page", () => {
     api.loadWorkspace.mockResolvedValue(savedWorkspace);
     render(<TerminalPage />);
     await chooseHostAction("only-in-ssh-config", "Port forwarding for only-in-ssh-config");
-    const dialog = await screen.findByRole("dialog", { name: "Port forwarding" });
-    expect(api.probeSshHost).toHaveBeenCalledOnce();
-    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Web" } });
-    fireEvent.change(within(dialog).getByLabelText("Local port"), { target: { value: "8080" } });
-    fireEvent.change(within(dialog).getByLabelText("Remote port"), { target: { value: "80" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Add stopped forward" }));
-    await waitFor(() => expect(api.updateWorkspace.mock.calls.some(([, saved]) => saved.port_forwards?.length === 1)).toBe(true));
+    const panel = within(await screen.findByRole("dialog", { name: "Port forwarding" }));
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.listRemoteListeners).not.toHaveBeenCalled();
+    if (action === "scan") {
+      api.listRemoteListeners.mockResolvedValue({ listeners: [{ bind_address: "0.0.0.0", port: 80, protocol: "tcp" }], warnings: [] });
+      fireEvent.click(panel.getByRole("button", { name: "Choose listener" }));
+      fireEvent.click(await panel.findByRole("button", { name: /0\.0\.0\.0:80.*TCP/ }));
+      expect(api.listRemoteListeners).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ host_id, remote_info: remoteInfo }));
+      expect(api.probeSshHost).toHaveBeenCalledOnce();
+    } else {
+      fireEvent.change(panel.getByLabelText("Remote port"), { target: { value: "80" } });
+    }
+    fireEvent.change(panel.getByLabelText("Name"), { target: { value: "Web" } });
+    fireEvent.change(panel.getByLabelText("Local port"), { target: { value: "8080" } });
+    fireEvent.click(panel.getByRole("button", { name: "Save stopped" }));
+    const start = await panel.findByRole("button", { name: "Start" });
     const saved = api.updateWorkspace.mock.calls.slice(-1)[0]![1] as WorkspaceDocument;
     expect(saved.host_identities).toContainEqual({ host_id, remote_info: remoteInfo });
-    expect(saved.port_forwards).toContainEqual(expect.objectContaining({ host_id, enabled: false }));
+    expect(saved.port_forwards).toMatchObject([{ host_id, name: "Web", local_port: 8080, remote_port: 80, enabled: false }]);
     expect(api.updateHosts).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
-    await waitFor(() => expect(api.configurePortForward).toHaveBeenCalledWith(
-      expect.objectContaining({ host_id, remote_info: remoteInfo }), expect.anything(), true,
-    ));
+    expect(api.configurePortForward).not.toHaveBeenCalled();
+    fireEvent.click(start);
+    await panel.findByRole("button", { name: "Stop" });
+    expect(api.configurePortForward).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ host_id, remote_info: remoteInfo }), saved.port_forwards![0], true,
+    );
+    expect(api.probeSshHost).toHaveBeenCalledOnce();
+  });
+
+  it("saves and starts a forward, observes a missing listener passively, then retries, stops and deletes it", async () => {
+    render(<TerminalPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Ports" }));
+    const sidebar = within(await screen.findByRole("complementary", { name: "Port forwarding" }));
+    fireEvent.click(await sidebar.findByText("New forward"));
+    const panel = within(await screen.findByRole("dialog", { name: "Port forwarding" }));
+    expect(panel.getByRole("combobox", { name: "SSH host" })).toHaveProperty("value", "test-id");
+    fireEvent.change(panel.getByLabelText("Remote port"), { target: { value: "5432" } });
+    fireEvent.change(panel.getByLabelText("Local port"), { target: { value: "15432" } });
+    fireEvent.change(panel.getByLabelText("Name"), { target: { value: "Reports" } });
+    fireEvent.click(panel.getByRole("button", { name: "Save and start" }));
+    await panel.findByRole("button", { name: "Stop" });
+    const latest = () => (api.updateWorkspace.mock.calls.slice(-1)[0]?.[1] as WorkspaceDocument)?.port_forwards;
+    await waitFor(() => expect(latest()).toMatchObject([{
+      name: "Reports", host_id: "test-id", local_port: 15432, remote_port: 5432, protocol: "tcp", enabled: true,
+    }]));
+    const rule = latest()![0];
+    expect(api.configurePortForward).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ host_id: "test-id" }), { ...rule, enabled: false }, true,
+    );
+    fireEvent.click(panel.getByRole("button", { name: "Close" }));
+    expect(await sidebar.findByRole("switch", { name: "Stop Reports", checked: true })).toBeTruthy();
+
+    // The daemon now lists no listeners. This is a missing record, not a request to start it again.
+    api.listPortForwards.mockClear();
+    fireEvent.click(sidebar.getByRole("button", { name: "Refresh port forwarding" }));
+    const retry = await sidebar.findByRole("button", { name: "Retry Reports" });
+    expect(api.listPortForwards).toHaveBeenCalledWith(expect.objectContaining({ host_id: "test-id" }));
+    expect(api.configurePortForward).toHaveBeenCalledOnce();
+    fireEvent.click(retry);
+    fireEvent.click(await sidebar.findByRole("switch", { name: "Stop Reports", checked: true }));
+    await sidebar.findByRole("switch", { name: "Start Reports", checked: false });
+    await waitFor(() => expect(latest()).toEqual([{ ...rule, enabled: false }]));
+    fireEvent.click(sidebar.getByRole("button", { name: /Reports.*Stopped/ }));
+    const details = within(await screen.findByRole("dialog", { name: "Port forwarding" }));
+    fireEvent.click(details.getByRole("button", { name: "Delete Reports" }));
+    fireEvent.click(details.getByRole("button", { name: "Delete" }));
+    await details.findByRole("heading", { name: "New forward" });
+    expect(latest()).toEqual([]);
+    expect(api.configurePortForward.mock.calls.map(([, item, enabled]) => [item.forward_id, enabled])).toEqual([
+      [rule.forward_id, true], [rule.forward_id, true], [rule.forward_id, false],
+    ]);
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.listRemoteListeners).not.toHaveBeenCalled();
+  });
+
+  it("restores only enabled forwards at startup and keeps a running rule if stop and delete fails", async () => {
+    const saved = snapshot();
+    const rule: WorkspacePortForward = {
+      host_id: "test-id", forward_id: "reports", name: "Reports", enabled: true,
+      bind_address: "127.0.0.1", local_port: 15432, remote_host: "localhost", remote_port: 5432,
+    };
+    const other = { ...rule, enabled: false, forward_id: "web", name: "Web", local_port: 8080, remote_port: 80 };
+    saved.document.port_forwards = [rule, other];
+    saved.document.sidebar_view = "ports";
+    api.loadWorkspace.mockResolvedValue(saved);
+    api.listPortForwards.mockImplementation(async (target: ConnectionTarget) =>
+      target.kind === "ssh" && target.host_id === rule.host_id ? [{ forward: rule, state: "active", message: null }] : []);
+    render(<TerminalPage />);
+    const sidebar = within(await screen.findByRole("complementary", { name: "Port forwarding" }));
+    fireEvent.click(await sidebar.findByRole("button", { name: /Reports.*Active/ }));
+    const panel = within(await screen.findByRole("dialog", { name: "Port forwarding" }));
+    expect(panel.getByRole("heading", { name: "Reports" })).toBeTruthy();
+    expect(api.configurePortForward).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ host_id: rule.host_id }), rule, true);
+    api.configurePortForward.mockRejectedValueOnce(new Error("Listener still in use"));
+    fireEvent.click(panel.getByRole("button", { name: "Delete Reports" }));
+    fireEvent.click(panel.getByRole("button", { name: "Stop and delete" }));
+    expect(await panel.findByText("Listener still in use")).toBeTruthy();
+    expect(panel.getByRole("heading", { name: "Reports" })).toBeTruthy();
+    expect(api.updateWorkspace.mock.calls.every(([, doc]) => doc.port_forwards?.length === 2)).toBe(true);
+    fireEvent.click(await panel.findByRole("button", { name: "Stop and delete" }));
+    await panel.findByRole("heading", { name: "Web" });
+    expect(api.updateWorkspace.mock.calls.slice(-1)[0]?.[1].port_forwards).toEqual([other]);
+    expect(api.configurePortForward.mock.calls.map(([, item, enabled]) => [item.forward_id, enabled])).toEqual([
+      [rule.forward_id, true], [rule.forward_id, false], [rule.forward_id, false],
+    ]);
   });
 
   it("answers first-use SSH credentials and resumes the requested new shell", async () => {
@@ -5471,7 +5561,7 @@ describe("workspace-backed terminal page", () => {
     fireEvent.click(sidebarAction("Refresh sessions"));
     fireEvent.click(screen.getByRole("button", { name: "~/work — remembered" }));
     fireEvent.click(screen.getByRole("button", { name: "Ports" }));
-    await screen.findByText("Host disconnected. Connect this host to resume forwarding.");
+    await screen.findByRole("button", { name: /Web.*Waiting for SSH/ });
     expect(api.inspectKnownSessions).not.toHaveBeenCalled();
     expect(attachment.connect).not.toHaveBeenCalled();
     expect(attachment.reconnect).not.toHaveBeenCalled();

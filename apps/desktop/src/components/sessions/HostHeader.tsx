@@ -110,7 +110,7 @@ export function HostHeader({
     });
     if (on_forward) items.push({
       icon: "ports", title: t("shell.port_forwarding"), label: t("sidebar.forwards_for", { host: label }),
-      disabled: unavailable, run: () => on_forward(target),
+      run: () => on_forward(target),
     });
     if (on_settings) items.push({
       icon: "settings", title: t("host_settings.title"), label: t("sidebar.settings_for", { host: label }),

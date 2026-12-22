@@ -15,6 +15,8 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
     about::runtime::fetch_about_runtime_target,
     about::runtime::sync_about_runtime,
     browser::open_external_url,
+    browser::local_html::open_local_html,
+    browser::ssh_html::open_ssh_html,
     files::file_request,
     files::file_document,
     files::cancel_file_request,

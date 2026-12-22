@@ -100,6 +100,25 @@ impl FileRequests {
       .ok_or_else(closed)
   }
 
+  /// A window owns the complete operation, including all ranges of a large file.
+  pub(crate) async fn run<T>(
+    &self,
+    owner: &str,
+    document_id: &str,
+    request_id: &str,
+    work: impl Future<Output = CommandResult<T>>,
+  ) -> CommandResult<T> {
+    let (_guard, mut cancelled) = self.register(owner, document_id, request_id)?;
+    if *cancelled.borrow() {
+      return Err(closed());
+    }
+    tokio::select! {
+      biased;
+      _ = cancelled.changed() => Err(closed()),
+      result = work => if *cancelled.borrow() { Err(closed()) } else { result },
+    }
+  }
+
   fn cancel(&self, owner: &str, document_id: &str, request_id: &str) {
     if validate_id(request_id).is_err() {
       return;
@@ -182,18 +201,20 @@ pub async fn file_request(
   state: State<'_, FileRequests>,
   request: FileRequest,
 ) -> CommandResult<Response> {
-  let (_guard, mut cancelled) =
-    state.register(window.label(), &request.document_id, &request.request_id)?;
-  if *cancelled.borrow() {
-    return Err(closed());
-  }
-  tokio::select! {
-    biased;
-    _ = cancelled.changed() => Err(closed()),
-    result = tokio::time::timeout(REQUEST_TIMEOUT, execute(request.target, request.operation)) => {
-      result.map_err(|_| CommandErrorDto::new("file_request_timeout", "The file request timed out."))?
-    },
-  }
+  state
+    .run(
+      window.label(),
+      &request.document_id,
+      &request.request_id,
+      async {
+        tokio::time::timeout(REQUEST_TIMEOUT, execute(request.target, request.operation))
+          .await
+          .map_err(|_| {
+            CommandErrorDto::new("file_request_timeout", "The file request timed out.")
+          })?
+      },
+    )
+    .await
 }
 
 #[tauri::command]
@@ -205,7 +226,10 @@ pub fn cancel_file_request(
   state.cancel(window.label(), &request.document_id, &request.request_id);
 }
 
-async fn execute(target: ConnectionTargetDto, operation: Request) -> CommandResult<Response> {
+pub(crate) async fn execute(
+  target: ConnectionTargetDto,
+  operation: Request,
+) -> CommandResult<Response> {
   if target.is_local() {
     return ctl_files::execute(operation)
       .await
@@ -249,6 +273,23 @@ mod tests {
 
   fn id() -> String {
     uuid::Uuid::new_v4().to_string()
+  }
+
+  #[tokio::test]
+  async fn closing_a_preview_cancels_pending_work_and_releases_its_registration() {
+    let state = FileRequests::default();
+    state.page_started("preview");
+    let document = state.document("preview").unwrap();
+    let request = id();
+    let work = state.run("preview", &document, &request, async {
+      state.cancel("preview", &document, &request);
+      std::future::pending::<CommandResult<()>>().await
+    });
+    assert_eq!(work.await.unwrap_err().code, "file_request_cancelled");
+    state
+      .run("preview", &document, &request, async { Ok(()) })
+      .await
+      .unwrap();
   }
 
   #[tokio::test]

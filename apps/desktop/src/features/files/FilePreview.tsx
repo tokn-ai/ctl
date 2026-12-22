@@ -1,16 +1,18 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
 import { Icon } from "../../components/ui/Icon";
 import { localizedErrorText } from "../../lib/errors";
 import { useLocale } from "../i18n/LocaleContext";
-import type { DisplayText } from "../i18n/messages";
+import { message, type DisplayText } from "../i18n/messages";
 import { validWebUrl } from "../../lib/links";
-import { closePreviewWindow, loadPreviewWindow, openExternalUrl, openPreviewWindow } from "../../lib/tauri";
+import { closePreviewWindow, loadPreviewWindow, openExternalUrl, openLocalHtml, openPreviewWindow, openSshHtml } from "../../lib/tauri";
 import type { FilePreviewRequest, PreviewSnapshot } from "../../lib/types";
 import { targetLabel } from "../targets/targets";
 import { useWindowTitle } from "../window/useWindowTitle";
-import { parseFileLink } from "./fileLinks";
+import { decodeMarkdownAnchor, isHtmlFile, isHtmlPage, parseFileLink } from "./fileLinks";
+import { MarkdownPreview } from "./MarkdownPreview";
+import { SourcePreview } from "./PreviewCode";
+import { previewLanguage } from "./previewLanguage";
 import { loadFilePreview } from "./previewModel";
 import "./filePreview.css";
 
@@ -23,7 +25,7 @@ interface PreviewState {
 }
 
 interface PreviewActions {
-  open(request: FilePreviewRequest): void;
+  open(request: FilePreviewRequest): Promise<void>;
   focused: boolean;
 }
 
@@ -37,18 +39,21 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
   const pending = useRef<AbortController | null>(null);
   const generation = useRef(0);
   const previous_focus = useRef<HTMLElement | null>(null);
-  const open = useCallback((request: FilePreviewRequest) => {
+  const open = useCallback(async (request: FilePreviewRequest) => {
+    // Hand the path to the browser before reading content or changing a preview.
+    if (request.target.kind === "local" && isHtmlPage(request)) return openLocalHtml(request);
     pending.current?.abort();
     if (document.activeElement instanceof HTMLElement && !document.activeElement.closest(".file-preview")) previous_focus.current = document.activeElement;
     const controller = new AbortController();
     pending.current = controller;
     const id = ++generation.current;
     setState({ id, request, snapshot: null, error: null, truncated: false });
-    void loadFilePreview(request, controller.signal).then((loaded) => {
+    try {
+      const loaded = await loadFilePreview(request, controller.signal);
       if (!controller.signal.aborted) setState((current) => current?.id === id ? { ...current, ...loaded } : current);
-    }, (failure) => {
+    } catch (failure) {
       if (!controller.signal.aborted) setState((current) => current?.id === id ? { ...current, error: localizedErrorText(failure) } : current);
-    });
+    }
   }, []);
   const close = useCallback(() => {
     pending.current?.abort();
@@ -82,17 +87,6 @@ export function PreviewWindowPage() {
   const [attempt, setAttempt] = useState(0);
   useWindowTitle(snapshot ? t("files.host_title", { filename: snapshot.title, host: snapshot.target.kind === "local" ? t("files.local_host") : targetLabel(snapshot.target) }) : t("files.preview_title"));
   useEffect(() => {
-    const closeShortcut = (event: KeyboardEvent) => {
-      const primary = /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? event.metaKey : event.ctrlKey;
-      if (!primary || event.shiftKey || event.altKey || event.code !== "KeyW" && event.key.toLowerCase() !== "w") return;
-      event.preventDefault();
-      event.stopPropagation();
-      void closePreviewWindow().catch((failure) => setError(localizedErrorText(failure)));
-    };
-    window.addEventListener("keydown", closeShortcut, true);
-    return () => window.removeEventListener("keydown", closeShortcut, true);
-  }, []);
-  useEffect(() => {
     let disposed = false;
     setError(null);
     void loadPreviewWindow().then((value) => { if (!disposed) setSnapshot(value); },
@@ -112,7 +106,7 @@ interface PanelProps {
   on_close?(): void;
   on_retry(): void;
   on_promote?(snapshot: PreviewSnapshot): Promise<void>;
-  on_open_file?(request: FilePreviewRequest): void;
+  on_open_file?(request: FilePreviewRequest): Promise<void>;
   on_focus?(focused: boolean): void;
 }
 
@@ -121,18 +115,43 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   const previews = useFilePreview();
   const panel = useRef<HTMLElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  const selected_line = useRef<HTMLElement>(null);
   const restored_image = useRef<PreviewSnapshot | null>(null);
-  const [source, setSource] = useState(false);
+  const [mode, setMode] = useState<"text" | "markdown" | null>(null);
+  const [jump, setJump] = useState<{ anchor: string } | null>(null);
+  const [heading_line, setHeadingLine] = useState<number | null>(null);
   const [promoting, setPromoting] = useState(false);
+  const [opening_browser, setOpeningBrowser] = useState(false);
+  const browser_request = useRef<AbortController | null>(null);
+  const browser_notice_id = useId();
   const [action_error, setActionError] = useState<DisplayText | null>(null);
+  const link_generation = useRef(0);
   const [image_failed, setImageFailed] = useState(false);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const target = snapshot?.target ?? request?.target;
   const path = snapshot?.path ?? request?.path ?? "";
   const title = snapshot?.title ?? (path.split(/[/\\]/).pop() || t("files.preview_title"));
-  const location = snapshot?.line ? `:${snapshot.line}${snapshot.column ? `:${snapshot.column}` : ""}` : "";
+  const language = previewLanguage(title);
+  const ssh_html_target = !error && snapshot?.kind === "text" && snapshot.target.kind === "ssh"
+    && isHtmlFile(snapshot.title) && isHtmlFile(snapshot.path) ? snapshot.target : null;
+  const markdown = snapshot?.kind === "markdown" || snapshot?.kind === "text" && language === "markdown";
+  const rendered = (mode ?? snapshot?.kind) === "markdown";
+  const anchor = jump?.anchor ?? request?.anchor;
+  const line = anchor ? heading_line : snapshot?.line;
+  const location = anchor ? `#${anchor}` : snapshot?.line ? `:${snapshot.line}${snapshot.column ? `:${snapshot.column}` : ""}` : "";
+  useEffect(() => {
+    if (!dedicated) return;
+    const closeShortcut = (event: KeyboardEvent) => {
+      const primary = /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? event.metaKey : event.ctrlKey;
+      if (!primary || event.shiftKey || event.altKey || event.code !== "KeyW" && event.key.toLowerCase() !== "w") return;
+      event.preventDefault();
+      event.stopPropagation();
+      browser_request.current?.abort();
+      void closePreviewWindow().catch((failure) => setActionError(localizedErrorText(failure)));
+    };
+    window.addEventListener("keydown", closeShortcut, true);
+    return () => window.removeEventListener("keydown", closeShortcut, true);
+  }, [dedicated]);
   useLayoutEffect(() => {
     const content = scroll.current;
     if (dedicated || !content) return;
@@ -158,43 +177,98 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
       document.removeEventListener("keydown", interrupt, true);
     };
   }, [dedicated]);
-  useEffect(() => {
-    setSource(false);
+  useLayoutEffect(() => {
+    link_generation.current++;
+    setMode(null);
+    setJump(null);
+    setOpeningBrowser(false);
     setActionError(null);
     setImageFailed(false);
+    return () => {
+      browser_request.current?.abort();
+      browser_request.current = null;
+    };
+  }, [snapshot]);
+  useLayoutEffect(() => {
     const container = scroll.current;
-    if (container && snapshot) {
-      container.scrollTop = dedicated ? snapshot.scroll_top
-        : snapshot.scroll_top || Math.max(0, (selected_line.current?.offsetTop ?? 0) - container.offsetTop - 48);
+    if (!container || !snapshot) return;
+    if (dedicated && !mode && !jump) {
+      container.scrollTop = snapshot.scroll_top;
+      return;
     }
-  }, [snapshot, dedicated]);
-  const openLink = (href: string) => {
+    const selected = container.querySelector<HTMLElement>(".file-preview-target");
+    if (rendered && anchor) {
+      // Carry the resolved line through Source and window promotion. The
+      // native snapshot need not know about Markdown fragment syntax.
+      setHeadingLine(Number(selected?.dataset.sourceLine) || null);
+      if (!selected) setActionError(message("files.heading_missing", { anchor }));
+    }
+    if (selected) {
+      const top = selected.getBoundingClientRect().top - container.getBoundingClientRect().top;
+      container.scrollTop = Math.max(0, container.scrollTop + top - 48);
+    }
+  }, [snapshot, dedicated, mode, jump, anchor, rendered]);
+  const openFile = on_open_file ?? previews?.open;
+  const openLink = useCallback(async (href: string) => {
+    const generation = ++link_generation.current;
+    setActionError(null);
     if (href.startsWith("#")) {
-      try { scroll.current?.querySelector(`[id="${CSS.escape(decodeURIComponent(href.slice(1)))}"]`)?.scrollIntoView(); } catch { /* Invalid fragment. */ }
+      // GFM footnote IDs are already URL-encoded, just like their links.
+      const fragment = href.slice(1);
+      const footnote = Array.from(scroll.current?.querySelectorAll("[id]") ?? []).find((node) => node.id === fragment);
+      if (footnote) {
+        footnote.scrollIntoView();
+        return;
+      }
+      const anchor = decodeMarkdownAnchor(fragment);
+      if (anchor) setJump({ anchor });
       return;
     }
-    if (validWebUrl(href)) {
-      void openExternalUrl(href).catch((failure) => setActionError(localizedErrorText(failure)));
-      return;
+    try {
+      if (validWebUrl(href)) {
+        await openExternalUrl(href);
+        return;
+      }
+      const file = parseFileLink(href, "markdown");
+      if (!file || !snapshot) return;
+      const separator = snapshot.path.includes("\\") ? "\\" : "/";
+      const parent = snapshot.path.slice(0, snapshot.path.lastIndexOf(separator));
+      const cwd = parent.endsWith(":") ? parent + separator : parent || separator;
+      await openFile?.({ ...file, cwd, target: snapshot.target });
+    } catch (failure) {
+      if (generation === link_generation.current) setActionError(localizedErrorText(failure));
     }
-    const file = parseFileLink(href);
-    if (!file || !snapshot) return;
-    const separator = snapshot.path.includes("\\") ? "\\" : "/";
-    const cwd = snapshot.path.slice(0, snapshot.path.lastIndexOf(separator)) || separator;
-    (on_open_file ?? previews?.open)?.({ ...file, cwd, target: snapshot.target });
+  }, [openFile, snapshot]);
+  const openInBrowser = async () => {
+    if (!ssh_html_target || !snapshot || browser_request.current || promoting) return;
+    const controller = new AbortController();
+    browser_request.current = controller;
+    const abort = () => controller.abort();
+    window.addEventListener("pagehide", abort, { signal: controller.signal });
+    setOpeningBrowser(true);
+    setActionError(null);
+    try {
+      await openSshHtml(ssh_html_target, snapshot, controller.signal);
+    } catch (failure) {
+      if (!controller.signal.aborted) setActionError(localizedErrorText(failure));
+    } finally {
+      window.removeEventListener("pagehide", abort);
+      if (browser_request.current === controller) {
+        browser_request.current = null;
+        setOpeningBrowser(false);
+      }
+    }
   };
   const promote = async () => {
-    if (!snapshot || !on_promote || promoting) return;
+    if (!snapshot || !on_promote || promoting || opening_browser) return;
     setPromoting(true);
     setActionError(null);
     try {
-      await on_promote({ ...snapshot, kind: source ? "text" : snapshot.kind, scroll_top: scroll.current?.scrollTop ?? 0 });
+      await on_promote({ ...snapshot, line: line ?? null, column: anchor ? null : snapshot.column,
+        kind: mode ?? snapshot.kind, scroll_top: scroll.current?.scrollTop ?? 0 });
     } catch (failure) { setActionError(localizedErrorText(failure)); }
     finally { setPromoting(false); }
   };
-  const text = snapshot?.content ?? "";
-  const line_start = snapshot?.line ? nthLineOffset(text, snapshot.line) : -1;
-  const line_end = line_start < 0 ? -1 : text.indexOf("\n", line_start);
   return <section ref={panel} role={dedicated ? "region" : "dialog"} aria-modal={dedicated ? undefined : false} data-local-shortcuts
     aria-label={t("files.preview_title")} className={`file-preview ${dedicated ? "file-preview-dedicated" : "file-preview-floating"}`}
     style={position && !dedicated ? { left: position.left, top: position.top, right: "auto" } : undefined}
@@ -214,10 +288,16 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
         top: Math.max(0, Math.min(window.innerHeight - 48, drag.current.top + event.clientY - drag.current.y)) });
     }} onPointerUp={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}>
       <div className="file-preview-heading"><strong>{title}{location}</strong><span title={path}>{target && (target.kind === "local" ? t("files.local_host") : targetLabel(target))}{path && ` · ${path}`}</span></div>
-      {snapshot?.kind === "markdown" && <button type="button" aria-pressed={source} onClick={() => setSource((value) => !value)}>{source ? t("files.rendered") : t("files.source")}</button>}
-      {on_promote && <button type="button" disabled={!snapshot || promoting} onClick={() => void promote()} title={t("files.open_window_tooltip")}><Icon name="monitor" />{promoting ? t("files.opening") : t("files.open_window")}</button>}
+      {markdown && <button type="button" aria-pressed={!rendered} onClick={() => setMode(rendered ? "text" : "markdown")}>{rendered ? t("files.source") : t("files.rendered")}</button>}
+      {on_promote && <button type="button" disabled={!snapshot || promoting || opening_browser} onClick={() => void promote()} title={t("files.open_window_tooltip")}><Icon name="monitor" />{promoting ? t("files.opening") : t("files.open_window")}</button>}
       {on_close && <button type="button" disabled={promoting} onClick={on_close} aria-label={t("files.close")}><Icon name="close" /></button>}
     </header>
+    {ssh_html_target && <div className="file-preview-browser">
+      <span id={browser_notice_id}>{t("files.ssh_html_notice")}{snapshot?.truncated && <> {t("files.ssh_html_full_file")}</>}</span>
+      <button type="button" aria-describedby={browser_notice_id} disabled={opening_browser || promoting} onClick={() => void openInBrowser()}>
+        {opening_browser ? t("files.opening") : t("files.open_in_browser")}
+      </button>
+    </div>}
     {(action_error || truncated || snapshot?.truncated) && <div className="file-preview-notice" role={action_error ? "alert" : "status"}>{action_error ? formatText(action_error) : t("files.truncated")}</div>}
     <div className="file-preview-content" ref={scroll} tabIndex={0}>
       {error ? <div className="file-preview-message" role="alert"><strong>{t("files.failed")}</strong><p>{formatText(error)}</p><button type="button" onClick={on_retry}>{t("files.retry")}</button></div>
@@ -230,27 +310,9 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
             if (scroll.current) scroll.current.scrollTop = snapshot.scroll_top;
           }
         }} /></div>
-        : snapshot.kind === "markdown" && !source ? <article className="file-preview-markdown"><ReactMarkdown skipHtml
-          urlTransform={(url) => url.startsWith("#") || validWebUrl(url) || parseFileLink(url) ? url : ""}
-          components={{ a: ({ href, children }) => {
-            const local_file = !!href && !href.startsWith("#") && !validWebUrl(href);
-            return <a href={local_file ? "#" : href || undefined}
-              onClick={(event) => { event.preventDefault(); if (href) openLink(href); }}
-              onAuxClick={(event) => { if (local_file) event.preventDefault(); }}>{children}</a>;
-          },
-            img: ({ alt }) => <span className="file-preview-image-label">{t("files.image_label", { alt: alt ?? "" })}</span> }}>{snapshot.content}</ReactMarkdown></article>
-        : <pre className="file-preview-code"><code>{line_start < 0 ? text : <>{text.slice(0, line_start)}<mark ref={selected_line}>{text.slice(line_start, line_end < 0 ? text.length : line_end) || " "}</mark>{line_end < 0 ? "" : text.slice(line_end)}</>}</code></pre>}
+        : rendered ? <MarkdownPreview text={snapshot.content} line={snapshot.line} anchor={anchor} on_link={openLink} />
+        : <SourcePreview text={snapshot.content} language={language} line={line} />}
       {snapshot && snapshot.kind !== "image" && !snapshot.content && <p className="file-preview-empty">{t("files.empty")}</p>}
     </div>
   </section>;
-}
-
-function nthLineOffset(text: string, line: number): number {
-  let offset = 0;
-  for (let current = 1; current < line; current += 1) {
-    const next = text.indexOf("\n", offset);
-    if (next < 0) return -1;
-    offset = next + 1;
-  }
-  return offset;
 }

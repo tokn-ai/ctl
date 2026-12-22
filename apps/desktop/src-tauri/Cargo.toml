@@ -28,7 +28,12 @@ ctl-client.workspace = true
 ctl-files.workspace = true
 ctl-ipc.workspace = true
 dirs.workspace = true
+futures-util = { version = "0.3.34", default-features = false }
 glob.workspace = true
+http-body-util = "0.1.5"
+hyper = { version = "1.12.0", features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+percent-encoding = "2.3.2"
 process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "process-session", "job-object", "creation-flags", "kill-on-drop"] }
 tempfile = "3.27.0"
 avt.workspace = true
@@ -55,6 +60,12 @@ tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+gio = "0.18"
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+webbrowser = "1.2.7"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Win32_System_Threading"] }

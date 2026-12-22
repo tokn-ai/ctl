@@ -906,6 +906,10 @@ export interface FileLink {
   path: string;
   line: number | null;
   column: number | null;
+  /** A Markdown heading fragment, decoded separately from the file path. */
+  anchor?: string;
+  /** A file URL naming a host can be inspected, but must never launch a local page. */
+  source_only?: true;
 }
 
 export interface FilePreviewRequest extends FileLink {

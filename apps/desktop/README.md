@@ -724,18 +724,61 @@ platform/recovery operations, outside the configurable app command registry.
 ## Visual preview
 
 Cmd-click on macOS or Ctrl-click elsewhere opens terminal file paths in a
-floating, draggable, resizable preview. Paths may include `:line:column`, and
-OSC 8 `file://` links use the same gesture. Files are checked on the originating
-pane's host, with relative paths resolved against that pane's raw shell-reported
-working directory. You can click either part of a wrapped path. For example,
+floating, draggable, resizable preview. Both `src/main.rs#L10` and
+`src/main.rs:10` jump to line 10. Append a column as in `src/main.rs:10:4`
+or `src/main.rs#L10:4`. OSC 8 `file://` links use the same gesture.
+Markdown links such as `docs/engine.md#one-game-and-several-ui-clients`
+jump to the matching heading. Within a document, `#setup` jumps to the first
+**Setup** heading and `#setup-1` to the second. Choose **Source** to see the
+heading's line. If the heading is missing, the document stays open with a notice.
+The preview checks files on the originating pane's host and resolves relative
+paths against the working directory reported by that pane's shell.
+You can click either part of a wrapped path. For example,
 when a tool prints `src/terminal/` and an indented `main.rs:12` on the next
 line, both fragments open `src/terminal/main.rs` at line 12. Recovery from
 printed line breaks is best effort. Missing, unreadable, and unsupported files
 show an inline error. Web links continue opening in the system browser.
 
-Previews support UTF-8 text/code, rendered Markdown with a source toggle, and
-raster images. Text is limited to the first 1 MiB with a visible notice; images
-must fit within 4 MiB. Markdown never executes embedded HTML or fetches images.
+Local `.html` and `.htm` links in terminals and Markdown open directly in the
+default browser. Only open pages you trust. The browser can run JavaScript
+and load resources relative to the resolved file. To inspect the source in
+ctmux, use a line link such as `index.html#L1` or `index.html:10`. File URLs
+naming another host also open as source.
+
+SSH HTML opens as source first. In either preview window, choose **Open in
+browser** to run a trusted page in your default browser. ctmux checks that
+the visible source still matches the remote file. The browser opens the full
+page, even when the source preview shows only the first 1 MiB. Neither ctmux
+window renders the page or runs its scripts.
+
+ctmux reads the page in chunks of up to 4 MiB. Closing or replacing the
+source preview cancels a pending transfer. If opening fails, the source stays
+visible with the reason so you can retry. Open pages share a 256 MiB memory
+budget for HTML snapshots. Reloading the browser tab uses the same snapshot.
+
+The first SSH browser preview opens one temporary loopback port. All active
+previews in that ctmux instance share it. Each launch has its own random URL
+path and expires after 10 minutes or 128 requests. Closing a browser tab does
+not expire its URL. The port closes when the last preview expires. Reopen
+the page from ctmux to get a fresh URL.
+
+Relative scripts, styles, fonts, images and media stream on demand from the page's
+directory and its subdirectories through the read-only SSH file service.
+Hidden paths, symlinked assets and paths outside the directory are excluded.
+Pages at the filesystem root or under a hidden directory have no relative
+assets. Pages that need external resources, browser storage, workers or
+network requests may not work.
+
+Source previews show line numbers beside the code. The numbers stay visible
+when scrolling horizontally and stay out of copied text. Previews highlight
+source code by filename and Markdown code fences by language.
+Unknown languages and very large or densely tokenized files stay readable as
+plain text. Markdown opens rendered, including tables and task lists. A line
+link highlights the corresponding block. Choose **Source** to see the exact
+line and **Rendered** to switch back. Markdown never executes embedded HTML
+or fetches images. UTF-8 text is limited to the first 1 MiB with a visible
+notice. Raster images must fit within 4 MiB.
+
 The terminal remains usable beside the preview. Close or Escape cancels pending
 reads; opening another file cancels the previous request. **Open window** moves
 the loaded preview and its scroll position into a dedicated native window.

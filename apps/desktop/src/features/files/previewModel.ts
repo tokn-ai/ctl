@@ -2,14 +2,15 @@ import { decodeBase64 } from "../../lib/bytes";
 import { fileRequest } from "../../lib/tauri";
 import type { FilePreviewRequest, FileResponse, PreviewSnapshot } from "../../lib/types";
 import { LocalizedError } from "../i18n/messages";
+import { previewLanguage } from "./previewLanguage";
 
 export const TEXT_PREVIEW_LIMIT = 1024 * 1024;
 export const IMAGE_PREVIEW_LIMIT = 4 * 1024 * 1024;
 
-const image_types: Record<string, string> = {
+const image_types = new Map(Object.entries({
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
   webp: "image/webp", avif: "image/avif", bmp: "image/bmp", ico: "image/x-icon",
-};
+}));
 
 function check(response: FileResponse): FileResponse {
   if (response.kind === "error") throw new Error(response.message);
@@ -22,10 +23,8 @@ export async function loadFilePreview(request: FilePreviewRequest, signal: Abort
   if (metadata.kind !== "metadata") throw new LocalizedError("files.unexpected_response");
   if (!metadata.entry) throw new LocalizedError("files.missing");
   if (metadata.entry.entry_type !== "file") throw new LocalizedError(metadata.entry.entry_type === "directory" ? "files.directory" : "files.not_regular");
-  // Resolve I/O through the canonical path, but preserve the link's filename
-  // when choosing a renderer (a symlink target can be extensionless).
-  const extension = /\.([^.]+)$/.exec(metadata.entry.name)?.[1].toLowerCase() ?? "";
-  const image_type = image_types[extension];
+  const language = previewLanguage(metadata.entry.name);
+  const image_type = image_types.get(language);
   if (image_type && metadata.entry.size > IMAGE_PREVIEW_LIMIT) throw new LocalizedError("files.image_too_large");
   const response = check(await fileRequest({ request_id: crypto.randomUUID(), target: request.target,
     operation: { kind: "read_file", path: metadata.path, cwd: null, offset: 0,
@@ -45,6 +44,6 @@ export async function loadFilePreview(request: FilePreviewRequest, signal: Abort
     } catch { throw new LocalizedError("files.unsupported_encoding"); }
   }
   return { snapshot: { target: request.target, path: response.path, line: request.line, column: request.column,
-    kind: image_type ? "image" : /^(md|markdown|mdown)$/.test(extension) && !request.line ? "markdown" : "text",
+    kind: image_type ? "image" : language === "markdown" ? "markdown" : "text",
     content, scroll_top: 0, title: metadata.entry.name, truncated: !response.eof }, truncated: !response.eof };
 }

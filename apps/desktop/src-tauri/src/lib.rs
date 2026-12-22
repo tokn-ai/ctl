@@ -53,8 +53,10 @@ pub fn run() {
   #[cfg(unix)]
   let _development_installation = development_installation::retain();
   let builder = tauri::Builder::default()
+    .plugin(browser::navigation_guard())
     .manage(state::AppState::default())
     .manage(files::FileRequests::default())
+    .manage(browser::ssh_html::PreviewServer::default())
     .manage(preview_windows::PreviewWindows::default())
     .manage(tasks::TaskStreams::default());
   #[cfg(target_os = "macos")]

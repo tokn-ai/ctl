@@ -18,7 +18,15 @@
 .file-preview-content { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; user-select: text; }
 .file-preview-notice { flex: none; padding: 8px 14px; border-bottom: 1px solid var(--border); color: var(--warning); font-size: 12px; overflow-wrap: anywhere; }
 .file-preview-saved { color: var(--text); max-height: 5em; overflow: auto; user-select: text; }
-.control-popover-content.file-preview-image-menu { z-index: 26; }
+.control-popover-content.file-preview-menu { z-index: 26; }
+.file-download { display: inline-flex; }
+.file-download > button:first-child { border-radius: 4px 0 0 4px; }
+.file-download > button:last-child { width: 25px; border-radius: 0 4px 4px 0; border-left: 0; }
+.file-download > button:last-child::after { content: ""; border: 4px solid transparent; border-top: 5px solid currentColor; border-bottom: 0; }
+.file-download > button:not(:disabled):hover, .file-download > button[aria-expanded="true"] { background: var(--surface-2); }
+.file-download-progress { display: grid; flex: 1; min-width: 0; gap: 4px; font-variant-numeric: tabular-nums; }
+.file-download-progress > div { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 8px; }
+.file-download-progress progress { width: 100%; height: 8px; accent-color: var(--accent); }
 .file-preview-message { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 180px; padding: 24px; text-align: center; color: var(--muted); }
 .file-preview-message p { margin: 0; max-width: 460px; overflow-wrap: anywhere; }
 .file-preview-source { display: flex; width: max-content; min-width: 100%; min-height: 100%; padding: 16px 20px 16px 0; font: 12px "Berkeley Mono", "SFMono-Regular", Consolas, monospace; }

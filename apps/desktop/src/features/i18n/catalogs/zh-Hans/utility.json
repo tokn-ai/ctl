@@ -412,7 +412,11 @@
   "files.copy_image_failed": "无法复制此图片。",
   "files.directory": "此路径是目录。请选择要预览的文件。",
   "files.download": "下载",
+  "files.download_default": "保存到“下载”文件夹",
+  "files.download_folder": "选择文件夹…",
   "files.download_image": "下载图片",
+  "files.download_options": "下载选项",
+  "files.download_progress": "下载进度",
   "files.downloading": "正在下载…",
   "files.empty": "此文件为空。",
   "files.failed": "无法预览此文件",
@@ -483,7 +487,6 @@
   "remote_install.file_transferring": "正在通过 SSH 上传 {filename}…",
   "remote_install.preparing_bundle": "正在本机上准备构建产物…",
   "remote_install.reused": "已启用远程主机上已有的构建。",
-  "remote_install.transfer_amount": "{received}／{total} · {percent}",
   "remote_install.transfer_complete": "{received}／{total} · {percent} · 传输完成",
   "remote_install.transfer_rate": "{received}／{total} · {percent} · {rate}/秒",
   "remote_install.transferring": "正在通过 SSH 上传运行时组件包…",
@@ -496,5 +499,6 @@
   "remote_install.upload_cached_runtime": "正在通过 SSH 上传缓存的运行时组件包…",
   "remote_install.upload_fallback": "主机无法直接安装此发布版本，正在改用 SSH 上传…",
   "remote_install.upload_fallback_context": "由于主机无法直接安装此发布版本，本次更新已改用 SSH 上传。",
-  "remote_install.verifying_bundle": "正在验证组件包归档的校验和…"
+  "remote_install.verifying_bundle": "正在验证组件包归档的校验和…",
+  "transfer.amount": "{received}／{total} · {percent}"
 }

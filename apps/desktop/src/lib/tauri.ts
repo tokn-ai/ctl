@@ -16,6 +16,8 @@ import type {
   AttachmentViewZoomRequest,
   CreateSessionRequest,
   ConnectionTarget,
+  DownloadDestination,
+  DownloadProgress,
   FilePreviewRequest,
   FileRequest,
   FileResponse,
@@ -118,10 +120,11 @@ export function openSshHtml(
 export function downloadFile(
   { target, path, cwd, filename }: Pick<FilePreviewRequest, "target" | "path" | "cwd"> & { filename: string | null },
   signal?: AbortSignal,
-): Promise<string> {
+  options?: { destination: DownloadDestination; on_progress: (progress: DownloadProgress) => void },
+): Promise<string | null> {
   return invokeFileCommand("download_file", {
-    target, path, cwd, filename, request_id: crypto.randomUUID(),
-  }, signal);
+    target, path, cwd, filename, destination: options?.destination ?? "downloads", request_id: crypto.randomUUID(),
+  }, signal, options?.on_progress);
 }
 
 let file_document: Promise<string> | null = null;
@@ -139,18 +142,27 @@ async function invokeFileCommand<Request extends { request_id: string; target: C
   command: "file_request" | "open_ssh_html" | "download_file",
   request: Request,
   signal?: AbortSignal,
+  onProgress?: (progress: DownloadProgress) => void,
 ): Promise<Response> {
   signal?.throwIfAborted();
   if (request.target.kind === "ssh" && request.target.unavailable) throw new Error(request.target.unavailable);
   const document_id = await fileDocument();
   signal?.throwIfAborted();
+  const on_progress = command === "download_file" ? new Channel<DownloadProgress>() : null;
+  if (on_progress) on_progress.onmessage = (progress) => {
+    if (!signal?.aborted) onProgress?.(progress);
+  };
   const cancel = () => { void invoke("cancel_file_request", { request: { request_id: request.request_id, document_id } }).catch(() => {}); };
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    const response = await invoke<Response>(command, { request: { ...request, document_id } });
+    const response = await invoke<Response>(command, {
+      request: { ...request, document_id },
+      ...(on_progress && { on_progress }),
+    });
     signal?.throwIfAborted();
     return response;
   } finally {
+    if (on_progress) on_progress.onmessage = () => {};
     signal?.removeEventListener("abort", cancel);
   }
 }

@@ -6,9 +6,10 @@ import { useLocale } from "../i18n/LocaleContext";
 import { message, type DisplayText } from "../i18n/messages";
 import { validWebUrl } from "../../lib/links";
 import { closePreviewWindow, downloadFile, loadPreviewWindow, openExternalUrl, openLocalHtml, openPreviewWindow, openSshHtml } from "../../lib/tauri";
-import type { FilePreviewRequest, PreviewSnapshot } from "../../lib/types";
+import type { DownloadDestination, DownloadProgress, FilePreviewRequest, PreviewSnapshot } from "../../lib/types";
 import { targetLabel } from "../targets/targets";
 import { useWindowTitle } from "../window/useWindowTitle";
+import { DownloadButton, DownloadStatus } from "./DownloadControls";
 import { decodeMarkdownAnchor, isHtmlFile, isHtmlPage, parseFileLink } from "./fileLinks";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { PreviewImage } from "./PreviewImage";
@@ -121,7 +122,8 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   const [jump, setJump] = useState<{ anchor: string } | null>(null);
   const [heading_line, setHeadingLine] = useState<number | null>(null);
   const [promoting, setPromoting] = useState(false);
-  const [active_action, setActiveAction] = useState<"browser" | "download" | null>(null);
+  const [active_action, setActiveAction] = useState<"browser" | DownloadDestination | null>(null);
+  const [download_progress, setDownloadProgress] = useState<DownloadProgress | null>(null);
   const action_request = useRef<AbortController | null>(null);
   const [saved_path, setSavedPath] = useState<string | null>(null);
   const browser_notice_id = useId();
@@ -134,7 +136,7 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   const title = snapshot?.title ?? (path.split(/[/\\]/).pop() || t("files.preview_title"));
   const language = previewLanguage(title);
   const busy = promoting || active_action !== null;
-  const download_label = active_action === "download" ? t("files.downloading") : t("files.download");
+  const downloading = active_action === "downloads" || active_action === "choose_folder";
   const window_label = promoting ? t("files.opening") : t("files.open_window");
   const non_file = error && typeof error === "object" && ["files.directory", "files.missing", "files.not_regular"].includes(error.id);
   const download_source = snapshot ? { target: snapshot.target, path: snapshot.path, cwd: null, filename: snapshot.title }
@@ -189,6 +191,7 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
     setMode(null);
     setJump(null);
     setActiveAction(null);
+    setDownloadProgress(null);
     setSavedPath(null);
     setActionError(null);
     return () => {
@@ -246,20 +249,26 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
       if (generation === link_generation.current) setActionError(localizedErrorText(failure));
     }
   }, [openFile, snapshot]);
-  const runAction = async (action: "browser" | "download") => {
+  const runAction = async (action: "browser" | DownloadDestination) => {
     if (action_request.current || promoting) return;
     const controller = new AbortController();
     action_request.current = controller;
     const abort = () => controller.abort();
     window.addEventListener("pagehide", abort, { signal: controller.signal });
     setActiveAction(action);
+    setDownloadProgress(null);
     setSavedPath(null);
     setActionError(null);
     try {
-      if (action === "download" && download_source) {
+      if (action !== "browser" && download_source) {
         // A preview can be truncated, rendered, or entirely unavailable.
         // Always read the original file on its host.
-        const saved = await downloadFile(download_source, controller.signal);
+        const saved = await downloadFile(download_source, controller.signal, {
+          destination: action,
+          on_progress: (progress) => {
+            if (action_request.current === controller && !controller.signal.aborted) setDownloadProgress(progress);
+          },
+        });
         if (!controller.signal.aborted) setSavedPath(saved);
       } else if (action === "browser" && ssh_html_target && snapshot) {
         await openSshHtml(ssh_html_target, snapshot, controller.signal);
@@ -304,9 +313,7 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
     }} onPointerUp={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}>
       <div className="file-preview-heading"><strong>{title}{location}</strong><span title={path}>{target && (target.kind === "local" ? t("files.local_host") : targetLabel(target))}{path && ` · ${path}`}</span></div>
       {markdown && <button type="button" aria-pressed={!rendered} onClick={() => setMode(rendered ? "text" : "markdown")}>{rendered ? t("files.source") : t("files.rendered")}</button>}
-      {download_source && <button type="button" disabled={busy} onClick={() => void runAction("download")} aria-label={download_label} title={download_label}>
-        <Icon name="download" /><span className="file-preview-action-label">{download_label}</span>
-      </button>}
+      {download_source && <DownloadButton disabled={busy} downloading={downloading} on_download={runAction} />}
       {on_promote && <button type="button" disabled={!snapshot || busy} onClick={() => void promote()} title={t("files.open_window_tooltip")} aria-label={window_label}>
         <Icon name="monitor" /><span className="file-preview-action-label">{window_label}</span>
       </button>}
@@ -318,16 +325,13 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
         {active_action === "browser" ? t("files.opening") : t("files.open_in_browser")}
       </button>
     </div>}
-    {active_action === "download" && <div className="file-preview-actions">
-      <span role="status">{download_label}</span>
-      <button type="button" onClick={() => action_request.current?.abort()}>{t("dialog.cancel")}</button>
-    </div>}
+    {downloading && <DownloadStatus progress={download_progress} on_cancel={() => action_request.current?.abort()} />}
     {saved_path && <div className="file-preview-notice file-preview-saved" role="status">{t("files.saved", { path: saved_path })}</div>}
     {(action_error || truncated || snapshot?.truncated) && <div className="file-preview-notice" role={action_error ? "alert" : "status"}>{action_error ? formatText(action_error) : t("files.truncated")}</div>}
     <div className="file-preview-content" ref={scroll} tabIndex={0}>
       {error ? <div className="file-preview-message" role="alert"><strong>{t("files.failed")}</strong><p>{formatText(error)}</p><button type="button" disabled={busy} onClick={on_retry}>{t("files.retry")}</button></div>
         : !snapshot ? <div className="file-preview-message" role="status"><span className="spinner" />{t("files.loading")}</div>
-        : snapshot.kind === "image" ? <PreviewImage snapshot={snapshot} disabled={busy} on_download={() => void runAction("download")}
+        : snapshot.kind === "image" ? <PreviewImage snapshot={snapshot} disabled={busy} on_download={runAction}
           on_copy_error={() => setActionError(message("files.copy_image_failed"))} on_load={() => {
           // Image dimensions become scrollable only after decoding. Restore
           // once, so later load events cannot undo the reader's own scrolling.

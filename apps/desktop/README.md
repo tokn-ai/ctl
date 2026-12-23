@@ -796,13 +796,16 @@ line and **Rendered** to switch back. Markdown never executes embedded HTML
 or fetches images. UTF-8 text is limited to the first 1 MiB with a visible
 notice. Raster images must fit within 4 MiB.
 
-Choose **Download** in either preview window to save the full file from its
-local or SSH host to your computer's Downloads folder. This also works for
-binary files, unsupported encodings, and images too large to preview. You can
-also right-click a displayed image and choose **Download image**. Both actions
-read the file again and show the saved path. If a name is already in use,
-ctmux adds a number to the new copy. **Cancel** stops the transfer and
-discards the partial file.
+Choose **Download** in either preview window to save the full local or SSH
+file to your computer's Downloads folder. To pick a different location for
+one download, open the arrow beside **Download** and select **Choose folder…**.
+Both options also appear when you right-click a displayed image. Downloads
+work for binary files, unsupported encodings, and images too large to preview.
+
+ctmux reads the file again. The progress bar shows bytes written and the
+percentage of the full file saved. **Cancel** stops the transfer and discards
+the partial file. When the download finishes, ctmux shows the saved path.
+If a name is already in use, ctmux adds a number to the new copy.
 
 The terminal remains usable beside the preview. Close or Escape cancels pending
 reads; opening another file cancels the previous request. **Open window** moves

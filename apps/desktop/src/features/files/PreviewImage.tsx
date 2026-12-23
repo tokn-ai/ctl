@@ -1,13 +1,13 @@
 import { useCallback, useState } from "react";
 import { createPortal } from "react-dom";
 import { ActionMenu } from "../../components/ui/ActionMenu";
-import type { PreviewSnapshot } from "../../lib/types";
+import type { DownloadDestination, PreviewSnapshot } from "../../lib/types";
 import { useLocale } from "../i18n/LocaleContext";
 
 interface ImageProps {
   snapshot: PreviewSnapshot;
   disabled: boolean;
-  on_download(): void;
+  on_download(destination: DownloadDestination): void;
   on_load(): void;
   on_copy_error(): void;
 }
@@ -41,9 +41,10 @@ export function PreviewImage({ snapshot, disabled, on_download, on_load, on_copy
         event.stopPropagation();
         setMenu({ image: event.currentTarget, x: event.clientX, y: event.clientY });
       }} />
-    {menu && createPortal(<ActionMenu class_name="file-preview-image-menu" label={snapshot.title}
+    {menu && createPortal(<ActionMenu class_name="file-preview-menu" label={snapshot.title}
       trigger={menu.image} point={menu} on_close={close} actions={[
-        { icon: "download", title: t("files.download_image"), disabled, run: on_download },
+        { icon: "download", title: t("files.download_image"), disabled, run: () => on_download("downloads") },
+        { icon: "folder", title: t("files.download_folder"), disabled, run: () => on_download("choose_folder") },
         { icon: "copy", title: t("files.copy_image"), disabled: !navigator.clipboard?.write || typeof ClipboardItem === "undefined",
           run: () => void copyImage(menu.image).catch(on_copy_error) },
       ]} />, document.body)}

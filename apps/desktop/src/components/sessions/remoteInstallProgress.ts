@@ -1,17 +1,7 @@
-import { formatter, translate, type Locale } from "../../features/i18n/messages";
+import { translate, type Locale } from "../../features/i18n/messages";
+import { formatBytes, transferValues } from "../../features/i18n/transfer";
 import type { RemoteAgentInstallProgress } from "../../lib/types";
 import type { QuickInputMode } from "../commands/QuickInput";
-
-function formatBytes(bytes: number, locale: Locale): string {
-  const units = ["B", "KiB", "MiB", "GiB"];
-  let value = Math.max(0, bytes);
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${formatter(locale).formatNumber(value, { maximumFractionDigits: unit === 0 ? 0 : 1 })} ${units[unit]}`;
-}
 
 export function remoteInstallProgressMode(
   state: RemoteAgentInstallProgress | null,
@@ -32,14 +22,10 @@ export function remoteInstallProgressMode(
   if (downloading && state?.transferred_bytes) detail = formatBytes(state.transferred_bytes, locale);
   if (["preparing_bundle", "building_bundle", "checking_bundle"].includes(phase)) detail = file_name ?? undefined;
   if (has_transfer) {
-    const values = {
-      received: formatBytes(received, locale),
-      total: formatBytes(total, locale),
-      percent: formatter(locale).formatNumber(Math.floor(received / total * 100) / 100, { style: "percent" }),
-    };
+    const values = transferValues(received, total, locale);
     detail = transferring
       ? translate(locale, "remote_install.transfer_rate", { ...values, rate: formatBytes(state?.bytes_per_second ?? 0, locale) })
-      : translate(locale, downloading || cached_upload ? "remote_install.transfer_amount" : "remote_install.transfer_complete", values);
+      : translate(locale, downloading || cached_upload ? "transfer.amount" : "remote_install.transfer_complete", values);
   }
   return {
     kind: "progress",

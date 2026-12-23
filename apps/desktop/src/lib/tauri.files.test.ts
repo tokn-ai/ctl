@@ -26,9 +26,23 @@ describe("file request bridge", () => {
     const file = { target: request.target, path: "report.bin", cwd: "/work", filename: null };
     const preview = { ...file, content: "preview only", truncated: true, line: 5 };
     await expect(downloadFile(preview)).resolves.toBe(saved);
-    expect(api.invoke).toHaveBeenCalledWith("download_file", { request: {
-      ...file, document_id: "document-token", request_id: expect.any(String),
-    } });
+    expect(api.invoke).toHaveBeenCalledWith("download_file", {
+      request: { ...file, destination: "downloads", document_id: "document-token", request_id: expect.any(String) },
+      on_progress: expect.anything(),
+    });
+  });
+
+  it("lets the native picker choose a folder and reports dismissal without a saved file", async () => {
+    api.invoke.mockResolvedValueOnce("document-token").mockResolvedValueOnce(null);
+    const { downloadFile } = await import("./tauri");
+    const file = { target: request.target, path: "image.png", cwd: "/work", filename: null };
+    const on_progress = vi.fn();
+    await expect(downloadFile(file, undefined, { destination: "choose_folder", on_progress })).resolves.toBeNull();
+    expect(api.invoke).toHaveBeenCalledWith("download_file", {
+      request: { ...file, destination: "choose_folder", document_id: "document-token", request_id: expect.any(String) },
+      on_progress: expect.anything(),
+    });
+    expect(on_progress).not.toHaveBeenCalled();
   });
 
   it("rejects unavailable SSH downloads before invoking native commands", async () => {
@@ -38,24 +52,39 @@ describe("file request bridge", () => {
     expect(api.invoke).not.toHaveBeenCalled();
   });
 
-  it("cancels an SSH download independently of a second download of the same file", async () => {
+  it("isolates progress and cancellation for two SSH downloads of the same file", async () => {
     let finish!: (path: string) => void;
+    let finish_second!: (path: string) => void;
     api.invoke.mockResolvedValueOnce("document-token")
       .mockReturnValueOnce(new Promise<string>((resolve) => { finish = resolve; }))
-      .mockResolvedValueOnce("Downloads/image.png").mockResolvedValueOnce(undefined);
+      .mockReturnValueOnce(new Promise<string>((resolve) => { finish_second = resolve; }))
+      .mockResolvedValueOnce(undefined);
     const { downloadFile } = await import("./tauri");
     const target = { kind: "ssh", destination: "test-host" } as const;
     const file = { target, path: "/work/resolved.png", cwd: null, filename: "image.png" };
     const controller = new AbortController();
-    const pending = downloadFile(file, controller.signal);
-    await vi.waitFor(() => expect(api.invoke).toHaveBeenCalledWith("download_file", { request: {
-      ...file, document_id: "document-token", request_id: expect.any(String),
-    } }));
-    const { document_id, request_id } = api.invoke.mock.calls[1][1].request;
-    await expect(downloadFile(file)).resolves.toBe("Downloads/image.png");
-    expect(api.invoke.mock.calls[2][1].request.request_id).not.toBe(request_id);
+    const first = vi.fn();
+    const second = vi.fn();
+    const pending = downloadFile(file, controller.signal, { destination: "downloads", on_progress: first });
+    const other = downloadFile(file, undefined, { destination: "choose_folder", on_progress: second });
+    await vi.waitFor(() => expect(api.invoke).toHaveBeenCalledTimes(3));
+    const { request: { document_id, request_id }, on_progress: first_channel } = api.invoke.mock.calls[1][1];
+    const { request: other_request, on_progress: second_channel } = api.invoke.mock.calls[2][1];
+    expect(other_request.request_id).not.toBe(request_id);
+    expect(other_request.document_id).toBe(document_id);
+    const partial = { bytes_written: 4096, total_bytes: 8192 };
+    const complete = { bytes_written: 8192, total_bytes: 8192 };
+    first_channel.onmessage(partial);
+    expect(second).not.toHaveBeenCalled();
     controller.abort();
     expect(api.invoke).toHaveBeenLastCalledWith("cancel_file_request", { request: { document_id, request_id } });
+    first_channel.onmessage(complete);
+    second_channel.onmessage(complete);
+    expect(first).toHaveBeenCalledExactlyOnceWith(partial);
+    finish_second("Chosen/image.png");
+    await expect(other).resolves.toBe("Chosen/image.png");
+    second_channel.onmessage(partial);
+    expect(second).toHaveBeenCalledExactlyOnceWith(complete);
     finish("Downloads/image (1).png");
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   });

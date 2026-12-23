@@ -52,8 +52,9 @@ describe("file preview", () => {
     fireEvent.click(screen.getByRole("button", { name: "Download" }));
     await screen.findByText("Saved to Downloads/photo (1).jpg");
     expect(api.downloadFile).toHaveBeenCalledTimes(2);
-    for (const [source] of api.downloadFile.mock.calls) {
+    for (const [source, , options] of api.downloadFile.mock.calls) {
       expect(source).toEqual({ target: image.target, path: image.path, cwd: null, filename: image.title });
+      expect(options.destination).toBe("downloads");
     }
     fireEvent.error(img);
     expect(screen.getByRole("alert").textContent).toMatch(/could not be displayed/);
@@ -70,11 +71,61 @@ describe("file preview", () => {
     const button = await screen.findByRole("button", { name: "Download" });
     fireEvent.click(button);
     await screen.findByText("Disk full");
-    expect(api.downloadFile).toHaveBeenCalledExactlyOnceWith({ target, path: first.path, cwd: first.cwd, filename: null }, expect.any(AbortSignal));
+    expect(api.downloadFile).toHaveBeenCalledExactlyOnceWith({ target, path: first.path, cwd: first.cwd, filename: null },
+      expect.any(AbortSignal), { destination: "downloads", on_progress: expect.any(Function) });
     fireEvent.click(button);
     await screen.findByText("Saved to Downloads/archive.bin");
     expect(screen.queryByText("Disk full")).toBeNull();
     expect(api.loadFilePreview).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers a one-time folder choice for unpreviewable SSH files and handles dismissal", async () => {
+    const target = { kind: "ssh", destination: "test-host" } as const;
+    const first = { ...request, target, path: "archive.bin" };
+    api.loadFilePreview.mockRejectedValueOnce(new LocalizedError("files.binary"));
+    api.downloadFile.mockResolvedValueOnce(null).mockResolvedValueOnce("Downloads/archive.bin");
+    render(<FilePreviewProvider><Actions first={first} /></FilePreviewProvider>);
+    fireEvent.click(screen.getByText("First"));
+    const options = await screen.findByRole("button", { name: "Download options" });
+    fireEvent.keyDown(options, { key: "ArrowUp" });
+    const choose = screen.getByRole("menuitem", { name: "Choose folder…" });
+    expect(document.activeElement).toBe(choose);
+    fireEvent.keyDown(choose, { key: "Escape" });
+    expect(document.activeElement).toBe(options);
+    expect(api.downloadFile).not.toHaveBeenCalled();
+    fireEvent.click(options);
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Choose folder…" })));
+    expect(api.downloadFile).toHaveBeenCalledExactlyOnceWith({ target, path: first.path, cwd: first.cwd, filename: null },
+      expect.any(AbortSignal), { destination: "choose_folder", on_progress: expect.any(Function) });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.queryByText(/Saved to/)).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("Binary files");
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await screen.findByText("Saved to Downloads/archive.bin");
+    expect(api.downloadFile.mock.calls[1][2].destination).toBe("downloads");
+  });
+
+  it("reports bytes actually saved in a chosen folder from the image context menu", async () => {
+    let finish!: (path: string) => void;
+    api.downloadFile.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const image = { ...snapshot, kind: "image" as const, title: "photo.jpg", content: "data:image/jpeg;base64,YQ==" };
+    render(<PreviewPanel snapshot={image} dedicated error={null} on_retry={() => {}} />);
+    fireEvent.contextMenu(screen.getByRole("img"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Choose folder…" }));
+    const options = api.downloadFile.mock.calls[0][2];
+    expect(options.destination).toBe("choose_folder");
+    const bar = screen.getByRole("progressbar", { name: "Download progress" });
+    expect(bar.hasAttribute("value")).toBe(false);
+    const mib = 1024 * 1024;
+    act(() => options.on_progress({ bytes_written: mib, total_bytes: 4 * mib }));
+    expect(bar).toHaveProperty("value", mib);
+    expect(bar).toHaveProperty("max", 4 * mib);
+    expect(bar.getAttribute("aria-valuetext")).toBe("1 MiB / 4 MiB · 25%");
+    expect(screen.getByRole("button", { name: "Download options" })).toHaveProperty("disabled", true);
+    await act(async () => finish("Pictures/photo.jpg"));
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.getByText("Saved to Pictures/photo.jpg")).toBeTruthy();
   });
 
   it.each(["files.missing", "files.directory", "files.not_regular"])("skips downloads for %s", async (reason) => {
@@ -97,12 +148,18 @@ describe("file preview", () => {
     fireEvent.click(button);
     expect(screen.getByRole("button", { name: "Downloading…" })).toHaveProperty("disabled", true);
     expect(screen.getByRole("button", { name: "Open window" })).toHaveProperty("disabled", true);
-    expect(api.downloadFile).toHaveBeenCalledExactlyOnceWith({ target: snapshot.target, path: snapshot.path, cwd: null, filename: snapshot.title }, expect.any(AbortSignal));
+    expect(api.downloadFile).toHaveBeenCalledExactlyOnceWith({ target: snapshot.target, path: snapshot.path, cwd: null, filename: snapshot.title },
+      expect.any(AbortSignal), { destination: "downloads", on_progress: expect.any(Function) });
+    const { on_progress } = api.downloadFile.mock.calls[0][2];
+    act(() => on_progress({ bytes_written: 4194304, total_bytes: 8388608 }));
+    expect(screen.getByText("4 MiB / 8 MiB · 50%")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(api.downloadFile.mock.calls[0][1].aborted).toBe(true);
     await act(async () => finish("cancelled.md"));
     expect(screen.queryByText(/Saved to/)).toBeNull();
     fireEvent.click(button);
+    act(() => on_progress({ bytes_written: 8388608, total_bytes: 8388608 }));
+    expect(screen.getByRole("progressbar").hasAttribute("value")).toBe(false);
     fireEvent.click(screen.getByText("Second"));
     await screen.findByText("other.md");
     expect(api.downloadFile.mock.calls[1][1].aborted).toBe(true);

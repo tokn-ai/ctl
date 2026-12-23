@@ -412,7 +412,11 @@
   "files.copy_image_failed": "Could not copy this image.",
   "files.directory": "This path is a directory. Choose a file to preview.",
   "files.download": "Download",
+  "files.download_default": "Save to Downloads",
+  "files.download_folder": "Choose folder…",
   "files.download_image": "Download image",
+  "files.download_options": "Download options",
+  "files.download_progress": "Download progress",
   "files.downloading": "Downloading…",
   "files.empty": "This file is empty.",
   "files.failed": "Could not preview this file",
@@ -483,7 +487,6 @@
   "remote_install.file_transferring": "Uploading {filename} over SSH…",
   "remote_install.preparing_bundle": "Preparing the build on this computer…",
   "remote_install.reused": "Activated the build already on the remote host.",
-  "remote_install.transfer_amount": "{received} / {total} · {percent}",
   "remote_install.transfer_complete": "{received} / {total} · {percent} · Transfer complete",
   "remote_install.transfer_rate": "{received} / {total} · {percent} · {rate}/s",
   "remote_install.transferring": "Uploading the runtime bundle over SSH…",
@@ -496,5 +499,6 @@
   "remote_install.upload_cached_runtime": "Uploading the cached runtime bundle over SSH…",
   "remote_install.upload_fallback": "The host could not install the release directly. Switching to SSH upload…",
   "remote_install.upload_fallback_context": "This update switched to SSH upload because the host could not install the release directly.",
-  "remote_install.verifying_bundle": "Verifying the bundled archive checksum…"
+  "remote_install.verifying_bundle": "Verifying the bundled archive checksum…",
+  "transfer.amount": "{received} / {total} · {percent}"
 }

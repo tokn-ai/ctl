@@ -4,13 +4,27 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use ctl_proto::files::{Request, Response};
-use serde::Deserialize;
-use tauri::{State, WebviewWindow};
+use serde::{Deserialize, Serialize};
+use tauri::{State, WebviewWindow, ipc::Channel};
 use tempfile::NamedTempFile;
 
 use super::{FileRequests, reader::FileReader};
 use crate::dto::ConnectionTargetDto;
 use crate::error::{CommandErrorDto, CommandResult};
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Destination {
+  #[default]
+  Downloads,
+  ChooseFolder,
+}
+
+#[derive(Serialize)]
+pub struct DownloadProgress {
+  bytes_written: u64,
+  total_bytes: u64,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,37 +36,88 @@ pub struct DownloadRequest {
   cwd: Option<String>,
   // A resolved link may have a different name from the file it points to.
   filename: Option<String>,
+  #[serde(default)]
+  destination: Destination,
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub async fn download_file(
   window: WebviewWindow,
   state: State<'_, FileRequests>,
   request: DownloadRequest,
-) -> CommandResult<String> {
+  on_progress: Channel<DownloadProgress>,
+) -> CommandResult<Option<String>> {
   state
     .run(
       window.label(),
       &request.document_id,
       &request.request_id,
-      async {
-        let fetch = |op| super::execute(request.target.clone(), op);
-        let source = FileReader::open(request.path, request.cwd, &fetch).await?;
-        let directory = dirs::download_dir()
-          .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
-          .filter(|dir| dir.is_absolute())
-          .ok_or_else(|| {
-            CommandErrorDto::new(
-              "download_directory",
-              "Could not locate the Downloads folder.",
-            )
-          })?;
-        let name = request.filename.unwrap_or_else(|| source.name.clone());
-        let path = save(source, &fetch, &directory, &name).await?;
-        Ok(path.to_string_lossy().into_owned())
-      },
+      download(&request, choose_folder(&window), |progress| {
+        // The window owns cancellation. Progress delivery is best effort.
+        let _ = on_progress.send(progress);
+      }),
     )
     .await
+}
+
+async fn choose_folder(window: &WebviewWindow) -> CommandResult<Option<PathBuf>> {
+  let parent = window.clone();
+  let (send, receive) = tokio::sync::oneshot::channel();
+  // AppKit requires the parent handle and sheet to be created on the main
+  // thread. Wait for the user's selection off that thread.
+  window
+    .run_on_main_thread(move || {
+      if !send.is_closed() {
+        let picker = rfd::AsyncFileDialog::new()
+          .set_parent(&parent)
+          .pick_folder();
+        let _ = send.send(picker);
+      }
+    })
+    .map_err(CommandErrorDto::backend)?;
+  let picker = receive.await.map_err(CommandErrorDto::backend)?;
+  Ok(picker.await.map(|folder| folder.path().to_path_buf()))
+}
+
+fn downloads_folder() -> CommandResult<PathBuf> {
+  let directory = dirs::download_dir()
+    .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+    .filter(|dir| dir.is_absolute())
+    .ok_or_else(|| {
+      CommandErrorDto::new(
+        "download_directory",
+        "Could not locate the Downloads folder.",
+      )
+    })?;
+  // Only create the default folder. A selected removable drive may have
+  // disappeared since the user made the selection.
+  std::fs::create_dir_all(&directory).map_err(save_error)?;
+  Ok(directory)
+}
+
+async fn download(
+  request: &DownloadRequest,
+  picker: impl Future<Output = CommandResult<Option<PathBuf>>>,
+  progress: impl FnMut(DownloadProgress),
+) -> CommandResult<Option<String>> {
+  // The caller can request the native picker, never provide a writable path.
+  // Dismissing it must not fall back to Downloads or contact the SSH host.
+  let directory = match request.destination {
+    Destination::Downloads => tokio::task::spawn_blocking(downloads_folder)
+      .await
+      .map_err(CommandErrorDto::backend)??,
+    Destination::ChooseFolder => {
+      let Some(folder) = picker.await? else {
+        return Ok(None);
+      };
+      folder
+    }
+  };
+  let fetch = |op| super::execute(request.target.clone(), op);
+  let source = FileReader::open(request.path.clone(), request.cwd.clone(), &fetch).await?;
+  let name = request.filename.as_ref().unwrap_or(&source.name).clone();
+  let path = save(source, &fetch, &directory, &name, progress).await?;
+  Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 // Both the webview and an SSH host can supply a name. Keep it a single,
@@ -87,18 +152,23 @@ async fn save<F: Future<Output = CommandResult<Response>>>(
   request: &impl Fn(Request) -> F,
   directory: &Path,
   name: &str,
+  mut progress: impl FnMut(DownloadProgress),
 ) -> CommandResult<PathBuf> {
+  let total_bytes = source.size;
+  let mut bytes_written = 0;
+  progress(DownloadProgress {
+    bytes_written,
+    total_bytes,
+  });
   let folder = directory.to_owned();
   // The temporary file stays on the destination filesystem. Cancellation or
   // a failed range drops it without exposing a partial file under its final name.
-  let mut temp = tokio::task::spawn_blocking(move || {
-    std::fs::create_dir_all(&folder)?;
-    NamedTempFile::new_in(folder)
-  })
-  .await
-  .map_err(CommandErrorDto::backend)?
-  .map_err(save_error)?;
+  let mut temp = tokio::task::spawn_blocking(move || NamedTempFile::new_in(folder))
+    .await
+    .map_err(CommandErrorDto::backend)?
+    .map_err(save_error)?;
   while let Some(chunk) = source.next(request).await? {
+    let length = chunk.len() as u64;
     temp = tokio::task::spawn_blocking(move || {
       temp.write_all(&chunk)?;
       Ok::<_, io::Error>(temp)
@@ -106,6 +176,11 @@ async fn save<F: Future<Output = CommandResult<Response>>>(
     .await
     .map_err(CommandErrorDto::backend)?
     .map_err(save_error)?;
+    bytes_written += length;
+    progress(DownloadProgress {
+      bytes_written,
+      total_bytes,
+    });
   }
   persist(temp, directory, name).map_err(save_error)
 }

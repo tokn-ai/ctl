@@ -1,8 +1,11 @@
 .file-preview { display: flex; flex-direction: column; min-height: 160px; color: var(--text); background: var(--surface-1); }
 .file-preview-floating { position: fixed; z-index: 25; top: 64px; right: 24px; width: min(740px, calc(100vw - 48px)); height: min(560px, calc(100vh - 100px)); min-width: min(360px, calc(100vw - 32px)); max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); border: 1px solid #555b64; border-radius: 9px; box-shadow: 0 20px 70px #0009; resize: both; overflow: hidden; }
 .file-preview-dedicated { width: 100%; height: 100%; }
-.file-preview-header { display: flex; flex: none; align-items: center; gap: 8px; padding: 11px 12px; border-bottom: 1px solid var(--border); background: var(--surface-2); user-select: none; }
+.file-preview-header { display: flex; flex: none; align-items: center; gap: 8px; padding: 11px 12px; border-bottom: 1px solid var(--border); background: var(--surface-2); user-select: none; container-type: inline-size; }
 .file-preview-floating .file-preview-header { cursor: move; touch-action: none; }
+@container (max-width: 480px) {
+  .file-preview-action-label { display: none; }
+}
 .file-preview-heading { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
 .file-preview-heading strong, .file-preview-heading span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-preview-heading span { color: var(--muted); font-size: 11px; }
@@ -10,10 +13,12 @@
 .file-preview button:disabled { opacity: .5; cursor: default; }
 .file-preview button:focus-visible, .file-preview-content:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: -2px; }
 .file-preview-floating:has(.file-preview-browser) { min-height: min(240px, calc(100vh - 16px)); }
-.file-preview-browser { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
-.file-preview-browser span { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.file-preview-actions { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.file-preview-actions span { color: var(--muted); font-size: 12px; line-height: 1.4; }
 .file-preview-content { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; user-select: text; }
-.file-preview-notice { flex: none; padding: 8px 14px; border-bottom: 1px solid var(--border); color: var(--warning); font-size: 12px; }
+.file-preview-notice { flex: none; padding: 8px 14px; border-bottom: 1px solid var(--border); color: var(--warning); font-size: 12px; overflow-wrap: anywhere; }
+.file-preview-saved { color: var(--text); max-height: 5em; overflow: auto; user-select: text; }
+.control-popover-content.file-preview-image-menu { z-index: 26; }
 .file-preview-message { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 180px; padding: 24px; text-align: center; color: var(--muted); }
 .file-preview-message p { margin: 0; max-width: 460px; overflow-wrap: anywhere; }
 .file-preview-source { display: flex; width: max-content; min-width: 100%; min-height: 100%; padding: 16px 20px 16px 0; font: 12px "Berkeley Mono", "SFMono-Regular", Consolas, monospace; }

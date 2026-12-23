@@ -19,6 +19,47 @@ describe("file request bridge", () => {
     expect(api.invoke).toHaveBeenCalledExactlyOnceWith("open_local_html", file);
   });
 
+  it("downloads the original file by path and returns the actual saved path", async () => {
+    const saved = "Downloads/report (1).bin";
+    api.invoke.mockResolvedValueOnce("document-token").mockResolvedValueOnce(saved);
+    const { downloadFile } = await import("./tauri");
+    const file = { target: request.target, path: "report.bin", cwd: "/work", filename: null };
+    const preview = { ...file, content: "preview only", truncated: true, line: 5 };
+    await expect(downloadFile(preview)).resolves.toBe(saved);
+    expect(api.invoke).toHaveBeenCalledWith("download_file", { request: {
+      ...file, document_id: "document-token", request_id: expect.any(String),
+    } });
+  });
+
+  it("rejects unavailable SSH downloads before invoking native commands", async () => {
+    const { downloadFile } = await import("./tauri");
+    const target = { kind: "ssh", destination: "test-host", unavailable: "Disconnected" } as const;
+    await expect(downloadFile({ target, path: "/work/file", cwd: null, filename: null })).rejects.toThrow("Disconnected");
+    expect(api.invoke).not.toHaveBeenCalled();
+  });
+
+  it("cancels an SSH download independently of a second download of the same file", async () => {
+    let finish!: (path: string) => void;
+    api.invoke.mockResolvedValueOnce("document-token")
+      .mockReturnValueOnce(new Promise<string>((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce("Downloads/image.png").mockResolvedValueOnce(undefined);
+    const { downloadFile } = await import("./tauri");
+    const target = { kind: "ssh", destination: "test-host" } as const;
+    const file = { target, path: "/work/resolved.png", cwd: null, filename: "image.png" };
+    const controller = new AbortController();
+    const pending = downloadFile(file, controller.signal);
+    await vi.waitFor(() => expect(api.invoke).toHaveBeenCalledWith("download_file", { request: {
+      ...file, document_id: "document-token", request_id: expect.any(String),
+    } }));
+    const { document_id, request_id } = api.invoke.mock.calls[1][1].request;
+    await expect(downloadFile(file)).resolves.toBe("Downloads/image.png");
+    expect(api.invoke.mock.calls[2][1].request.request_id).not.toBe(request_id);
+    controller.abort();
+    expect(api.invoke).toHaveBeenLastCalledWith("cancel_file_request", { request: { document_id, request_id } });
+    finish("Downloads/image (1).png");
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("binds the browser action to the resolved SSH file and visible source", async () => {
     api.invoke.mockResolvedValueOnce("document-token").mockResolvedValueOnce(undefined);
     const { openSshHtml } = await import("./tauri");

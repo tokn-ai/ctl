@@ -3,12 +3,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FilePreviewRequest, PreviewSnapshot } from "../../lib/types";
 import { LocaleProvider } from "../i18n/LocaleContext";
+import { LocalizedError } from "../i18n/messages";
 import { FilePreviewProvider, PreviewPanel, PreviewWindowPage, useFilePreview } from "./FilePreview";
 import { parseFileLink } from "./fileLinks";
 import type { HighlightRequest, HighlightResult } from "./highlight";
 
 const api = vi.hoisted(() => ({
-  openPreviewWindow: vi.fn(), closePreviewWindow: vi.fn(), openExternalUrl: vi.fn(),
+  openPreviewWindow: vi.fn(), closePreviewWindow: vi.fn(), openExternalUrl: vi.fn(), downloadFile: vi.fn(),
   openLocalHtml: vi.fn(), openSshHtml: vi.fn(), loadPreviewWindow: vi.fn(), loadFilePreview: vi.fn(),
 }));
 const syntax = vi.hoisted(() => ({ terminate: vi.fn(), request: vi.fn() }));
@@ -39,6 +40,74 @@ function Actions({ first = request }: { first?: FilePreviewRequest }) {
 }
 
 describe("file preview", () => {
+  it.each([false, true])("downloads the original image from its context menu and toolbar (dedicated=%s)", async (dedicated) => {
+    const image = { ...snapshot, kind: "image" as const, title: "photo.jpg", path: "/store/content", content: "data:image/jpeg;base64,YQ==" };
+    api.downloadFile.mockResolvedValueOnce("Downloads/photo.jpg").mockResolvedValueOnce("Downloads/photo (1).jpg");
+    render(<PreviewPanel snapshot={image} dedicated={dedicated} error={null} on_retry={() => {}} />);
+    const img = screen.getByRole("img");
+    expect(fireEvent.contextMenu(img, { clientX: 100, clientY: 90 })).toBe(false);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Download image" }));
+    await screen.findByText("Saved to Downloads/photo.jpg");
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await screen.findByText("Saved to Downloads/photo (1).jpg");
+    expect(api.downloadFile).toHaveBeenCalledTimes(2);
+    for (const [source] of api.downloadFile.mock.calls) {
+      expect(source).toEqual({ target: image.target, path: image.path, cwd: null, filename: image.title });
+    }
+    fireEvent.error(img);
+    expect(screen.getByRole("alert").textContent).toMatch(/could not be displayed/);
+    expect(screen.getByRole("button", { name: "Download" })).toHaveProperty("disabled", false);
+  });
+
+  it.each(["files.binary", "files.image_too_large", "files.unsupported_encoding"])("offers the original SSH file after %s", async (reason) => {
+    const target = { kind: "ssh", destination: "test-host" } as const;
+    const first = { ...request, path: "assets/archive.bin", target };
+    api.loadFilePreview.mockRejectedValueOnce(new LocalizedError(reason));
+    api.downloadFile.mockRejectedValueOnce(new Error("Disk full")).mockResolvedValueOnce("Downloads/archive.bin");
+    render(<FilePreviewProvider><Actions first={first} /></FilePreviewProvider>);
+    fireEvent.click(screen.getByText("First"));
+    const button = await screen.findByRole("button", { name: "Download" });
+    fireEvent.click(button);
+    await screen.findByText("Disk full");
+    expect(api.downloadFile).toHaveBeenCalledExactlyOnceWith({ target, path: first.path, cwd: first.cwd, filename: null }, expect.any(AbortSignal));
+    fireEvent.click(button);
+    await screen.findByText("Saved to Downloads/archive.bin");
+    expect(screen.queryByText("Disk full")).toBeNull();
+    expect(api.loadFilePreview).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["files.missing", "files.directory", "files.not_regular"])("skips downloads for %s", async (reason) => {
+    api.loadFilePreview.mockRejectedValueOnce(new LocalizedError(reason));
+    render(<FilePreviewProvider><Actions /></FilePreviewProvider>);
+    fireEvent.click(screen.getByText("First"));
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
+  });
+
+  it("cancels a full Markdown download on request and when replacing the preview", async () => {
+    api.loadFilePreview.mockResolvedValueOnce({ snapshot: { ...snapshot, truncated: true }, truncated: true })
+      .mockResolvedValueOnce({ snapshot: { ...snapshot, title: "other.md", path: "/work/other.md" }, truncated: false });
+    let finish!: (path: string) => void;
+    api.downloadFile.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockReturnValueOnce(new Promise(() => {}));
+    render(<FilePreviewProvider><Actions /></FilePreviewProvider>);
+    fireEvent.click(screen.getByText("First"));
+    const button = await screen.findByRole("button", { name: "Download" });
+    fireEvent.click(button);
+    expect(screen.getByRole("button", { name: "Downloading…" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Open window" })).toHaveProperty("disabled", true);
+    expect(api.downloadFile).toHaveBeenCalledExactlyOnceWith({ target: snapshot.target, path: snapshot.path, cwd: null, filename: snapshot.title }, expect.any(AbortSignal));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(api.downloadFile.mock.calls[0][1].aborted).toBe(true);
+    await act(async () => finish("cancelled.md"));
+    expect(screen.queryByText(/Saved to/)).toBeNull();
+    fireEvent.click(button);
+    fireEvent.click(screen.getByText("Second"));
+    await screen.findByText("other.md");
+    expect(api.downloadFile.mock.calls[1][1].aborted).toBe(true);
+  });
+
   it.each(["report.html", "docs/intro.HTM", "file:///work/a%20b.HtMl"])("hands %s to the browser without loading a preview", (link) => {
     const first = { ...request, ...parseFileLink(link)! };
     render(<FilePreviewProvider><Actions first={first} /></FilePreviewProvider>);

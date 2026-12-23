@@ -1,5 +1,8 @@
-//! Window-owned read-only file operations, isolated from terminal attachments.
+//! Window-owned file operations, isolated from terminal attachments.
 #![allow(clippy::needless_pass_by_value)]
+
+pub(crate) mod download;
+pub(crate) mod reader;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -16,6 +19,24 @@ use crate::error::{CommandErrorDto, CommandResult};
 const MAX_ACTIVE_REQUESTS: usize = 32;
 const MAX_PENDING_CANCELLATIONS: usize = 256;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+
+pub(crate) fn reserved_device_name(name: &str) -> bool {
+  let stem = name
+    .split('.')
+    .next()
+    .unwrap_or_default()
+    .trim_end_matches(' ')
+    .to_ascii_uppercase();
+  matches!(
+    stem.as_str(),
+    "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+  ) || matches!(
+    stem
+      .strip_prefix("COM")
+      .or_else(|| stem.strip_prefix("LPT")),
+    Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+  )
+}
 
 #[derive(Default)]
 struct WindowRequests {

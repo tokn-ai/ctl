@@ -124,21 +124,7 @@ fn validate_component(name: &str) -> Result<(), &'static str> {
     return Err("The SSH HTML path contains a reserved character.");
   }
   // Windows also treats these names with an extension as devices.
-  let stem = name
-    .split('.')
-    .next()
-    .unwrap_or_default()
-    .trim_end_matches(' ')
-    .to_ascii_uppercase();
-  if matches!(
-    stem.as_str(),
-    "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
-  ) || matches!(
-    stem
-      .strip_prefix("COM")
-      .or_else(|| stem.strip_prefix("LPT")),
-    Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
-  ) {
+  if crate::files::reserved_device_name(name) {
     return Err("The SSH HTML path contains a reserved device name.");
   }
   Ok(())

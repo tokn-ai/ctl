@@ -5,12 +5,14 @@ import { localizedErrorText } from "../../lib/errors";
 import { useLocale } from "../i18n/LocaleContext";
 import { message, type DisplayText } from "../i18n/messages";
 import { validWebUrl } from "../../lib/links";
-import { closePreviewWindow, loadPreviewWindow, openExternalUrl, openLocalHtml, openPreviewWindow, openSshHtml } from "../../lib/tauri";
-import type { FilePreviewRequest, PreviewSnapshot } from "../../lib/types";
+import { closePreviewWindow, downloadFile, loadPreviewWindow, openExternalUrl, openLocalHtml, openPreviewWindow, openSshHtml } from "../../lib/tauri";
+import type { DownloadDestination, DownloadProgress, FilePreviewRequest, PreviewSnapshot } from "../../lib/types";
 import { targetLabel } from "../targets/targets";
 import { useWindowTitle } from "../window/useWindowTitle";
+import { DownloadButton, DownloadStatus } from "./DownloadControls";
 import { decodeMarkdownAnchor, isHtmlFile, isHtmlPage, parseFileLink } from "./fileLinks";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { PreviewImage } from "./PreviewImage";
 import { SourcePreview } from "./PreviewCode";
 import { previewLanguage } from "./previewLanguage";
 import { loadFilePreview } from "./previewModel";
@@ -120,18 +122,25 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
   const [jump, setJump] = useState<{ anchor: string } | null>(null);
   const [heading_line, setHeadingLine] = useState<number | null>(null);
   const [promoting, setPromoting] = useState(false);
-  const [opening_browser, setOpeningBrowser] = useState(false);
-  const browser_request = useRef<AbortController | null>(null);
+  const [active_action, setActiveAction] = useState<"browser" | DownloadDestination | null>(null);
+  const [download_progress, setDownloadProgress] = useState<DownloadProgress | null>(null);
+  const action_request = useRef<AbortController | null>(null);
+  const [saved_path, setSavedPath] = useState<string | null>(null);
   const browser_notice_id = useId();
   const [action_error, setActionError] = useState<DisplayText | null>(null);
   const link_generation = useRef(0);
-  const [image_failed, setImageFailed] = useState(false);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const target = snapshot?.target ?? request?.target;
   const path = snapshot?.path ?? request?.path ?? "";
   const title = snapshot?.title ?? (path.split(/[/\\]/).pop() || t("files.preview_title"));
   const language = previewLanguage(title);
+  const busy = promoting || active_action !== null;
+  const downloading = active_action === "downloads" || active_action === "choose_folder";
+  const window_label = promoting ? t("files.opening") : t("files.open_window");
+  const non_file = error && typeof error === "object" && ["files.directory", "files.missing", "files.not_regular"].includes(error.id);
+  const download_source = snapshot ? { target: snapshot.target, path: snapshot.path, cwd: null, filename: snapshot.title }
+    : request && error && !non_file ? { target: request.target, path: request.path, cwd: request.cwd, filename: null } : null;
   const ssh_html_target = !error && snapshot?.kind === "text" && snapshot.target.kind === "ssh"
     && isHtmlFile(snapshot.title) && isHtmlFile(snapshot.path) ? snapshot.target : null;
   const markdown = snapshot?.kind === "markdown" || snapshot?.kind === "text" && language === "markdown";
@@ -146,7 +155,7 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
       if (!primary || event.shiftKey || event.altKey || event.code !== "KeyW" && event.key.toLowerCase() !== "w") return;
       event.preventDefault();
       event.stopPropagation();
-      browser_request.current?.abort();
+      action_request.current?.abort();
       void closePreviewWindow().catch((failure) => setActionError(localizedErrorText(failure)));
     };
     window.addEventListener("keydown", closeShortcut, true);
@@ -181,12 +190,13 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
     link_generation.current++;
     setMode(null);
     setJump(null);
-    setOpeningBrowser(false);
+    setActiveAction(null);
+    setDownloadProgress(null);
+    setSavedPath(null);
     setActionError(null);
-    setImageFailed(false);
     return () => {
-      browser_request.current?.abort();
-      browser_request.current = null;
+      action_request.current?.abort();
+      action_request.current = null;
     };
   }, [snapshot]);
   useLayoutEffect(() => {
@@ -239,28 +249,42 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
       if (generation === link_generation.current) setActionError(localizedErrorText(failure));
     }
   }, [openFile, snapshot]);
-  const openInBrowser = async () => {
-    if (!ssh_html_target || !snapshot || browser_request.current || promoting) return;
+  const runAction = async (action: "browser" | DownloadDestination) => {
+    if (action_request.current || promoting) return;
     const controller = new AbortController();
-    browser_request.current = controller;
+    action_request.current = controller;
     const abort = () => controller.abort();
     window.addEventListener("pagehide", abort, { signal: controller.signal });
-    setOpeningBrowser(true);
+    setActiveAction(action);
+    setDownloadProgress(null);
+    setSavedPath(null);
     setActionError(null);
     try {
-      await openSshHtml(ssh_html_target, snapshot, controller.signal);
+      if (action !== "browser" && download_source) {
+        // A preview can be truncated, rendered, or entirely unavailable.
+        // Always read the original file on its host.
+        const saved = await downloadFile(download_source, controller.signal, {
+          destination: action,
+          on_progress: (progress) => {
+            if (action_request.current === controller && !controller.signal.aborted) setDownloadProgress(progress);
+          },
+        });
+        if (!controller.signal.aborted) setSavedPath(saved);
+      } else if (action === "browser" && ssh_html_target && snapshot) {
+        await openSshHtml(ssh_html_target, snapshot, controller.signal);
+      }
     } catch (failure) {
       if (!controller.signal.aborted) setActionError(localizedErrorText(failure));
     } finally {
       window.removeEventListener("pagehide", abort);
-      if (browser_request.current === controller) {
-        browser_request.current = null;
-        setOpeningBrowser(false);
+      if (action_request.current === controller) {
+        action_request.current = null;
+        setActiveAction(null);
       }
     }
   };
   const promote = async () => {
-    if (!snapshot || !on_promote || promoting || opening_browser) return;
+    if (!snapshot || !on_promote || busy) return;
     setPromoting(true);
     setActionError(null);
     try {
@@ -289,27 +313,33 @@ export function PreviewPanel({ snapshot, request, error, truncated, dedicated = 
     }} onPointerUp={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}>
       <div className="file-preview-heading"><strong>{title}{location}</strong><span title={path}>{target && (target.kind === "local" ? t("files.local_host") : targetLabel(target))}{path && ` · ${path}`}</span></div>
       {markdown && <button type="button" aria-pressed={!rendered} onClick={() => setMode(rendered ? "text" : "markdown")}>{rendered ? t("files.source") : t("files.rendered")}</button>}
-      {on_promote && <button type="button" disabled={!snapshot || promoting || opening_browser} onClick={() => void promote()} title={t("files.open_window_tooltip")}><Icon name="monitor" />{promoting ? t("files.opening") : t("files.open_window")}</button>}
+      {download_source && <DownloadButton disabled={busy} downloading={downloading} on_download={runAction} />}
+      {on_promote && <button type="button" disabled={!snapshot || busy} onClick={() => void promote()} title={t("files.open_window_tooltip")} aria-label={window_label}>
+        <Icon name="monitor" /><span className="file-preview-action-label">{window_label}</span>
+      </button>}
       {on_close && <button type="button" disabled={promoting} onClick={on_close} aria-label={t("files.close")}><Icon name="close" /></button>}
     </header>
-    {ssh_html_target && <div className="file-preview-browser">
+    {ssh_html_target && <div className="file-preview-actions file-preview-browser">
       <span id={browser_notice_id}>{t("files.ssh_html_notice")}{snapshot?.truncated && <> {t("files.ssh_html_full_file")}</>}</span>
-      <button type="button" aria-describedby={browser_notice_id} disabled={opening_browser || promoting} onClick={() => void openInBrowser()}>
-        {opening_browser ? t("files.opening") : t("files.open_in_browser")}
+      <button type="button" aria-describedby={browser_notice_id} disabled={busy} onClick={() => void runAction("browser")}>
+        {active_action === "browser" ? t("files.opening") : t("files.open_in_browser")}
       </button>
     </div>}
+    {downloading && <DownloadStatus progress={download_progress} on_cancel={() => action_request.current?.abort()} />}
+    {saved_path && <div className="file-preview-notice file-preview-saved" role="status">{t("files.saved", { path: saved_path })}</div>}
     {(action_error || truncated || snapshot?.truncated) && <div className="file-preview-notice" role={action_error ? "alert" : "status"}>{action_error ? formatText(action_error) : t("files.truncated")}</div>}
     <div className="file-preview-content" ref={scroll} tabIndex={0}>
-      {error ? <div className="file-preview-message" role="alert"><strong>{t("files.failed")}</strong><p>{formatText(error)}</p><button type="button" onClick={on_retry}>{t("files.retry")}</button></div>
+      {error ? <div className="file-preview-message" role="alert"><strong>{t("files.failed")}</strong><p>{formatText(error)}</p><button type="button" disabled={busy} onClick={on_retry}>{t("files.retry")}</button></div>
         : !snapshot ? <div className="file-preview-message" role="status"><span className="spinner" />{t("files.loading")}</div>
-        : snapshot.kind === "image" ? image_failed ? <div className="file-preview-message" role="alert">{t("files.image_failed")}</div> : <div className="file-preview-image"><img src={snapshot.content} alt={snapshot.title} onError={() => setImageFailed(true)} onLoad={() => {
+        : snapshot.kind === "image" ? <PreviewImage snapshot={snapshot} disabled={busy} on_download={runAction}
+          on_copy_error={() => setActionError(message("files.copy_image_failed"))} on_load={() => {
           // Image dimensions become scrollable only after decoding. Restore
           // once, so later load events cannot undo the reader's own scrolling.
           if (dedicated && restored_image.current !== snapshot) {
             restored_image.current = snapshot;
             if (scroll.current) scroll.current.scrollTop = snapshot.scroll_top;
           }
-        }} /></div>
+        }} />
         : rendered ? <MarkdownPreview text={snapshot.content} line={snapshot.line} anchor={anchor} on_link={openLink} />
         : <SourcePreview text={snapshot.content} language={language} line={line} />}
       {snapshot && snapshot.kind !== "image" && !snapshot.content && <p className="file-preview-empty">{t("files.empty")}</p>}

@@ -22,7 +22,7 @@ use tauri::{State, Url, WebviewWindow};
 use tokio::time::timeout;
 
 use self::paths::PagePath;
-use self::remote::{RemoteFile, read_html};
+use self::remote::{open_resolved, read_html};
 use crate::dto::ConnectionTargetDto;
 use crate::error::{CommandErrorDto, CommandResult};
 use crate::files::FileRequests;
@@ -141,7 +141,7 @@ async fn read_asset<F>(
 where
   F: Future<Output = CommandResult<Response>> + Send,
 {
-  let file = RemoteFile::open(path, &request).await?;
+  let file = open_resolved(&path, &request).await?;
   let size = file.size;
   // Poll the next SSH range only when the browser is ready for more bytes.
   // A disconnect drops the in-flight read. Keep transport errors private.

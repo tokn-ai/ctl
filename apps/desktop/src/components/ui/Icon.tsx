@@ -17,6 +17,7 @@ const paths = {
   vpn: <><path d="M11 21a9 9 0 1 1 10-10M3 12h10M12 3c-4 4-4 14 0 18M12 3c2 2 3 4 3 7" /><rect x="14" y="15" width="8" height="7" rx="1" /><path d="M16 15v-2a2 2 0 0 1 4 0v2" /></>,
   server: <><rect x="3" y="3" width="18" height="7" rx="1" /><rect x="3" y="14" width="18" height="7" rx="1" /><path d="M11 6.5h6m-6 11h6" /><g stroke="none" fill="currentColor"><circle cx="7" cy="6.5" r="1" /><circle cx="7" cy="17.5" r="1" /></g></>,
   monitor: <><rect x="3" y="3" width="18" height="14" rx="1" /><path d="M8 21h8m-4-4v4" /></>,
+  download: <path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" />,
   chevron_right: <path d="m9 5 7 7-7 7" />,
   chevron_down: <path d="m5 9 7 7 7-7" />,
   chevron_up: <path d="m5 15 7-7 7 7" />,

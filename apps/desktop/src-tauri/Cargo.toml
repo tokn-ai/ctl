@@ -35,6 +35,7 @@ hyper = { version = "1.12.0", features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 percent-encoding = "2.3.2"
 process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "process-session", "job-object", "creation-flags", "kill-on-drop"] }
+rfd = { version = "0.16.1", default-features = false, features = ["gtk3"] }
 tempfile = "3.27.0"
 avt.workspace = true
 ctmux-client.workspace = true

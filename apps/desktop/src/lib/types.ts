@@ -939,6 +939,13 @@ export interface FilePreviewRequest extends FileLink {
   cwd: string | null;
 }
 
+export type DownloadDestination = "downloads" | "choose_folder";
+
+export interface DownloadProgress {
+  bytes_written: number;
+  total_bytes: number;
+}
+
 export type FileOperation =
   | { kind: "metadata"; path: string; cwd: string | null }
   | { kind: "read_file"; path: string; cwd: string | null; offset: number; length: number }

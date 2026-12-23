@@ -18,6 +18,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
     browser::local_html::open_local_html,
     browser::ssh_html::open_ssh_html,
     files::file_request,
+    files::download::download_file,
     files::file_document,
     files::cancel_file_request,
     preview_windows::open_preview_window,

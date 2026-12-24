@@ -1318,6 +1318,32 @@ describe("resizing with history", () => {
     expect(read).toHaveBeenCalled();
   });
 
+  it.each(["prepend", "append", "edit"])("keeps the read position and only an unchanged selection on history %s", async (change) => {
+    const lines = Array.from({ length: 25 }, (_, index) => `turn ${index}`);
+    const payload = encoder.encode("Ask Codex");
+    const prefix = new Uint8Array();
+    const restore = (id: string, count: number, preview: string[]) =>
+      renderer.restoreCheckpoint(size, preview, payload, prefix, "0", id, { generation: "2", total_rows: String(count) });
+    await restore("initial", lines.length, lines);
+    const previous = activeTerminal();
+    previous.scrollToLine(3);
+    previous.select(0, 4, 6);
+    expect(previous.getSelection()).toBe("turn 4");
+    const next = change === "prepend" ? ["before", ...lines] : [...lines, "after"];
+    if (change === "edit") next[4] = "changed";
+    await restore("new", next.length, []);
+    expect(previous.getSelection()).toBe("turn 4");
+    expect(previous.buffer.active.viewportY).toBe(3);
+    expect(await renderer.syncHistory({
+      terminal_size: size, rows: next.map((text) => ({ text, wrapped: false })), payload,
+      input_prefix: prefix, sequence: "0", snapshot_id: "new", scrollback_limit: "10000",
+    })).toBe(true);
+    const current = activeTerminal();
+    expect(current).not.toBe(previous);
+    expect(current.buffer.active.viewportY).toBe(change === "prepend" ? 4 : 3);
+    expect(current.getSelection()).toBe(change === "edit" ? "" : "turn 4");
+  });
+
   it("paints the current viewport after repeated checkpoints, history activation and wheel scrolling", async () => {
     const history = Array.from({ length: 50 }, (_, index) => ({ text: `older ${index}`, wrapped: false }));
     const sizes = [{ columns: 60, rows: 6 }, { columns: 32, rows: 3 }, { columns: 80, rows: 8 }, { columns: 24, rows: 2 }];

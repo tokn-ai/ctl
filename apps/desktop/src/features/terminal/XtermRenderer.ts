@@ -6,6 +6,7 @@ import { encodeTerminalBinary, encodeTerminalText } from "../../lib/bytes";
 import type { FileLink, OutputEvent, SessionSummary, TerminalSize } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
 import { captureHistoryRow } from "./historyStyle";
+import { restoreHistoryReview } from "./historyReview";
 import { terminalHistoryBytes } from "./historyBytes";
 import { translate, type Locale } from "../i18n/messages";
 import { installTerminalLinks } from "./terminalLinks";
@@ -19,6 +20,7 @@ import {
   type TerminalAdapter,
   type TerminalAdapterOptions,
   type HistoryPresentation,
+  type HistoryCoverage,
 } from "./TerminalPresenter";
 
 export type { TerminalFindStatus } from "./terminalFind";
@@ -445,9 +447,9 @@ export class XtermRenderer {
         if (cached) this.invalidateTerminal(cached);
       },
       write: (data, sequence, sequence_start, kind) => this.applyToTerminal(terminal(), sequence, (presenter) => presenter.write(data, sequence, sequence_start, kind)),
-      restoreCheckpoint: (size, history, payload, prefix, sequence, snapshot_id) =>
+      restoreCheckpoint: (size, history, payload, prefix, sequence, snapshot_id, coverage) =>
         this.applyToTerminal(terminal(), sequence, (presenter, cached) => cached.latest_output.restore(() =>
-          presenter.restoreCheckpoint(size, history, payload, prefix, sequence, snapshot_id))),
+          presenter.restoreCheckpoint(size, history, payload, prefix, sequence, snapshot_id, coverage))),
       syncHistory: (snapshot) => current()?.presenter.syncHistory(snapshot) ?? Promise.resolve(false),
       pendingHistory: () => current()?.presenter.pendingHistory() ?? null,
       historyBytes: () => current()?.presenter.historyBytes() ?? null,
@@ -596,9 +598,10 @@ export class XtermRenderer {
     inputPrefix: Uint8Array,
     sequence: string,
     snapshot_id: string | null = null,
+    coverage?: HistoryCoverage,
   ): Promise<void> {
     return this.applyPresentation(sequence, (presenter, cached) => cached.latest_output.restore(() =>
-      presenter.restoreCheckpoint(terminalSize, historyLines, payload, inputPrefix, sequence, snapshot_id)));
+      presenter.restoreCheckpoint(terminalSize, historyLines, payload, inputPrefix, sequence, snapshot_id, coverage)));
   }
 
   syncHistory(snapshot: HistoryPresentation): Promise<boolean> {
@@ -801,6 +804,10 @@ export class XtermRenderer {
     const activate = (scrollback_offset = 0) => {
       // The user may have changed size while this history was replaying.
       applyFontSize();
+      const previous = this.adapters.get(container);
+      if (previous && previous !== terminal) {
+        scrollback_offset = restoreHistoryReview(previous, terminal, scrollback_offset);
+      }
       const restore_focus = container.contains(document.activeElement);
       if (mount.parentElement !== container) {
         container.querySelectorAll(".xterm-screen").forEach((screen) => this.cellObserver?.unobserve(screen));

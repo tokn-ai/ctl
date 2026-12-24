@@ -62,6 +62,8 @@ vi.mock("@xterm/xterm", async () => {
           reset: () => terminal.reset(),
           refresh: () => undefined,
           onScroll: terminal.onScroll,
+          getSelectionPosition: () => undefined,
+          scrollLines: (lines: number) => terminal.scrollLines(lines),
           scrollToLine: (line: number) => terminal.scrollToLine(line),
           scrollToBottom: () => terminal.scrollToBottom(),
           registerMarker: (offset: number) => terminal.registerMarker(offset),
@@ -1439,6 +1441,81 @@ describe("background history presentation", () => {
     expect(api.acknowledgeAttachmentEvent).not.toHaveBeenCalled();
   });
 
+  it("keeps inline Codex scrollback through delayed sync and repairs a failed transfer while idle", async () => {
+    api.sendInput.mockResolvedValue(undefined);
+    renderer.selectSession(first);
+    const pane = renderer.sessionRenderer(first);
+    const { result } = renderHook(() => useAttachment(pane, true));
+    await act(async () => { await result.current.connect(first, { resize_with_window: false }); });
+    const attachment_id = result.current.state.attachment_id!;
+    const turn = (index: number) => `\x1b[36mTurn\x1b[0m ${index}`;
+    const region = size.rows - 3;
+    let sequence = 0;
+    async function preview(id: string, count: number, recent: number): Promise<HistorySyncedEvent> {
+      const lines = Array.from({ length: count }, (_, i) => `Turn ${i}`);
+      const screen = Array.from({ length: region }, (_, i) => turn(count + i)).join("\r\n") + `\x1b[${size.rows};1HAsk Codex`;
+      const event = withHistoryManifest(checkpoint(attachment_id, screen, String(sequence)));
+      event.event_id = id;
+      event.history.lines = lines.slice(count - recent);
+      event.history.retained_bytes = String(lines.join("\n").length);
+      event.history_manifest = {
+        ...event.history_manifest!, snapshot_id: id, total_rows: String(count), total_lines: String(count),
+        total_bytes: event.history.retained_bytes, first_line: String(count - recent), content_hash: `fixture-${count}`,
+      };
+      await emit(event);
+      expect(result.current.state.history_loading).toBe(true);
+      return {
+        ...syncedHistory(event), snapshot_id: id, history: { ...event.history, lines },
+        rows: lines.map((text) => ({ text, wrapped: false, styles: [
+          { start: 0, length: 4, style: { foreground: { kind: "indexed", index: 6 } } },
+        ] })),
+      };
+    }
+    function expectHistory(count: number, anchor: number) {
+      const buffer = visibleTerminal().terminal.buffer.active;
+      expect(buffer.type).toBe("normal");
+      expect(buffer.baseY).toBe(count);
+      expect(buffer.viewportY).toBe(anchor);
+      expect(buffer.getLine(anchor)?.getCell(0)?.getFgColor()).toBe(6);
+      expect(Array.from({ length: count + region }, (_, i) => buffer.getLine(i)?.translateToString(true)))
+        .toEqual(Array.from({ length: count + region }, (_, i) => `Turn ${i}`));
+      expect(buffer.getLine(count + size.rows - 1)?.translateToString(true)).toBe("Ask Codex");
+    }
+    async function finish(synced: HistorySyncedEvent) {
+      await emit(synced);
+      await waitFor(() => expect(result.current.state)
+        .toMatchObject({ phase: "attached", history_loading: false, history_gap: false }));
+    }
+    await finish(await preview("initial", 180, 12));
+    visibleTerminal().terminal.scrollToLine(4);
+    expectHistory(180, 4);
+    const incremental = await preview("incremental", 180, 0);
+    expectHistory(180, 4);
+    renderer.scrollOutput("ArrowUp");
+    await act(async () => result.current.handleInput(new TextEncoder().encode("continue")));
+    expect(api.sendInput).toHaveBeenCalledExactlyOnceWith({ attachment_id, data_base64: btoa("continue") });
+    // Codex inserts finalized messages above the fixed input area.
+    const insert = `\x1b[1;${region}r\x1b[${region};1H` +
+      [180, 181, 182].map((i) => "\r\n" + turn(i + region)).join("") + `\x1b[r\x1b[${size.rows};1H`;
+    await emit(output(attachment_id, sequence, insert));
+    sequence += insert.length;
+    expectHistory(183, 3);
+    await finish(incremental);
+    expectHistory(183, 3);
+
+    // Fail staging, then deliver a fresh checkpoint only if the idle client asks.
+    const broken = await preview("short", 183, 3);
+    expectHistory(183, 3);
+    broken.rows[0].text = "\x1b[3J";
+    await emit(broken);
+    await waitFor(() => expect(api.requestAttachmentCheckpoint).toHaveBeenCalledExactlyOnceWith({ attachment_id }));
+    expectHistory(183, 3);
+    await finish(await preview("retry", 183, 0));
+    expectHistory(183, 3);
+    expect(api.resizeAttachment).not.toHaveBeenCalled();
+    expect(api.openAttachment).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])("loads a recent preview quietly and clears raw replay gaps after hydration (raw gap=%s)", async (source_gap) => {
     let finish!: (applied: boolean) => void;
     vi.spyOn(renderer, "syncHistory").mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
@@ -1565,7 +1642,7 @@ describe("background history presentation", () => {
     expect(api.requestAttachmentCheckpoint).toHaveBeenCalledOnce();
   });
 
-  it.each(["legacy", "manifest"])("reports interrupted %s history after a geometry change", async (kind) => {
+  it.each(["legacy", "manifest"])("repairs interrupted %s history after a geometry change when supported", async (kind) => {
     let finish!: (applied: boolean) => void;
     if (kind === "legacy") vi.spyOn(renderer, "pendingHistory").mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     else vi.spyOn(renderer, "syncHistory").mockResolvedValue(true);
@@ -1576,12 +1653,16 @@ describe("background history presentation", () => {
     expect(result.current.state).toMatchObject({ history_loading: true, history_gap: false });
     await emit({ event_type: "pty_geometry_changed", attachment_id: initial.attachment_id, event_id: "geometry",
       terminal_size: { ...size, columns: 100 }, observed_sequence: "10" });
-    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: true });
     if (kind === "legacy") {
       await act(async () => { finish(true); });
       expect(api.requestAttachmentCheckpoint).not.toHaveBeenCalled();
-    } else await emit(syncedHistory(initial));
-    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: true });
+      expect(result.current.state).toMatchObject({ history_loading: false, history_gap: true });
+    } else {
+      await emit(syncedHistory(initial));
+      expect(api.requestAttachmentCheckpoint).toHaveBeenCalledExactlyOnceWith({ attachment_id: initial.attachment_id });
+      expect(renderer.syncHistory).not.toHaveBeenCalled();
+      expect(result.current.state).toMatchObject({ history_loading: true, history_gap: false });
+    }
   });
 
   it("does not claim a history gap when geometry changes after history is complete", async () => {
@@ -1595,22 +1676,122 @@ describe("background history presentation", () => {
     expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false });
   });
 
-  it.each(["renderer", "checkpoint request"])("reports incomplete history only after %s recovery fails", async (failure) => {
-    const error = new Error("History recovery failed");
-    if (failure === "renderer") vi.spyOn(renderer, "syncHistory").mockRejectedValue(error);
-    else {
-      vi.spyOn(renderer, "syncHistory").mockResolvedValue(false);
-      api.requestAttachmentCheckpoint.mockRejectedValueOnce(error);
-    }
+  // With the renderer mocked there is no xterm tick to wait for. Avoid
+  // testing-library's real-time waitFor inside the recovery test clock.
+  async function emitMockCheckpoint(event: CheckpointEvent) {
+    await act(async () => channels.get(event.attachment_id)!(event));
+    expect(api.acknowledgeAttachmentEvent).toHaveBeenLastCalledWith({
+      attachment_id: event.attachment_id, event_id: event.event_id,
+    });
+  }
+
+  it("recovers an idle pane after a rejected stage and a failed request without waiting for output or resize", async () => {
+    vi.spyOn(renderer, "restoreCheckpoint").mockResolvedValue(undefined);
+    vi.spyOn(renderer, "syncHistory").mockRejectedValueOnce(new Error("Rejected stage")).mockResolvedValue(true);
+    api.requestAttachmentCheckpoint.mockRejectedValueOnce(new Error("Failed to request replacement"));
     const { result } = renderHook(() => useAttachment(renderer));
     await act(async () => { await result.current.connect(first); });
     const initial = withHistoryManifest(checkpoint(result.current.state.attachment_id!, "live"));
-    await emit(initial);
-    expect(result.current.state).toMatchObject({ history_loading: true, history_gap: false });
+    vi.useFakeTimers();
+    await emitMockCheckpoint(initial);
     await emit(syncedHistory(initial));
-    expect(result.current.state).toMatchObject({ phase: "attached", history_loading: false, history_gap: true });
-    await emit(checkpoint(initial.attachment_id, "recovered", "1"));
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledOnce();
+    expect(result.current.state).toMatchObject({ history_loading: true, history_gap: false });
+    await act(async () => { await vi.advanceTimersByTimeAsync(999); });
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledTimes(2);
+    await emitMockCheckpoint(initial);
+    await emit(syncedHistory(initial));
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledTimes(2);
+    expect(api.resizeAttachment).not.toHaveBeenCalled();
+    expect(result.current.state).toMatchObject({ phase: "attached", history_loading: false, history_gap: false });
+  });
+
+  it.each(["transfer", "renderer"])("repairs a stalled %s and accepts a late success", async (stall) => {
+    vi.spyOn(renderer, "restoreCheckpoint").mockResolvedValue(undefined);
+    let finish!: (applied: boolean) => void;
+    vi.spyOn(renderer, "syncHistory").mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const initial = withHistoryManifest(checkpoint(result.current.state.attachment_id!, "live"));
+    vi.useFakeTimers();
+    await emitMockCheckpoint(initial);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    if (stall === "renderer") await emit(syncedHistory(initial));
+    await act(async () => { await vi.advanceTimersByTimeAsync(stall === "renderer" ? 20_000 : 5_000); });
+    expect(api.requestAttachmentCheckpoint).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledOnce();
+    if (stall === "transfer") await emit(syncedHistory(initial));
+    await act(async () => { finish(true); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledOnce();
     expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false });
+  });
+
+  it("retries a missing checkpoint response and ignores the previous request's late failure", async () => {
+    vi.spyOn(renderer, "restoreCheckpoint").mockResolvedValue(undefined);
+    vi.spyOn(renderer, "syncHistory").mockImplementation(() => { throw new Error("Cannot start the renderer"); });
+    let reject!: (error: Error) => void;
+    api.requestAttachmentCheckpoint.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const initial = withHistoryManifest(checkpoint(result.current.state.attachment_id!, "live"));
+    vi.useFakeTimers();
+    await emitMockCheckpoint(initial);
+    await emit(syncedHistory(initial));
+    expect(result.current.state.phase).toBe("attached");
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledTimes(2);
+    await act(async () => { reject(new Error("Lost first request")); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledTimes(2);
+  });
+
+  it("bounds repairs across failed replacement checkpoints and never resumes an incomplete preview", async () => {
+    vi.spyOn(renderer, "syncHistory").mockResolvedValue(false);
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const initial = withHistoryManifest(checkpoint(result.current.state.attachment_id!, "live", "10"));
+    await emit(initial);
+    expect(renderer.resumeSequence()).toBe("10");
+    vi.useFakeTimers({ shouldClearNativeTimers: true });
+    vi.spyOn(renderer, "restoreCheckpoint").mockResolvedValue(undefined);
+    for (const delay of [0, 1_000, 5_000]) {
+      await emit(syncedHistory(initial));
+      await act(async () => { await vi.advanceTimersByTimeAsync(delay); });
+      await emitMockCheckpoint(initial);
+    }
+    await emit(syncedHistory(initial));
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledTimes(3);
+    expect(result.current.state).toMatchObject({ phase: "attached", history_loading: false, history_gap: true });
+    await emit({ event_type: "attachment_exited", attachment_id: initial.attachment_id, reason: "connection_closed",
+      exit_code: null, next_sequence: "10", received_sequence: "10" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(api.openAttachment).toHaveBeenCalledTimes(2);
+    expect(api.openAttachment.mock.lastCall![0].resume_from).toBeNull();
+  });
+
+  it.each(["detach", "new checkpoint", "exit"])("retires a scheduled repair on %s", async (transition) => {
+    vi.spyOn(renderer, "restoreCheckpoint").mockResolvedValue(undefined);
+    vi.spyOn(renderer, "syncHistory").mockResolvedValue(false);
+    api.requestAttachmentCheckpoint.mockRejectedValueOnce(new Error("Failed to request replacement"));
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const initial = withHistoryManifest(checkpoint(result.current.state.attachment_id!, "live"));
+    vi.useFakeTimers();
+    await emitMockCheckpoint(initial);
+    await emit(syncedHistory(initial));
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledOnce();
+    if (transition === "detach") await act(async () => result.current.detach());
+    else if (transition === "new checkpoint") await emitMockCheckpoint(checkpoint(initial.attachment_id, "new", "1"));
+    else await emit({ event_type: "session_ended", attachment_id: initial.attachment_id, session_id: first.session_id, exit_code: 0 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(api.requestAttachmentCheckpoint).toHaveBeenCalledOnce();
   });
 
   it("ignores a rejected history stage after a replacing checkpoint recovers the view", async () => {

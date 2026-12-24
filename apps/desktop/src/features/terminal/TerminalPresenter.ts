@@ -1,10 +1,9 @@
-import type { OutputEvent, TerminalHistoryRow, TerminalSize } from "../../lib/types";
+import type { OutputEvent, TerminalHistoryManifest, TerminalHistoryRow, TerminalSize } from "../../lib/types";
 import { historyRowAnsi } from "./historyStyle";
 
 const HISTORY_BATCH_BYTES = 16 * 1024;
 const RECENT_HISTORY_BYTES = 16 * 1024;
 const MAX_REPLAY_BYTES = 1024 * 1024;
-const MAX_REPLAY_CHUNKS = 256;
 const MAX_HISTORY_ROWS = 10_000;
 const encoder = new TextEncoder();
 const home = encoder.encode("\u001b[0m\u001b[H");
@@ -12,6 +11,17 @@ const home = encoder.encode("\u001b[0m\u001b[H");
 // RIS resets both the parser and terminal. The public JS reset leaves those
 // input states intact, so it cannot safely replace a streamed checkpoint.
 const reset = encoder.encode("\u0018\u001bc");
+
+/** Reset the live grid without RIS, which would discard the saved lines too. */
+function resetScreen(columns: number): Uint8Array {
+  // Cancel partial input, return to primary, drop mouse tracking/encoding and
+  // use DECSTR to reset the margins, pen, saved cursor, charsets and modes.
+  // DECSTR leaves newline mode and custom tab stops in place.
+  let sequence = "\x18\x1b[?1047;1000;1006l\x1b[!p\x1b[20l\x1b[3g";
+  for (let column = 1; column <= columns; column += 8) sequence += `\x1b[${column}G\x1bH`;
+  // ED from home only erases the screen, even with scrollOnEraseInDisplay.
+  return encoder.encode(sequence + "\x1b[H\x1b[J");
+}
 
 function concatenate(chunks: Uint8Array[]): Uint8Array {
   const bytes = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
@@ -61,16 +71,10 @@ export interface HistoryPresentation {
   scrollback_limit: string;
 }
 
-interface ReplayChunk {
-  start: bigint;
-  end: bigint;
-  data: Uint8Array;
-  kind: OutputEvent["event_type"];
-}
+export type HistoryCoverage = Pick<TerminalHistoryManifest, "generation" | "total_rows">;
 
 interface HistoryStage {
   adapter: TerminalAdapter;
-  sequence: bigint;
   generation: number;
   cancelled: boolean;
 }
@@ -120,7 +124,8 @@ export class TerminalPresenter {
   private sequence: bigint | null = null;
   private checkpointSequence: bigint | null = null;
   private snapshotId: string | null = null;
-  private replay: ReplayChunk[] = [];
+  private historyGeneration: string | undefined;
+  private replay = new Uint8Array();
   private replayBytes = 0;
   private stage: HistoryStage | null = null;
   private inlineHistory: Promise<boolean> | null = null;
@@ -157,6 +162,7 @@ export class TerminalPresenter {
     inputPrefix: Uint8Array,
     sequence = "0",
     snapshot_id: string | null = null,
+    coverage?: HistoryCoverage,
   ): Promise<void> {
     const previous = this.previewPosition;
     this.cancelHistory();
@@ -166,15 +172,26 @@ export class TerminalPresenter {
     const preview = { clipped_rows: 0, awaiting_rows: false };
     this.previewPosition = preview;
     return this.enqueue(async () => {
-      const viewport_offset = this.viewportOffset(previous);
+      const next = BigInt(sequence);
+      const replaced = coverage && (
+        (this.historyGeneration !== undefined && this.historyGeneration !== coverage.generation) ||
+        coverage.total_rows === "0" || (this.sequence !== null && next < this.sequence)
+      );
+      const retain = coverage && !replaced && this.historyGeneration === coverage.generation &&
+        this.sequence !== null && (this.adapter.scrollbackDepth?.() ?? 0) > 0;
+      const viewport_offset = replaced ? 0 : this.viewportOffset(previous);
       this.terminalSize = terminalSize;
       this.adapter.resize(terminalSize.columns, terminalSize.rows);
-      this.sequence = BigInt(sequence);
+      this.sequence = next;
+      this.historyGeneration = coverage?.generation;
       this.checkpointSequence = this.sequence;
       this.snapshotId = generation === this.generation ? snapshot_id : null;
-      const recent = recentHistory(historyLines);
+      // An incremental checkpoint can omit every preview row. Keep the actual
+      // scrollback until the verified replacement catches up. Appending its
+      // recent tail here would duplicate rows already visible to the user.
+      const recent = retain ? [] : recentHistory(historyLines);
       const inline = snapshot_id === null && recent.length < historyLines.length;
-      const chunks: Uint8Array[] = [reset];
+      const chunks: Uint8Array[] = [retain ? resetScreen(terminalSize.columns) : reset];
       if (recent.length) {
         chunks.push(encoder.encode(`${recent.map(literalRow).join("\r\n")}\r\n${"\r\n".repeat(Math.max(0, terminalSize.rows - 1))}`));
       }
@@ -182,7 +199,7 @@ export class TerminalPresenter {
       await this.writeBytes(this.adapter, concatenate(chunks));
       this.has_content = true;
       if (viewport_offset > 0 && this.previewPosition !== null) {
-        this.adapter.activate?.(viewport_offset);
+        if (this.adapter.viewportOffset?.() !== viewport_offset) this.adapter.activate?.(viewport_offset);
         const depth = this.adapter.scrollbackDepth?.();
         if (depth != null && viewport_offset > depth && (snapshot_id !== null || inline)) {
           preview.clipped_rows = viewport_offset - depth;
@@ -223,7 +240,7 @@ export class TerminalPresenter {
     this.inlineHistory = null;
     this.previewPosition = null;
     this.snapshotId = null;
-    this.replay = [];
+    this.replay = new Uint8Array();
     this.replayBytes = 0;
     this.checkpointSequence = this.sequence;
   }
@@ -237,6 +254,7 @@ export class TerminalPresenter {
       this.has_content = false;
       this.sequence = null;
       this.checkpointSequence = null;
+      this.historyGeneration = undefined;
     });
   }
 
@@ -285,34 +303,29 @@ export class TerminalPresenter {
       : end - start === BigInt(data.length);
     if (start !== this.sequence || !valid) {
       this.cancelHistory();
+      this.historyGeneration = undefined;
       this.sequence = end;
       this.checkpointSequence = end;
       return;
     }
     this.sequence = end;
-    if (!data.length) return;
-    this.replay.push({ start, end, data: data.slice(), kind });
-    this.replayBytes += data.length;
-    while (this.replayBytes > MAX_REPLAY_BYTES || this.replay.length > MAX_REPLAY_CHUNKS) {
-      this.replayBytes -= this.replay.shift()!.data.length;
+    if (!data.length || (this.snapshotId === null && !this.stage)) return;
+    // Replay always starts at the matching checkpoint. Append complete VT
+    // writes, including deltas, without treating raw sequence numbers as
+    // byte offsets. Many tiny repaints cost only their bytes.
+    const length = this.replayBytes + data.length;
+    if (length > MAX_REPLAY_BYTES) {
+      this.cancelHistory();
+      return;
     }
-    if (this.stage && this.replay[0] && this.stage.sequence < this.replay[0].start) {
-      this.stage.cancelled = true;
-      this.stage = null;
+    if (length > this.replay.length) {
+      const capacity = Math.max(length, 1024, this.replay.length * 2);
+      const next = new Uint8Array(Math.min(capacity, MAX_REPLAY_BYTES));
+      next.set(this.replay);
+      this.replay = next;
     }
-  }
-
-  private replayAfter(sequence: bigint): ReplayChunk[] | null {
-    if (sequence === this.sequence) return [];
-    const first = this.replay.findIndex((chunk) => chunk.start <= sequence && chunk.end > sequence);
-    if (first < 0) return null;
-    const chunks = this.replay.slice(first);
-    const initial = chunks[0];
-    // A delta represents one complete paint. Its VT byte offsets have no
-    // correspondence to intermediate positions in the original raw stream.
-    if (initial.kind === "screen_delta") return initial.start === sequence ? chunks : null;
-    chunks[0] = { ...initial, start: sequence, data: initial.data.subarray(Number(sequence - initial.start)) };
-    return chunks;
+    this.replay.set(data, this.replayBytes);
+    this.replayBytes = length;
   }
 
   private currentStage(stage: HistoryStage): boolean {
@@ -331,15 +344,14 @@ export class TerminalPresenter {
 
   private async startHistory(snapshot: HistoryPresentation): Promise<boolean> {
     const sequence = BigInt(snapshot.sequence);
-    if (this.disposed || this.sequence === null || this.checkpointSequence === null ||
-      sequence < this.checkpointSequence || sequence > this.sequence ||
-      !sameGeometry(snapshot.terminal_size, this.terminalSize) || this.replayAfter(sequence) === null) return false;
+    if (this.disposed || sequence !== this.checkpointSequence ||
+      !sameGeometry(snapshot.terminal_size, this.terminalSize)) return false;
     const requested_limit = Number(snapshot.scrollback_limit);
     if (!Number.isSafeInteger(requested_limit) || requested_limit < 0) return false;
     if (this.stage) this.stage.cancelled = true;
     const scrollback_limit = Math.min(MAX_HISTORY_ROWS, requested_limit);
     const options = { background: true, scrollback_limit };
-    const stage: HistoryStage = { adapter: this.factory(snapshot.terminal_size, options), sequence, generation: this.generation, cancelled: false };
+    const stage: HistoryStage = { adapter: this.factory(snapshot.terminal_size, options), generation: this.generation, cancelled: false };
     this.stage = stage;
     let committed = false;
     try {
@@ -363,16 +375,18 @@ export class TerminalPresenter {
       await this.writeStage(stage, home);
       await this.writeStage(stage, snapshot.payload);
       await this.writeStage(stage, snapshot.input_prefix);
+      let replayed = 0;
       while (this.currentStage(stage)) {
-        const replay = this.replayAfter(stage.sequence);
-        if (replay === null) return false;
-        for (const chunk of replay) {
-          await this.writeStage(stage, chunk.data);
-          stage.sequence = chunk.end;
+        // Snapshot the end before yielding. Live writes only extend the
+        // buffer, so bytes appended during catch-up belong to the next pass.
+        const end = this.replayBytes;
+        if (end > replayed) {
+          await this.writeStage(stage, this.replay.subarray(replayed, end));
+          replayed = end;
         }
         // Only the ordered live-write barrier can publish a caught-up model.
         await this.enqueue(() => {
-          if (!this.currentStage(stage) || stage.sequence !== this.sequence) return;
+          if (!this.currentStage(stage) || replayed !== this.replayBytes) return;
           const previous = this.adapter;
           const offset = this.viewportOffset(this.previewPosition);
           try {
@@ -384,6 +398,9 @@ export class TerminalPresenter {
           this.adapter = stage.adapter;
           this.previewPosition = null;
           this.stage = null;
+          this.snapshotId = null;
+          this.replay = new Uint8Array();
+          this.replayBytes = 0;
           committed = true;
           previous.dispose();
         });

@@ -197,6 +197,11 @@ export function useAttachment(
   const generationRef = useRef(0);
   const eventTailRef = useRef(Promise.resolve());
   const appliedSequenceRef = useRef<string | null>(null);
+  const diskPreviewRef = useRef<{
+    renderer: AttachmentRenderer;
+    session_key: string;
+    cursor: NonNullable<OpenAttachmentRequest["cache_preview"]>;
+  } | null>(null);
   const initialOutputEndRef = useRef<string | null>(null);
   const historySnapshotRef = useRef<{ snapshot_id: string | null; truncated: boolean; received: boolean } | null>(null);
   const [historyRecovery] = useState(() => new HistoryRecovery(
@@ -580,6 +585,7 @@ export function useAttachment(
           });
           break;
         case "checkpoint": {
+          diskPreviewRef.current = null;
           activitySource.hidden = undefined;
           historyRecovery.pause();
           const truncated = event.history.truncated || event.history_manifest?.truncated === true;
@@ -951,11 +957,18 @@ export function useAttachment(
       let resumeFrom = request.use_cached_state
         ? retainedSequence
         : request.resume_from === retainedSequence ? request.resume_from : null;
-      let cache_preview: OpenAttachmentRequest["cache_preview"];
+      // A retry can skip the disk read. Keep its cursor for cache rewinds
+      // only while the same pane still displays that preview.
+      const preview = diskPreviewRef.current;
+      const hasContent = renderer.hasContent?.();
+      let cache_preview = retainedSequence === null && hasContent && preview?.renderer === renderer &&
+        preview.session_key === sessionKey(session) &&
+        (session.terminal_id === undefined || session.terminal_id === preview.cursor.terminal_id)
+        ? preview.cursor : undefined;
       try {
         // Losing a safe replay cursor does not invalidate the visible screen.
         // Disk previews seed empty renderers, never repaint a retained buffer.
-        if (resumeFrom === null && renderer.resumeSequence() === null && !renderer.hasContent?.()) {
+        if (retainedSequence === null && !hasContent) {
           const response = await sessionCache({ kind: "load", host_key: targetKey(session.target), session_id: session.session_id, terminal_id: session.terminal_id });
           if (generation !== generationRef.current) return;
           if (response.kind === "loaded" && response.cache) {
@@ -976,6 +989,7 @@ export function useAttachment(
         setFailure(error, "local_cache_failed");
         return;
       }
+      diskPreviewRef.current = cache_preview ? { renderer, session_key: sessionKey(session), cursor: cache_preview } : null;
       appliedSequenceRef.current = resumeFrom;
       setState((current) => ({
         ...current,
@@ -1051,6 +1065,7 @@ export function useAttachment(
             throw Object.assign(new LocalizedError("shell.session_missing"), { code: "session_not_found" });
           }
           renderer.adoptSession(result.attached.session);
+          if (cache_preview && cache_preview.terminal_id !== result.attached.session.terminal_id) diskPreviewRef.current = null;
           if (resumeFrom === null || renderer.resumeSequence() === resumeFrom) break;
 
           // The pane may have moved to another session, or its cache may have

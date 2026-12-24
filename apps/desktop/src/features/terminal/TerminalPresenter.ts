@@ -13,6 +13,7 @@ const home = encoder.encode("\u001b[0m\u001b[H");
 // RIS resets both the parser and terminal. The public JS reset leaves those
 // input states intact, so it cannot safely replace a streamed checkpoint.
 const reset = encoder.encode("\u0018\u001bc");
+const homeBeforeResize = encoder.encode("\x18\x1b[?6l\x1b[H");
 
 /** Reset the live grid without RIS, which would discard the saved lines too. */
 function resetScreen(columns: number): Uint8Array {
@@ -187,6 +188,12 @@ export class TerminalPresenter {
         !replaced && this.historyGeneration === coverage.generation && this.sequence !== null;
       const retain = matches && (this.adapter.scrollbackDepth?.() ?? 0) > 0;
       const viewport_offset = replaced ? 0 : this.viewportOffset(previous);
+      // With a bottom-aligned cursor xterm moves lines between the grid and
+      // scrollback on resize. This grid is about to be replaced. Cancel any
+      // partial escape and home outside origin mode before changing its height.
+      if (retain && this.terminalSize.rows !== terminalSize.rows) {
+        await this.writeBytes(this.adapter, homeBeforeResize);
+      }
       this.terminalSize = terminalSize;
       this.adapter.resize(terminalSize.columns, terminalSize.rows);
       this.sequence = next;

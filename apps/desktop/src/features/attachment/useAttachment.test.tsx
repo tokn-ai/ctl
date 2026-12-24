@@ -3237,7 +3237,10 @@ describe("durable terminal previews", () => {
 
     await act(async () => { await result.current.connect(first); });
     expect(api.sessionCache).toHaveBeenCalledTimes(1);
-    expect(api.openAttachment.mock.lastCall?.[0].resume_from).toBeNull();
+    expect(api.openAttachment.mock.lastCall?.[0]).toMatchObject({
+      resume_from: null,
+      cache_preview: { terminal_id: first.terminal_id, sequence: "7" },
+    });
     const initial = livePreview(result.current.state.attachment_id!);
     await emit(initial);
     expect(result.current.state.history_loading).toBe(true);
@@ -3260,9 +3263,38 @@ describe("durable terminal previews", () => {
     // offer its old sequence before the server identifies the pane.
     await act(async () => { await result.current.connect(first); });
     expect(api.openAttachment.mock.lastCall?.[0].resume_from).toBeNull();
+    expect(api.openAttachment.mock.lastCall?.[0]).not.toHaveProperty("cache_preview");
     expect(visibleTerminal().terminal).toBe(synced);
     expect(synced.buffer.normal.viewportY).toBe(20);
     expect(api.sessionCache).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the disk cursor only to replace a rewound cache after an offline pane retry", async () => {
+    savedPreview();
+    api.openAttachment.mockRejectedValueOnce({ code: "session_not_found", message: "Offline" });
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first, { terminal_id: first.terminal_id }); });
+    await act(async () => { await result.current.reconnect(); });
+    expect(api.sessionCache).toHaveBeenCalledTimes(1);
+    expect(api.openAttachment.mock.lastCall?.[0]).toMatchObject({
+      session: first.terminal_id, resume_from: null,
+      cache_preview: { terminal_id: first.terminal_id, sequence: "7" },
+    });
+    await emit(checkpoint(result.current.state.attachment_id!, "rewound", "3"));
+    expect(line(visibleTerminal().terminal)).toBe("rewound");
+    expect(renderer.resumeSequence()).toBe("3");
+  });
+
+  it("does not send the offline preview cursor when returning to another retained session", async () => {
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(second); });
+    await emit(checkpoint(result.current.state.attachment_id!, "other pane", "2"));
+    savedPreview();
+    api.openAttachment.mockRejectedValueOnce({ code: "session_not_found", message: "Offline" });
+    await act(async () => { await result.current.connect(first); });
+    await act(async () => { await result.current.connect(second); });
+    expect(line(visibleTerminal().terminal)).toBe("other pane");
+    expect(api.openAttachment.mock.lastCall?.[0]).not.toHaveProperty("cache_preview");
   });
 
   it("hydrates the rest of a disk preview if live output arrives before the saved rows finish", async () => {

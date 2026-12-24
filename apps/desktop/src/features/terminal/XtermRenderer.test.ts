@@ -1318,17 +1318,22 @@ describe("resizing with history", () => {
     expect(read).toHaveBeenCalled();
   });
 
-  it("keeps selected history text when the first live checkpoint changes the pane dimensions", async () => {
+  it.each([[2, 4], [4, 2]])("keeps reviewed rows when a bottom-aligned prompt reconnects from %i to %i rows", async (from, to) => {
     const lines = Array.from({ length: 25 }, (_, index) => `turn ${index}`);
     const prefix = new Uint8Array();
-    await renderer.restoreCheckpoint(size, lines, encoder.encode("offline"), prefix, "7", null,
+    const prompt = encoder.encode(`old grid\x1b[${from};1Hoffline`);
+    await renderer.restoreCheckpoint({ ...size, rows: from }, lines, prompt, prefix, "7", null,
       { preview_terminal_id: "saved", generation: "0" });
     const terminal = activeTerminal();
     terminal.scrollToLine(3);
     terminal.select(0, 4, 6);
-    const live = { ...size, columns: 30, rows: 4 };
+    const live = { ...size, columns: 30, rows: to };
     await renderer.restoreCheckpoint(live, [], encoder.encode("online"), prefix, "8", "live",
       { generation: "0", total_rows: "25" });
+    expect(terminal.buffer.normal.baseY).toBe(25);
+    expect(terminal.buffer.normal.viewportY).toBe(3);
+    expect(terminal.buffer.normal.getLine(24)?.translateToString(true)).toBe("turn 24");
+    expect(terminal.buffer.normal.getLine(25)?.translateToString(true)).toBe("online");
     expect(terminal.getSelection()).toBe("turn 4");
     await renderer.syncHistory({
       terminal_size: live, rows: lines.map((text) => ({ text, wrapped: false })), payload: encoder.encode("online"),

@@ -1318,7 +1318,7 @@ describe("resizing with history", () => {
     expect(read).toHaveBeenCalled();
   });
 
-  it.each(["prepend", "append", "edit"])("keeps the read position and only an unchanged selection on history %s", async (change) => {
+  it.each(["prepend", "append", "edit", "rollover"])("keeps the read position and only an unchanged selection on history %s", async (change) => {
     const lines = Array.from({ length: 25 }, (_, index) => `turn ${index}`);
     const payload = encoder.encode("Ask Codex");
     const prefix = new Uint8Array();
@@ -1330,6 +1330,7 @@ describe("resizing with history", () => {
     previous.select(0, 4, 6);
     expect(previous.getSelection()).toBe("turn 4");
     const next = change === "prepend" ? ["before", ...lines] : [...lines, "after"];
+    if (change === "rollover") next.shift();
     if (change === "edit") next[4] = "changed";
     await restore("new", next.length, []);
     expect(previous.getSelection()).toBe("turn 4");
@@ -1340,7 +1341,7 @@ describe("resizing with history", () => {
     })).toBe(true);
     const current = activeTerminal();
     expect(current).not.toBe(previous);
-    expect(current.buffer.active.viewportY).toBe(change === "prepend" ? 4 : 3);
+    expect(current.buffer.active.viewportY).toBe(next.indexOf("turn 3"));
     expect(current.getSelection()).toBe(change === "edit" ? "" : "turn 4");
   });
 

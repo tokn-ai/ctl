@@ -1,20 +1,37 @@
 import type { IBuffer, Terminal } from "@xterm/xterm";
 
-// A replacement may prepend older pages or append output missed offline.
-// Try both alignments without searching thousands of rows for repeated text.
+// Search only near the expected position if a full buffer rolled over.
+const ANCHOR_RADIUS = 256;
+
 function rowShift(before: IBuffer, after: IBuffer, row: number): number {
   const shift = after.baseY - before.baseY;
-  if (!shift) return 0;
-  function matches(y: number, delta: number) {
-    return y >= 0 && y < before.baseY && y + delta >= 0 && y + delta < after.baseY &&
-      before.getLine(y)?.translateToString(true) === after.getLine(y + delta)?.translateToString(true);
+  function text(buffer: IBuffer, y: number) {
+    return y >= 0 && y < buffer.baseY ? buffer.getLine(y)?.translateToString(true) : undefined;
   }
-  if (!matches(row, 0)) return shift;
-  if (!matches(row, shift)) return 0;
-  // Repeated lines (especially blanks) need context. Prefer the previous
-  // distance from live output when neither alignment is a better match.
-  const neighbors = (delta: number) => Number(matches(row - 1, delta)) + Number(matches(row + 1, delta));
-  return neighbors(0) > neighbors(shift) ? 0 : shift;
+  const anchor = text(before, row);
+  const above = text(before, row - 1);
+  const below = text(before, row + 1);
+  function score(y: number) {
+    if (text(after, y) !== anchor) return -1;
+    return Number(above !== undefined && text(after, y - 1) === above) +
+      Number(below !== undefined && text(after, y + 1) === below);
+  }
+  // Usually either older pages were prepended or new output was appended.
+  const expected = row + shift;
+  const from_bottom = score(expected);
+  const from_top = shift === 0 ? from_bottom : score(row);
+  if (from_bottom >= 0 || from_top >= 0) return from_top > from_bottom ? 0 : shift;
+
+  // Trimming and appending together can leave the depth unchanged. Require
+  // matching context and never jump to an ambiguous repeated prompt.
+  let match: number | undefined;
+  const end = Math.min(after.baseY - 1, expected + ANCHOR_RADIUS);
+  for (let y = Math.max(0, expected - ANCHOR_RADIUS); y <= end; y++) {
+    if (score(y) <= 0) continue;
+    if (match !== undefined) return shift;
+    match = y;
+  }
+  return match === undefined ? shift : match - row;
 }
 
 /** Carry the user's latest navigation across the off-screen terminal swap. */

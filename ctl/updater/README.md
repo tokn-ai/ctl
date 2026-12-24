@@ -22,7 +22,7 @@ when using the installation. Use a short path on Unix so daemon socket paths
 fit. Add the install folder's `bin` directory to `PATH` for runtime commands.
 
 Use `ctlup default` to see which installed runtime and desktop builds the
-account launches. `ctlup default nightly` or `ctlup default 0.1.5` switches the
+account launches. `ctlup default nightly` or `ctlup default 0.2.0` switches the
 public commands and desktop shortcut to the matching installed builds.
 
 Run `ctlup install updater --channel nightly` or `--channel stable` to select

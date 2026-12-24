@@ -193,7 +193,7 @@ pruning keeps records and available recovery copies for missing builds.
 ```sh
 ctlup default
 ctlup default nightly
-ctlup default 0.1.5
+ctlup default 0.2.0
 ```
 
 `ctlup default` shows what the account's `bin/` commands and `apps/` desktop

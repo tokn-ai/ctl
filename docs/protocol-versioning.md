@@ -1204,3 +1204,12 @@ executable advertises support through the private format query. The reader
 accepts version 1, and the writer can still use it for an older executable.
 There are no named protocol changes.
 See [large pane checkpoints](daemon-hotreload.md#large-pane-checkpoints).
+
+## Product release v0.2.0
+
+The release ships `ctmux` `1.4.28` (build 28) and `ctmux_control` `1.1.4`
+(build 4), retaining the earlier contracts. Other desktop and runtime service
+contracts and internal builds match v0.1.5. The desktop workspace moves from
+schema 8 to 10. The updater retains installation layout 7 and inventory
+schema 2. Release preparation adds no further protocol changes.
+See the [v0.2.0 protocol map](releases/v0.2.0.md#protocol-contracts).

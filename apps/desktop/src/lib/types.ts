@@ -1501,6 +1501,7 @@ export interface CachedSessionPresentation {
   terminal_id: string;
   checkpoint: TerminalCheckpoint;
   history: string[];
+  history_generation?: string;
   history_gap: boolean;
 }
 export type SessionArchiveMode = "close_tab" | "before_terminate" | "finish" | "use_saved";

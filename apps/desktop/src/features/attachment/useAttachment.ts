@@ -960,10 +960,13 @@ export function useAttachment(
           if (generation !== generationRef.current) return;
           if (response.kind === "loaded" && response.cache) {
             const cached = response.cache;
-            await renderer.restoreCheckpoint(cached.checkpoint.terminal_size, cached.history,
-              decodeBase64(cached.checkpoint.payload_base64), decodeBase64(cached.checkpoint.input_prefix_base64), cached.checkpoint.sequence);
+            await renderer.restoreCheckpoint(
+              cached.checkpoint.terminal_size, cached.history,
+              decodeBase64(cached.checkpoint.payload_base64), decodeBase64(cached.checkpoint.input_prefix_base64),
+              cached.checkpoint.sequence, null,
+              { preview_terminal_id: cached.terminal_id, generation: cached.history_generation },
+            );
             if (generation !== generationRef.current) return;
-            resumeFrom = cached.checkpoint.sequence;
             cache_preview = { terminal_id: cached.terminal_id, sequence: cached.checkpoint.sequence };
             setState((current) => ({ ...current, history_gap: cached.history_gap }));
           }
@@ -976,7 +979,7 @@ export function useAttachment(
       appliedSequenceRef.current = resumeFrom;
       setState((current) => ({
         ...current,
-        has_applied_content: resumeFrom !== null,
+        has_applied_content: resumeFrom !== null || cache_preview !== undefined,
         reconnect_sequence: resumeFrom,
       }));
       const previous_attachment_id = activeAttachmentRef.current;
@@ -1001,9 +1004,6 @@ export function useAttachment(
           if (generation !== generationRef.current) return;
         }
         let openingSession = session;
-        // Disk content is a preview. A root pane may have changed since it was
-        // saved, so it always requires an authoritative checkpoint.
-        let requestedResume = cache_preview ? null : resumeFrom;
         for (let attempt = 0; attempt < 2; attempt += 1) {
           openingAttempt = attempt;
           const resumeAttachmentId = attempt === 0 ? request.resume_attachment_id : undefined;
@@ -1011,7 +1011,7 @@ export function useAttachment(
             {
               target: openingSession.target,
               session: openingSession.terminal_id ?? openingSession.session_id,
-              resume_from: requestedResume,
+              resume_from: resumeFrom,
               ...(cache_preview ? { cache_preview } : {}),
               ...(resumeAttachmentId ? { resume_attachment_id: resumeAttachmentId } : {}),
               // A resumed layout owner applies this size even without a new
@@ -1051,7 +1051,7 @@ export function useAttachment(
             throw Object.assign(new LocalizedError("shell.session_missing"), { code: "session_not_found" });
           }
           renderer.adoptSession(result.attached.session);
-          if (requestedResume === null || renderer.resumeSequence() === requestedResume) break;
+          if (resumeFrom === null || renderer.resumeSequence() === resumeFrom) break;
 
           // The pane may have moved to another session, or its cache may have
           // disappeared during open. Discard this delta-only stream and retry
@@ -1064,7 +1064,6 @@ export function useAttachment(
           if (generation !== generationRef.current) return;
           openingSession = result.attached.session;
           attachmentCanvasRef.current = null;
-          requestedResume = null;
           resumeFrom = null;
           appliedSequenceRef.current = null;
           setState((current) => ({ ...current, session: openingSession, has_applied_content: false, reconnect_sequence: null }));
@@ -1107,7 +1106,7 @@ export function useAttachment(
             ...result.attached,
             session: mergeSessionObservation(current.session ?? undefined, { ...result.attached.session, terminal_size_known: true }),
           }, resize_with_window: resizeWithWindow, layout_request_pending: acquireAfterAttach,
-          history_loading: requestedResume === null || result.attached.history_gap,
+          history_loading: resumeFrom === null || result.attached.history_gap,
         }));
         if (acquireAfterAttach) layoutLeasePumpRef.current?.schedule({
           attachment_id: result.attached.attachment_id, generation, acquire: true,

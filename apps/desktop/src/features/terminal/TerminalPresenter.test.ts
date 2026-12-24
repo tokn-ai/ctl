@@ -651,6 +651,23 @@ describe("TerminalPresenter", () => {
     presenter.dispose();
   });
 
+  it("finishes a matching disk preview even when its last line exceeds the entire seed", async () => {
+    const size = terminalSize(80, 3);
+    const presenter = new TerminalPresenter(headlessFactory([]), size);
+    const payload = new TextEncoder().encode("saved");
+    const prefix = new Uint8Array();
+    await presenter.restoreCheckpoint(size, ["first line", "x".repeat(17_000)], payload, prefix, "7", null,
+      { preview_terminal_id: "saved", generation: "1" });
+    expect(await presenter.copyLines()).toEqual(["saved", "", ""]);
+    await presenter.restoreCheckpoint(size, [], new TextEncoder().encode("live"), prefix, "8", "current",
+      { generation: "1", total_rows: "214" });
+    expect(await presenter.pendingHistory()).toBe(true);
+    const lines = await presenter.copyLines();
+    expect(lines[0]).toBe("first line");
+    expect(lines.slice(-3)).toEqual(["live", "", ""]);
+    presenter.dispose();
+  });
+
   it("resets modes, margins, tabs and partial sequences without resetting verified scrollback", async () => {
     const instances: Terminal[] = [];
     const size = terminalSize(20, 3);

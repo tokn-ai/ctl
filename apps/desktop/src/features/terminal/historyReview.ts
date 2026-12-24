@@ -34,23 +34,33 @@ function rowShift(before: IBuffer, after: IBuffer, row: number): number {
   return match === undefined ? shift : match - row;
 }
 
+export function captureHistorySelection(terminal: Terminal) {
+  const buffer = terminal.buffer.active;
+  const selection = terminal.getSelectionPosition();
+  if (buffer.type !== "normal" || !selection || selection.end.y >= buffer.baseY) return;
+  const { start, end } = selection;
+  const text = terminal.getSelection();
+  return (next: Terminal) => {
+    const after = next.buffer.active;
+    // An in-place resize mutates the buffer. Only reuse those exact cells
+    // if their contents survived reflow. Swapped buffers can also be aligned.
+    const shift = terminal === next ? 0 : rowShift(buffer, after, start.y);
+    if (after.type !== "normal" || start.y + shift < 0 || end.y + shift >= after.baseY ||
+      start.x >= next.cols || end.x > next.cols) return;
+    const length = (end.y - start.y) * next.cols + end.x - start.x;
+    next.select(start.x, start.y + shift, length);
+    // Never silently change the text that a subsequent Copy would return.
+    if (next.getSelection() !== text) next.clearSelection();
+  };
+}
+
 /** Carry the user's latest navigation across the off-screen terminal swap. */
 export function restoreHistoryReview(previous: Terminal, next: Terminal, offset: number): number {
   const before = previous.buffer.active;
   const after = next.buffer.active;
   if (previous.cols !== next.cols || before.type !== "normal" || after.type !== "normal") return offset;
 
-  const selection = previous.getSelectionPosition();
-  if (selection && selection.end.y < before.baseY) {
-    const { start, end } = selection;
-    const shift = rowShift(before, after, start.y);
-    if (start.y + shift >= 0 && end.y + shift < after.baseY) {
-      const length = (end.y - start.y) * next.cols + end.x - start.x;
-      next.select(start.x, start.y + shift, length);
-      // Never silently change the text that a subsequent Copy would return.
-      if (next.getSelection() !== previous.getSelection()) next.clearSelection();
-    }
-  }
+  captureHistorySelection(previous)?.(next);
   // Clipped previews already carry a position beyond their available rows.
   if (!offset || offset !== before.baseY - before.viewportY) return offset;
   return after.baseY - before.viewportY - rowShift(before, after, before.viewportY);

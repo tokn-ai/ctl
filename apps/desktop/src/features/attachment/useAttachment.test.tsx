@@ -3208,6 +3208,102 @@ describe("opened session cache", () => {
 
 
 describe("durable terminal previews", () => {
+  const saved_lines = Array.from({ length: 2300 }, (_, i) => `Codex task ${i + 1}`);
+  function savedPreview(terminal_id = first.terminal_id, generation: string | null = "0") {
+    api.sessionCache.mockResolvedValue({ kind: "loaded", cache: {
+      terminal_id, checkpoint: checkpoint("saved", "saved prompt", "7").checkpoint,
+      history: saved_lines, history_generation: generation ?? undefined, history_gap: true,
+    } });
+  }
+
+  function livePreview(attachment_id: string) {
+    const initial = withHistoryManifest(checkpoint(attachment_id, "live prompt", "8"));
+    initial.history.lines = saved_lines.slice(-16);
+    Object.assign(initial.history_manifest!, { total_rows: "2300", total_lines: "2300", first_line: "2284", truncated: true });
+    return initial;
+  }
+
+  it("keeps the offline scrollback and reading position from a failed root open through live sync", async () => {
+    savedPreview();
+    api.openAttachment.mockRejectedValueOnce({ code: "backend_error", message: "Offline" });
+    const scoped = renderer.sessionRenderer(first);
+    renderer.selectSession(first);
+    const { result } = renderHook(() => useAttachment(scoped));
+    await act(async () => { await result.current.connect(first); });
+    expect(scoped.resumeSequence()).toBeNull();
+    await waitFor(() => expect(visibleTerminal().terminal.buffer.normal.baseY).toBe(2300));
+    const offline = visibleTerminal().terminal;
+    offline.scrollToLine(40);
+
+    await act(async () => { await result.current.connect(first); });
+    expect(api.sessionCache).toHaveBeenCalledTimes(1);
+    expect(api.openAttachment.mock.lastCall?.[0].resume_from).toBeNull();
+    const initial = livePreview(result.current.state.attachment_id!);
+    await emit(initial);
+    expect(result.current.state.history_loading).toBe(true);
+    expect(visibleTerminal().terminal).toBe(offline);
+    expect(offline.buffer.normal.baseY).toBe(2300);
+    expect(offline.buffer.normal.viewportY).toBe(40);
+    expect(line(offline, 2300)).toBe("live prompt");
+    offline.scrollLines(-20);
+    await emit({
+      ...syncedHistory(initial), history: { ...initial.history, lines: saved_lines },
+      rows: saved_lines.map((text) => ({ text, wrapped: false })),
+    });
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+    const synced = visibleTerminal().terminal;
+    expect(synced.buffer.normal.baseY).toBe(2300);
+    expect(synced.buffer.normal.viewportY).toBe(20);
+    expect(line(synced, 20)).toBe("Codex task 21");
+
+    // A new unresolved root lookup must not discard the resolved pane or
+    // offer its old sequence before the server identifies the pane.
+    await act(async () => { await result.current.connect(first); });
+    expect(api.openAttachment.mock.lastCall?.[0].resume_from).toBeNull();
+    expect(visibleTerminal().terminal).toBe(synced);
+    expect(synced.buffer.normal.viewportY).toBe(20);
+    expect(api.sessionCache).toHaveBeenCalledTimes(1);
+  });
+
+  it("hydrates the rest of a disk preview if live output arrives before the saved rows finish", async () => {
+    savedPreview();
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const initial = livePreview(result.current.state.attachment_id!);
+    await emit(initial);
+    await emit(output(initial.attachment_id, 8, "!"));
+    await waitFor(() => expect(visibleTerminal().terminal.buffer.normal.baseY).toBe(2300));
+    expect(result.current.state.history_loading).toBe(true);
+    expect(line(visibleTerminal().terminal, 2300)).toBe("live prompt!");
+    const verified = ["verified row", ...saved_lines.slice(1)];
+    await emit({
+      ...syncedHistory(initial), history: { ...initial.history, lines: verified },
+      rows: verified.map((text) => ({ text, wrapped: false })),
+    });
+    await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+    expect(line(visibleTerminal().terminal)).toBe("verified row");
+    expect(line(visibleTerminal().terminal, 2300)).toBe("live prompt!");
+  });
+
+  it("drops a saved root immediately when the server resolves another pane with the same generation", async () => {
+    savedPreview("previous-pane");
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    expect(visibleTerminal().terminal.buffer.normal.baseY).toBe(0);
+    await emit(livePreview(result.current.state.attachment_id!));
+    expect(visibleTerminal().terminal.buffer.normal.baseY).toBe(16);
+    expect(line(visibleTerminal().terminal)).toBe(saved_lines[saved_lines.length - 16]);
+  });
+
+  it.each(["9", null])("replaces an incompatible disk generation (%s) even with the same pane ID", async (generation) => {
+    savedPreview(first.terminal_id, generation);
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    await emit(livePreview(result.current.state.attachment_id!));
+    expect(visibleTerminal().terminal.buffer.normal.baseY).toBe(16);
+    expect(line(visibleTerminal().terminal)).toBe(saved_lines[saved_lines.length - 16]);
+  });
+
   it("keeps an incomplete disk preview quiet while a fresh live checkpoint is pending", async () => {
     const store = new NotificationStore();
     api.sessionCache.mockResolvedValue({ kind: "loaded", cache: {
@@ -3226,7 +3322,8 @@ describe("durable terminal previews", () => {
     let connecting!: Promise<void>;
     await act(async () => { connecting = result.current.connect(first); });
     await waitFor(() => expect(result.current.state.has_applied_content).toBe(true));
-    expect(renderer.resumeSequence()).toBe("7");
+    expect(renderer.resumeSequence()).toBeNull();
+    expect(result.current.state.reconnect_sequence).toBeNull();
     expect(api.openAttachment.mock.lastCall?.[0]).toMatchObject({
       resume_from: null,
       cache_preview: { terminal_id: first.terminal_id, sequence: "7" },

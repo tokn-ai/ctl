@@ -141,6 +141,21 @@ impl Current {
       .filter(|manifest| !self.history_synced && manifest.snapshot_id == snapshot_id)
   }
 
+  fn preview_generation(&self) -> Option<u64> {
+    let manifest = self.history_manifest.as_ref()?;
+    let physical = self.physical_history.as_ref()?;
+    // Contiguous output advances the screen and retention may trim older rows.
+    // Neither changes the generation, but a pending seed is not a synced preview.
+    (self.history_synced
+      && self.history_checkpoint.is_none()
+      && !self.replay_truncated
+      && self.replay.is_empty()
+      && manifest.sequence <= self.sequence
+      && manifest.total_rows <= manifest.scrollback_limit
+      && manifest.scrollback_limit == physical.scrollback_limit)
+      .then_some(manifest.generation)
+  }
+
   fn commit_event(
     &mut self,
     identity: &CacheIdentity,
@@ -180,6 +195,8 @@ pub struct CachedPresentation {
   pub terminal_id: String,
   pub checkpoint: TerminalCheckpoint,
   pub history: Vec<String>,
+  /// The last synchronized scrollback generation, when known.
+  pub history_generation: Option<u64>,
   pub history_gap: bool,
 }
 
@@ -1724,6 +1741,7 @@ impl CacheStore {
           lines.push(current.wrapped_prefix.clone());
         }
         return Ok(Some(CachedPresentation {
+          history_generation: current.preview_generation(),
           terminal_id: current.identity.terminal_id,
           checkpoint: TerminalCheckpoint {
             format: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT.into(),
@@ -2835,6 +2853,48 @@ mod tests {
   }
 
   #[test]
+  fn preview_generation_tracks_synced_history_until_clear() -> io::Result<()> {
+    let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
+    drop(source.feed_str("first\r\nsecond\r\nthird\r\nprompt"));
+    let (checkpoint, synced) = snapshot_events(&source, 40, "first", 7, 1, 10, vec![])?;
+    for clear in ["\x1b[3J", "\x1bc"] {
+      let fixture = Fixture::new();
+      fixture.checkpoint(1, "legacy", &["older"])?;
+      assert_eq!(fixture.presentation()?.history_generation, None);
+      fixture.store.apply(&fixture.identity, &checkpoint)?;
+      assert_eq!(fixture.presentation()?.history_generation, None);
+      fixture.store.apply(&fixture.identity, &synced)?;
+      let end = fixture.output(40, "\r\nmore")?;
+      let preview = fixture.presentation()?;
+      assert_eq!(preview.history_generation, Some(7));
+      assert_eq!(preview.checkpoint.sequence, end);
+      assert_eq!(preview.history, ["first", "second", "third"]);
+      fixture.output(end, clear)?;
+      let cleared = fixture.presentation()?;
+      assert_eq!(cleared.history_generation, None);
+      assert!(cleared.history.is_empty());
+    }
+    Ok(())
+  }
+
+  #[test]
+  fn inconsistent_manifest_does_not_identify_a_preview() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
+    drop(source.feed_str("first\r\nsecond\r\nprompt"));
+    let (checkpoint, synced) = snapshot_events(&source, 40, "first", 7, 1, 10, vec![])?;
+    fixture.store.apply(&fixture.identity, &checkpoint)?;
+    fixture.store.apply(&fixture.identity, &synced)?;
+    let mut current = fixture.current()?;
+    current.history_manifest.as_mut().unwrap().sequence = 41;
+    atomic_json(&fixture.directory(false).join("current.json"), &current)?;
+    let preview = fixture.presentation()?;
+    assert_eq!(preview.history, ["first"]);
+    assert_eq!(preview.history_generation, None);
+    Ok(())
+  }
+
+  #[test]
   fn matching_history_survives_a_gap_without_rewriting_its_rows() -> io::Result<()> {
     let fixture = Fixture::new();
     let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
@@ -2850,6 +2910,7 @@ mod tests {
       .open(&path)?
       .set_modified(age)?;
     fixture.store.mark_history_gap(&fixture.identity)?;
+    assert_eq!(fixture.presentation()?.history_generation, None);
     drop(source.feed_str("\rnew"));
     let (mut next, delayed) = snapshot_events(&source, 44, "fresh", 1, 3, 10, vec![])?;
     if let AttachmentEvent::Checkpoint { history, .. } = &mut next {
@@ -2858,6 +2919,7 @@ mod tests {
     fixture.store.apply(&fixture.identity, &next)?;
     let restored = fixture.presentation()?;
     assert_eq!(restored.history, ["red", "second"]);
+    assert_eq!(restored.history_generation, Some(1));
     assert_eq!(restored.checkpoint.payload, source.dump().into_bytes());
     assert!(!restored.history_gap);
     let end = fixture.output(44, "!")?;
@@ -3037,6 +3099,7 @@ mod tests {
     assert_eq!(fixture.presentation()?.checkpoint.sequence, sequence);
     assert_eq!(fixture.presentation()?.history, ["d", "e"]);
     assert!(fixture.presentation()?.history_gap);
+    assert_eq!(fixture.presentation()?.history_generation, Some(0));
     assert_eq!(fixture.current()?.physical_history.unwrap().rows, 2);
     assert_eq!(
       fixture.presentation()?.history,

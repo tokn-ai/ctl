@@ -2,6 +2,8 @@ import type { OutputEvent, TerminalHistoryManifest, TerminalHistoryRow, Terminal
 import { historyRowAnsi } from "./historyStyle";
 
 const HISTORY_BATCH_BYTES = 16 * 1024;
+// Leave room for UTF-8 expansion. writeStage still caps each parser write in bytes.
+const HISTORY_BATCH_CHARS = 12 * 1024;
 const RECENT_HISTORY_BYTES = 16 * 1024;
 const MAX_REPLAY_BYTES = 1024 * 1024;
 const MAX_HISTORY_ROWS = 10_000;
@@ -71,12 +73,15 @@ export interface HistoryPresentation {
   scrollback_limit: string;
 }
 
-export type HistoryCoverage = Pick<TerminalHistoryManifest, "generation" | "total_rows">;
+export type HistoryCoverage =
+  | Pick<TerminalHistoryManifest, "generation" | "total_rows">
+  | { preview_terminal_id: string; generation?: string; total_rows?: never };
 
 interface HistoryStage {
   adapter: TerminalAdapter;
   generation: number;
   cancelled: boolean;
+  preview_rows?: TerminalHistoryRow[];
 }
 
 interface PreviewPosition {
@@ -165,6 +170,7 @@ export class TerminalPresenter {
     coverage?: HistoryCoverage,
   ): Promise<void> {
     const previous = this.previewPosition;
+    const pending_preview = this.stage?.preview_rows;
     this.cancelHistory();
     const generation = this.generation;
     // A replacement may queue before this preview finishes writing. Pass
@@ -177,8 +183,9 @@ export class TerminalPresenter {
         (this.historyGeneration !== undefined && this.historyGeneration !== coverage.generation) ||
         coverage.total_rows === "0" || (this.sequence !== null && next < this.sequence)
       );
-      const retain = coverage && !replaced && this.historyGeneration === coverage.generation &&
-        this.sequence !== null && (this.adapter.scrollbackDepth?.() ?? 0) > 0;
+      const matches = snapshot_id !== null && coverage?.generation !== undefined &&
+        !replaced && this.historyGeneration === coverage.generation && this.sequence !== null;
+      const retain = matches && (this.adapter.scrollbackDepth?.() ?? 0) > 0;
       const viewport_offset = replaced ? 0 : this.viewportOffset(previous);
       this.terminalSize = terminalSize;
       this.adapter.resize(terminalSize.columns, terminalSize.rows);
@@ -206,14 +213,18 @@ export class TerminalPresenter {
           preview.awaiting_rows = depth === 0;
         }
       }
-      // Older daemons and disk previews supply normalized history directly.
-      // Their bulk history uses the same off-view staging path.
-      if (generation === this.generation && inline) {
-        const rows = historyLines.slice(-MAX_HISTORY_ROWS).map((text) => ({ text, wrapped: false }));
+      if (generation !== this.generation) return;
+      // A fast open can beat disk hydration, even before a long last line
+      // fits the preview. Stage those saved rows against the live screen.
+      const rows = inline
+        ? historyLines.slice(-MAX_HISTORY_ROWS).map((text) => ({ text, wrapped: false }))
+        : matches ? pending_preview : undefined;
+      if (rows) {
+        const disk_preview = snapshot_id !== null || (coverage && "preview_terminal_id" in coverage);
         this.inlineHistory = this.startHistory({
           terminal_size: terminalSize, rows, payload, input_prefix: inputPrefix, sequence,
           snapshot_id: "", scrollback_limit: String(MAX_HISTORY_ROWS),
-        }).catch(() => false);
+        }, disk_preview).catch(() => false);
       }
     });
   }
@@ -231,6 +242,13 @@ export class TerminalPresenter {
   /** Honor explicit navigation even when the preview has no rows to scroll. */
   discardPreviewPosition(): void {
     this.previewPosition = null;
+  }
+
+  cancelLiveHistory(): void {
+    // A failed open cannot invalidate a disk-only preview. Replacing the
+    // checkpoint or disposing its pane still cancels all pending writes.
+    if (this.stage?.preview_rows && this.snapshotId === null) return;
+    this.cancelHistory();
   }
 
   cancelHistory(): void {
@@ -342,7 +360,7 @@ export class TerminalPresenter {
     return depth + preview.clipped_rows;
   }
 
-  private async startHistory(snapshot: HistoryPresentation): Promise<boolean> {
+  private async startHistory(snapshot: HistoryPresentation, preview = false): Promise<boolean> {
     const sequence = BigInt(snapshot.sequence);
     if (this.disposed || sequence !== this.checkpointSequence ||
       !sameGeometry(snapshot.terminal_size, this.terminalSize)) return false;
@@ -351,7 +369,10 @@ export class TerminalPresenter {
     if (this.stage) this.stage.cancelled = true;
     const scrollback_limit = Math.min(MAX_HISTORY_ROWS, requested_limit);
     const options = { background: true, scrollback_limit };
-    const stage: HistoryStage = { adapter: this.factory(snapshot.terminal_size, options), generation: this.generation, cancelled: false };
+    const stage: HistoryStage = {
+      adapter: this.factory(snapshot.terminal_size, options), generation: this.generation, cancelled: false,
+      preview_rows: preview ? snapshot.rows : undefined,
+    };
     this.stage = stage;
     let committed = false;
     try {
@@ -367,7 +388,7 @@ export class TerminalPresenter {
       for (let index = 0; index < rows.length; index += 1) {
         const row = rows[index];
         batch += historyRowAnsi(row) + (index + 1 < rows.length && !row.wrapped ? "\r\n" : "");
-        if (batch.length >= 4096 || index + 1 === rows.length) {
+        if (batch.length >= HISTORY_BATCH_CHARS || index + 1 === rows.length) {
           await this.writeStage(stage, encoder.encode(batch));
           batch = "";
         }
@@ -398,9 +419,13 @@ export class TerminalPresenter {
           this.adapter = stage.adapter;
           this.previewPosition = null;
           this.stage = null;
-          this.snapshotId = null;
-          this.replay = new Uint8Array();
-          this.replayBytes = 0;
+          // A preview staged after attach still owes the live snapshot
+          // every byte received since its checkpoint.
+          if (!preview || this.snapshotId === null) {
+            this.snapshotId = null;
+            this.replay = new Uint8Array();
+            this.replayBytes = 0;
+          }
           committed = true;
           previous.dispose();
         });
@@ -420,9 +445,8 @@ export class TerminalPresenter {
   private async writeStage(stage: HistoryStage, data: Uint8Array): Promise<void> {
     for (let offset = 0; offset < data.length; offset += HISTORY_BATCH_BYTES) {
       if (!this.currentStage(stage)) throw new Error("History stage cancelled");
+      // xterm schedules each write asynchronously, yielding between batches.
       await this.writeBytes(stage.adapter, data.subarray(offset, offset + HISTORY_BATCH_BYTES));
-      if (!this.currentStage(stage)) throw new Error("History stage cancelled");
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
     if (!this.currentStage(stage)) throw new Error("History stage cancelled");
   }

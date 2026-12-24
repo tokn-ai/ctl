@@ -1318,6 +1318,26 @@ describe("resizing with history", () => {
     expect(read).toHaveBeenCalled();
   });
 
+  it("keeps selected history text when the first live checkpoint changes the pane dimensions", async () => {
+    const lines = Array.from({ length: 25 }, (_, index) => `turn ${index}`);
+    const prefix = new Uint8Array();
+    await renderer.restoreCheckpoint(size, lines, encoder.encode("offline"), prefix, "7", null,
+      { preview_terminal_id: "saved", generation: "0" });
+    const terminal = activeTerminal();
+    terminal.scrollToLine(3);
+    terminal.select(0, 4, 6);
+    const live = { ...size, columns: 30, rows: 4 };
+    await renderer.restoreCheckpoint(live, [], encoder.encode("online"), prefix, "8", "live",
+      { generation: "0", total_rows: "25" });
+    expect(terminal.getSelection()).toBe("turn 4");
+    await renderer.syncHistory({
+      terminal_size: live, rows: lines.map((text) => ({ text, wrapped: false })), payload: encoder.encode("online"),
+      input_prefix: prefix, sequence: "8", snapshot_id: "live", scrollback_limit: "10000",
+    });
+    expect(activeTerminal().getSelection()).toBe("turn 4");
+    expect(activeTerminal().buffer.active.viewportY).toBe(3);
+  });
+
   it.each(["prepend", "append", "edit", "rollover"])("keeps the read position and only an unchanged selection on history %s", async (change) => {
     const lines = Array.from({ length: 25 }, (_, index) => `turn ${index}`);
     const payload = encoder.encode("Ask Codex");

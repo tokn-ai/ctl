@@ -5,7 +5,7 @@ use crate::{
 };
 use ctmux_client::{
   AttachmentEvent,
-  cache::{CacheIdentity, CacheStore, CacheWriteScope},
+  cache::{CacheIdentity, CacheStore, CacheWriteScope, CachedPresentation},
   session::{SessionClient, SessionId},
 };
 use ctmux_proto::ViewLayout;
@@ -54,8 +54,23 @@ pub struct CachedPresentationDto {
   terminal_id: String,
   checkpoint: TerminalCheckpointDto,
   history: Vec<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  history_generation: Option<String>,
   history_gap: bool,
 }
+
+impl From<CachedPresentation> for CachedPresentationDto {
+  fn from(cache: CachedPresentation) -> Self {
+    Self {
+      terminal_id: cache.terminal_id,
+      checkpoint: cache.checkpoint.into(),
+      history: cache.history,
+      history_generation: cache.history_generation.map(|value| value.to_string()),
+      history_gap: cache.history_gap,
+    }
+  }
+}
+
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CacheResponse {
@@ -123,12 +138,7 @@ pub async fn session_cache(
       } => {
         let cache = store
           .load(&host_key, &session_id, terminal_id.as_deref())?
-          .map(|cache| CachedPresentationDto {
-            terminal_id: cache.terminal_id,
-            checkpoint: cache.checkpoint.into(),
-            history: cache.history,
-            history_gap: cache.history_gap,
-          });
+          .map(CachedPresentationDto::from);
         Ok(CacheResponse::Loaded { cache })
       }
       CacheAction::Archive {
@@ -171,4 +181,36 @@ pub async fn persist_events(
   .await
   .map_err(CommandErrorDto::backend)?
   .map_err(|error: std::io::Error| CommandErrorDto::new("local_cache_failed", error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use ctmux_proto::{TerminalCheckpoint, TerminalSize};
+
+  #[test]
+  fn preview_generation_is_lossless_when_known_and_omitted_otherwise() {
+    let preview = |history_generation| {
+      let cache = CachedPresentation {
+        terminal_id: "pane".into(),
+        checkpoint: TerminalCheckpoint {
+          format: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT.into(),
+          format_version: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT_VERSION,
+          sequence: 10,
+          terminal_size: TerminalSize::default(),
+          payload: Vec::new(),
+          input_prefix: Vec::new(),
+        },
+        history: vec!["line".into()],
+        history_generation,
+        history_gap: false,
+      };
+      serde_json::to_value(CachedPresentationDto::from(cache)).unwrap()
+    };
+    assert_eq!(
+      preview(Some(u64::MAX))["history_generation"],
+      u64::MAX.to_string()
+    );
+    assert!(preview(None).get("history_generation").is_none());
+  }
 }

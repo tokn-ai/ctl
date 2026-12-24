@@ -19,7 +19,7 @@ function componentActionMessage(result: ComponentActionResult, preflight: Compon
 }
 
 /** Observations never own connections. Closing About must not stop any work. */
-export function useComponentVersions(visible: boolean, on_restarted: (preflight: ComponentActionPreflight) => void, execute_action?: (preflight: ComponentActionPreflight) => Promise<ComponentActionResult>) {
+export function useComponentVersions(visible: boolean, on_restarted: (preflight: ComponentActionPreflight, succeeded: boolean) => void, execute_action?: (preflight: ComponentActionPreflight) => Promise<ComponentActionResult>) {
   const [snapshot, setSnapshot] = useState<ComponentVersionsSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<DisplayText | null>(null);
@@ -106,8 +106,10 @@ export function useComponentVersions(visible: boolean, on_restarted: (preflight:
     confirmed_token.current = preflight.action_token;
     setPreflight(null);
     setRestarting(true);
+    let succeeded = false;
     try {
       const result = await (execute_action ? execute_action(preflight) : executeComponentAction(preflight.action_token));
+      succeeded = true;
       notifications_ref.current?.notify(`component-action:${preflight.component_id}`, {
         severity: "success", title: message(preflight.action === "reconnect" ? "about.component_reconnected" : "about.component_restarted"), source: message("about.components"),
         message: componentActionMessage(result, preflight),
@@ -119,7 +121,7 @@ export function useComponentVersions(visible: boolean, on_restarted: (preflight:
       });
     } finally {
       // A restart may have taken effect even if its final health check failed.
-      restarted.current(preflight);
+      restarted.current(preflight, succeeded);
       if (mounted.current) {
         setBusyId(null);
         setRestarting(false);

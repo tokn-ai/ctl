@@ -220,11 +220,17 @@ async fn occupied_ports_and_explicit_master_reuse_fail_before_native_ssh_starts(
   let external = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let forward = forward(external.local_addr().unwrap().port());
   let mut registry = Registry::default();
-  let error = registry.start(&target(), &forward).await.unwrap_err();
+  let error = registry
+    .start(&target(), &forward, ForwardUsage::default())
+    .await
+    .unwrap_err();
   assert!(error.to_string().contains("already in use"));
   let mut target = target();
   target.use_ssh_config_master = Some(true);
-  let error = registry.start(&target, &forward).await.unwrap_err();
+  let error = registry
+    .start(&target, &forward, ForwardUsage::default())
+    .await
+    .unwrap_err();
   assert_eq!(error.code(), "ctld_platform_unsupported");
   assert!(error.to_string().contains("ControlMaster"));
   assert!(registry.listeners.is_empty());
@@ -239,7 +245,14 @@ async fn cancellation_during_authentication_releases_reserved_listener() {
   let nonce = readiness_nonce();
   let target = target();
   {
-    let start = registry.start_listener(&target, &forward, fixture(None, false), nonce, listener);
+    let start = registry.start_listener(
+      &target,
+      &forward,
+      fixture(None, false),
+      nonce,
+      listener,
+      ForwardUsage::default(),
+    );
     tokio::pin!(start);
     // Poll startup into its authentication wait, then cancel by dropping it.
     tokio::select! {
@@ -265,6 +278,7 @@ async fn authenticated_anchor_exit_changes_passive_status_and_stops_its_listener
       fixture(Some(&nonce), true),
       nonce,
       listener,
+      ForwardUsage::default(),
     )
     .await
     .unwrap();
@@ -295,6 +309,7 @@ async fn disabling_or_dropping_an_owned_native_listener_closes_queued_peers() {
         fixture(Some(&nonce), false),
         nonce,
         listener,
+        ForwardUsage::default(),
       )
       .await
       .unwrap();
@@ -312,6 +327,15 @@ async fn disabling_or_dropping_an_owned_native_listener_closes_queued_peers() {
 
 #[tokio::test]
 async fn an_exited_channel_drains_its_final_response_even_when_ssh_stdin_is_closed() {
+  exited_channel_reply(true).await;
+}
+
+#[tokio::test]
+async fn an_exited_channel_releases_an_idle_upload_and_drains_its_final_response() {
+  exited_channel_reply(false).await;
+}
+
+async fn exited_channel_reply(send_request: bool) {
   let nonce = readiness_nonce();
   #[cfg(unix)]
   let (mut command, expected) = {
@@ -353,11 +377,13 @@ async fn an_exited_channel_drains_its_final_response_even_when_ssh_stdin_is_clos
     .unwrap();
   let (stream, _) = listener.accept().await.unwrap();
   let relay = tokio::spawn(async move { relay_process(stream, process, &nonce).await });
-  client
-    .write_all(b"request hitting closed SSH stdin")
-    .await
-    .unwrap();
-  client.shutdown().await.unwrap();
+  if send_request {
+    client
+      .write_all(b"request hitting closed SSH stdin")
+      .await
+      .unwrap();
+    client.shutdown().await.unwrap();
+  }
   let mut response = Vec::new();
   tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut response))
     .await
@@ -365,7 +391,11 @@ async fn an_exited_channel_drains_its_final_response_even_when_ssh_stdin_is_clos
     .unwrap();
   assert_eq!(response, expected);
   assert!(matches!(
-    relay.await.unwrap().unwrap(),
+    tokio::time::timeout(Duration::from_secs(5), relay)
+      .await
+      .unwrap()
+      .unwrap()
+      .unwrap(),
     ChannelOutcome::Completed
   ));
 }

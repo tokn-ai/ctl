@@ -30,7 +30,7 @@ import { UpdateComponentsDialog } from "../components/components/UpdateComponent
 import type { ComponentUpdateContext } from "../lib/types";
 import { SshHostFlow } from "../components/sessions/SshHostFlow";
 import { ConnectHostFlow } from "../components/sessions/ConnectHostFlow";
-import { PortForwardingDialog } from "../components/sessions/PortForwardingDialog";
+import { PortPanel, type PortSelection } from "../components/portForwarding/PortPanel";
 import { PortForwardingSidebar } from "../components/portForwarding/PortForwardingSidebar";
 import { AddExistingSessionFlow } from "../components/sessions/AddExistingSessionFlow";
 import { NewShellFlow } from "../components/sessions/NewShellFlow";
@@ -40,7 +40,8 @@ import { HostPicker, type HostSelection } from "../components/sessions/HostPicke
 import { useWorkspace } from "../features/workspace/useWorkspace";
 import { rememberAttachedTabs, useWorkspaceConnections } from "../features/workspace/useWorkspaceConnections";
 import { useHostConnections } from "../features/workspace/useHostConnections";
-import { usePortForwarding, type PortForwardFeedbackOptions } from "../features/portForwarding/usePortForwarding";
+import { usePortControls } from "../features/portForwarding/usePortControls";
+import { usePortForwarding } from "../features/portForwarding/usePortForwarding";
 import { useVpn } from "../features/vpn/useVpn";
 import { vpnActivity } from "../features/vpn/status";
 import { VpnSidebar } from "../components/vpn/VpnSidebar";
@@ -180,7 +181,6 @@ import type {
   TerminalSize,
   SshConnectionTarget,
   WorkspaceSshGateway,
-  WorkspacePortForward,
   WorkspaceHost,
   WorkspaceConnectionMethod,
   ComponentActionPreflight,
@@ -415,8 +415,8 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
   const [methodNameOpen, setMethodNameOpen] = useState(false);
   const [methodDraft, setMethodDraft] = useState<MethodDraft | null>(null);
   const [hostSettingsId, setHostSettingsId] = useState<string | null>(null);
-  const [portForwardTarget, setPortForwardTarget] = useState<SshConnectionTarget | null>(null);
-  const [portForwardUpdateTarget, setPortForwardUpdateTarget] = useState<SshConnectionTarget | null>(null);
+  const [portSelection, setPortSelection] = useState<PortSelection | null>(null);
+  const [returnToPorts, setReturnToPorts] = useState<{ selection: PortSelection; update: boolean } | null>(null);
   const hostVerificationRef = useRef(new Map<string, Promise<ConnectionTarget>>());
   const [
     daemonRestartConfirmationPending,
@@ -480,9 +480,6 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     const epoch = daemonEpochRef.current;
     return () => target.kind !== "local" || epoch === daemonEpochRef.current;
   }, []);
-  workspace.closeBlockedRef.current = () =>
-    !!pendingCreation.current || renaming_ref.current || restartingDaemonRef.current || taskWorkspace.busy || hasPendingTabCloses();
-
   const updatePortForwards = useCallback(
     (
       update: (
@@ -497,7 +494,13 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     workspace.port_forwards,
     updatePortForwards,
     workspace.startupRoutes,
+    workspace.viewRef,
+    workspace.preferenceScope,
   );
+  const portsVisible = workspace.ready && !workspace.closing && sidebar_visible && !focus_requested && workspace.sidebar_view === "ports";
+  useEffect(() => {
+    if (portsVisible) void portForwarding.refreshAll();
+  }, [portsVisible, portForwarding.refreshAll]);
   const sidebarTargets = workspaceSidebarTargets(workspace);
   const [vpn_reveal, setVpnReveal] = useState<{ connection_id: string } | null>(null);
   const vpn = useVpn(workspace.ready && !workspace.closing,
@@ -528,7 +531,11 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
         attachment.disconnectHost(host_id),
       ]);
     },
-    onResume: portForwarding.resumeHost,
+    onResume: (host_id) => {
+      portForwarding.resumeHost(host_id);
+      const target = targets.find((item) => item.kind === "ssh" && item.host_id === host_id);
+      if (target?.kind === "ssh") void portForwarding.refreshHost(target);
+    },
   });
   useHostConnectionNotifications(notifications, targets, hostConnections.statuses,
     new Set(attachment.states.flatMap((state) => state.session?.target.kind === "ssh" && !["idle", "ended"].includes(state.phase) ? [state.session.target.host_id!] : [])));
@@ -991,30 +998,16 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     }
   }, [workspace.replaceView, workspace.viewRef]);
 
-  async function managePortForwards(target: ConnectionTarget) {
-    if (target.kind !== "ssh") return;
-    try {
-      const verified = await prepareHostTarget(target);
-      if (verified.kind !== "ssh") return;
-      await portForwarding.refreshTarget(verified);
-      if (!paletteOpen) rememberQuickNavigationOrigin();
-      setPortForwardTarget(verified);
-    } catch (failure) {
-      notifyFailure(message("shell.open_forwarding_failed"), message("shell.port_forwarding"), failure);
-    }
-  }
+  const portControls = usePortControls(workspace, portForwarding, prepareHostTarget,
+    hostConnections.isConnected, portsVisible || !!portSelection);
+  workspace.closeBlockedRef.current = () =>
+    !!pendingCreation.current || renaming_ref.current || restartingDaemonRef.current ||
+    taskWorkspace.busy || hasPendingTabCloses() || portControls.isBusy();
 
-  async function setPortForwardEnabled(target: SshConnectionTarget, forward: WorkspacePortForward, enabled: boolean, options?: PortForwardFeedbackOptions) {
-    let verified: ConnectionTarget;
-    try {
-      verified = enabled ? await prepareHostTarget(target) : target;
-      if (enabled && verified.kind === "ssh" && !target.remote_info && verified.remote_info) await portForwarding.refreshTarget(verified);
-    } catch (failure) {
-      if (options?.feedback !== "inline") notifyFailure(message("shell.change_forwarding_failed"), message("shell.port_forwarding"), failure);
-      throw failure;
-    }
-    if (verified.kind !== "ssh") return;
-    await portForwarding.setEnabled(verified, forward, enabled, options);
+  function managePortForwards(target: ConnectionTarget, forward_id?: string, mode?: "new") {
+    if (target.kind !== "ssh" || !target.host_id) return;
+    if (!paletteOpen) rememberQuickNavigationOrigin();
+    setPortSelection({ host_id: target.host_id, forward_id, mode });
   }
 
   const resumeHost = useWorkspaceConnections({
@@ -2207,7 +2200,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     about_dialog_open || credentials_dialog_open ||
     vpn.editor !== null ||
     taskWorkspace.editorId !== null ||
-    portForwardTarget !== null ||
+    portSelection !== null ||
     keybindingsOpen ||
     newShellOpen ||
     session_import !== null ||
@@ -2649,7 +2642,6 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
               onSelect={(view) => {
                 setUtilityPage(null);
                 workspace.update("sidebar_view", view);
-                if (view === "ports") void portForwarding.refreshAll();
               }}
               vpn={<VpnSidebar model={vpn} tabs={tabs} hosts={workspace.hosts} gateways={workspace.ssh_gateways}
                 forwards={workspace.port_forwards} reveal={vpn_reveal} on_reveal={() => setVpnReveal(null)} />}
@@ -2753,21 +2745,14 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
               }
               ports={
                 <PortForwardingSidebar
-                  targets={targets.filter(
-                    (target): target is SshConnectionTarget =>
-                      target.kind === "ssh",
-                  )}
-                  forwards={[...workspace.port_forwards, ...portForwarding.runtime_forwards]}
-                  statuses={portForwarding.statuses}
-                  busy={portForwarding.busy}
-                  hostErrors={portForwarding.hostErrors}
-                  refreshing={portForwarding.refreshing}
-                  lastRefreshedAt={portForwarding.lastRefreshedAt}
-                  onRefresh={() => void portForwarding.refreshAll()}
-                  onSetEnabled={(target, forward, enabled) => {
-                    void setPortForwardEnabled(target, forward, enabled).catch(() => {});
+                  model={portControls}
+                  onAddHost={openAddHost}
+                  onOpen={managePortForwards}
+                  onNew={(target) => {
+                    const preferred = activeTab?.target.kind === "ssh" ? activeTab.target : undefined;
+                    const ssh = target ?? preferred ?? portControls.targets[0];
+                    if (ssh) managePortForwards(ssh, undefined, "new");
                   }}
-                  onManage={(target) => { void managePortForwards(target); }}
                 />
               }
             />
@@ -2889,9 +2874,15 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
               on_close={() => { setUtilityPage(null); deferTerminalFocus(); }}
               on_dialog_change={setAboutDialogOpen}
               execute_action={executeAboutAction}
-              on_restarted={(preflight) => {
-                if (preflight.component === "ctl-taskd") void taskWorkspace.refresh();
-                else { void vpn.refresh(); void hostConnections.refresh(); void portForwarding.refreshAll(); }
+              on_restarted={(preflight, succeeded) => {
+                if (preflight.component === "ctl-taskd") return void taskWorkspace.refresh();
+                void vpn.refresh();
+                void hostConnections.refresh();
+                if (succeeded && preflight.component === "ctld" && preflight.location === "local" && preflight.action === "restart") {
+                  void portForwarding.restoreAll();
+                } else {
+                  void portForwarding.refreshAll();
+                }
               }}
             />
             </div>
@@ -2965,32 +2956,17 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
             saved={taskWorkspace.saved}
           />
         ) : null}
-        {portForwardTarget ? (
-          <PortForwardingDialog
-            target={portForwardTarget}
-            forwards={workspace.port_forwards.filter(
-              (forward) => forward.host_id === portForwardTarget.host_id,
-            )}
-            statuses={portForwarding.statuses}
-            busy={portForwarding.busy}
-            onSetEnabled={(forward, enabled, options) =>
-              setPortForwardEnabled(portForwardTarget, forward, enabled, options)
-            }
-            onChange={(forwards) => {
-              workspace.update("port_forwards", (current) => [
-                ...current.filter(
-                  (forward) => forward.host_id !== portForwardTarget.host_id,
-                ),
-                ...forwards,
-              ]);
-            }}
-            onUpdateAgent={() => {
-              setPortForwardUpdateTarget(portForwardTarget);
-              setPortForwardTarget(null);
-              connectHostMethod(portForwardTarget);
+        {portSelection ? (
+          <PortPanel
+            model={portControls}
+            initial={portSelection}
+            onConnect={(target, selection, update) => {
+              setReturnToPorts({ selection, update });
+              setPortSelection(null);
+              connectHostMethod(target);
             }}
             onClose={() => {
-              setPortForwardTarget(null);
+              setPortSelection(null);
               restoreQuickNavigationOrigin();
             }}
           />
@@ -3191,7 +3167,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
             method_query={hostFlow.picker_choice?.method_query}
             gateways={workspace.ssh_gateways}
             hosts={workspace.hosts}
-            updateRequired={portForwardUpdateTarget !== null || hostFlow.update_required === true}
+            updateRequired={returnToPorts?.update === true || hostFlow.update_required === true}
             onVerified={async (target, remote_info) => {
               const id = hostFlow.manual_reconnect_id;
               const isCurrent = () => id === undefined ||
@@ -3216,9 +3192,6 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
               void resumeHost(target, hostFlow.resume_session_key).catch((failure) =>
                 notifyFailure(message("shell.resume_failed"), message("command.category_hosts"), failure),
               );
-              if (portForwardUpdateTarget && target.kind === "ssh") {
-                setPortForwardTarget(target);
-              }
             }}
             onClose={(outcome) => {
               if (hostFlow.manual_reconnect_id !== undefined) {
@@ -3228,14 +3201,18 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
               }
               if (hostFlowRef.current !== hostFlow) return;
               setHostFlow(null);
-              setPortForwardUpdateTarget(null);
+              if (returnToPorts) {
+                setPortSelection(returnToPorts.selection);
+                setReturnToPorts(null);
+                return;
+              }
               if (hostFlow.picker_choice && outcome !== "connected") {
                 setConnectPicker({ previous: hostFlow.picker_choice });
                 return;
               }
               if (outcome !== "connected") {
                 restoreQuickNavigationOrigin();
-              } else if (!portForwardUpdateTarget) {
+              } else {
                 quick_navigation_origin.current = null;
                 resumeActivePane();
               }

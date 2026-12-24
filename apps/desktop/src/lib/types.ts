@@ -715,7 +715,8 @@ export type PortForwardProtocol = "tcp" | "udp" | "any";
 
 export interface LocalPortForward {
   forward_id: string;
-  bind_address: "127.0.0.1";
+  /** CLI listeners can bind the IPv6 loopback. The desktop editor creates IPv4 rules. */
+  bind_address: "127.0.0.1" | "::1";
   local_port: number;
   remote_host: string;
   remote_port: number;
@@ -738,6 +739,7 @@ export interface PortForwardStatus {
   forward: LocalPortForward;
   state: PortForwardState;
   message: string | null;
+  last_used_at_ms?: number;
 }
 
 export interface TcpListener {
@@ -750,6 +752,8 @@ export interface TcpListener {
 export interface TcpListenerCatalog {
   listeners: TcpListener[];
   warnings: string[];
+  /** Older brokers only request TCP, so a missing UDP entry is inconclusive. */
+  udp_supported?: boolean;
 }
 
 export interface LocalPortAvailability {

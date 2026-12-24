@@ -52,8 +52,9 @@ impl ForwardControl for Control {
     &self,
     target: &SshTarget,
     forward: &LocalPortForward,
-    cancel: bool,
+    change: ListenerChange,
   ) -> impl Future<Output = Result<(), RequestError>> + Send {
+    let cancel = matches!(change, Stop);
     self.changes.lock().unwrap().push(Change {
       target: target.clone(),
       forward: forward.clone(),
@@ -123,66 +124,6 @@ fn forward() -> LocalPortForward {
     remote_host: "127.0.0.1".into(),
     remote_port: 5432,
   }
-}
-
-#[tokio::test]
-async fn failed_mux_add_identifies_an_occupied_port_without_touching_its_listener() {
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let forward = LocalPortForward {
-    local_port: listener.local_addr().unwrap().port(),
-    ..forward()
-  };
-  let original = "mux_client_forward: forwarding request failed: Port forwarding failed";
-  let error = forward_command_error(&forward, original.into(), false).await;
-  assert_eq!(error.code(), "ssh_port_forward_failed");
-  let message = error.to_string();
-  assert!(message.contains(&format!(
-    "Local address 127.0.0.1:{} is already in use",
-    forward.local_port
-  )));
-  assert!(message.contains("owning ctld/application"));
-  assert!(message.contains("choose another local port"));
-  assert!(message.contains(original));
-
-  let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
-    .await
-    .unwrap();
-  let (accepted, _) = tokio::time::timeout(std::time::Duration::from_secs(1), listener.accept())
-    .await
-    .unwrap()
-    .unwrap();
-  assert_eq!(client.local_addr().unwrap(), accepted.peer_addr().unwrap());
-}
-
-#[tokio::test]
-async fn failed_mux_cancel_preserves_its_error_even_when_the_port_is_occupied() {
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let forward = LocalPortForward {
-    local_port: listener.local_addr().unwrap().port(),
-    ..forward()
-  };
-  let original = "mux_client_forward: cancellation request failed";
-  let error = forward_command_error(&forward, original.into(), true).await;
-  let RequestError::PortForwardFailed(message) = error else {
-    panic!("expected original forwarding error");
-  };
-  assert_eq!(message, original);
-}
-
-#[tokio::test]
-async fn other_mux_failures_are_not_misclassified_as_a_port_conflict() {
-  let forward = LocalPortForward {
-    // A bind failure other than AddrInUse must preserve the mux failure.
-    bind_address: "192.0.2.1".into(),
-    ..forward()
-  };
-  let original = "Control socket connect: Connection refused";
-  let RequestError::PortForwardFailed(message) =
-    forward_command_error(&forward, original.into(), false).await
-  else {
-    panic!("expected original forwarding error");
-  };
-  assert_eq!(message, original);
 }
 
 #[test]
@@ -408,13 +349,14 @@ async fn configure_during_master_startup_is_not_activated_twice() {
     .unwrap();
   // A replacement master clears old listeners. Another client then configures
   // this forward while ensure_master waits for its credential save offer.
-  registry.master_replaced(&target);
+  registry.disconnect(&control, &target).await.unwrap();
+  registry.resume(&target);
   registry
     .configure(&control, target.clone(), forward(), true)
     .await
     .unwrap();
   registry.activate(&control, &target).await;
-  assert_eq!(control.changes.lock().unwrap().len(), 2);
+  assert_eq!(control.changes.lock().unwrap().len(), 3);
   assert_eq!(
     registry.list(&control, &target).await[0].state,
     PortForwardState::Active
@@ -470,8 +412,7 @@ async fn disconnect_retains_definitions_and_suppresses_replay_until_explicit_res
     .configure(&control, target.clone(), forward(), true)
     .await
     .unwrap();
-  registry.pause(&target);
-  registry.master_replaced(&target);
+  registry.disconnect(&control, &target).await.unwrap();
   // A stale master check may still succeed while disconnect completes.
   registry.activate(&control, &target).await;
   let status = registry
@@ -481,7 +422,7 @@ async fn disconnect_retains_definitions_and_suppresses_replay_until_explicit_res
   assert_eq!(status.state, PortForwardState::WaitingForAuthentication);
   assert_eq!(registry.list(&control, &target).await, vec![status]);
   assert_eq!(registry.records.len(), 1);
-  assert_eq!(control.changes.lock().unwrap().len(), 1);
+  assert_eq!(control.changes.lock().unwrap().len(), 2);
 
   registry.resume(&target);
   registry.activate(&control, &target).await;
@@ -489,7 +430,7 @@ async fn disconnect_retains_definitions_and_suppresses_replay_until_explicit_res
     registry.list(&control, &target).await[0].state,
     PortForwardState::Active
   );
-  assert_eq!(control.changes.lock().unwrap().len(), 2);
+  assert_eq!(control.changes.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -578,4 +519,55 @@ async fn shared_disconnect_retains_failed_listener_cancellation_for_retry() {
   control.fail_cancel.store(false, Ordering::SeqCst);
   registry.disconnect(&control, &target).await.unwrap();
   assert!(!registry.records[&forward().forward_id].listener_present);
+}
+
+#[tokio::test]
+async fn last_use_survives_status_refresh_reconnect_and_final_stop_but_never_transfers_to_edits() {
+  let target = target("forwarding");
+  let control = Control::ready(std::slice::from_ref(&target));
+  let mut registry = ForwardRegistry::default();
+  let rule = LocalPortForward {
+    protocol: ctl_ipc::PortForwardProtocol::Any,
+    ..forward()
+  };
+  let status = registry
+    .configure(&control, target.clone(), rule.clone(), true)
+    .await
+    .unwrap();
+  assert_eq!(status.last_used_at_ms, None);
+  assert_eq!(
+    registry.list(&control, &target).await[0].last_used_at_ms,
+    None
+  );
+  registry.records[&rule.forward_id].usage.record();
+  let used = registry.list(&control, &target).await[0]
+    .last_used_at_ms
+    .unwrap();
+  registry.disconnect(&control, &target).await.unwrap();
+  assert_eq!(
+    registry.list(&control, &target).await[0].last_used_at_ms,
+    Some(used)
+  );
+  registry.resume(&target);
+  registry.activate(&control, &target).await;
+  let unchanged = registry
+    .configure(&control, target.clone(), rule.clone(), true)
+    .await
+    .unwrap();
+  assert_eq!(unchanged.last_used_at_ms, Some(used));
+  let edit = LocalPortForward {
+    remote_port: 9200,
+    ..rule
+  };
+  let changed = registry
+    .configure(&control, target.clone(), edit.clone(), true)
+    .await
+    .unwrap();
+  assert_eq!(changed.last_used_at_ms, None);
+  registry.records[&edit.forward_id].usage.record();
+  let stopped = registry
+    .configure(&control, target, edit, false)
+    .await
+    .unwrap();
+  assert!(stopped.last_used_at_ms.is_some());
 }

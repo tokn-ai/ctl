@@ -591,6 +591,18 @@ Product release `v0.1.4` freezes `ctld` `1.3.20` (build 20),
 records the existing named contracts, internal builds, and exact supported sets
 shipped in the release.
 
+Port usage advances `ctld` from frozen `1.3.20` (build 20) to `1.4.21`
+(build 21). Responses to `configure_port_forward` and `list_port_forwards`
+can include `last_used_at_ms` on each status, in Unix milliseconds. Local TCP
+accepts and incoming UDP datagrams set it. Disable acknowledges the final
+observation for a matching rule. An absent timestamp means no observation is
+available. All earlier published contracts remain supported and omit this field.
+The same contract adds optional `passive: true` to `list_remote_listeners`.
+This skips SSH masters that require sharing confirmation. Earlier clients
+omit the field and retain explicit discovery. New clients only send passive
+requests when the broker supports them. The `ctl_forwarding` agent protocol
+and release version are unchanged.
+
 Windows display support advances the standalone `ctream_agent` protocol from
 `1.0.4` (build 4) to `1.0.5` (build 5). The new contract adds the `windows-N`
 display target to capture and input and a `windows` discovery variant with

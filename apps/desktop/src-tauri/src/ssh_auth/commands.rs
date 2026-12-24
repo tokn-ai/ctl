@@ -27,6 +27,20 @@ pub struct CancelRequest {
   attempt_id: String,
 }
 
+#[derive(serde::Serialize)]
+pub struct RemoteListeners {
+  #[serde(flatten)]
+  pub sockets: ctl_proto::TcpListenerCatalog,
+  pub udp_supported: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ListListenersRequest {
+  target: ConnectionTargetDto,
+  #[serde(default)]
+  passive: bool,
+}
+
 #[derive(Deserialize)]
 pub struct ConfigurePortForwardRequest {
   target: ConnectionTargetDto,
@@ -189,9 +203,19 @@ pub async fn list_port_forwards(
 
 #[tauri::command]
 pub async fn list_remote_listeners(
-  request: crate::dto::TargetRequestDto,
-) -> CommandResult<ctl_proto::TcpListenerCatalog> {
-  super::broker::list_remote_listeners(&request.target).await
+  request: ListListenersRequest,
+) -> CommandResult<RemoteListeners> {
+  tokio::time::timeout(
+    std::time::Duration::from_secs(15),
+    super::broker::list_remote_listeners(&request.target, request.passive),
+  )
+  .await
+  .map_err(|_| {
+    crate::error::CommandErrorDto::new(
+      "ssh_status_timeout",
+      "Timed out listing remote listeners. Refresh the host to try again.",
+    )
+  })?
 }
 
 #[cfg(all(test, unix))]

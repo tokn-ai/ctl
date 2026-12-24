@@ -657,8 +657,16 @@ async fn killing_the_lease_owner_closes_its_client_without_terminating_the_maste
   assert!(!fixture.directory.join("terminating").exists());
 }
 
+struct TestDirectory(PathBuf);
+
+impl Drop for TestDirectory {
+  fn drop(&mut self) {
+    let _ = std::fs::remove_dir_all(&self.0);
+  }
+}
+
 struct RealSshServer {
-  directory: PathBuf,
+  directory: TestDirectory,
   child: std::process::Child,
   control: super::private_control::Control,
   endpoint: MasterEndpoint,
@@ -671,7 +679,6 @@ impl Drop for RealSshServer {
     let _ = self.control.terminate();
     let _ = self.child.kill();
     let _ = self.child.wait();
-    let _ = std::fs::remove_dir_all(&self.directory);
   }
 }
 
@@ -680,11 +687,17 @@ impl RealSshServer {
     use std::os::unix::fs::DirBuilderExt as _;
     // OpenSSH appends its own publication suffix, so Darwin's ordinary
     // TMPDIR can exceed the Unix-socket pathname limit even for a short name.
-    let directory = PathBuf::from("/tmp").join(format!("ctld-real-mux-{}", uuid::Uuid::new_v4()));
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../target")
+      .canonicalize()
+      .unwrap()
+      .join(format!("ctld-mux-{}", &id[..12]));
     std::fs::DirBuilder::new()
       .mode(0o700)
       .create(&directory)
       .unwrap();
+    let owned = TestDirectory(directory.clone());
     for name in ["host", "identity"] {
       assert!(
         Command::new("ssh-keygen")
@@ -734,7 +747,7 @@ impl RealSshServer {
       .unwrap();
     let mut server = Self {
       control: super::private_control::Control::new(&endpoint),
-      directory,
+      directory: owned,
       child,
       endpoint,
       user,
@@ -768,7 +781,7 @@ impl RealSshServer {
       .arg("-p")
       .arg(self.port.to_string())
       .arg("-i")
-      .arg(self.directory.join("identity"))
+      .arg(self.directory.0.join("identity"))
       .args([
         "-o",
         "IdentitiesOnly=yes",
@@ -788,7 +801,7 @@ impl RealSshServer {
       .arg("-o")
       .arg(format!(
         "UserKnownHostsFile={}",
-        self.directory.join("known_hosts").display()
+        self.directory.0.join("known_hosts").display()
       ))
       .arg(format!("{}@127.0.0.1", self.user))
       .stdin(Stdio::null())
@@ -796,7 +809,7 @@ impl RealSshServer {
       // A daemonized master may inherit stderr. A pipe would make output()
       // wait for the master itself to expire, rather than just its -f parent.
       .stderr(Stdio::from(
-        std::fs::File::create(self.directory.join("ssh.log")).unwrap(),
+        std::fs::File::create(self.directory.0.join("ssh.log")).unwrap(),
       ))
       .kill_on_drop(true);
     command
@@ -817,7 +830,7 @@ async fn a_native_lease_suspends_real_openssh_idle_expiry_until_released() {
   assert!(
     status.success(),
     "synthetic SSH failed: {}",
-    std::fs::read_to_string(server.directory.join("ssh.log")).unwrap()
+    std::fs::read_to_string(server.directory.0.join("ssh.log")).unwrap()
   );
   let lease = super::PrivateMasterLease::attach(&server.endpoint)
     .await
@@ -944,4 +957,101 @@ async fn a_trickling_mux_peer_cannot_extend_the_cleanup_deadline() {
   assert!(started.elapsed() < Duration::from_secs(3));
   trickle.abort();
   let _ = trickle.await;
+}
+
+#[tokio::test]
+#[ignore = "requires /usr/sbin/sshd and loopback access; uses synthetic keys only"]
+async fn tcp_forward_usage_tracks_real_openssh_clients_and_preserves_half_close() {
+  use ctl_ipc::{LocalPortForward, PortForwardProtocol, PortForwardState};
+  use tokio::net::{TcpListener, TcpStream};
+
+  let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
+  let server = RealSshServer::start().await;
+  let status = tokio::time::timeout(Duration::from_secs(5), server.master_command().status())
+    .await
+    .unwrap()
+    .unwrap();
+  assert!(
+    status.success(),
+    "synthetic SSH failed: {}",
+    std::fs::read_to_string(server.directory.0.join("ssh.log")).unwrap()
+  );
+  let _lease = super::PrivateMasterLease::attach(&server.endpoint)
+    .await
+    .unwrap();
+  let state = crate::State::default();
+  let target = configured_target();
+  state.adopt(&target, &server.endpoint, None).unwrap();
+  let control = crate::SshForwardControl { state: &state };
+  let mut registry = state.forwards.lock().await;
+  let destination = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let forward = LocalPortForward {
+    protocol: PortForwardProtocol::Tcp,
+    forward_id: "real-forward".into(),
+    bind_address: "127.0.0.1".into(),
+    local_port: TcpListener::bind("127.0.0.1:0")
+      .await
+      .unwrap()
+      .local_addr()
+      .unwrap()
+      .port(),
+    remote_host: "127.0.0.1".into(),
+    remote_port: destination.local_addr().unwrap().port(),
+  };
+  let status = registry
+    .configure(&control, target.clone(), forward.clone(), true)
+    .await
+    .unwrap();
+  assert_eq!(status.state, PortForwardState::Active);
+  assert_eq!(
+    registry.list(&control, &target).await[0].last_used_at_ms,
+    None
+  );
+  // A closed service rejects just this channel. Keep the listener and
+  // master alive so the next client can use the restarted destination.
+  let address = destination.local_addr().unwrap();
+  drop(destination);
+  let mut refused = TcpStream::connect(("127.0.0.1", forward.local_port))
+    .await
+    .unwrap();
+  let count = tokio::time::timeout(Duration::from_secs(5), refused.read(&mut [0]))
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(count, 0);
+  let listed = registry.list(&control, &target).await;
+  assert_eq!(listed[0].state, PortForwardState::Active);
+  let attempted = listed[0].last_used_at_ms.unwrap();
+  let destination = TcpListener::bind(address).await.unwrap();
+  let client = async {
+    let mut stream = TcpStream::connect(("127.0.0.1", forward.local_port))
+      .await
+      .unwrap();
+    stream.write_all(b"request").await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).await.unwrap();
+    assert_eq!(reply, b"response");
+  };
+  let service = async {
+    let (mut stream, _) = destination.accept().await.unwrap();
+    let mut request = Vec::new();
+    stream.read_to_end(&mut request).await.unwrap();
+    assert_eq!(request, b"request");
+    stream.write_all(b"response").await.unwrap();
+  };
+  tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::join!(client, service)
+  })
+  .await
+  .unwrap();
+  let used = registry.list(&control, &target).await[0]
+    .last_used_at_ms
+    .unwrap();
+  assert!(used >= attempted);
+  let stopped = registry
+    .configure(&control, target, forward, false)
+    .await
+    .unwrap();
+  assert_eq!(stopped.last_used_at_ms, Some(used));
 }

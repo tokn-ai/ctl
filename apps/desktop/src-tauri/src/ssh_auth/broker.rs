@@ -50,6 +50,7 @@ fn connection_error(error: ConnectionError) -> CommandErrorDto {
     }
     error @ (ConnectionError::UnsupportedGatewayRoute(_)
     | ConnectionError::UnsupportedQuietMaster(_)
+    | ConnectionError::UnsupportedPassiveDiscovery(_)
     | ConnectionError::UnsupportedForwardingProtocol(_)
     | ConnectionError::UnsupportedFileService(_)
     | ConnectionError::UnsupportedServiceTransport(_)) => {
@@ -158,12 +159,28 @@ pub(super) use super::forwarding::{configure_port_forward, list_port_forwards};
 
 pub async fn list_remote_listeners(
   target: &ConnectionTargetDto,
-) -> CommandResult<ctl_proto::TcpListenerCatalog> {
+  passive: bool,
+) -> CommandResult<super::commands::RemoteListeners> {
   super::connection::require_unix_target(target, "Remote listener discovery")?;
   let target = broker_target(target)?;
-  let (mut stream, protocol_version) = connect_existing_with_protocol(&target)
+  let (stream, protocol_version) = connect_existing_with_protocol(&target)
     .await?
     .ok_or_else(authentication_required)?;
+  request_listeners(stream, protocol_version, target, passive).await
+}
+
+async fn request_listeners(
+  mut stream: ctl_ipc::Stream,
+  protocol_version: ProtocolVersion,
+  target: SshTarget,
+  passive: bool,
+) -> CommandResult<super::commands::RemoteListeners> {
+  if passive && protocol_version < ctl_ipc::CONTRACT_V1_4_21 {
+    return Err(CommandErrorDto::new(
+      "ctld_protocol_feature_unsupported",
+      ConnectionError::UnsupportedPassiveDiscovery(protocol_version).to_string(),
+    ));
+  }
   let protocol = if ctl_ipc::forwarding_protocol_supported(protocol_version) {
     ctl_ipc::PortForwardProtocol::Any
   } else {
@@ -171,7 +188,11 @@ pub async fn list_remote_listeners(
   };
   ctl_ipc::write_frame(
     &mut stream,
-    &ClientMessage::ListRemoteListeners { target, protocol },
+    &ClientMessage::ListRemoteListeners {
+      target,
+      protocol,
+      passive,
+    },
   )
   .await
   .map_err(CommandErrorDto::backend)?;
@@ -179,7 +200,10 @@ pub async fn list_remote_listeners(
     .await
     .map_err(CommandErrorDto::backend)?
   {
-    Some(ServerMessage::RemoteListeners { catalog }) => Ok(catalog),
+    Some(ServerMessage::RemoteListeners { catalog }) => Ok(super::commands::RemoteListeners {
+      sockets: catalog,
+      udp_supported: protocol.includes_udp(),
+    }),
     Some(ServerMessage::AuthenticationRequired) => Err(authentication_required()),
     Some(ServerMessage::Error { code, message }) => Err(CommandErrorDto::new(code, message)),
     _ => Err(CommandErrorDto::new(
@@ -313,6 +337,67 @@ fn authentication_required() -> CommandErrorDto {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  async fn listener_results_expose_whether_udp_was_requested_even_for_empty_hosts() {
+    let target = serde_json::from_value(serde_json::json!({
+      "kind": "ssh", "destination": "fixture",
+    }))
+    .unwrap();
+    let target = broker_target(&target).unwrap();
+    for selected in [
+      ctl_ipc::CONTRACT_V1_1_16,
+      ctl_ipc::CONTRACT_V1_2_17,
+      ctl_ipc::PROTOCOL_VERSION,
+    ] {
+      let udp = selected >= ctl_ipc::CONTRACT_V1_2_17;
+      let background = selected >= ctl_ipc::CONTRACT_V1_4_21;
+      if !background {
+        let (client, mut server) = ctl_ipc::Stream::pair().unwrap();
+        assert!(
+          request_listeners(client, selected, target.clone(), true)
+            .await
+            .is_err()
+        );
+        assert!(
+          ctl_ipc::read_frame::<_, ClientMessage>(&mut server)
+            .await
+            .unwrap()
+            .is_none()
+        );
+      }
+      let (client, mut server) = ctl_ipc::Stream::pair().unwrap();
+      let peer = async {
+        let Some(ClientMessage::ListRemoteListeners {
+          protocol, passive, ..
+        }) = ctl_ipc::read_frame(&mut server).await.unwrap()
+        else {
+          panic!("expected listener query")
+        };
+        assert!(protocol.includes_tcp());
+        assert_eq!(passive, background);
+        assert_eq!(protocol.includes_udp(), udp);
+        ctl_ipc::write_frame(
+          &mut server,
+          &ServerMessage::RemoteListeners {
+            catalog: ctl_proto::TcpListenerCatalog::default(),
+          },
+        )
+        .await
+        .unwrap();
+      };
+      let (reply, ()) = tokio::join!(
+        request_listeners(client, selected, target.clone(), background),
+        peer
+      );
+      assert_eq!(
+        serde_json::to_value(reply.unwrap()).unwrap(),
+        serde_json::json!({
+          "listeners": [], "warnings": [], "udp_supported": udp,
+        })
+      );
+    }
+  }
 
   #[test]
   fn vpn_routes_keep_stable_identity_in_authentication_and_core_transport() {

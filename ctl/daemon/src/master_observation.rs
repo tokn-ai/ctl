@@ -352,6 +352,24 @@ mod tests {
     let (mut client, server) = ctl_ipc::Stream::pair().unwrap();
     let server = tokio::spawn(handle_connection(server, state));
     handshake(&mut client).await.unwrap();
+    // The ask/autoask policy must stop an hourly check before it touches
+    // the invalid control socket or asks the user to share the master.
+    ctl_ipc::write_frame(
+      &mut client,
+      &ctl_ipc::ClientMessage::ListRemoteListeners {
+        target: target.clone(),
+        protocol: ctl_ipc::PortForwardProtocol::Any,
+        passive: true,
+      },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+      ctl_ipc::read_frame::<_, ServerMessage>(&mut client)
+        .await
+        .unwrap(),
+      Some(ServerMessage::AuthenticationRequired)
+    ));
     ctl_ipc::write_frame(
       &mut client,
       &ctl_ipc::ClientMessage::ConnectionStatus { target },

@@ -4,7 +4,7 @@ use std::io;
 use std::path::PathBuf;
 
 use ctl_core::protocol::ProtocolVersion;
-use ctl_ipc::{ClientMessage, PromptKind, ServerMessage, SshTarget};
+use ctl_ipc::{ClientMessage, PortForwardStatus, PromptKind, ServerMessage, SshTarget};
 use zeroize::Zeroizing;
 
 /// Whether this explicit connection action may invoke a frontend prompt.
@@ -86,26 +86,42 @@ impl ConnectionClient {
   /// # Errors
   /// Returns transport, negotiation, observation, or daemon errors.
   pub async fn existing_master(&self, target: SshTarget) -> Result<Option<ConnectionReady>, Error> {
-    let response = tokio::time::timeout(
-      std::time::Duration::from_secs(15),
-      self.exchange(ClientMessage::MasterStatus { target }, true, false),
-    )
-    .await
-    .map_err(|_| Error::StatusTimeout)??;
-    existing_master_response(response)
+    existing_master_response(self.observe(ClientMessage::MasterStatus { target }).await?)
   }
 
   /// Observe SSH without starting ctld or establishing a master.
   /// # Errors
   /// Returns transport, negotiation, or invalid response errors.
   pub async fn status(&self, target: SshTarget) -> Result<ConnectionStatus, Error> {
-    let response = tokio::time::timeout(
+    status_response(
+      self
+        .observe(ClientMessage::ConnectionStatus { target })
+        .await?,
+    )
+  }
+
+  /// List the selected route's runtime forwards without starting ctld or SSH.
+  /// An absent daemon has no managed forwards.
+  /// # Errors
+  /// Returns transport, negotiation, observation, or daemon errors.
+  pub async fn list_port_forwards(
+    &self,
+    target: SshTarget,
+  ) -> Result<Vec<PortForwardStatus>, Error> {
+    port_forwards_response(
+      self
+        .observe(ClientMessage::ListPortForwards { target })
+        .await?,
+    )
+  }
+
+  async fn observe(&self, message: ClientMessage) -> Result<Option<ServerMessage>, Error> {
+    tokio::time::timeout(
       std::time::Duration::from_secs(15),
-      self.exchange(ClientMessage::ConnectionStatus { target }, true, false),
+      self.exchange(message, true, false),
     )
     .await
-    .map_err(|_| Error::StatusTimeout)??;
-    status_response(response)
+    .map_err(|_| Error::StatusTimeout)?
   }
 
   /// Close the selected SSH master without terminating persistent sessions.
@@ -227,6 +243,17 @@ fn existing_master_response(
   match response {
     Some(ServerMessage::MasterReady { control_path }) => Ok(Some(ConnectionReady { control_path })),
     None | Some(ServerMessage::AuthenticationRequired) => Ok(None),
+    Some(ServerMessage::Error { code, message }) => Err(Error::Daemon { code, message }),
+    _ => Err(Error::UnexpectedResponse),
+  }
+}
+
+fn port_forwards_response(
+  response: Option<ServerMessage>,
+) -> Result<Vec<PortForwardStatus>, Error> {
+  match response {
+    None => Ok(Vec::new()),
+    Some(ServerMessage::PortForwards { statuses }) => Ok(statuses),
     Some(ServerMessage::Error { code, message }) => Err(Error::Daemon { code, message }),
     _ => Err(Error::UnexpectedResponse),
   }
@@ -367,6 +394,13 @@ fn validate_request_contract(
   message: &ClientMessage,
   protocol: ProtocolVersion,
 ) -> Result<(), Error> {
+  if matches!(
+    message,
+    ClientMessage::ListRemoteListeners { passive: true, .. }
+  ) && protocol < ctl_ipc::CONTRACT_V1_4_21
+  {
+    return Err(Error::UnsupportedPassiveDiscovery(protocol));
+  }
   let forwarding_protocol = match message {
     ClientMessage::ConfigurePortForward { forward, .. } => forward.protocol,
     ClientMessage::ListRemoteListeners { protocol, .. } => *protocol,
@@ -477,6 +511,8 @@ pub enum Error {
   UnsupportedServiceTransport(ProtocolVersion),
   #[error("file services require ctld 1.3.19; selected contract is {0}")]
   UnsupportedFileService(ProtocolVersion),
+  #[error("Passive listener discovery requires ctld 1.4.21. The selected contract is {0}.")]
+  UnsupportedPassiveDiscovery(ProtocolVersion),
   #[error(
     "SSH authentication is required. Detach and reconnect to answer the authentication prompt."
   )]
@@ -682,6 +718,55 @@ mod tests {
     let listener = ctl_ipc::Listener::bind(&path).unwrap();
     let (client, server) = tokio::join!(ctl_ipc::connect_existing_at(&path), listener.accept());
     (client.unwrap(), server.unwrap().0)
+  }
+
+  #[tokio::test]
+  async fn listing_port_forwards_only_observes_the_selected_route_and_preserves_eof() {
+    for reply in [true, false] {
+      let client = ConnectionClient::default();
+      let (stream, mut server) = stream_pair().await;
+      *client.connection.lock().await = Some((stream, ctl_ipc::PROTOCOL_VERSION));
+      let peer = tokio::spawn(async move {
+        assert!(matches!(
+          ctl_ipc::read_frame::<_, ClientMessage>(&mut server).await.unwrap(),
+          Some(ClientMessage::ListPortForwards { target }) if target == fixture_target()
+        ));
+        if reply {
+          ctl_ipc::write_frame(
+            &mut server,
+            &ServerMessage::PortForwards { statuses: vec![] },
+          )
+          .await
+          .unwrap();
+        }
+      });
+      let result = client.list_port_forwards(fixture_target()).await;
+      peer.await.unwrap();
+      if reply {
+        assert_eq!(result.unwrap(), Vec::<PortForwardStatus>::new());
+      } else {
+        assert!(matches!(result, Err(Error::ConnectionClosed)));
+      }
+    }
+  }
+
+  #[test]
+  fn listing_port_forwards_distinguishes_an_absent_daemon_from_observation_errors() {
+    assert_eq!(
+      port_forwards_response(None).unwrap(),
+      Vec::<PortForwardStatus>::new()
+    );
+    assert!(matches!(
+      port_forwards_response(Some(ServerMessage::Error {
+        code: "ssh_status_unknown".into(),
+        message: "unavailable".into(),
+      })),
+      Err(Error::Daemon { code, message }) if code == "ssh_status_unknown" && message == "unavailable"
+    ));
+    assert!(matches!(
+      port_forwards_response(Some(ServerMessage::AuthenticationRequired)),
+      Err(Error::UnexpectedResponse)
+    ));
   }
 
   #[tokio::test]
@@ -1276,6 +1361,15 @@ mod tests {
   #[tokio::test]
   async fn forwarding_protocol_contracts_are_checked_before_writing_requests() {
     for selected in ctl_ipc::SUPPORTED_PROTOCOL_VERSIONS.iter().copied() {
+      let passive = ClientMessage::ListRemoteListeners {
+        target: fixture_target(),
+        passive: true,
+        protocol: ctl_ipc::PortForwardProtocol::Tcp,
+      };
+      assert_eq!(
+        validate_request_contract(&passive, selected).is_ok(),
+        selected >= ctl_ipc::CONTRACT_V1_4_21
+      );
       for protocol in [
         ctl_ipc::PortForwardProtocol::Tcp,
         ctl_ipc::PortForwardProtocol::Udp,
@@ -1285,6 +1379,7 @@ mod tests {
           let request = if discovery {
             ClientMessage::ListRemoteListeners {
               target: fixture_target(),
+              passive: false,
               protocol,
             }
           } else {

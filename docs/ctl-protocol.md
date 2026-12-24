@@ -231,6 +231,20 @@ The local ctld contract `1.2.17` adds `tcp`, `udp`, and `any` forwarding rules;
 `any` forwards both transports on the same local port. Earlier selected
 contracts keep TCP-only messages and semantics.
 
+Starting with `ctld 1.4.21`, a forward status can include `last_used_at_ms`
+on configure (including disable) and list. It records the most recent TCP
+accept or incoming UDP datagram at the local listener, in Unix milliseconds.
+Both transports of an Any rule share one timestamp. This measures client
+attempts even when the destination refuses the connection. Listing sockets
+and configuring the listener do not update the timestamp. Earlier negotiated
+contracts omit the field. No per-connection messages are sent to the desktop.
+
+The same contract permits `passive: true` on `list_remote_listeners`. This
+requires an existing master and returns `authentication_required` for
+masters configured to request sharing confirmation. The default remains
+explicit discovery. Both modes use the selected socket without rereading
+SSH configuration or opening a fallback connection.
+
 ### Remote VPN requests
 
 `ctl-agent vpn` is a separate, narrow SSH command. It emits the stable `ctl-vpn\n`

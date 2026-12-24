@@ -373,14 +373,55 @@ directory draft. Background refreshes never prompt for authentication.
 When migrating from a version without a workspace, import old sessions explicitly.
 See [workspace persistence](../../docs/ctmux-workspace.md) for recovery and tests.
 
-The Ports activity panel lists every saved local forward across SSH hosts,
-including stopped entries, and shows `ctld`'s current active, waiting, or error
-state. Start and Stop act on the shared `ctld` owner; selecting a row opens the
-host-specific forwarding dialog for discovery and editing. Runtime state is
-refreshed on launch, when the panel opens, and on demand, but is not persisted.
-Discovery and saved rules display TCP or UDP. Selecting a discovered endpoint
-prefills its original protocol; creation also offers **Any (TCP/UDP)** to bind
-both transports. Existing saved rules default to TCP. UDP forwarding requires
+### Port forwarding
+
+Open **Ports** and choose **+** to reach a service over SSH. Pick the SSH
+host, enter its remote port, and use the suggested matching local port or
+choose another. The remote address defaults to the loopback of the SSH host.
+The local end listens only on this computer. For example, forwarding remote
+port 3000 to local port 13000 makes the service available at
+`127.0.0.1:13000`. Select the row to copy that address.
+
+- **Save and start** saves the rule, then asks `ctld` to start it. **Save stopped**
+  keeps the definition for later, even when the local port is occupied.
+- **Choose listener** explicitly checks TCP and UDP listeners on supported SSH
+  hosts and fills in the address, port and protocol. Manual entry works without
+  a scan. Windows hosts support manual TCP rules.
+- Switch a saved rule on or off in the sidebar. Select it for details, retry
+  or host sign-in. Stop it to edit its endpoints. **Stop and edit** takes a
+  failed forward straight back to its settings after a confirmed stop.
+  **Delete** requests confirmation and keeps the rule if the listener could
+  not be stopped.
+- Starting a rule requests restoration on app launch and SSH reconnect. A rule
+  waiting for SSH or reporting an error can still be switched off. **Stop**
+  clears the restore request. Disconnecting a host pauses its rules until it
+  reconnects.
+- Opening Ports or refreshing checks the existing daemon without starting it
+  or replaying saved rules. **Not running** means the rule was left on but
+  the selected route has no listener. Retry or stop it explicitly. **Unknown**
+  means the check failed.
+- Hover or focus an amber host name for the warning. Refresh beside **+**
+  checks that host, including device discovery if its route is unavailable.
+- **Enabled** counts saved rules switched on. **Forwarding** means the local
+  forward is established. A service on the other end may still be stopped.
+  For connected, supported SSH hosts with forwards, the app reads the host's
+  socket list on connection, hourly and on explicit refresh. It sends no
+  traffic to the forwarded ports. **Not listed on host** describes the last
+  snapshot. A service behind another host or an incomplete list can be
+  **Unknown**. Open details for the time of the check.
+  Automatic checks require ctld `1.4.21` and skip SSH masters that ask for
+  sharing confirmation. **Choose listener** remains available on older brokers.
+- **Last used** records a local TCP connection or incoming UDP datagram,
+  even if the destination was unavailable. A dash means no use was recorded.
+  This requires ctld `1.4.21` or later. The desktop rereads local status each
+  minute while Ports is visible. It remembers observed times for saved rules
+  across stops and app restarts. Editing an endpoint resets the time.
+  Isolated configurations keep these observations in memory only.
+- CLI listeners on this route are temporary. Stopping one removes the runtime
+  entry. The desktop never adds it to the saved workspace.
+
+**Any (TCP/UDP)** binds both transports. Existing saved rules default to TCP.
+UDP forwarding requires
 the remote agent's `ctl_forwarding 1.0.2` contract. Updated clients use ctld
 `1.3.19` and the agent's `ctl_transport 1.1.2` contract to lazily open three shared
 SSH command channels per physical master, including across aliases: Sessions
@@ -391,6 +432,8 @@ physical SSH loss affects all groups. All three active groups consume three SSH
 exec session slots, or four with an optional master lease anchor. TCP forwarding consumes no
 exec slots; **Any** combines native TCP with UDP on Forwarding. The Forwarding
 agent alone shares a 32 MiB UDP payload budget and 512-socket cap across its rules.
+
+### SSH identity files and host suggestions
 
 The identity-file input suggests candidate files from the top level of
 `~/.ssh`. Type to filter, use the arrow keys and Enter, or click a file. Manual

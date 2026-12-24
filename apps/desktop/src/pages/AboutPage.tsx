@@ -21,7 +21,7 @@ import "../components/about/about.css";
 interface Props {
   visible: boolean;
   on_close(): void;
-  on_restarted(preflight: ComponentActionPreflight): void;
+  on_restarted(preflight: ComponentActionPreflight, succeeded: boolean): void;
   execute_action?(preflight: ComponentActionPreflight): Promise<ComponentActionResult>;
   on_dialog_change(open: boolean): void;
   remote_targets?: readonly ConnectionTarget[];

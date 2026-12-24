@@ -477,7 +477,7 @@ describe("About page", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Restart ctld" }));
     await waitFor(() => expect(api.restart).toHaveBeenCalledWith("native-owner-token"));
     await waitFor(() => expect(api.versions).toHaveBeenCalledTimes(2));
-    expect(options.on_restarted).toHaveBeenCalledOnce();
+    expect(options.on_restarted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ component: "ctld" }), true);
     await waitFor(() => expect(options.on_dialog_change).toHaveBeenLastCalledWith(false));
   });
 
@@ -514,7 +514,7 @@ describe("About page", () => {
     await waitFor(() => expect(firstNotification()).toMatchObject({ severity: "error", source: "Components", message: "ctld (SSH): Replacement readiness timed out." }));
     expect(screen.queryByText("Replacement readiness timed out.")).toBeNull();
     await waitFor(() => expect(api.versions).toHaveBeenCalledTimes(2));
-    expect(options.on_restarted).toHaveBeenCalledOnce();
+    expect(options.on_restarted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ component: "ctld" }), false);
   });
 
   it("retains the last successful snapshot when refresh fails", async () => {

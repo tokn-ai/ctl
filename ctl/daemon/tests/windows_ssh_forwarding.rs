@@ -588,6 +588,14 @@ async fn assert_closed(stream: &mut TcpStream) {
   }
 }
 
+fn assert_used_after_roundtrip(added: &PortForwardStatus, listed: &PortForwardStatus) {
+  assert_eq!(added.last_used_at_ms, None);
+  assert!(listed.last_used_at_ms.is_some_and(|time| time > 0));
+  assert_eq!(listed.forward, added.forward);
+  assert_eq!(listed.state, added.state);
+  assert_eq!(listed.message, added.message);
+}
+
 async fn cli_selectors(owner: &Owner, echo: &Echo) {
   let alias = std::env::var("CTL_TEST_SSH_FORWARD_HOST").unwrap();
   let temporary = std::env::var("CTL_TEST_SSH_HOST").unwrap();
@@ -629,12 +637,12 @@ async fn cli_selectors(owner: &Owner, echo: &Echo) {
     let output = owner
       .cli(&[selector, destination, "port", "list", "--json"])
       .await;
-    let statuses: Vec<PortForwardStatus> = serde_json::from_str(&output).unwrap();
-    assert!(
-      statuses
-        .iter()
-        .any(|status| status.forward.forward_id == id && status.state == PortForwardState::Active)
-    );
+    let listed: Vec<PortForwardStatus> = serde_json::from_str(&output).unwrap();
+    let used = listed
+      .iter()
+      .find(|status| status.forward.forward_id == id)
+      .expect("the CLI forward should still be listed after use");
+    assert_used_after_roundtrip(&statuses[0], used);
     owner
       .cli(&[selector, destination, "port", "remove", id])
       .await;
@@ -872,7 +880,8 @@ async fn saved_socks_gateway_uses_generated_proxy_from_spaced_ctld_path() {
       .cli(&["--host", "socks-fixture", "port", "list", "--json"])
       .await;
     let listed: Vec<PortForwardStatus> = serde_json::from_str(&output).unwrap();
-    assert_eq!(listed, statuses);
+    assert_eq!(listed.len(), 1);
+    assert_used_after_roundtrip(&statuses[0], &listed[0]);
     owner
       .cli(&["--host", "socks-fixture", "port", "remove", "socks-forward"])
       .await;

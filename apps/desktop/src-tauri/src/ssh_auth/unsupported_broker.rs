@@ -22,7 +22,8 @@ pub(super) use super::forwarding::{configure_port_forward, list_port_forwards};
 
 pub(super) fn list_remote_listeners(
   target: &ConnectionTargetDto,
-) -> Ready<CommandResult<ctl_proto::TcpListenerCatalog>> {
+  _passive: bool,
+) -> Ready<CommandResult<super::commands::RemoteListeners>> {
   if let Err(error) = super::connection::require_unix_target(target, "Remote listener discovery") {
     return ready(Err(error));
   }

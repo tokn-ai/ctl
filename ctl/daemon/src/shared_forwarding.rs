@@ -1,25 +1,31 @@
-//! Local forwarding listeners owned by ctld, independent of a shared SSH master.
+//! TCP listeners owned by ctld, independent of the SSH master.
 
-#[cfg(test)]
+#[cfg(unix)]
+mod mux;
+
+#[cfg(all(unix, test))]
 mod tests;
 
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
+#[cfg(unix)]
 use std::path::Path;
-use std::process::Stdio;
+use std::time::Duration;
 
+#[cfg(unix)]
 use ctl_ipc::{LocalPortForward, SshTarget};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 
-use super::{
-  RequestError, SSH_PROGRAM, append_target_arguments, remote_forward_host, validate_forward,
-};
+use super::port_forwarding::ForwardUsage;
+#[cfg(unix)]
+use super::{RequestError, validate_forward};
 
+#[cfg(unix)]
 #[derive(Default)]
 pub(super) struct SharedForwardRegistry {
   listeners: HashMap<(SshTarget, LocalPortForward), OwnedListener>,
@@ -28,6 +34,32 @@ pub(super) struct SharedForwardRegistry {
 pub(super) struct OwnedListener {
   shutdown: Option<oneshot::Sender<()>>,
   task: Option<JoinHandle<()>>,
+}
+
+// An aborted client or a temporary descriptor shortage must not tear down
+// existing channels. Keep the delay inside the accept future so shutdown
+// and completed channels can always interrupt it.
+async fn accept_with_backoff<T, F: Future<Output = io::Result<T>>>(
+  mut accept: impl FnMut() -> F,
+) -> io::Result<T> {
+  let mut delay = Duration::from_millis(10);
+  loop {
+    match accept().await {
+      Ok(client) => return Ok(client),
+      Err(error)
+        if matches!(
+          error.kind(),
+          io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+        ) =>
+      {
+        return Err(error);
+      }
+      Err(_) => {
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(1));
+      }
+    }
+  }
 }
 
 impl Drop for OwnedListener {
@@ -39,7 +71,6 @@ impl Drop for OwnedListener {
 }
 
 impl OwnedListener {
-  #[cfg(any(windows, test))]
   pub(super) fn is_finished(&self) -> bool {
     self.task.as_ref().is_none_or(JoinHandle::is_finished)
   }
@@ -55,6 +86,7 @@ impl OwnedListener {
 
   pub(super) fn spawn<F, Fut>(
     listener: TcpListener,
+    usage: ForwardUsage,
     open_channel: F,
     supervisor: impl Future<Output = ()> + Send + 'static,
   ) -> Self
@@ -71,16 +103,19 @@ impl OwnedListener {
           biased;
           _ = &mut stop => break,
           () = &mut supervisor => break,
-          accepted = listener.accept() => match accepted {
-            Ok((stream, _)) => { channels.spawn(open_channel(stream)); }
+          _ = channels.join_next(), if !channels.is_empty() => {},
+          accepted = accept_with_backoff(|| listener.accept()) => match accepted {
+            Ok((stream, _)) => {
+              usage.record();
+              channels.spawn(open_channel(stream));
+            }
             Err(_) => break,
           },
-          _ = channels.join_next(), if !channels.is_empty() => {},
         }
       }
       drop(listener);
-      // Every channel owns its SSH process. On Windows, closing its Job Object
-      // also kills ProxyCommand descendants, including after daemon crashes.
+      // Dropping the mux client closes just its channel. On Windows each
+      // channel owns the SSH process and its ProxyCommand descendants.
       channels.shutdown().await;
     });
     Self {
@@ -90,7 +125,25 @@ impl OwnedListener {
   }
 }
 
+#[cfg(unix)]
 impl SharedForwardRegistry {
+  pub(super) fn check(
+    &self,
+    target: &SshTarget,
+    forward: &LocalPortForward,
+  ) -> Result<(), RequestError> {
+    if self
+      .listeners
+      .get(&(target.clone(), forward.clone()))
+      .is_none_or(OwnedListener::is_finished)
+    {
+      return Err(RequestError::PortForwardFailed(
+        "The TCP forwarding listener stopped. Enable it again to reconnect.".into(),
+      ));
+    }
+    Ok(())
+  }
+
   pub(super) async fn shutdown(&mut self) {
     for (_, listener) in self.listeners.drain() {
       listener.stop().await;
@@ -102,17 +155,16 @@ impl SharedForwardRegistry {
     target: &SshTarget,
     control_path: &Path,
     forward: &LocalPortForward,
+    usage: ForwardUsage,
   ) -> Result<(), RequestError> {
-    let channel_target = target.clone();
     let channel_path = control_path.to_owned();
     let channel_forward = forward.clone();
     self
-      .start_with(target, forward, move |stream| {
-        let target = channel_target.clone();
+      .start_with(target, forward, usage, move |stream| {
         let path = channel_path.clone();
         let forward = channel_forward.clone();
         async move {
-          let _ = relay_ssh_channel(stream, &target, &path, &forward).await;
+          let _ = mux::relay(stream, &path, &forward).await;
         }
       })
       .await
@@ -122,6 +174,7 @@ impl SharedForwardRegistry {
     &mut self,
     target: &SshTarget,
     forward: &LocalPortForward,
+    usage: ForwardUsage,
     open_channel: F,
   ) -> Result<(), RequestError>
   where
@@ -139,7 +192,7 @@ impl SharedForwardRegistry {
     let listener = TcpListener::bind((forward.bind_address.as_str(), forward.local_port))
       .await
       .map_err(|error| super::port_forwarding::local_bind_error(forward, &error))?;
-    self.start_listener(key, listener, open_channel);
+    self.start_listener(key, listener, usage, open_channel);
     Ok(())
   }
 
@@ -147,6 +200,7 @@ impl SharedForwardRegistry {
     &mut self,
     key: (SshTarget, LocalPortForward),
     listener: TcpListener,
+    usage: ForwardUsage,
     open_channel: F,
   ) where
     F: Fn(TcpStream) -> Fut + Send + 'static,
@@ -154,7 +208,7 @@ impl SharedForwardRegistry {
   {
     self.listeners.insert(
       key,
-      OwnedListener::spawn(listener, open_channel, std::future::pending()),
+      OwnedListener::spawn(listener, usage, open_channel, std::future::pending()),
     );
   }
 
@@ -168,62 +222,21 @@ impl SharedForwardRegistry {
   }
 }
 
-fn channel_command(target: &SshTarget, path: &Path, forward: &LocalPortForward) -> Command {
-  let mut command = Command::new(SSH_PROGRAM);
-  command
-    .arg("-S")
-    .arg(path)
-    .args(["-T", "-o", "ControlMaster=no"])
-    .args(["-o", "ProxyCommand=false"])
-    .args(["-o", "BatchMode=yes"])
-    .args(["-o", "StdinNull=no"])
-    .args(["-o", "ForkAfterAuthentication=no"])
-    .args(["-o", "ClearAllForwardings=yes"])
-    .args(["-o", "ForwardAgent=no"])
-    .args(["-o", "ForwardX11=no"])
-    .args(["-o", "PermitLocalCommand=no"])
-    .args(["-o", "RemoteCommand=none"])
-    .arg("-W")
-    .arg(format!(
-      "{}:{}",
-      remote_forward_host(&forward.remote_host),
-      forward.remote_port
-    ));
-  append_target_arguments(&mut command, target);
-  command
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .kill_on_drop(true);
-  command
-}
-
-async fn relay_ssh_channel(
-  stream: TcpStream,
-  target: &SshTarget,
-  path: &Path,
-  forward: &LocalPortForward,
-) -> io::Result<()> {
-  relay_channel(stream, channel_command(target, path, forward)).await
-}
-
-async fn relay_channel(stream: TcpStream, mut command: Command) -> io::Result<()> {
-  let mut child = command.spawn()?;
-  let stdin = child.stdin.take().expect("SSH stdin is piped");
-  let stdout = child.stdout.take().expect("SSH stdout is piped");
-  relay_stream(stream, stdin, stdout).await?;
-  child.wait().await?;
-  Ok(())
-}
-
 pub(super) async fn relay_stream(
   stream: TcpStream,
   mut stdin: impl tokio::io::AsyncWrite + Unpin,
   mut stdout: impl tokio::io::AsyncRead + Unpin,
+  channel_closed: impl Future<Output = ()>,
 ) -> io::Result<()> {
   let (mut reader, mut writer) = stream.into_split();
   let upload = async move {
-    let result = tokio::io::copy(&mut reader, &mut stdin).await;
+    // A local client can keep its write side open after the channel exits.
+    // Stop waiting for its input, but still drain any buffered response.
+    let result = tokio::select! {
+      biased;
+      result = tokio::io::copy(&mut reader, &mut stdin) => result,
+      () = channel_closed => return Ok(()),
+    };
     // Closing the pipe forwards a local TCP half-close as SSH channel EOF.
     // Keeping ChildStdin alive while awaiting stdout would deadlock peers
     // that produce their final response only after receiving EOF.

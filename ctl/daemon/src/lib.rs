@@ -71,6 +71,7 @@ use tokio::time::{Instant, sleep, timeout_at};
 use zeroize::Zeroizing;
 
 use port_forwarding::{ForwardRegistry, SshForwardControl};
+#[cfg(unix)]
 use shared_forwarding::SharedForwardRegistry;
 use target_lifecycle::TargetLifecycle;
 
@@ -100,6 +101,7 @@ struct State {
   private_masters: Mutex<HashMap<String, master_ownership::PrivateMasterLease>>,
   connection_correlations: Mutex<HashMap<PathBuf, ConnectionCorrelation>>,
   endpoint_registry: endpoint_registry::Registry,
+  #[cfg(unix)]
   shared_forwards: AsyncMutex<SharedForwardRegistry>,
   udp_forwards: AsyncMutex<udp_forwarding::Registry>,
   agent_transports: agent_transport::Registry,
@@ -576,6 +578,7 @@ async fn run_with_approvals(
     .shutdown(&SshForwardControl { state: &state })
     .await;
   vpn_owner.shutdown().await;
+  #[cfg(unix)]
   state.shared_forwards.lock().await.shutdown().await;
   state.udp_forwards.lock().await.shutdown().await;
   state.agent_transports.shutdown();
@@ -728,13 +731,15 @@ async fn handle_request(
         target,
         forward,
         enabled,
-      } => configure_port_forward(stream, state, target, forward, enabled).await,
+      } => configure_port_forward(stream, state, target, forward, enabled, protocol).await,
       ClientMessage::ListPortForwards { target } => {
         list_port_forwards(stream, state, &target, protocol).await
       }
-      ClientMessage::ListRemoteListeners { target, protocol } => {
-        list_remote_listeners(stream, state, &target, protocol).await
-      }
+      ClientMessage::ListRemoteListeners {
+        target,
+        protocol,
+        passive,
+      } => list_remote_listeners(stream, state, &target, protocol, passive).await,
       request @ (ClientMessage::StartVpn { .. }
       | ClientMessage::StartVpnConnection { .. }
       | ClientMessage::StopVpnById { .. }
@@ -834,6 +839,15 @@ fn validate_request_contract(
   {
     return Err(RequestError::InvalidRequest(
       "file services require ctld 1.3.19",
+    ));
+  }
+  if matches!(
+    request,
+    ClientMessage::ListRemoteListeners { passive: true, .. }
+  ) && protocol < ctl_ipc::CONTRACT_V1_4_21
+  {
+    return Err(RequestError::InvalidRequest(
+      "passive listener discovery requires ctld 1.4.21",
     ));
   }
   let forwarding_protocol = match request {
@@ -1633,26 +1647,22 @@ async fn reuse_master_or_prepare(
   // is ready but before the credential save offer finishes.
   let mut forwards = state.forwards.lock().await;
   let ready = control_master_is_ready(target, control_path).await?;
-  if let Some(previous) = state.existing_endpoint(target)? {
-    let changed = previous.control_path != *control_path || previous.shared != endpoint.shared;
-    if changed || !ready {
-      #[cfg(unix)]
-      state.release_private_master(target);
-      // Our shared listeners remain under ctld's control even when the master
-      // dies. A dead private master instead needs stale-socket cleanup; asking
-      // that socket to cancel a forward would prevent reconnection forever.
-      if previous.shared
-        || changed && control_master_is_ready(target, &previous.control_path).await?
-      {
-        state.remember_endpoint(target, &previous, None);
-        forwards
-          .disconnect(&SshForwardControl { state }, target)
-          .await?;
-        forwards.resume(target);
-      }
-      // UDP sockets belong to ctld even when their SSH master was private.
-      state.udp_forwards.lock().await.cancel_target(target).await;
-      state.agent_transports.cancel_target(target);
+  let previous = state.existing_endpoint(target)?;
+  let changed = previous
+    .as_ref()
+    .is_some_and(|last| last.control_path != *control_path || last.shared != endpoint.shared);
+  if changed || !ready {
+    #[cfg(unix)]
+    state.release_private_master(target);
+    // TCP and UDP listeners are ctld-owned, even on a private master.
+    // Release both before replacing the endpoint, even if it is dead.
+    forwards
+      .disconnect(&SshForwardControl { state }, target)
+      .await?;
+    forwards.resume(target);
+    state.udp_forwards.lock().await.cancel_target(target).await;
+    state.agent_transports.cancel_target(target);
+    if previous.is_some() {
       state
         .endpoint_registry
         .remove(&crate::control_path(target))?;
@@ -1661,7 +1671,6 @@ async fn reuse_master_or_prepare(
         .lock()
         .unwrap()
         .remove(&target_key(target));
-      forwards.master_replaced(target);
     }
   }
   if ready {
@@ -1671,7 +1680,6 @@ async fn reuse_master_or_prepare(
   if !endpoint.shared {
     prepare_control_path(control_path)?;
   }
-  forwards.master_replaced(target);
   Ok(false)
 }
 
@@ -2061,34 +2069,29 @@ async fn disconnect_master_inner(
   #[cfg(unix)]
   state.release_private_master(target);
   let mut forwards = state.forwards.lock().await;
-  forwards.pause(target);
+  forwards
+    .disconnect(&SshForwardControl { state }, target)
+    .await?;
   state.udp_forwards.lock().await.cancel_target(target).await;
   state.agent_transports.cancel_target(target);
   let endpoint = state.existing_endpoint(target)?;
   if let Some(endpoint) = &endpoint {
-    // Pin the recovered endpoint while listener cleanup runs after its durable
-    // record is removed. A failed disconnect must not restore discovery.
+    // Pin the recovered endpoint while its durable record is removed. A
+    // failed disconnect must not restore discovery.
     state.remember_endpoint(target, endpoint, None);
   }
   state.endpoint_registry.remove(&control_path(target))?;
-  if let Some(endpoint) = endpoint {
-    if endpoint.shared {
-      forwards
-        .disconnect(&SshForwardControl { state }, target)
-        .await?;
-    } else {
-      exit_master(target, &endpoint.control_path).await?;
-    }
-    if !endpoint.shared {
-      state.forget_correlation(&endpoint);
-    }
+  if let Some(endpoint) = endpoint
+    && !endpoint.shared
+  {
+    exit_master(target, &endpoint.control_path).await?;
+    state.forget_correlation(&endpoint);
   }
   state
     .configured_connections
     .lock()
     .unwrap()
     .remove(&target_key(target));
-  forwards.master_replaced(target);
   ctl_ipc::write_frame(stream, &ServerMessage::MasterDisconnected).await?;
   Ok(())
 }
@@ -2176,6 +2179,7 @@ async fn configure_port_forward(
   target: SshTarget,
   forward: LocalPortForward,
   enabled: bool,
+  protocol: ProtocolVersion,
 ) -> Result<(), RequestError> {
   validate_target(&target)?;
   validate_forward(&forward)?;
@@ -2200,6 +2204,7 @@ async fn configure_port_forward(
   };
   #[cfg(not(windows))]
   let status = configure.await?;
+  let status = status.for_protocol(protocol);
   ctl_ipc::write_frame(stream, &ServerMessage::PortForwardConfigured { status }).await?;
   Ok(())
 }
@@ -2220,6 +2225,10 @@ async fn list_port_forwards(
   if !ctl_ipc::forwarding_protocol_supported(protocol) {
     statuses.retain(|status| status.forward.protocol.is_tcp());
   }
+  let statuses = statuses
+    .into_iter()
+    .map(|status| status.for_protocol(protocol))
+    .collect();
   ctl_ipc::write_frame(stream, &ServerMessage::PortForwards { statuses }).await?;
   Ok(())
 }
@@ -2229,6 +2238,7 @@ async fn list_remote_listeners(
   state: &State,
   target: &SshTarget,
   protocol: ctl_ipc::PortForwardProtocol,
+  passive: bool,
 ) -> Result<(), RequestError> {
   validate_target(target)?;
   let lifecycle = state.target(target);
@@ -2240,6 +2250,11 @@ async fn list_remote_listeners(
     ctl_ipc::write_frame(stream, &ServerMessage::AuthenticationRequired).await?;
     return Ok(());
   };
+  // BatchMode cannot suppress a sharing prompt from an ask/autoask master.
+  if passive && endpoint.startup == SharedMasterStartup::ExternalOnly {
+    ctl_ipc::write_frame(stream, &ServerMessage::AuthenticationRequired).await?;
+    return Ok(());
+  }
   let control_path = endpoint.control_path;
   if !attempt
     .run(control_master_is_ready(target, &control_path))
@@ -2263,6 +2278,8 @@ fn listener_discovery_command(
 ) -> Command {
   let mut command = Command::new(SSH_PROGRAM);
   command
+    // The route is already selected. Avoid running Match exec during refresh.
+    .args(["-F", "none"])
     .arg("-S")
     .arg(control_path)
     .arg("-T")
@@ -2402,53 +2419,6 @@ fn validate_listener_catalog(catalog: &ctl_proto::TcpListenerCatalog) -> Result<
     ));
   }
   Ok(())
-}
-
-async fn run_forward_command(
-  target: &SshTarget,
-  control_path: &Path,
-  forward: &LocalPortForward,
-  cancel: bool,
-) -> Result<(), RequestError> {
-  let specification = forwarding_specification(forward);
-  let mut command = Command::new(SSH_PROGRAM);
-  command
-    .args(["-F", "none"])
-    .arg("-S")
-    .arg(control_path)
-    .args(["-O", if cancel { "cancel" } else { "forward" }])
-    .arg("-L")
-    .arg(specification);
-  append_target_arguments(&mut command, target);
-  command
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
-  let output = tokio::time::timeout(MASTER_CHECK_TIMEOUT, command.output())
-    .await
-    .map_err(|_| RequestError::PortForwardFailed("control command timed out".into()))?
-    .map_err(RequestError::StartMaster)?;
-  if output.status.success() {
-    return Ok(());
-  }
-  let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-  let message = if message.is_empty() {
-    output.status.to_string()
-  } else {
-    message
-  };
-  Err(port_forwarding::forward_command_error(forward, message, cancel).await)
-}
-
-fn forwarding_specification(forward: &LocalPortForward) -> String {
-  format!(
-    "{}:{}:{}:{}",
-    remote_forward_host(&forward.bind_address),
-    forward.local_port,
-    remote_forward_host(&forward.remote_host),
-    forward.remote_port
-  )
 }
 
 fn remote_forward_host(host: &str) -> String {
@@ -3292,6 +3262,15 @@ mod tests {
   #[test]
   fn forwarding_requests_require_the_selected_protocol_contract() {
     for selected in ctl_ipc::SUPPORTED_PROTOCOL_VERSIONS.iter().copied() {
+      let passive = ClientMessage::ListRemoteListeners {
+        target: target(),
+        protocol: ctl_ipc::PortForwardProtocol::Tcp,
+        passive: true,
+      };
+      assert_eq!(
+        validate_request_contract(&passive, selected).is_ok(),
+        selected >= ctl_ipc::CONTRACT_V1_4_21
+      );
       for protocol in [
         ctl_ipc::PortForwardProtocol::Tcp,
         ctl_ipc::PortForwardProtocol::Udp,
@@ -3305,6 +3284,7 @@ mod tests {
           },
           ClientMessage::ListRemoteListeners {
             target: target(),
+            passive: false,
             protocol,
           },
         ] {
@@ -3343,6 +3323,7 @@ mod tests {
           },
           ClientMessage::ListRemoteListeners {
             target: target(),
+            passive: false,
             protocol,
           },
         ] {
@@ -3460,16 +3441,9 @@ mod tests {
       };
       let path = PathBuf::from(format!("/tmp/ctld-mux-{}", uuid::Uuid::new_v4().simple()));
       assert!(!path.exists());
-      let production =
+      let mut command =
         listener_discovery_command(&target, &path, ctl_ipc::PortForwardProtocol::Tcp);
-      let mut command = Command::new(SSH_PROGRAM);
-      command
-        .args(["-F", "/dev/null", "-o", "ConnectTimeout=1"])
-        .args(production.as_std().get_args())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+      assert!(command.as_std().get_args().take(2).eq(["-F", "none"]));
       let output = tokio::select! {
         biased;
         accepted = listener.accept() => {
@@ -3517,7 +3491,8 @@ mod tests {
         &mut server,
         &state,
         &target,
-        ctl_ipc::PortForwardProtocol::Tcp
+        ctl_ipc::PortForwardProtocol::Tcp,
+        false,
       )
       .await,
       Err(RequestError::HostDisconnected)
@@ -4071,30 +4046,6 @@ mod tests {
     );
     assert_eq!(remote_forward_host("127.0.0.1"), "127.0.0.1");
     assert_eq!(remote_forward_host("::1"), "[::1]");
-  }
-
-  #[test]
-  fn forwarding_specifications_bracket_both_ipv6_endpoints() {
-    let forward = LocalPortForward {
-      protocol: ctl_ipc::PortForwardProtocol::Tcp,
-      forward_id: "web".into(),
-      bind_address: "::1".into(),
-      local_port: 3000,
-      remote_host: "2001:db8::2".into(),
-      remote_port: 3000,
-    };
-    assert_eq!(
-      forwarding_specification(&forward),
-      "[::1]:3000:[2001:db8::2]:3000"
-    );
-    assert_eq!(
-      forwarding_specification(&LocalPortForward {
-        bind_address: "127.0.0.1".into(),
-        remote_host: "127.0.0.1".into(),
-        ..forward
-      }),
-      "127.0.0.1:3000:127.0.0.1:3000"
-    );
   }
 
   #[cfg(unix)]

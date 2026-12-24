@@ -19,6 +19,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use super::port_forwarding::ForwardUsage;
 use super::ssh_process::Process;
 use super::{RequestError, SSH_PROGRAM, append_target_arguments};
 
@@ -88,6 +89,7 @@ impl Registry {
     path: Option<&Path>,
     forward: &LocalPortForward,
     gateways: &super::agent_transport::Registry,
+    usage: ForwardUsage,
   ) -> Result<Prepared, RequestError> {
     super::validate_forward(forward)?;
     self.cancel(target, forward).await;
@@ -111,7 +113,7 @@ impl Registry {
     .map_err(|error| {
       RequestError::PortForwardFailed(format!("Could not start UDP forwarding: {error}"))
     })?;
-    let listener = self.listener(socket, channel);
+    let listener = self.listener(socket, channel, usage);
     Ok(Prepared {
       key: (target.clone(), forward.clone()),
       listener,
@@ -172,7 +174,7 @@ impl Registry {
     }
   }
 
-  fn listener(&self, socket: UdpSocket, channel: Channel) -> Listener {
+  fn listener(&self, socket: UdpSocket, channel: Channel, usage: ForwardUsage) -> Listener {
     let (shutdown, stop) = oneshot::channel();
     let error = Arc::new(Mutex::new(None));
     let health = Arc::clone(&error);
@@ -183,7 +185,7 @@ impl Registry {
         mut stdin,
         mut stdout,
       } = channel;
-      let result = relay_socket(&socket, &mut stdin, &mut stdout, stop, upload_budget).await;
+      let result = relay_socket(&socket, &mut stdin, &mut stdout, stop, upload_budget, usage).await;
       drop(socket);
       if let Err(error) = result {
         let message = match &mut process {
@@ -355,6 +357,7 @@ async fn relay_socket(
   stdout: &mut (impl AsyncRead + Unpin),
   mut stop: oneshot::Receiver<()>,
   upload_budget: Arc<Semaphore>,
+  usage: ForwardUsage,
 ) -> io::Result<()> {
   let (outgoing, uploads) = mpsc::channel(CHANNEL_QUEUE);
   let (downloads, mut incoming) = mpsc::channel(PEER_QUEUE);
@@ -416,6 +419,7 @@ async fn relay_socket(
           Err(error) if matches!(error.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionRefused) => continue,
           Err(error) => return Err(error),
         };
+        usage.record();
         if size > forwarding::MAX_DATAGRAM_BYTES { continue; }
         let id = match peers.get(&address) {
           Some(peer) => peer.id,

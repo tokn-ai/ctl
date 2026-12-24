@@ -107,8 +107,7 @@ and [Linux execve](https://www.man7.org/linux/man-pages/man2/execve.2.html).
 | Private SSH transport | External OpenSSH master; stable target-derived mux path and ctld-held local mux-client lease | Same master, lease FD, mux socket identity, endpoint policy, and connection correlation |
 | Shared SSH master | External master plus optional ctld-held anchor pipe | Preserve anchor FD and lifetime semantics |
 | VPN tunnel and SOCKS sessions | Shared Docker/Podman container with renewed interest | Same immutable container ID and uninterrupted acknowledged heartbeat interest |
-| Private-master forwards | OpenSSH listeners, metadata tracked by ctld | Adopt definitions and listeners without cancel/re-add |
-| Shared-master forwards | Ctld TCP listeners, SSH children/pipes, async byte-copy tasks | Preserve descriptors, buffered bytes, offsets, EOF/half-close and child state |
+| Private and shared Unix TCP forwards | Ctld TCP listeners, OpenSSH mux channels, pipes and async copy tasks | Preserve definitions, last use, listener and channel descriptors, buffered bytes, offsets and half-close state |
 | Proxy routes | Separate long-lived processes running ctld code | Coordinated helper exec; unsupported old helpers cause refusal |
 | Native authorization | Ctld-owned Objective-C LAContext | Do not pretend it survived; require fresh authorization for later protected reads |
 | Terminal work | Ctmuxd-owned PTY/ConPTY, shell child, reader and waiter | Original PTY, child identity and correct exit observation |
@@ -142,7 +141,7 @@ threads, and memory-only terminal/attachment state.
 ## Why descriptor handoff alone is insufficient
 
 Descriptors preserve kernel resources, not Tokio futures or bytes already read
-into userspace. [Shared-forward relays](../ctl/daemon/src/shared_forwarding.rs)
+into userspace. [TCP relays](../ctl/daemon/src/shared_forwarding.rs)
 currently use opaque `tokio::io::copy` futures. Replace them with explicit,
 checkpointable directional buffers, write offsets, and half-close state before
 attempting reload with active streams.

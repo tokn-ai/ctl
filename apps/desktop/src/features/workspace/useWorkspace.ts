@@ -63,6 +63,7 @@ export function useWorkspace() {
   const [startupRoutes, setStartupRoutes] = useState<StartupRoutes>(new Map());
   const [discoveryLoading, setDiscoveryLoading] = useState(false);
   const workspaceIdRef = useRef("default");
+  const preferenceScope = useRef<string | null>(null);
   const [ready, setReady] = useState(false);
   const pendingWrites = useRef(0);
   const writeQueue = useRef<Promise<void>>(Promise.resolve());
@@ -127,6 +128,7 @@ export function useWorkspace() {
         sshConfigHostsRef.current = ssh.hosts;
         setSshConfigWarning(ssh.warnings.join("\n") || null);
         workspaceIdRef.current = snapshot.document.workspace_id;
+        preferenceScope.current = snapshot.isolated_config ? null : snapshot.document.workspace_id;
         const pending = pendingStartupRoutes(restored);
         startup.current = pending.size ? { view: restored, aliases: ssh.hosts, pending } : null;
         setStartupRoutes(pending);
@@ -446,6 +448,7 @@ export function useWorkspace() {
 
   return {
     ...view,
+    preferenceScope: preferenceScope.current,
     viewRef,
     importSessions,
     rememberSession,

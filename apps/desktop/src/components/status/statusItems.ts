@@ -138,6 +138,9 @@ export function createStatusGroups(
     pane_size = item("size", `${columns}×${lines}`, t("status_detail.pty_size", { columns, rows: lines }));
     rows.push(pane_size);
   }
+  if (pane.history_limited && !pane.history_loading && !pane.history_gap) {
+    rows.push(item("history", t("status_detail.history_limited"), t("status_detail.history_limited_hint")));
+  }
   return { phase, current_directory: live || retained ? directory : null,
     current_size: live ? pane_size : null, activity, alerts, fields, rows };
 }

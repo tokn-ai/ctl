@@ -71,6 +71,22 @@ describe("createStatusGroups", () => {
     expect(fields("  node  ")).toEqual([{ name: "Command", value: "  node  ", copy_label: "Copy command", raw: "  node  " }]);
   });
 
+  it("only describes a fully loaded retained window for the focused pane", () => {
+    const primary = state({ history_gap: true });
+    const pane = {
+      phase: "attached", history_gap: false, history_limited: true, history_loading: false,
+      input_lease: primary.input_lease, size: null,
+    } as const;
+    const groups = createStatusGroups(primary, "en", pane);
+    expect(groups.alerts).toEqual([]);
+    expect(groups.rows).toContainEqual(expect.objectContaining({ key: "history", tone: "normal" }));
+    for (const pending of [{ history_gap: true }, { history_loading: true }]) {
+      const status = createStatusGroups(primary, "en", { ...pane, ...pending });
+      expect(status.rows.some((row) => row.key === "history")).toBe(false);
+      expect(labels(status).alerts).toEqual(pending.history_gap ? ["HISTORY GAP"] : []);
+    }
+  });
+
   it("reports focus-specific input, history and size with the shared resize mode", () => {
     const groups = createStatusGroups(state({
       resize_with_window: true, layout_lease: { held: true, owned_by_client: true },

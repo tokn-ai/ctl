@@ -85,18 +85,22 @@ export function transitionAttachment(state: AttachmentViewState, event: Attachme
   const offline = { ...state, attachment_id: null, input_lease: EMPTY_LEASE, input_lease_request: undefined, layout_lease: EMPTY_LEASE, retry_at_ms: null };
   switch (event.type) {
     case "reset": return initialAttachmentState();
-    case "begin": return {
-      ...initialAttachmentState(),
-      phase: event.intent === "reconnect" ? "reconnecting" : "connecting",
-      history_loading: true,
-      history_gap: sameSession(state.session, event.session) &&
-        (!state.session?.terminal_id || !event.session.terminal_id || state.session.terminal_id === event.session.terminal_id) && state.history_gap,
-      session: event.session,
-      has_applied_content: event.resume_from !== null,
-      reconnect_sequence: event.resume_from,
-      resize_with_window: event.resize_with_window,
-      resize_control_desired: event.resize_control_desired ?? event.resize_with_window,
-    };
+    case "begin": {
+      const same_pane = sameSession(state.session, event.session) &&
+        (!state.session?.terminal_id || !event.session.terminal_id || state.session.terminal_id === event.session.terminal_id);
+      return {
+        ...initialAttachmentState(),
+        phase: event.intent === "reconnect" ? "reconnecting" : "connecting",
+        history_loading: true,
+        history_gap: same_pane && state.history_gap,
+        history_limited: same_pane && state.history_limited,
+        session: event.session,
+        has_applied_content: event.resume_from !== null,
+        reconnect_sequence: event.resume_from,
+        resize_with_window: event.resize_with_window,
+        resize_control_desired: event.resize_control_desired ?? event.resize_with_window,
+      };
+    }
     case "attached": {
       if (state.phase !== "connecting" && state.phase !== "reconnecting") return state;
       const response = event.response;

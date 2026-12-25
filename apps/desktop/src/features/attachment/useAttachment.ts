@@ -588,10 +588,12 @@ export function useAttachment(
           diskPreviewRef.current = null;
           activitySource.hidden = undefined;
           historyRecovery.pause();
-          const truncated = event.history.truncated || event.history_manifest?.truncated === true;
+          // A paged checkpoint may include just a short seed. Its manifest
+          // describes the entire window that the client can restore.
+          const truncated = event.history_manifest?.truncated ?? event.history.truncated;
           const snapshot = { snapshot_id: event.history_manifest?.snapshot_id ?? null, truncated, received: !event.history_manifest };
           historySnapshotRef.current = snapshot;
-          setState((current) => ({ ...current, history_loading: true, history_gap: truncated }));
+          setState((current) => ({ ...current, history_loading: true, history_gap: false, history_limited: false }));
           await renderer.restoreCheckpoint(
             event.checkpoint.terminal_size,
             event.history.lines,
@@ -620,10 +622,11 @@ export function useAttachment(
             // Older protocols supply inline history and cannot request a replacement.
             historyRecovery.reset();
           }
+          const history_loading = !!event.history_manifest || !!pending_history;
           setState((current) => ({
             ...current,
-            history_loading: !!event.history_manifest || !!pending_history,
-            history_gap: truncated,
+            history_loading,
+            history_limited: !history_loading && truncated,
             session: current.session
               ? {
                   ...current.session,
@@ -636,7 +639,9 @@ export function useAttachment(
             const finishHistory = (applied: boolean) => {
               if (snapshot !== historySnapshotRef.current || generation !== generationRef.current ||
                 (!isCurrent() && stateRef.current.phase !== "ended")) return;
-              setState((current) => ({ ...current, history_loading: false, history_gap: truncated || !applied }));
+              setState((current) => ({
+                ...current, history_loading: false, history_gap: !applied, history_limited: applied && truncated,
+              }));
             };
             void pending_history.then(finishHistory, () => finishHistory(false));
           }
@@ -656,7 +661,8 @@ export function useAttachment(
               historyRecovery.reset();
               setState((current) => ({
                 ...current, history_loading: false,
-                history_gap: !applied || snapshot.truncated || event.history.truncated,
+                history_gap: !applied,
+                history_limited: applied && (snapshot.truncated || event.history.truncated),
               }));
             } else {
               // A busy terminal may have advanced past the available replay.
@@ -981,7 +987,9 @@ export function useAttachment(
             );
             if (generation !== generationRef.current) return;
             cache_preview = { terminal_id: cached.terminal_id, sequence: cached.checkpoint.sequence };
-            setState((current) => ({ ...current, history_gap: cached.history_gap }));
+            setState((current) => ({
+              ...current, history_gap: cached.history_gap, history_limited: cached.history_limited ?? false,
+            }));
           }
         }
       } catch (error) {

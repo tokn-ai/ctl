@@ -1365,7 +1365,10 @@ export interface AttachmentViewState {
   input_lease_request?: { status: "pending"; acquire: boolean } | { status: "denied" };
   /** Retained history is being restored; this is not evidence of missing output. */
   history_loading: boolean;
+  /** The retained scrollback could not be fully restored. */
   history_gap: boolean;
+  /** Earlier lines fall outside the retained window. */
+  history_limited?: boolean;
   terminal_size_mismatch: boolean;
   resize_with_window: boolean;
   /** Manual layout-control preference, independent of automatic canvas sizing. */
@@ -1503,6 +1506,7 @@ export interface CachedSessionPresentation {
   history: string[];
   history_generation?: string;
   history_gap: boolean;
+  history_limited?: boolean;
 }
 export type SessionArchiveMode = "close_tab" | "before_terminate" | "finish" | "use_saved";
 export type SessionCacheAction =

@@ -2,7 +2,7 @@ import { useLayoutEffect } from "react";
 import type { AttachmentViewState, ConnectionPhase, SessionSummary, ShellStateSummary, TerminalSize } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
 
-export interface PaneStatus extends Pick<AttachmentViewState, "phase" | "input_lease" | "history_gap" | "history_loading"> {
+export interface PaneStatus extends Pick<AttachmentViewState, "phase" | "input_lease" | "history_gap" | "history_limited" | "history_loading"> {
   size: TerminalSize | null;
   // A retained screen can outlive its terminal without receiving an exit event.
   missing?: boolean;
@@ -48,6 +48,6 @@ export function useFocusedPane(
   }, [report, session_key, view_id, terminal_id, shell?.shell_type, shell?.cwd, shell?.cwd_display,
     shell?.prompt_phase, shell?.running_command, shell?.foreground_process_name, shell?.tui_hint,
     phase, secondary?.input_lease.held,
-    secondary?.input_lease.owned_by_client, secondary?.history_gap, secondary?.history_loading,
+    secondary?.input_lease.owned_by_client, secondary?.history_gap, secondary?.history_limited, secondary?.history_loading,
     secondary?.size?.columns, secondary?.size?.rows, secondary?.missing]);
 }

@@ -360,7 +360,7 @@ describe("attachment notification lifecycle", () => {
     report({ ...history_ready, phase, history_gap: false, history_loading: true });
     expect(store.snapshot().entries[0].resolved_at).toBeNull();
 
-    report({ ...history_ready, phase, history_gap: false });
+    report({ ...history_ready, phase, history_gap: false, history_limited: true });
     expect(store.snapshot().entries).toMatchObject([{ id, toast_visible: false, resolved_at: expect.any(Number), occurrence_count: 1, actions: [] }]);
 
     report({ ...history_ready, phase, history_gap: true });

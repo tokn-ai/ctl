@@ -1532,21 +1532,23 @@ describe("background history presentation", () => {
     expect(api.requestAttachmentCheckpoint).not.toHaveBeenCalled();
   });
 
-  it.each(["snapshot", "manifest", "completed history"])("retains confirmed truncation from %s after loading", async (source) => {
+  it.each(["seed only", "manifest", "completed history"])("classifies truncation from %s in an idle shell", async (source) => {
     let finish!: (applied: boolean) => void;
     vi.spyOn(renderer, "syncHistory").mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const { result } = renderHook(() => useAttachment(renderer));
     await act(async () => { await result.current.connect(first); });
     const initial = withHistoryManifest(checkpoint(result.current.state.attachment_id!, "live"));
-    initial.history.truncated = source === "snapshot";
+    initial.history_gap = true;
+    initial.history.truncated = source === "seed only";
     initial.history_manifest!.truncated = source === "manifest";
     await emit(initial);
-    expect(result.current.state).toMatchObject({ history_loading: true, history_gap: source !== "completed history" });
+    expect(result.current.state).toMatchObject({ history_loading: true, history_gap: false });
     const completed = syncedHistory(initial);
-    completed.history.truncated = source === "snapshot" || source === "completed history";
+    completed.history.truncated = source === "completed history";
     await emit(completed);
     await act(async () => { finish(true); });
-    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: true });
+    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false, history_limited: source !== "seed only" });
+    expect(api.requestAttachmentCheckpoint).not.toHaveBeenCalled();
   });
 
   it.each([false, true].flatMap((raw_gap) => [false, true].map((truncated) => ({ raw_gap, truncated }))))(
@@ -1558,7 +1560,7 @@ describe("background history presentation", () => {
       initial.history.truncated = truncated;
       initial.history.lines = ["retained legacy history"];
       await emit(initial);
-      expect(result.current.state).toMatchObject({ history_loading: false, history_gap: truncated });
+      expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false, history_limited: truncated });
       expect(visibleTerminal().terminal.buffer.normal.getLine(0)?.translateToString(true)).toBe("retained legacy history");
     },
   );
@@ -1577,11 +1579,11 @@ describe("background history presentation", () => {
     initial.history.truncated = truncated;
     initial.history.lines = ["legacy history"];
     await emit(initial);
-    expect(result.current.state).toMatchObject({ history_loading: true, history_gap: truncated });
+    expect(result.current.state).toMatchObject({ history_loading: true, history_gap: false });
     expect(store.snapshot().entries.filter((entry) => entry.source_key.startsWith("history:"))).toHaveLength(0);
     await act(async () => { finish(true); });
-    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: truncated });
-    expect(store.snapshot().entries.filter((entry) => entry.source_key.startsWith("history:"))).toHaveLength(truncated ? 1 : 0);
+    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false, history_limited: truncated });
+    expect(store.snapshot().entries.filter((entry) => entry.source_key.startsWith("history:"))).toHaveLength(0);
   });
 
   it("ignores a stale legacy stage completion after a new checkpoint recovers history", async () => {
@@ -1592,9 +1594,9 @@ describe("background history presentation", () => {
     const initial = checkpoint(result.current.state.attachment_id!, "legacy live");
     initial.history.truncated = true;
     await emit(initial);
-    expect(result.current.state).toMatchObject({ history_loading: true, history_gap: true });
+    expect(result.current.state).toMatchObject({ history_loading: true, history_gap: false });
     await emit(checkpoint(initial.attachment_id, "replacement", "1"));
-    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false });
+    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false, history_limited: false });
     await act(async () => { finish(false); });
     expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false });
   });
@@ -1756,6 +1758,7 @@ describe("background history presentation", () => {
     const { result } = renderHook(() => useAttachment(renderer));
     await act(async () => { await result.current.connect(first); });
     const initial = withHistoryManifest(checkpoint(result.current.state.attachment_id!, "live", "10"));
+    initial.history_manifest!.truncated = true;
     await emit(initial);
     expect(renderer.resumeSequence()).toBe("10");
     vi.useFakeTimers({ shouldClearNativeTimers: true });
@@ -1768,7 +1771,7 @@ describe("background history presentation", () => {
     await emit(syncedHistory(initial));
     await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
     expect(api.requestAttachmentCheckpoint).toHaveBeenCalledTimes(3);
-    expect(result.current.state).toMatchObject({ phase: "attached", history_loading: false, history_gap: true });
+    expect(result.current.state).toMatchObject({ phase: "attached", history_loading: false, history_gap: true, history_limited: false });
     await emit({ event_type: "attachment_exited", attachment_id: initial.attachment_id, reason: "connection_closed",
       exit_code: null, next_sequence: "10", received_sequence: "10" });
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
@@ -2849,16 +2852,16 @@ describe("opened session cache", () => {
     initial.history_manifest!.truncated = true;
     await emit(initial);
     await emit(syncedHistory(initial));
-    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: true });
+    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false, history_limited: true });
     vi.useFakeTimers();
     await emit({ event_type: "attachment_exited", attachment_id: initial.attachment_id, reason: "connection_closed",
       exit_code: null, next_sequence: "10", received_sequence: "10" });
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
     expect(api.openAttachment.mock.lastCall?.[0].resume_from).toBe("10");
-    expect(result.current.state).toMatchObject({ phase: "attached", history_loading: false, history_gap: true });
+    expect(result.current.state).toMatchObject({ phase: "attached", history_loading: false, history_gap: false, history_limited: true });
     vi.useRealTimers();
     await emit(checkpoint(result.current.state.attachment_id!, "complete replacement", "20"));
-    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false });
+    expect(result.current.state).toMatchObject({ history_loading: false, history_gap: false, history_limited: false });
   });
 
   it.each(["connection loss", "explicit reconnect", "session switch"])("requires a fresh checkpoint after unfinished history is interrupted by %s", async (interruption) => {
@@ -3166,7 +3169,7 @@ describe("opened session cache", () => {
     expect(line(visibleTerminal().terminal)).toBe("fresh");
     expect(visibleTerminal()).toBe(saved);
     expect(saved.dispose).not.toHaveBeenCalled();
-    expect(result.current.state.history_gap).toBe(true);
+    expect(result.current.state).toMatchObject({ history_gap: false, history_limited: true });
     expect(renderer.resumeSequence()).toBe("20");
   });
 
@@ -3212,7 +3215,7 @@ describe("durable terminal previews", () => {
   function savedPreview(terminal_id = first.terminal_id, generation: string | null = "0") {
     api.sessionCache.mockResolvedValue({ kind: "loaded", cache: {
       terminal_id, checkpoint: checkpoint("saved", "saved prompt", "7").checkpoint,
-      history: saved_lines, history_generation: generation ?? undefined, history_gap: true,
+      history: saved_lines, history_generation: generation ?? undefined, history_gap: false, history_limited: true,
     } });
   }
 
@@ -3232,6 +3235,7 @@ describe("durable terminal previews", () => {
     await act(async () => { await result.current.connect(first); });
     expect(scoped.resumeSequence()).toBeNull();
     await waitFor(() => expect(visibleTerminal().terminal.buffer.normal.baseY).toBe(2300));
+    expect(result.current.state).toMatchObject({ history_gap: false, history_limited: true });
     const offline = visibleTerminal().terminal;
     offline.scrollToLine(40);
 
@@ -3254,6 +3258,7 @@ describe("durable terminal previews", () => {
       rows: saved_lines.map((text) => ({ text, wrapped: false })),
     });
     await waitFor(() => expect(result.current.state.history_loading).toBe(false));
+    expect(result.current.state).toMatchObject({ history_gap: false, history_limited: true });
     const synced = visibleTerminal().terminal;
     expect(synced.buffer.normal.baseY).toBe(2300);
     expect(synced.buffer.normal.viewportY).toBe(20);

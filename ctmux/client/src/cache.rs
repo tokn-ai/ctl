@@ -2,6 +2,9 @@
 //! New snapshots replace history instead of stitching equal text. Data commits
 //! precede the atomic current manifest, so interrupted tails remain invisible.
 mod compact_archive;
+mod retained;
+
+use retained::RetainedHistory;
 
 use crate::{
   AttachmentEvent,
@@ -103,6 +106,8 @@ struct Current {
   replay_truncated: bool,
   #[serde(default)]
   physical_history: Option<PhysicalHistory>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  retained_history: Option<RetainedHistory>,
   #[serde(default)]
   preserved_archive: Option<String>,
 }
@@ -130,6 +135,7 @@ impl Current {
       replay: Vec::new(),
       replay_truncated: false,
       physical_history: None,
+      retained_history: None,
       preserved_archive: None,
     }
   }
@@ -139,6 +145,34 @@ impl Current {
       .history_manifest
       .as_ref()
       .filter(|manifest| !self.history_synced && manifest.snapshot_id == snapshot_id)
+  }
+
+  fn interrupt_history(&mut self) {
+    // A resize or a dropped event invalidates catch-up, but never changes
+    // which generation the already committed rows came from. A later
+    // checkpoint can confirm that generation even if its hash has changed.
+    if !self.history_synced || self.physical_history.is_none() {
+      self.history_manifest = None;
+      self.history_synced = false;
+    }
+    self.history_checkpoint = None;
+    self.replay.clear();
+    self.replay_truncated = true;
+    self.history_gap = true;
+  }
+
+  fn projection_generation(&self) -> Option<u64> {
+    let manifest = self.history_manifest.as_ref()?;
+    let physical = self.physical_history.as_ref()?;
+    // Contiguous output advances the screen and retention may trim older rows.
+    // Neither changes the generation, but a pending seed is not a synced preview.
+    (self.history_synced
+      && self.history_checkpoint.is_none()
+      && self.replay.is_empty()
+      && manifest.sequence <= self.sequence
+      && manifest.total_rows <= manifest.scrollback_limit
+      && manifest.scrollback_limit == physical.scrollback_limit)
+      .then_some(manifest.generation)
   }
 
   fn commit_event(
@@ -171,6 +205,10 @@ impl Current {
       )?;
     } else {
       append_lines(directory, self, appended.lines.make_contiguous())?;
+      if let Some(retained) = &mut self.retained_history {
+        retained.live_lines =
+          (retained.live_lines + appended.lines.len() as u64).min(self.history_lines);
+      }
     }
     atomic_json(&directory.join("current.json"), self)
   }
@@ -180,6 +218,8 @@ pub struct CachedPresentation {
   pub terminal_id: String,
   pub checkpoint: TerminalCheckpoint,
   pub history: Vec<String>,
+  /// The last synchronized scrollback generation, when known.
+  pub history_generation: Option<u64>,
   pub history_gap: bool,
 }
 
@@ -327,7 +367,11 @@ fn read_current(directory: &Path) -> io::Result<Option<Current>> {
       if let Some(file) = &current.history_file {
         validate_data_file(file)?;
       }
-      if let Some(physical) = &current.physical_history {
+      for physical in current
+        .physical_history
+        .iter()
+        .chain(current.retained_rows())
+      {
         validate_data_file(&physical.file)?;
         if physical.start > physical.end
           || physical.rows > physical.scrollback_limit
@@ -336,6 +380,9 @@ fn read_current(directory: &Path) -> io::Result<Option<Current>> {
         {
           return Err(invalid("Invalid cached history projection"));
         }
+      }
+      if let Some(retained) = &current.retained_history {
+        retained.validate(&current)?;
       }
       Ok(Some(current))
     }
@@ -554,6 +601,9 @@ fn cleanup_data_files(directory: &Path, current: Option<&Current>) -> io::Result
   let physical_file = current
     .and_then(|current| current.physical_history.as_ref())
     .map(|physical| physical.file.as_str());
+  let retained_file = current
+    .and_then(Current::retained_rows)
+    .map(|rows| rows.file.as_str());
   for entry in fs::read_dir(directory)? {
     let entry = entry?;
     let filename = entry.file_name();
@@ -568,6 +618,7 @@ fn cleanup_data_files(directory: &Path, current: Option<&Current>) -> io::Result
       && (validate_data_file(filename).is_ok() || filename == "history.jsonl" || temporary_current)
       && history_file != Some(filename)
       && physical_file != Some(filename)
+      && retained_file != Some(filename)
     {
       removed_bytes += entry.metadata()?.len();
       fs::remove_file(entry.path())?;
@@ -588,8 +639,14 @@ pub(crate) fn trim_live_history(directory: &Path, excess: u64) -> io::Result<()>
     return Ok(());
   }
   let manifest = directory.join("current.json");
-  let projection_bytes = trim_projection(directory, &mut current, excess)?;
-  let remaining = excess.saturating_sub(projection_bytes.unwrap_or_default());
+  let retained_bytes = current.trim_retained(directory, excess)?;
+  let remaining = excess.saturating_sub(retained_bytes.unwrap_or_default());
+  let projection_bytes = if remaining > 0 {
+    trim_projection(directory, &mut current, remaining)?
+  } else {
+    None
+  };
+  let remaining = remaining.saturating_sub(projection_bytes.unwrap_or_default());
   let discard_replay =
     remaining > 0 && (current.history_checkpoint.is_some() || !current.replay.is_empty());
   if discard_replay {
@@ -615,7 +672,7 @@ pub(crate) fn trim_live_history(directory: &Path, excess: u64) -> io::Result<()>
     trimmed_prefix = trim_wrapped_prefix(&mut current.wrapped_prefix, remaining);
     current.history_gap |= trimmed_prefix;
   }
-  if projection_bytes.is_some() || discard_replay || trimmed_prefix {
+  if retained_bytes.is_some() || projection_bytes.is_some() || discard_replay || trimmed_prefix {
     atomic_json_at(&manifest, &current, Some(manifest.metadata()?.modified()?))?;
     cleanup_data_files(directory, Some(&current))?;
   }
@@ -934,12 +991,16 @@ fn matches_projection(
   {
     return Ok(false);
   }
+  matches_digest(directory, physical, &manifest.content_hash)
+}
+
+fn matches_digest(directory: &Path, physical: &PhysicalHistory, digest: &str) -> io::Result<bool> {
   let mut file = File::open(directory.join(&physical.file))?;
   if file.metadata()?.len() < physical.end {
     return Ok(false);
   }
   file.seek(SeekFrom::Start(physical.start))?;
-  let mut reader = BufReader::new(file.take(manifest.total_bytes));
+  let mut reader = BufReader::new(file.take(physical.end - physical.start));
   let mut hash = Sha256::new();
   loop {
     let bytes = reader.fill_buf()?;
@@ -950,7 +1011,7 @@ fn matches_projection(
     let len = bytes.len();
     reader.consume(len);
   }
-  Ok(reader.get_ref().limit() == 0 && hex::encode(hash.finalize()) == manifest.content_hash)
+  Ok(reader.get_ref().limit() == 0 && hex::encode(hash.finalize()) == digest)
 }
 
 fn sync_history(
@@ -1018,6 +1079,7 @@ fn sync_history(
   // first_line locates the initial recent seed within this complete snapshot;
   // fetching the remaining rows fills that provisional gap.
   replace_rows(directory, current, &retained, *scrollback_limit)?;
+  current.retained_history = None;
   current.history_synced = true;
   current.history_checkpoint = None;
   current.replay.clear();
@@ -1072,14 +1134,11 @@ fn update_current(
         return Err(invalid("Checkpoint history manifest differs"));
       }
       current.version = 2;
-      let reusable = has_previous
-        && history_manifest
-          .as_ref()
-          .zip(current.physical_history.as_ref())
-          .is_some_and(|(manifest, physical)| {
-            current.identity.terminal_size == checkpoint.terminal_size
-              && matches_projection(directory, physical, manifest).unwrap_or(false)
-          });
+      let reusable = current.prepare_history(
+        directory,
+        &checkpoint.terminal_size,
+        history_manifest.as_ref().filter(|_| has_previous),
+      );
       if reusable {
         // The recent seed may be truncated even when all physical rows are present.
         current.history_gap =
@@ -1134,11 +1193,7 @@ fn update_current(
       appended.lines = collect(rows.into_iter(), &mut current.wrapped_prefix).into();
       appended.line_bytes = appended.lines.iter().map(|line| line.len() + 1).sum();
       bound_delta(current, &mut appended, MAX_PROJECTION_ROWS);
-      current.history_manifest = None;
-      current.history_checkpoint = None;
-      current.replay.clear();
-      current.replay_truncated = true;
-      current.history_gap = true;
+      current.interrupt_history();
       current.identity.terminal_size = terminal_size.clone();
     }
     _ => unreachable!(),
@@ -1279,6 +1334,7 @@ fn feed_output(
       bound_delta(current, appended, row_limit);
     }
     if clear {
+      current.retained_history = None;
       current.history_manifest = None;
       current.history_checkpoint = None;
       current.history_synced = false;
@@ -1337,6 +1393,9 @@ fn copy_record(source: &Path, destination: &Path) -> io::Result<()> {
           .as_ref()
           .is_some_and(|filename| name == filename.as_str())
           || (current.version == 1 && name == "history.jsonl")
+          || current
+            .retained_rows()
+            .is_some_and(|rows| name == rows.file.as_str())
           || current
             .physical_history
             .as_ref()
@@ -1715,7 +1774,7 @@ impl CacheStore {
         )
       });
       if let Some((directory, current)) = candidates.into_iter().next() {
-        let mut lines = history(&directory, &current, Some(10_000))?;
+        let (mut lines, history_generation) = current.preview_lines(&directory)?;
         // Older archives may retain more; the renderer still receives a bounded tail.
         if lines.len() > 10_000 {
           lines.drain(..lines.len() - 10_000);
@@ -1724,6 +1783,7 @@ impl CacheStore {
           lines.push(current.wrapped_prefix.clone());
         }
         return Ok(Some(CachedPresentation {
+          history_generation,
           terminal_id: current.identity.terminal_id,
           checkpoint: TerminalCheckpoint {
             format: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT.into(),
@@ -1783,12 +1843,7 @@ impl CacheStore {
     {
       return Ok(());
     }
-    current.history_gap = true;
-    current.history_manifest = None;
-    current.history_checkpoint = None;
-    current.history_synced = false;
-    current.replay.clear();
-    current.replay_truncated = true;
+    current.interrupt_history();
     let before = lock.before_live_write(&root);
     atomic_json(&directory.join("current.json"), &current)?;
     lock.after_live_write(&root, before, false);
@@ -1916,7 +1971,7 @@ impl CacheStore {
     };
     let materialized = if current.version == 2 {
       let mut bytes = Vec::new();
-      for line in history(&directory, &current, None)? {
+      for line in current.preview_lines(&directory)?.0 {
         serde_json::to_writer(&mut bytes, &line).map_err(io::Error::other)?;
         bytes.push(b'\n');
       }
@@ -1983,6 +2038,8 @@ impl CacheStore {
 
 #[cfg(test)]
 mod tests {
+  mod retained;
+
   use super::*;
   struct Fixture {
     store: CacheStore,
@@ -2835,6 +2892,48 @@ mod tests {
   }
 
   #[test]
+  fn preview_generation_tracks_synced_history_until_clear() -> io::Result<()> {
+    let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
+    drop(source.feed_str("first\r\nsecond\r\nthird\r\nprompt"));
+    let (checkpoint, synced) = snapshot_events(&source, 40, "first", 7, 1, 10, vec![])?;
+    for clear in ["\x1b[3J", "\x1bc"] {
+      let fixture = Fixture::new();
+      fixture.checkpoint(1, "legacy", &["older"])?;
+      assert_eq!(fixture.presentation()?.history_generation, None);
+      fixture.store.apply(&fixture.identity, &checkpoint)?;
+      assert_eq!(fixture.presentation()?.history_generation, None);
+      fixture.store.apply(&fixture.identity, &synced)?;
+      let end = fixture.output(40, "\r\nmore")?;
+      let preview = fixture.presentation()?;
+      assert_eq!(preview.history_generation, Some(7));
+      assert_eq!(preview.checkpoint.sequence, end);
+      assert_eq!(preview.history, ["first", "second", "third"]);
+      fixture.output(end, clear)?;
+      let cleared = fixture.presentation()?;
+      assert_eq!(cleared.history_generation, None);
+      assert_eq!(cleared.history, Vec::<String>::new());
+    }
+    Ok(())
+  }
+
+  #[test]
+  fn inconsistent_manifest_does_not_identify_a_preview() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
+    drop(source.feed_str("first\r\nsecond\r\nprompt"));
+    let (checkpoint, synced) = snapshot_events(&source, 40, "first", 7, 1, 10, vec![])?;
+    fixture.store.apply(&fixture.identity, &checkpoint)?;
+    fixture.store.apply(&fixture.identity, &synced)?;
+    let mut current = fixture.current()?;
+    current.history_manifest.as_mut().unwrap().sequence = 41;
+    atomic_json(&fixture.directory(false).join("current.json"), &current)?;
+    let preview = fixture.presentation()?;
+    assert_eq!(preview.history, ["first"]);
+    assert_eq!(preview.history_generation, None);
+    Ok(())
+  }
+
+  #[test]
   fn matching_history_survives_a_gap_without_rewriting_its_rows() -> io::Result<()> {
     let fixture = Fixture::new();
     let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
@@ -2850,6 +2949,7 @@ mod tests {
       .open(&path)?
       .set_modified(age)?;
     fixture.store.mark_history_gap(&fixture.identity)?;
+    assert_eq!(fixture.presentation()?.history_generation, None);
     drop(source.feed_str("\rnew"));
     let (mut next, delayed) = snapshot_events(&source, 44, "fresh", 1, 3, 10, vec![])?;
     if let AttachmentEvent::Checkpoint { history, .. } = &mut next {
@@ -2858,6 +2958,7 @@ mod tests {
     fixture.store.apply(&fixture.identity, &next)?;
     let restored = fixture.presentation()?;
     assert_eq!(restored.history, ["red", "second"]);
+    assert_eq!(restored.history_generation, Some(1));
     assert_eq!(restored.checkpoint.payload, source.dump().into_bytes());
     assert!(!restored.history_gap);
     let end = fixture.output(44, "!")?;
@@ -2889,7 +2990,16 @@ mod tests {
       }
       fixture.store.apply(&fixture.identity, &checkpoint)?;
       assert!(!fixture.current()?.history_synced);
-      assert_eq!(fixture.presentation()?.history, ["second"]);
+      let pending = fixture.presentation()?;
+      if sequence == 60 {
+        // A style change needs a fresh sync, but the previous rows remain readable.
+        assert_eq!(pending.history, ["item", "second"]);
+        assert_eq!(pending.history_generation, Some(0));
+      } else {
+        // No saved rows yet, or the old file failed its own digest check.
+        assert_eq!(pending.history, ["second"]);
+        assert_eq!(pending.history_generation, None);
+      }
       fixture.store.apply(&fixture.identity, &synced)?;
       let physical = fixture.current()?.physical_history.unwrap();
       let rows = physical_rows(&fixture.directory(false), &physical)?;
@@ -3037,6 +3147,7 @@ mod tests {
     assert_eq!(fixture.presentation()?.checkpoint.sequence, sequence);
     assert_eq!(fixture.presentation()?.history, ["d", "e"]);
     assert!(fixture.presentation()?.history_gap);
+    assert_eq!(fixture.presentation()?.history_generation, Some(0));
     assert_eq!(fixture.current()?.physical_history.unwrap().rows, 2);
     assert_eq!(
       fixture.presentation()?.history,

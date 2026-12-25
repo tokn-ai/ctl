@@ -126,10 +126,13 @@ fn archived_rows(directory: &Path, current: &Current) -> io::Result<Vec<Terminal
   let mut rows = if let Some(physical) = &current.physical_history {
     physical_rows(directory, physical)?
   } else {
-    let mut rows = history(directory, current, None)?
-      .into_iter()
-      .map(plain)
-      .collect::<Vec<_>>();
+    let mut rows = match current.retained_preview(directory)? {
+      Some(rows) => rows,
+      None => history(directory, current, None)?
+        .into_iter()
+        .map(plain)
+        .collect(),
+    };
     if !current.wrapped_prefix.is_empty() {
       rows.push(TerminalHistoryRow {
         wrapped: true,

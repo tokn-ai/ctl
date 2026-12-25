@@ -633,6 +633,79 @@ describe("TerminalPresenter", () => {
     presenter.dispose();
   });
 
+  it.each([
+    ["clear", "8", "42", "2", ["new", "rows"]],
+    ["empty snapshot", "7", "42", "0", []],
+    ["rewound session", "7", "0", "1", ["restart"]],
+  ] as const)("discards old rows and the reading offset after a %s", async (_, generation, sequence, total_rows, lines) => {
+    const instances: Terminal[] = [];
+    const size = terminalSize(20, 2);
+    const presenter = new TerminalPresenter(headlessFactory(instances), size);
+    const payload = new TextEncoder().encode("screen");
+    const empty = new Uint8Array();
+    await presenter.restoreCheckpoint(size, ["old", "private"], payload, empty, "42", "before", { generation: "7", total_rows: "2" });
+    instances[0].scrollToTop();
+    await presenter.restoreCheckpoint(size, [...lines], payload, empty, sequence, "after", { generation, total_rows });
+    expect(await presenter.copyLines()).toEqual([...lines, "screen", ""]);
+    expect(instances[0].buffer.active.viewportY).toBe(lines.length);
+    presenter.dispose();
+  });
+
+  it("finishes a matching disk preview even when its last line exceeds the entire seed", async () => {
+    const size = terminalSize(80, 3);
+    const presenter = new TerminalPresenter(headlessFactory([]), size);
+    const payload = new TextEncoder().encode("saved");
+    const prefix = new Uint8Array();
+    await presenter.restoreCheckpoint(size, ["first line", "x".repeat(17_000)], payload, prefix, "7", null,
+      { preview_terminal_id: "saved", generation: "1" });
+    expect(await presenter.copyLines()).toEqual(["saved", "", ""]);
+    await presenter.restoreCheckpoint(size, [], new TextEncoder().encode("live"), prefix, "8", "current",
+      { generation: "1", total_rows: "214" });
+    expect(await presenter.pendingHistory()).toBe(true);
+    const lines = await presenter.copyLines();
+    expect(lines[0]).toBe("first line");
+    expect(lines.slice(-3)).toEqual(["live", "", ""]);
+    presenter.dispose();
+  });
+
+  it("resets modes, margins, tabs and partial sequences without resetting verified scrollback", async () => {
+    const instances: Terminal[] = [];
+    const size = terminalSize(20, 3);
+    const presenter = new TerminalPresenter(headlessFactory(instances), size);
+    const coverage = { generation: "1", total_rows: "2" };
+    const encoder = new TextEncoder();
+    const dirty = encoder.encode("\x1b[3g\x1b[2;3r\x1b[?1;6;1003;1006;2004h\x1b[?7l\x1b[4h\x1b=\x1b[31mold\x1b]0;unfinished");
+    await presenter.restoreCheckpoint(size, ["keep", "both"], dirty, new Uint8Array(), "0", "one", coverage);
+    await presenter.restoreCheckpoint(size, [], encoder.encode("a\tb"), new Uint8Array([0xe2, 0x82]), "1", "two", coverage);
+    await presenter.write(new Uint8Array([0xac]), "2", "1");
+    expect(await presenter.copyLines()).toEqual(["keep", "both", "a       b€", "", ""]);
+    expect(instances[0].modes).toMatchObject({
+      applicationCursorKeysMode: false, applicationKeypadMode: false, mouseTrackingMode: "none",
+      bracketedPasteMode: false, originMode: false, insertMode: false, wraparoundMode: true,
+    });
+    presenter.dispose();
+  });
+
+  it("catches up from hundreds of tiny redraws and compressed deltas by replaying the VT stream once", async () => {
+    const instances: Terminal[] = [];
+    const size = terminalSize(20, 2);
+    const presenter = new TerminalPresenter(headlessFactory(instances), size);
+    const snapshot = historySnapshot("ready");
+    await presenter.restoreCheckpoint(size, [], snapshot.payload, snapshot.input_prefix, "0", "snapshot");
+    let sequence = 0;
+    for (let n = 0; n < 270; n++) {
+      const data = new TextEncoder().encode(`\r\x1b[2KWorking ${n}`);
+      const start = sequence;
+      sequence += data.length + (n % 2 ? 30 : 0);
+      await presenter.write(data, String(sequence), String(start), n % 2 ? "screen_delta" : "output");
+    }
+    const pending = presenter.syncHistory(snapshot);
+    await presenter.write(new TextEncoder().encode("!"), String(sequence + 1), String(sequence));
+    expect(await pending).toBe(true);
+    expect(await presenter.copyLines()).toEqual(["older history", "Working 269!", ""]);
+    presenter.dispose();
+  });
+
   it("drops history outside the bounded replay window instead of restoring an older screen", async () => {
     const factory = vi.fn((): TerminalAdapter => ({ write: (_data, callback) => callback(), resize: () => undefined, dispose: () => undefined }));
     const presenter = new TerminalPresenter(factory, terminalSize(20, 2));

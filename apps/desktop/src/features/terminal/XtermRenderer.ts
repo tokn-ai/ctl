@@ -6,6 +6,7 @@ import { encodeTerminalBinary, encodeTerminalText } from "../../lib/bytes";
 import type { FileLink, OutputEvent, SessionSummary, TerminalSize } from "../../lib/types";
 import { sessionKey } from "../targets/targets";
 import { captureHistoryRow } from "./historyStyle";
+import { captureHistorySelection, restoreHistoryReview } from "./historyReview";
 import { terminalHistoryBytes } from "./historyBytes";
 import { translate, type Locale } from "../i18n/messages";
 import { installTerminalLinks } from "./terminalLinks";
@@ -19,6 +20,7 @@ import {
   type TerminalAdapter,
   type TerminalAdapterOptions,
   type HistoryPresentation,
+  type HistoryCoverage,
 } from "./TerminalPresenter";
 
 export type { TerminalFindStatus } from "./terminalFind";
@@ -82,6 +84,7 @@ interface CachedTerminal {
   presentation_version: number;
   is_local: boolean;
   terminal_id?: string;
+  preview_terminal_id?: string;
 }
 
 function visibleInPane(element: HTMLElement): boolean {
@@ -445,13 +448,11 @@ export class XtermRenderer {
         if (cached) this.invalidateTerminal(cached);
       },
       write: (data, sequence, sequence_start, kind) => this.applyToTerminal(terminal(), sequence, (presenter) => presenter.write(data, sequence, sequence_start, kind)),
-      restoreCheckpoint: (size, history, payload, prefix, sequence, snapshot_id) =>
-        this.applyToTerminal(terminal(), sequence, (presenter, cached) => cached.latest_output.restore(() =>
-          presenter.restoreCheckpoint(size, history, payload, prefix, sequence, snapshot_id))),
+      restoreCheckpoint: (...args) => this.restoreTerminal(terminal(), ...args),
       syncHistory: (snapshot) => current()?.presenter.syncHistory(snapshot) ?? Promise.resolve(false),
       pendingHistory: () => current()?.presenter.pendingHistory() ?? null,
       historyBytes: () => current()?.presenter.historyBytes() ?? null,
-      cancelHistory: () => current()?.presenter.cancelHistory(),
+      cancelHistory: () => current()?.presenter.cancelLiveHistory(),
       recreate: (size) => this.applyToTerminal(terminal(), null, (presenter) => presenter.recreate(size)),
       resize: (size) => {
         const cached = terminal();
@@ -469,10 +470,17 @@ export class XtermRenderer {
     if (this.disposed) return null;
     const key = options.cache_key ?? sessionKey(session);
     let terminal = this.sessions.get(key);
-    // A root open resolves its pane on the server. Bind that authoritative ID
-    // before replay so reconnects retain this screen instead of replacing it.
-    if (options.resolve_root && terminal && terminal.terminal_id === undefined) {
+    // Keep a resolved screen readable during a new root lookup, but never
+    // offer its cursor for an as-yet unknown pane.
+    if (!options.resolve_root && session.terminal_id === undefined && terminal?.terminal_id !== undefined) {
+      this.invalidateTerminal(terminal);
+      terminal.preview_terminal_id = terminal.terminal_id;
+      terminal.terminal_id = undefined;
+    }
+    if (options.resolve_root && terminal && terminal.terminal_id === undefined &&
+      (terminal.preview_terminal_id === undefined || terminal.preview_terminal_id === session.terminal_id)) {
       terminal.terminal_id = session.terminal_id;
+      terminal.preview_terminal_id = undefined;
     }
     if (terminal && terminal.terminal_id !== session.terminal_id) {
       this.sessions.delete(key);
@@ -535,7 +543,7 @@ export class XtermRenderer {
   }
 
   private invalidateTerminal(terminal: CachedTerminal): void {
-    terminal.presenter.cancelHistory();
+    terminal.presenter.cancelLiveHistory();
     terminal.resume_from = null;
     terminal.presentation_version += 1;
   }
@@ -589,16 +597,27 @@ export class XtermRenderer {
     );
   }
 
-  restoreCheckpoint(
+  restoreCheckpoint(...args: Parameters<TerminalPresenter["restoreCheckpoint"]>): Promise<void> {
+    return this.restoreTerminal(this.active, ...args);
+  }
+
+  private restoreTerminal(
+    terminal: CachedTerminal | null,
     terminalSize: TerminalSize,
     historyLines: string[],
     payload: Uint8Array,
     inputPrefix: Uint8Array,
-    sequence: string,
+    sequence = "0",
     snapshot_id: string | null = null,
+    coverage?: HistoryCoverage,
   ): Promise<void> {
-    return this.applyPresentation(sequence, (presenter, cached) => cached.latest_output.restore(() =>
-      presenter.restoreCheckpoint(terminalSize, historyLines, payload, inputPrefix, sequence, snapshot_id)));
+    // A preview has a sequence for comparison, but cannot resume a stream.
+    const preview = coverage && "preview_terminal_id" in coverage;
+    return this.applyToTerminal(terminal, preview ? null : sequence, (presenter, cached) => {
+      if (preview) cached.preview_terminal_id = coverage.preview_terminal_id;
+      return cached.latest_output.restore(() =>
+        presenter.restoreCheckpoint(terminalSize, historyLines, payload, inputPrefix, sequence, snapshot_id, coverage));
+    });
   }
 
   syncHistory(snapshot: HistoryPresentation): Promise<boolean> {
@@ -607,7 +626,7 @@ export class XtermRenderer {
 
   pendingHistory(): Promise<boolean> | null { return this.active?.presenter.pendingHistory() ?? null; }
 
-  cancelHistory(): void { this.active?.presenter.cancelHistory(); }
+  cancelHistory(): void { this.active?.presenter.cancelLiveHistory(); }
 
   recreate(terminalSize: TerminalSize): Promise<void> {
     return this.applyPresentation(null, (presenter) =>
@@ -801,6 +820,10 @@ export class XtermRenderer {
     const activate = (scrollback_offset = 0) => {
       // The user may have changed size while this history was replaying.
       applyFontSize();
+      const previous = this.adapters.get(container);
+      if (previous && previous !== terminal) {
+        scrollback_offset = restoreHistoryReview(previous, terminal, scrollback_offset);
+      }
       const restore_focus = container.contains(document.activeElement);
       if (mount.parentElement !== container) {
         container.querySelectorAll(".xterm-screen").forEach((screen) => this.cellObserver?.unobserve(screen));
@@ -916,7 +939,10 @@ export class XtermRenderer {
       },
       resize: (columns, rows) => {
         const resized = terminal.cols !== columns || terminal.rows !== rows;
+        // xterm clears even off-screen selections when the row count changes.
+        const restore = terminal.rows !== rows ? captureHistorySelection(terminal) : undefined;
         terminal.resize(columns, rows);
+        restore?.(terminal);
         history_dirty = true;
         if (resized) {
           latest_output.afterWrite(terminal, undefined, false);

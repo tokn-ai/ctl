@@ -500,34 +500,31 @@ session remain deferred.
 
 ## Local terminal persistence
 
-The desktop records output received by opened sessions, including background tabs,
-split panes, and interactive task terminals. Each host/session/terminal has two
-local files under `~/.tokn/ctl/ctmux/desktop/sessions`:
+The desktop saves each opened pane under `~/.tokn/ctl/ctmux/desktop/sessions`,
+including background tabs and interactive task terminals. The Rust client
+batches output writes and serializes access with a cross-process lock.
 
-- `history.jsonl` appends completed logical scrollback lines. Wrapped rows are
-  joined, replayed sequence ranges are skipped, and saved history is not evicted
-  when the daemon's bounded history rolls over.
-- `current.json` atomically replaces the latest terminal presentation, including
-  its VT state, size, UTF-8/parser continuation, sequence, and committed history
-  byte offset. TUI redraws replace this state; intermediate frames never enter
-  disk history.
+- `current.json` records the latest screen, dimensions, parser state, sequence
+  and committed file ranges. Readers ignore uncommitted bytes.
+- `rows-*.jsonl` stores the bounded scrollback with styles and wrapping.
+- `history-*.jsonl` stores the recent lines from a checkpoint and subsequent
+  output while the full history is in flight. Older `history.jsonl` records
+  remain readable.
 
-Writes occur in the Rust attachment bridge before forwarding and acknowledging
-presentation events. Filesystem work runs off the async executor. A cross-process
-file lock serializes writes, and the current snapshot's committed offset allows
-an interrupted history append to be discarded on the next write. Storage errors
-are surfaced and stop capture rather than pretending that output was saved.
+Opening a saved pane shows its local preview while the desktop requests a
+fresh checkpoint. During synchronization, the desktop keeps the previous
+verified row file for the same pane and history generation. If the app exits,
+the next launch can still show those rows with the latest screen. The short
+checkpoint preview may overlap the saved rows, so only output received after
+the checkpoint is appended to that view. The history stays marked incomplete.
 
-Opening a session can display its saved screen while connecting, including when
-the host is offline. Disk restoration asks the daemon for an authoritative
-checkpoint before accepting live output; in-memory tab switches retain their
-existing channel. The renderer receives a bounded history tail, while all captured
-history remains on disk. Capture cannot recover output already evicted by the
-daemon before this client observed it; checkpoint history gaps stay marked.
+An exact match can reuse the saved rows immediately. Otherwise the client
+checks the incoming history, replays intervening output and verifies the
+resulting screen and sequence. It syncs the new file, atomically replaces
+`current.json` and then removes obsolete files. An explicit clear, empty
+history, generation change or session rewind invalidates the old preview.
+Configured disk limits still apply during the transfer.
 
-Closing a session tab detaches its pane channels and moves its local record into
-the read-only archive store. Reopening seeds a live continuation from that record while keeping the archived
-snapshot frozen. The next tab close replaces the archive with the latest record.
-Archives remain until explicitly deleted and are read in pages. Existing text
-archives remain readable and no longer expire automatically. Closing the app
-leaves live caches on disk for workspace restoration.
+Closing the app leaves live caches on disk. When saving an archive, the
+desktop prefers a daemon snapshot and can fall back to the local cache.
+Read-only archives are stored separately and loaded in pages.

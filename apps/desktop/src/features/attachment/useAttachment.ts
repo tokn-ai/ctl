@@ -48,6 +48,7 @@ import {
 import { publishLayoutOwnerChange, publishPaneResizeResult, publishSessionView, registerAttachmentControl, resizeSessionViewport, sessionLayoutOwned, sessionResizeWithWindow, subscribeLayoutOwners } from "./componentActions";
 import { initialAttachmentState, isResizeControlNotice, resizeControlNotice, transitionAttachment, type ConnectionIntent } from "./attachmentState";
 import { ConnectionIntentQueue } from "./ConnectionIntentQueue";
+import { HistoryRecovery } from "./HistoryRecovery";
 import { InputPump } from "./InputPump";
 import {
   LayoutLeasePump,
@@ -196,8 +197,17 @@ export function useAttachment(
   const generationRef = useRef(0);
   const eventTailRef = useRef(Promise.resolve());
   const appliedSequenceRef = useRef<string | null>(null);
+  const diskPreviewRef = useRef<{
+    renderer: AttachmentRenderer;
+    session_key: string;
+    cursor: NonNullable<OpenAttachmentRequest["cache_preview"]>;
+  } | null>(null);
   const initialOutputEndRef = useRef<string | null>(null);
   const historySnapshotRef = useRef<{ snapshot_id: string | null; truncated: boolean; received: boolean } | null>(null);
+  const [historyRecovery] = useState(() => new HistoryRecovery(
+    (attachment_id) => requestAttachmentCheckpoint({ attachment_id }),
+    () => setState((current) => ({ ...current, history_loading: false, history_gap: true })),
+  ));
   const pendingShellStateRef = useRef<ShellStateSummary | null>(null);
   const inputPumpRef = useRef<InputPump | null>(null);
   const cancelInput = useCallback(() => {
@@ -220,10 +230,11 @@ export function useAttachment(
   const resizeCoordinatorRef = useRef<ResizeCoordinator | null>(null);
   const cancelPendingHistory = useCallback(() => {
     // A live-output cursor cannot recover older history whose stage was cancelled.
-    if (stateRef.current.history_loading) rendererRef.current?.invalidateResumeSequence();
+    if (stateRef.current.history_loading || historyRecovery.incomplete) rendererRef.current?.invalidateResumeSequence();
+    historyRecovery.reset();
     historySnapshotRef.current = null;
     rendererRef.current?.cancelHistory?.();
-  }, []);
+  }, [historyRecovery]);
   if (!connectionQueueRef.current) {
     connectionQueueRef.current = new LatestTaskQueue();
   }
@@ -574,7 +585,9 @@ export function useAttachment(
           });
           break;
         case "checkpoint": {
+          diskPreviewRef.current = null;
           activitySource.hidden = undefined;
+          historyRecovery.pause();
           const truncated = event.history.truncated || event.history_manifest?.truncated === true;
           const snapshot = { snapshot_id: event.history_manifest?.snapshot_id ?? null, truncated, received: !event.history_manifest };
           historySnapshotRef.current = snapshot;
@@ -586,6 +599,7 @@ export function useAttachment(
             decodeBase64(event.checkpoint.input_prefix_base64),
             event.checkpoint.sequence,
             event.history_manifest?.snapshot_id ?? null,
+            event.history_manifest,
           );
           if (!isCurrent()) {
             return;
@@ -600,6 +614,12 @@ export function useAttachment(
             event.checkpoint.terminal_size,
           );
           const pending_history = event.history_manifest ? null : renderer.pendingHistory?.();
+          if (event.history_manifest) {
+            historyRecovery.watch(event.attachment_id, Number(event.history_manifest.total_bytes));
+          } else {
+            // Older protocols supply inline history and cannot request a replacement.
+            historyRecovery.reset();
+          }
           setState((current) => ({
             ...current,
             history_loading: !!event.history_manifest || !!pending_history,
@@ -624,18 +644,32 @@ export function useAttachment(
         }
         case "history_synced": {
           const snapshot = historySnapshotRef.current;
-          if (!snapshot || snapshot.snapshot_id !== event.snapshot_id) break;
+          if (!snapshot || snapshot.snapshot_id !== event.snapshot_id || snapshot.received) break;
           if (event.history.sequence !== event.checkpoint.sequence ||
             !sequenceAtLeast(appliedSequenceRef.current, event.checkpoint.sequence)) break;
           snapshot.received = true;
-          const historyFailed = () => {
+          if (stateRef.current.phase !== "ended") historyRecovery.watch(event.attachment_id);
+          const finishHistory = (applied: boolean) => {
             if (snapshot !== historySnapshotRef.current || generation !== generationRef.current ||
               (!isCurrent() && stateRef.current.phase !== "ended")) return;
-            setState((current) => ({ ...current, history_loading: false, history_gap: true }));
+            if (applied || stateRef.current.phase === "ended") {
+              historyRecovery.reset();
+              setState((current) => ({
+                ...current, history_loading: false,
+                history_gap: !applied || snapshot.truncated || event.history.truncated,
+              }));
+            } else {
+              // A busy terminal may have advanced past the available replay.
+              // Keep the view readable while requesting a newer baseline.
+              snapshot.received = false;
+              historyRecovery.retry(event.attachment_id);
+            }
           };
           // Background history never joins the ordered acknowledgement tail.
           // The presenter publishes it only after replay reaches its live head.
-          void renderer.syncHistory?.({
+          // Decode and start inside the optional history task as well. A
+          // synchronous renderer error must not detach the live terminal.
+          const applyHistory = async () => renderer.syncHistory?.({
             terminal_size: event.checkpoint.terminal_size,
             rows: event.rows,
             payload: decodeBase64(event.checkpoint.payload_base64),
@@ -643,20 +677,8 @@ export function useAttachment(
             sequence: event.checkpoint.sequence,
             snapshot_id: event.snapshot_id,
             scrollback_limit: event.scrollback_limit,
-          }).then((applied) => {
-            if (snapshot !== historySnapshotRef.current || generation !== generationRef.current) return;
-            if (applied && (isCurrent() || stateRef.current.phase === "ended")) {
-              setState((current) => ({ ...current, history_loading: false, history_gap: snapshot.truncated || event.history.truncated }));
-            } else if (!applied && stateRef.current.phase === "ended") {
-              historyFailed();
-            } else if (!applied && isCurrent()) {
-              // A busy terminal can outrun the bounded replay window. Keep
-              // its current screen and retry history from a fresh checkpoint.
-              snapshot.received = false;
-              setState((current) => ({ ...current, history_loading: true }));
-              void requestAttachmentCheckpoint({ attachment_id: event.attachment_id }).catch(historyFailed);
-            }
-          }).catch(historyFailed);
+          }) ?? false;
+          void applyHistory().then(finishHistory, () => finishHistory(false));
           break;
         }
         case "hidden_activity": {
@@ -707,7 +729,12 @@ export function useAttachment(
         case "pty_geometry_changed": {
           activitySource.hidden = undefined;
           const history_interrupted = stateRef.current.history_loading && historySnapshotRef.current !== null;
-          cancelPendingHistory();
+          const repair = historyRecovery.incomplete;
+          if (repair) {
+            // Bare geometry events cancel paged transfers on the native side.
+            historySnapshotRef.current = null;
+            renderer.invalidateResumeSequence();
+          } else cancelPendingHistory();
           await renderer.resize(event.terminal_size);
           if (!isCurrent()) {
             return;
@@ -719,12 +746,13 @@ export function useAttachment(
           if (!view_resize_ref.current && !resizeWithWindowRef.current) resizeCoordinatorRef.current?.setAuthoritative(event.terminal_size);
           setState((current) => ({
             ...current,
-            history_loading: false,
-            history_gap: current.history_gap || history_interrupted,
+            history_loading: repair,
+            history_gap: current.history_gap || (history_interrupted && !repair),
             session: current.session
               ? { ...current.session, terminal_size: event.terminal_size, terminal_size_known: true }
               : current.session,
           }));
+          if (repair) historyRecovery.retry(event.attachment_id);
           break;
         }
         case "lease_status": {
@@ -819,6 +847,7 @@ export function useAttachment(
           setState((current) => ({ ...current, message: event.message, message_kind: event.code === "layout_lease_required" ? "layout" : event.code === "input_lease_required" ? "input" : null }));
           break;
         case "session_ended":
+          historyRecovery.pause();
           resetRecovery();
           cancelInput();
           layoutLeaseOwnedRef.current = false;
@@ -828,6 +857,7 @@ export function useAttachment(
           setState((current) => transitionAttachment(current, { type: "ended", exit_code: event.exit_code }));
           break;
         case "attachment_exited":
+          historyRecovery.pause();
           // A normal exit stops new output; already received history can
           // finish staging and fill the final screen's scrollback.
           if (stateRef.current.phase !== "ended" && event.reason !== "session_ended") {
@@ -881,6 +911,7 @@ export function useAttachment(
       cancelInput,
       cancelPendingHistory,
       closeChannel,
+      historyRecovery,
       loseLease,
       observeActivity,
       recordAppliedSequence,
@@ -926,19 +957,29 @@ export function useAttachment(
       let resumeFrom = request.use_cached_state
         ? retainedSequence
         : request.resume_from === retainedSequence ? request.resume_from : null;
-      let cache_preview: OpenAttachmentRequest["cache_preview"];
+      // A retry can skip the disk read. Keep its cursor for cache rewinds
+      // only while the same pane still displays that preview.
+      const preview = diskPreviewRef.current;
+      const hasContent = renderer.hasContent?.();
+      let cache_preview = retainedSequence === null && hasContent && preview?.renderer === renderer &&
+        preview.session_key === sessionKey(session) &&
+        (session.terminal_id === undefined || session.terminal_id === preview.cursor.terminal_id)
+        ? preview.cursor : undefined;
       try {
         // Losing a safe replay cursor does not invalidate the visible screen.
         // Disk previews seed empty renderers, never repaint a retained buffer.
-        if (resumeFrom === null && renderer.resumeSequence() === null && !renderer.hasContent?.()) {
+        if (retainedSequence === null && !hasContent) {
           const response = await sessionCache({ kind: "load", host_key: targetKey(session.target), session_id: session.session_id, terminal_id: session.terminal_id });
           if (generation !== generationRef.current) return;
           if (response.kind === "loaded" && response.cache) {
             const cached = response.cache;
-            await renderer.restoreCheckpoint(cached.checkpoint.terminal_size, cached.history,
-              decodeBase64(cached.checkpoint.payload_base64), decodeBase64(cached.checkpoint.input_prefix_base64), cached.checkpoint.sequence);
+            await renderer.restoreCheckpoint(
+              cached.checkpoint.terminal_size, cached.history,
+              decodeBase64(cached.checkpoint.payload_base64), decodeBase64(cached.checkpoint.input_prefix_base64),
+              cached.checkpoint.sequence, null,
+              { preview_terminal_id: cached.terminal_id, generation: cached.history_generation },
+            );
             if (generation !== generationRef.current) return;
-            resumeFrom = cached.checkpoint.sequence;
             cache_preview = { terminal_id: cached.terminal_id, sequence: cached.checkpoint.sequence };
             setState((current) => ({ ...current, history_gap: cached.history_gap }));
           }
@@ -948,10 +989,11 @@ export function useAttachment(
         setFailure(error, "local_cache_failed");
         return;
       }
+      diskPreviewRef.current = cache_preview ? { renderer, session_key: sessionKey(session), cursor: cache_preview } : null;
       appliedSequenceRef.current = resumeFrom;
       setState((current) => ({
         ...current,
-        has_applied_content: resumeFrom !== null,
+        has_applied_content: resumeFrom !== null || cache_preview !== undefined,
         reconnect_sequence: resumeFrom,
       }));
       const previous_attachment_id = activeAttachmentRef.current;
@@ -976,9 +1018,6 @@ export function useAttachment(
           if (generation !== generationRef.current) return;
         }
         let openingSession = session;
-        // Disk content is a preview. A root pane may have changed since it was
-        // saved, so it always requires an authoritative checkpoint.
-        let requestedResume = cache_preview ? null : resumeFrom;
         for (let attempt = 0; attempt < 2; attempt += 1) {
           openingAttempt = attempt;
           const resumeAttachmentId = attempt === 0 ? request.resume_attachment_id : undefined;
@@ -986,7 +1025,7 @@ export function useAttachment(
             {
               target: openingSession.target,
               session: openingSession.terminal_id ?? openingSession.session_id,
-              resume_from: requestedResume,
+              resume_from: resumeFrom,
               ...(cache_preview ? { cache_preview } : {}),
               ...(resumeAttachmentId ? { resume_attachment_id: resumeAttachmentId } : {}),
               // A resumed layout owner applies this size even without a new
@@ -1026,7 +1065,8 @@ export function useAttachment(
             throw Object.assign(new LocalizedError("shell.session_missing"), { code: "session_not_found" });
           }
           renderer.adoptSession(result.attached.session);
-          if (requestedResume === null || renderer.resumeSequence() === requestedResume) break;
+          if (cache_preview && cache_preview.terminal_id !== result.attached.session.terminal_id) diskPreviewRef.current = null;
+          if (resumeFrom === null || renderer.resumeSequence() === resumeFrom) break;
 
           // The pane may have moved to another session, or its cache may have
           // disappeared during open. Discard this delta-only stream and retry
@@ -1039,7 +1079,6 @@ export function useAttachment(
           if (generation !== generationRef.current) return;
           openingSession = result.attached.session;
           attachmentCanvasRef.current = null;
-          requestedResume = null;
           resumeFrom = null;
           appliedSequenceRef.current = null;
           setState((current) => ({ ...current, session: openingSession, has_applied_content: false, reconnect_sequence: null }));
@@ -1082,7 +1121,7 @@ export function useAttachment(
             ...result.attached,
             session: mergeSessionObservation(current.session ?? undefined, { ...result.attached.session, terminal_size_known: true }),
           }, resize_with_window: resizeWithWindow, layout_request_pending: acquireAfterAttach,
-          history_loading: requestedResume === null || result.attached.history_gap,
+          history_loading: resumeFrom === null || result.attached.history_gap,
         }));
         if (acquireAfterAttach) layoutLeasePumpRef.current?.schedule({
           attachment_id: result.attached.attachment_id, generation, acquire: true,

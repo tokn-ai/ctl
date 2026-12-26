@@ -220,7 +220,10 @@ pub struct CachedPresentation {
   pub history: Vec<String>,
   /// The last synchronized scrollback generation, when known.
   pub history_generation: Option<u64>,
+  /// The preview is incomplete or its continuity cannot be verified.
   pub history_gap: bool,
+  /// The synchronized window is complete, but older rows were evicted.
+  pub history_limited: bool,
 }
 
 pub struct ArchivePage {
@@ -1025,7 +1028,7 @@ fn sync_history(
     history: snapshot,
     rows,
     scrollback_limit,
-    history_gap,
+    ..
   } = event
   else {
     return Err(invalid("Unexpected history synchronization event"));
@@ -1075,9 +1078,9 @@ fn sync_history(
     return Err(invalid("History catch-up differs from the current screen"));
   }
   let retained = crate::history::projection_rows(projected);
-  current.history_gap = *history_gap || snapshot.truncated || manifest.truncated || evicted;
-  // first_line locates the initial recent seed within this complete snapshot;
-  // fetching the remaining rows fills that provisional gap.
+  // The verified snapshot and contiguous catch-up supersede the raw replay
+  // gap and the short seed. Archives still record any older rows evicted.
+  current.history_gap = snapshot.truncated || manifest.truncated || evicted;
   replace_rows(directory, current, &retained, *scrollback_limit)?;
   current.retained_history = None;
   current.history_synced = true;
@@ -1140,11 +1143,13 @@ fn update_current(
         history_manifest.as_ref().filter(|_| has_previous),
       );
       if reusable {
-        // The recent seed may be truncated even when all physical rows are present.
-        current.history_gap =
-          *history_gap || history_manifest.as_ref().is_some_and(|m| m.truncated);
+        // A matching digest verifies the full window even if replay or the
+        // checkpoint's recent seed could not cover it.
+        current.history_gap = history_manifest.as_ref().is_some_and(|m| m.truncated);
       } else {
-        current.history_gap = *history_gap || snapshot.truncated;
+        // Inline history is already complete. Only paged checkpoints still
+        // need the replay gap while their full window is pending.
+        current.history_gap = snapshot.truncated || (history_manifest.is_some() && *history_gap);
         replace_lines(directory, current, &snapshot.lines)?;
         current.wrapped_prefix.clear();
       }
@@ -1722,7 +1727,9 @@ impl CacheStore {
       lock.after_live_write(&root, before, published_archive);
       return Ok(());
     };
+    // After a rewind only a full transfer can verify the new timeline.
     current.history_gap |= rewound;
+    current.history_synced &= !rewound;
     current.commit_event(identity, &root, &directory, was_primary, &vt, appended)?;
     if let Some(scope) = scope {
       scope.epoch = Some(current.write_epoch);
@@ -1782,6 +1789,13 @@ impl CacheStore {
         if !current.wrapped_prefix.is_empty() {
           lines.push(current.wrapped_prefix.clone());
         }
+        // The disk and archive flag includes ordinary retention. A previous
+        // generation covering a pending transfer is still an incomplete view.
+        let complete = current.history_synced
+          && current.retained_history.is_none()
+          && !current.replay_truncated
+          && (current.history_manifest.is_none() || history_generation.is_some());
+        let history_gap = !complete && (current.history_gap || current.history_manifest.is_some());
         return Ok(Some(CachedPresentation {
           history_generation,
           terminal_id: current.identity.terminal_id,
@@ -1794,8 +1808,8 @@ impl CacheStore {
             input_prefix: current.pending_utf8,
           },
           history: lines,
-          history_gap: current.history_gap
-            || (current.history_manifest.is_some() && !current.history_synced),
+          history_gap,
+          history_limited: complete && current.history_gap,
         }));
       }
     }
@@ -2769,6 +2783,7 @@ mod tests {
       .mark_attachment_history_gap(&fixture.identity, &mut original_writer)?;
     let recovered = fixture.presentation()?;
     assert!(recovered.history_gap);
+    assert!(!recovered.history_limited);
     assert!(!fixture.current()?.replay_truncated);
     assert_eq!(recovered.checkpoint.sequence, 60);
     assert_eq!(recovered.history, ["saved history"]);
@@ -2803,7 +2818,7 @@ mod tests {
     let saved = fixture.presentation()?;
     trim_live_history(&directory, uncommitted.len() as u64 + 1)?;
     let trimmed = fixture.presentation()?;
-    assert!(trimmed.history_gap);
+    assert!(!trimmed.history_gap && trimmed.history_limited);
     assert_eq!(trimmed.history, ["newest"]);
     assert_eq!(trimmed.checkpoint, saved.checkpoint);
     assert!(!history_file.exists());
@@ -2862,7 +2877,7 @@ mod tests {
     let trimmed = fixture.presentation()?;
     assert_eq!(trimmed.checkpoint, saved.checkpoint);
     assert_eq!(trimmed.history, ["red"]);
-    assert!(trimmed.history_gap);
+    assert!(!trimmed.history_gap && trimmed.history_limited);
     let physical = fixture.current()?.physical_history.unwrap();
     let rows = physical_rows(&directory, &physical)?;
     assert_eq!(
@@ -2930,6 +2945,100 @@ mod tests {
     let preview = fixture.presentation()?;
     assert_eq!(preview.history, ["first"]);
     assert_eq!(preview.history_generation, None);
+    assert!(preview.history_gap && !preview.history_limited);
+    Ok(())
+  }
+
+  #[test]
+  fn inline_history_is_complete_until_interrupted() -> io::Result<()> {
+    for limited in [false, true] {
+      let fixture = Fixture::new();
+      let mut inline = fixture.checkpoint_event(20, "prompt", &["retained"]);
+      if let AttachmentEvent::Checkpoint {
+        history,
+        history_gap,
+        ..
+      } = &mut inline
+      {
+        history.truncated = limited;
+        *history_gap = true;
+      }
+      fixture.store.apply(&fixture.identity, &inline)?;
+      let preview = fixture.presentation()?;
+      assert!(!preview.history_gap);
+      assert_eq!(preview.history_limited, limited);
+      fixture.store.mark_history_gap(&fixture.identity)?;
+      let interrupted = fixture.presentation()?;
+      assert!(interrupted.history_gap && !interrupted.history_limited);
+    }
+    Ok(())
+  }
+
+  #[test]
+  fn verified_history_supersedes_replay_gaps_but_preserves_retention() -> io::Result<()> {
+    for limited in [false, true] {
+      let fixture = Fixture::new();
+      let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
+      drop(source.feed_str("first\r\nsecond\r\nscreen\r\nprompt"));
+      let (mut checkpoint, mut synced) = snapshot_events(&source, 40, "first", 7, 1, 10, vec![])?;
+      if let AttachmentEvent::Checkpoint {
+        history_manifest: Some(manifest),
+        history_gap,
+        ..
+      } = &mut checkpoint
+      {
+        manifest.truncated = limited;
+        *history_gap = true;
+      }
+      if let AttachmentEvent::HistorySynced {
+        history,
+        history_gap,
+        ..
+      } = &mut synced
+      {
+        history.truncated = limited;
+        *history_gap = true;
+      }
+      fixture.store.apply(&fixture.identity, &checkpoint)?;
+      let pending = fixture.presentation()?;
+      assert!(pending.history_gap && !pending.history_limited);
+      fixture.store.apply(&fixture.identity, &synced)?;
+      let complete = fixture.presentation()?;
+      assert!(!complete.history_gap);
+      assert_eq!(complete.history_limited, limited);
+      assert_eq!(fixture.current()?.history_gap, limited);
+
+      fixture.store.mark_history_gap(&fixture.identity)?;
+      let interrupted = fixture.presentation()?;
+      assert!(interrupted.history_gap && !interrupted.history_limited);
+      fixture.store.apply(&fixture.identity, &checkpoint)?;
+      let reused = fixture.presentation()?;
+      assert_eq!(reused.history, complete.history);
+      assert!(!reused.history_gap);
+      assert_eq!(reused.history_limited, limited);
+      assert_eq!(fixture.archive()?.history_gap, limited);
+    }
+    Ok(())
+  }
+
+  #[test]
+  fn retained_generation_is_unverified_until_replacement_finishes() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
+    drop(source.feed_str("first\r\nsecond\r\nscreen\r\nprompt"));
+    let (first, synced) = snapshot_events(&source, 40, "first", 7, 1, 10, vec![])?;
+    fixture.store.apply(&fixture.identity, &first)?;
+    fixture.store.apply(&fixture.identity, &synced)?;
+    drop(source.feed_str("\r\nnext"));
+    let (next, synced) = snapshot_events(&source, 46, "next", 7, 2, 10, vec![])?;
+    fixture.store.apply(&fixture.identity, &next)?;
+    let pending = fixture.presentation()?;
+    assert_eq!(pending.history_generation, Some(7));
+    assert_eq!(pending.history, ["first", "second"]);
+    assert!(pending.history_gap && !pending.history_limited);
+    fixture.store.apply(&fixture.identity, &synced)?;
+    let complete = fixture.presentation()?;
+    assert!(!complete.history_gap && !complete.history_limited);
     Ok(())
   }
 
@@ -3146,7 +3255,8 @@ mod tests {
     drop(source.feed_str("\r\nd\r\ne\r\nf\r\ng"));
     assert_eq!(fixture.presentation()?.checkpoint.sequence, sequence);
     assert_eq!(fixture.presentation()?.history, ["d", "e"]);
-    assert!(fixture.presentation()?.history_gap);
+    let preview = fixture.presentation()?;
+    assert!(!preview.history_gap && preview.history_limited);
     assert_eq!(fixture.presentation()?.history_generation, Some(0));
     assert_eq!(fixture.current()?.physical_history.unwrap().rows, 2);
     assert_eq!(
@@ -3168,6 +3278,7 @@ mod tests {
     fixture.output(0, &"x".repeat(MAX_REPLAY_BYTES + 1))?;
     let before = fixture.presentation()?;
     assert!(before.history_gap);
+    assert!(!before.history_limited);
     assert!(fixture.store.apply(&fixture.identity, &synced).is_err());
     let after = fixture.presentation()?;
     assert_eq!(after.checkpoint, before.checkpoint);
@@ -3308,7 +3419,8 @@ mod tests {
       )?,
       rows
     );
-    assert!(fixture.presentation()?.history_gap);
+    let preview = fixture.presentation()?;
+    assert!(!preview.history_gap && preview.history_limited);
     Ok(())
   }
 

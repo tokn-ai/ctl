@@ -725,7 +725,10 @@ runs use one popup backed by the same window-local notification-center entry.
 Normal session exits, explicit cancellation, and routine saves stay local.
 Operations with retained result dialogs show their outcome there; standalone
 maintenance completions notify after their initiating confirmation closes.
-History gaps remain in terminal status and the center without a popup. Retry
+When a pane has loaded all retained scrollback, session details indicate if
+older lines are outside the retained window. Incomplete restoration after
+recovery attempts shows a history gap in terminal status and the notification
+center without a popup. Retry
 diagnostics update an existing incident without restoring hidden or dismissed
 popups; explicit retry or proven recovery permits a new occurrence. Notification
 contents are not persisted. Input and layout feedback carry frontend ownership

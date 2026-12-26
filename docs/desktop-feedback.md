@@ -38,7 +38,8 @@ or shifts the main panel.
 | Input or layout refusal and pane-layout refresh failure | In the input/layout controls or terminal area, with Retry layout where applicable. |
 | Disconnected saved tab, authentication required, and intentional disconnect/cancellation | In the owning session banner or connection flow, with the relevant local connect action. No popup for an expected state. |
 | Missing session and normal session exit | In the terminal, with the relevant close or dismiss action. No popup for an expected state. |
-| Earlier terminal output unavailable | In terminal status and a silent notification-center entry. Archive history gaps stay in the archive view. |
+| Incomplete scrollback after recovery | In terminal status and a silent notification-center entry. Archive history gaps stay in the archive view. |
+| All retained scrollback loaded, older lines outside the window | In session details only. |
 | Unexpected session connection failure or loss | A floating banner inside the owning session area with the diagnostic and Reconnect or another supported recovery action. Keep the tab bar visible. One popup and center entry may announce the incident; retain manual Windows setup/update guidance when automated maintenance is unavailable. |
 | Proven SSH connection loss without an attachment already owning recovery | One popup and center entry for the host, with Connect host. Polling errors alone do not prove connection loss. |
 | Newly failed task run | One popup and center entry with View task. Existing failed runs found on initial load do not create popups. |

@@ -57,6 +57,7 @@ pub struct CachedPresentationDto {
   #[serde(skip_serializing_if = "Option::is_none")]
   history_generation: Option<String>,
   history_gap: bool,
+  history_limited: bool,
 }
 
 impl From<CachedPresentation> for CachedPresentationDto {
@@ -67,6 +68,7 @@ impl From<CachedPresentation> for CachedPresentationDto {
       history: cache.history,
       history_generation: cache.history_generation.map(|value| value.to_string()),
       history_gap: cache.history_gap,
+      history_limited: cache.history_limited,
     }
   }
 }
@@ -189,8 +191,8 @@ mod tests {
   use ctmux_proto::{TerminalCheckpoint, TerminalSize};
 
   #[test]
-  fn preview_generation_is_lossless_when_known_and_omitted_otherwise() {
-    let preview = |history_generation| {
+  fn preview_preserves_generation_and_distinguishes_retention_from_a_gap() {
+    let preview = |history_generation, history_gap, history_limited| {
       let cache = CachedPresentation {
         terminal_id: "pane".into(),
         checkpoint: TerminalCheckpoint {
@@ -203,14 +205,18 @@ mod tests {
         },
         history: vec!["line".into()],
         history_generation,
-        history_gap: false,
+        history_gap,
+        history_limited,
       };
       serde_json::to_value(CachedPresentationDto::from(cache)).unwrap()
     };
-    assert_eq!(
-      preview(Some(u64::MAX))["history_generation"],
-      u64::MAX.to_string()
-    );
-    assert!(preview(None).get("history_generation").is_none());
+    let limited = preview(Some(u64::MAX), false, true);
+    assert_eq!(limited["history_generation"], u64::MAX.to_string());
+    assert_eq!(limited["history_gap"], false);
+    assert_eq!(limited["history_limited"], true);
+    let incomplete = preview(None, true, false);
+    assert!(incomplete.get("history_generation").is_none());
+    assert_eq!(incomplete["history_gap"], true);
+    assert_eq!(incomplete["history_limited"], false);
   }
 }

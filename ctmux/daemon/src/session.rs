@@ -2725,18 +2725,15 @@ fn refresh_history(terminal: &mut TerminalState) {
     }
     return;
   }
-  let source_truncated = terminal
-    .terminal
-    .lines()
-    .count()
-    .saturating_sub(usize::from(terminal.terminal_size.rows))
-    >= terminal_scrollback_rows(&terminal.terminal_size);
   let history_rows = terminal
     .terminal
     .lines()
     .count()
     .saturating_sub(usize::from(terminal.terminal_size.rows));
   let retained_rows = history_rows.min(terminal_scrollback_rows(&terminal.terminal_size));
+  // Count actual AVT evictions and any rows a smaller checkpoint budget
+  // excludes after a resize. Filling the buffer alone loses no history.
+  let source_truncated = terminal.durable_history.next_row != 0 || history_rows > retained_rows;
   let mut unwrapper = avt::util::TextUnwrapper::new();
   let rows: Vec<_> = terminal
     .terminal

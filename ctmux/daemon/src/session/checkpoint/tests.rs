@@ -92,6 +92,48 @@ fn assert_equivalent(uninterrupted: &TerminalState, restored: &TerminalState) {
 }
 
 #[test]
+fn a_full_scrollback_is_complete_until_the_first_eviction() {
+  let size = size(8, 2);
+  let limit = crate::session::terminal_scrollback_rows(&size);
+  let mut terminal =
+    TerminalState::new(size, 1024, crate::session::TERMINAL_HISTORY_CAPACITY_BYTES);
+  let initial = format!("{}last\r\nprompt", "row\r\n".repeat(limit));
+  terminal.append_output(initial.as_bytes(), CHECKPOINT_EVERY_WRITE);
+  assert_eq!(terminal.checkpoint_history_rows.len(), limit);
+  assert_eq!(terminal.durable_history.next_row, 0);
+  assert!(!terminal.checkpoint_history.truncated);
+
+  terminal.append_output(b"\r\nnext", CHECKPOINT_EVERY_WRITE);
+  assert_eq!(terminal.checkpoint_history_rows.len(), limit);
+  assert_eq!(terminal.durable_history.next_row, 1);
+  assert!(terminal.checkpoint_history.truncated);
+
+  terminal.append_output(b"\x1b[3J", CHECKPOINT_EVERY_WRITE);
+  assert_eq!(terminal.durable_history.next_row, 0);
+  assert!(!terminal.checkpoint_history.truncated);
+}
+
+#[test]
+fn a_wider_checkpoint_can_exclude_rows_still_in_avt() {
+  let wide = size(500, 2);
+  let limit = crate::session::terminal_scrollback_rows(&wide);
+  let mut terminal = TerminalState::new(
+    size(8, 2),
+    1024,
+    crate::session::TERMINAL_HISTORY_CAPACITY_BYTES,
+  );
+  let initial = format!("{}last\r\nprompt", "row\r\n".repeat(limit + 1));
+  terminal.append_output(initial.as_bytes(), CHECKPOINT_EVERY_WRITE);
+  assert_eq!(terminal.checkpoint_history_rows.len(), limit + 1);
+  assert!(!terminal.checkpoint_history.truncated);
+
+  assert!(terminal.resize(wide));
+  assert_eq!(terminal.durable_history.next_row, 0);
+  assert_eq!(terminal.checkpoint_history_rows.len(), limit);
+  assert!(terminal.checkpoint_history.truncated);
+}
+
+#[test]
 fn preserves_pending_history_frontier_across_exec() {
   let mut uninterrupted = TerminalState::new(size(8, 2), 128, 1024);
   uninterrupted.terminal = avt::Vt::builder().size(8, 2).scrollback_limit(2).build();
@@ -101,6 +143,7 @@ fn preserves_pending_history_frontier_across_exec() {
   );
   assert_eq!(uninterrupted.durable_history.next_row, 1);
   assert_eq!(uninterrupted.durable_history.pending[0].text, "one");
+  assert!(uninterrupted.checkpoint_history.truncated);
   let mut restored = restore(&uninterrupted);
   append_both(
     &mut uninterrupted,

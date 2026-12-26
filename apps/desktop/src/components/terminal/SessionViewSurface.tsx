@@ -1205,6 +1205,7 @@ function AdditionalTerminal({
     size: matches && owner.terminal_size_known !== false ? owner.terminal_size : null,
     input_lease: attachment.state.input_lease,
     history_gap: !!matches && attachment.state.history_gap,
+    history_limited: !!matches && attachment.state.history_limited,
     history_loading: !!matches && attachment.state.history_loading,
   });
   useEffect(() => { if (ended_message && visible) on_ended_ref.current(); }, [ended_message, visible]);

@@ -50,7 +50,7 @@ describe("attachment lifecycle", () => {
     expect(attached).toMatchObject({ phase: "attached", history_loading: history_loading ?? false, history_gap: false });
   });
 
-  it("preserves known truncation when the same terminal reconnects without a replacing checkpoint", () => {
+  it("keeps a real gap when the same terminal reconnects without a replacing checkpoint", () => {
     const retained = { ...opened, session: { ...session, terminal_id: "pane" }, history_gap: true };
     const beginning = transitionAttachment(retained, { type: "begin", intent: "reconnect", session: retained.session,
       resume_from: "10", resize_with_window: false });
@@ -60,23 +60,25 @@ describe("attachment lifecycle", () => {
     expect(attached).toMatchObject({ history_loading: false, history_gap: true });
   });
 
-  it("recognizes normalized root terminal identity when preserving known truncation", () => {
-    const beginning = transitionAttachment({ ...opened, history_gap: true }, { type: "begin", intent: "reconnect",
+  it("recognizes normalized root terminal identity when preserving the scrollback limit", () => {
+    const beginning = transitionAttachment({ ...opened, history_limited: true }, { type: "begin", intent: "reconnect",
       session: { ...session, terminal_id: session.session_id }, resume_from: "10", resize_with_window: false });
-    expect(beginning.history_gap).toBe(true);
+    expect(beginning).toMatchObject({ history_gap: false, history_limited: true });
   });
 
-  it.each(["host", "session", "terminal"])("does not copy known truncation into a different %s", (change) => {
-    const retained = { ...opened, session: { ...session, terminal_id: "pane" }, history_gap: true };
+  it.each(["host", "session", "terminal"])("does not copy history status into a different %s", (change) => {
+    const retained = { ...opened, session: { ...session, terminal_id: "pane" } };
     const selected: SessionSummary = {
       ...retained.session,
       ...(change === "host" ? { target: { kind: "ssh" as const, destination: "other" } } : {}),
       ...(change === "session" ? { session_id: "other" } : {}),
       ...(change === "terminal" ? { terminal_id: "other" } : {}),
     };
-    const beginning = transitionAttachment(retained, { type: "begin", intent: "attach", session: selected,
-      resume_from: null, resize_with_window: false });
-    expect(beginning.history_gap).toBe(false);
+    for (const status of [{ history_gap: true }, { history_limited: true }]) {
+      const beginning = transitionAttachment({ ...retained, ...status }, { type: "begin", intent: "attach", session: selected,
+        resume_from: null, resize_with_window: false });
+      expect(beginning).toMatchObject({ history_gap: false, history_limited: false });
+    }
   });
 
   it.each([false, true])("reports unavailable resize control accurately (held=%s)", (held) => {

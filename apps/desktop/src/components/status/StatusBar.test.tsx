@@ -384,6 +384,15 @@ it("hides commands while editing and never offers a display-only folder for copy
   expect(details.queryByRole("button", { name: "Copy folder path" })).toBeNull();
 });
 
+it("shows the retained scrollback limit in session details without a status warning", async () => {
+  const { open } = setup({ phase: "attached", history_limited: true });
+  expect(screen.queryByText(/history gap/i)).toBeNull();
+  expect(screen.queryByText("Older lines unavailable")).toBeNull();
+  const details = await open();
+  expect(details.getByText("Scrollback")).toBeTruthy();
+  expect(details.getByText("Older lines unavailable")).toBeTruthy();
+});
+
 it("keeps recovery warnings visible and hides the last command after disconnection", async () => {
   const { open } = setup({ phase: "disconnected", history_gap: true });
   const warnings = screen.getByRole("status");

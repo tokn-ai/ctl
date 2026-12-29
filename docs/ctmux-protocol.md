@@ -1,4 +1,4 @@
-# ctmux published protocol 1.4.28
+# ctmux published protocol 1.5.29
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -97,6 +97,46 @@ grid at both ends. It streams line feeds, bells, OSC, mode changes, question
 marks, partial sequences, unsupported glyphs and uncertain baselines. No
 delta crosses a changed wrap boundary. A geometry change or journal gap uses
 normal checkpoint recovery. Switching delivery mode never requests history.
+
+### Program status in 1.5.29
+
+After negotiating `1.5.29`, `shell_state_response.shell_state`,
+`attached.shell_state` (also on resume) and `shell_state_changed.state`
+include `program_status`. A supporting daemon sends an empty `records` array
+when the terminal has no reports. All earlier contracts omit the entire field.
+Clients negotiating an earlier contract can keep processing OSC 7501 locally.
+
+```json
+{
+  "program_status": {
+    "records": [
+      {"state":"working","app":"build","progress":65},
+      {"state":"blocked","id":"publish","kind":"permission","message":"Publish?"}
+    ],
+    "completion_count": 3
+  }
+}
+```
+
+- `records` holds up to 64 unique IDs, least recently updated first. Omitted
+  `id` means the root. Every record requires `state` (`idle`, `working`,
+  `blocked`, `done` or `error`). A clear removes records from the next
+  snapshot. It has no wire state of its own.
+- Optional `app`, `id`, `title`, `message`, `kind` and `progress` follow the
+  [program reporting rules](program-status.md#reporting-rules). The wire
+  stores `title` and OSC `msg` as decoded UTF-8. Resolve missing `app` from
+  the nearest ancestor at display time. `kind` applies only to `blocked`.
+  `progress` is a whole percentage for `working` or `blocked`.
+- `completion_count` is a wrapping unsigned 32-bit change token. It advances
+  when a record transitions to `done` or `error`, including when a later
+  report replaces that result in the same PTY read. Compare it for inequality
+  only within one live attachment. The initial value is a baseline on every
+  attach or resume. A changed token may represent several completions.
+- The daemon observes the live PTY independently of viewers and publishes
+  complete snapshots at the existing shell revision and `observed_sequence`
+  boundaries. Raw output, credit, journal replay, leases and visibility of
+  command text are unchanged. Any viewer can read the program's untrusted
+  display text. Local extension reports never enter this contract.
 
 ### Internal build 7 attachment reconnect
 
@@ -442,6 +482,8 @@ The state contains:
   `prompt_phase` is `running`. It is nonempty, at most 256 UTF-8 bytes, and
   contains no control characters. It is not parsed as a process identity or
   command invocation.
+- `program_status` carries the terminal's [OSC 7501 records](#program-status-in-1529)
+  under `1.5.29` or newer.
 - `tui_hint`: `unknown`, `inline`, or `alternate_screen`. The final value is a
   terminal-parser observation, not a claim that an application is or is not a
   TUI. Some TUIs do not use the alternate screen, and some ordinary programs

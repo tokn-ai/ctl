@@ -47,6 +47,11 @@ impl UnixPty {
     Ok(Self { master })
   }
 
+  /// One best-effort nonblocking write, bypassing the input writer's poll loop.
+  pub(super) fn try_reply(&self, reply: &[u8]) {
+    let _ = (&self.master).write(reply);
+  }
+
   pub(super) fn try_clone_reader(&self) -> io::Result<File> {
     self.master.try_clone()
   }

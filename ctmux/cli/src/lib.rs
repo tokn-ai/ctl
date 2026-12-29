@@ -113,8 +113,13 @@ pub enum Command {
   /// Terminate one terminal, keeping its siblings alive.
   KillTerminal { terminal_id: String },
 
-  /// Show non-sensitive shell-awareness metadata for a running session.
-  State { session: String },
+  /// Show shell metadata and program status for a session or terminal.
+  State {
+    session: String,
+    /// Emit a machine-readable snapshot without command text.
+    #[arg(long)]
+    json: bool,
+  },
 
   /// Attach to a session by name or ID.
   #[command(name = "attach-session", visible_aliases = ["attach", "a"])]

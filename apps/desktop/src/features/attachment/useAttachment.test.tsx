@@ -460,6 +460,42 @@ describe("live output observation", () => {
     expect(renderer.resumeSequence()).toBe("120");
   });
 
+  it("orders daemon program status with replay and never claims completion twice", async () => {
+    const open = api.openAttachment.getMockImplementation()!;
+    const replay = "\x1b]7501;state=working:app=codex\x07";
+    const head = replay.length;
+    api.openAttachment.mockImplementationOnce(async (...args) => {
+      const response = await open(...args);
+      const { attached } = response;
+      return { ...response, attached: {
+        ...attached, session: { ...attached.session, next_sequence: String(head) },
+        shell_state: { ...attached.shell_state, observed_sequence: String(head), revision: "1",
+          program_status: { completion_count: 3, records: [{ app: "deploy", state: "working", progress: 12 }] } },
+      } };
+    });
+    const observe = vi.fn<(update: PaneUpdate) => void>();
+    const { result } = renderHook(() => useAttachment(renderer, false, observe));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    await emit(checkpoint(attachment_id, "", "0"));
+    expect(observe).not.toHaveBeenCalled();
+    await emit(output(attachment_id, 0, replay));
+    expect(observe.mock.lastCall?.[0].activity).toMatchObject({ kind: "progress", name: "deploy", percent: 12 });
+    expect(observe.mock.calls.some(([update]) => update.activity?.name === "Codex")).toBe(false);
+    const shell = result.current.state.shell_state!;
+    await emit({ event_type: "shell_state_changed", attachment_id, shell_state: {
+      ...shell, revision: "2", observed_sequence: String(head + 1),
+      program_status: { completion_count: 4, records: [{ app: "deploy", state: "done" }] },
+    } });
+    expect(observe).not.toHaveBeenCalledWith(expect.objectContaining({ unread: true }));
+    await emit(output(attachment_id, head, "."));
+    expect(observe.mock.lastCall?.[0]).toMatchObject({ activity: null, unread: true });
+    await emit({ event_type: "shell_state_changed", attachment_id, shell_state: {
+      ...result.current.state.shell_state!, revision: "3", cwd: "/tmp",
+    } });
+    expect(observe.mock.calls.filter(([u]) => u.unread)).toHaveLength(1);
+  });
+
   it("follows a self-identifying Codex signal without shell metadata and skips replay on activation", async () => {
     const observe = vi.fn<(update: PaneUpdate) => void>();
     const { result, rerender } = renderHook((hidden) =>

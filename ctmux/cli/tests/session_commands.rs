@@ -600,3 +600,35 @@ async fn rename_resolves_names_and_ids_without_replacing_persistent_work() {
   assert_eq!(daemon.success(&["ls"]).lines().count(), 2);
   daemon.success(&["kill", "work"]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn state_reports_detached_program_status_in_text_and_json() {
+  let daemon = Daemon::start().await;
+  daemon.success(&[
+    "new",
+    "-ds",
+    "jobs",
+    "--",
+    "/bin/sh",
+    "-c",
+    r"printf '\033]7501;state=working:app=build:progress=8:msg=SGk=\007'; IFS= read -r next",
+  ]);
+  let snapshot = timeout(Duration::from_secs(3), async {
+    loop {
+      let json = daemon.success(&["state", "jobs", "--json"]);
+      let state: serde_json::Value = serde_json::from_str(&json).unwrap();
+      if state["program_status"]["records"][0]["app"] == "build" {
+        break state;
+      }
+      sleep(Duration::from_millis(10)).await;
+    }
+  })
+  .await
+  .unwrap();
+  assert_eq!(snapshot["program_status"]["records"][0]["message"], "Hi");
+  assert!(snapshot.get("current_command_line").is_none());
+  let id = snapshot["terminal_id"].as_str().unwrap();
+  let text = daemon.success(&["state", id]);
+  assert!(text.contains("PROGRAM\tbuild\t/\tworking 8%\tHi"), "{text}");
+  daemon.success(&["kill", "jobs"]);
+}

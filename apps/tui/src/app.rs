@@ -2220,8 +2220,9 @@ impl<'a> App<'a> {
       .panes
       .values()
       .any(|pane| pane.connected && pane.control.state().leases().layout.owned_by_client);
+    let program = self.program_status();
     format!(
-      " {} | ctmux [{name}] pane {index} | {} | {} | {} ? help | {}/{} sessions ",
+      " {} | ctmux [{name}] pane {index}{program} | {} | {} | {} ? help | {}/{} sessions ",
       self.connection_history_status(),
       if input { "input" } else { "view only" },
       if layout {
@@ -2233,6 +2234,24 @@ impl<'a> App<'a> {
       self.session_index() + usize::from(!self.sessions.is_empty()),
       self.sessions.len()
     )
+  }
+
+  fn program_status(&self) -> String {
+    let Some(pane) = self.panes.get(&self.focused).filter(|pane| pane.connected) else {
+      return String::new();
+    };
+    let shell = pane.control.state().shell_state_cache().snapshot();
+    let Some(status) = shell.program_status else {
+      return String::new();
+    };
+    let Some(record) = status.primary() else {
+      return String::new();
+    };
+    let name = status
+      .app_for(record)
+      .or(record.id.as_deref())
+      .unwrap_or("program");
+    format!(" | {name} {}", record.label())
   }
 
   fn mode_status(&self) -> Option<String> {

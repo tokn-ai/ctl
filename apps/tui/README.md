@@ -192,6 +192,14 @@ Unsupported commands, flags, command sequences, and shell expansion syntax
 report a local error. The prompt does not execute a shell fallback. Sessions
 remain flat, as with the prefix controls above.
 
+## Program status
+
+The bottom row follows the focused pane's [OSC 7501 reports](../../docs/program-status.md).
+It shows the program, an action such as `needs approval` and any percentage.
+Input requests take priority over ongoing work, results and idle records.
+`ctmux state TERMINAL_ID --json` lists all reports for that pane.
+Desktop extension reports stay in their desktop client.
+
 ## Scrollback and copy mode
 
 The bottom status row shows the focused pane's connection and retained history:

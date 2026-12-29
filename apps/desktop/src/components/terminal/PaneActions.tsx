@@ -2,6 +2,7 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import { shortcutHint } from "../../features/commands/keybindings";
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { paneProgramLabel } from "../../features/terminal/programLabels";
 import type { XtermRenderer } from "../../features/terminal/XtermRenderer";
 import { displayWorkingDirectory, shellActivity, terminalPaneTitle } from "../../lib/shellState";
 import type { ShellStateSummary, ViewLayout } from "../../lib/types";
@@ -73,6 +74,7 @@ export function PaneActions({
   );
   const label = terminalPaneTitle(shell_state, locale);
   const directory = shell_state && displayWorkingDirectory(shell_state);
+  const program = paneProgramLabel(shell_state?.program_status, locale);
   const zoom_status = zoomed && !can_zoom ? t("pane.zoomed") : undefined;
   const pane_number = position && t("pane.number_of", { index: position.index, count: position.count });
   const description = [pane_number, zoom_status, zoom_status && zoom_hint].filter(Boolean).join(" · ");
@@ -96,6 +98,7 @@ export function PaneActions({
         <span className="pane-action-context" title={label}>
           <bdi>{shellActivity(shell_state) ?? t("session.terminal")}</bdi>
           {directory && <DirectoryLabel directory={directory} />}
+          {program && <bdi title={program}>{program}</bdi>}
         </span>
         <PaneAction icon="split_right" label={t("pane.split_right_button")} shortcut={shortcut("pane.split_right")}
           hint={t("pane.split_right_hint")} disabled={!can_change} on_click={() => on_split("horizontal")} />

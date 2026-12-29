@@ -1123,6 +1123,7 @@ export function useAttachment(
           if (proposed) resizeCoordinatorRef.current?.setDesired(requestedTerminalSize);
           resizeCoordinatorRef.current?.setEnabled(result.attached.layout_lease.owned_by_client);
         }
+        activity.beginAttachment(result.attached.shell_state.program_status);
         publishShellState(result.attached.shell_state);
         setState((current) => transitionAttachment(current, {
           type: "attached", response: {
@@ -1158,7 +1159,7 @@ export function useAttachment(
         }
       }
     },
-    [publishShellState, queueEvent, renderer, setFailure, setInputLease, statistics, statistics_id],
+    [activity, publishShellState, queueEvent, renderer, setFailure, setInputLease, statistics, statistics_id],
   );
 
   const submitConnection = useCallback(

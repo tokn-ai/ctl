@@ -5779,3 +5779,164 @@ async fn shared_view_zoom_progresses_while_control_messages_remain_ready() -> Te
   wait_for_daemon_exit(daemon, "zoom fairness daemon did not exit").await?;
   result
 }
+
+async fn attach_before_program_status(socket: &Path, id: &str) -> TestResult<UnixStream> {
+  use ctmux_proto::CONTRACT_V1_4_28;
+  let mut old = historical_connection(socket, CONTRACT_V1_4_28).await?;
+  write_frame(
+    &mut old,
+    &ClientMessage::GetShellState { session: id.into() },
+  )
+  .await?;
+  let legacy: serde_json::Value = read_frame(&mut old).await?.unwrap();
+  assert!(legacy["shell_state"].is_object());
+  assert!(legacy["shell_state"].get("program_status").is_none());
+
+  let mut viewer = historical_connection(socket, CONTRACT_V1_4_28).await?;
+  write_frame(
+    &mut viewer,
+    &ClientMessage::AttachSession {
+      session: id.into(),
+      resume_from: None,
+      terminal_size: TerminalSize::default(),
+      request_input_lease: false,
+      request_layout_lease: false,
+      request_command_line: false,
+      request_running_command: false,
+      presentation_window_bytes: DEFAULT_PRESENTATION_WINDOW_BYTES,
+    },
+  )
+  .await?;
+  let ServerMessage::Attached {
+    shell_state,
+    checkpoint,
+    ..
+  } = required_message(&mut viewer).await?
+  else {
+    return Err("expected historical attachment".into());
+  };
+  assert!(shell_state.program_status.is_none());
+  if let Some(checkpoint) = checkpoint {
+    acknowledge_output(&mut viewer, checkpoint.sequence).await?;
+  }
+  Ok(viewer)
+}
+
+#[tokio::test]
+async fn program_status_is_daemon_owned_across_detach_resume_and_older_contracts() -> TestResult {
+  use ctmux_proto::{BlockReason, ProgramState};
+
+  let _test_guard = pty_test_lock().await;
+  let directory = TestDirectory::new();
+  let socket = directory.path.join("ctmux.sock");
+  let daemon = spawn_daemon(&socket, 4096, 1024);
+  let session = create_shell_session(
+    &socket,
+    "status",
+    r"printf '\033]7501;state=working:app=codex\033\\'
+      IFS= read -r next
+      printf '\033]7501;state=blocked:id=startup/trust:kind=permission\007'
+      IFS= read -r next
+      printf '\033]7501;state=done:app=codex\007\033]133;A\007'
+      IFS= read -r next",
+  )
+  .await?;
+  let id = &session.session_id;
+  let inspection = wait_for_shell_state_matching(&socket, id, |state| {
+    state
+      .program_status
+      .as_ref()
+      .and_then(|s| s.primary())
+      .is_some_and(|r| r.state == ProgramState::Working)
+  })
+  .await?;
+  let mut old = attach_before_program_status(&socket, id).await?;
+
+  let (mut owner, attached) = attach_session(&socket, id, None, true, false).await?;
+  let ServerMessage::Attached {
+    shell_state,
+    attachment_token,
+    ..
+  } = attached
+  else {
+    return Err("missing attachment".into());
+  };
+  assert_eq!(shell_state.program_status, inspection.program_status);
+  let advance = ClientMessage::Input {
+    data: b"next\n".to_vec(),
+  };
+  write_frame(&mut owner, &advance).await?;
+  let blocked = loop {
+    if let ServerMessage::ShellStateChanged { state } = presented_message(&mut owner).await?
+      && let Some(status) = state.program_status
+      && status
+        .primary()
+        .is_some_and(|r| r.kind == Some(BlockReason::Permission))
+    {
+      assert_eq!(status.app_for(status.primary().unwrap()), Some("codex"));
+      break state.observed_sequence;
+    }
+  };
+  loop {
+    if let ServerMessage::ShellStateChanged { state } = presented_message(&mut old).await? {
+      assert!(state.program_status.is_none());
+      if state.observed_sequence >= blocked {
+        break;
+      }
+    }
+  }
+  drop(old);
+  write_frame(&mut owner, &advance).await?;
+  drop(owner);
+  let result = wait_for_shell_state_matching(&socket, id, |state| {
+    state
+      .program_status
+      .as_ref()
+      .is_some_and(|s| s.records.len() == 1 && s.records[0].state == ProgramState::Done)
+  })
+  .await?;
+  let (mut resumed, attached) =
+    resume_attachment(&socket, id, &attachment_token, Some(blocked)).await?;
+  let ServerMessage::Attached { shell_state, .. } = attached else {
+    return Err("missing resume snapshot".into());
+  };
+  assert_eq!(shell_state.program_status, result.program_status);
+  assert_eq!(shell_state.program_status.unwrap().completion_count, 1);
+  write_frame(&mut resumed, &advance).await?;
+  wait_for_session_end(&mut resumed).await?;
+  wait_for_daemon_exit(daemon, "status fixture did not exit").await
+}
+
+#[tokio::test]
+async fn program_status_feature_probe_is_answered_without_a_viewer() -> TestResult {
+  let _test_guard = pty_test_lock().await;
+  let directory = TestDirectory::new();
+  let socket = directory.path.join("ctmux.sock");
+  let daemon = spawn_daemon(&socket, 4096, 1024);
+  let session = create_shell_session(&socket, "probe", r#"
+    stty -echo -icanon min 0 time 10
+    expected=$(printf '\033]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\033\\')
+    printf '\033]7501;?\033\\'
+    reply=$(dd bs=1 count="${#expected}" 2>/dev/null)
+    stty sane
+    if [ "$reply" = "$expected" ]; then
+      printf '\033]7501;state=done:app=probe\007'
+    else
+      printf '\033]7501;state=error:app=probe\007'
+    fi
+    IFS= read -r next"#).await?;
+  let result = wait_for_shell_state_matching(&socket, &session.session_id, |state| {
+    state
+      .program_status
+      .as_ref()
+      .is_some_and(|s| s.completion_count == 1)
+  })
+  .await?;
+  kill_shell_session(&socket, &session.session_id).await?;
+  wait_for_daemon_exit(daemon, "probe fixture did not exit").await?;
+  assert_eq!(
+    result.program_status.unwrap().primary().unwrap().state,
+    ctmux_proto::ProgramState::Done
+  );
+  Ok(())
+}

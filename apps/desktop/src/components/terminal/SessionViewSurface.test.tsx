@@ -1107,6 +1107,27 @@ describe("focused pane reporting", () => {
     return { ...mounted, actions, report, focusSecond };
   }
 
+  it("shows the focused pane's retained result and inherited approval request in Pane actions", async () => {
+    mocks.request.mockResolvedValue(split);
+    const records = [
+      { app: "deploy", state: "working" as const },
+      { id: "publish", state: "blocked" as const, kind: "permission" as const, title: "Publish" },
+    ];
+    mocks.attachment_state = { ...secondary, shell_state: { ...build, program_status: { records, completion_count: 0 } } };
+    const report = { state: "error" as const, app: "codex", message: "\u202eTask failed\u200b" };
+    const shell_state = { ...primary, program_status: { records: [report], completion_count: 1 } };
+    render(<SessionViewSurface {...props()} shell_state={shell_state} />);
+    await waitFor(() => expect(screen.getAllByLabelText("Terminal input")).toHaveLength(2));
+    const menu = () => fireEvent.click(screen.getByRole("button", { name: "Pane actions" }), { detail: 1 });
+    menu();
+    expect(screen.getByText("Codex failed · Task failed").tagName).toBe("BDI");
+    menu();
+    act(() => screen.getAllByLabelText("Terminal input")[1].focus());
+    menu();
+    expect(screen.getByText("deploy needs approval · Publish").tagName).toBe("BDI");
+    expect(screen.queryByText(/Task failed/)).toBeNull();
+  });
+
   it("keeps the pane picker labels local to each attached shell without changing focus", async () => {
     mocks.request.mockResolvedValue({ ...split, terminals: split.terminals.map((item) => ({ ...item, name: "Shell" })) });
     mocks.attachment_state = secondary;

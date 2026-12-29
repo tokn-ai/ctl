@@ -1223,3 +1223,15 @@ require the new negotiated contract and reuse the existing forward status
 replies. All earlier contracts remain available. Shell selection uses the
 existing `ctmux` command arguments. Optional WSL services use the existing
 Linux agent contracts. No other named protocol or product version changes.
+
+## Terminal program status
+
+The first `ctmux` change after v0.2.0 advances `1.4.28` (build 28) to
+`1.5.29` (build 29). [Program status](ctmux-protocol.md#program-status-in-1529)
+adds `program_status.records` and `program_status.completion_count` to
+shell snapshots on inspection, attachment, resume and live updates.
+All earlier major-1 contracts remain supported and omit the field. The
+private hotreload checkpoint retains live reports and an optional partial
+OSC. The receiving image must understand that partial observer when present.
+`ctmux_control` remains `1.1.4` (build 4). Desktop worker reports are local.
+No other named contract or product release version changes.

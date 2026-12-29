@@ -918,16 +918,22 @@ its live pane. A menu or tab drag closes first. This leaves any other tab
 you were inspecting untouched.
 
 The sidebar and tabs show the same activity for open sessions.
+[Any program can report status](../../docs/program-status.md) using OSC 7501.
+The daemon tracks these reports even while Desktop is closed. Reopening a
+pane restores its current status without marking old results as new. Open
+**Pane actions** to inspect the focused pane’s report, including a retained
+result and any title or message.
 
 | Program | What you see |
 | --- | --- |
+| Any program using OSC 7501 | A ring shows progress. An amber marker shows a request for input. Hover for the program name and any reported details. |
 | htop | The shell icon traces up to 16 recent CPU readings, about one per second. It uses the displayed average or the mean of visible cores. Refreshes never add a dot, even if the CPU meters are hidden. |
 | Cargo | A ring fills as the build progresses. It spins when the build has started without a known percentage. |
 | Codex | A spinning ring means a turn is running. A new result in the background adds a blue dot. An amber marker means Codex needs your input. |
 
-An amber **?** means Codex has a question. A **shield** means it needs
-approval, and **!** covers other requests such as signing in. Opening
-the tab keeps the marker visible. A queued question shows only the **?**
+An amber **?** means the program has a question. A **shield** means it
+needs approval. A **lock** indicates a sign-in request. **!** covers other
+requests. Opening the tab keeps the marker visible. A queued question shows only the **?**
 even while Codex continues working. Answer in Codex as usual. When the
 last question clears, the ring returns if work is still in progress.
 
@@ -943,7 +949,8 @@ unavailable it checks the live screen, so custom layouts or hidden status
 lines can prevent detection. It never polls the remote machine.
 
 These [built-in activity extensions](src/features/terminal/extensions/README.md)
-ship with Desktop. The linked guide shows how to add another program.
+run only in Desktop while the pane is open. Their reports stay on this
+client. The linked guide shows how to add another program.
 
 For a split session, the selected row, tab, and footer follow the focused
 pane. After a pane exits, the row and tab keep its last folder and drop

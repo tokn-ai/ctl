@@ -16,6 +16,15 @@ const WINDOWS_COMMAND: &str = concat!(
   r#"("%USERPROFILE%\.tokn\ctl\bin\ctl-agent.exe" files) else (ctl-agent.exe files)"#,
 );
 
+/// Open a Linux file service in the default WSL distribution.
+///
+/// # Errors
+/// Returns launch, installation or identity negotiation errors.
+#[cfg(windows)]
+pub async fn open_wsl() -> Result<SshTransport, CoreError> {
+  crate::open_wsl_agent(&["files"]).await
+}
+
 /// Opens a file request channel using the selected master's existing identity.
 ///
 /// Unix brokered requests share a bounded file pool. Other supported transports

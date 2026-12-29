@@ -384,6 +384,7 @@ impl From<ShellState> for ShellStateDto {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CreateSessionRequestDto {
   pub target: ConnectionTargetDto,
+  pub shell: Option<ctl_core::windows_shell::WindowsShell>,
   pub working_directory: Option<String>,
   pub terminal_size: TerminalSizeDto,
 }

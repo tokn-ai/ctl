@@ -4,6 +4,20 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 struct Fixture(PathBuf);
+
+fn saved_hosts(views: &Value) -> &[Value] {
+  let hosts = views.as_array().unwrap();
+  #[cfg(windows)]
+  {
+    assert_eq!(hosts[0]["host"]["host_id"], "local");
+    assert_eq!(hosts[1]["host"]["host_id"], "local-wsl");
+    assert_eq!(hosts[1]["statuses"], json!([]));
+    &hosts[2..]
+  }
+  #[cfg(not(windows))]
+  hosts
+}
+
 impl Fixture {
   fn new() -> Self {
     // macOS's default temporary directory can exceed Unix socket path limits.
@@ -288,7 +302,10 @@ fn host_crud_preserves_identity_and_unselected_connection_settings() {
     fixture.run(&["host", "remove", "office", "--json"]),
     cleared
   );
-  assert_eq!(fixture.run(&["host", "list", "--json"]), json!([]));
+  assert_eq!(
+    saved_hosts(&fixture.run(&["host", "list", "--json"])),
+    &[] as &[Value]
+  );
 }
 
 #[test]
@@ -374,7 +391,21 @@ fn invalid_changes_and_unknown_selectors_do_not_modify_catalog() {
 #[test]
 fn passive_reads_do_not_create_the_catalog_or_start_ctld() {
   let fixture = Fixture::new();
-  assert_eq!(fixture.run(&["host", "list", "--json"]), json!([]));
+  assert_eq!(
+    saved_hosts(&fixture.run(&["host", "list", "--json"])),
+    &[] as &[Value]
+  );
+  #[cfg(windows)]
+  {
+    let view = fixture.run(&["host", "show", "local-wsl", "--json"]);
+    assert_eq!(view["host"]["connection_methods"], json!([]));
+    assert!(
+      fixture
+        .fails(&["host", "remove", "local-wsl"])
+        .contains("built-in")
+    );
+    fixture.fails(&["host", "create", "local-wsl", "example.org", "--json"]);
+  }
   assert!(!fixture.0.join("hosts.json").exists());
   assert!(!fixture.0.join("workspace.lock").exists());
   fixture.create();
@@ -475,7 +506,7 @@ fn status_keeps_catalog_order_beyond_the_concurrency_limit() {
   )
   .unwrap();
   let values = fixture.run(&["host", "status", "--json"]);
-  let values = values.as_array().unwrap();
+  let values = saved_hosts(&values);
   assert_eq!(values.len(), 12);
   for (index, value) in values.iter().enumerate().skip(1) {
     assert_eq!(value["host"]["host_id"], format!("host-{index}"));

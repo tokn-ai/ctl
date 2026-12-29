@@ -7,6 +7,86 @@ use ctl_core::protocol::ProtocolVersion;
 use ctl_ipc::{ClientMessage, PortForwardStatus, PromptKind, ServerMessage, SshTarget};
 use zeroize::Zeroizing;
 
+/// A local WSL destination never passes through SSH address resolution.
+pub enum ForwardTarget {
+  Ssh(SshTarget),
+  #[cfg(windows)]
+  LocalWsl,
+}
+
+impl ForwardTarget {
+  /// Select a forwarding transport from a host.
+  ///
+  /// # Errors
+  /// Rejects ordinary local sessions and invalid SSH routes.
+  pub fn from_host(
+    target: &crate::hosts::ConnectionTargetDto,
+  ) -> Result<Self, crate::hosts::HostError> {
+    #[cfg(windows)]
+    if target.is_wsl() {
+      return Ok(Self::LocalWsl);
+    }
+    target.to_ssh_target().map(Self::Ssh)
+  }
+
+  /// Enable or remove a listener through the selected broker operation.
+  ///
+  /// # Errors
+  /// Returns broker, contract or response errors.
+  pub async fn configure(
+    &self,
+    forward: ctl_ipc::LocalPortForward,
+    enabled: bool,
+  ) -> Result<PortForwardStatus, Error> {
+    let message = match self {
+      Self::Ssh(target) => ClientMessage::ConfigurePortForward {
+        target: target.clone(),
+        forward,
+        enabled,
+      },
+      #[cfg(windows)]
+      Self::LocalWsl => ClientMessage::ConfigureWslPortForward { forward, enabled },
+    };
+    match request(message).await? {
+      ServerMessage::PortForwardConfigured { status } => Ok(status),
+      _ => Err(Error::UnexpectedResponse),
+    }
+  }
+
+  /// A CLI query on an SSH route can start the broker. WSL has no connection
+  /// to establish, so an absent broker just means there are no active rules.
+  ///
+  /// # Errors
+  /// Returns broker, contract or response errors.
+  pub async fn list(&self) -> Result<Vec<PortForwardStatus>, Error> {
+    match self {
+      Self::Ssh(target) => port_forwards_response(Some(
+        request(ClientMessage::ListPortForwards {
+          target: target.clone(),
+        })
+        .await?,
+      )),
+      #[cfg(windows)]
+      Self::LocalWsl => self.list_existing().await,
+    }
+  }
+
+  /// Inspect existing listeners without starting ctld or contacting a host.
+  ///
+  /// # Errors
+  /// Returns broker, contract or response errors.
+  pub async fn list_existing(&self) -> Result<Vec<PortForwardStatus>, Error> {
+    let client = ConnectionClient::default();
+    match self {
+      Self::Ssh(target) => client.list_port_forwards(target.clone()).await,
+      #[cfg(windows)]
+      Self::LocalWsl => {
+        port_forwards_response(client.observe(ClientMessage::ListWslPortForwards).await?)
+      }
+    }
+  }
+}
+
 /// Whether this explicit connection action may invoke a frontend prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InteractionPolicy {
@@ -396,6 +476,13 @@ fn validate_request_contract(
 ) -> Result<(), Error> {
   if matches!(
     message,
+    ClientMessage::ConfigureWslPortForward { .. } | ClientMessage::ListWslPortForwards
+  ) && protocol < ctl_ipc::CONTRACT_V1_5_22
+  {
+    return Err(Error::UnsupportedWslForwarding(protocol));
+  }
+  if matches!(
+    message,
     ClientMessage::ListRemoteListeners { passive: true, .. }
   ) && protocol < ctl_ipc::CONTRACT_V1_4_21
   {
@@ -513,6 +600,10 @@ pub enum Error {
   UnsupportedFileService(ProtocolVersion),
   #[error("Passive listener discovery requires ctld 1.4.21. The selected contract is {0}.")]
   UnsupportedPassiveDiscovery(ProtocolVersion),
+  #[error(
+    "WSL port forwarding requires ctld 1.5.22. The selected contract is {0}. Update and restart ctld."
+  )]
+  UnsupportedWslForwarding(ProtocolVersion),
   #[error(
     "SSH authentication is required. Detach and reconnect to answer the authentication prompt."
   )]
@@ -1356,6 +1447,31 @@ mod tests {
       ));
     }
     validate_request_contract(&request, ctl_ipc::CONTRACT_V1_1_14).unwrap();
+  }
+
+  #[test]
+  fn wsl_forwarding_requires_the_selected_contract_before_writing_requests() {
+    for selected in ctl_ipc::SUPPORTED_PROTOCOL_VERSIONS.iter().copied() {
+      for request in [
+        ClientMessage::ListWslPortForwards,
+        ClientMessage::ConfigureWslPortForward {
+          forward: ctl_ipc::LocalPortForward {
+            forward_id: "contract-wsl".into(),
+            protocol: ctl_ipc::PortForwardProtocol::Tcp,
+            bind_address: "127.0.0.1".into(),
+            local_port: 8000,
+            remote_host: "localhost".into(),
+            remote_port: 80,
+          },
+          enabled: true,
+        },
+      ] {
+        assert_eq!(
+          validate_request_contract(&request, selected).is_ok(),
+          selected >= ctl_ipc::CONTRACT_V1_5_22,
+        );
+      }
+    }
   }
 
   #[tokio::test]

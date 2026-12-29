@@ -170,6 +170,11 @@ fn reject_method(method: Option<&str>) -> Result<(), Error> {
 }
 
 fn host_index(catalog: &HostCatalogDocument, selector: &str) -> Result<usize, Error> {
+  if cfg!(windows) && matches!(selector, "local" | "local-wsl") {
+    return Err(Error::Usage(format!(
+      "{selector} is a built-in local host and has no SSH settings."
+    )));
+  }
   if let Some(index) = catalog
     .hosts
     .iter()

@@ -225,7 +225,7 @@ impl AppState {
               "another attachment transition is already in progress for this window",
             ));
           }
-          AttachmentSlot::Active(actor) if actor.target.is_local() => {
+          AttachmentSlot::Active(actor) if matches!(actor.target, ConnectionTargetDto::Local) => {
             actors.push(Arc::clone(actor));
           }
           AttachmentSlot::Active(_) | AttachmentSlot::Resumable(_) => {}

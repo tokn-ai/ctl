@@ -4,7 +4,6 @@ use ctl_ipc::{VpnConnection, VpnSnapshot, VpnStatus, vpn};
 
 pub enum Client {
   Local(vpn::Client),
-  #[cfg(unix)]
   Remote(ctl_ipc::remote_vpn::Client),
 }
 
@@ -16,7 +15,6 @@ impl Client {
   pub async fn list(&self) -> Result<VpnSnapshot, Error> {
     match self {
       Self::Local(client) => Ok(client.list().await?),
-      #[cfg(unix)]
       Self::Remote(client) => Ok(client.list().await?),
     }
   }
@@ -28,7 +26,6 @@ impl Client {
   pub async fn start_connection(&self, connection: VpnConnection) -> Result<VpnStatus, Error> {
     match self {
       Self::Local(client) => Ok(client.start_connection(connection).await?),
-      #[cfg(unix)]
       Self::Remote(client) => Ok(client.start_connection(connection).await?),
     }
   }
@@ -40,7 +37,6 @@ impl Client {
   pub async fn stop_id(&self, connection_id: &str) -> Result<VpnStatus, Error> {
     match self {
       Self::Local(client) => Ok(client.stop_id(connection_id).await?),
-      #[cfg(unix)]
       Self::Remote(client) => Ok(client.stop_id(connection_id).await?),
     }
   }

@@ -80,6 +80,13 @@ fn ssh_gateways_empty(gateways: &[SshGatewayDto]) -> bool {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConnectionTargetDto {
   Local,
+  /// The default WSL distribution, entered directly through Windows.
+  #[cfg(windows)]
+  LocalWsl {
+    /// Present only for actions pinned to a previous Linux agent observation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote_info: Option<Box<ctl_proto::RemoteIdentity>>,
+  },
   Ssh {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remote_info: Option<Box<ctl_proto::RemoteIdentity>>,
@@ -108,7 +115,26 @@ pub enum ConnectionTargetDto {
 }
 
 impl ConnectionTargetDto {
-  /// Confirm that the SSH channel reaches the pinned account environment.
+  #[must_use]
+  pub fn is_wsl(&self) -> bool {
+    #[cfg(windows)]
+    return matches!(self, Self::LocalWsl { .. });
+    #[cfg(not(windows))]
+    false
+  }
+
+  /// An explicitly verified agent account, independent of the launch transport.
+  #[must_use]
+  pub fn agent_identity(&self) -> Option<&ctl_proto::RemoteIdentity> {
+    match self {
+      Self::Local => None,
+      #[cfg(windows)]
+      Self::LocalWsl { remote_info } => remote_info.as_deref(),
+      Self::Ssh { remote_info, .. } => remote_info.as_deref(),
+    }
+  }
+
+  /// Confirm that the agent channel reaches the pinned account environment.
   ///
   /// # Errors
   /// Returns an error if the remote identity differs from the saved identity.
@@ -124,10 +150,7 @@ impl ConnectionTargetDto {
   /// # Errors
   /// Returns an error if the account differs from the saved identity.
   pub fn verify_remote_id(&self, remote_id: &str) -> Result<(), HostError> {
-    if let Self::Ssh {
-      remote_info: Some(expected),
-      ..
-    } = self
+    if let Some(expected) = self.agent_identity()
       && expected.remote_id != remote_id
     {
       return Err(HostError::new(
@@ -164,6 +187,8 @@ impl ConnectionTargetDto {
         remote_platform, ..
       } => remote_platform.unwrap_or_default(),
       Self::Local => crate::RemotePlatform::default(),
+      #[cfg(windows)]
+      Self::LocalWsl { .. } => crate::RemotePlatform::Unix,
     }
   }
 }

@@ -220,6 +220,9 @@ pub enum Error {
   IdentityMismatch,
   #[error("The remote agent does not support VPN control; update its components")]
   UnsupportedAgent,
+  #[cfg(windows)]
+  #[error("{}", crate::wsl::AGENT_REQUIRED)]
+  WslAgentRequired,
   #[error("No shared published remote VPN contract; update the remote components")]
   UnsupportedProtocol,
   #[error("Remote VPN operation timed out")]
@@ -261,8 +264,15 @@ impl Error {
 }
 
 #[derive(Clone, Debug)]
+enum AgentTarget {
+  Ssh(SshTarget),
+  #[cfg(windows)]
+  LocalWsl,
+}
+
+#[derive(Clone, Debug)]
 pub struct Client {
-  target: SshTarget,
+  target: AgentTarget,
   expected_remote_id: Option<String>,
   control_path: Option<PathBuf>,
   proxy_executable: Option<PathBuf>,
@@ -273,11 +283,24 @@ impl Client {
   #[must_use]
   pub fn new(target: SshTarget, expected_remote_id: Option<String>) -> Self {
     Self {
-      target,
+      target: AgentTarget::Ssh(target),
       expected_remote_id,
       control_path: None,
       proxy_executable: None,
       terminal_interaction: true,
+    }
+  }
+
+  /// Run VPN operations through the Linux agent in the default distribution.
+  #[cfg(windows)]
+  #[must_use]
+  pub fn local_wsl(expected_remote_id: Option<String>) -> Self {
+    Self {
+      target: AgentTarget::LocalWsl,
+      expected_remote_id,
+      control_path: None,
+      proxy_executable: None,
+      terminal_interaction: false,
     }
   }
 
@@ -464,6 +487,13 @@ impl Client {
       Ok(negotiated) => negotiated,
       Err(error) => {
         stream.terminate().await;
+        // WSL can print unrelated startup warnings on stderr. Preserve the
+        // missing-agent result before diagnostics wrap it as a channel error.
+        #[cfg(windows)]
+        if matches!(self.target, AgentTarget::LocalWsl) && matches!(error, Error::UnsupportedAgent)
+        {
+          return Err(Error::WslAgentRequired);
+        }
         return Err(stream.with_diagnostics(error).await);
       }
     };
@@ -481,7 +511,15 @@ impl Client {
   }
 
   async fn command(&self) -> Result<Command, Error> {
-    validate_target(&self.target)?;
+    match &self.target {
+      AgentTarget::Ssh(target) => self.ssh_command(target).await,
+      #[cfg(windows)]
+      AgentTarget::LocalWsl => Ok(crate::wsl::agent_command(&["vpn"])),
+    }
+  }
+
+  async fn ssh_command(&self, target: &SshTarget) -> Result<Command, Error> {
+    validate_target(target)?;
     let mut command = Command::new("ssh");
     command.args([
       "-T",
@@ -523,35 +561,34 @@ impl Client {
       if !self.terminal_interaction {
         command.args(["-o", "BatchMode=yes"]);
       }
-      if !self.target.gateways.is_empty() {
+      if !target.gateways.is_empty() {
         let proxy = if let Some(executable) = &self.proxy_executable {
-          crate::proxy_command_with_executable(&self.target.gateways, executable)
+          crate::proxy_command_with_executable(&target.gateways, executable)
         } else {
-          crate::prepare_proxy_command(&self.target.gateways).await?
+          crate::prepare_proxy_command(&target.gateways).await?
         };
         command.arg("-o").arg(format!("ProxyCommand={proxy}"));
       }
     }
-    if let Some(port) = self.target.port {
+    if let Some(port) = target.port {
       command.arg("-p").arg(port.to_string());
     }
-    if let Some(user) = &self.target.user {
+    if let Some(user) = &target.user {
       command.arg("-l").arg(user);
     }
-    if let Some(identity) = &self.target.identity_file {
+    if let Some(identity) = &target.identity_file {
       command.arg("-i").arg(identity);
     }
-    if let Some(hostname) = &self.target.hostname {
+    if let Some(hostname) = &target.hostname {
       command.arg("-o").arg(format!("HostName={hostname}"));
     }
     command
       .arg("--")
       .arg(
-        self
-          .target
+        target
           .ssh_config_alias
           .as_deref()
-          .unwrap_or(&self.target.destination),
+          .unwrap_or(&target.destination),
       )
       .arg(REMOTE_COMMAND);
     Ok(command)

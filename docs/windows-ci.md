@@ -13,6 +13,8 @@ platform is Unix, even when the client runs on Windows.
 | `ctl ssh` / `ctl scp` | Uses system OpenSSH and its configuration | Real `ssh -G` checks alias settings and explicit overrides |
 | Remote `ctl exec` | Uses system SSH; `--remote-platform windows` selects cmd.exe command construction | Authenticated loopback stdin/stdout/stderr and exit status |
 | Local `ctl ctmux` / `ctmux` | Named-pipe transport and ConPTY sessions | Auto-start, attachment, reconnect, resize, final output and exit status |
+| Windows shell profiles | Command Prompt by default, Windows PowerShell, pwsh, WSL and MinGW Bash | The terminal fixture starts each profile. WSL requires `-IncludeWsl` |
+| Built-in `local-wsl` | A separate Windows terminal daemon launches the default WSL distribution | Host enumeration, plus session isolation and Linux splits with `-IncludeWsl` |
 | Local `ctl task` | Named-pipe transport, background Job Objects and managed ConPTY tasks | Auto-start, lifecycle, logs, recovery and descendant cleanup |
 | Local `ctld` | Owner-only named pipe, daemon lifecycle and available local VPN services | Detached startup, status without a container engine, cooperative restart/stop and pipe reuse |
 | Local desktop app and `ctlup install app` | Portable per-user x64 and ARM64 installs, with bundled native daemons | Native build, ZIP validation, install, and repair in disposable homes |
@@ -237,6 +239,43 @@ checkpoints, leases, flow control, and reconnect protocol as Unix. The local
 `ctmux` CLI and `ctl ctmux` can create, list, attach to, inspect, and terminate
 sessions. The daemon auto-start path locates `ctmuxd.exe` and detaches it from
 the invoking console.
+
+The desktop **New Shell** picker and the CLI `--shell` option accept the
+same profiles on Local. `powershell` launches `powershell.exe` and `pwsh`
+launches `pwsh.exe`. `mingw` runs an interactive login Bash under MSYS2
+or Git for Windows with `MSYSTEM=MINGW64`. The launcher checks
+`MSYS2_ROOT`, the standard install directories and the search path. It
+requires the MSYS runtime so it cannot accidentally select the Windows
+WSL `bash.exe` launcher.
+
+The `wsl` profile launches a single `wsl.exe` pane. Selecting
+`-H local-wsl` opens a dedicated Windows `ctmuxd` named pipe ending in
+`.wsl`. It owns a separate workspace and launches every new or restored
+pane through `wsl.exe --cd`. Explicit Linux commands use `--exec` and
+retain their argument boundaries. Listing the built-in hosts does not
+start a distribution or modify the saved SSH catalog.
+
+On a Windows machine with a default WSL distribution, run
+`pwsh -File scripts/ci/windows-ctmux.ps1 -IncludeWsl` after building
+`ctl`, `ctmux` and `ctmuxd`. The fixture checks that sessions with
+the same name can coexist on the two hosts and that a split stays in
+Linux with the requested directory. It scopes the runtime and executable
+copies to a disposable directory under `target`.
+
+Windows `ctld` owns Local WSL loopback forwards. Each accepted TCP stream
+runs OpenBSD netcat or Bash with `cat` in the default distribution. Shells
+and TCP work without a Linux ctl installation. OpenBSD netcat's `-N`
+option also propagates a TCP half-close to the Linux service. UDP and
+combined rules require the existing `ctl-agent forward-udp` service.
+Tasks, VPNs and file previews use the identified Linux `ctl-agent`
+services through `wsl.exe` and report a missing helper without trying SSH.
+
+To test bidirectional TCP against a real distribution
+with OpenBSD netcat and GNU `timeout`, run the opt-in native test from Windows.
+
+```powershell
+cargo test -p ctld --lib wsl_forwarding::tests::forwards_binary -- --ignored
+```
 
 The data and owner-only maintenance endpoints are separate local named pipes,
 both restricted by an owner-only DACL and rejecting remote clients. The

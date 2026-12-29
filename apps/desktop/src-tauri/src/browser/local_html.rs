@@ -25,7 +25,10 @@ async fn open_with(
   cwd: Option<String>,
   launcher: impl FnOnce(&Url) -> CommandResult<()> + Send + 'static,
 ) -> CommandResult<()> {
-  if !target.is_local() || !html_path(&path) || cwd.as_deref().is_some_and(|dir| !local_path(dir)) {
+  if !matches!(target, ConnectionTargetDto::Local)
+    || !html_path(&path)
+    || cwd.as_deref().is_some_and(|dir| !local_path(dir))
+  {
     return Err(invalid_html());
   }
 

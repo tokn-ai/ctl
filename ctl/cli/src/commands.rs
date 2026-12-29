@@ -154,6 +154,12 @@ async fn run_on_target(mut arguments: Arguments) -> Result<i32, CliError> {
   )
   .await?;
   let mut settings = resolved.target;
+  if settings.is_local() && arguments.remote_platform.is_some() {
+    return Err(CliError::RemotePlatformTarget);
+  }
+  if matches!(arguments.command, Command::Shell { shell: Some(_), .. }) && !settings.is_local() {
+    return Err(CommandError::Shell("Windows shell profiles require a local Windows host.").into());
+  }
   crate::target::apply_remote_platform(&mut settings, arguments.remote_platform);
   let platform = settings.remote_platform();
   if platform == ctl_client::RemotePlatform::Windows
@@ -209,7 +215,8 @@ async fn run_selected(
       resume,
       plain,
       cwd,
-    } => return run_shell(connector, session, resume, plain, cwd).await,
+      shell,
+    } => return run_shell(connector, session, resume, plain, cwd, shell).await,
     Command::Exec { command } => {
       return Ok(crate::connection::execute(&connector.settings, command, platform).await?);
     }
@@ -257,9 +264,10 @@ async fn run_shell(
   resume: bool,
   plain: bool,
   cwd: Option<String>,
+  shell: Option<ctl_core::windows_shell::WindowsShell>,
 ) -> Result<i32, CliError> {
   if plain {
-    return Ok(crate::connection::plain_shell(&connector.settings).await?);
+    return Ok(crate::connection::plain_shell(&connector.settings, shell).await?);
   }
   require_terminal()?;
   let settings = ctmux_cli::Settings::load().map_err(CommandError::Tui)?;
@@ -275,7 +283,8 @@ async fn run_shell(
   }
   let attach_if_exists = session.is_some();
   let session =
-    ctmux_cli::new_session(connector, session, Vec::new(), cwd, attach_if_exists).await?;
+    ctmux_cli::new_session_with_shell(connector, session, Vec::new(), cwd, attach_if_exists, shell)
+      .await?;
   ctmux_cli::run_tui_with_startup_and_settings(
     connector,
     ctmux_cli::StartupMode::Standard(Some(session.session_id)),
@@ -401,6 +410,8 @@ impl CtlConnector {
       #[cfg(unix)]
       broker: Arc::clone(&self.broker),
       target: match &self.target {
+        #[cfg(windows)]
+        ConnectionTarget::LocalWsl { .. } => ConnectionTarget::LocalWsl { task_session: true },
         ConnectionTarget::Local { .. } => ConnectionTarget::Local {
           socket_path: ctmux_socket,
         },
@@ -430,7 +441,7 @@ impl ctl_task_cli::Connector for CtlConnector {
   }
 
   fn is_local_task_target(&self) -> bool {
-    self.target.is_local()
+    self.target.is_local() && !self.settings.is_wsl()
   }
 
   fn attach_interactive(
@@ -464,6 +475,11 @@ impl Connector for CtlConnector {
 
   fn history_cache_key(&self, stream: &Transport) -> Option<String> {
     match (stream, &self.target) {
+      #[cfg(windows)]
+      (Transport::Local(_), ConnectionTarget::LocalWsl { .. }) => Some(format!(
+        "local-wsl:{}",
+        ctmux_ipc::wsl_socket_path().display()
+      )),
       (Transport::Ssh(stream), _) => stream
         .remote_identity
         .as_ref()
@@ -516,6 +532,10 @@ impl Connector for CtlConnector {
 
   fn is_local(&self) -> bool {
     self.target.is_local()
+  }
+
+  fn is_wsl(&self) -> bool {
+    self.settings.is_wsl()
   }
 
   fn label(&self) -> &str {

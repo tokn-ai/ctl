@@ -112,6 +112,7 @@ async fn create_phase(directory: &Path, target: &ConnectionTargetDto) -> Result<
   let mut first = None;
   for _ in 0..2 {
     let session = create_session(CreateSessionRequestDto {
+      shell: None,
       target: target.clone(),
       working_directory: None,
       terminal_size: TerminalSizeDto {

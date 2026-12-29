@@ -7,6 +7,7 @@ use ctl_client::cli::connection::prepared_target_arguments;
 pub use ctl_client::cli::connection::{Error, shell_quote};
 use ctl_client::cli::connection::{run_process, target_arguments};
 use ctl_client::hosts::ConnectionTargetDto;
+use ctl_core::windows_shell::WindowsShell;
 
 /// Keep the invocation-local askpass bridge alive while OpenSSH owns the terminal.
 pub async fn caller_command(
@@ -76,7 +77,25 @@ pub async fn caller_command(
   Ok(child.wait().await?.code().unwrap_or(1))
 }
 
-pub async fn plain_shell(target: &ConnectionTargetDto) -> Result<i32, Error> {
+pub async fn plain_shell(
+  target: &ConnectionTargetDto,
+  profile: Option<WindowsShell>,
+) -> Result<i32, Error> {
+  let mut argv = WindowsShell::local_command(
+    profile,
+    cfg!(windows) && target.is_local(),
+    target.is_wsl(),
+    &mut None,
+  )
+  .map_err(|message| Error::Arguments(message.into()))?;
+  if target.is_wsl() {
+    argv = ctl_core::windows_shell::wsl_command(None, []);
+  }
+  if let Some((program, arguments)) = argv.split_first() {
+    let mut command = Command::new(program);
+    command.args(arguments);
+    return run_process(command);
+  }
   if target.is_local() {
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| {
       if cfg!(windows) {
@@ -98,6 +117,11 @@ pub async fn execute(
   platform: ctl_client::RemotePlatform,
 ) -> Result<i32, Error> {
   if target.is_local() {
+    let arguments = if target.is_wsl() {
+      ctl_core::windows_shell::wsl_command(None, arguments)
+    } else {
+      arguments
+    };
     let mut command = Command::new(&arguments[0]);
     command.args(&arguments[1..]);
     return run_process(command);

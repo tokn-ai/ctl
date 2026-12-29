@@ -92,6 +92,12 @@ pub enum RemoteService {
 pub enum ConnectionTarget {
   /// The current user's owner-only local `ctmuxd` endpoint.
   Local { socket_path: PathBuf },
+  /// Windows-owned terminal sessions, with optional services inside WSL.
+  #[cfg(windows)]
+  LocalWsl {
+    /// Interactive tasks attach to the Linux task owner's ctmuxd.
+    task_session: bool,
+  },
   /// An OpenSSH destination or `Host` alias, optionally with app-local
   /// connection settings expressed as fixed command arguments.
   Ssh {
@@ -211,6 +217,8 @@ impl ConnectionTarget {
   pub fn label(&self) -> &str {
     match self {
       Self::Local { .. } => "local",
+      #[cfg(windows)]
+      Self::LocalWsl { .. } => "local-wsl",
       Self::Ssh { destination, .. } => destination,
     }
   }
@@ -218,7 +226,7 @@ impl ConnectionTarget {
   /// Returns whether this target uses the local owner-only endpoint.
   #[must_use]
   pub fn is_local(&self) -> bool {
-    matches!(self, Self::Local { .. })
+    !matches!(self, Self::Ssh { .. })
   }
 }
 
@@ -296,6 +304,16 @@ pub async fn open_transport_with_interaction(
     ConnectionTarget::Local { socket_path } => Ok(Transport::Local(
       ctmux_ipc::connect_or_start_daemon(socket_path).await?,
     )),
+    #[cfg(windows)]
+    ConnectionTarget::LocalWsl {
+      task_session: false,
+    } => Ok(Transport::Local(
+      ctmux_ipc::connect_or_start_daemon(&ctmux_ipc::wsl_socket_path()).await?,
+    )),
+    #[cfg(windows)]
+    ConnectionTarget::LocalWsl { task_session: true } => Ok(Transport::Ssh(
+      open_wsl_service(RemoteService::Ctmux).await?,
+    )),
     ConnectionTarget::Ssh {
       destination,
       options,
@@ -328,6 +346,10 @@ pub async fn open_task_transport_with_interaction(
     ConnectionTarget::Local { .. } => Ok(Transport::Local(
       ctl_task_client::connect_or_start(&ctl_task_ipc::socket_path()).await?,
     )),
+    #[cfg(windows)]
+    ConnectionTarget::LocalWsl { .. } => {
+      Ok(Transport::Ssh(open_wsl_service(RemoteService::Task).await?))
+    }
     ConnectionTarget::Ssh {
       destination,
       options,
@@ -337,7 +359,38 @@ pub async fn open_task_transport_with_interaction(
   }
 }
 
-/// One remote service stream carried by OpenSSH or ctld's shared transport.
+#[cfg(windows)]
+async fn open_wsl_service(service: RemoteService) -> Result<SshTransport, CoreError> {
+  open_wsl_agent(match service {
+    RemoteService::Task => &["connect", "--service", "task", "--identity"],
+    RemoteService::Ctmux => &["connect", "--identity"],
+  })
+  .await
+}
+
+#[cfg(windows)]
+async fn open_wsl_agent(arguments: &[&str]) -> Result<SshTransport, CoreError> {
+  let command = ctl_ipc::wsl::agent_command(arguments);
+  // The shared startup reader permits SSH to wait for human authentication.
+  // An agent launched directly in WSL must always reach readiness on its own.
+  let startup = start_ssh_transport_identified(command, true, false, ready(()));
+  tokio::time::timeout(std::time::Duration::from_secs(30), startup)
+    .await
+    .map_err(|_| {
+      CoreError::StartWsl(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "Timed out waiting for ctl-agent inside WSL.",
+      ))
+    })?
+    .map_err(|error| match error {
+      CoreError::AgentNotFound => CoreError::WslAgentRequired,
+      CoreError::StartSsh(error) | CoreError::ReadSshPreface(error) => CoreError::StartWsl(error),
+      CoreError::SshStartup(message) => CoreError::StartWsl(io::Error::other(message)),
+      error => error,
+    })
+}
+
+/// One identified service stream carried by a child process or ctld's shared transport.
 /// Dropping a brokered stream closes that logical service, while dropping a
 /// direct stream asks its supervisor to terminate and reap its SSH child.
 pub struct SshTransport {
@@ -948,6 +1001,8 @@ async fn read_negotiated_ssh_identity(
 #[must_use]
 pub fn is_retryable_connection_error(error: &CoreError) -> bool {
   match error {
+    #[cfg(windows)]
+    CoreError::WslAgentRequired | CoreError::StartWsl(_) => false,
     CoreError::LocalIpc(source) => source.is_endpoint_unavailable(),
     CoreError::LocalTask(ctl_task_client::ClientError::Connect(source)) => matches!(
       source.kind(),
@@ -1295,6 +1350,12 @@ fn gateway_jump_specification(gateway: &SshGateway) -> String {
 
 #[derive(Debug, Error)]
 pub enum CoreError {
+  #[cfg(windows)]
+  #[error("{}", ctl_ipc::wsl::AGENT_REQUIRED)]
+  WslAgentRequired,
+  #[cfg(windows)]
+  #[error("Could not start the default WSL distribution: {0}")]
+  StartWsl(#[source] io::Error),
   #[error("ctl-agent is not installed on the remote host")]
   AgentNotFound,
   #[error("remote components do not support environment identity; update the remote components")]

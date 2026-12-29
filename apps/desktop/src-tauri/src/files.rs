@@ -251,10 +251,30 @@ pub(crate) async fn execute(
   target: ConnectionTargetDto,
   operation: Request,
 ) -> CommandResult<Response> {
-  if target.is_local() {
+  if matches!(target, ConnectionTargetDto::Local) {
     return ctl_files::execute(operation)
       .await
       .map_err(CommandErrorDto::backend);
+  }
+  let mut stream = file_service(&target).await?;
+  let identity = stream.remote_identity.as_ref().ok_or_else(|| {
+    CommandErrorDto::new(
+      "invalid_remote_identity",
+      "The file service did not identify its remote account.",
+    )
+  })?;
+  target.verify_remote_identity(identity)?;
+  ctl_proto::files::request(&mut stream, &operation)
+    .await
+    .map_err(CommandErrorDto::backend)
+}
+
+async fn file_service(target: &ConnectionTargetDto) -> CommandResult<ctl_client::SshTransport> {
+  #[cfg(windows)]
+  if target.is_wsl() {
+    return ctl_client::files::open_wsl()
+      .await
+      .map_err(|error| CommandErrorDto::transport(&error));
   }
   let ctl_client::ConnectionTarget::Ssh {
     destination,
@@ -269,23 +289,13 @@ pub(crate) async fn execute(
   #[cfg(unix)]
   let interaction = ctl_client::SshInteraction::Brokered {
     target: target.to_ssh_target()?,
-    control_path: crate::ssh_auth::existing_master(&target).await?,
+    control_path: crate::ssh_auth::existing_master(target).await?,
   };
   #[cfg(not(unix))]
   let interaction = ctl_client::SshInteraction::Batch;
-  let mut stream = ctl_client::files::open(&destination, &options, &interaction)
+  ctl_client::files::open(&destination, &options, &interaction)
     .await
-    .map_err(|error| CommandErrorDto::transport(&error))?;
-  let identity = stream.remote_identity.as_ref().ok_or_else(|| {
-    CommandErrorDto::new(
-      "invalid_remote_identity",
-      "The file service did not identify its remote account.",
-    )
-  })?;
-  target.verify_remote_identity(identity)?;
-  ctl_proto::files::request(&mut stream, &operation)
-    .await
-    .map_err(CommandErrorDto::backend)
+    .map_err(|error| CommandErrorDto::transport(&error))
 }
 
 #[cfg(test)]

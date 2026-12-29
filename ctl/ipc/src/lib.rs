@@ -17,6 +17,8 @@ pub mod resolver;
 pub mod stdio;
 pub mod vpn;
 mod vpn_config;
+#[cfg(any(windows, test))]
+pub mod wsl;
 pub use vpn_config::{VpnConnection, VpnProvider, VpnSettings};
 
 use ctl_core::component::ComponentInfo;
@@ -221,7 +223,7 @@ fn register_provider(provider: DaemonProvider) -> io::Result<()> {
 }
 
 /// Internal evolution counter; advancing it alone does not publish a contract.
-pub const PROTOCOL_BUILD: u16 = 21;
+pub const PROTOCOL_BUILD: u16 = 22;
 pub const CONTRACT_V1_0_12: ProtocolVersion = ProtocolVersion::new(1, 0, 12);
 pub const CONTRACT_V1_1_13: ProtocolVersion = ProtocolVersion::new(1, 1, 13);
 pub const CONTRACT_V1_1_14: ProtocolVersion = ProtocolVersion::new(1, 1, 14);
@@ -232,7 +234,8 @@ pub const CONTRACT_V1_2_18: ProtocolVersion = ProtocolVersion::new(1, 2, 18);
 pub const CONTRACT_V1_3_19: ProtocolVersion = ProtocolVersion::new(1, 3, 19);
 pub const CONTRACT_V1_3_20: ProtocolVersion = ProtocolVersion::new(1, 3, 20);
 pub const CONTRACT_V1_4_21: ProtocolVersion = ProtocolVersion::new(1, 4, 21);
-pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_4_21;
+pub const CONTRACT_V1_5_22: ProtocolVersion = ProtocolVersion::new(1, 5, 22);
+pub const PROTOCOL_VERSION: ProtocolVersion = CONTRACT_V1_5_22;
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_0_12,
   CONTRACT_V1_1_13,
@@ -244,6 +247,7 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
   CONTRACT_V1_3_19,
   CONTRACT_V1_3_20,
   CONTRACT_V1_4_21,
+  CONTRACT_V1_5_22,
 ];
 
 #[must_use]
@@ -775,6 +779,12 @@ pub enum ClientMessage {
   ListPortForwards {
     target: SshTarget,
   },
+  /// Windows-owned loopback listeners routed into the default WSL distribution.
+  ConfigureWslPortForward {
+    forward: LocalPortForward,
+    enabled: bool,
+  },
+  ListWslPortForwards,
   ListRemoteListeners {
     target: SshTarget,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1892,6 +1902,13 @@ mod tests {
     let mut forward: LocalPortForward = serde_json::from_value(legacy.clone()).unwrap();
     assert_eq!(forward.protocol, PortForwardProtocol::Tcp);
     assert_eq!(serde_json::to_value(&forward).unwrap(), legacy);
+    for wire in [
+      serde_json::json!({"type": "list_wsl_port_forwards"}),
+      serde_json::json!({"type": "configure_wsl_port_forward", "forward": legacy, "enabled": true}),
+    ] {
+      let request: ClientMessage = serde_json::from_value(wire.clone()).unwrap();
+      assert_eq!(serde_json::to_value(request).unwrap(), wire);
+    }
     let historical = serde_json::json!({ "forward": legacy, "state": "active", "message": null });
     let mut status: PortForwardStatus = serde_json::from_value(historical.clone()).unwrap();
     assert_eq!(status.last_used_at_ms, None);

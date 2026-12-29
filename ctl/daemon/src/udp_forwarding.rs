@@ -1,4 +1,4 @@
-//! Datagram-preserving forwarding over owned, negotiated agent SSH channels.
+//! Datagram-preserving forwarding over negotiated agent channels.
 
 #[cfg(test)]
 mod tests;
@@ -32,21 +32,26 @@ const REMOTE_COMMAND: &str = concat!(
   "exec ctl-agent forward-udp",
 );
 
+#[derive(Default)]
 pub(super) struct Registry {
   listeners: HashMap<(SshTarget, LocalPortForward), Listener>,
+  relay: Relay,
+}
+
+/// A transport owns its listeners and shares one upload budget across its rules.
+pub(super) struct Relay {
   upload_budget: Arc<Semaphore>,
 }
 
-impl Default for Registry {
+impl Default for Relay {
   fn default() -> Self {
     Self {
-      listeners: HashMap::new(),
       upload_budget: Arc::new(Semaphore::new(MAX_UPLOAD_BYTES)),
     }
   }
 }
 
-struct Listener {
+pub(super) struct Listener {
   shutdown: Option<oneshot::Sender<()>>,
   task: Option<JoinHandle<()>>,
   error: Arc<Mutex<Option<String>>>,
@@ -72,13 +77,56 @@ impl Drop for Listener {
 }
 
 impl Listener {
-  async fn stop(mut self) {
+  pub(super) fn check(&self) -> Result<(), String> {
+    if let Some(error) = &*self.error.lock().unwrap() {
+      return Err(error.clone());
+    }
+    if self.task.as_ref().is_none_or(JoinHandle::is_finished) {
+      return Err("The UDP forwarding listener stopped. Enable it again to reconnect.".into());
+    }
+    Ok(())
+  }
+
+  pub(super) async fn stop(mut self) {
     if let Some(shutdown) = self.shutdown.take() {
       let _ = shutdown.send(());
     }
     if let Some(task) = self.task.take() {
       let _ = task.await;
     }
+  }
+}
+
+impl Relay {
+  #[cfg(any(windows, test))]
+  pub(super) async fn open_wsl(
+    &self,
+    launcher: &Path,
+    forward: &LocalPortForward,
+    usage: ForwardUsage,
+  ) -> Result<Listener, RequestError> {
+    let socket = UdpSocket::bind((forward.bind_address.as_str(), forward.local_port))
+      .await
+      .map_err(|error| {
+        RequestError::WslForwardFailed(format!(
+          "Cannot listen on UDP {}:{}: {error}",
+          forward.bind_address, forward.local_port
+        ))
+      })?;
+    // Reuse the negotiated datagram protocol, including its per-client IDs.
+    // The destination travels in the request frame, never in shell source.
+    let mut command = Command::new(launcher);
+    command
+      .args(["--cd", "~", "--exec", "/bin/sh", "-c", REMOTE_COMMAND])
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped());
+    let channel = Channel::open(command, forward).await.map_err(|error| {
+      RequestError::WslForwardFailed(format!(
+        "UDP forwarding requires ctl-agent in the default WSL distribution. {error}"
+      ))
+    })?;
+    Ok(self.listener(socket, channel, usage))
   }
 }
 
@@ -113,7 +161,7 @@ impl Registry {
     .map_err(|error| {
       RequestError::PortForwardFailed(format!("Could not start UDP forwarding: {error}"))
     })?;
-    let listener = self.listener(socket, channel, usage);
+    let listener = self.relay.listener(socket, channel, usage);
     Ok(Prepared {
       key: (target.clone(), forward.clone()),
       listener,
@@ -157,15 +205,7 @@ impl Registry {
           "The UDP forwarding listener stopped. Enable it again to reconnect.".into(),
         )
       })?;
-    if let Some(error) = &*listener.error.lock().unwrap() {
-      return Err(RequestError::PortForwardFailed(error.clone()));
-    }
-    if listener.task.as_ref().is_none_or(JoinHandle::is_finished) {
-      return Err(RequestError::PortForwardFailed(
-        "The UDP forwarding listener stopped. Enable it again to reconnect.".into(),
-      ));
-    }
-    Ok(())
+    listener.check().map_err(RequestError::PortForwardFailed)
   }
 
   pub(super) async fn cancel(&mut self, target: &SshTarget, forward: &LocalPortForward) {
@@ -173,7 +213,9 @@ impl Registry {
       listener.stop().await;
     }
   }
+}
 
+impl Relay {
   fn listener(&self, socket: UdpSocket, channel: Channel, usage: ForwardUsage) -> Listener {
     let (shutdown, stop) = oneshot::channel();
     let error = Arc::new(Mutex::new(None));
@@ -214,8 +256,8 @@ struct Channel {
 impl Channel {
   async fn open(command: Command, forward: &LocalPortForward) -> io::Result<Self> {
     let mut process = Process::spawn(command)?;
-    let stdin = Box::new(process.stdin().expect("UDP SSH stdin is piped"));
-    let stdout = Box::new(process.stdout().expect("UDP SSH stdout is piped"));
+    let stdin = Box::new(process.stdin().expect("UDP agent stdin is piped"));
+    let stdout = Box::new(process.stdout().expect("UDP agent stdout is piped"));
     Self::ready(
       Self {
         process: Some(process),

@@ -41,10 +41,10 @@ async fn next_local_datagram(socket: &UdpSocket) -> Vec<u8> {
 #[tokio::test]
 async fn blocked_rules_share_upload_bytes_until_writes_finish_or_are_cancelled() {
   const PACKET_BYTES: usize = 1024;
-  let mut registry = Registry::default();
-  assert_eq!(registry.upload_budget.available_permits(), MAX_UPLOAD_BYTES);
-  registry.upload_budget = Arc::new(Semaphore::new(4 * PACKET_BYTES));
-  let budget = Arc::clone(&registry.upload_budget);
+  let mut relay = Relay::default();
+  assert_eq!(relay.upload_budget.available_permits(), MAX_UPLOAD_BYTES);
+  relay.upload_budget = Arc::new(Semaphore::new(4 * PACKET_BYTES));
+  let budget = Arc::clone(&relay.upload_budget);
   let (first_outgoing, first_uploads) = mpsc::channel(4);
   let (second_outgoing, second_uploads) = mpsc::channel(4);
   let payload = vec![42; PACKET_BYTES];
@@ -161,7 +161,9 @@ async fn local_clients_keep_datagram_boundaries_and_cancellation_releases_the_so
   let address = socket.local_addr().unwrap();
   let forward = forward(address.port());
   let usage = ForwardUsage::default();
-  let listener = registry.listener(socket, echo_channel().unwrap(), usage.clone());
+  let listener = registry
+    .relay
+    .listener(socket, echo_channel().unwrap(), usage.clone());
   registry
     .listeners
     .insert((target(), forward.clone()), listener);
@@ -316,12 +318,12 @@ async fn assert_released(address: SocketAddr, pids: &[u32]) {
 #[cfg(unix)]
 #[tokio::test]
 async fn dropping_uncommitted_udp_startup_releases_idle_and_active_channels() {
-  let registry = Registry::default();
+  let relay = Relay::default();
   for active_peers in [false, true] {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let address = socket.local_addr().unwrap();
     let (initial, pid) = echo_channel_with_pid().await;
-    let listener = registry.listener(socket, initial, ForwardUsage::default());
+    let listener = relay.listener(socket, initial, ForwardUsage::default());
     let prepared = Prepared {
       key: (target(), forward(address.port())),
       listener,
@@ -357,11 +359,13 @@ async fn disconnecting_a_missing_private_master_releases_owned_udp_listeners() {
   let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
   let address = socket.local_addr().unwrap();
   let (initial, pid) = echo_channel_with_pid().await;
-  let listener = state
-    .udp_forwards
-    .lock()
-    .await
-    .listener(socket, initial, ForwardUsage::default());
+  let listener =
+    state
+      .udp_forwards
+      .lock()
+      .await
+      .relay
+      .listener(socket, initial, ForwardUsage::default());
   state
     .udp_forwards
     .lock()
@@ -386,11 +390,11 @@ async fn disconnecting_a_missing_private_master_releases_owned_udp_listeners() {
 #[cfg(unix)]
 #[tokio::test]
 async fn more_than_ten_local_clients_share_one_channel_and_remain_isolated() {
-  let registry = Registry::default();
+  let relay = Relay::default();
   let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
   let address = socket.local_addr().unwrap();
   let (channel, pid) = echo_channel_with_pid().await;
-  let listener = registry.listener(socket, channel, ForwardUsage::default());
+  let listener = relay.listener(socket, channel, ForwardUsage::default());
   let mut clients = Vec::new();
   for index in 0_u8..16 {
     let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -423,7 +427,7 @@ async fn relay_test_channel(
     &mut writer,
     &mut reader,
     receiver,
-    Registry::default().upload_budget,
+    Relay::default().upload_budget,
     ForwardUsage::default(),
   )
   .await

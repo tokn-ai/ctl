@@ -7,6 +7,21 @@ use tokio::time::timeout;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 
+#[test]
+fn ssh_keeps_the_terminal_for_interactive_host_confirmation() {
+  assert!(SshInteraction::Inherit.needs_terminal());
+  assert!(!SshInteraction::Batch.needs_terminal());
+  for allow_host_key_confirmation in [false, true] {
+    let interaction = SshInteraction::CallerSupplied(caller_auth::Authentication {
+      credential: caller_auth::Credential::Key("key".into()),
+      host_options: Vec::new(),
+      prompt_program: "ctl".into(),
+      allow_host_key_confirmation,
+    });
+    assert_eq!(interaction.needs_terminal(), allow_host_key_confirmation);
+  }
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn background_ssh_and_jobs_use_pipes_without_a_windows_console() {

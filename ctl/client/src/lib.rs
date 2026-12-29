@@ -184,6 +184,20 @@ pub enum SshInteraction {
   },
 }
 
+impl SshInteraction {
+  fn needs_terminal(&self) -> bool {
+    match self {
+      Self::Inherit => true,
+      // The caller's askpass helper may confirm first-use host trust through
+      // the controlling terminal, even when SSH has pipes for all three streams.
+      Self::CallerSupplied(auth) => auth.allow_host_key_confirmation,
+      Self::Batch | Self::Multiplexed { .. } | Self::Brokered { .. } | Self::Askpass { .. } => {
+        false
+      }
+    }
+  }
+}
+
 impl ConnectionTarget {
   /// Selects the current user's default local `ctmuxd` endpoint.
   #[must_use]
@@ -598,9 +612,8 @@ pub async fn open_identified_ssh_service_after_authentication(
 }
 
 fn configure_ssh_interaction(command: &mut Command, interaction: &SshInteraction) -> Vec<OsString> {
-  // Only an inherited interactive SSH session needs the caller's console.
   // BatchMode controls OpenSSH prompts, not Windows console allocation.
-  if !matches!(interaction, SshInteraction::Inherit) {
+  if !interaction.needs_terminal() {
     ctl_core::process::configure_background(command.as_std_mut());
   }
   match interaction {

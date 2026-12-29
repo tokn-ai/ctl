@@ -418,7 +418,7 @@
   "vpn.setup": "设置",
   "vpn.setup_named": "设置 {name}",
   "vpn.sidebar_could_not_refresh": "无法刷新已保存的 VPN 连接。",
-  "vpn.sidebar_partial": "部分 VPN 的状态无法检查。",
+  "vpn.sidebar_partial": "部分 VPN 检查失败。",
   "vpn.sidebar_saved_unavailable": "已保存的 VPN 连接不可用。",
   "vpn.sidebar_unavailable": "VPN 状态不可用。",
   "vpn.sign_in": "登录",

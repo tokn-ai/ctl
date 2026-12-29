@@ -477,6 +477,41 @@ describe("Tailscale VPN items", () => {
   const pending = runtime("tailnet", { provider: "tailscale", state: "starting", running: false, endpoint: null,
     auth_url: "https://login.tailscale.com/a/example", vpn_url: null, username: null });
 
+  it("keeps the local switch and its focus through an incomplete container check and recovery", async () => {
+    const user = userEvent.setup();
+    const active = runtime("tailnet", { provider: "tailscale", locally_connected: true });
+    const state = model({ connections: [tailscale], statuses: [active] });
+    const { rerender } = render(<VpnSidebar model={state} />);
+    await user.click(details("Tailnet"));
+    const toggle = region("Tailnet").getByRole("button", { name: "Disconnect Tailnet" });
+    expect(toggle.matches(".vpn-switch.on")).toBe(true);
+    toggle.focus();
+
+    const warning = "Some VPN containers could not be checked. Refresh to retry.";
+    rerender(<VpnSidebar model={{
+      ...state, discovery_warnings: [warning], uncertain_ids: new Set(["tailnet"]),
+      statuses: [{ ...active, status_unavailable: true, running: false, endpoint: null }],
+    }} />);
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.matches(".vpn-switch.unknown:not(.on)")).toBe(true);
+    expect(region("Tailnet").getByText("Status unavailable")).toBeTruthy();
+    expect(inspector("Tailnet").queryByRole("button", { name: "Copy SOCKS endpoint" })).toBeNull();
+    expect(screen.queryByText(/You can still save/)).toBeNull();
+    const summary = screen.getByText("Some VPN checks failed.");
+    expect(summary.closest(".vpn-footer")).toBeTruthy();
+    expect(summary.closest("details")?.open).toBe(false);
+    await user.click(summary);
+    expect(summary.closest("details")?.open).toBe(true);
+    expect(screen.getByText(warning)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Retry VPN check" }));
+    expect(state.refresh).toHaveBeenCalledOnce();
+
+    rerender(<VpnSidebar model={state} />);
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(toggle.matches(".vpn-switch.on:not(.unknown)")).toBe(true);
+    expect(inspector("Tailnet").getByRole("button", { name: "Copy SOCKS endpoint" })).toBeTruthy();
+  });
+
   it("connects without a password and disables unsupported providers on an old owner", async () => {
     const user = userEvent.setup();
     const state = model({ connections: [tailscale] });
@@ -606,8 +641,12 @@ describe("shared VPN container items", () => {
     const { rerender } = render(<VpnSidebar model={state} />);
     expect(region().getByText("Connected")).toBeTruthy();
     expect(screen.getByRole("status").textContent).toContain("Container inventory unavailable");
-    expect((region().getByRole("button", { name: "Disconnect Work" }) as HTMLButtonElement).disabled).toBe(false);
-    expect((region("Research").getByRole("button", { name: "Connect Research" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(region().getByRole("button", { name: "Disconnect Work" }).matches(".vpn-switch.on:enabled")).toBe(true);
+    const connect = region("Research").getByRole("button", { name: "Connect Research" });
+    expect(connect.matches(".vpn-switch.unknown:enabled")).toBe(true);
+    rerender(<VpnSidebar model={{ ...state, status_stale: true, status_error: "Daemon unavailable" }} />);
+    expect(connect.matches(".vpn-switch.unknown:disabled")).toBe(true);
+    expect(screen.getByText(/You can still save/)).toBeTruthy();
     rerender(<VpnSidebar model={{ ...state, connections: [], statuses: [] }} />);
     expect(screen.queryByText("No saved VPN connections.")).toBeNull();
     expect(screen.getByRole("status").textContent).toContain("VPN status unavailable.");

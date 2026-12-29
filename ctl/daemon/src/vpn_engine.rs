@@ -28,6 +28,10 @@ impl ContainerEngine {
         // Keep labels and configuration out of shell syntax. The caller can
         // still pipe the TUN configuration directly into the container.
         let mut command = ctl_core::process::background_command(launcher);
+        // WSL supplies a Linux PATH. Appending the Windows PATH makes the
+        // engine search mounted Windows directories on every status probe,
+        // which can exhaust the shared inventory deadline.
+        command.env_remove("PATH");
         command.args(["--cd", "~", "--exec", program]);
         command
       }

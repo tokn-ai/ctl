@@ -5,6 +5,24 @@ use std::time::Duration;
 use tokio::time::timeout;
 
 #[test]
+fn only_wsl_engines_drop_the_windows_search_path() {
+  let removes_path = |engine: ContainerEngine| {
+    engine
+      .command()
+      .as_std()
+      .get_envs()
+      .any(|(key, value)| key.eq_ignore_ascii_case("PATH") && value.is_none())
+  };
+  assert!(!removes_path(ContainerEngine::Native("docker.exe".into())));
+  for program in ["docker", "podman"] {
+    assert!(removes_path(ContainerEngine::Wsl {
+      launcher: "wsl.exe".into(),
+      program,
+    }));
+  }
+}
+
+#[test]
 fn wsl_preserves_engine_arguments_without_a_shell() {
   let label = r#"io.ctl.vpn.metadata={"name":"Office & \"home\""}"#;
   for program in ["podman", "docker"] {
@@ -121,7 +139,7 @@ async fn wsl_engine_supports_managed_vpn_inventory() {
   let engine = select_windows_engine(Vec::new(), Some("wsl.exe".into()))
     .await
     .unwrap();
-  let inventory = crate::vpn_container::list(&engine, std::future::ready)
+  let inventory = crate::vpn_container::list(&engine, crate::vpn_service::observe_container)
     .await
     .unwrap();
   assert!(!inventory.incomplete);

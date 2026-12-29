@@ -400,7 +400,9 @@ fn unavailable() -> String {
   "ctld VPN service is shutting down".to_owned()
 }
 
-async fn observe_container(container: crate::vpn_container::ContainerDescriptor) -> VpnStatus {
+pub(super) async fn observe_container(
+  container: crate::vpn_container::ContainerDescriptor,
+) -> VpnStatus {
   let mut status = match container.metadata.provider {
     VpnProvider::Openconnect | VpnProvider::Openvpn => {
       openconnect::discovered_status(&container).await

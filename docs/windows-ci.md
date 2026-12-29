@@ -159,8 +159,11 @@ and VPN profile selections from other daemon owners.
 
 Windows `ctld` checks the native Docker and Podman clients on the absolute
 search path first. If neither can list containers, it tries Docker and Podman
-through `wsl.exe --cd ~ --exec` in the default distribution. These probes run
-in the background. Once a probe succeeds, the daemon keeps that engine for
+through `wsl.exe --cd ~ --exec` in the default distribution. WSL engine
+commands use the Linux search path alone so repeated status checks avoid
+searching mounted Windows directories. This leaves the Windows environment,
+native clients and interactive WSL shells unchanged. These probes run in
+the background. Once a probe succeeds, the daemon keeps that engine for
 inventory, startup, heartbeats and identity cleanup. Failed searches can be
 retried after starting an engine. Restart `ctld` to select a different engine.
 Component status and restart checks count local leases without waking WSL.
@@ -171,7 +174,8 @@ daemon. For OpenConnect and OpenVPN, build the image in the chosen engine's
 image store. The published SOCKS port must be reachable on Windows loopback.
 
 The optional `vpn_engine::tests::wsl_engine_supports_managed_vpn_inventory`
-test checks inventory and a missing-container lookup against a real WSL engine.
+test checks inventory, including provider status for managed containers,
+and a missing-container lookup against a real WSL engine.
 It does not create a container or start a VPN.
 
 ## Windows local SSH forwards

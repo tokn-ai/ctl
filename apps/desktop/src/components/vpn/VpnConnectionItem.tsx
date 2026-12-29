@@ -54,6 +54,7 @@ export function VpnConnectionItem({ connection, runtime, model, usage, tabs, ins
   const external_endpoint = !connection && can_copy ? runtime?.endpoint : null;
   const endpoint_id = `${details_id}-endpoint`;
   const identity = connection ? undefined : [`${details_id}-name`, external_endpoint && endpoint_id, `${details_id}-source`].filter(Boolean).join(" ");
+  const status_description = identity ? `${identity} ${details_id}-status` : `${details_id}-status`;
   const supported = model.supported_providers.includes(provider);
   const missing_password = connection && "has_password" in connection && !connection.has_password;
   const can_edit = !active && !checking && !stale && !model.profile_busy && !model.catalog_error;
@@ -126,6 +127,8 @@ export function VpnConnectionItem({ connection, runtime, model, usage, tabs, ins
 
   const canceling = state === "starting";
   const connected = !foreign && can_copy;
+  const unknown = checking || stale;
+  const switch_class = unknown ? "vpn-switch unknown" : connected ? "vpn-switch on" : "vpn-switch";
   const tone = stale || needs_sign_in || (!active && missing_password) ? "attention" : connected ? "connected" : "idle";
   const icon = stale ? "info" : needs_sign_in || (!active && missing_password) ? "key"
     : connected ? "shield_check" : checking || state === "starting" || state === "stopping" ? "refresh" : "shield";
@@ -133,13 +136,12 @@ export function VpnConnectionItem({ connection, runtime, model, usage, tabs, ins
     : canceling ? t("vpn.cancel_connection") : t("vpn.disconnect_vpn");
   const stop = active && !foreign ? (
     <button key={canceling ? "cancel" : "disconnect"} ref={actionRef} type="button" disabled={state === "stopping" || !model.supports_multiple}
-      className={connected ? "vpn-switch on" : needs_sign_in || stale || checking ? "icon-button" : "vpn-action"}
+      className={connected || unknown ? switch_class : needs_sign_in ? "icon-button" : "vpn-action"}
       title={!model.supports_multiple ? t("vpn.safe_disconnect_requires_update") : stop_label}
       onClick={() => void model.stop(vpn_id)}
-      aria-describedby={identity}
+      aria-describedby={unknown ? status_description : identity}
       aria-label={stop_label}>
-      {connected ? <span aria-hidden="true" /> : needs_sign_in ? <Icon name="close" size={14} />
-        : checking || stale ? <Icon name={canceling ? "close" : "unplug"} />
+      {connected || unknown ? <span aria-hidden="true" /> : needs_sign_in ? <Icon name="close" size={14} />
         : t(state === "stopping" ? "vpn.disconnecting" : canceling ? "vpn.cancel" : "vpn.disconnect")}
     </button>
   ) : null;
@@ -150,17 +152,16 @@ export function VpnConnectionItem({ connection, runtime, model, usage, tabs, ins
       {t(signing_in ? "vpn.opening_browser" : "vpn.sign_in")}
     </button>;
     if (stop) return stop;
-    if (model.status_stale && !runtime) return null;
-    if (runtime && stale) return <button key="refresh" ref={actionRef} type="button" className="vpn-action" disabled={model.status_loading}
-      onClick={() => void model.refresh()} aria-label={t("vpn.refresh_status")}>{t("vpn.retry")}</button>;
+    if (runtime && stale) return <button key="refresh" ref={actionRef} type="button" className="icon-button" disabled={model.status_loading}
+      onClick={() => void model.refresh()} aria-label={t("vpn.refresh_status")} title={t("vpn.refresh_status")}><Icon name="refresh" /></button>;
     if (!connection || state === "stopping") return null;
     if (missing_password) return <button key="setup" ref={actionRef} type="button" disabled={!can_edit} onClick={() => model.editConnection(connection)}
       aria-label={t("vpn.setup_named", { name })}>{t("vpn.setup")}</button>;
     const label = t(foreign ? "vpn.join_named" : action_error ? "vpn.try_connect" : "vpn.connect_named", { name });
-    const toggle = !action_error && !checking && !stale;
-    return <button key="connect" ref={actionRef} type="button" className={toggle ? "vpn-switch" : "vpn-action"} disabled={!can_connect}
-      onClick={() => void model.connect(connection.connection_id)} aria-label={label} title={label}>
-      {toggle ? <span aria-hidden="true" /> : t(foreign ? "vpn.join" : action_error ? "vpn.retry" : "vpn.connect")}
+    const retry = action_error && !unknown;
+    return <button key="connect" ref={actionRef} type="button" className={retry ? "vpn-action" : switch_class} disabled={!can_connect}
+      onClick={() => void model.connect(connection.connection_id)} aria-label={label} title={label} aria-describedby={unknown ? status_description : undefined}>
+      {retry ? t(foreign ? "vpn.join" : "vpn.retry") : <span aria-hidden="true" />}
     </button>;
   }
 
@@ -174,7 +175,7 @@ export function VpnConnectionItem({ connection, runtime, model, usage, tabs, ins
     }}>
     <div className="vpn-connection-heading">
       <button type="button" className="vpn-summary" ref={summary} aria-label={details_label}
-        aria-describedby={identity ? `${identity} ${details_id}-status` : `${details_id}-status`}
+        aria-describedby={status_description}
         aria-expanded={expanded} aria-controls={expanded ? details_id : undefined} onClick={(event) => toggleDetails(event.detail === 0)}>
         <Icon name={icon} size={18} class_name={icon === "refresh" ? "vpn-refreshing" : undefined} />
         <span className="vpn-title">

@@ -46,6 +46,25 @@ pub async fn resolve(
       gateway_tailscale_bindings: Vec::new(),
     });
   };
+  #[cfg(windows)]
+  if let Some(target) = match host {
+    "local" => Some(ConnectionTargetDto::Local),
+    "local-wsl" => Some(ConnectionTargetDto::LocalWsl { remote_info: None }),
+    _ => None,
+  } {
+    if method.is_some() {
+      return Err(HostError::new(
+        "local_method",
+        "Local hosts have no SSH connection methods.",
+      ));
+    }
+    return Ok(ResolvedHost {
+      host_id: Some(host.to_owned()),
+      target,
+      tailscale_node_id: None,
+      gateway_tailscale_bindings: Vec::new(),
+    });
+  }
   let path = catalog_path()?;
   let resolved = resolve_saved(&hosts::load_catalog(&path)?, host, method)?;
   refresh_tailscale(resolved).await
@@ -236,6 +255,31 @@ pub enum Error {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(windows)]
+  #[tokio::test]
+  async fn local_wsl_is_builtin_only_when_selected_as_a_host() {
+    let host = resolve(Some("local-wsl"), None, None).await.unwrap();
+    assert_eq!(host.host_id.as_deref(), Some("local-wsl"));
+    assert!(host.target.is_local() && host.target.is_wsl());
+    assert!(host.target.to_ssh_target().is_err());
+    let desktop_target: ConnectionTargetDto = serde_json::from_value(serde_json::json!({
+      "kind": "local_wsl", "host_id": "local-wsl"
+    }))
+    .unwrap();
+    assert_eq!(desktop_target, host.target);
+    assert_eq!(
+      resolve(Some("local-wsl"), None, Some("ssh"))
+        .await
+        .err()
+        .unwrap()
+        .code,
+      "local_method"
+    );
+    let ssh = resolve(None, Some("local-wsl"), None).await.unwrap();
+    assert!(!ssh.target.is_local());
+    assert_eq!(ssh.target.label(), "local-wsl");
+  }
 
   #[test]
   fn saved_selection_requires_a_literal_catalog_name_or_id() {

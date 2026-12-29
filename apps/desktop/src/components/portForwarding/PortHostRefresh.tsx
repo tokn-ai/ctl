@@ -1,12 +1,12 @@
 import { useLocale } from "../../features/i18n/LocaleContext";
 import type { PortControls } from "../../features/portForwarding/usePortControls";
 import { targetLabel } from "../../features/targets/targets";
-import type { SshConnectionTarget } from "../../lib/types";
+import type { PortForwardTarget } from "../../lib/types";
 import { Icon } from "../ui/Icon";
 
 export function PortHostRefresh({ model, target, disabled }: {
   model: PortControls;
-  target: SshConnectionTarget;
+  target: PortForwardTarget;
   disabled?: boolean;
 }) {
   const { t, locale } = useLocale();

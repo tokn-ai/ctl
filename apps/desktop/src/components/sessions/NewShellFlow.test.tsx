@@ -11,7 +11,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sessionKey } from "../../features/targets/targets";
+import { LOCAL_WSL_TARGET, localTargets, sessionKey } from "../../features/targets/targets";
 import type { ConnectionTarget, SessionSummary, ShellStateSummary, WorkspaceHost } from "../../lib/types";
 import { NewShellFlow } from "./NewShellFlow";
 import { probeSshHost, cancelSshProbe } from "../../lib/tauri";
@@ -81,8 +81,52 @@ function setup(overrides: Partial<Parameters<typeof NewShellFlow>[0]> = {}) {
 }
 
 describe("new-shell quick-input flow", () => {
+  describe("Windows", () => {
+    beforeEach(() => {
+      vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
+    });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it.each(["cmd", "powershell", "pwsh", "wsl", "mingw"])("submits the %s profile on Local", async (profile) => {
+      const { user, create, verify } = setup({ targets: localTargets(), initial_target: local });
+      const shell = screen.getByRole("combobox", { name: "Shell" });
+      expect(shell).toHaveProperty("value", "cmd");
+      await user.selectOptions(shell, profile);
+      const path = profile === "wsl" ? "/home/工作/test dir" : "C:\\work\\my dir";
+      await user.type(screen.getByLabelText("Working directory"), path);
+      await user.keyboard("{Enter}");
+      expect(create).toHaveBeenCalledExactlyOnceWith(local, path, profile);
+      expect(verify).not.toHaveBeenCalled();
+      expect(probeSshHost).not.toHaveBeenCalled();
+    });
+
+    it("keeps a failed profile editable and clears it when launching the WSL host", async () => {
+      const { create, user, verify } = setup({ targets: [...localTargets(), remote], initial_target: local });
+      create.mockRejectedValueOnce(new Error("PowerShell was not found"));
+      await user.selectOptions(screen.getByLabelText("Shell"), "pwsh");
+      await user.click(screen.getByRole("button", { name: "Create shell" }));
+      expect(await screen.findByText("PowerShell was not found")).toBeTruthy();
+      expect(screen.getByLabelText("Shell")).toHaveProperty("value", "pwsh");
+      await user.click(screen.getByRole("button", { name: "Change host" }));
+      await user.keyboard("local-wsl");
+      await user.click(screen.getByRole("option", { name: /Local WSL/ }));
+      expect(screen.queryByLabelText("Shell")).toBeNull();
+      expect(screen.getByText(/default WSL distribution/)).toBeTruthy();
+      await user.keyboard("{Enter}");
+      expect(create).toHaveBeenLastCalledWith(LOCAL_WSL_TARGET, null);
+      expect(verify).not.toHaveBeenCalled();
+      expect(probeSshHost).not.toHaveBeenCalled();
+    });
+
+    it("does not offer local profiles on an SSH host", () => {
+      setup({ initial_target: remote });
+      expect(screen.queryByLabelText("Shell")).toBeNull();
+    });
+  });
+
   it("starts at the directory prompt for a host shortcut without creating early", async () => {
     const { create, user } = setup({ initial_target: local });
+    expect(screen.queryByLabelText("Shell")).toBeNull();
     expect(screen.queryByRole("option", { name: "Local" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Show session folders" })).toBeNull();
     expect(document.activeElement).toBe(screen.getByLabelText("Working directory"));

@@ -14,7 +14,7 @@ import type {
   VpnStatus,
 } from "../../lib/types";
 import { useHostReachability } from "./useHostReachability";
-import { hostTarget } from "./workspaceModel";
+import { hostTarget, isBuiltinHost } from "./workspaceModel";
 import { sameSshEndpoint } from "./remoteRecovery";
 import {
   aggregateHostObservations,
@@ -152,7 +152,7 @@ export function useHostConnections(options: Options) {
     polling.current = true;
     const observedConfiguration = configuration.current.generation;
     try {
-      await Promise.all(snapshot.hosts.filter((host) => host.host_id !== "local").map(async (host) => {
+      await Promise.all(snapshot.hosts.filter((host) => !isBuiltinHost(host)).map(async (host) => {
         const host_id = host.host_id;
         const generation = generations.current.get(host_id) ?? 0;
         const isCurrent = () => mounted.current && current.current.ready && !current.current.closing &&
@@ -211,7 +211,7 @@ export function useHostConnections(options: Options) {
     for (const id of generations.current.keys()) if (!hostIds.has(id)) generations.current.delete(id);
     for (const id of attempts.current.keys()) if (!hostIds.has(id)) attempts.current.delete(id);
     const previous = models.current;
-    models.current = new Map(current.current.hosts.filter((host) => host.host_id !== "local").map((host) => [host.host_id, emptyHostConnection(previous.has(host.host_id))]));
+    models.current = new Map(current.current.hosts.filter((host) => !isBuiltinHost(host)).map((host) => [host.host_id, emptyHostConnection(previous.has(host.host_id))]));
     modelsGeneration.current = configuration.current.generation;
     setPublished({ generation: configuration.current.generation,
       statuses: new Map([...models.current].map(([id, item]) => [id, hostConnectionStatus(item)])) });
@@ -286,7 +286,7 @@ export function useHostConnections(options: Options) {
   // cannot briefly paint an available badge for newly edited settings.
   const statuses: ReadonlyMap<string, HostConnectionStatus> = published.generation === configuration.current.generation
     ? published.statuses
-    : new Map(options.hosts.filter((host) => host.host_id !== "local").map((host) => [host.host_id, hostConnectionStatus(emptyHostConnection(models.current.has(host.host_id)))]));
+    : new Map(options.hosts.filter((host) => !isBuiltinHost(host)).map((host) => [host.host_id, hostConnectionStatus(emptyHostConnection(models.current.has(host.host_id)))]));
   const reachability = useHostReachability({ ...options, statuses });
   const observedStatuses = new Map([...statuses].map(([host_id, status]) =>
     [host_id, { ...status, reachability: reachability.statuses.get(host_id) }]));

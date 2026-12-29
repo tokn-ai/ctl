@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configurePortForward, listPortForwards, listRemoteListeners } from "../../lib/tauri";
 import type { PortForwardStatus, SshConnectionTarget, WorkspacePortForward } from "../../lib/types";
 import { emptyWorkspaceView } from "../workspace/workspaceModel";
+import { LOCAL_TARGET, LOCAL_WSL_TARGET } from "../targets/targets";
+import { usePortControls } from "./usePortControls";
 import { usePortForwarding } from "./usePortForwarding";
 import { usePortInspection } from "./usePortInspection";
 
@@ -45,6 +47,36 @@ afterEach(() => {
 });
 
 describe("Port inspection", () => {
+  it("restores, refreshes and controls WSL rules without SSH verification or listener discovery", async () => {
+    const saved = { ...rule, host_id: "local-wsl" };
+    const targets = [LOCAL_TARGET, LOCAL_WSL_TARGET];
+    const view = { ...emptyWorkspaceView(), targets, port_forwards: [saved] };
+    const workspace = {
+      ...view, viewRef: { current: view }, ready: true, closing: false, isClosing: () => false,
+      refreshHostDiscovery: vi.fn(), replaceView: vi.fn(),
+    };
+    const prepare = vi.fn();
+    const connected = vi.fn();
+    vi.mocked(listPortForwards).mockResolvedValue([{ ...active, forward: saved }]);
+    vi.mocked(configurePortForward).mockResolvedValue({ ...active, forward: saved });
+    const { result } = renderHook(() => {
+      const controller = usePortForwarding(true, targets, [saved], vi.fn());
+      return usePortControls(workspace, controller, prepare, connected, true);
+    });
+    await act(async () => {});
+    expect(result.current.targets).toEqual([LOCAL_WSL_TARGET]);
+    expect(configurePortForward).toHaveBeenCalledExactlyOnceWith(LOCAL_WSL_TARGET, saved, true);
+    await act(async () => result.current.refreshHost(LOCAL_WSL_TARGET));
+    expect(listPortForwards).toHaveBeenCalledWith(LOCAL_WSL_TARGET);
+    expect(result.current.controller.statuses.get("web")?.state).toBe("active");
+    await act(async () => { await result.current.change(LOCAL_WSL_TARGET, saved, true); });
+    expect(configurePortForward).toHaveBeenCalledTimes(2);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(connected).not.toHaveBeenCalled();
+    expect(listRemoteListeners).not.toHaveBeenCalled();
+    expect(workspace.refreshHostDiscovery).not.toHaveBeenCalled();
+  });
+
   it("refreshes use while visible and recovers a failed local read without repeating remote discovery", async () => {
     const { result, rerender } = fixture();
     await act(async () => {});

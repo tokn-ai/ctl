@@ -15,7 +15,7 @@ export function PortLastUsed({ row, now_ms }: { row: PortRow; now_ms?: number })
   </time>;
 }
 
-export function RemoteListener({ remote, detailed }: { remote: PortRow["remote"]; detailed?: boolean }) {
+export function RemoteListener({ remote, detailed }: { remote: NonNullable<PortRow["remote"]>; detailed?: boolean }) {
   const { t, intl } = useLocale();
   const { state, protocol, checked_at_ms } = remote;
   const label = state === "partial" ? t("ports.listener_partial", { protocol: protocol.toUpperCase() })
@@ -32,10 +32,10 @@ export function RemoteListener({ remote, detailed }: { remote: PortRow["remote"]
 export function PortActivity({ row }: { row: PortRow }) {
   const { t } = useLocale();
   return <>
-    <div>
+    {row.remote && <div>
       <dt title={t("ports.listener_hint")}><Icon name="ports" size={16} />{t("ports.remote_listener")}</dt>
       <dd className="port-listener-details"><RemoteListener remote={row.remote} detailed /></dd>
-    </div>
+    </div>}
     <div>
       <dt title={t("ports.usage_hint")}><Icon name="activity" size={16} />{t("ports.last_used")}</dt>
       <dd><PortLastUsed row={row} /></dd>

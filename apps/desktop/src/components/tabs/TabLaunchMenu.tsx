@@ -95,7 +95,7 @@ function ClosedTabItems({ tabs, shortcut, dispatcher, on_select }: ClosedTabItem
             disabled={!dispatcher.canExecute(command, { tab_key })}
             onClick={() => on_select(command, tab_key)}
           >
-            <Icon name={kind === "task" ? "tasks" : kind === "local" ? "monitor" : "server"} size={15} />
+            <Icon name={kind === "task" ? "tasks" : kind === "ssh" ? "server" : "monitor"} size={15} />
             <span className="terminal-tab-history-name">{pinned && <Icon name="pin" size={13} />}{name}</span>
             {index === 0 && shortcut && <kbd>{shortcut}</kbd>}
             <small><span>{host}</span>{directory && <> · <DirectoryLabel directory={directory} /></>}</small>

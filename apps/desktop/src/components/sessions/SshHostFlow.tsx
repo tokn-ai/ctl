@@ -8,7 +8,7 @@ import { promptMode, promptTitle } from "./sshPrompt";
 import { GatewayRouteDialog } from "./GatewayRouteDialog";
 import { SshRemotePlatformSelect } from "./SshRemotePlatformSelect";
 import { tailscaleDeviceDetail } from "./hostChoices";
-import { connectionMethodOptions, connectionSettings, resolveSshGateways, tailscaleTarget } from "../../features/workspace/workspaceModel";
+import { connectionMethodOptions, connectionSettings, isBuiltinHost, resolveSshGateways, tailscaleTarget } from "../../features/workspace/workspaceModel";
 import { vpnRouteDetail } from "../../features/vpn/status";
 import { hasVpnRoute } from "../../features/workspace/sshRoute";
 import { sameSshEndpoint } from "../../features/workspace/remoteRecovery";
@@ -793,7 +793,7 @@ export function SshHostFlow({
             detail: gateway.kind === "socks5" ? t("ssh_flow.socks_gateway") : t("ssh_flow.ssh_gateway"),
             group: t("ssh_flow.saved_gateways"),
           })) : []),
-          ...(onSaveNewHost ? hosts.filter((host) => host.host_id !== "local" && (!host.source || host.source === "saved"))
+          ...(onSaveNewHost ? hosts.filter((host) => !isBuiltinHost(host) && (!host.source || host.source === "saved"))
             .flatMap((host) => host.connection_methods.map((method) => ({
               id: `host:${JSON.stringify([host.host_id, method.method_id])}`,
               label: host.name,

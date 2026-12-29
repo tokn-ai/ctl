@@ -28,7 +28,7 @@ use ctmux_cli::Command as CtmuxCommand;
   about = "Route control commands locally or over OpenSSH"
 )]
 struct Arguments {
-  /// Select a saved ctl host by name or ID instead of local.
+  /// Select a saved host by name or ID, or local-wsl on Windows.
   #[arg(long, short = 'H', global = true, value_name = "HOST")]
   host: Option<String>,
 
@@ -136,6 +136,13 @@ enum Command {
     /// Working directory for a new ctmux session.
     #[arg(long, short = 'c', conflicts_with = "plain")]
     cwd: Option<String>,
+    /// Local Windows shell profile. Omit to keep the default shell.
+    #[arg(
+      long,
+      conflicts_with = "resume",
+      value_name = "cmd|powershell|pwsh|wsl|mingw"
+    )]
+    shell: Option<ctl_core::windows_shell::WindowsShell>,
   },
   /// Run a command once, streaming input/output and preserving its exit status.
   Exec {
@@ -457,6 +464,49 @@ mod tests {
   }
 
   #[test]
+  fn windows_profiles_are_typed_and_cannot_override_an_explicit_command() {
+    use ctl_core::windows_shell::WindowsShell;
+
+    for (name, expected) in [
+      ("cmd", WindowsShell::Cmd),
+      ("powershell", WindowsShell::PowerShell),
+      ("pwsh", WindowsShell::Pwsh),
+      ("wsl", WindowsShell::Wsl),
+      ("mingw", WindowsShell::Mingw),
+    ] {
+      let args = Arguments::try_parse_from(["ctl", "shell", "--shell", name]).unwrap();
+      assert!(
+        matches!(args.command, Command::Shell { shell: Some(profile), .. } if profile == expected)
+      );
+      let args = Arguments::try_parse_from(["ctl", "ctmux", "new", "--shell", name]).unwrap();
+      assert!(
+        matches!(args.command, Command::Ctmux { command: CtmuxCommand::New { shell: Some(profile), .. } } if profile == expected)
+      );
+    }
+    let args =
+      Arguments::try_parse_from(["ctl", "ctmux", "split", "pane", "--shell", "pwsh"]).unwrap();
+    assert!(matches!(
+      args.command,
+      Command::Ctmux {
+        command: CtmuxCommand::Split {
+          shell: Some(WindowsShell::Pwsh),
+          ..
+        }
+      }
+    ));
+    assert!(Arguments::try_parse_from(["ctl", "shell", "--shell", "anything.exe"]).is_err());
+    assert!(
+      Arguments::try_parse_from(["ctl", "ctmux", "new", "--shell", "pwsh", "--", "echo"]).is_err()
+    );
+    assert!(
+      Arguments::try_parse_from([
+        "ctl", "ctmux", "split", "pane", "--shell", "cmd", "--", "echo"
+      ])
+      .is_err()
+    );
+  }
+
+  #[test]
   fn shell_resume_uses_the_selected_host_and_rejects_creation_flags() {
     let arguments = Arguments::try_parse_from(["ctl", "-H", "work", "shell", "--resume"]).unwrap();
     assert_eq!(arguments.host.as_deref(), Some("work"));
@@ -466,6 +516,7 @@ mod tests {
         resume: true,
         session: None,
         plain: false,
+        shell: None,
         cwd: None
       }
     ));
@@ -473,6 +524,7 @@ mod tests {
       &["--session", "work"][..],
       &["--plain"][..],
       &["--cwd", "/tmp"][..],
+      &["--shell", "pwsh"][..],
     ] {
       let mut arguments = vec!["ctl", "shell", "--resume"];
       arguments.extend_from_slice(conflicting);

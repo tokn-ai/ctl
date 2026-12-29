@@ -25,7 +25,7 @@ impl AttachmentResume {
       return false;
     }
     match (&self.target, target) {
-      (ConnectionTargetDto::Local, ConnectionTargetDto::Local) => true,
+      (left, right) if left.is_local() => left == right,
       (
         ConnectionTargetDto::Ssh {
           remote_info: Some(verified),

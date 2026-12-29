@@ -386,7 +386,11 @@ port 3000 to local port 13000 makes the service available at
   keeps the definition for later, even when the local port is occupied.
 - **Choose listener** explicitly checks TCP and UDP listeners on supported SSH
   hosts and fills in the address, port and protocol. Manual entry works without
-  a scan. Windows hosts support manual TCP rules.
+  a scan. Windows SSH hosts support manual TCP rules.
+- On **Local WSL**, enter the service address as seen from inside the default
+  distribution. Windows `ctld` opens the local port. TCP uses OpenBSD netcat
+  or Bash with `cat` inside WSL and works without a Linux ctl installation.
+  UDP and **Any (TCP/UDP)** require `ctl-agent` in the distribution.
 - Switch a saved rule on or off in the sidebar. Select it for details, retry
   or host sign-in. Stop it to edit its endpoints. **Stop and edit** takes a
   failed forward straight back to its settings after a confirmed stop.
@@ -446,7 +450,9 @@ validates the selected identity when connecting.
 Wildcard and negated `Host` patterns are not destinations and are omitted from
 suggestions. Discovery only fills the editor: the app contacts a candidate when
 **Verify and save** or an explicit connection is requested. Local is always
-present and remains the default for a new shell. The sidebar groups remembered
+present and remains the default for a new shell. Windows also provides
+**Local WSL** for the default Linux distribution. Both built-in hosts stay
+out of the saved SSH catalog. The sidebar groups remembered
 sessions under their named hosts. A failed host reports its own error while
 last-known sessions from other targets remain usable.
 
@@ -684,6 +690,17 @@ the backend may already have created a persistent shell. Errors remain inline
 for correction/retry; a successful creation is saved and opened as before.
 Post-creation save or attachment failures preserve the existing shell and use
 workspace/session recovery rather than inviting duplicate creation.
+
+On Windows, choose **Local** to select Command Prompt (the default), Windows
+PowerShell, PowerShell (`pwsh`), WSL or MinGW Bash. MinGW Bash runs in the
+terminal using MSYS2 or Git for Windows. Picking WSL here opens a Linux shell
+under Local. Choose **Local WSL** instead to keep a separate list of sessions
+where every new pane runs inside WSL. Enter a Linux directory or leave it
+blank for the Linux home directory. The Windows daemon launches these
+shells directly through `wsl.exe`. Operations such as VPN management and
+file previews require the Linux `ctl-agent` in the default distribution.
+The **Tasks** sidebar manages native local tasks. Use `ctl -H local-wsl task`
+from Windows to manage Linux tasks through `ctl-agent` and `ctl-taskd`.
 
 Workspace, connection, shortcut, and task notifications appear as cards at the
 bottom right. Use the down chevron to hide a card and keep it for review, or

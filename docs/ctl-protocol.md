@@ -245,6 +245,17 @@ masters configured to request sharing confirmation. The default remains
 explicit discovery. Both modes use the selected socket without rereading
 SSH configuration or opening a fallback connection.
 
+Starting with `ctld 1.5.22`, Windows clients can use
+`configure_wsl_port_forward` with `forward` and `enabled`, or
+`list_wsl_port_forwards` without parameters. These operations address the
+default WSL distribution and carry no SSH target. All listeners bind to Windows
+loopback. TCP connects through `wsl.exe`, while UDP uses the existing
+`ctl_forwarding 1.0.2` datagram service inside WSL. A combined rule becomes
+active only when both listeners are ready. Replies reuse
+`port_forward_configured` and `port_forwards`,
+including `last_used_at_ms`. Listing rules never starts WSL. Both peers
+require the negotiated contract before using either operation.
+
 ### Remote VPN requests
 
 `ctl-agent vpn` is a separate, narrow SSH command. It emits the stable `ctl-vpn\n`

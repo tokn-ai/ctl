@@ -1,10 +1,13 @@
+param(
+  [string]$BinaryDirectory = 'target/debug',
+  [switch]$IncludeWsl
+)
+
 $ErrorActionPreference = 'Stop'
-$ctmux = (Resolve-Path 'target/debug/ctmux.exe').Path
-$ctl = (Resolve-Path 'target/debug/ctl.exe').Path
-$ctmuxd = (Resolve-Path 'target/debug/ctmuxd.exe').Path
-$existing = @(Get-Process ctmuxd -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-$env:CTMUX_RUNTIME_DIR = Join-Path ([System.IO.Path]::GetTempPath()) ('ctmux-smoke-' + [guid]::NewGuid())
-Remove-Item Env:CTMUXD_BIN -ErrorAction SilentlyContinue
+$fixture = Join-Path (Resolve-Path 'target').ProviderPath ('windows-ctmux-' + [guid]::NewGuid())
+$ctmux = Join-Path $fixture 'ctmux.exe'
+$ctl = Join-Path $fixture 'ctl.exe'
+$fixtureDaemon = Join-Path $fixture 'ctmuxd.exe'
 
 function Invoke-Native {
   param([string]$Program, [string[]]$Arguments)
@@ -12,7 +15,14 @@ function Invoke-Native {
   # inherit unrelated output handles and keep these streams open after exit.
   $start = [Diagnostics.ProcessStartInfo]::new($Program)
   $start.UseShellExecute = $false
-  $start.WorkingDirectory = (Get-Location).ProviderPath
+  $start.WorkingDirectory = $env:SystemRoot
+  $start.Environment['CTL_DATA_DIR'] = Join-Path $fixture 'data'
+  $start.Environment['CTL_CONFIG_DIR'] = Join-Path $fixture 'config'
+  $start.Environment['CTL_HOSTS_PATH'] = Join-Path $fixture 'hosts.json'
+  $start.Environment['CTMUX_RUNTIME_DIR'] = Join-Path $fixture 'runtime'
+  $start.Environment.Remove('CTMUXD_BIN') | Out-Null
+  $start.Environment['USERPROFILE'] = $fixture
+  $start.Environment['HOME'] = $fixture
   $start.RedirectStandardInput = $true
   $start.RedirectStandardOutput = $true
   $start.RedirectStandardError = $true
@@ -31,10 +41,10 @@ function Invoke-Native {
       throw "$Program $($Arguments -join ' ') left its captured streams open after exit"
     }
     if ($process.ExitCode -ne 0) {
-      throw "$Program exited $($process.ExitCode):`n$($stdout.Result)`n$($stderr.Result)"
+      throw "$Program $($Arguments -join ' ') exited $($process.ExitCode):`n$($stdout.Result)`n$($stderr.Result)"
     }
     if ($stderr.Result.Length -gt 0) { [Console]::Error.Write($stderr.Result) }
-    if ($stdout.Result.Length -gt 0) { return $stdout.Result -split '\r?\n' }
+    if ($stdout.Result.Length -gt 0) { return $stdout.Result.TrimEnd() }
   } finally {
     if ($started -and -not $process.HasExited) {
       $process.Kill($true)
@@ -50,15 +60,53 @@ function Invoke-Ctmux {
 }
 
 try {
+  New-Item -ItemType Directory -Path $fixture | Out-Null
+  # Exercise sibling discovery while keeping daemon cleanup specific to this run.
+  foreach ($binary in @('ctmux.exe', 'ctl.exe', 'ctmuxd.exe')) {
+    Copy-Item -LiteralPath (Join-Path $BinaryDirectory $binary) -Destination $fixture
+  }
+  $hosts = Invoke-Native -Program $ctl -Arguments @('host', 'list', '--json') | ConvertFrom-Json
+  if ('local-wsl' -notin $hosts.host.host_id) { throw 'Missing built-in local-wsl host' }
   Invoke-Ctmux -Arguments @('new', '-d', '--name', 'smoke', '--', 'cmd.exe', '/D', '/Q')
-  $sessions = Invoke-Native -Program $ctl -Arguments @('ctmux', 'list')
-  if (($sessions -join "`n") -notmatch 'smoke') {
-    throw 'ctl ctmux did not find the session created by ctmux'
+  Invoke-Ctmux -Arguments @('new', '-d', '--name', 'default')
+  $profiles = @('cmd', 'powershell', 'pwsh', 'mingw')
+  if ($IncludeWsl) { $profiles += 'wsl' }
+  foreach ($profileName in $profiles) {
+    Invoke-Ctmux -Arguments @('new', '-d', '--name', $profileName, '--shell', $profileName)
+  }
+  $sessions = Invoke-Native -Program $ctl -Arguments @('ctmux', 'list', '--json') | ConvertFrom-Json
+  foreach ($name in @('smoke', 'default') + $profiles) {
+    if (-not ($sessions | Where-Object { $_.name -eq $name -and $_.status -eq 'running' })) {
+      throw "ctl ctmux did not find a running $name session"
+    }
+  }
+  if ($IncludeWsl) {
+    # A separate named pipe lets both hosts use the same session name.
+    $prefix = @('-H', 'local-wsl', 'ctmux')
+    Invoke-Native -Program $ctl -Arguments ($prefix + @('new', '-d', '--name', 'smoke'))
+    $raw = Invoke-Native -Program $ctl -Arguments ($prefix + @('list', '--json'))
+    $linux = ConvertFrom-Json -InputObject $raw -NoEnumerate
+    if ($linux.Count -ne 1 -or $linux[0].status -ne 'running' -or $linux[0].name -ne 'smoke' -or
+        $linux[0].session_id -in $sessions.session_id) {
+      throw "WSL sessions must be isolated from Windows sessions. Observed $raw"
+    }
+    Invoke-Native -Program $ctl -Arguments ($prefix + @('split', $linux[0].terminal_id, '--cwd', '/tmp',
+      '--', '/bin/sh', '-c', 'test "$PWD" = /tmp && exec /bin/sh')) | Out-Null
+    $view = Invoke-Native -Program $ctl -Arguments ($prefix + @('view', $linux[0].session_id)) | ConvertFrom-Json
+    if ($view.terminals.Count -ne 2) { throw 'The WSL split did not retain both Linux terminals' }
+    foreach ($pane in $view.terminals) {
+      Invoke-Native -Program $ctl -Arguments ($prefix + @('kill-terminal', $pane.terminal_id))
+    }
   }
   Invoke-Ctmux -Arguments @('state', 'smoke')
-  Invoke-Ctmux -Arguments @('kill', 'smoke')
+  foreach ($session in $sessions) { Invoke-Ctmux -Arguments @('kill', $session.session_id) }
 } finally {
-  Get-Process ctmuxd -ErrorAction SilentlyContinue |
-    Where-Object { $_.Id -notin $existing -and $_.Path -eq $ctmuxd } |
-    Stop-Process -Force
+  foreach ($process in @(Get-Process ctmuxd -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $fixtureDaemon })) {
+    if (-not $process.HasExited) {
+      $process.Kill($true)
+      if (-not $process.WaitForExit(5000)) { throw 'Fixture ctmuxd did not exit' }
+    }
+    $process.Dispose()
+  }
+  if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
 }

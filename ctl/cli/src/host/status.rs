@@ -26,10 +26,33 @@ pub(super) async fn display(
   json: bool,
   detailed: bool,
 ) -> Result<(), Error> {
-  let hosts: Vec<_> = if let Some(selector) = selector {
-    vec![&catalog.hosts[host_index(catalog, selector)?]]
+  // Built-ins are not saved SSH definitions. Listing them never starts WSL.
+  let builtins = if cfg!(windows) {
+    [("local", "Local"), ("local-wsl", "Local WSL")]
+      .map(|(id, name)| WorkspaceHost {
+        host_id: id.to_owned(),
+        name: name.to_owned(),
+        connection_methods: Vec::new(),
+        preferred_method_id: None,
+        remote_info: None,
+      })
+      .to_vec()
   } else {
-    catalog.hosts.iter().collect()
+    Vec::new()
+  };
+  let hosts: Vec<_> = if let Some(selector) = selector {
+    if let Some(host) = builtins.iter().find(|host| host.host_id == selector) {
+      if method.is_some() {
+        return Err(Error::Usage(
+          "Local hosts have no SSH connection methods.".into(),
+        ));
+      }
+      vec![host]
+    } else {
+      vec![&catalog.hosts[host_index(catalog, selector)?]]
+    }
+  } else {
+    builtins.iter().chain(&catalog.hosts).collect()
   };
   let devices = if hosts
     .iter()
@@ -127,25 +150,36 @@ fn print_rows(views: &[HostView<'_>]) {
     return;
   }
   let rows = views.iter().flat_map(|view| {
-    view.statuses.iter().map(|status| {
-      let method = view
-        .host
-        .connection_methods
-        .iter()
-        .find(|method| method.method_id == status.method_id)
-        .unwrap();
+    let builtin = view.host.connection_methods.is_empty().then(|| {
       [
         view.host.name.clone(),
         view.host.host_id.clone(),
-        format!(
-          "{}{}",
-          status.method_name,
-          if status.preferred { "*" } else { "" }
-        ),
-        status.state.to_owned(),
-        method.target.label().to_owned(),
+        "-".into(),
+        "built-in".into(),
+        "-".into(),
       ]
-    })
+    });
+    builtin
+      .into_iter()
+      .chain(view.statuses.iter().map(|status| {
+        let method = view
+          .host
+          .connection_methods
+          .iter()
+          .find(|method| method.method_id == status.method_id)
+          .unwrap();
+        [
+          view.host.name.clone(),
+          view.host.host_id.clone(),
+          format!(
+            "{}{}",
+            status.method_name,
+            if status.preferred { "*" } else { "" }
+          ),
+          status.state.to_owned(),
+          method.target.label().to_owned(),
+        ]
+      }))
   });
   println!(
     "{}",

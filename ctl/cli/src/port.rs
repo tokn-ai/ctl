@@ -1,8 +1,5 @@
-use ctl_client::{RemotePlatform, hosts::ConnectionTargetDto};
-use ctl_ipc::{
-  ClientMessage, LocalPortForward, PortForwardProtocol, PortForwardState, PortForwardStatus,
-  ServerMessage,
-};
+use ctl_client::{RemotePlatform, connection::ForwardTarget, hosts::ConnectionTargetDto};
+use ctl_ipc::{LocalPortForward, PortForwardProtocol, PortForwardState, PortForwardStatus};
 
 #[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
 pub enum Protocol {
@@ -69,7 +66,7 @@ pub async fn run(target: &ConnectionTargetDto, command: Command) -> Result<(), E
   {
     return Err(Error::MasterSelectionUnsupported);
   }
-  let ssh_target = target.to_ssh_target()?;
+  let route = ForwardTarget::from_host(target)?;
   match command {
     Command::Add {
       specification,
@@ -84,7 +81,7 @@ pub async fn run(target: &ConnectionTargetDto, command: Command) -> Result<(), E
       )?;
       forward.protocol = protocol.into();
       if implicit_id {
-        let statuses = list(ssh_target.clone()).await?;
+        let statuses = route.list().await?;
         if let Some(existing) = statuses
           .iter()
           .filter(|status| same_forward_destination(&status.forward, &forward))
@@ -99,19 +96,8 @@ pub async fn run(target: &ConnectionTargetDto, command: Command) -> Result<(), E
       }
       crate::target::ensure_vpn(target).await?;
       #[cfg(unix)]
-      crate::ssh_broker::ensure_master(ssh_target.clone()).await?;
-      // Windows forwards own a dedicated SSH process. The helper validates and
-      // establishes that transport without a multiplexed master or prompts.
-      let ServerMessage::PortForwardConfigured { status } =
-        crate::ssh_broker::request(ClientMessage::ConfigurePortForward {
-          target: ssh_target,
-          forward,
-          enabled: true,
-        })
-        .await?
-      else {
-        return Err(Error::UnexpectedResponse);
-      };
+      crate::ssh_broker::ensure_master(target.to_ssh_target()?).await?;
+      let status = route.configure(forward, true).await?;
       if status.state != PortForwardState::Active {
         return Err(Error::Forward(status.message.unwrap_or_else(|| {
           "Port forward is waiting for authentication.".into()
@@ -119,9 +105,10 @@ pub async fn run(target: &ConnectionTargetDto, command: Command) -> Result<(), E
       }
       print_statuses(&[status], json)?;
     }
-    Command::List { json } => print_statuses(&list(ssh_target).await?, json)?,
+    Command::List { json } => print_statuses(&route.list().await?, json)?,
     Command::Remove { id } => {
-      let status = list(ssh_target.clone())
+      let status = route
+        .list()
         .await?
         .into_iter()
         .find(|status| status.forward.forward_id == id)
@@ -130,25 +117,10 @@ pub async fn run(target: &ConnectionTargetDto, command: Command) -> Result<(), E
             "No forward {id:?} exists for this connection method."
           ))
         })?;
-      let response = crate::ssh_broker::request(ClientMessage::ConfigurePortForward {
-        target: ssh_target,
-        forward: status.forward,
-        enabled: false,
-      })
-      .await?;
-      if !matches!(response, ServerMessage::PortForwardConfigured { .. }) {
-        return Err(Error::UnexpectedResponse);
-      }
+      route.configure(status.forward, false).await?;
     }
   }
   Ok(())
-}
-
-async fn list(target: ctl_ipc::SshTarget) -> Result<Vec<PortForwardStatus>, Error> {
-  match crate::ssh_broker::request(ClientMessage::ListPortForwards { target }).await? {
-    ServerMessage::PortForwards { statuses } => Ok(statuses),
-    _ => Err(Error::UnexpectedResponse),
-  }
 }
 
 fn print_statuses(statuses: &[PortForwardStatus], json: bool) -> Result<(), Error> {
@@ -265,8 +237,6 @@ pub enum Error {
   Broker(#[from] crate::ssh_broker::Error),
   #[error(transparent)]
   Json(#[from] serde_json::Error),
-  #[error("ctld returned an unexpected port-forward response")]
-  UnexpectedResponse,
   #[error("{0}")]
   Forward(String),
   #[error(

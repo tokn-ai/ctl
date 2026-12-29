@@ -78,6 +78,10 @@ impl ConnectionTargetDto {
   pub fn to_core(&self) -> ConnectionTarget {
     match self {
       Self::Local => ConnectionTarget::local(),
+      #[cfg(windows)]
+      Self::LocalWsl { .. } => ConnectionTarget::LocalWsl {
+        task_session: false,
+      },
       Self::Ssh {
         destination,
         ssh_config_alias,
@@ -198,13 +202,15 @@ impl ConnectionTargetDto {
 
   #[must_use]
   pub fn is_local(&self) -> bool {
-    matches!(self, Self::Local)
+    !matches!(self, Self::Ssh { .. })
   }
 
   #[must_use]
   pub fn label(&self) -> &str {
     match self {
       Self::Local => "local",
+      #[cfg(windows)]
+      Self::LocalWsl { .. } => "local-wsl",
       Self::Ssh { destination, .. } => destination,
     }
   }

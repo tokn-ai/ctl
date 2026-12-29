@@ -224,9 +224,19 @@ impl SharedForwardRegistry {
 
 pub(super) async fn relay_stream(
   stream: TcpStream,
+  stdin: impl tokio::io::AsyncWrite + Unpin,
+  stdout: impl tokio::io::AsyncRead + Unpin,
+  channel_closed: impl Future<Output = ()>,
+) -> io::Result<()> {
+  relay_stream_with_eof_timeout(stream, stdin, stdout, channel_closed, None).await
+}
+
+pub(super) async fn relay_stream_with_eof_timeout(
+  stream: TcpStream,
   mut stdin: impl tokio::io::AsyncWrite + Unpin,
   mut stdout: impl tokio::io::AsyncRead + Unpin,
   channel_closed: impl Future<Output = ()>,
+  eof_timeout: Option<Duration>,
 ) -> io::Result<()> {
   let (mut reader, mut writer) = stream.into_split();
   let upload = async move {
@@ -254,6 +264,23 @@ pub(super) async fn relay_stream(
     tokio::io::copy(&mut stdout, &mut writer).await?;
     writer.shutdown().await
   };
-  tokio::try_join!(upload, download)?;
-  Ok(())
+  let Some(limit) = eof_timeout else {
+    tokio::try_join!(upload, download)?;
+    return Ok(());
+  };
+  // A transport without shutdown(SHUT_WR) cannot tell the peer to stop
+  // waiting for input. Bound the response only after the client sends EOF.
+  tokio::pin!(upload, download);
+  tokio::select! {
+    result = &mut upload => {
+      result?;
+      tokio::time::timeout(limit, download).await.map_err(|_| {
+        io::Error::new(io::ErrorKind::TimedOut, "Timed out waiting for the final TCP response")
+      })?
+    }
+    result = &mut download => {
+      result?;
+      upload.await
+    }
+  }
 }

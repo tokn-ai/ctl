@@ -210,6 +210,7 @@ fn unique_name<'a>(
   others: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> Result<(), Error> {
   if name == "local"
+    || (cfg!(windows) && name == "local-wsl")
     || others
       .into_iter()
       .any(|(id, other)| name == id || name == other)

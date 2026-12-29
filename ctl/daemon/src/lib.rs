@@ -44,6 +44,8 @@ mod vpn_service;
 #[cfg(target_os = "macos")]
 mod wake_authorization;
 mod wake_recovery;
+#[cfg(any(windows, test))]
+mod wsl_forwarding;
 
 #[cfg(test)]
 mod master_policy_tests;
@@ -107,6 +109,8 @@ struct State {
   agent_transports: agent_transport::Registry,
   #[cfg(windows)]
   native_forwards: AsyncMutex<native_forwarding::Registry>,
+  #[cfg(windows)]
+  wsl_forwards: AsyncMutex<wsl_forwarding::Registry>,
   vpn_service: Option<vpn_service::VpnService>,
   wake_recovery: Arc<wake_recovery::Registry>,
   #[cfg(target_os = "macos")]
@@ -432,6 +436,9 @@ enum RequestError {
   DisconnectFailed(String),
   #[error("OpenSSH port forwarding failed: {0}")]
   PortForwardFailed(String),
+  #[cfg(any(windows, test))]
+  #[error("WSL port forwarding failed: {0}")]
+  WslForwardFailed(String),
   #[error("remote listener discovery failed: {0}")]
   RemoteListenerFailed(String),
   #[error("remote components must be updated before TCP listeners can be discovered")]
@@ -578,6 +585,8 @@ async fn run_with_approvals(
     .shutdown(&SshForwardControl { state: &state })
     .await;
   vpn_owner.shutdown().await;
+  #[cfg(windows)]
+  state.wsl_forwards.lock().await.shutdown().await;
   #[cfg(unix)]
   state.shared_forwards.lock().await.shutdown().await;
   state.udp_forwards.lock().await.shutdown().await;
@@ -735,6 +744,33 @@ async fn handle_request(
       ClientMessage::ListPortForwards { target } => {
         list_port_forwards(stream, state, &target, protocol).await
       }
+      #[cfg(windows)]
+      ClientMessage::ConfigureWslPortForward { forward, enabled } => {
+        let mut registry = state.wsl_forwards.lock().await;
+        let status = tokio::select! {
+          biased;
+          incoming = ctl_ipc::read_frame::<_, ClientMessage>(stream) => {
+            return Err(match incoming? {
+              None => RequestError::ClientClosed,
+              Some(_) => RequestError::InvalidRequest("unexpected message during WSL forwarding configuration"),
+            });
+          },
+          result = registry.configure(forward, enabled) => result?,
+        };
+        drop(registry);
+        ctl_ipc::write_frame(stream, &ServerMessage::PortForwardConfigured { status }).await?;
+        Ok(())
+      }
+      #[cfg(windows)]
+      ClientMessage::ListWslPortForwards => {
+        let statuses = state.wsl_forwards.lock().await.list().await;
+        ctl_ipc::write_frame(stream, &ServerMessage::PortForwards { statuses }).await?;
+        Ok(())
+      }
+      #[cfg(not(windows))]
+      ClientMessage::ConfigureWslPortForward { .. } | ClientMessage::ListWslPortForwards => {
+        Err(RequestError::InvalidRequest("local-wsl requires Windows"))
+      }
       ClientMessage::ListRemoteListeners {
         target,
         protocol,
@@ -812,6 +848,15 @@ fn validate_request_contract(
   request: &ClientMessage,
   protocol: ProtocolVersion,
 ) -> Result<(), RequestError> {
+  if matches!(
+    request,
+    ClientMessage::ConfigureWslPortForward { .. } | ClientMessage::ListWslPortForwards
+  ) && protocol < ctl_ipc::CONTRACT_V1_5_22
+  {
+    return Err(RequestError::InvalidRequest(
+      "WSL port forwarding requires ctld 1.5.22",
+    ));
+  }
   if matches!(
     request,
     ClientMessage::StartVpnConnection { connection }
@@ -970,6 +1015,8 @@ fn normalize_request_target(request: &mut ClientMessage) {
     | ClientMessage::ListPortForwards { target }
     | ClientMessage::ListRemoteListeners { target, .. } => target.normalize_master_policy(),
     ClientMessage::Handshake { .. }
+    | ClientMessage::ConfigureWslPortForward { .. }
+    | ClientMessage::ListWslPortForwards
     | ClientMessage::PromptResponse { .. }
     | ClientMessage::Askpass { .. }
     | ClientMessage::VpnStatus
@@ -1712,6 +1759,8 @@ impl RequestError {
       Self::HostDisconnected => "ssh_host_disconnected",
       Self::DisconnectFailed(_) => "ssh_disconnect_failed",
       Self::PortForwardFailed(_) => "ssh_port_forward_failed",
+      #[cfg(any(windows, test))]
+      Self::WslForwardFailed(_) => "wsl_port_forward_failed",
       Self::RemoteListenerFailed(_) => "ssh_listener_discovery_failed",
       Self::RemoteAgentUpdateRequired => "ctl_agent_update_required",
     }
@@ -3262,6 +3311,18 @@ mod tests {
   #[test]
   fn forwarding_requests_require_the_selected_protocol_contract() {
     for selected in ctl_ipc::SUPPORTED_PROTOCOL_VERSIONS.iter().copied() {
+      for request in [
+        ClientMessage::ListWslPortForwards,
+        ClientMessage::ConfigureWslPortForward {
+          forward: protocol_forward(ctl_ipc::PortForwardProtocol::Tcp),
+          enabled: true,
+        },
+      ] {
+        assert_eq!(
+          validate_request_contract(&request, selected).is_ok(),
+          selected >= ctl_ipc::CONTRACT_V1_5_22,
+        );
+      }
       let passive = ClientMessage::ListRemoteListeners {
         target: target(),
         protocol: ctl_ipc::PortForwardProtocol::Tcp,

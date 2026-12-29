@@ -8,13 +8,12 @@ The root Cargo workspace includes these tools.
 - `ctl` provides local and SSH-authorized access to terminal sessions and managed tasks.
 - `ctream` discovers, streams, and controls X11 and Wayland sessions independently of `ctld`.
 
-The current MVP supports local `ctmux` sessions plus mixed local/SSH sessions
-in both the desktop app and `ctl` on macOS and other Unix platforms. Windows
-supports local ConPTY sessions through `ctmux` and `ctl ctmux`, plus background
-tasks through `ctl task`. Windows `ctl --host HOST ctmux ...` also routes through
-the system OpenSSH client. Unix hosts use the default remote command; Windows
-hosts use `--remote-platform windows` and the default cmd.exe SSH shell.
-Windows desktop support remains pending.
+The desktop app and `ctl` support local and SSH sessions. On Windows, local
+ConPTY sessions can run Command Prompt, Windows PowerShell, PowerShell, WSL or
+MinGW Bash. The built-in [Local WSL host](#windows-shells-and-local-wsl) opens
+the default Linux distribution directly. SSH uses the system OpenSSH client.
+For a Windows SSH server, use `--remote-platform windows` with its default
+cmd.exe SSH shell.
 
 ## Agent skills
 
@@ -404,7 +403,7 @@ See [apps/tui](apps/tui/README.md) for controls and shared-view behavior.
 For the Windows local CLI and daemon slice:
 
 ```sh
-cargo build -p ctl-cli -p ctlup -p ctl-agent -p ctl-taskd -p ctmux-cli -p ctmuxd
+cargo build -p ctl-cli -p ctlup -p ctl-agent -p ctl-taskd -p ctmux-cli -p ctmuxd -p ctld
 ```
 
 The `ctmux` and `ctmuxd` binaries must be installed beside one another, or
@@ -672,9 +671,10 @@ its last observed version and remote ID.
 An older agent offers **Update remote components** before identity discovery.
 Authentication uses the command-palette overlay, which also handles destructive
 close/restart confirmations and **New Shell** input.
-**New Shell** asks for a host (Local first) and an optional working directory;
-blank uses that host's home directory. Escape cancels before creation starts,
-and progress/errors stay in the overlay. If `ctl-agent` is absent, the app can
+**New Shell** asks for a host (Local first) and an optional working directory.
+Blank uses that host's home directory. On Windows, Local also offers a shell
+picker. Escape cancels before creation starts, and progress/errors stay in the
+overlay. If `ctl-agent` is absent on an SSH host, the app can
 install its bundled, checksummed remote components for that user and retry.
 Installation shows the current archive or component, a transfer progress bar,
 bytes received by the host, and recent transfer speed. Uploads have no overall
@@ -801,9 +801,10 @@ ctl host remove office
 
 `host` manages the same saved definitions as the desktop in
 `~/.tokn/ctl/hosts.json` (`CTL_HOSTS_PATH` overrides it). Select hosts and methods
-by name or stable ID. These management commands require saved hosts; to save an
-SSH config alias, use `ctl host create work my-ssh-alias --ssh-config`. `host list`
-shows saved definitions only, not unsaved SSH config or Tailscale discoveries.
+by name or stable ID. To save an SSH config alias, use
+`ctl host create work my-ssh-alias --ssh-config`. `host list` shows saved
+definitions and, on Windows, the built-in `local` and `local-wsl` hosts. These
+two hosts have no SSH methods and never need a catalog entry.
 
 `host create` opens a questionnaire when the name or destination is omitted in
 an interactive terminal. Scripts can pass `NAME DESTINATION` and connection
@@ -890,6 +891,58 @@ to revoke reconnect approvals before changing saved secrets. Removal requires an
 terminal and preserves key files, host/VPN settings, and never-save preferences.
 See [saved credentials](docs/credentials.md) for the shared store's behavior.
 
+### Windows shells and Local WSL
+
+Choose **New Shell → Local** on Windows to select Command Prompt (the
+default), Windows PowerShell, PowerShell (`pwsh`), WSL or MinGW Bash. The
+same choices work with `--shell cmd|powershell|pwsh|wsl|mingw` when creating
+sessions or splitting panes. Install `pwsh` separately if needed. MinGW Bash
+uses MSYS2 or Git for Windows. Set `MSYS2_ROOT` for a custom MSYS2 location.
+
+```powershell
+ctl shell --shell pwsh
+ctl shell --plain --shell powershell
+ctmux new -d --name tools --shell mingw
+ctmux split <terminal-id> --shell wsl
+```
+
+Selecting **WSL** under Local opens one Linux shell in a Windows session.
+Choose **Local WSL** (`-H local-wsl`) for a separate session list where new
+panes and commands run in the default WSL distribution. The Windows daemon
+owns these sessions. A blank directory on Local WSL starts in the Linux home
+directory. Use `--cwd` to supply a Linux path.
+
+```powershell
+ctl -H local-wsl shell
+ctl -H local-wsl ctmux new -d --name tools --cwd /tmp
+ctl -H local-wsl exec -- uname -s
+ctl -H local-wsl port add 8080:127.0.0.1:80 --id web
+ctl -H local-wsl port list
+ctl -H local-wsl port remove web
+```
+
+Shells, commands and local TCP forwarding work without a Linux ctl install
+or an SSH server. The example listens on Windows loopback port 8080 and
+connects to port 80 inside WSL. TCP forwarding uses OpenBSD netcat when
+available and falls back to Bash with `cat`. For services that wait for
+end-of-input before replying, install OpenBSD netcat in the distribution.
+
+UDP and combined TCP/UDP forwards use the Linux `ctl-agent` to preserve
+datagram boundaries. Tasks, VPN management and file previews also need
+`ctl-agent` in the default distribution. Install
+`ctl-taskd` for tasks, `ctmuxd` for interactive tasks and `ctld` for VPNs.
+The Windows client looks for `ctl-agent` in the Linux user's `~/.tokn/ctl/bin`,
+`~/.tokn/ctl/current`, then on the distribution's `PATH`.
+
+```powershell
+ctl -H local-wsl port add 5353:127.0.0.1:53 --protocol any --id dns
+ctl -H local-wsl port remove dns
+ctl -H local-wsl task list
+ctl -H local-wsl vpn list
+```
+
+Use `--destination local-wsl` to select an SSH alias of the same name.
+
 ### Shells, commands, and file copies
 
 The native shell command creates a new persistent ctmux session by default.
@@ -909,7 +962,8 @@ ctl --destination user@mymachine.example.com exec -- uname -a
 ctl --destination my-ssh-alias shell --resume
 ```
 
-Use `-H`/`--host` only for a saved ctl host name or ID. Place `--destination`
+Use `-H`/`--host` for a saved ctl host name or ID, or a Windows built-in
+host. Place `--destination`
 before the subcommand; it accepts an IPv4/IPv6 address, DNS name, or SSH-config
 alias, with an optional `user@`
 prefix. It uses OpenSSH configuration and bypasses the saved host catalog even
@@ -925,7 +979,7 @@ detaches. The banner stays outside scrollback.
 
 Use `--resume` to choose a running session without creating another one. It
 opens the session manager before attaching; an empty host creates one new shell.
-For `ctl shell`, the option is exclusive with `--session`, `--plain`, and `--cwd`.
+For `ctl shell`, it excludes `--session`, `--plain`, `--shell` and `--cwd`.
 Standalone `ctmux --resume` and `ctl ctmux --resume` open the same manager;
 they cannot be combined with another ctmux subcommand.
 Inside a shell, Ctrl+B s/w or `:list-sessions` opens the same manager. Enter
@@ -1031,7 +1085,7 @@ managing a forward created on a nonpreferred route. The desktop Ports refresh
 also discovers these runtime forwards and can stop them without making them
 persistent workspace entries.
 
-Windows clients use the same commands through ctld-owned local listeners. Each
+For SSH hosts, Windows clients use the same commands through ctld-owned local listeners. Each
 forward has a native SSH health connection, and each accepted TCP connection gets
 its own `ssh -W` stream. Authentication uses preconfigured system OpenSSH keys or
 agent access without prompts. SSH aliases, endpoint overrides and proxy routes

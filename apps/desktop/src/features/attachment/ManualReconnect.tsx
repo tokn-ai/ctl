@@ -59,7 +59,7 @@ export class ManualReconnectCoordinator {
 
   request: ManualReconnectRequest = async (target, signal, force = false) => {
     if (signal.aborted) return false;
-    if (target.kind === "local") return true;
+    if (target.kind !== "ssh") return true;
     if (!force) {
       let status: SshConnectionStatus | null;
       try {

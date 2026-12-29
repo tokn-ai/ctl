@@ -41,7 +41,7 @@ interface MachineProps extends Actions, Pick<Props, "on_local_status"> {
 
 // Keep observations scoped to the chosen route and verified account across edits.
 function routeKey(target: ConnectionTarget): string {
-  if (target.kind === "local") return "local";
+  if (target.kind !== "ssh") return targetKey(target);
   const { remote_info, host_name: _, ...route } = target;
   return JSON.stringify([route, remote_info?.remote_id]);
 }
@@ -230,7 +230,7 @@ export function RuntimeMachines({ visible, targets, rows, refresh_revision, serv
   const machines = new Map<string, { group: ComponentHostGroup; target?: ConnectionTarget }>();
   for (const target of [LOCAL_TARGET, ...targets]) {
     const key = targetKey(target);
-    if (machines.has(key) || (target.kind === "ssh" && !target.host_id)) continue;
+    if (target.kind === "local_wsl" || machines.has(key) || (target.kind === "ssh" && !target.host_id)) continue;
     const local = target.kind === "local";
     const group = groups.find((item) => local ? item.key === "local" : item.host_id === target.host_id);
     const label = local ? t("about.this_computer") : target.host_name ?? group?.label ?? targetLabel(target, locale);

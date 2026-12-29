@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { configurePortForward, listPortForwards } from "../../lib/tauri";
 import { errorMessage, localizedErrorText } from "../../lib/errors";
 import { LocalizedError, message, type DisplayText } from "../i18n/messages";
+import { targetLabel } from "../targets/targets";
 import { sameSshEndpoint } from "../workspace/remoteRecovery";
 import { startupRoute, type StartupRoutes } from "../workspace/startupRoutes";
 import { useNotificationEnvironment } from "../notifications/NotificationContext";
@@ -9,7 +10,7 @@ import { PortUsage, sameForward } from "./portUsage";
 import type {
   ConnectionTarget,
   PortForwardStatus,
-  SshConnectionTarget,
+  PortForwardTarget,
   WorkspacePortForward,
 } from "../../lib/types";
 
@@ -19,7 +20,7 @@ type UpdateForwards = (
 
 interface HostOperation {
   generation: number;
-  target: SshConnectionTarget;
+  target: PortForwardTarget;
   pending: Promise<void>;
   checking?: number;
 }
@@ -31,7 +32,7 @@ export interface PortForwardFeedbackOptions {
 export type PortForwardObservation = Omit<PortForwardStatus, "message"> & { message: DisplayText | null };
 
 interface HostSnapshot {
-  target: SshConnectionTarget;
+  target: PortForwardTarget;
   checked: boolean;
   error?: DisplayText;
   statuses: ReadonlyMap<string, PortForwardObservation>;
@@ -53,23 +54,24 @@ export interface PortForwardingController {
   refreshing: boolean;
   lastRefreshedAt: number | null;
   lastUsedAt(forward: WorkspacePortForward): number | undefined;
-  selectedTarget(target: SshConnectionTarget): SshConnectionTarget;
+  selectedTarget(target: PortForwardTarget): PortForwardTarget;
   refreshAll(): Promise<void>;
-  refreshHost(target: SshConnectionTarget): Promise<void>;
-  selectTarget(target: SshConnectionTarget): Promise<void>;
-  refreshTarget(target: SshConnectionTarget): Promise<void>;
+  refreshHost(target: PortForwardTarget): Promise<void>;
+  selectTarget(target: PortForwardTarget): Promise<void>;
+  refreshTarget(target: PortForwardTarget): Promise<void>;
   restoreAll(): Promise<void>;
   pauseHost(host_id: string): Promise<void>;
   resumeHost(host_id: string): void;
   setEnabled(
-    target: SshConnectionTarget,
+    target: PortForwardTarget,
     forward: WorkspacePortForward,
     enabled: boolean,
     options?: PortForwardFeedbackOptions,
   ): Promise<void>;
 }
 
-function sameRoute(left: SshConnectionTarget, right: SshConnectionTarget) {
+function sameRoute(left: PortForwardTarget, right: PortForwardTarget) {
+  if (left.kind !== "ssh" || right.kind !== "ssh") return left.kind === right.kind;
   return sameSshEndpoint(left, right) && left.unavailable === right.unavailable &&
     left.tailscale_node_id === right.tailscale_node_id &&
     left.remote_info?.remote_id === right.remote_info?.remote_id;
@@ -96,13 +98,13 @@ export function usePortForwarding(
   const snapshotsRef = useRef(snapshots);
   const pendingRef = useRef(pending);
   const forwardsRef = useRef(forwards);
-  const pendingRestore = useRef<Map<string, SshConnectionTarget> | null>(null);
+  const pendingRestore = useRef<Map<string, PortForwardTarget> | null>(null);
   const operationsRef = useRef(new Map<string, HostOperation>());
   const pausedHostsRef = useRef(new Set<string>());
   const refreshCountRef = useRef(0);
   const refreshGenerationRef = useRef(0);
-  const runtimeTargetsRef = useRef(new Map<string, SshConnectionTarget>());
-  const runtimeTargets = new Map(targets.flatMap((target) => target.kind === "ssh"
+  const runtimeTargetsRef = useRef(new Map<string, PortForwardTarget>());
+  const runtimeTargets = new Map(targets.flatMap((target) => target.kind !== "local"
     ? [[target.host_id!, target] as const]
     : []));
   for (const [hostId, operation] of operationsRef.current) {
@@ -133,7 +135,7 @@ export function usePortForwarding(
   }, []);
 
   // Passive checks and stale dialogs follow the last explicitly selected SSH method.
-  const selectedTarget = useCallback((target: SshConnectionTarget) => {
+  const selectedTarget = useCallback((target: PortForwardTarget) => {
     const current = runtimeTargetsRef.current.get(target.host_id!);
     if (!current) throw new LocalizedError("ports.host_missing");
     return operationsRef.current.get(target.host_id!)?.target ?? current;
@@ -159,7 +161,7 @@ export function usePortForwarding(
 
   // Serialize listener ownership changes and invalidate a batch between awaited calls.
   const runHostOperation = useCallback((
-    target: SshConnectionTarget,
+    target: PortForwardTarget,
     run: (isCurrent: () => boolean) => Promise<void>,
     check?: CheckMode,
   ) => {
@@ -205,11 +207,11 @@ export function usePortForwarding(
     if (pausedHostsRef.current.delete(host_id)) publish(host_id);
   }, [publish]);
 
-  const checkTarget = useCallback((target: SshConnectionTarget, mode: CheckMode) => {
+  const checkTarget = useCallback((target: PortForwardTarget, mode: CheckMode) => {
     const hostId = target.host_id!;
     if (pausedHostsRef.current.has(hostId)) return Promise.resolve();
     return runHostOperation(target, async (isCurrent) => {
-      const host = target.host_name ?? target.destination;
+      const host = targetLabel(target);
       const reportRestoreFailure = (feedback: DisplayText) => {
         if (mode === "restore" && currentForwards().some((forward) => forward.host_id === hostId && forward.enabled)) {
           notifications?.notify(`port:restore:${hostId}`, {
@@ -221,7 +223,7 @@ export function usePortForwarding(
       const statuses = new Map<string, PortForwardObservation>();
       const runtimeIds = new Set<string>();
       try {
-        if (target.unavailable) throw new Error(target.unavailable);
+        if (target.kind === "ssh" && target.unavailable) throw new Error(target.unavailable);
         if (mode !== "observe") {
           for (const forward of currentForwards()) {
             if (forward.host_id !== hostId || !forward.enabled) continue;
@@ -274,7 +276,7 @@ export function usePortForwarding(
     }, mode);
   }, [currentForwards, notifications, publish, runHostOperation, usage]);
 
-  const checkBatch = useCallback(async (mode: CheckMode, batch: readonly SshConnectionTarget[]) => {
+  const checkBatch = useCallback(async (mode: CheckMode, batch: readonly PortForwardTarget[]) => {
     const generation = ++refreshGenerationRef.current;
     refreshCountRef.current += 1;
     setRefreshing(true);
@@ -293,17 +295,17 @@ export function usePortForwarding(
 
   const refreshAll = useCallback(() => checkBatch("observe", availableTargets()), [availableTargets, checkBatch]);
   const restoreAll = useCallback(() => checkBatch("restore", availableTargets()), [availableTargets, checkBatch]);
-  const refreshHost = useCallback((target: SshConnectionTarget) => {
+  const refreshHost = useCallback((target: PortForwardTarget) => {
     const id = target.host_id!;
     if (!runtimeTargetsRef.current.has(id) || pendingRestore.current?.has(id)) return Promise.resolve();
     return checkBatch("observe", [selectedTarget(target)]);
   }, [checkBatch, selectedTarget]);
-  const selectTarget = useCallback((target: SshConnectionTarget) => checkBatch("observe", [target]), [checkBatch]);
-  const refreshTarget = useCallback((target: SshConnectionTarget) => checkBatch("reconnect", [target]), [checkBatch]);
+  const selectTarget = useCallback((target: PortForwardTarget) => checkBatch("observe", [target]), [checkBatch]);
+  const refreshTarget = useCallback((target: PortForwardTarget) => checkBatch("reconnect", [target]), [checkBatch]);
 
   const setEnabled = useCallback(
     async (
-      target: SshConnectionTarget,
+      target: PortForwardTarget,
       forward: WorkspacePortForward,
       enabled: boolean,
       { feedback = "notification" }: PortForwardFeedbackOptions = {},
@@ -395,7 +397,7 @@ export function usePortForwarding(
     if (!ready || pendingRestore.current?.size === 0) return;
     const saved = new Set(forwards.map((forward) => forward.host_id));
     pendingRestore.current ??= new Map([...runtimeTargetsRef.current].filter(([id]) => saved.has(id)));
-    const batch: SshConnectionTarget[] = [];
+    const batch: PortForwardTarget[] = [];
     for (const [id, original] of pendingRestore.current) {
       const target = runtimeTargetsRef.current.get(id);
       if (target && saved.has(id) && !pausedHostsRef.current.has(id)) {

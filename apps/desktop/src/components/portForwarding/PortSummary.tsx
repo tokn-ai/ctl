@@ -12,16 +12,16 @@ export function PortSummary({ row, now_ms, selected, onClick }: {
   onClick(): void;
 }) {
   const { t } = useLocale();
-  const { forward, state } = row;
+  const { forward, state, remote: listener } = row;
   const remote = endpoint(forward.remote_host, forward.remote_port);
   const local = endpoint(forward.bind_address, forward.local_port);
   const samePort = forward.local_port === forward.remote_port && ["localhost", "127.0.0.1", "::1"].includes(forward.remote_host);
-  const listenerWarning = state === "active" && (row.remote.state === "not_listed" || row.remote.state === "partial");
+  const listenerWarning = state === "active" && (listener?.state === "not_listed" || listener?.state === "partial");
   return <button className="port-summary" type="button" onClick={onClick}
     aria-current={selected} title={t("ports.manage_forward", { name: forward.name })}>
     <span className="port-summary-line" data-listener-warning={listenerWarning || undefined}>
       <strong title={forward.name}>{forward.name}</strong>
-      {listenerWarning ? <RemoteListener remote={row.remote} />
+      {listenerWarning ? <RemoteListener remote={listener} />
         : <span className={`port-state ${state}`}>{t(`ports.${state}`)}</span>}
     </span>
     <span className="port-summary-line port-route" title={`${local} → ${remote}`}>

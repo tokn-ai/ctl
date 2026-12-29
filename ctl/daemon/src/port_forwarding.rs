@@ -3,6 +3,9 @@
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(super) use tests::assert_socket_released;
+
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io;
@@ -65,16 +68,16 @@ pub(super) enum ListenerChange {
 
 use ListenerChange::{Start, Stop};
 
-struct OwnedForward {
+struct OwnedForward<T> {
   usage: ForwardUsage,
-  target: SshTarget,
+  target: T,
   status: PortForwardStatus,
   // Status polls may report an unavailable master without proving that its
   // listener stopped. Keep cancellation responsibility independently.
   listener_present: bool,
 }
 
-impl OwnedForward {
+impl<T> OwnedForward<T> {
   fn snapshot(&self) -> PortForwardStatus {
     PortForwardStatus {
       last_used_at_ms: self.usage.last_used_at_ms(),
@@ -85,19 +88,27 @@ impl OwnedForward {
 
 /// Callers hold `State::forwards` throughout each operation, including listener
 /// teardown. Master activation cannot replay a stale list after a move/disable.
-#[derive(Default)]
-pub(super) struct ForwardRegistry {
-  records: HashMap<String, OwnedForward>,
-  paused: HashSet<SshTarget>,
+pub(super) struct ForwardRegistry<T = SshTarget> {
+  records: HashMap<String, OwnedForward<T>>,
+  paused: HashSet<T>,
 }
 
-pub(super) trait ForwardControl: Sync {
-  fn is_ready(&self, target: &SshTarget) -> impl Future<Output = bool> + Send;
+impl<T> Default for ForwardRegistry<T> {
+  fn default() -> Self {
+    Self {
+      records: HashMap::new(),
+      paused: HashSet::new(),
+    }
+  }
+}
+
+pub(super) trait ForwardControl<T = SshTarget>: Sync {
+  fn is_ready(&self, target: &T) -> impl Future<Output = bool> + Send;
 
   /// Observe an owned listener without authenticating or creating a replacement.
   fn check(
     &self,
-    _target: &SshTarget,
+    _target: &T,
     _forward: &LocalPortForward,
   ) -> impl Future<Output = Result<(), RequestError>> + Send {
     std::future::ready(Ok(()))
@@ -105,7 +116,7 @@ pub(super) trait ForwardControl: Sync {
 
   fn change(
     &self,
-    target: &SshTarget,
+    target: &T,
     forward: &LocalPortForward,
     change: ListenerChange,
   ) -> impl Future<Output = Result<(), RequestError>> + Send;
@@ -263,10 +274,10 @@ impl SshForwardControl<'_> {
   }
 }
 
-impl ForwardRegistry {
+impl<T: Eq + std::hash::Hash> ForwardRegistry<T> {
   /// Cancel exact listeners before forgetting their ownership. Shared SSH
   /// masters and unrelated forwarding definitions remain outside our scope.
-  pub(super) async fn shutdown(&mut self, control: &impl ForwardControl) -> bool {
+  pub(super) async fn shutdown(&mut self, control: &impl ForwardControl<T>) -> bool {
     let mut complete = true;
     for record in self.records.values_mut() {
       if record.listener_present {
@@ -286,8 +297,8 @@ impl ForwardRegistry {
 
   pub(super) async fn configure(
     &mut self,
-    control: &impl ForwardControl,
-    target: SshTarget,
+    control: &impl ForwardControl<T>,
+    target: T,
     forward: LocalPortForward,
     enabled: bool,
   ) -> Result<PortForwardStatus, RequestError> {
@@ -353,8 +364,8 @@ impl ForwardRegistry {
 
   pub(super) async fn list(
     &mut self,
-    control: &impl ForwardControl,
-    target: &SshTarget,
+    control: &impl ForwardControl<T>,
+    target: &T,
   ) -> Vec<PortForwardStatus> {
     let ready = !self.paused.contains(target) && control.is_ready(target).await;
     let mut statuses = Vec::new();
@@ -376,7 +387,9 @@ impl ForwardRegistry {
     statuses.sort_by(|left, right| left.forward.forward_id.cmp(&right.forward.forward_id));
     statuses
   }
+}
 
+impl ForwardRegistry {
   pub(super) async fn activate(&mut self, control: &impl ForwardControl, target: &SshTarget) {
     if self.paused.contains(target) {
       return;

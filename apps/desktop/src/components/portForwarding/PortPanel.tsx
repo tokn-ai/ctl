@@ -47,7 +47,7 @@ export function PortPanel({ model, initial, onConnect, onClose }: Props) {
   useEffect(() => {
     if (!selected && mode !== "new") setSelection({ host_id, mode: "new" });
   }, [host_id, mode, selected]);
-  const error = controller.hostErrors.get(host_id) ?? target?.unavailable;
+  const error = controller.hostErrors.get(host_id) ?? (target?.kind === "ssh" ? target.unavailable : undefined);
   const saving = [...model.pending.values()].some((action) => action === "save" || action === "delete");
   const inspector = useRef<HTMLDivElement>(null);
 
@@ -75,7 +75,7 @@ export function PortPanel({ model, initial, onConnect, onClose }: Props) {
     <header className="port-panel-header">
       <Icon name="ports" size={18} />
       <strong>{t("ports.title")}</strong>
-      <select aria-label={t("ports.ssh_host")} value={host_id} disabled={saving}
+      <select aria-label={t(model.targets.some((host) => host.kind === "local_wsl") ? "ports.host" : "ports.ssh_host")} value={host_id} disabled={saving}
         onChange={(event) => setSelection({ host_id: event.target.value, mode: creating ? "new" : undefined })}>
         {!target && <option value={host_id}>{t("ports.host_missing")}</option>}
         {model.targets.map((item) => <option key={item.host_id} value={item.host_id}>{targetLabel(item, locale)}</option>)}
@@ -103,7 +103,7 @@ export function PortPanel({ model, initial, onConnect, onClose }: Props) {
           <PortForwardEditor target={target} forward={editing ? selected.forward : undefined}
             draft={selection.draft} paused={controller.pausedHosts.has(host_id)} onCancel={cancel}
             onDiscover={() => model.verify(target)}
-            onUpdateAgent={(draft) => onConnect(target, { ...selection, draft }, true)}
+            onUpdateAgent={(draft) => target.kind === "ssh" && onConnect(target, { ...selection, draft }, true)}
             onSave={async (forward, start) => {
               await model.save(target, editing ? selected.forward : undefined, forward, start);
               setSelection({ host_id, forward_id: forward.forward_id });
@@ -115,7 +115,7 @@ export function PortPanel({ model, initial, onConnect, onClose }: Props) {
             setSelection((current) => current === selection
               ? { host_id, forward_id: selected.forward.forward_id, mode: "edit" } : current);
           }}
-          onConnect={() => onConnect(target, { host_id, forward_id: selected.forward.forward_id }, false)}
+          onConnect={() => target.kind === "ssh" && onConnect(target, { host_id, forward_id: selected.forward.forward_id }, false)}
           onDelete={async () => {
             await model.remove(target, selected.forward);
             setSelection({ host_id });
@@ -140,7 +140,8 @@ function PortDetails({ row, onChange, onEdit, onConnect, onDelete }: {
   const connect = !external && !row.unavailable && (row.paused || state === "waiting_ssh");
   const secondaryStop = canStop && (retry || connect);
   const diagnostic = error ?? failure ?? row.detail;
-  const explanation = external ? "ports.temporary" : forward.enabled ? "ports.restore_on" : "ports.restore_off";
+  const explanation = external ? "ports.temporary" : !forward.enabled ? "ports.restore_off"
+    : row.remote ? "ports.restore_on" : "ports.restore_wsl";
   return <div className="port-details" onKeyDown={(event) => {
     if (event.key === "Escape" && confirm) {
       event.preventDefault();

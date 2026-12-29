@@ -5,7 +5,7 @@ import { endpoint } from "../../features/portForwarding/portRows";
 import { portForwardProtocolLabel } from "../../features/portForwarding/protocol";
 import { errorCode, localizedErrorText } from "../../lib/errors";
 import { checkLocalPort, listRemoteListeners } from "../../lib/tauri";
-import type { PortForwardProtocol, SshConnectionTarget, TcpListener, WorkspacePortForward } from "../../lib/types";
+import type { PortForwardProtocol, PortForwardTarget, TcpListener, WorkspacePortForward } from "../../lib/types";
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { Icon } from "../ui/Icon";
 import "./portEditor.css";
@@ -21,13 +21,13 @@ export interface PortDraft {
 
 interface Props {
   draft?: PortDraft;
-  target: SshConnectionTarget;
+  target: PortForwardTarget;
   forward?: WorkspacePortForward;
   paused?: boolean;
   onSave(forward: WorkspacePortForward, start: boolean): Promise<void>;
   onCancel?(): void;
   onUpdateAgent(draft: PortDraft): void;
-  onDiscover(): Promise<SshConnectionTarget>;
+  onDiscover(): Promise<PortForwardTarget>;
 }
 
 type Discovery =
@@ -64,7 +64,7 @@ function ListenerPicker({ onDiscover, onUpdateAgent, onChoose }: Pick<Props, "on
     setScan({ state: "scanning" });
     try {
       const verified = await onDiscover();
-      if (generation.current !== current) return;
+      if (generation.current !== current || verified.kind !== "ssh") return;
       const { listeners, warnings } = await listRemoteListeners(verified);
       if (generation.current !== current) return;
       const sorted = [...listeners].sort((a, b) => a.port - b.port || a.bind_address.localeCompare(b.bind_address)
@@ -159,13 +159,13 @@ function useBinding(port: number | null, protocol: PortForwardProtocol) {
 
 export function PortForwardEditor({ target, forward, draft, paused, onSave, onCancel, onUpdateAgent, onDiscover }: Props) {
   const { t, formatText } = useLocale();
-  const windows = target.remote_platform === "windows";
-  const offline = !!target.unavailable || paused;
-  const canDiscover = !offline && !windows && !/^Win/i.test(navigator.platform);
+  const tcpOnly = target.kind === "ssh" && target.remote_platform === "windows";
+  const offline = (target.kind === "ssh" && !!target.unavailable) || paused;
+  const canDiscover = target.kind === "ssh" && !offline && !tcpOnly && !/^Win/i.test(navigator.platform);
   const [forward_id] = useState(() => draft?.forward_id ?? forward?.forward_id ?? crypto.randomUUID());
   const [remote_port, setRemotePort] = useState(draft?.remote_port ?? (forward ? String(forward.remote_port) : ""));
   const [remote_host, setRemoteHost] = useState(draft?.remote_host ?? forward?.remote_host ?? "127.0.0.1");
-  const [protocol, setProtocol] = useState<PortForwardProtocol>(windows ? "tcp" : draft?.protocol ?? forward?.protocol ?? "tcp");
+  const [protocol, setProtocol] = useState<PortForwardProtocol>(tcpOnly ? "tcp" : draft?.protocol ?? forward?.protocol ?? "tcp");
   const [local_port, setLocalPort] = useState(draft?.local_port ?? (forward ? String(forward.local_port) : ""));
   const [name, setName] = useState(draft?.name ?? forward?.name ?? "");
   const [error, setError] = useState<{ field?: string; detail: DisplayText } | null>(null);
@@ -249,15 +249,18 @@ export function PortForwardEditor({ target, forward, draft, paused, onSave, onCa
             value={remote_host} onChange={(event) => setRemoteHost(event.target.value)} />
         </label>
         <label>{t("ports.protocol")}
-          <select disabled={windows} value={protocol} onChange={(event) => setProtocol(event.target.value as PortForwardProtocol)}>
+          <select disabled={tcpOnly} value={protocol} onChange={(event) => setProtocol(event.target.value as PortForwardProtocol)}>
             <option value="tcp">TCP</option>
-            {!windows && <>
+            {!tcpOnly && <>
               <option value="udp">UDP</option>
               <option value="any">{t("ports.any_protocol")}</option>
             </>}
           </select>
         </label>
       </div>
+      {target.kind === "local_wsl" && protocol !== "tcp" && (
+        <InlineFeedback severity="info">{t("ports.wsl_udp_agent")}</InlineFeedback>
+      )}
       <div className="port-editor-section">
         <strong>{t("ports.this_computer")}</strong>
         <span role="status" className="port-editor-binding" data-state={binding}>

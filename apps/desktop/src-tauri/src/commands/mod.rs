@@ -198,16 +198,26 @@ async fn inspect_session_shell_state(
 #[tauri::command]
 pub async fn create_session(request: CreateSessionRequestDto) -> CommandResult<SessionDto> {
   let terminal_size = request.terminal_size.into_proto()?;
-  let working_directory = match (request.working_directory, request.target.is_local()) {
-    (Some(directory), _) => Some(directory),
-    (None, true) => Some(local_transport::default_working_directory()?),
-    (None, false) => None,
-  };
+  let native = matches!(request.target, ConnectionTargetDto::Local);
+  let wsl = request.target.is_wsl();
+  let (command, working_directory) = tauri::async_runtime::spawn_blocking(move || {
+    use ctl_core::windows_shell::WindowsShell;
+    let mut directory = request.working_directory;
+    if directory.is_none() && native && request.shell != Some(WindowsShell::Wsl) {
+      directory = Some(local_transport::default_working_directory()?);
+    }
+    let command =
+      WindowsShell::local_command(request.shell, cfg!(windows) && native, wsl, &mut directory)
+        .map_err(|message| CommandErrorDto::new("invalid_shell", message))?;
+    Ok::<_, CommandErrorDto>((command, directory))
+  })
+  .await
+  .map_err(CommandErrorDto::backend)??;
   let stream = transport::connect(&request.target).await?;
   let session = SessionClient::new(stream, client_identity())
     .create(CreateSessionRequest {
       name: None,
-      command: Vec::new(),
+      command,
       cwd: working_directory,
       terminal_size,
     })
@@ -423,8 +433,10 @@ async fn open_reserved_attachment(
           host_key: request
             .cache_host_key
             .unwrap_or_else(|| match &request.target {
-              ConnectionTargetDto::Local => "local".into(),
               ConnectionTargetDto::Ssh { destination, .. } => format!("ssh:{destination}"),
+              ConnectionTargetDto::Local => "local".into(),
+              #[cfg(windows)]
+              ConnectionTargetDto::LocalWsl { .. } => "host:local-wsl".into(),
             }),
           session_id: attached.session.session_id.clone(),
           terminal_id: attached.session.terminal_id.clone(),
@@ -727,6 +739,38 @@ mod tests {
   use crate::dto::{ConnectionTargetDto, TerminalSizeDto};
 
   #[tokio::test]
+  async fn shell_profiles_are_optional_typed_and_rejected_before_contacting_ssh() {
+    use ctl_core::windows_shell::WindowsShell;
+    let mut input = serde_json::json!({
+      "target": {"kind": "ssh", "destination": "test.invalid"},
+      "terminal_size": {"columns": 80, "rows": 24},
+    });
+    let decode = |value| serde_json::from_value::<CreateSessionRequestDto>(value);
+    assert_eq!(decode(input.clone()).unwrap().shell, None);
+    input["shell"] = "powershell".into();
+    let request = decode(input.clone()).unwrap();
+    assert_eq!(request.shell, Some(WindowsShell::PowerShell));
+    assert_eq!(
+      create_session(request).await.unwrap_err().code,
+      "invalid_shell"
+    );
+    input["shell"] = "powershell.exe -Command custom".into();
+    assert!(decode(input.clone()).is_err());
+    input["target"] = serde_json::json!({"kind":"local_wsl", "host_id":"local-wsl"});
+    input["shell"] = "cmd".into();
+    #[cfg(windows)]
+    assert_eq!(
+      create_session(decode(input).unwrap())
+        .await
+        .unwrap_err()
+        .code,
+      "invalid_shell"
+    );
+    #[cfg(not(windows))]
+    assert!(decode(input).is_err());
+  }
+
+  #[tokio::test]
   async fn rename_session_rejects_an_empty_id_before_connecting() {
     let result = rename_session(RenameSessionRequestDto {
       target: ConnectionTargetDto::Local,
@@ -830,6 +874,7 @@ mod tests {
       gateways: Box::default(),
     };
     let created = create_session(CreateSessionRequestDto {
+      shell: None,
       target: target.clone(),
       working_directory: None,
       terminal_size: TerminalSizeDto {

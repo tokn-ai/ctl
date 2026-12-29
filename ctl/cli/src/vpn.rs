@@ -77,17 +77,19 @@ fn runtime_client(
   target: &ConnectionTargetDto,
   _start_routes: bool,
 ) -> std::future::Ready<Result<RuntimeClient, Error>> {
-  std::future::ready(if target.is_local() {
-    Ok(RuntimeClient::Local(ctl_ipc::vpn::Client::default()))
-  } else {
-    Err(Error::RemoteVpnUnsupported)
+  std::future::ready(match target {
+    ConnectionTargetDto::Local => Ok(RuntimeClient::Local(ctl_ipc::vpn::Client::default())),
+    #[cfg(windows)]
+    ConnectionTargetDto::LocalWsl { .. } => Ok(RuntimeClient::Remote(
+      ctl_ipc::remote_vpn::Client::local_wsl(None),
+    )),
+    ConnectionTargetDto::Ssh { .. } => Err(Error::RemoteVpnUnsupported),
   })
 }
 
 async fn stop(client: &RuntimeClient) -> Result<ctl_ipc::VpnStatus, Error> {
   match client {
     RuntimeClient::Local(client) => Ok(client.stop().await?),
-    #[cfg(unix)]
     RuntimeClient::Remote(_) => {
       let snapshot = client.list().await?;
       let mut connections = snapshot.connections.iter().filter(|status| {
@@ -381,13 +383,17 @@ async fn list(json: bool, client: &RuntimeClient) -> Result<(), Error> {
   };
   // Keep either source visible when the other cannot be observed. This query
   // never starts ctld or acquires an interest in a shared container.
-  let runtime = client
-    .list()
-    .await
-    .unwrap_or_else(|error| ctl_ipc::VpnSnapshot {
+  let runtime = match client.list().await {
+    Ok(runtime) => runtime,
+    #[cfg(windows)]
+    Err(error @ vpn_runtime::Error::Remote(ctl_ipc::remote_vpn::Error::WslAgentRequired)) => {
+      return Err(error.into());
+    }
+    Err(error) => ctl_ipc::VpnSnapshot {
       discovery_warnings: vec![format!("Could not inspect VPN runtime status: {error}")],
       ..ctl_ipc::VpnSnapshot::default()
-    });
+    },
+  };
   let snapshot = InventorySnapshot {
     entries: inventory::entries(document.as_ref(), &runtime),
     runtime,
@@ -571,7 +577,6 @@ fn display_value(value: Option<&str>) -> String {
 pub enum Error {
   #[error("VPN profile creation and removal are local operations; omit --host and --destination.")]
   LocalProfilesOnly,
-  #[cfg(unix)]
   #[error("Multiple remote VPN connections are active; specify a VPN name or ID to stop one.")]
   AmbiguousStop,
   #[cfg(not(unix))]

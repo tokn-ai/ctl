@@ -78,7 +78,7 @@ export function expandSshRoute(
         append(resolveVpnRouteStep(step));
       } else if (isHostRouteStep(step)) {
         const host = host_by_id.get(step.host_id);
-        if (!host || host.host_id === "local") throw new LocalizedError("workspace.route_host_missing");
+        if (!host || !host.connection_methods.length) throw new LocalizedError("workspace.route_host_missing");
         if (active_hosts.has(host.host_id)) throw new LocalizedError("workspace.route_cycle", { host: host.name });
         if (depth >= 8) throw new LocalizedError("workspace.route_too_long");
         const method = host.source === "unavailable" ? host.connection_methods[0]

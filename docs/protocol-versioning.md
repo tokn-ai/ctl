@@ -1213,3 +1213,13 @@ contracts and internal builds match v0.1.5. The desktop workspace moves from
 schema 8 to 10. The updater retains installation layout 7 and inventory
 schema 2. Release preparation adds no further protocol changes.
 See the [v0.2.0 protocol map](releases/v0.2.0.md#protocol-contracts).
+
+## Windows local WSL forwarding
+
+The `ctld` contract advances from `1.4.21` (build 21) to `1.5.22` (build 22).
+It adds `configure_wsl_port_forward` and `list_wsl_port_forwards` for Windows
+loopback TCP and UDP listeners targeting the default WSL distribution. Both operations
+require the new negotiated contract and reuse the existing forward status
+replies. All earlier contracts remain available. Shell selection uses the
+existing `ctmux` command arguments. Optional WSL services use the existing
+Linux agent contracts. No other named protocol or product version changes.

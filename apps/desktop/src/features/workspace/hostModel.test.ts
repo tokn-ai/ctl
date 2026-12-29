@@ -1,11 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   RemoteIdentity,
   LegacyWorkspaceDocument,
   WorkspaceHost,
   WorkspaceSshGateway,
 } from "../../lib/types";
-import { sessionKey, targetKey, targetLabel } from "../targets/targets";
+import { LOCAL_TARGET, LOCAL_WSL_TARGET, localTargets, sessionKey, targetKey, targetLabel } from "../targets/targets";
 import {
   hostCatalogDocument,
   hostFromTarget,
@@ -88,6 +88,36 @@ function document(): LegacyWorkspaceDocument {
 }
 
 describe("host identity and connection methods", () => {
+  it("restores local-wsl tabs and forwards separately from local without saving an SSH host", () => {
+    vi.stubGlobal("navigator", { platform: "Win32" });
+    try {
+      const saved = document();
+      const session = saved.sessions[0];
+      saved.sessions = ["local", "local-wsl"].map((host_id) => ({ ...session, host_id }));
+      saved.tabs = saved.sessions.map(({ host_id, session_id }) => ({ kind: "session", host_id, session_id }));
+      saved.active_tab = saved.tabs[1];
+      saved.port_forwards![0].host_id = "local-wsl";
+      const view = restoreWorkspace(saved);
+      expect(view.targets.slice(0, 2)).toEqual([LOCAL_TARGET, LOCAL_WSL_TARGET]);
+      expect(view.hosts[1].connection_methods).toEqual([]);
+      expect(view.tabs.map((tab) => tab.target)).toEqual(localTargets());
+      expect(sessionKey(view.tabs[0])).not.toBe(sessionKey(view.tabs[1]));
+      expect(view.active_tab_key).toBe(sessionKey(view.tabs[1]));
+      const catalog = hostCatalogDocument(view);
+      expect(catalog.hosts.map(({ host_id }) => host_id)).toEqual(["build-machine"]);
+      const restored = restoreWorkspace(workspaceDocument(view), catalog);
+      expect(restored.targets[1]).toEqual(LOCAL_WSL_TARGET);
+      expect(restored.port_forwards[0].host_id).toBe("local-wsl");
+      expect(restored.active_tab_key).toBe(view.active_tab_key);
+      vi.stubGlobal("navigator", { platform: "Linux x86_64" });
+      expect(localTargets()).toEqual([LOCAL_TARGET]);
+      const away = restoreWorkspace(workspaceDocument(view), catalog);
+      expect(away.tabs[1].target).toMatchObject({ kind: "ssh", unavailable: expect.any(String) });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([1, 2, 3, 4, 5, 6] as const)("migrates schema %s without changing host or session identity", (schema_version) => {
     const legacy: LegacyWorkspaceDocument = {
       ...document(),

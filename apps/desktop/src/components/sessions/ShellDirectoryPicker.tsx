@@ -4,7 +4,7 @@ import { QUICK_INPUT_IDS } from "../../features/commands/commandIds";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { directoryDraftKey, matchingFolders, shellFolders, type ShellFolderSources } from "../../features/sessions/shellFolders";
 import { targetLabel } from "../../features/targets/targets";
-import type { ConnectionTarget } from "../../lib/types";
+import type { ConnectionTarget, WindowsShell } from "../../lib/types";
 import { QuickInputHeading } from "../commands/QuickInput";
 import { QuickInputFrame } from "../commands/QuickInputFrame";
 import { InlineFeedback } from "../feedback/InlineFeedback";
@@ -20,6 +20,8 @@ export interface DirectoryDraft {
 
 interface Props {
   target: ConnectionTarget;
+  shell?: WindowsShell;
+  onShellChange?(shell: WindowsShell): void;
   folders?: ShellFolderSources;
   draft?: DirectoryDraft;
   error: string | null;
@@ -30,7 +32,7 @@ interface Props {
 }
 
 /** Choosing a folder fills the editable path. Only a separate submission can start a shell. */
-export function ShellDirectoryPicker({ target, folders, draft, error, onChange, onSubmit, onBack, onCancel }: Props) {
+export function ShellDirectoryPicker({ target, shell, onShellChange, folders, draft, error, onChange, onSubmit, onBack, onCancel }: Props) {
   const { t, locale } = useLocale();
   const [{ value, from_folder }, setDraft] = useState<DirectoryDraft>(draft ?? { value: "", from_folder: false });
   const [list_mode, setListMode] = useState<"suggest" | "all" | "closed">(from_folder ? "closed" : "suggest");
@@ -107,8 +109,18 @@ export function ShellDirectoryPicker({ target, folders, draft, error, onChange, 
         {t("new_shell.change_host")}
       </button>
     </QuickInputHeading>
+    {shell && <label className="shell-profile">
+      {t("new_shell.profile")}
+      <select value={shell} onChange={(event) => onShellChange?.(event.currentTarget.value as WindowsShell)}>
+        <option value="cmd">{t("new_shell.cmd")}</option>
+        <option value="powershell">Windows PowerShell</option>
+        <option value="pwsh">PowerShell (pwsh)</option>
+        <option value="wsl">WSL</option>
+        <option value="mingw">MinGW Bash</option>
+      </select>
+    </label>}
     <p id={hint_id} className="quick-input-description">
-      {t("new_shell.directory_hint", {
+      {target.kind === "local_wsl" || shell === "wsl" ? t("new_shell.wsl_hint") : t("new_shell.directory_hint", {
         chosen: String(from_folder && options.length > 0), ssh: String(target.kind === "ssh"),
       })}
     </p>

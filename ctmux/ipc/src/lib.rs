@@ -98,6 +98,16 @@ pub fn socket_path() -> PathBuf {
   }
 }
 
+/// The Windows daemon serving local-wsl owns a separate set of sessions and
+/// a separate recovery workspace, scoped to the same per-user runtime.
+#[cfg(windows)]
+#[must_use]
+pub fn wsl_socket_path() -> PathBuf {
+  let mut name = socket_path().into_os_string();
+  name.push(".wsl");
+  PathBuf::from(name)
+}
+
 /// Whether a daemon endpoint uses the account's default workspace.
 #[must_use]
 pub fn uses_default_workspace(endpoint: &Path) -> bool {

@@ -11,7 +11,7 @@ export function tabCloseSource(session: SessionSummary, states: readonly Attachm
   const live = states.find((state) => state.phase === "attached" && sameSession(state.session, session));
   return {
     was_attached: !!live,
-    target: live?.session?.target ?? (session.target.kind === "local" ? session.target : undefined),
+    target: live?.session?.target ?? (session.target.kind !== "ssh" ? session.target : undefined),
   };
 }
 

@@ -47,7 +47,7 @@ function canRequest(session: SessionSummary, options: Options): boolean {
   if (!options.enabled || options.attached_session_keys?.has(sessionKey(session)) ||
     !session.view_id || observedAt(session) === null ||
     (session.status !== "running" && session.status !== "exited")) return false;
-  if (session.target.kind === "local") return true;
+  if (session.target.kind !== "ssh") return true;
   const status = options.host_connections.get(session.target.host_id ?? "");
   return Boolean(session.target.remote_info?.remote_id && !session.target.unavailable &&
     status?.state === "connected" && !status.manually_disconnected &&

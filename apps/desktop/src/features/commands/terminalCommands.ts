@@ -143,6 +143,8 @@ export function buildTerminalCommands(
       : (context.targets.find(
           (target) => targetKey(target) === args.target_key,
         ) ?? null);
+  const canForward = (target: ConnectionTarget | null) =>
+    target !== null && target.kind !== "local" && !daemonRestartInteractionBlocked;
   const canConnectHost = (target: ConnectionTarget | null) =>
     target?.kind === "ssh" && !daemonRestartInteractionBlocked &&
     (context.connectableHostKeys?.has(targetKey(target)) ?? !target.unavailable);
@@ -584,14 +586,13 @@ export function buildTerminalCommands(
       id: COMMAND_IDS.managePortForwards,
       category: message("command.category_host"),
       title: message("command.manage_ports"),
-      keywords: ["ssh", "local", "tunnel", "forward"],
-      enabled: targetFor()?.kind === "ssh" && !daemonRestartInteractionBlocked,
-      isEnabled: (args) =>
-        targetFor(args)?.kind === "ssh" && !daemonRestartInteractionBlocked,
+      keywords: ["ssh", "wsl", "local", "tunnel", "forward"],
+      enabled: canForward(targetFor()),
+      isEnabled: (args) => canForward(targetFor(args)),
       focusTerminalAfterRun: false,
       run: (args) => {
         const target = targetFor(args);
-        if (target?.kind === "ssh") actions.managePortForwards(target);
+        if (target && canForward(target)) actions.managePortForwards(target);
       },
     },
     {

@@ -49,6 +49,10 @@ impl CommandErrorDto {
 
   pub fn transport(error: &CoreError) -> Self {
     match error {
+      #[cfg(windows)]
+      CoreError::WslAgentRequired => Self::new("wsl_agent_required", error.to_string()),
+      #[cfg(windows)]
+      CoreError::StartWsl(_) => Self::new("wsl_start_failed", error.to_string()),
       CoreError::AgentNotFound => Self::new("ctl_agent_not_found", error.to_string()),
       CoreError::IdentityUnsupported | CoreError::UnsupportedSshProtocol { .. } => {
         Self::new("ctl_agent_identity_unsupported", error.to_string())

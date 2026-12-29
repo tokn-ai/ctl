@@ -39,6 +39,13 @@ pub async fn connect(target: &ConnectionTargetDto) -> CommandResult<Transport> {
 pub async fn connect_existing(target: &ConnectionTargetDto) -> CommandResult<Transport> {
   match target {
     ConnectionTargetDto::Local => Ok(Transport::Local(local_transport::connect_existing().await?)),
+    #[cfg(windows)]
+    ConnectionTargetDto::LocalWsl { .. } => {
+      ctmux_ipc::connect_existing_daemon(&ctmux_ipc::wsl_socket_path())
+        .await
+        .map(Transport::Local)
+        .map_err(CommandErrorDto::backend)
+    }
     ConnectionTargetDto::Ssh { .. } => connect(target).await,
   }
 }

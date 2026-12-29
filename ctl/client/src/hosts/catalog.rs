@@ -59,6 +59,7 @@ impl HostCatalogDocument {
     if self.hosts.len() > 1024
       || self.hosts.iter().any(|host| {
         host.host_id == "local"
+          || (cfg!(windows) && host.host_id == "local-wsl")
           || !host_ids.insert(host.host_id.as_str())
           || !host.is_valid(&gateway_ids)
       })

@@ -3,7 +3,7 @@ import { portRows, type PortRow } from "../../features/portForwarding/portRows";
 import type { PortControls } from "../../features/portForwarding/usePortControls";
 import { isObservationTime, useLastSeenClock } from "../../features/sessions/lastSeen";
 import { targetLabel } from "../../features/targets/targets";
-import type { SshConnectionTarget } from "../../lib/types";
+import type { PortForwardTarget } from "../../lib/types";
 import { InlineFeedback } from "../feedback/InlineFeedback";
 import { HostDetailsCard } from "../sessions/HostDetailsCard";
 import { Icon } from "../ui/Icon";
@@ -14,8 +14,8 @@ import "./portForwarding.css";
 
 interface Props {
   model: PortControls;
-  onNew(target?: SshConnectionTarget): void;
-  onOpen(target: SshConnectionTarget, id?: string): void;
+  onNew(target?: PortForwardTarget): void;
+  onOpen(target: PortForwardTarget, id?: string): void;
   onAddHost(): void;
 }
 
@@ -24,7 +24,7 @@ export function PortForwardingSidebar({ model, onNew, onOpen, onAddHost }: Props
   const { controller, targets } = model;
   const refreshing = model.refreshingHosts.size > 0 || controller.refreshing;
   const groups = targets.map((target) => ({
-    target, rows: portRows(model, target), error: controller.hostErrors.get(target.host_id!) ?? target.unavailable,
+    target, rows: portRows(model, target), error: controller.hostErrors.get(target.host_id!) ?? (target.kind === "ssh" ? target.unavailable : undefined),
   })).filter(({ rows, error }) => rows.length || error);
   const now_ms = useLastSeenClock(groups.some(({ rows }) => rows.some((row) => isObservationTime(row.last_used_at_ms))));
   const refreshHint = controller.lastRefreshedAt === null ? t("ports.unchecked")
@@ -48,7 +48,7 @@ export function PortForwardingSidebar({ model, onNew, onOpen, onAddHost }: Props
       {!groups.length && <div className="sidebar-state">
         <Icon name="ports" size={30} class_name="empty-glyph" />
         <p>{t("ports.empty_title")}</p>
-        <small>{t(targets.length ? "ports.empty_hint" : "ports.no_host")}</small>
+        <small>{t(targets.some((item) => item.kind === "local_wsl") ? "ports.wsl_empty_hint" : targets.length ? "ports.empty_hint" : "ports.no_host")}</small>
         <button type="button" onClick={add}>{addLabel}</button>
       </div>}
       {groups.map(({ target, rows, error }) => {

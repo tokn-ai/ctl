@@ -1,4 +1,4 @@
-//! VPN profiles execute under the authenticated account of an SSH gateway.
+//! VPN profiles execute under a verified Linux agent account.
 
 use ctl_ipc::{SshTarget, VpnStatus};
 
@@ -10,17 +10,14 @@ use super::{COORDINATORS, Repository, task_error};
 /// Explicit controls must bind the action to the gateway account that was checked.
 /// An initial read-only status request can discover this identity.
 pub(super) fn require_verified_owner(target: &ConnectionTargetDto) -> CommandResult<()> {
-  if let ConnectionTargetDto::Ssh {
-    remote_info: Some(identity),
-    ..
-  } = target
+  if let Some(identity) = target.agent_identity()
     && !identity.remote_id.trim().is_empty()
   {
     return Ok(());
   }
   Err(CommandErrorDto::new(
     "remote_vpn_owner_unverified",
-    "Check VPN status on the SSH gateway to verify its identity before continuing.",
+    "Check VPN status on the selected host to verify its identity before continuing.",
   ))
 }
 
@@ -39,6 +36,18 @@ pub(super) async fn client_for_target(
   target: &ConnectionTargetDto,
   connection_id: &str,
 ) -> CommandResult<(ctl_ipc::remote_vpn::Client, String)> {
+  let expected_remote_id = target
+    .agent_identity()
+    .map(|identity| identity.remote_id.clone());
+  #[cfg(windows)]
+  if target.is_wsl() {
+    let key = serde_json::to_string(&("local-wsl", &expected_remote_id, connection_id))
+      .map_err(CommandErrorDto::backend)?;
+    return Ok((
+      ctl_ipc::remote_vpn::Client::local_wsl(expected_remote_id),
+      key,
+    ));
+  }
   if target.remote_platform() == ctl_client::RemotePlatform::Windows {
     return Err(CommandErrorDto::new(
       "remote_vpn_unsupported",
@@ -46,12 +55,6 @@ pub(super) async fn client_for_target(
     ));
   }
   let owner = target.to_ssh_target()?;
-  let expected_remote_id = match target {
-    ConnectionTargetDto::Ssh { remote_info, .. } => remote_info
-      .as_ref()
-      .map(|identity| identity.remote_id.clone()),
-    ConnectionTargetDto::Local => None,
-  };
   let key = coordinator_key(&owner, expected_remote_id.as_deref(), connection_id)?;
   let control_path = crate::ssh_auth::existing_master(target).await?;
   Ok((
@@ -114,10 +117,14 @@ pub(super) fn require_connected(status: &VpnStatus) -> CommandResult<()> {
 #[allow(clippy::needless_pass_by_value)]
 pub(super) fn runtime_error(error: ctl_ipc::remote_vpn::Error) -> CommandErrorDto {
   match error {
+    #[cfg(windows)]
+    ctl_ipc::remote_vpn::Error::WslAgentRequired => {
+      CommandErrorDto::new("wsl_agent_required", ctl_ipc::wsl::AGENT_REQUIRED)
+    }
     ctl_ipc::remote_vpn::Error::Remote { code, message } => CommandErrorDto::new(code, message),
     ctl_ipc::remote_vpn::Error::IdentityMismatch => CommandErrorDto::new(
       "remote_identity_mismatch",
-      "The SSH gateway's remote identity changed. Reconnect and verify the gateway before starting its VPN.",
+      "The selected host's identity changed. Check VPN status again before continuing.",
     ),
     ctl_ipc::remote_vpn::Error::UnsupportedAgent
     | ctl_ipc::remote_vpn::Error::UnsupportedProtocol => CommandErrorDto::new(
@@ -156,6 +163,30 @@ mod tests {
     stop_vpn,
   };
   use serde_json::json;
+
+  #[cfg(windows)]
+  #[tokio::test]
+  async fn wsl_vpn_requires_a_checked_account_and_distinguishes_distro_changes() {
+    let mut target = ConnectionTargetDto::LocalWsl { remote_info: None };
+    assert_eq!(
+      require_verified_owner(&target).unwrap_err().code,
+      "remote_vpn_owner_unverified"
+    );
+    let (_, unchecked) = client_for_target(&target, "office").await.unwrap();
+    target = serde_json::from_value(json!({
+      "kind": "local_wsl", "host_id": "local-wsl",
+      "remote_info": { "remote_id": "linux-user", "agent_version": "0.2.0" },
+    }))
+    .unwrap();
+    require_verified_owner(&target).unwrap();
+    assert!(target.verify_remote_id("other-distribution").is_err());
+    let (_, checked) = client_for_target(&target, "office").await.unwrap();
+    assert_ne!(checked, unchecked);
+    assert_eq!(
+      runtime_error(ctl_ipc::remote_vpn::Error::WslAgentRequired).code,
+      "wsl_agent_required"
+    );
+  }
 
   #[test]
   fn only_remote_status_adds_the_checked_account_to_the_flat_snapshot() {

@@ -4,11 +4,11 @@ import type { DisplayText } from "../../features/i18n/messages";
 import { vpnNeedsSignIn, vpnRouteDetail, vpnUnavailable } from "../../features/vpn/status";
 import { localizedErrorText } from "../../lib/errors";
 import { connectVpn, openVpnSignIn, stopVpn, vpnStatus } from "../../lib/tauri";
-import type { SshConnectionTarget, VpnConnection, VpnStatus } from "../../lib/types";
+import type { VpnOwnerTarget, VpnConnection, VpnStatus } from "../../lib/types";
 import { InlineFeedback } from "../feedback/InlineFeedback";
 
 interface Observation {
-  target: SshConnectionTarget;
+  target: VpnOwnerTarget;
   supported: boolean;
   can_stop: boolean;
   inventory: "checked" | "daemon_stopped" | "unavailable";
@@ -16,10 +16,10 @@ interface Observation {
   status: VpnStatus | null;
 }
 
-/** Mount per route and profile. Opening details never initiates an SSH connection. */
+/** Mount per route and profile. Only an explicit status check starts an agent. */
 export function RemoteVpnControls({ connection, owner, owner_label }: {
   connection: VpnConnection;
-  owner: SshConnectionTarget;
+  owner: VpnOwnerTarget;
   owner_label: string;
 }) {
   const { t, locale, formatText } = useLocale();
@@ -50,7 +50,7 @@ export function RemoteVpnControls({ connection, owner, owner_label }: {
         const snapshot = await vpnStatus(target);
         const matching = snapshot.connections.filter((item) => item.connection_id === connection.connection_id);
         const warnings = snapshot.discovery_warnings ?? [];
-        // A standalone SSH gateway may not have a saved account identity.
+        // A WSL distribution or standalone gateway can change between checks.
         // Bind subsequent actions to the exact account observed by this check.
         const remote_info = target.remote_info ?? snapshot.remote_info;
         setObservation({

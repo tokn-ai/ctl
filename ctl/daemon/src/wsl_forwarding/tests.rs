@@ -1,4 +1,5 @@
 use super::*;
+use crate::port_forwarding::assert_socket_released;
 use ctl_ipc::{PortForwardProtocol, PortForwardState};
 use tokio::io::AsyncWriteExt as _;
 
@@ -46,15 +47,14 @@ async fn rejects_non_loopback_and_malformed_destinations_before_starting_wsl() {
 
 #[tokio::test]
 async fn missing_launcher_never_reports_an_active_rule_or_leaks_a_listener() {
+  let _guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
   let mut registry = Registry::default();
   registry.control.launcher = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
   let forward = rule(available_port().await, 1234);
   let status = registry.configure(forward.clone(), true).await.unwrap();
   assert_eq!(status.state, PortForwardState::Error);
   assert!(status.message.unwrap().contains("wsl.exe"));
-  let _rebound = TcpListener::bind(("127.0.0.1", forward.local_port))
-    .await
-    .unwrap();
+  assert_socket_released(|| TcpListener::bind(("127.0.0.1", forward.local_port))).await;
   registry.shutdown().await;
 }
 
@@ -111,10 +111,8 @@ async fn missing_udp_agent_releases_both_sockets_and_tcp_still_works() {
       message.contains("ctl-agent") && message.contains("WSL"),
       "{message}"
     );
-    let _tcp = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
-    let _udp = tokio::net::UdpSocket::bind(("127.0.0.1", port))
-      .await
-      .unwrap();
+    assert_socket_released(|| TcpListener::bind(("127.0.0.1", port))).await;
+    assert_socket_released(|| tokio::net::UdpSocket::bind(("127.0.0.1", port))).await;
   }
   let status = registry.configure(rule(port, 80), true).await.unwrap();
   assert_eq!(status.state, PortForwardState::Active);
@@ -206,8 +204,8 @@ async fn combined_rule_negotiates_datagrams_and_shares_usage_and_lifetime() {
     assert_eq!(client.read_u16().await.unwrap(), 1234);
     registry.configure(forward, false).await.unwrap();
     assert_eq!(registry.list().await, Vec::<PortForwardStatus>::new());
-    let _tcp_port = TcpListener::bind(address).await.unwrap();
-    let _udp_port = UdpSocket::bind(address).await.unwrap();
+    assert_socket_released(|| TcpListener::bind(address)).await;
+    assert_socket_released(|| UdpSocket::bind(address)).await;
   })
   .await
   .expect("both protocols must work and stop together");
@@ -270,9 +268,7 @@ async fn forwards_binary_data_and_half_closes_with_openbsd_netcat() {
   assert!(status.last_used_at_ms.is_some());
   registry.configure(forward.clone(), false).await.unwrap();
   assert_eq!(registry.list().await, Vec::<PortForwardStatus>::new());
-  let _rebound = TcpListener::bind(("127.0.0.1", forward.local_port))
-    .await
-    .unwrap();
+  assert_socket_released(|| TcpListener::bind(("127.0.0.1", forward.local_port))).await;
 }
 
 #[cfg(windows)]

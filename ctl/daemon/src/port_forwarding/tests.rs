@@ -5,6 +5,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
 
+pub(crate) async fn assert_socket_released<T, F: Future<Output = io::Result<T>>>(
+  bind: impl Fn() -> F,
+) {
+  use tokio::time::{Duration, sleep, timeout};
+
+  timeout(Duration::from_secs(3), async {
+    loop {
+      match bind().await {
+        Ok(_) => break,
+        // A concurrent fork can briefly retain the descriptor until exec.
+        // Another test can also claim the released ephemeral port.
+        Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+          sleep(Duration::from_millis(10)).await;
+        }
+        Err(error) => panic!("could not probe the released socket: {error}"),
+      }
+    }
+  })
+  .await
+  .expect("stopping a forward must release its socket");
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Change {
   target: SshTarget,

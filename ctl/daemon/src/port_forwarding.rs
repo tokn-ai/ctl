@@ -3,6 +3,9 @@
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(super) use tests::assert_socket_released;
+
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io;

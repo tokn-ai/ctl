@@ -1,7 +1,8 @@
 use super::{Result, TestDaemon};
 use ctl_core::protocol::ProtocolVersion;
 use ctmux_proto::{
-  ClientMessage, ErrorCode, FrameReader, ServerMessage, read_frame, write_frame, write_server_frame,
+  ClientMessage, ErrorCode, FrameReader, HistoryCompression, ServerMessage, read_frame,
+  write_frame, write_server_frame, write_sized_server_frame_with_compression,
 };
 use std::{
   collections::VecDeque,
@@ -9,7 +10,7 @@ use std::{
   path::PathBuf,
   sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
   },
   time::Duration,
 };
@@ -276,9 +277,17 @@ async fn relay_messages(
   let (mut client_reader, mut client_writer) = stream.into_split();
   let (daemon_reader, mut daemon_writer) = daemon.into_split();
   let requests = Arc::clone(&progress);
+  let zstd_requested = &AtomicBool::new(false);
   let client_to_daemon = async move {
     while let Some(message) = read_frame::<_, ClientMessage>(&mut client_reader).await? {
-      if matches!(message, ClientMessage::HistoryRequest { .. }) {
+      let zstd = matches!(message, ClientMessage::HistoryZstdRequest { .. });
+      if zstd
+        || matches!(
+          message,
+          ClientMessage::HistoryRequest { .. } | ClientMessage::HistoryDeltaRequest { .. }
+        )
+      {
+        zstd_requested.store(zstd, Ordering::Release);
         requests.history_requests.fetch_add(1, Ordering::Release);
       }
       write_frame(&mut daemon_writer, &message).await?;
@@ -294,7 +303,9 @@ async fn relay_messages(
           write_server_frame(&mut client_writer, &message, protocol_version).await?;
         }
       }
-      let reading = daemon_reader.read_server_frame(protocol_version);
+      // This read can begin before the client requests its next page.
+      let reading = daemon_reader
+        .read_server_frame_with_compression(protocol_version, HistoryCompression::Zstd);
       tokio::pin!(reading);
       let message = loop {
         tokio::select! {
@@ -321,7 +332,18 @@ async fn relay_messages(
         progress.held_move_results.fetch_add(1, Ordering::Release);
         progress.changed.notify_waiters();
       } else {
-        write_server_frame(&mut client_writer, &message, protocol_version).await?;
+        let compression = if zstd_requested.load(Ordering::Acquire) {
+          HistoryCompression::Zstd
+        } else {
+          HistoryCompression::None
+        };
+        write_sized_server_frame_with_compression(
+          &mut client_writer,
+          &message,
+          protocol_version,
+          compression,
+        )
+        .await?;
       }
     }
     Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())

@@ -3098,6 +3098,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
             suggestions={hostSuggestions}
             tailscaleDevices={tailscaleDevices}
             discoveryLoading={workspace.discoveryLoading}
+            discoveryFailed={workspace.tailscaleState === "error"}
             warning={discoveryWarning}
             gateways={workspace.ssh_gateways}
             hosts={workspace.hosts}

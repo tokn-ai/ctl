@@ -320,7 +320,10 @@ does not block workspace startup, contact remote SSH servers, or save discovered
 definitions. A device enters the sidebar after connection or when it has remembered
 work; naming/saving it through Add host or customizing Host settings creates a
 saved definition. Each Add host opening refreshes discovery and hides stale
-Tailscale suggestions while loading. Refresh sessions also refreshes devices.
+Tailscale suggestions while loading. If a refresh starts while you enter SSH
+settings, Add host keeps your choices and checks the device before connecting.
+It uses the latest address only if the same device is online through the
+selected VPN. Press Escape to cancel. Refresh sessions also refreshes devices.
 Saved hosts and remembered work remain available when devices go offline. Online/Offline
 details describe Tailscale presence, separately from the host's SSH connection status.
 

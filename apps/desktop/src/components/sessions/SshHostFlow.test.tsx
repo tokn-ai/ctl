@@ -436,6 +436,98 @@ describe("SSH host quick-input flow", () => {
     expect(props.onSaveNewHost).not.toHaveBeenCalled();
   });
 
+  async function refreshDuringAuthentication() {
+    const device = { ...tailscaleDevice, node_id: "vpn_scoped", vpn_connection_id: "tail", vpn_name: "Office tailnet" };
+    const props = { suggestions: [], warning: null, onSaveNewHost: vi.fn(), onClose: vi.fn() };
+    type Phase = "loading" | "ready" | "error";
+    const dialog = (devices: TailscaleDevice[], phase: Phase) => (
+      <StrictMode><SshHostFlow {...props} tailscaleDevices={devices}
+        discoveryLoading={phase === "loading"} discoveryFailed={phase === "error"} /></StrictMode>
+    );
+    const { rerender } = render(dialog([device], "ready"));
+    const refresh = (devices: TailscaleDevice[], phase: Phase = "ready") => rerender(dialog(devices, phase));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("option", { name: /Builder.*Office tailnet/ }));
+    await user.clear(screen.getByLabelText("Host name"));
+    await user.type(screen.getByLabelText("Host name"), "My builder{Enter}");
+    await user.type(screen.getByLabelText("SSH user"), "operator{Enter}");
+    refresh([device], "loading");
+    return { ...props, device, user, refresh };
+  }
+
+  it.each([false, true])("finishes authentication once with the refreshed address and original VPN (key file %s)", async (key) => {
+    vi.mocked(probeSshHost).mockResolvedValue(remoteInfo);
+    const { user, device, refresh, onSaveNewHost } = await refreshDuringAuthentication();
+    if (key) {
+      await user.click(screen.getByRole("option", { name: /Identity file/ }));
+      await user.type(screen.getByRole("combobox", { name: "Identity file" }), "~/.ssh/work{Enter}");
+    } else await user.keyboard("{Enter}");
+    expect(screen.getByRole("status").textContent).toContain("Checking for this Tailscale device");
+    expect(screen.queryByRole("alert")).toBeNull();
+    refresh([], "loading");
+    await user.keyboard("{Enter}");
+    expect(probeSshHost).not.toHaveBeenCalled();
+    const updated = { ...device, addresses: ["100.64.0.9"] };
+    refresh([tailscaleDevice, updated]);
+    await waitFor(() => expect(onSaveNewHost).toHaveBeenCalledOnce());
+    refresh([updated]);
+    const routed = expect.objectContaining({
+      tailscale_node_id: device.node_id, hostname: updated.addresses[0], user: "operator",
+      vpn_connection_id: "tail", use_ssh_config_master: false, ...(key ? { identity_file: "~/.ssh/work" } : {}),
+    });
+    expect(probeSshHost).toHaveBeenCalledExactlyOnceWith(routed, expect.any(String), expect.any(Function));
+    expect(onSaveNewHost).toHaveBeenCalledWith("My builder", routed, remoteInfo);
+  });
+
+  it.each(["offline", "other VPN", "other node"])("blocks a pending connection when the refreshed device is %s", async (change) => {
+    const { user, device, refresh, onSaveNewHost } = await refreshDuringAuthentication();
+    await user.keyboard("{Enter}");
+    refresh([{ ...device, ...(change === "offline" ? { online: false } :
+      change === "other VPN" ? { vpn_connection_id: "home" } : { node_id: "replacement" }) }]);
+    expect(await screen.findByText(/device is no longer online/)).toBeTruthy();
+    refresh([device]);
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(onSaveNewHost).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed refresh without claiming the selected device went offline", async () => {
+    const { user, refresh, onSaveNewHost } = await refreshDuringAuthentication();
+    await user.keyboard("{Enter}");
+    refresh([], "error");
+    expect(screen.getByRole("alert").textContent).toContain("Couldn’t list Tailscale devices");
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(onSaveNewHost).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the selected managed device when Retry overlaps another refresh", async () => {
+    vi.mocked(probeSshHost).mockRejectedValueOnce(new Error("SSH unreachable")).mockResolvedValueOnce(remoteInfo);
+    const { user, device, refresh, onSaveNewHost } = await refreshDuringAuthentication();
+    refresh([device]);
+    await user.keyboard("{Enter}");
+    await screen.findByText("SSH unreachable");
+    refresh([device], "loading");
+    await user.click(screen.getByRole("option", { name: "Retry" }));
+    expect(probeSshHost).toHaveBeenCalledOnce();
+    refresh([{ ...device, addresses: ["100.64.0.22"] }]);
+    await waitFor(() => expect(onSaveNewHost).toHaveBeenCalledOnce());
+    expect(probeSshHost).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      hostname: "100.64.0.22", vpn_connection_id: "tail", user: "operator",
+    }), expect.any(String), expect.any(Function));
+  });
+
+  it.each(["back", "escape"])("abandons pending authentication on %s even when the refresh succeeds", async (action) => {
+    const { user, device, refresh, onClose, onSaveNewHost } = await refreshDuringAuthentication();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("status").textContent).toContain("Checking for this Tailscale device");
+    if (action === "escape") await user.keyboard("{Escape}");
+    else await user.click(screen.getByRole("button", { name: "Previous step" }));
+    refresh([device]);
+    if (action === "back") expect(screen.getByRole("option", { name: /SSH config \/ agent/ })).toBeTruthy();
+    expect(onClose).toHaveBeenCalledTimes(action === "escape" ? 1 : 0);
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(onSaveNewHost).not.toHaveBeenCalled();
+  });
+
   it("retains a discovered provider binding when building an ordered route", async () => {
     vi.mocked(probeSshHost).mockResolvedValue(remoteInfo);
     const gateway = { gateway_id: "edge", name: "Office edge", destination: "edge.example" };
@@ -809,13 +901,23 @@ describe("SSH host quick-input flow", () => {
     expect(screen.queryByRole("option", { name: /Unknown builder/ })).toBeNull();
   });
 
-  it.each([false, true])("rejects a stale virtual device selection while discoveryLoading=%s", async (discoveryLoading) => {
-    render(<SshHostFlow suggestions={[]} tailscaleDevices={[{ ...tailscaleDevice, online: false }]} discoveryLoading={discoveryLoading}
+  it.each([false, true])("resolves a device choice that raced a refresh only if still online (%s)", async (online) => {
+    const props = { suggestions: [], warning: null, onSaveNewHost: vi.fn(), onClose: vi.fn() };
+    const { rerender } = render(<SshHostFlow {...props} tailscaleDevices={[tailscaleDevice]} discoveryLoading />);
+    await userEvent.setup().type(screen.getByLabelText("SSH host"), "tailscale:n123{Enter}");
+    expect(screen.getByRole("status").textContent).toContain("Checking for this Tailscale device");
+    expect(screen.queryByLabelText("Host name")).toBeNull();
+    rerender(<SshHostFlow {...props} tailscaleDevices={[{ ...tailscaleDevice, online }]} />);
+    if (online) expect(await screen.findByLabelText("Host name")).toHaveProperty("value", "Builder");
+    else expect(await screen.findByText(/device is no longer online/)).toBeTruthy();
+    expect(probeSshHost).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stale virtual device selection after discovery", async () => {
+    render(<SshHostFlow suggestions={[]} tailscaleDevices={[{ ...tailscaleDevice, online: false }]}
       warning={null} onSaveNewHost={vi.fn()} onClose={vi.fn()} />);
     await userEvent.setup().type(screen.getByLabelText("SSH host"), "tailscale:n123{Enter}");
-    expect(screen.getByText(discoveryLoading
-      ? "Wait for Tailscale discovery to finish before choosing a device."
-      : "This Tailscale device is no longer online. Choose another host.")).toBeTruthy();
+    expect(screen.getByText(/device is no longer online/)).toBeTruthy();
     expect(screen.queryByLabelText("Host name")).toBeNull();
     expect(probeSshHost).not.toHaveBeenCalled();
   });

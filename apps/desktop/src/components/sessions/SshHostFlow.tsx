@@ -1,7 +1,7 @@
 import type { VpnObservation } from "../../features/vpn/status";
 import { message, LocalizedError, type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { UpdateComponentsDialog } from "../components/UpdateComponentsDialog";
 import { QuickInput, type QuickInputMode } from "../commands/QuickInput";
 import { promptMode, promptTitle, promptWarning } from "./sshPrompt";
@@ -54,6 +54,7 @@ export interface SshHostFlowProps {
   suggestions: readonly string[];
   tailscaleDevices?: readonly TailscaleDevice[];
   discoveryLoading?: boolean;
+  discoveryFailed?: boolean;
   warning: string | null;
   target?: ConnectionTarget;
   /** Begin verification on mount when a target was already selected. */
@@ -132,6 +133,7 @@ export function SshHostFlow({
   on_components_complete,
   tailscaleDevices = [],
   discoveryLoading = false,
+  discoveryFailed = false,
   warning,
   target,
   autoConnect = false,
@@ -166,6 +168,7 @@ export function SshHostFlow({
   const can_manage_target = !windows_client && (target?.kind !== "ssh" || target.remote_platform !== "windows");
   const opens_update = can_manage_target && (updateRequired || component_mode === "update");
   const availableTailscaleDevices = discoveryLoading ? [] : tailscaleDevices.filter((device) => device.online === true);
+  const missingDevice = discoveryFailed ? "target.tailscale_discovery_failed" : "ssh_flow.device_offline";
   const needsSshUser = target?.kind === "ssh" && Boolean(target.tailscale_node_id) && !target.remote_info && !target.user;
   const [step, setStep] = useState<Step>(() => {
     if (opens_update) return "update";
@@ -212,6 +215,9 @@ export function SshHostFlow({
   const candidateRef = useRef<ConnectionTarget | null>(target ?? null);
   const configuredRef = useRef(false);
   const selectedProviderTargetRef = useRef<SshConnectionTarget | null>(null);
+  const [pendingDiscovery, setPendingDiscovery] = useState<
+    { kind: "select"; choice: string } | { kind: "connect" } | null
+  >(null);
   const closedRef = useRef(false);
   const uncommittedTargetRef = useRef<ConnectionTarget | null>(null);
 
@@ -457,10 +463,14 @@ export function SshHostFlow({
     // prompts are open. Only refresh from the originally selected profile.
     let currentDevice: TailscaleDevice | undefined;
     if (selected?.vpn_connection_id) {
+      if (discoveryLoading) {
+        setPendingDiscovery({ kind: "connect" });
+        return;
+      }
       currentDevice = availableTailscaleDevices.find((device) =>
         device.node_id === selected.tailscale_node_id && device.vpn_connection_id === selected.vpn_connection_id);
       if (!currentDevice) {
-        setError(message(discoveryLoading ? "ssh_flow.wait_discovery" : "ssh_flow.device_offline"));
+        setError(message(missingDevice));
         return;
       }
     }
@@ -635,6 +645,24 @@ export function SshHostFlow({
     } finally {
       if (!closedRef.current) setSaving(false);
     }
+  }
+
+  // A refresh can overtake a click or the last SSH prompt. Resume just that
+  // action against the latest catalog, including any address change.
+  const resumeDiscovery = useEffectEvent(() => {
+    if (!pendingDiscovery || closedRef.current) return;
+    setPendingDiscovery(null);
+    if (pendingDiscovery.kind === "select") void submit(pendingDiscovery.choice);
+    else connectDefinition();
+  });
+  useEffect(() => {
+    if (pendingDiscovery && !discoveryLoading) resumeDiscovery();
+  }, [pendingDiscovery, discoveryLoading]);
+
+  if (pendingDiscovery) {
+    return <QuickInput key="discovery" title={t("ssh_flow.add_host")}
+      mode={{ kind: "progress", message: t("target.tailscale_checking") }}
+      onSubmit={() => {}} onCancel={close} onBack={() => setPendingDiscovery(null)} />;
   }
 
   if (prompt)
@@ -1021,9 +1049,8 @@ export function SshHostFlow({
         return;
       }
       if (value.startsWith("tailscale:")) {
-        setError(discoveryLoading
-          ? message("ssh_flow.wait_discovery")
-          : message("ssh_flow.device_offline"));
+        if (discoveryLoading) setPendingDiscovery({ kind: "select", choice: value });
+        else setError(message(missingDevice));
         return;
       }
       const selectedAlias = value.startsWith("ssh-config:")
@@ -1171,6 +1198,7 @@ export function SshHostFlow({
         void installAgent(vpn_update_owner.target, candidateRef.current);
       } else if (value === "restart_ctmux") setStep("restart_confirm");
       else if (value === "install_agent") void installAgent(candidateRef.current);
+      else if (selectedProviderTargetRef.current?.vpn_connection_id) connectDefinition();
       else void connect(candidateRef.current);
     }
   }

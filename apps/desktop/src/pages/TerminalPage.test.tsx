@@ -3793,6 +3793,47 @@ describe("workspace-backed terminal page", () => {
     expect(api.updateHosts).not.toHaveBeenCalled();
   });
 
+  it("keeps Add host on the selected VPN through overlapping peer refreshes during authentication", async () => {
+    const profile = { connection_id: "tail", name: "Office", provider: "tailscale", hostname: "office", accept_routes: false };
+    const device = { ...tailscaleDevice, node_id: "vpn_scoped", vpn_connection_id: "tail", vpn_name: "Office" };
+    const active = { ...profile, state: "connected", running: true, endpoint: "socks5h://127.0.0.1:49152",
+      container_name: "office", locally_connected: true, shared_container: true };
+    const status = (container_id: string) => ({ supports_multiple: true, supported_providers: ["tailscale"],
+      connections: [{ ...active, container_id }] });
+    api.loadVpnConnections.mockResolvedValue({ revision: "one", connections: [profile] });
+    api.vpnStatus.mockResolvedValue(status("first"));
+    api.listTailscaleDevices.mockResolvedValue({ devices: [device], warnings: [], state: "available" });
+    render(<TerminalPage />);
+    const vpn = await screen.findByRole("button", { name: "VPN" });
+    await waitFor(() => expect(vpn.getAttribute("aria-description")).toBe("Connected"));
+    fireEvent.click(sidebarAction("Add host"));
+    fireEvent.click(await screen.findByRole("option", { name: /Tailnet builder.*Office/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "SSH user" }), { target: { value: "developer" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    const pending: ((value: TailscaleDeviceCatalog) => void)[] = [];
+    api.listTailscaleDevices.mockImplementation(() => new Promise<TailscaleDeviceCatalog>((resolve) => pending.push(resolve)));
+    api.vpnStatus.mockResolvedValue(status("second"));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    fireEvent.click(screen.getByRole("option", { name: /SSH config \/ agent/ }));
+    expect(screen.getByText("Checking for this Tailscale device…")).toBeTruthy();
+    api.vpnStatus.mockResolvedValue(status("third"));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await waitFor(() => expect(pending).toHaveLength(2));
+    await act(async () => pending[0]({ devices: [device], warnings: [], state: "available" }));
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    await act(async () => pending[1]({ devices: [{ ...device, addresses: ["100.64.0.9"] }], warnings: [], state: "available" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.probeSshHost).toHaveBeenCalledOnce();
+    expect(api.probeSshHost.mock.calls[0][0]).toMatchObject({
+      tailscale_node_id: device.node_id, hostname: "100.64.0.9", vpn_connection_id: "tail", user: "developer",
+    });
+    expect(api.updateHosts).toHaveBeenCalledOnce();
+    expect(api.connectVpn).not.toHaveBeenCalled();
+  });
+
   it("promotes a named Tailscale host while retaining its method for immediate session discovery", async () => {
     api.listTailscaleDevices.mockResolvedValue({ devices: [tailscaleDevice], warnings: [], state: "available" });
     api.listSessions.mockResolvedValue({ sessions: [], shell_states: {} });

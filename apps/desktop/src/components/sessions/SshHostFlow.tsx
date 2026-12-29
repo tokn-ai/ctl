@@ -379,6 +379,9 @@ export function SshHostFlow({
   }
 
   function connectionFailure(failure: unknown) {
+    if (errorCode(failure) === "ssh_proxy_closed" && candidateRef.current?.kind === "ssh" && hasVpnRoute(candidateRef.current)) {
+      return message("ssh_flow.vpn_proxy_closed");
+    }
     if (errorCode(failure) === "ssh_host_key_failed") {
       return message("ssh_flow.host_key_failed", { detail: localizedErrorText(failure) });
     }

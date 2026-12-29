@@ -369,6 +369,19 @@ under `StrictHostKeyChecking yes` stays blocked. Use an identity that OpenSSH
 can unlock without a password prompt. Background connections and forwards
 still use batch mode.
 
+For a host that uses a saved local VPN, an explicit desktop connection,
+Windows component installation or interactive `ctl` terminal connection
+starts or joins the VPN first. The desktop starts its SSH timeout after the
+VPN is ready. A pending Tailscale sign-in can be completed before retrying.
+If the route fails, SSH never falls back to a direct connection. Windows
+does not support a VPN running on an intermediate SSH gateway.
+
+The proxy helper writes a short diagnostic to stderr when setup fails.
+The desktop uses that diagnostic in place of OpenSSH's `UNKNOWN port 65535`
+placeholder. Native tests use a private named pipe and loopback SOCKS5
+listeners to check that each connection resolves the current VPN endpoint
+and rejects stale or unavailable endpoints.
+
 The Windows SSH fixture runs the desktop executable as OpenSSH's askpass
 helper against isolated loopback aliases. It checks refusal, first-use
 approval, repeat connections, strict checking, and a conflicting saved key.

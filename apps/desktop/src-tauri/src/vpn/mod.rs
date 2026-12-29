@@ -162,32 +162,10 @@ pub(crate) async fn ensure_for_host(
       })
       .await
     } else {
-      let app = app.clone();
-      await_shared_start(async move {
-        use tauri::Emitter;
-        let result = connect_saved(
-          repository,
-          ConnectVpnRequest {
-            connection_id,
-            target: None,
-          },
-        )
-        .await;
-        // The host can cancel while the shared start completes. Invalidate
-        // inside its task and never broadcast credentials or login URLs.
-        let _ = app.emit("vpn-runtime-changed", ());
-        result.map(|result| result.status)
-      })
-      .await
+      start_local_for_host(app, repository, connection_id).await
     }
-    .map_err(|mut error| {
-      if error.code == "vpn_connection_not_found" {
-        error.message =
-          "The host's saved VPN no longer exists. Choose another connection in the host settings."
-            .into();
-      }
-      remote::route_error(error, vpn_route_index, owner_destination.as_deref())
-    })?;
+    .map_err(saved_route_error)
+    .map_err(|error| remote::route_error(error, vpn_route_index, owner_destination.as_deref()))?;
     if remote_owner {
       remote::require_connected(&status).map_err(|error| {
         remote::route_error(error, vpn_route_index, owner_destination.as_deref())
@@ -199,7 +177,74 @@ pub(crate) async fn ensure_for_host(
   Ok(())
 }
 
-#[cfg(any(unix, test))]
+/// Direct Windows SSH supports local VPNs. A VPN on another SSH host needs
+/// a brokered master, so reject the whole route before starting anything.
+#[cfg(windows)]
+pub(crate) async fn ensure_for_host(
+  app: &tauri::AppHandle,
+  target: &crate::dto::ConnectionTargetDto,
+) -> CommandResult<()> {
+  ensure_local_route(target, async |id| {
+    start_local_for_host(app, repository(app)?, id).await
+  })
+  .await
+}
+
+#[cfg(any(windows, test))]
+async fn ensure_local_route(
+  target: &crate::dto::ConnectionTargetDto,
+  start: impl AsyncFnOnce(String) -> CommandResult<VpnStatus>,
+) -> CommandResult<()> {
+  let mut routes = target.vpn_route()?;
+  if routes.iter().any(|route| route.owner.is_some()) {
+    return Err(CommandErrorDto::new(
+      "remote_vpn_unsupported",
+      "Connecting through a VPN on an SSH gateway requires a macOS or Linux client.",
+    ));
+  }
+  // A validated route has at most one local VPN, always its first step.
+  if let Some(route) = routes.pop() {
+    let status = start(route.connection_id)
+      .await
+      .map_err(saved_route_error)?;
+    require_connected(&status)?;
+  }
+  Ok(())
+}
+
+fn saved_route_error(mut error: CommandErrorDto) -> CommandErrorDto {
+  if error.code == "vpn_connection_not_found" {
+    error.message =
+      "The host's saved VPN no longer exists. Choose another connection in the host settings."
+        .into();
+  }
+  error
+}
+
+async fn start_local_for_host(
+  app: &tauri::AppHandle,
+  repository: Repository,
+  connection_id: String,
+) -> CommandResult<VpnStatus> {
+  let app = app.clone();
+  await_shared_start(async move {
+    use tauri::Emitter;
+    let result = connect_saved(
+      repository,
+      ConnectVpnRequest {
+        connection_id,
+        target: None,
+      },
+    )
+    .await;
+    // The host can cancel while the shared start completes. Invalidate
+    // inside its task and never broadcast credentials or login URLs.
+    let _ = app.emit("vpn-runtime-changed", ());
+    result.map(|result| result.status)
+  })
+  .await
+}
+
 async fn await_shared_start<F>(start: F) -> CommandResult<VpnStatus>
 where
   F: Future<Output = CommandResult<VpnStatus>> + Send + 'static,
@@ -211,7 +256,6 @@ where
     .map_err(task_error)?
 }
 
-#[cfg(any(unix, test))]
 fn require_connected(status: &VpnStatus) -> CommandResult<()> {
   if status.is_route_ready() {
     return Ok(());

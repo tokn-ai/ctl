@@ -31,21 +31,8 @@ pub(super) async fn list_port_forwards(
 }
 
 fn forwarding_target(target: &ConnectionTargetDto) -> CommandResult<ForwardTarget> {
-  #[cfg(not(unix))]
-  if target.remote_platform() != ctl_client::RemotePlatform::Windows
-    && matches!(
-      target,
-      ConnectionTargetDto::Ssh {
-        use_ssh_config_master: Some(true),
-        ..
-      }
-    )
-  {
-    return Err(CommandErrorDto::new(
-      "ssh_master_selection_unsupported",
-      "SSH master selection currently requires macOS or Linux.",
-    ));
-  }
+  #[cfg(windows)]
+  super::windows::check_master_selection(target)?;
   ForwardTarget::from_host(target).map_err(Into::into)
 }
 

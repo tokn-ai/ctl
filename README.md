@@ -630,6 +630,12 @@ server administrator before choosing **Trust and connect**. OpenSSH records
 the approved key in its configured known-hosts file. If a saved key changes,
 verify the change with the administrator before updating that file.
 
+If a host uses a saved local VPN, connecting from Windows starts or joins
+that VPN before opening SSH. Complete any Tailscale sign-in and retry the
+connection. If the proxy closes during setup, check the device and its
+configured SSH port. OpenSSH can show `UNKNOWN port 65535` when a proxy
+closes, even when the configured port is correct.
+
 Concrete aliases from `~/.ssh/config` and its `Include` files are available in
 **Connect host** and session pickers. They appear in the sidebar after connecting;
 aliases with remembered work remain visible after restart. Connecting to an

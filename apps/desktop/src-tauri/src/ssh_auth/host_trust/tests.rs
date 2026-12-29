@@ -29,6 +29,7 @@ async fn only_authenticated_host_questions_pause_the_connection_and_reach_the_wi
     id.clone(),
     channel,
     Operation::Connect,
+    std::future::ready(Ok(())),
     |interaction, context| async move {
       let SshInteraction::Askpass { socket, token, .. } = interaction else {
         panic!()
@@ -77,6 +78,46 @@ async fn only_authenticated_host_questions_pause_the_connection_and_reach_the_wi
 }
 
 #[tokio::test]
+async fn route_startup_precedes_the_ssh_deadline_and_can_be_cancelled() {
+  for operation in [Operation::Connect, Operation::Install] {
+    let id = uuid::Uuid::new_v4().to_string();
+    let attempt = run::<(), _>(
+      "vpn".into(),
+      id.clone(),
+      Channel::new(|_| panic!("unexpected SSH prompt")),
+      operation,
+      async {
+        cancel("vpn", &id);
+        std::future::pending().await
+      },
+      |_, _| async { panic!("launched SSH during VPN setup") },
+    );
+    let error = timeout(Duration::from_secs(3), attempt)
+      .await
+      .unwrap()
+      .unwrap_err();
+    assert_eq!(error.code, "ssh_cancelled");
+
+    let error = run::<(), _>(
+      "vpn".into(),
+      id,
+      Channel::new(|_| panic!("unexpected SSH prompt")),
+      operation,
+      async {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(20)).await;
+        tokio::time::resume();
+        Err(CommandErrorDto::new("vpn_sign_in_required", "Sign in"))
+      },
+      |_, _| async { panic!("launched SSH after VPN failure") },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "vpn_sign_in_required");
+  }
+}
+
+#[tokio::test]
 async fn cancelling_or_declining_an_install_never_approves_a_key() {
   for answer in [None, Some("no"), Some("invalid")] {
     let id = uuid::Uuid::new_v4().to_string();
@@ -101,6 +142,7 @@ async fn cancelling_or_declining_an_install_never_approves_a_key() {
       attempt_id,
       channel,
       Operation::Install,
+      std::future::ready(Ok(())),
       |interaction, _| async move {
         let SshInteraction::Askpass { socket, token, .. } = interaction else {
           panic!()

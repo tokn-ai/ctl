@@ -434,6 +434,33 @@ describe("SSH host quick-input flow", () => {
     expect(save).not.toHaveBeenCalled();
   });
 
+  it("keeps a closed Windows VPN route on the same host and offers a safe retry", async () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const target = { kind: "ssh" as const, destination: "build", vpn_connection_id: "tailnet", user: "operator" };
+      vi.mocked(probeSshHost)
+        .mockRejectedValueOnce({ code: "ssh_proxy_closed", message: "Connection closed by UNKNOWN port 65535" })
+        .mockRejectedValueOnce({ code: "vpn_sign_in_required", message: "Sign in to this VPN to continue." })
+        .mockResolvedValueOnce(remoteInfo);
+      const onConnected = vi.fn();
+      render(<SshHostFlow suggestions={[]} warning={null} target={target} autoConnect
+        onConnected={onConnected} onClose={vi.fn()} />);
+      const user = userEvent.setup();
+      expect((await screen.findByRole("alert")).textContent).toContain("device is online");
+      expect(screen.queryByText(/65535|Install remote components/)).toBeNull();
+      expect(probeSshHost).toHaveBeenCalledOnce();
+      await user.click(screen.getByRole("option", { name: "Retry" }));
+      await user.click(await screen.findByRole("option", { name: "Sign in to Tailscale" }));
+      expect(openVpnSignIn).toHaveBeenCalledExactlyOnceWith("tailnet");
+      expect(probeSshHost).toHaveBeenCalledTimes(2);
+      await user.click(screen.getByRole("option", { name: "Retry" }));
+      await waitFor(() => expect(onConnected).toHaveBeenCalledExactlyOnceWith(target));
+      expect(vi.mocked(probeSshHost).mock.calls.map(([candidate]) => candidate)).toEqual([target, target, target]);
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
   it("signs in to a selected Tailscale VPN and retries with the same stable route", async () => {
     vi.mocked(probeSshHost).mockRejectedValueOnce({ code: "vpn_sign_in_required", message: "Sign in to this VPN to continue." }).mockResolvedValueOnce(remoteInfo);
     const tailscale: VpnConnection = { provider: "tailscale", connection_id: "tailnet", name: "Tailnet", hostname: null, accept_routes: false };

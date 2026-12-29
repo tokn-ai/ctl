@@ -17,15 +17,13 @@ pub(crate) fn existing_master(
 }
 
 pub async fn connect(target: &ConnectionTargetDto) -> CommandResult<Transport> {
+  check_master_selection(target)?;
   connection::remote_service(connect_identified(target, &SshInteraction::Batch))
     .await
     .map(|(stream, _)| stream)
 }
 
-async fn connect_identified(
-  target: &ConnectionTargetDto,
-  interaction: &SshInteraction,
-) -> CommandResult<(Transport, ctl_proto::RemoteIdentity)> {
+pub(super) fn check_master_selection(target: &ConnectionTargetDto) -> CommandResult<()> {
   if target.remote_platform() != RemotePlatform::Windows
     && matches!(
       target,
@@ -40,6 +38,13 @@ async fn connect_identified(
       "SSH master selection currently requires macOS or Linux.",
     ));
   }
+  Ok(())
+}
+
+async fn connect_identified(
+  target: &ConnectionTargetDto,
+  interaction: &SshInteraction,
+) -> CommandResult<(Transport, ctl_proto::RemoteIdentity)> {
   let ConnectionTarget::Ssh {
     destination,
     options,
@@ -54,7 +59,7 @@ async fn connect_identified(
 }
 
 pub async fn probe(
-  _app: tauri::AppHandle,
+  app: tauri::AppHandle,
   window: String,
   attempt_id: String,
   target: ConnectionTargetDto,
@@ -72,12 +77,15 @@ pub async fn probe(
   if restart_check {
     connection::require_unix_target(&target, "Remote ctmux restart")?;
   }
+  check_master_selection(&target)?;
+  let target = &target;
   host_trust::run(
     window,
     attempt_id,
     channel,
     host_trust::Operation::Connect,
-    |interaction, _| async move { probe_terminal(&target, &interaction).await },
+    crate::vpn::ensure_for_host(&app, target),
+    |interaction, _| async move { probe_terminal(target, &interaction).await },
   )
   .await
 }
@@ -162,6 +170,7 @@ mod tests {
         attempt.clone(),
         channel,
         host_trust::Operation::Connect,
+        ready(Ok(())),
         |mut interaction, _| {
           // The test harness is not the desktop executable.
           let SshInteraction::Askpass { program, .. } = &mut interaction else {
@@ -279,7 +288,7 @@ mod tests {
       "use_ssh_config_master": true,
     }))
     .unwrap();
-    let Err(error) = connect_identified(&target, &SshInteraction::Batch).await else {
+    let Err(error) = connect(&target).await else {
       panic!("unsupported master selection opened a connection")
     };
     assert_eq!(error.code, "ssh_master_selection_unsupported");

@@ -79,12 +79,34 @@ pub(crate) async fn run<T, F>(
   attempt_id: String,
   channel: Channel<SshPromptDto>,
   operation: Operation,
+  prepare: impl Future<Output = CommandResult<()>>,
   start: impl FnOnce(SshInteraction, PromptContext) -> F,
 ) -> CommandResult<T>
 where
   F: Future<Output = CommandResult<T>>,
 {
   let (_guard, context, mut cancelled) = begin_attempt(window, attempt_id, channel)?;
+  let connect = async {
+    // The VPN has its own startup deadline. Start the SSH clock and expose
+    // the askpass endpoint only once the selected route is ready.
+    prepare.await?;
+    with_prompts(context, operation, start).await
+  };
+  tokio::select! {
+    biased;
+    _ = cancelled.changed() => Err(CommandErrorDto::new("ssh_cancelled", "SSH connection cancelled.")),
+    result = connect => result,
+  }
+}
+
+async fn with_prompts<T, F>(
+  context: PromptContext,
+  operation: Operation,
+  start: impl FnOnce(SshInteraction, PromptContext) -> F,
+) -> CommandResult<T>
+where
+  F: Future<Output = CommandResult<T>>,
+{
   let socket = PathBuf::from(format!("{PIPE_PREFIX}{}", uuid::Uuid::new_v4()));
   let listener = ctl_ipc::Listener::bind(&socket).map_err(CommandErrorDto::backend)?;
   let token = uuid::Uuid::new_v4().to_string();
@@ -118,7 +140,6 @@ where
   };
   tokio::select! {
     biased;
-    _ = cancelled.changed() => Err(CommandErrorDto::new("ssh_cancelled", "SSH connection cancelled.")),
     result = work => result,
     result = serve => result,
   }

@@ -841,6 +841,72 @@ fn host_connections_require_a_ready_vpn_proxy() {
   }
 }
 
+#[tokio::test]
+async fn direct_ssh_prepares_the_selected_local_vpn_before_use() {
+  for value in [
+    json!({ "kind": "ssh", "destination": "build", "vpn_connection_id": "work" }),
+    json!({ "kind": "ssh", "destination": "build", "gateways": [
+      { "gateway_id": "vpn:work", "name": "Work", "kind": "vpn", "destination": "work", "vpn_connection_id": "work", "mode": "automatic" },
+      { "gateway_id": "edge", "name": "Edge", "destination": "edge", "mode": "automatic" }
+    ]}),
+  ] {
+    let target = serde_json::from_value(value).unwrap();
+    let mut starts = Vec::new();
+    ensure_local_route(&target, async |id| {
+      starts.push(id);
+      Ok(VpnStatus {
+        state: VpnState::Connected,
+        running: true,
+        endpoint: Some("socks5h://127.0.0.1:49152".into()),
+        ..VpnStatus::default()
+      })
+    })
+    .await
+    .unwrap();
+    assert_eq!(starts, ["work"]);
+
+    let error = ensure_local_route(&target, async |_| {
+      Ok(VpnStatus {
+        state: VpnState::Starting,
+        provider: VpnProvider::Tailscale,
+        auth_url: Some("https://login.tailscale.com/a/testToken123".into()),
+        ..VpnStatus::default()
+      })
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "vpn_sign_in_required");
+    assert!(!error.message.contains("testToken123"));
+
+    let missing = ensure_local_route(&target, async |_| {
+      Err(CommandErrorDto::new("vpn_connection_not_found", "missing"))
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code, "vpn_connection_not_found");
+    assert!(missing.message.contains("host settings"));
+  }
+}
+
+#[tokio::test]
+async fn an_unused_or_unsupported_vpn_route_never_acquires_a_local_lease() {
+  let direct = serde_json::from_value(json!({ "kind": "ssh", "destination": "build" })).unwrap();
+  ensure_local_route(&direct, async |_| panic!("unexpected VPN start"))
+    .await
+    .unwrap();
+  let remote = serde_json::from_value(json!({
+    "kind": "ssh", "destination": "build", "vpn_connection_id": "local",
+    "gateways": [
+      { "gateway_id": "edge", "name": "Edge", "destination": "jump", "mode": "automatic" },
+      { "gateway_id": "vpn:work", "name": "Work", "kind": "vpn", "destination": "work", "vpn_connection_id": "work", "mode": "automatic" }
+    ]
+  })).unwrap();
+  let error = ensure_local_route(&remote, async |_| panic!("unexpected VPN start"))
+    .await
+    .unwrap_err();
+  assert_eq!(error.code, "remote_vpn_unsupported");
+}
+
 #[test]
 fn legacy_profiles_migrate_only_when_saved_and_keep_their_password() {
   let fixture = Fixture::new();

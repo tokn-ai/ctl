@@ -49,6 +49,7 @@ pub use ssh_install::{
   RemoteInstallStalled, RemoteInstallWatchdog, probe_ssh_windows_platform,
   try_install_published_remote,
 };
+pub use ssh_startup::SshStartupDiagnostic;
 
 const SSH_PROGRAM: &str = "ssh";
 const MAX_SSH_COMMAND_OUTPUT: usize = 8192;
@@ -622,7 +623,11 @@ fn configure_ssh_interaction(command: &mut Command, interaction: &SshInteraction
       Vec::new()
     }
     SshInteraction::Inherit => Vec::new(),
-    SshInteraction::Batch => vec!["-o".into(), "BatchMode=yes".into()],
+    SshInteraction::Batch => {
+      // ProxyCommand children inherit the environment, not SSH's BatchMode.
+      command.env("SSH_ASKPASS_REQUIRE", "never");
+      vec!["-o".into(), "BatchMode=yes".into()]
+    }
     SshInteraction::Multiplexed { control_path }
     | SshInteraction::Brokered { control_path, .. } => vec![
       "-S".into(),
@@ -1435,7 +1440,7 @@ pub enum CoreError {
   InvalidInstallationResponse(String),
   #[error("could not read the ctl-agent transport marker from SSH: {0}")]
   ReadSshPreface(#[source] io::Error),
-  #[error("SSH connection failed before ctl-agent was ready: {0}")]
+  #[error("{}", SshStartupDiagnostic::from_stderr(.0))]
   SshStartup(String),
   #[error("remote ctl-agent transport was not ready: {0}")]
   InvalidSshPreface(String),
@@ -1818,7 +1823,10 @@ mod tests {
       configure_ssh_interaction(&mut batch, &SshInteraction::Batch),
       ["-o", "BatchMode=yes"].map(OsString::from)
     );
-    assert!(batch.as_std().get_envs().next().is_none());
+    assert!(batch.as_std().get_envs().eq([(
+      std::ffi::OsStr::new("SSH_ASKPASS_REQUIRE"),
+      Some(std::ffi::OsStr::new("never"))
+    )]));
   }
 
   #[test]

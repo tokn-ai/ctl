@@ -227,25 +227,35 @@ impl Context<'_> {
         Ok(installed.result)
       }
     }?;
-    #[cfg(not(unix))]
-    let update = Box::pin(crate::ssh_auth::host_trust::run(
-      self.window.into(),
-      format!("{}:{host_index}", self.attempt_id),
-      self.on_prompt.clone(),
-      crate::ssh_auth::host_trust::Operation::Install,
-      |interaction, context| async move {
-        install_windows_host(
-          &target,
-          &options,
-          &crate::remote_agent::bundle_directories(self.app)?,
-          report,
-          &interaction,
-          || context.prompt_pending(),
-        )
-        .await
-      },
-    ))
-    .await?;
+    #[cfg(windows)]
+    let update = {
+      let target = &target;
+      if target.remote_platform() != ctl_client::RemotePlatform::Windows {
+        return Err(CommandErrorDto::new(
+          "component_update_unsupported",
+          "This app can install components on Windows SSH hosts.",
+        ));
+      }
+      Box::pin(crate::ssh_auth::host_trust::run(
+        self.window.into(),
+        format!("{}:{host_index}", self.attempt_id),
+        self.on_prompt.clone(),
+        crate::ssh_auth::host_trust::Operation::Install,
+        crate::vpn::ensure_for_host(self.app, target),
+        |interaction, context| async move {
+          install_windows_host(
+            target,
+            &options,
+            &crate::remote_agent::bundle_directories(self.app)?,
+            report,
+            &interaction,
+            || context.prompt_pending(),
+          )
+          .await
+        },
+      ))
+      .await?
+    };
     Ok(InstalledUpdate {
       update,
       remote_archive_reused: reused.into_inner(),
@@ -262,12 +272,6 @@ pub(crate) async fn install_windows_host(
   interaction: &ctl_client::SshInteraction,
   authenticating: impl Fn() -> bool,
 ) -> CommandResult<UpdateResult> {
-  if target.remote_platform() != ctl_client::RemotePlatform::Windows {
-    return Err(CommandErrorDto::new(
-      "component_update_unsupported",
-      "This app can install components on Windows SSH hosts.",
-    ));
-  }
   crate::remote_agent::install(
     target,
     interaction,

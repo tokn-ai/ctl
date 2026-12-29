@@ -17,8 +17,37 @@ trait ProxyStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> ProxyStream for T {}
 type Stream = Box<dyn ProxyStream>;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod vpn_tests;
+
+/// Only fixed, locally generated details may be printed by the proxy helper.
+/// Underlying I/O and daemon errors can include private configuration.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct RouteFailure(&'static str);
+
+fn failure(detail: &'static str) -> io::Error {
+  io::Error::other(RouteFailure(detail))
+}
+
+/// Safe diagnostic for the SSH client's stderr, separate from the byte stream.
+#[must_use]
+pub fn diagnostic(error: &io::Error) -> &'static str {
+  if let Some(detail) = error
+    .get_ref()
+    .and_then(|cause| cause.downcast_ref::<RouteFailure>())
+  {
+    return detail.0;
+  }
+  match error.kind() {
+    io::ErrorKind::ConnectionRefused => "The proxy refused the connection.",
+    io::ErrorKind::TimedOut => "The proxy connection timed out.",
+    io::ErrorKind::ConnectionReset | io::ErrorKind::UnexpectedEof => {
+      "The proxy closed the connection."
+    }
+    _ => "The SSH proxy connection failed. Check the VPN or gateway.",
+  }
+}
 
 struct ChildPipe {
   child: Child,
@@ -172,7 +201,9 @@ async fn connect(gateways: &[SshGateway], host: &str, port: u16) -> io::Result<S
         ));
       }
       let endpoint = vpn_endpoint(vpn).await?;
-      let mut stream: Stream = Box::new(tokio::net::TcpStream::connect(endpoint).await?);
+      let mut stream: Stream = Box::new(tokio::net::TcpStream::connect(endpoint).await.map_err(
+        |_| failure("Could not reach the local VPN proxy. Check the VPN status and reconnect."),
+      )?);
       socks_connect(&mut stream, gateway, host, port).await?;
       Ok(stream)
     }
@@ -250,22 +281,21 @@ async fn vpn_endpoint(vpn: &VpnGateway) -> io::Result<SocketAddr> {
   let snapshot = ctl_ipc::vpn::Client::new(vpn.socket_path.clone())
     .list()
     .await
-    .map_err(io::Error::other)?;
+    .map_err(|_| failure("Could not read VPN status from ctld."))?;
   let mut matches = snapshot
     .connections
     .iter()
     .filter(|status| status.connection_id.as_deref() == Some(&vpn.connection_id));
-  let status = matches
-    .next()
-    .ok_or_else(|| io::Error::other("selected VPN is not connected"))?;
+  let unavailable = || failure("The selected VPN is not connected. Reconnect it and try again.");
+  let status = matches.next().ok_or_else(unavailable)?;
   if matches.next().is_some() || !status.is_route_ready() {
-    return Err(io::Error::other("selected VPN is not connected"));
+    return Err(unavailable());
   }
   status
     .endpoint
     .as_deref()
     .and_then(ctl_ipc::vpn::parse_loopback_endpoint)
-    .ok_or_else(|| io::Error::other("selected VPN has an invalid loopback SOCKS5 endpoint"))
+    .ok_or_else(|| failure("The selected VPN has an invalid loopback SOCKS5 endpoint."))
 }
 
 async fn socks_connect(
@@ -285,9 +315,7 @@ async fn socks_connect(
   let mut reply = [0; 2];
   stream.read_exact(&mut reply).await?;
   if reply[0] != 5 || reply[1] != if authenticated { 2 } else { 0 } {
-    return Err(io::Error::other(
-      "SOCKS5 proxy rejected the authentication method",
-    ));
+    return Err(failure("SOCKS5 proxy rejected the authentication method"));
   }
   if let Some(user) = &gateway.user {
     let password = askpass(gateway).await?;
@@ -306,7 +334,7 @@ async fn socks_connect(
     request.fill(0);
     stream.read_exact(&mut reply).await?;
     if reply != [1, 0] {
-      return Err(io::Error::other("SOCKS5 authentication failed"));
+      return Err(failure("SOCKS5 authentication failed"));
     }
   }
   let address = if let Ok(ip) = host.parse::<IpAddr>() {
@@ -338,11 +366,20 @@ async fn socks_connect(
   stream.write_all(&request).await?;
   let mut header = [0; 4];
   stream.read_exact(&mut header).await?;
-  if header[0] != 5 || header[1] != 0 {
-    return Err(io::Error::other(format!(
-      "SOCKS5 connect failed: code {}",
-      header[1]
-    )));
+  if header[0] != 5 {
+    return Err(failure("Invalid reply from the SOCKS5 proxy."));
+  }
+  if header[1] != 0 {
+    return Err(failure(match header[1] {
+      2 => "The proxy policy denied access to the SSH destination.",
+      3 => "The destination network is unreachable through the proxy.",
+      4 => "The SSH host is unreachable through the proxy.",
+      5 => "The destination refused the connection from the proxy. Check the SSH port.",
+      6 => "The connection to the SSH host expired at the proxy.",
+      7 => "The SOCKS5 proxy does not support TCP connections.",
+      8 => "The SOCKS5 proxy does not support this address type.",
+      _ => "The proxy could not reach the SSH destination. Check the host and SSH port.",
+    }));
   }
   let address_len = match header[3] {
     1 => 4,
@@ -370,8 +407,11 @@ fn prompts_disabled(requirement: Option<&OsStr>) -> bool {
 }
 
 fn gateway_prompt_policy(command: &mut Command, requirement: Option<&OsStr>) {
-  if prompts_disabled(requirement) {
+  // Desktop askpass runs through the app's private pipe and needs no console.
+  if prompts_disabled(requirement) || requirement == Some(OsStr::new("force")) {
     ctl_core::process::configure_background(command.as_std_mut());
+  }
+  if prompts_disabled(requirement) {
     // BatchMode is an SSH option, so an outer SSH process cannot pass it to a
     // fresh gateway child through its environment. Preserve the same policy
     // explicitly, before config can enable password/keyboard interaction.
@@ -398,7 +438,7 @@ async fn askpass_with_policy(
       .map_err(io::Error::other)?
       .map(Zeroizing::new);
   };
-  let output = Command::new(program)
+  let output = ctl_core::process::background_command(program)
     .arg(message)
     .stdin(Stdio::null())
     .stderr(Stdio::null())
@@ -483,6 +523,39 @@ mod tests {
   use super::*;
   use ctl_ipc::SshGatewayMode;
   use tokio::net::TcpListener;
+
+  #[test]
+  fn proxy_diagnostics_expose_only_local_messages() {
+    let untrusted = io::Error::other("private network configuration\nlogin token");
+    assert!(!diagnostic(&untrusted).contains("private"));
+    assert!(!diagnostic(&untrusted).contains("token"));
+  }
+
+  #[tokio::test]
+  async fn socks_rejection_explains_why_the_ssh_route_closed() {
+    for (reply, expected) in [(2, "policy denied"), (4, "unreachable"), (5, "refused")] {
+      let (client, mut proxy) = tokio::io::duplex(1024);
+      let mut stream: Stream = Box::new(client);
+      let gateway = SshGateway {
+        kind: GatewayKind::Socks5,
+        vpn: None,
+        destination: "localhost".into(),
+        hostname: None,
+        user: None,
+        port: Some(1080),
+        identity_file: None,
+        mode: SshGatewayMode::Automatic,
+      };
+      proxy
+        .write_all(&[5, 0, 5, reply, 0, 1, 0, 0, 0, 0, 0, 0])
+        .await
+        .unwrap();
+      let error = socks_connect(&mut stream, &gateway, "host.example", 22)
+        .await
+        .unwrap_err();
+      assert!(diagnostic(&error).contains(expected));
+    }
+  }
 
   #[test]
   fn nested_ssh_propagates_noninteractive_authentication_without_changing_interactive_routes() {

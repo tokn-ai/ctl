@@ -182,14 +182,15 @@ fn tailscale_bindings_follow_device_identity_and_reject_a_missing_device() {
   let mut resolved = resolve(&catalog, "work", None).unwrap();
   assert!(resolved.resolve_tailscale(&[]).is_err());
   resolved
-    .resolve_tailscale(&[crate::tailscale::TailscaleDevice {
+    .resolve_tailscale(&[ctl_ipc::tailscale::Peer {
       node_id: "node-1".into(),
       name: "Renamed machine".into(),
       dns_name: Some("new-name.example.ts.net".into()),
       addresses: vec!["100.64.0.9".into()],
       online: Some(true),
       os: None,
-    }])
+    }
+    .into()])
     .unwrap();
   let target = resolved.target.to_ssh_target().unwrap();
   assert_eq!(target.destination, "new-name.example.ts.net");

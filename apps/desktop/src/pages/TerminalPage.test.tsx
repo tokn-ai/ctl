@@ -3711,6 +3711,34 @@ describe("workspace-backed terminal page", () => {
     expect(api.updateWorkspace).not.toHaveBeenCalled();
   });
 
+  it("refreshes peers when this daemon joins or leaves a tailnet, without polling unchanged leases", async () => {
+    const profile = { connection_id: "tail", name: "Office", provider: "tailscale", hostname: "office", accept_routes: false };
+    const active = { ...profile, container_id: "container", container_name: "office", state: "connected", running: true,
+      endpoint: "socks5h://127.0.0.1:49152", locally_connected: true, shared_container: true };
+    const managed = { ...tailscaleDevice, node_id: "vpn_scoped", vpn_connection_id: "tail", vpn_name: "Office" };
+    api.loadVpnConnections.mockResolvedValue({ revision: "one", connections: [profile] });
+    api.vpnStatus.mockResolvedValue({ supports_multiple: true, connections: [], supported_providers: ["tailscale"] });
+    render(<TerminalPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "VPN" }));
+    await screen.findByRole("button", { name: "Connect Office" });
+    const refresh = screen.getByRole("button", { name: "Refresh VPN" });
+    expect(api.listTailscaleDevices).toHaveBeenCalledTimes(1);
+    api.vpnStatus.mockResolvedValue({ supports_multiple: true, connections: [active], supported_providers: ["tailscale"] });
+    api.listTailscaleDevices.mockResolvedValue({ devices: [managed], warnings: [], state: "available" });
+    await act(async () => fireEvent.click(refresh));
+    await waitFor(() => expect(api.listTailscaleDevices).toHaveBeenCalledTimes(2));
+    await act(async () => fireEvent.click(refresh));
+    expect(api.listTailscaleDevices).toHaveBeenCalledTimes(2);
+    api.vpnStatus.mockResolvedValue({ supports_multiple: true, connections: [{ ...active, locally_connected: false }],
+      supported_providers: ["tailscale"] });
+    api.listTailscaleDevices.mockResolvedValue({ devices: [], warnings: [], state: "not_running" });
+    await act(async () => fireEvent.click(refresh));
+    await waitFor(() => expect(api.listTailscaleDevices).toHaveBeenCalledTimes(3));
+    expect(api.probeSshHost).not.toHaveBeenCalled();
+    expect(api.connectVpn).not.toHaveBeenCalled();
+    expect(api.updateHosts).not.toHaveBeenCalled();
+  });
+
   it("refreshes Tailscale on every Add host opening and replaces stale suggestions with online peers", async () => {
     let finishRefresh!: (catalog: TailscaleDeviceCatalog) => void;
     const newDevice = { ...tailscaleDevice, node_id: "new-device", name: "New online device" };
@@ -3745,8 +3773,8 @@ describe("workspace-backed terminal page", () => {
     expect(api.updateWorkspace).not.toHaveBeenCalled();
   });
 
-  it("connects a Tailscale projection for a new shell without persisting its definition", async () => {
-    api.listTailscaleDevices.mockResolvedValue({ devices: [tailscaleDevice], warnings: [], state: "available" });
+  it.each([undefined, "profile"])("connects a Tailscale projection for a new shell without saving it (VPN %s)", async (vpn_connection_id) => {
+    api.listTailscaleDevices.mockResolvedValue({ devices: [{ ...tailscaleDevice, vpn_connection_id }], warnings: [], state: "available" });
     api.createSession.mockImplementation(async (request: { target: ConnectionTarget }) => newSession(request.target));
     render(<TerminalPage />);
     fireEvent.click(await findSidebarAction("New shell"));
@@ -3755,6 +3783,7 @@ describe("workspace-backed terminal page", () => {
     await screen.findByRole("textbox", { name: "SSH user" });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     await waitFor(() => expect(api.createSession).toHaveBeenCalledOnce());
+    expect(api.createSession.mock.calls[0][0].target.vpn_connection_id).toBe(vpn_connection_id);
     expect(api.createSession.mock.calls[0][0].target).toMatchObject({
       host_id: tailscaleHostId(tailscaleDevice.node_id), method_id: "tailscale",
       tailscale_node_id: tailscaleDevice.node_id, hostname: "100.64.0.8", remote_info: remoteInfo,

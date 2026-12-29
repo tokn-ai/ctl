@@ -399,6 +399,43 @@ describe("SSH host quick-input flow", () => {
     expect(candidate.vpn_connection_id).toBeUndefined();
   });
 
+  it("shows the managed VPN and uses its route for verification and save without a direct step", async () => {
+    vi.mocked(probeSshHost).mockResolvedValue(remoteInfo);
+    const save = vi.fn(async () => undefined);
+    const managed = { ...tailscaleDevice, node_id: "vpn_scoped", vpn_name: "Office tailnet", vpn_connection_id: "tail" };
+    render(<SshHostFlow suggestions={[]} warning={null} tailscaleDevices={[tailscaleDevice, managed]}
+      onSaveNewHost={save} onClose={vi.fn()} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("option", { name: /Builder.*Office tailnet/ }));
+    await user.keyboard("{Enter}");
+    expect(screen.getByText(/SSH will connect through Office tailnet/)).toBeTruthy();
+    await user.type(screen.getByLabelText("SSH user"), "operator{Enter}");
+    expect(screen.queryByRole("option", { name: /Direct/ })).toBeNull();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    const routed = expect.objectContaining({
+      host_id: "tailscale:vpn_scoped", tailscale_node_id: "vpn_scoped", hostname: "100.64.0.2",
+      user: "operator", vpn_connection_id: "tail", use_ssh_config_master: false,
+    });
+    expect(vi.mocked(probeSshHost).mock.calls[0][0]).toEqual(routed);
+    expect(save).toHaveBeenCalledWith("Builder", routed, remoteInfo);
+  });
+
+  it("does not probe a managed device that disappears during the SSH prompts", async () => {
+    const managed = { ...tailscaleDevice, node_id: "vpn_scoped", vpn_name: "Office tailnet", vpn_connection_id: "tail" };
+    const props = { suggestions: [], warning: null, onSaveNewHost: vi.fn(), onClose: vi.fn() };
+    const { rerender } = render(<SshHostFlow {...props} tailscaleDevices={[managed]} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("option", { name: /Builder.*Office tailnet/ }));
+    await user.keyboard("{Enter}");
+    await user.type(screen.getByLabelText("SSH user"), "operator{Enter}");
+    rerender(<SshHostFlow {...props} tailscaleDevices={[tailscaleDevice]} />);
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText(/device is no longer online/)).toBeTruthy();
+    expect(probeSshHost).not.toHaveBeenCalled();
+    expect(props.onSaveNewHost).not.toHaveBeenCalled();
+  });
+
   it("retains a discovered provider binding when building an ordered route", async () => {
     vi.mocked(probeSshHost).mockResolvedValue(remoteInfo);
     const gateway = { gateway_id: "edge", name: "Office edge", destination: "edge.example" };

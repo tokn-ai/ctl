@@ -130,6 +130,7 @@ async fn login_updates_after_authentication_and_expiry_without_owning_container_
   let engine = Engine::new();
   let mut vpn = engine.start().await;
   assert_eq!(vpn.status().state, VpnState::Starting);
+  assert!(vpn.peer_source().is_none());
   assert!(vpn.status().auth_url.is_some());
   assert!(vpn.status().endpoint.is_none());
   assert_eq!(vpn.status().locally_connected, Some(true));
@@ -149,6 +150,10 @@ async fn login_updates_after_authentication_and_expiry_without_owning_container_
     vpn.status().endpoint.as_deref(),
     Some(format!("socks5h://127.0.0.1:{}", engine.port).as_str())
   );
+  let source = vpn.peer_source().unwrap();
+  assert_eq!(source.connection_id, "first");
+  assert_eq!(source.container_id, "a".repeat(64));
+  assert_eq!(source.engine, engine.executable);
   fs::write(engine.root.join("status.json"), LOGIN).unwrap();
   timeout(TEST_TIMEOUT, async {
     while vpn.status().running {

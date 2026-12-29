@@ -1169,7 +1169,7 @@ async fn handle_session_request(
       .await?;
     }
     ClientMessage::GetShellState { session } => {
-      handle_shell_state_request(&mut stream, &sessions, session).await?;
+      handle_shell_state_request(&mut stream, &sessions, session, protocol_version).await?;
     }
     request => {
       return handle_view_request(stream, sessions, restart, request, protocol_version).await;
@@ -1629,10 +1629,24 @@ async fn handle_create_session_request(
   Ok(())
 }
 
+fn shell_state_for_contract(
+  mut state: ShellState,
+  version: ctl_core::protocol::ProtocolVersion,
+) -> ShellState {
+  if ctmux_proto::supports_program_status(version) {
+    // An empty set tells clients the daemon is the source of native reports.
+    state.program_status.get_or_insert_default();
+  } else {
+    state.program_status = None;
+  }
+  state
+}
+
 async fn handle_shell_state_request(
   stream: &mut Stream,
   sessions: &SessionManager,
   session: String,
+  protocol_version: ctl_core::protocol::ProtocolVersion,
 ) -> Result<(), ConnectionError> {
   match sessions.resolve(&session) {
     Ok(session) => {
@@ -1640,7 +1654,10 @@ async fn handle_shell_state_request(
         stream,
         &ServerMessage::ShellStateResponse {
           session: session.info(),
-          shell_state: session.shell_state_for_inspection(),
+          shell_state: shell_state_for_contract(
+            session.shell_state_for_inspection(),
+            protocol_version,
+          ),
         },
       )
       .await?;
@@ -1834,7 +1851,7 @@ async fn handle_attach(
     return Ok(());
   };
   let initial_shell_state = shell_state_for_attachment(
-    snapshot.shell_state.clone(),
+    shell_state_for_contract(snapshot.shell_state.clone(), request.protocol_version),
     request.request_command_line && attachment.attachment_leases.input.owned_by_client,
     request.request_running_command && attachment.attachment_leases.input.owned_by_client,
   );
@@ -2788,7 +2805,7 @@ impl AttachmentDriver {
     if write_shell_state_snapshot(
       writer,
       shell_state,
-      &mut self.attachment.shell_state_revision,
+      &mut self.attachment,
       false,
       self.deadline,
     )
@@ -3085,7 +3102,7 @@ impl AttachmentDriver {
         if write_shell_state_snapshot(
           writer,
           shell_state,
-          &mut self.attachment.shell_state_revision,
+          &mut self.attachment,
           true,
           self.deadline,
         )
@@ -3154,7 +3171,7 @@ impl AttachmentDriver {
     write_shell_state_snapshot(
       writer,
       shell_state,
-      &mut self.attachment.shell_state_revision,
+      &mut self.attachment,
       false,
       self.deadline,
     )
@@ -3166,20 +3183,23 @@ impl AttachmentDriver {
 async fn write_shell_state_snapshot<W>(
   writer: &mut W,
   shell_state: ShellState,
-  last_revision: &mut u64,
+  attachment: &mut LiveAttachment,
   force: bool,
   deadline: Instant,
 ) -> Result<Option<()>, ConnectionError>
 where
   W: tokio::io::AsyncWrite + Unpin,
 {
+  let last_revision = &mut attachment.shell_state_revision;
   if !force && shell_state.revision <= *last_revision {
     return Ok(Some(()));
   }
   *last_revision = (*last_revision).max(shell_state.revision);
   write_before_deadline(
     writer,
-    &ServerMessage::ShellStateChanged { state: shell_state },
+    &ServerMessage::ShellStateChanged {
+      state: shell_state_for_contract(shell_state, attachment.protocol_version),
+    },
     deadline,
   )
   .await

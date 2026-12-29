@@ -1,4 +1,5 @@
-import type { TabActivity, UnreadPolicy } from "./api";
+import type { ProgramState } from "../../../lib/types";
+import type { ProgramReport, TabActivity, UnreadPolicy } from "./api";
 
 /** Only these bounded projections of xterm events cross the worker boundary. */
 export interface Signals {
@@ -9,13 +10,14 @@ export interface Signals {
 export type WorkerInput =
   | { kind: "signals"; signals: Signals; probe: boolean }
   | { kind: "batch"; writes: Signals[] }
-  | { kind: "screen"; lines: string[] };
+  | { kind: "screen"; lines: string[]; native_state?: ProgramState };
 
 export type WorkerRequest = { pane_id: number } & (WorkerInput | { kind: "close" });
 
 export interface WorkerUpdate {
   kind: "update";
   activity?: TabActivity | null;
+  program_status?: ProgramReport;
   completed?: true;
   released?: true;
   policy: UnreadPolicy;

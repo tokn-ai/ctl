@@ -359,6 +359,9 @@ pub struct ShellStateDto {
   /// An OS-observed child name is independent of shell hooks and command visibility.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub foreground_process_name: Option<String>,
+  /// Omitted when the negotiated daemon does not track program status.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub program_status: Option<std::sync::Arc<ctmux_proto::ProgramStatus>>,
   pub tui_hint: TuiHintDto,
 }
 
@@ -376,6 +379,7 @@ impl From<ShellState> for ShellStateDto {
         ForegroundProcess::Child { name, .. } => name,
         ForegroundProcess::Shell | ForegroundProcess::Unknown => None,
       }),
+      program_status: value.program_status,
       tui_hint: value.tui_hint.into(),
     }
   }
@@ -1289,6 +1293,27 @@ mod tests {
       json["snapshot_id"],
       "snapshot-at-same-sequence-after-resize"
     );
+  }
+
+  #[test]
+  fn shell_state_dto_preserves_program_status_support_and_reports() {
+    let old = serde_json::to_value(ShellStateDto::from(ShellState::default())).unwrap();
+    assert!(old.get("program_status").is_none());
+    for records in [
+      serde_json::json!([]),
+      serde_json::json!([
+        {"app": "codex", "state": "working"},
+        {"id": "startup/trust", "state": "blocked", "kind": "permission"}
+      ]),
+    ] {
+      let status = serde_json::json!({"records": records, "completion_count": 1});
+      let state = ShellState {
+        program_status: Some(serde_json::from_value(status.clone()).unwrap()),
+        ..ShellState::default()
+      };
+      let json = serde_json::to_value(ShellStateDto::from(state)).unwrap();
+      assert_eq!(json["program_status"], status);
+    }
   }
 
   #[test]

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "@xterm/xterm";
+import type { ProgramStatusRecord } from "../../lib/types";
 import { folderState } from "../../lib/shellState";
 import { ActivityReader, type ActivitySource } from "./activityReader";
 import { defineExtension, type ActivityManifest } from "./extensions/api";
@@ -47,7 +48,7 @@ function pane(name: string | null, registered?: readonly ActivityManifest[], wor
       if (signals?.title) title?.(signals.title);
       for (const [code, payload] of signals?.osc ?? []) handlers.get(code)?.(payload);
       reader.recording = false;
-      tracker.observe(shell, source, live);
+      tracker.observe(this.shell, source, live);
     },
   };
 }
@@ -807,5 +808,156 @@ describe("worker scheduling and recovery", () => {
     shared.reply();
     expect(a.current()).toMatchObject({ percent: 75 });
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("daemon and extension program status", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  function native(p: ReturnType<typeof pane>, records: ProgramStatusRecord[], completion_count = 0) {
+    p.shell = { ...p.shell, program_status: { records, completion_count } };
+    p.tracker.syncShell(p.shell, p.source);
+  }
+
+  it("uses generic reports, inherits app names and restores the most recent remaining record", () => {
+    const p = pane(null, []);
+    const root = { state: "working", progress: 0, app: "exporter" } as const;
+    const task = { id: "upload", state: "working", progress: 90 } as const;
+    native(p, [root, task]);
+    expect(p.current()).toEqual({ source: "osc7501", name: "exporter", kind: "progress", percent: 90 });
+    native(p, [root, { state: "blocked", kind: "auth", title: "Login", id: "a/b", message: "\u202eSign in\u200b" }, task]);
+    expect(p.current()).toEqual({ source: "osc7501", name: "exporter", kind: "attention", reason: "auth", detail: "Login · Sign in" });
+    native(p, [root]);
+    expect(p.current()).toMatchObject({ kind: "progress", percent: 0 });
+    const before = p.updates.length;
+    native(p, [{ ...root }]);
+    expect(p.updates).toHaveLength(before);
+    native(p, []);
+    expect(p.current()).toBeNull();
+    expect(p.source.lines).not.toHaveBeenCalled();
+    expect(p.dots()).toHaveLength(0);
+  });
+
+  it("supplements daemon work with a local queued question, then falls back to the native percentage", () => {
+    const p = pane(null);
+    const working = { app: "codex", state: "working", progress: 15 } as const;
+    native(p, [working]);
+    expect(p.current()).toEqual({ name: "Codex", kind: "progress", percent: 15, source: "osc7501" });
+    p.write(["? 2 questions · 15s", "⇧← to answer", "› Ask"]);
+    vi.advanceTimersByTime(200);
+    expect(p.current()).toMatchObject({ extension_id: "codex", kind: "attention", reason: "question" });
+    native(p, [{ ...working, progress: 42 }]);
+    expect(p.current()?.kind).toBe("attention");
+    p.write([]);
+    vi.advanceTimersByTime(200);
+    expect(p.current()).toMatchObject({ kind: "progress", percent: 42, source: "osc7501" });
+    native(p, [working, { id: "startup/trust", kind: "permission", state: "blocked" }]);
+    expect(p.current()).toMatchObject({ name: "Codex", kind: "attention", reason: "approval", source: "osc7501" });
+    native(p, [{ app: "codex", state: "idle" }]);
+    expect(p.current()).toBeNull();
+    expect(p.dots()).toEqual([]);
+  });
+
+  it("never reinterprets raw reports on a supporting daemon and uses the attachment completion baseline", () => {
+    const p = pane(null);
+    p.tracker.beginAttachment({ records: [], completion_count: 15 });
+    p.write([], codex("working", "done"), false);
+    native(p, [{ state: "done", app: "codex" }], 15);
+    expect(p.dots()).toEqual([]);
+    p.write([], codex("working"));
+    expect(p.current()).toBeNull();
+    expect(p.dots()).toEqual([]);
+    native(p, [{ state: "idle", app: "codex" }], 16);
+    native(p, [{ state: "idle", app: "codex" }], 16);
+    expect(p.dots()).toHaveLength(1);
+    p.tracker.reset();
+    native(p, [{ state: "done", app: "codex" }], 27);
+    expect(p.dots()).toHaveLength(1);
+  });
+
+  it.each([true, false])("keeps the completion dot through a clear (coalesced = %s)", (coalesced) => {
+    const p = pane("codex");
+    native(p, [{ app: "codex", state: "working" }]);
+    if (!coalesced) native(p, [{ app: "codex", state: "done" }], 1);
+    native(p, [], 1);
+    p.write(["• Working (1s • esc to interrupt)"], codex("done", "clear"));
+    vi.advanceTimersByTime(200);
+    const unread = p.updates.filter((update) => update.unread !== undefined);
+    expect(unread[unread.length - 1]?.unread).toBe(true);
+    expect(p.dots()).toHaveLength(1);
+    expect(p.current()).toBeNull();
+  });
+
+  it("uses local progress only when a native percentage is missing", () => {
+    const p = pane("cargo");
+    native(p, [{ state: "working", app: "cargo" }]);
+    p.reader.recording = true;
+    p.handlers.get(9)?.("4;1;54");
+    p.tracker.observe(p.shell, p.source, true);
+    expect(p.current()).toMatchObject({ extension_id: "cargo", kind: "progress", percent: 54 });
+    native(p, [{ state: "working", app: "cargo", progress: 27 }]);
+    expect(p.current()).toMatchObject({ source: "osc7501", kind: "progress", percent: 27 });
+    p.handlers.get(9)?.("4;0");
+    p.tracker.observe(p.shell, p.source, true);
+    expect(p.current()).toMatchObject({ source: "osc7501", percent: 27 });
+    expect(p.dots()).toHaveLength(0);
+    native(p, [{ state: "done", app: "cargo" }], 1);
+    expect(p.dots()).toHaveLength(1);
+  });
+
+  it("does not let a retained result silence later shell output", () => {
+    const p = pane(null);
+    native(p, [{ state: "working", app: "build" }]);
+    native(p, [{ state: "error", app: "build" }], 1);
+    expect(p.dots()).toHaveLength(1);
+    p.tracker.observe(p.shell, p.source, true);
+    expect(p.dots()).toHaveLength(2);
+  });
+
+  it("keeps native status through a failed worker, then clears both on detach", () => {
+    const { workers, pool } = delayedWorkers();
+    const p = pane(null, undefined, pool);
+    native(p, [{ app: "codex", state: "working" }]);
+    expect(workers).toHaveLength(1);
+    workers[0].worker.onerror?.(new Event("error") as ErrorEvent);
+    expect(p.current()).toMatchObject({ source: "osc7501", kind: "running" });
+    p.tracker.reset();
+    workers[0].reply();
+    expect(p.current()).toBeNull();
+    expect(p.dots()).toHaveLength(0);
+  });
+
+  it("accepts structured extension reports without native support and validates them before publication", () => {
+    const manifest = { id: "custom", name: "Custom", match: { processes: ["custom"] }, title: true };
+    const worker = defineExtension<{ value: string }>({
+      ...manifest,
+      onTitleChange(hints, title) { hints.value = title; },
+      create(ctx) {
+        ctx.setUnreadPolicy("completion");
+        return {
+          onOutput(hints) {
+            const value = hints?.value;
+            if (value === "auth") ctx.reportStatus({ state: "blocked", kind: "auth", message: "Renew token" });
+            else if (value === "done") ctx.reportStatus({ state: "done" });
+            else if (value === "invalid") ctx.reportStatus({ state: "working", title: "line\nbreak" });
+            else ctx.reportStatus({ state: "working", progress: Number(value) });
+          },
+        };
+      },
+    });
+    const p = pane("custom", [manifest], new ActivityWorkerPool(() => testWorker(worker)));
+    p.write([], { title: "29" });
+    expect(p.current()).toEqual({ extension_id: "custom", name: "Custom", kind: "progress", percent: 29 });
+    p.write([], { title: "101" });
+    p.write([], { title: "invalid" });
+    expect(p.current()).toMatchObject({ percent: 29 });
+    p.write([], { title: "auth" });
+    expect(p.current()).toMatchObject({ reason: "auth", detail: "Renew token" });
+    p.write([], { title: "done" });
+    p.write([], { title: "done" });
+    expect(p.current()).toBeNull();
+    expect(p.dots()).toHaveLength(1);
+    expect(p.shell.program_status).toBeUndefined();
   });
 });

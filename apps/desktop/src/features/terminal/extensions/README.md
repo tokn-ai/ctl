@@ -14,6 +14,35 @@ APIs and no hard heap quota. The extension API exposes no terminal input,
 filesystem, network or Tauri commands. Desktop does not load third-party
 packages or scripts from a session.
 
+## Native and local status
+
+`ctmuxd` tracks [OSC 7501](../../../../../../docs/program-status.md) for each
+terminal even when every viewer is closed. With a supporting daemon, the
+desktop uses the ordered shell-state snapshots for all programs and skips
+raw OSC 7501 worker subscriptions. The Codex worker retains its local OSC
+parser for older negotiated contracts.
+
+Call `ctx.reportStatus(report)` to replace the current activation's local
+report. The host never transmits these reports back to the daemon. Use
+`ctx.clear()` to remove the local indicator without clearing native records.
+A crash, detach or program change discards the activation.
+
+| Report | Effect |
+| --- | --- |
+| `{ state: "working", progress: 65 }` | Show 65% progress. Omit `progress` for running or pass `null` for an indeterminate progress ring. |
+| `{ state: "blocked", kind: "permission" }` | Show an approval request. Other reasons are `question` and `auth`. Omitting `kind` shows a general request. |
+| `{ state: "idle" }` | Hide this worker's indicator quietly. |
+| `{ state: "done" }` or `{ state: "error" }` | Clear this indicator and report completion. Only new live completions create a dot under the `completion` policy. |
+
+Percentages are whole numbers from 0 through 100. An optional `title` and
+`message` supply plain single-line display text, bounded to 192 and 2,048
+UTF-8 bytes. The worker receives `ctx.nativeState` during a screen sample.
+A worker can supply a missing percentage or flag a question over a working
+ring. An explicit native percentage or blocking reason takes priority. A
+native active report also owns completion alerts, so a screen estimate
+cannot signal completion twice. Use `setMetric` for time series such as
+htop CPU samples. The existing indicator methods remain supported.
+
 ## Add an extension
 
 Create a directory next to `htop` and give the program a unique ID, a display
@@ -45,12 +74,12 @@ export default defineExtension({
       onScreenChange(lines) {
         for (let i = lines.length - 1; i >= 0; i--) {
           if (lines[i] === "Export complete") {
-            if (ctx.activity?.kind === "progress") ctx.complete();
+            if (ctx.activity?.kind === "progress") ctx.reportStatus({ state: "done" });
             return;
           }
           const match = /^Export (\d{1,3})%$/.exec(lines[i]);
           if (match) {
-            ctx.setProgress(Number(match[1]) / 100);
+            ctx.reportStatus({ state: "working", progress: Number(match[1]) });
             return;
           }
         }
@@ -119,8 +148,8 @@ or Windows `.exe` and `.cmd` suffixes. For scripts, add entry point names to
   split panes, attention takes priority over progress, running and metrics, in
   that order. Use `clear()` to remove an indicator without reporting completion.
 - Choose `output` (default), `silent` or `completion` for unread dots. With
-  `completion`, call `complete()` once per finished task. Replayed output never
-  creates a dot. See [Cargo](./cargo/index.ts) for a completion example.
+  `completion`, report `done` or `error`, or call `complete()` once per finished
+  task. Replayed output never creates a dot. See [Cargo](./cargo/index.ts) for a completion example.
 - The host normally falls back to ordinary output alerts when a worker is
   unavailable or a write overflows. Set `unread_on_failure` to `false` when
   an alert would falsely signal completion, as it would for Codex.

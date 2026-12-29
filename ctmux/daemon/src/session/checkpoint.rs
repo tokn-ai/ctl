@@ -64,6 +64,11 @@ struct SavedTerminal {
   vt: avt::VtState,
   input_modes: TerminalInputModesState,
   history_control_parser: avt::parser::ParserState,
+  #[serde(
+    default,
+    skip_serializing_if = "super::program_status::Observer::is_empty"
+  )]
+  program_status: super::program_status::Observer,
   history_clear_pending: bool,
   history_alternate_screen: bool,
   primary_reflow_pending: bool,
@@ -223,6 +228,7 @@ impl SavedTerminal {
       vt: state.terminal.export_state(),
       input_modes: state.input_modes.export_state(),
       history_control_parser: state.history_control_parser.export_state(),
+      program_status: state.program_status.clone(),
       history_clear_pending: state.history_clear_pending,
       history_alternate_screen: state.history_alternate_screen,
       primary_reflow_pending: state.primary_reflow_pending,
@@ -290,6 +296,7 @@ impl SavedTerminal {
     if self.shell_state.observed_sequence > journal.next_sequence()
       || self.shell_state.revision == u64::MAX
       || !self.shell_state.has_valid_metadata()
+      || !self.program_status.valid()
     {
       return Err(CheckpointError::Invalid(
         "shell state does not match the terminal",
@@ -313,6 +320,7 @@ impl SavedTerminal {
       terminal,
       input_modes: TerminalInputModes::from_state(self.input_modes)?,
       history_control_parser: avt::parser::Parser::from_state(self.history_control_parser)?,
+      program_status: self.program_status,
       history_clear_pending: self.history_clear_pending,
       history_alternate_screen: self.history_alternate_screen,
       primary_reflow_pending: self.primary_reflow_pending,

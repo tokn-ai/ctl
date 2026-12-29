@@ -311,7 +311,7 @@ where
     Command::Clients { session, json } => list_clients(connector, session.as_deref(), json).await,
     Command::Archives => show_archives(None),
     Command::Archive { session_id } => show_archives(Some(&session_id)),
-    Command::State { session } => show_shell_state(connector, &session).await,
+    Command::State { session, json } => show_shell_state(connector, &session, json).await,
     Command::Attach {
       session,
       resume_from,
@@ -609,7 +609,11 @@ async fn list_clients<C: Connector>(
   Ok(())
 }
 
-async fn show_shell_state<C: Connector>(connector: &C, session: &str) -> Result<(), CommandError> {
+async fn show_shell_state<C: Connector>(
+  connector: &C,
+  session: &str,
+  json: bool,
+) -> Result<(), CommandError> {
   let stream = connect(connector).await?;
   let state = get_shell_state(stream, &client_identity(connector), session).await?;
   let command_line = if state.shell_state.command_line_redacted {
@@ -629,7 +633,29 @@ async fn show_shell_state<C: Connector>(connector: &C, session: &str) -> Result<
     "none"
   };
 
-  println!("SESSION\t{}", state.session.name);
+  if json {
+    // Explicit allowlist. Even a peer that sent command text cannot disclose it.
+    let shell = &state.shell_state;
+    let snapshot = serde_json::json!({
+      "session": state.session.name,
+      "session_id": state.session.session_id,
+      "terminal_id": state.session.terminal_id,
+      "shell": shell_type_name(shell.shell.shell_type),
+      "cwd": shell.cwd,
+      "cwd_display": shell.displayed_cwd(),
+      "prompt_phase": prompt_phase_name(shell.prompt_phase),
+      "tui_hint": tui_hint_name(shell.tui_hint),
+      "command_line": command_line,
+      "running_command": running_command,
+      "revision": shell.revision,
+      "observed_sequence": shell.observed_sequence,
+      "program_status": shell.program_status,
+    });
+    println!("{snapshot}");
+    return Ok(());
+  }
+
+  println!("SESSION\t{}", display_label(&state.session.name));
   println!(
     "SHELL\t{}",
     shell_type_name(state.shell_state.shell.shell_type)
@@ -650,6 +676,18 @@ async fn show_shell_state<C: Connector>(connector: &C, session: &str) -> Result<
   println!("RUNNING_COMMAND\t{running_command}");
   println!("REVISION\t{}", state.shell_state.revision);
   println!("OBSERVED_SEQUENCE\t{}", state.shell_state.observed_sequence);
+  if let Some(status) = state.shell_state.program_status {
+    for record in &status.records {
+      let app = status.app_for(record).unwrap_or("-");
+      let id = record.id.as_deref().unwrap_or("/");
+      let mut line = format!("PROGRAM\t{app}\t{id}\t{}", record.label());
+      for text in [&record.title, &record.message].into_iter().flatten() {
+        line.push('\t');
+        line.push_str(&display_label(text));
+      }
+      println!("{line}");
+    }
+  }
   Ok(())
 }
 

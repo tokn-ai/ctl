@@ -2884,3 +2884,41 @@ fn assert_selection_policy_result(
     !copied || matches!(after_copy, crate::AfterCopy::KeepSelection)
   );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn program_status_follows_the_focused_terminal_including_live_updates() -> Result<()> {
+  let daemon = Daemon::start().await?;
+  let mut app = daemon.app(false);
+  let session = create_shell(&app).await?;
+  app.start(Some(session)).await?;
+  let first = app.focused.clone();
+  app.panes[&first]
+    .control
+    .input(b"\x1b]7501;state=working:progress=34:app=build\x07\n".to_vec())
+    .await?;
+  timeout(Duration::from_secs(3), async {
+    while !app.status().contains("build working 34%") {
+      app.drain().await;
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+  })
+  .await?;
+  app.split(SplitAxis::Horizontal).await?;
+  assert_ne!(first, app.focused);
+  assert_eq!(app.program_status(), "");
+  app.panes[&first]
+    .control
+    .input(b"\x1b]7501;state=blocked:kind=auth:id=download\x07\n".to_vec())
+    .await?;
+  app.execute(Action::NextPane).await?;
+  assert_eq!(first, app.focused);
+  timeout(Duration::from_secs(3), async {
+    while !app.program_status().contains("build needs auth") {
+      app.drain().await;
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+  })
+  .await?;
+  app.detach().await;
+  Ok(())
+}

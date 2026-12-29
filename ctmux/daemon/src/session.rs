@@ -10,6 +10,7 @@ pub(crate) mod handoff;
 mod handoff_tests;
 mod path;
 pub(crate) mod presence;
+mod program_status;
 mod screen;
 pub(crate) use screen::Screen;
 #[cfg(unix)]
@@ -169,6 +170,8 @@ pub struct Terminal {
   #[cfg(unix)]
   master: Mutex<Option<UnixPty>>,
   writer: Mutex<Box<dyn Write + Send>>,
+  #[cfg(windows)]
+  program_status_reply: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>>,
   #[cfg(unix)]
   child: UnixChild,
   #[cfg(unix)]
@@ -209,6 +212,7 @@ struct TerminalState {
   terminal: avt::Vt,
   input_modes: TerminalInputModes,
   history_control_parser: avt::parser::Parser,
+  program_status: program_status::Observer,
   history_clear_pending: bool,
   history_alternate_screen: bool,
   primary_reflow_pending: bool,
@@ -338,12 +342,13 @@ impl TerminalState {
         ..cached
       });
     }
-    let shell_state = alternate_screen.and_then(|tui_hint| {
-      (self.shell_state.tui_hint != tui_hint).then(|| {
-        self.shell_state.tui_hint = tui_hint;
-        revise_shell_state(self)
-      })
-    });
+    // Publish one snapshot at the committed boundary of this PTY read.
+    let mut changed = std::mem::take(&mut self.program_status.changed);
+    if let Some(tui_hint) = alternate_screen {
+      changed |= self.shell_state.tui_hint != tui_hint;
+      self.shell_state.tui_hint = tui_hint;
+    }
+    let shell_state = changed.then(|| revise_shell_state(self));
     refresh_checkpoint_after_output(self, history_generation, checkpoint_interval_bytes);
     (appended, shell_state)
   }
@@ -380,6 +385,7 @@ impl TerminalState {
       terminal: terminal_emulator(&terminal_size),
       input_modes: TerminalInputModes::default(),
       history_control_parser: avt::parser::Parser::new(),
+      program_status: program_status::Observer::default(),
       history_clear_pending: false,
       history_alternate_screen: false,
       primary_reflow_pending: false,
@@ -593,6 +599,8 @@ impl Terminal {
       attachments: Mutex::new(HashMap::new()),
       master: Mutex::new(Some(pty.master)),
       writer: Mutex::new(pty.writer),
+      #[cfg(windows)]
+      program_status_reply: std::sync::OnceLock::new(),
       #[cfg(unix)]
       child: pty.child,
       #[cfg(unix)]
@@ -1429,10 +1437,12 @@ impl Terminal {
     Ok(())
   }
 
-  fn append_output(&self, data: &[u8]) {
+  fn append_output(self: &Arc<Self>, data: &[u8]) {
     let publication = self.shell_state_publisher.begin();
-    let (appended, shell_state) =
-      lock(&self.state).append_output(data, self.checkpoint_interval_bytes);
+    let mut state = lock(&self.state);
+    let (appended, shell_state) = state.append_output(data, self.checkpoint_interval_bytes);
+    let query = std::mem::take(&mut state.program_status.query);
+    drop(state);
     if appended {
       let _ignored = self.events.send(SessionEvent::Output);
       self.notify_workspace_change();
@@ -1440,6 +1450,50 @@ impl Terminal {
     if let Some(shell_state) = shell_state {
       publication.publish(shell_state);
     }
+    drop(publication);
+    if query {
+      self.reply_program_status();
+    }
+  }
+
+  // Coalesce probes within a read. Never wait for input capacity while
+  // draining PTY output and never interleave a reply with an input write.
+  #[cfg(unix)]
+  fn reply_program_status(&self) {
+    if let Ok(_writer) = self.writer.try_lock()
+      && let Ok(master) = self.master.try_lock()
+      && let Some(pty) = master.as_ref()
+    {
+      pty.try_reply(program_status::REPLY);
+    }
+  }
+
+  #[cfg(windows)]
+  fn reply_program_status(self: &Arc<Self>) {
+    // ConPTY writes are blocking. Use a single lazy worker and bounded queue.
+    let tx = self.program_status_reply.get_or_init(|| {
+      let (tx, rx) = std::sync::mpsc::sync_channel(1);
+      let terminal = Arc::downgrade(self);
+      let _worker = std::thread::Builder::new()
+        .name("ctmux-conpty-reply".into())
+        .spawn(move || {
+          while rx.recv().is_ok() {
+            let Some(terminal) = terminal.upgrade() else {
+              break;
+            };
+            let mut writer = lock(&terminal.writer);
+            if writer
+              .write_all(program_status::REPLY)
+              .and_then(|()| writer.flush())
+              .is_err()
+            {
+              break;
+            }
+          }
+        });
+      tx
+    });
+    let _ = tx.try_send(());
   }
 
   fn publish_ended(&self, exit_code: Option<u32>) {
@@ -1451,7 +1505,8 @@ impl Terminal {
     let publication = self.shell_state_publisher.begin();
     let shell_state = {
       let mut terminal = lock(&self.state);
-      if terminal.shell_state.current_command_line.is_none()
+      if !program_status::expire_active(&mut terminal.shell_state.program_status)
+        && terminal.shell_state.current_command_line.is_none()
         && terminal.shell_state.running_command.is_none()
         && terminal.shell_state.process.is_none()
         && terminal.shell_state.prompt_phase == PromptPhase::Unknown
@@ -2547,7 +2602,7 @@ fn build_command(
 }
 
 #[cfg(windows)]
-fn read_pty(mut reader: Box<dyn Read + Send>, session: &Terminal) {
+fn read_pty(mut reader: Box<dyn Read + Send>, session: &Arc<Terminal>) {
   let mut buffer = vec![0_u8; 16 * 1024];
   loop {
     match reader.read(&mut buffer) {
@@ -2581,6 +2636,9 @@ fn apply_shell_report_to_terminal(
   let mut candidate = terminal.shell_state.clone();
   candidate.shell = shell;
   set_observed_cwd(&mut candidate, cwd.as_ref(), terminal.native_cwd.as_ref());
+  if prompt_phase == PromptPhase::AtPrompt {
+    program_status::expire_active(&mut candidate.program_status);
+  }
   candidate.prompt_phase = prompt_phase;
   candidate.command_line_redacted = false;
   candidate.current_command_line = current_command_line;
@@ -2637,6 +2695,15 @@ fn apply_process_observation_to_terminal(
       }),
     )
   });
+  if matches!(
+    candidate.process.as_ref().map(|p| &p.foreground),
+    Some(ForegroundProcess::Child { .. })
+  ) && matches!(
+    process.as_ref().map(|p| &p.foreground),
+    Some(ForegroundProcess::Shell)
+  ) {
+    program_status::expire_active(&mut candidate.program_status);
+  }
   candidate.process = process;
   set_observed_cwd(
     &mut candidate,
@@ -2923,6 +2990,16 @@ fn feed_terminal_character(terminal: &mut TerminalState, ch: char) -> Option<Tui
   let tui_hint = terminal
     .alternate_screen
     .observe(ch.encode_utf8(&mut encoded).as_bytes());
+  let before = terminal.history_control_parser.state;
+  if matches!(
+    before,
+    avt::parser::State::OscString | avt::parser::State::Escape
+  ) || ch == '\u{9d}'
+  {
+    terminal
+      .program_status
+      .observe(before, ch, &mut terminal.shell_state.program_status);
+  }
   let history_action = match terminal.history_control_parser.feed(ch) {
     Some(function @ (Function::Decset(_) | Function::Decrst(_))) => {
       // DecModes intentionally hides its mode slice. Execute the completed
@@ -2946,7 +3023,12 @@ fn feed_terminal_character(terminal: &mut TerminalState, ch: char) -> Option<Tui
       None
     }
     Some(Function::Ed(EdScope::SavedLines)) => Some(false),
-    Some(Function::Ris) => Some(true),
+    Some(Function::Ris) => {
+      terminal
+        .program_status
+        .reset(&mut terminal.shell_state.program_status);
+      Some(true)
+    }
     _ => None,
   };
   terminal.terminal.feed(ch);
@@ -4487,6 +4569,25 @@ mod tests {
   }
 
   #[test]
+  fn program_status_expires_on_job_exit_and_private_prompt_reports() {
+    let mut terminal = terminal_state();
+    let mut sample = native_sample("/native");
+    apply_process_observation_to_terminal(&mut terminal, Some(sample.clone()));
+    terminal.append_output(
+      b"\x1b]7501;state=blocked\x07\x1b]7501;state=done:id=build\x07",
+      1,
+    );
+    sample.foreground = ctmux_process_info::Foreground::Shell;
+    let state = apply_process_observation_to_terminal(&mut terminal, Some(sample)).unwrap();
+    assert_eq!(state.program_status.unwrap().records.len(), 1);
+    terminal.append_output(b"\x1b]7501;state=working\x07", 1);
+    let state = apply_shell_report_to_terminal(&mut terminal, cwd_report(None)).unwrap();
+    let status = state.program_status.unwrap();
+    assert_eq!(status.records.len(), 1);
+    assert_eq!(status.records[0].id.as_deref(), Some("build"));
+  }
+
+  #[test]
   fn native_observations_provide_cwd_and_job_without_inventing_shell_reports() {
     let mut terminal = terminal_state();
     let _output = terminal.journal.append(b"ready");
@@ -4694,6 +4795,7 @@ mod tests {
       terminal,
       input_modes,
       history_control_parser: avt::parser::Parser::new(),
+      program_status: program_status::Observer::default(),
       history_clear_pending: false,
       history_alternate_screen: false,
       primary_reflow_pending: false,

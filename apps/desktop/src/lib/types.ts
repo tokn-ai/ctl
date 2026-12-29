@@ -926,7 +926,28 @@ export type ShellType =
 export type PromptPhase = "unknown" | "at_prompt" | "editing" | "running";
 export type TuiHint = "unknown" | "inline" | "alternate_screen";
 
+export type ProgramState = "idle" | "working" | "blocked" | "done" | "error";
+export type BlockReason = "permission" | "question" | "auth";
+
+export interface ProgramStatusRecord {
+  id?: string;
+  app?: string;
+  state: ProgramState;
+  kind?: BlockReason;
+  progress?: number;
+  title?: string;
+  message?: string;
+}
+
+/** Daemon-owned OSC 7501 records, least recently updated first. */
+export interface ProgramStatus {
+  records: ProgramStatusRecord[];
+  completion_count: number;
+}
+
 export interface ShellStateSummary {
+  /** Missing on daemons without OSC 7501 support. */
+  program_status?: ProgramStatus;
   shell_type: ShellType;
   cwd: string | null;
   cwd_display?: string | null;

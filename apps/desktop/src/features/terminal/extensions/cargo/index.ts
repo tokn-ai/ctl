@@ -16,9 +16,9 @@ export default defineExtension<{ progress: Progress }>({
 
     function report(progress: Progress) {
       if (progress === "done") {
-        if (ctx.activity?.kind === "progress") ctx.complete();
+        if (ctx.activity?.kind === "progress") ctx.reportStatus({ state: "done" });
       } else {
-        ctx.setProgress(progress === "indeterminate" ? null : progress / 100);
+        ctx.reportStatus({ state: "working", progress: progress === "indeterminate" ? null : progress });
       }
     }
 

@@ -1,5 +1,6 @@
 import type { ReactElement } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
+import { activeProgramLabel } from "../../features/terminal/programLabels";
 import { useTabActivity } from "../../features/terminal/TabActivityContext";
 import "./TabActivityIndicator.css";
 
@@ -12,19 +13,20 @@ interface TabIndicator {
 const attention_paths = {
   question: "M3.4 3.7a2.6 2.5 0 1 1 4 2.1Q6 6.6 6 7.4M6 10.5v.01",
   approval: "M6 1 10 2.6V5Q10 8.5 6 11 2 8.5 2 5V2.6Z",
+  auth: "M3.5 5V3.5a2.5 2.5 0 0 1 5 0V5M2 5h8v6H2zM6 7.5v1",
   other: "M6 1.5V7M6 10.5v.01",
 };
 
 /** Subscribe at the row or tab so a metric sample doesn't rerender the whole list. */
 export function useTabIndicator(tab_key: string | undefined, unseen?: boolean): TabIndicator {
   const activity = useTabActivity(tab_key);
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const unread = unseen ? t("tabs.unseen_output") : undefined;
-  const label = (status: string) => unread ? `${status} · ${unread}` : status;
+  const label = (status: string) => [status, activity?.detail, unread].filter(Boolean).join(" · ");
   if (!activity) return { label: unread };
 
-  const { name } = activity;
   if (activity.kind === "metric") {
+    const name = activity.name || t("tabs.activity_program");
     const { metric, samples } = activity;
     const latest = samples[samples.length - 1];
     if (latest === undefined) return { label: unread };
@@ -42,10 +44,11 @@ export function useTabIndicator(tab_key: string | undefined, unseen?: boolean): 
     };
   }
 
+  const status = label(activeProgramLabel(activity, locale));
   if (activity.kind === "attention") {
     const { reason } = activity;
     return {
-      label: label(t(`tabs.activity_attention_${reason}`, { name })),
+      label: status,
       marker: (
         <svg className="tab-marker tab-attention" data-tab-activity={activity.kind} data-reason={reason}
           aria-hidden="true" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor"
@@ -59,8 +62,7 @@ export function useTabIndicator(tab_key: string | undefined, unseen?: boolean): 
 
   const percent = activity.kind === "progress" ? activity.percent : null;
   return {
-    label: label(percent === null ? t("tabs.activity_running", { name })
-      : t("tabs.activity_progress", { name, percent })),
+    label: status,
     marker: (
       <svg className="tab-marker tab-progress" data-tab-activity={activity.kind} data-percent={percent ?? undefined}
         aria-hidden="true" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.75">

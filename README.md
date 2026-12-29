@@ -561,12 +561,19 @@ eval "$(ctmux shell init zsh)"
 `zsh` reports its cwd, prompt phase, and live editable command buffer. `bash`
 reports its shell identity, cwd, and prompt phase; it deliberately does not
 claim a reliable live edit buffer on Bash 3.2. Shell-reported cwd takes precedence
-over OS observations, preserving logical paths through symlinks. Inspect the
-non-sensitive state of a session with:
+over OS observations, preserving logical paths through symlinks. Use either
+form of `ctmux state` to inspect a session.
 
 ```sh
 ctmux state work
+ctmux state work --json
 ```
+
+A program can report [progress and requests for input](docs/program-status.md)
+with OSC 7501. The daemon keeps those reports while the session runs,
+including when all viewers disconnect. Use a terminal ID to inspect a split.
+Desktop extensions can add local indicators while that pane is open.
+Treat reported titles and messages as untrusted program output.
 
 `ctmux state` never prints an editable command buffer. The protocol lets an
 input-owning GUI request it explicitly, but the initial desktop client

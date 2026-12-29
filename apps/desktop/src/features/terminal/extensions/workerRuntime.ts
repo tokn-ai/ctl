@@ -1,23 +1,25 @@
-import type { ActivityExtension, ExtensionHooks, TabActivity } from "./api";
+import type { ActivityExtension, ExtensionHooks, ProgramReport, TabActivity } from "./api";
 import type { Signals, WorkerRequest, WorkerResult, WorkerUpdate } from "./messages";
 import { PaneIndicators } from "./paneIndicators";
 
 interface Pane {
   ctx: PaneIndicators;
   hooks: ExtensionHooks<object>;
-  previous: TabActivity | null;
+  previous: ProgramReport | TabActivity | null;
   pending?: object;
 }
 
 function report(pane: Pane, screen: WorkerUpdate["screen"]): WorkerUpdate {
-  const { activity, completed, released, policy } = pane.ctx;
+  const { activity, programStatus, completed, released, policy } = pane.ctx;
   const update: WorkerUpdate = { kind: "update", policy, screen };
   if (completed) update.completed = true;
   if (released) update.released = true;
   // PaneIndicators preserves object identity when an indicator hasn't changed.
-  if (pane.previous !== activity) {
-    update.activity = activity;
-    pane.previous = activity;
+  const current = programStatus ?? activity;
+  if (pane.previous !== current) {
+    if (programStatus) update.program_status = programStatus;
+    else update.activity = activity;
+    pane.previous = current;
   }
   pane.ctx.completed = false;
   pane.ctx.released = false;
@@ -68,7 +70,9 @@ export function createWorkerRuntime(app: ActivityExtension) {
       const pane = open(pane_id);
       const hints = pane.pending;
       pane.pending = undefined;
+      pane.ctx.nativeState = request.native_state;
       pane.hooks.onScreenChange?.(request.lines, hints);
+      pane.ctx.nativeState = undefined;
       return report(pane, "sample");
     }
 

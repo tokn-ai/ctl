@@ -199,7 +199,7 @@ impl VpnService {
     }
     let discovered = discovery
       .get_or_init(|| async {
-        tokio::time::timeout(DISCOVERY_TIMEOUT, self.discover())
+        tokio::time::timeout(DISCOVERY_TIMEOUT, self.discover(&snapshot.connections))
           .await
           .map_err(|_| "Checking Docker or Podman timed out. Refresh to retry.".to_owned())?
       })
@@ -235,9 +235,12 @@ impl VpnService {
     vpn_engine::find_engine().await
   }
 
-  async fn discover(&self) -> Result<crate::vpn_container::Inventory<VpnStatus>, String> {
+  async fn discover(
+    &self,
+    local: &[VpnStatus],
+  ) -> Result<crate::vpn_container::Inventory<VpnStatus>, String> {
     let engine = self.engine().await.map_err(|error| error.to_string())?;
-    let mut inventory = crate::vpn_container::list(&engine, observe_container)
+    let mut inventory = crate::vpn_container::list(&engine, local, observe_container)
       .await
       .map_err(|error| error.to_string())?;
     inventory.items.sort_by(|left, right| {

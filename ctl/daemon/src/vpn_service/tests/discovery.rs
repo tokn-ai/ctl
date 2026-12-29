@@ -183,7 +183,7 @@ async fn only_overlapping_status_requests_share_engine_commands() {
   // Each uses the same three commands but none can share an in-flight read.
   let before = fixture.calls().len();
   for _ in 0..8 {
-    service.discover().await.unwrap();
+    service.discover(&[]).await.unwrap();
   }
   assert_eq!(fixture.calls().len() - before, 24);
   test.owner.shutdown().await;

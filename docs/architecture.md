@@ -381,6 +381,10 @@ and excluded from inventory. Overlapping status requests can share an in-flight
 container scan. The daemon never reuses a completed scan or one preceding a
 change in heartbeat interest. When a connection cannot be verified, the daemon
 marks its status unavailable and withholds the endpoint and login URL.
+For connected leases in WSL, the daemon inspects known immutable container IDs
+while it lists the user's containers. It waits for both results before running
+the provider health check and discards inspections for IDs absent from the list.
+This scan has a 4.25-second budget within the five-second client request.
 OpenConnect and OpenVPN verify the image's protocol label on the VPN owner before
 sending credentials and use its immutable image ID, so a mutable tag cannot replace the
 verified image. Adopting a compatible running container does not require that

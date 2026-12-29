@@ -1,0 +1,260 @@
+# Rex and ctmux on the wire
+
+For automation, the key difference is **which changes a viewer gets to
+see**. In these tests Rex sent a program event for each report. ctmux
+published the latest shell state. Both streamed the original terminal
+bytes to a foreground viewer. See the [architecture comparison](rex-comparison.md)
+for how each server organizes sessions and panes.
+
+## One progress change
+
+We varied the progress value in `state=working:id=job00:progress=21`
+using [OSC 7501](program-status.md) and BEL, with job IDs from `job00`
+through `job63`. The table counts **server-to-client metadata bytes only**,
+including framing. In the first four rows, both servers also forwarded
+42 bytes of terminal output in a separate frame, 44 bytes in Rex or 55
+in ctmux.
+
+| Workload | Rex Server 1.0.1 | ctmux 1.5.29 |
+| --- | ---: | ---: |
+| Update the only job | 493 | 679 |
+| Update one of 16 jobs | 494 | 1,384 |
+| Update one of 64 jobs | 494 | 3,641 |
+| Repeat the most recent report unchanged | 494 | 0 |
+| Update one of 16 jobs, each with a 128-byte message | 632 | 3,642 |
+
+Rex's [status event](https://www.superlogical.com/rex/docs/reference/events)
+replaces **one record**. The JSON envelope identifies the session, block,
+creator and event. The payload includes a reason, job ID and record with
+a timestamp and process owner. Clearing all 64 jobs sent one 859-byte
+removal event listing their IDs. A second client with only a control
+connection received status events without terminal output.
+
+ctmux's [`shell_state_changed`](ctmux-protocol.md#shell-awareness)
+replaces **the whole shell state**. It includes the shell capabilities,
+directory, process, prompt, visibility flags and all program records. In
+this run the 64-job update cost 3,696 bytes downstream and 51 bytes in
+return for the output acknowledgement. Rex sent 538 bytes downstream.
+The [daemon](../ctmux/daemon/src/session/program_status.rs) skips an
+identical report for the newest record. Repeating an older record can
+still change the order.
+
+## What a burst hides
+
+We sent 20 reports for `app=build`, with progress increasing from 10 to 29.
+Each test used the same 860 bytes of terminal output. The table excludes
+that output and its acknowledgements.
+
+| Delivery | Rex metadata | ctmux metadata |
+| --- | ---: | ---: |
+| One write, received in one batch | 20 events, 10,298 B | 1 snapshot, 682 B |
+| Wait for each update before sending the next | 20 events, 10,298 B | 20 snapshots, 13,640 B |
+
+In a separate write Rex delivered **working → blocked → clear approval →
+done → idle**. ctmux delivered `idle` and `completion_count: 1`. That
+counter tells a viewer a result occurred. A script cannot recover the
+approval request from that snapshot.
+
+The [daemon](../ctmux/daemon/src/session.rs) publishes at the end of a PTY
+read. The [attachment writer](../ctmux/daemon/src/server.rs) can also
+combine pending snapshots. PTY reads can split or join writes, so the
+burst result depends on scheduling.
+
+## Screen output and input
+
+Rex shares a JSON control WebSocket across blocks. Each displayed terminal
+has a separate binary WebSocket that starts with a Ghostty snapshot, then
+carries raw output and occasional Rex control sequences. ctmux interleaves JSON and
+[binary output frames](ctmux-protocol.md#raw-output-and-history-frames-in-1424)
+on an attachment. Each raw output frame adds 13 bytes for length, tag and
+start offset. Rex added 2 or 4 bytes in the small examples below.
+
+| Traffic | Rex | ctmux |
+| --- | ---: | ---: |
+| 1 byte of output | 3 B down | 14 B down + 49 B up |
+| 4,096 bytes of output | 4,100 B down | 4,109 B down + 51 B up |
+| 100 progress redraws in one write, 1,600 bytes | 1,604 B down | 1,613 B down + 51 B up |
+| Same redraws with ctmux background delivery | 1,604 B down | 31 B down + 52 B up |
+| Type one `x` | 226 B up + 70 B down | 33 B up |
+| Send 1,024 `x` characters in one request | 1,249 B up + 73 B down | 4,125 B up |
+
+The probe acknowledged each ctmux output frame. Real clients can combine
+[acknowledgements](ctmux-protocol.md#presentation-flow-control). Rex uses
+no per-frame application acknowledgement here. Input used
+`com.superlogical.terminal.write` with a text string and a response in Rex.
+ctmux encodes input as a JSON array of byte values. Each `x` becomes `120`
+plus a separator, which explains the cost for a large paste.
+
+For the redraw test, the viewer had applied `Build 1234` at row 1, column 1.
+Each redraw positioned the cursor there and printed `Build`, a space and
+a four-digit number from `0000` to `0099`. In opt-in
+[`state` mode](ctmux-protocol.md#styled-screen-updates-in-1428), ctmux
+sent a 21-byte header and just `ESC[1;7H0099`. This requires a confirmed
+starting screen. After clearing the screen, the first paint streamed in
+full to establish that baseline. OSC 7501 still went through in full.
+
+## Layout and history
+
+**Zoom one of two panes.** A second Rex client got a 200-byte
+[`session_view_changed` event](https://www.superlogical.com/rex/docs/reference/api)
+with the new revision. Fetching the current `session.view` cost another
+129 bytes up and 1,390 down. A client can skip obsolete revisions. The
+second ctmux viewer received the complete 1,118-byte `view_snapshot`
+immediately. These figures cover layout only. The ctmux geometry change
+also triggered a separate screen checkpoint. On the initiating attachment
+we saw the same view revision twice, once as the reply and once as a push.
+
+**Refresh 1,000 lines.** At 80 by 24 cells, we printed `row00001` through
+`row01000`, each followed by a space, 51 `x` characters and CRLF. We
+counted screen and history frames downstream, excluding tickets, control
+events and handshakes.
+
+- Opening a fresh Rex data stream transferred about 64,244 bytes including
+  the initial resize. All 1,000 row markers were present.
+- Requesting a ctmux checkpoint transferred 6,481 bytes with the screen,
+  a 64-line preview and a manifest. Fetching the two history
+  pages brought the total to 112,099 bytes. Each of the 977 scrollback
+  rows occupied 108 bytes in this example, including padding to 80 columns
+  and the JSONL fields. The full transfer includes the previewed rows.
+- After verifying that history and appending ten more lines, a new ctmux
+  checkpoint and [incremental history](ctmux-protocol.md#incremental-history-in-1426)
+  took 3,761 bytes. The client copied 105,516 bytes locally and fetched
+  1,080 literal bytes. The reconstructed content matched the manifest hash.
+  Opening another fresh Rex data stream transferred 64,873 bytes.
+
+**Resume after a brief disconnect.** Both servers replayed exactly the
+620 missed bytes. Including output framing that was 624 bytes for Rex
+and 633 for ctmux, excluding reconnect messages. Rex resumed its data
+stream by token and byte count. ctmux resumed the attachment at its
+applied output offset while the journal still covered it. A fresh
+snapshot, a history delta and replay of missed output are distinct costs.
+
+### Where the 112,099 bytes went
+
+The full ctmux refresh transferred **47,855 bytes more than Rex** (74.5%).
+This cost applies when the viewer downloads all the history. A subscriber
+watching status alone can skip the screen, preview and history entirely.
+
+| Part of the ctmux refresh | Calculation | Bytes |
+| --- | --- | ---: |
+| Text above the screen | 977 rows × 60 ASCII characters | 58,620 |
+| Spaces to the right of that text | 977 rows × 20 cells | 19,540 |
+| JSON fields, delimiters and newline | 977 rows × 28 bytes | 27,356 |
+| Two history page headers | 2 × 51 bytes | 102 |
+| Preview in the checkpoint | 64 trimmed lines as a JSON array | 4,033 |
+| Rest of the checkpoint | Screen, manifest, other fields and framing | 2,448 |
+| **Total** | | **112,099** |
+
+The final CRLF left a blank row under 23 lines on screen. The other 977
+lines each became a [physical row](../ctmux/core/src/history.rs). The
+[encoder](../ctmux/daemon/src/history_snapshot.rs) serialized each one
+as `{"text":"…","wrapped":false}` followed by LF. This example had no
+style spans. Padding and repeated JSON alone used 46,896 bytes. The
+[preview](../ctmux/daemon/src/server.rs) repeats recent text so users can
+scroll before the full download finishes.
+
+**Compression in Rex.** The 64,244-byte sample was an uncompressed Ghostty
+snapshot and resize message on a local data WebSocket. All 1,000 row
+markers were readable directly. Rex Server 1.0.1's API reference distinguishes
+this stream from the control WebSocket, which offers `permessage-deflate`.
+The [Rex changelog](https://www.superlogical.com/rex/changelog) also
+describes compression over SSH and built-in Tailscale without identifying
+the codec. We did not measure those remote paths.
+
+**A ctmux compression experiment.** Reconstructing the 105,516
+bytes of JSONL produced the original manifest hash. Compressing the two
+pages independently with Zstandard 1.5.7 at level 3 gave a combined 1,246
+bytes. Replacing the 51 repeated characters per line with varied
+alphanumeric text gave 40,945 bytes. Both decoded byte for byte. These
+are offline page sizes, excluding framing and the checkpoint. The first
+sample is unusually repetitive.
+
+### History transfers in ctmux 1.5.30
+
+We repeated the 80×24 test against a development daemon with each
+[history encoding](ctmux-protocol.md#compact-history-pages-in-1530).
+The [protocol fixture](../ctmux/proto/src/server_frame/history.rs)
+reproduces the two pages for the repeated-text case. For the second
+input we kept the row numbers and replaced each run of 51 `x` characters
+with 51 alphanumeric characters generated by Python's `Random(7501)`
+using `choices(ascii_letters + digits, k=51)` once per row.
+
+| Input | Contract and encoding | Checkpoint | Two pages including headers | Total bytes |
+| --- | --- | ---: | ---: | ---: |
+| Repeated | 1.5.29 raw | 6,481 | 105,618 | 112,099 |
+| Repeated | 1.5.30 compact | 6,481 | 61,702 | 68,183 |
+| Repeated | 1.5.30 Zstandard | 6,481 | 1,382 | 7,863 |
+| Varied | 1.5.29 raw | 10,011 | 105,618 | 115,629 |
+| Varied | 1.5.30 compact | 10,011 | 61,702 | 71,713 |
+| Varied | 1.5.30 Zstandard | 10,011 | 40,903 | 50,914 |
+
+Compact rows saved **43,916 bytes** on either input by encoding padding
+and wrapping in two bytes and omitting repeated JSON fields. The original
+refresh came within 3,939 bytes of the local Rex sample. The checkpoint
+still includes the preview. Its size also depends on the visible text.
+
+For the Zstandard rows we sent the same opt-in request used over SSH
+through a local socket. The daemon used level 1 independently on each
+page. All six downloads reproduced the 105,516 original bytes for their
+respective inputs, including their manifest hashes. The
+[daemon traffic tests](../ctmux/daemon/tests/traffic.rs) also cover style
+spans and incremental transfers. These figures measure application bytes
+before SSH framing and transport compression.
+
+## Proposed read-only event subscription
+
+Today `ctmux state SESSION --json` returns the current snapshot. For a
+script that must notice a short-lived approval, we could add an opt-in
+`ctmux events SESSION --json` subscription alongside the current
+coalesced desktop and TUI updates. This is a design sketch.
+
+Rex's [event catalog](https://www.superlogical.com/rex/docs/reference/events)
+suggests choosing the payload by what the consumer needs to do.
+
+| Consumer | Useful event | Why |
+| --- | --- | --- |
+| Script waiting for an approval or result | One changed record or removed IDs and a reason | A later change can erase the evidence before a query returns. |
+| Sidebar tracking layouts | Session ID and new view revision | Skip stale revisions and fetch the whole view only when needed. |
+| Monitor tracking process exits | Terminal ID and exit result | The process may already be gone when the monitor reacts. |
+
+For ctmux, start with daemon-owned program status.
+
+1. Bind the subscriber to a terminal once. Start with an atomic snapshot
+   and a sequence number. Send no terminal bytes and acquire no leases.
+   For a future session-wide subscription, identify the source terminal
+   by stable ID so moving focus cannot redirect a script.
+2. Capture accepted changes in order before shell snapshots coalesce.
+   Send a complete replacement for each changed record. Include removals
+   for clears, expiry and eviction. Resolve inherited `app` from the
+   subscriber's local records. Keep desktop extension reports local.
+3. Bound the queue so a slow subscriber cannot stall the PTY. On overflow
+   or reconnect, signal a possible gap and send a fresh snapshot. A
+   terminal output offset alone cannot recover missed status events.
+
+For example, this proposed message would take **102 bytes** with the
+current four-byte length prefix, independent of the other 63 jobs.
+
+```json
+{"type":"program_status_changed","seq":73,"record":{"id":"job00","state":"working","progress":23}}
+```
+
+The estimate assumes a single-terminal subscription and omits Rex's owner,
+timestamp and routing fields. It describes an event-only client. An ordinary
+viewer would still pay for its screen and state traffic.
+
+## Measurement scope
+
+The baseline was measured on Linux on 29 December 2026 with Rex Server 1.0.1 (API revision
+31, [server API](https://www.superlogical.com/rex/docs/automate/server-api),
+`GET /llms.txt` on the tested server) and a release build of `ctmuxd`
+from `d9717924` (contract `1.5.29`, build 29) using Rust 1.97 nightly
+and the repository's locked dependency versions. The follow-up used a
+development build of `ctmuxd` (contract `1.5.30`, build 30) with Rust
+1.99.0. All runs used isolated local Unix sockets. A Python process wrote
+identical bytes to each raw PTY. The probes counted application frames
+including [WebSocket framing](https://www.rfc-editor.org/rfc/rfc6455#section-5.2)
+and client masking or the ctmux length prefix. Byte counts vary with
+sequence numbers, timestamps, process metadata, batching and terminal
+contents. Connection setup, idle traffic, SSH, TLS, TCP and desktop
+rendering are outside the measurements. These results do not measure CPU,
+memory use or latency.

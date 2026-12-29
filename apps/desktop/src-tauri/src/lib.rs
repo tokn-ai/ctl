@@ -18,11 +18,9 @@ mod native_menu;
 mod port_forwarding;
 mod preview_windows;
 mod remote_agent;
-#[cfg(unix)]
 mod ssh_auth;
-#[cfg(not(unix))]
-#[path = "ssh_auth/unsupported.rs"]
-mod ssh_auth;
+#[cfg(windows)]
+pub use ssh_auth::askpass_exit_code as ssh_askpass_exit_code;
 mod ssh_config;
 mod ssh_identity;
 mod ssh_reachability;

@@ -79,11 +79,13 @@ impl CommandErrorDto {
       CoreError::ReadSshPreface(_) => Self::new("ssh_connection_failed", error.to_string()),
       CoreError::SshStartup(message) => {
         let lower = message.to_lowercase();
-        let code = if lower.contains("host key verification")
+        if lower.contains("host key verification")
           || lower.contains("host identification has changed")
         {
-          "ssh_host_key_failed"
-        } else if lower.contains("permission denied") {
+          // Host verification precedes authentication and any remote agent.
+          return Self::new("ssh_host_key_failed", message);
+        }
+        let code = if lower.contains("permission denied") {
           "ssh_authentication_failed"
         } else if lower.contains("--identity") && lower.contains("unexpected argument") {
           "ctl_agent_identity_unsupported"

@@ -4,7 +4,7 @@ import { useLocale } from "../../features/i18n/LocaleContext";
 import { useEffect, useRef, useState } from "react";
 import { UpdateComponentsDialog } from "../components/UpdateComponentsDialog";
 import { QuickInput, type QuickInputMode } from "../commands/QuickInput";
-import { promptMode, promptTitle } from "./sshPrompt";
+import { promptMode, promptTitle, promptWarning } from "./sshPrompt";
 import { GatewayRouteDialog } from "./GatewayRouteDialog";
 import { SshRemotePlatformSelect } from "./SshRemotePlatformSelect";
 import { tailscaleDeviceDetail } from "./hostChoices";
@@ -379,6 +379,9 @@ export function SshHostFlow({
   }
 
   function connectionFailure(failure: unknown) {
+    if (errorCode(failure) === "ssh_host_key_failed") {
+      return message("ssh_flow.host_key_failed", { detail: localizedErrorText(failure) });
+    }
     // Older agents included a browser URL. Only the native command may read a fresh one.
     return errorCode(failure) === "remote_vpn_sign_in_required"
       ? message("ssh_flow.remote_vpn_login_required") : localizedErrorText(failure);
@@ -626,7 +629,7 @@ export function SshHostFlow({
         key={prompt.prompt_id}
         title={promptTitle(prompt, locale)}
         description={prompt.message}
-        warning={prompt.warning}
+        warning={promptWarning(prompt, locale)}
         mode={promptMode(prompt, locale)}
         onSubmit={answer}
         onCancel={close}

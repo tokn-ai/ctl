@@ -9,7 +9,7 @@ import { LOCAL_TARGET, supportsComponentUpdate, targetKey, targetLabel } from ".
 import { cancelComponentUpdate, componentUpdateCheckoutAvailable, respondSshPrompt, updateComponents } from "../../lib/tauri";
 import { localizedErrorText } from "../../lib/errors";
 import type { BundleChannel, ComponentUpdateContext, ComponentUpdateHostResult, ComponentUpdateProgress, ComponentUpdateSource, ConnectionTarget, SshPrompt } from "../../lib/types";
-import { promptMode, promptTitle } from "../sessions/sshPrompt";
+import { promptMode, promptTitle, promptWarning } from "../sessions/sshPrompt";
 import { remoteInstallProgressMode } from "../sessions/remoteInstallProgress";
 import { PublishedBundleStatus } from "./PublishedBundleStatus";
 import { InlineFeedback } from "../feedback/InlineFeedback";
@@ -155,7 +155,7 @@ export function UpdateComponentsDialog({ targets, context, connection_install = 
     { id: QUICK_INPUT_IDS.accept, category: t("about.update_dialog_category"), title, enabled: !running && results === null && !blocked_checkout, run: start },
   ] });
 
-  if (prompt && running) return <QuickInput key={prompt.prompt_id} title={promptTitle(prompt, locale)} description={prompt.message} warning={prompt.warning} mode={promptMode(prompt, locale)} error={error ? formatText(error) : null} cancel_disabled={stopping} onCancel={dismiss} onSubmit={async (response) => {
+  if (prompt && running) return <QuickInput key={prompt.prompt_id} title={promptTitle(prompt, locale)} description={prompt.message} warning={promptWarning(prompt, locale)} mode={promptMode(prompt, locale)} error={error ? formatText(error) : null} cancel_disabled={stopping} onCancel={dismiss} onSubmit={async (response) => {
     const current = attempt.current;
     if (!current) return;
     try { await respondSshPrompt(`${current}:${host_index.current}`, prompt.prompt_id, prompt.kind === "confirm" ? "yes" : response); setPrompt(null); }

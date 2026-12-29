@@ -133,6 +133,52 @@ async function newHostDetails(user: ReturnType<typeof userEvent.setup>, selectDi
 }
 
 describe("SSH host quick-input flow", () => {
+  it.each(["trust", "Escape", "Enter"])("asks before trusting a new host on Windows (%s)", async (choice) => {
+    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      vi.mocked(probeSshHost).mockImplementationOnce(() => new Promise(() => undefined));
+      render(<SshHostFlow suggestions={[]} warning={null} target={{ kind: "ssh", destination: "build" }}
+        autoConnect onClose={onClose} />);
+      await waitFor(() => expect(probeSshHost).toHaveBeenCalledOnce());
+      const [, attempt, prompt] = vi.mocked(probeSshHost).mock.calls[0];
+      await act(async () => prompt({
+        prompt_id: "host-key",
+        kind: "confirm",
+        message: "The authenticity of host '[build]:2222' can't be established.\nED25519 key fingerprint is SHA256:example.\nAre you sure you want to continue connecting (yes/no/[fingerprint])?",
+      }));
+      expect(screen.getByText(/ED25519 key fingerprint is SHA256:example/).textContent).toContain("[build]:2222");
+      expect(screen.getByRole("status").textContent).toContain("Only trust this host");
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
+      expect(respondSshPrompt).not.toHaveBeenCalled();
+      if (choice === "trust") {
+        await user.click(screen.getByRole("button", { name: "Trust and connect" }));
+        expect(respondSshPrompt).toHaveBeenCalledExactlyOnceWith(attempt, "host-key", "yes");
+      } else {
+        await user.keyboard(`{${choice}}`);
+        expect(respondSshPrompt).not.toHaveBeenCalled();
+        expect(cancelSshProbe).toHaveBeenCalledExactlyOnceWith(attempt);
+        expect(onClose).toHaveBeenCalledOnce();
+      }
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  it("keeps a changed host key blocked and preserves OpenSSH's diagnostic", async () => {
+    vi.mocked(probeSshHost).mockRejectedValueOnce({
+      code: "ssh_host_key_failed", message: "REMOTE HOST IDENTIFICATION HAS CHANGED! Offending key in known_hosts:3",
+    });
+    render(<SshHostFlow suggestions={[]} warning={null} target={{ kind: "ssh", destination: "build" }}
+      autoConnect onClose={vi.fn()} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Check the host fingerprint");
+    expect(alert.textContent).toContain("Offending key in known_hosts:3");
+    expect(screen.queryByRole("button", { name: "Trust and connect" })).toBeNull();
+    expect(screen.queryByRole("option", { name: /Install remote components/ })).toBeNull();
+  });
+
   it.each(["MacIntel", "Win32"])("installs missing Windows components and reconnects using the original SSH settings from %s", async (client_platform) => {
     const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue(client_platform);
     try {

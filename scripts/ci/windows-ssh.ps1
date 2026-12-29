@@ -273,6 +273,20 @@ Match User $callerUser
   [IO.File]::WriteAllText($trustConfig, '')
   @"
 Include "$rootSsh/caller-trust-config"
+Host ctl-windows-ci-strict
+  StrictHostKeyChecking yes
+Host ctl-windows-ci-changed
+  UserKnownHostsFile $rootSsh/desktop_changed_hosts
+Host ctl-windows-ci-new ctl-windows-ci-changed ctl-windows-ci-strict
+  HostName 127.0.0.1
+  Port 22222
+  User $user
+  PubkeyAuthentication no
+  IdentityAgent none
+  GlobalKnownHostsFile none
+  UserKnownHostsFile $rootSsh/desktop_known_hosts
+  ConnectTimeout 10
+
 Host ctl-windows-ci
   HostName 127.0.0.1
   Port 22222
@@ -459,10 +473,16 @@ $originalConfigText
   # Subsequent connections find the freshly managed launcher in the SSH account.
   Remove-Item -LiteralPath (Join-Path $env:WINDIR 'System32\ctl-agent.exe') -Force
   $originalHostsPath = $env:CTL_HOSTS_PATH
+  $originalFingerprint = $env:CTL_TEST_SSH_FINGERPRINT
   try {
     $env:CTL_HOSTS_PATH = $catalog
+    $env:CTL_TEST_SSH_FINGERPRINT = ($fingerprintOutput -split '\s+')[1]
+    "[127.0.0.1]:22222 $($differentKey[0]) $($differentKey[1])" | Set-Content "$root\desktop_changed_hosts" -Encoding ascii
+    $changedHash = (Get-FileHash "$root\desktop_changed_hosts").Hash
     Invoke-Native -Program 'node' -Arguments @('scripts/ci/windows-ctlup-smoke.mts', 'target/debug', '-', 'ctl-windows-ci', 'saved-windows-ci')
+    Assert-Equal (Get-FileHash "$root\desktop_changed_hosts").Hash $changedHash 'Changed desktop host key remains untouched'
   } finally {
+    $env:CTL_TEST_SSH_FINGERPRINT = $originalFingerprint
     $env:CTL_HOSTS_PATH = $originalHostsPath
   }
 } catch {

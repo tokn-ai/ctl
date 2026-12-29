@@ -1,9 +1,19 @@
-//! `ctld` owns OpenSSH authentication, multiplexing, and credential storage.
-//! This module only forwards its attempt-scoped prompts to the Tauri UI.
+//! Window-scoped SSH prompts for the Unix broker and direct Windows OpenSSH.
 
+#[cfg_attr(windows, path = "unsupported_broker.rs")]
 mod broker;
-pub(crate) use broker::existing_master;
-pub(crate) use broker::{check_route_support, ensure_target_master};
+#[cfg(unix)]
+pub(crate) use broker::{check_route_support, ensure_target_master, existing_master};
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::existing_master;
+#[cfg(windows)]
+pub use windows::{connect, disconnect, forget, install_agent, probe, restart_ctmux};
+#[cfg(windows)]
+pub(crate) mod host_trust;
+#[cfg(windows)]
+pub use host_trust::askpass_exit_code;
 pub mod commands;
 mod connection;
 mod forwarding;
@@ -14,14 +24,19 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+#[cfg(unix)]
 use ctl_client::{ConnectionTarget, SshInteraction, Transport};
+use ctl_ipc::PromptKind as SshPromptKind;
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
+#[cfg(unix)]
 use crate::dto::ConnectionTargetDto;
 use crate::error::{CommandErrorDto, CommandResult};
+
+const PROMPT_TIMEOUT: Duration = Duration::from_mins(2);
 
 #[derive(Default)]
 struct Registry {
@@ -34,6 +49,7 @@ fn registry() -> &'static Mutex<Registry> {
 }
 
 struct Attempt {
+  #[cfg(unix)]
   target: ctl_ipc::SshTarget,
   cancel: watch::Sender<bool>,
   responses: Mutex<HashMap<String, oneshot::Sender<Option<Zeroizing<String>>>>>,
@@ -43,15 +59,6 @@ struct Attempt {
 pub(crate) struct PromptContext {
   attempt: Arc<Attempt>,
   channel: Channel<SshPromptDto>,
-}
-
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum SshPromptKind {
-  Confirm,
-  Secret,
-  CredentialSave,
-  CredentialSaveError,
 }
 
 #[derive(Clone, Serialize)]
@@ -85,7 +92,7 @@ async fn request_response(
     warning,
   });
   let response = if sent.is_ok() {
-    tokio::time::timeout(Duration::from_mins(2), receiver)
+    tokio::time::timeout(PROMPT_TIMEOUT, receiver)
       .await
       .ok()
       .and_then(Result::ok)
@@ -97,10 +104,55 @@ async fn request_response(
   response
 }
 
+struct AttemptGuard((String, String));
+
+impl Drop for AttemptGuard {
+  fn drop(&mut self) {
+    registry().lock().unwrap().attempts.remove(&self.0);
+  }
+}
+
+fn begin_attempt(
+  window: String,
+  attempt_id: String,
+  channel: Channel<SshPromptDto>,
+  #[cfg(unix)] target: ctl_ipc::SshTarget,
+) -> CommandResult<(AttemptGuard, PromptContext, watch::Receiver<bool>)> {
+  let key = (window, attempt_id);
+  let (cancel, cancelled) = watch::channel(false);
+  let attempt = Arc::new(Attempt {
+    #[cfg(unix)]
+    target,
+    cancel,
+    responses: Mutex::default(),
+  });
+  let mut registry = registry().lock().unwrap();
+  if registry.attempts.contains_key(&key) {
+    return Err(CommandErrorDto::new(
+      "ssh_attempt_exists",
+      "This connection attempt is already running.",
+    ));
+  }
+  registry.attempts.insert(key.clone(), Arc::clone(&attempt));
+  Ok((
+    AttemptGuard(key),
+    PromptContext { attempt, channel },
+    cancelled,
+  ))
+}
+
+impl PromptContext {
+  pub(crate) fn prompt_pending(&self) -> bool {
+    !self.attempt.responses.lock().unwrap().is_empty()
+  }
+}
+
+#[cfg(unix)]
 pub async fn connect(target: &ConnectionTargetDto) -> CommandResult<Transport> {
   connect_with(target, None).await.map(|(stream, _)| stream)
 }
 
+#[cfg(unix)]
 async fn connect_with(
   target: &ConnectionTargetDto,
   prompts: Option<PromptContext>,
@@ -140,13 +192,7 @@ async fn connect_with(
   .await
 }
 
-struct AttemptGuard((String, String));
-impl Drop for AttemptGuard {
-  fn drop(&mut self) {
-    registry().lock().unwrap().attempts.remove(&self.0);
-  }
-}
-
+#[cfg(unix)]
 pub async fn probe(
   app: tauri::AppHandle,
   window: String,
@@ -161,25 +207,8 @@ pub async fn probe(
   } else if restart_check {
     connection::require_unix_target(&target, "Remote ctmux restart")?;
   }
-  let key = (window, attempt_id);
-  let (cancel, mut cancelled) = watch::channel(false);
-  let attempt = Arc::new(Attempt {
-    target: broker::broker_target(&target)?,
-    cancel,
-    responses: Mutex::default(),
-  });
-  {
-    let mut registry = registry().lock().unwrap();
-    if registry.attempts.contains_key(&key) {
-      return Err(CommandErrorDto::new(
-        "ssh_attempt_exists",
-        "This connection attempt is already running.",
-      ));
-    }
-    registry.attempts.insert(key.clone(), attempt.clone());
-  }
-  let _guard = AttemptGuard(key);
-  let context = PromptContext { attempt, channel };
+  let (_guard, context, mut cancelled) =
+    begin_attempt(window, attempt_id, channel, broker::broker_target(&target)?)?;
   let establish = async {
     crate::vpn::ensure_for_host(&app, &target, &context).await?;
     if components_only {
@@ -217,6 +246,7 @@ pub async fn probe(
   result
 }
 
+#[cfg(unix)]
 pub async fn install_agent(
   app: tauri::AppHandle,
   window: String,
@@ -238,6 +268,7 @@ pub async fn install_agent(
   .map(|installed| installed.version)
 }
 
+#[cfg(unix)]
 pub(crate) async fn install_components(
   app: tauri::AppHandle,
   window: String,
@@ -247,28 +278,8 @@ pub(crate) async fn install_components(
   update: ctl_client::component_update::UpdateOptions,
   on_progress: impl Fn(crate::dto::RemoteAgentInstallProgressDto) -> CommandResult<()> + Send + Sync,
 ) -> CommandResult<crate::remote_agent::Installation> {
-  let key = (window, attempt_id);
-  let (cancel, mut cancelled) = watch::channel(false);
-  let attempt = Arc::new(Attempt {
-    target: broker::broker_target(&target)?,
-    cancel,
-    responses: Mutex::default(),
-  });
-  {
-    let mut registry = registry().lock().unwrap();
-    if registry.attempts.contains_key(&key) {
-      return Err(CommandErrorDto::new(
-        "ssh_attempt_exists",
-        "This connection attempt is already running.",
-      ));
-    }
-    registry.attempts.insert(key.clone(), attempt.clone());
-  }
-  let _guard = AttemptGuard(key);
-  let context = PromptContext {
-    attempt: Arc::clone(&attempt),
-    channel,
-  };
+  let (_guard, context, mut cancelled) =
+    begin_attempt(window, attempt_id, channel, broker::broker_target(&target)?)?;
   let install = async {
     crate::vpn::ensure_for_host(&app, &target, &context).await?;
     let control_path = broker::ensure_master(&target, &context).await?;
@@ -293,7 +304,7 @@ pub(crate) async fn install_components(
         &update,
         &included_bundles,
         on_progress,
-        || !attempt.responses.lock().unwrap().is_empty(),
+        || context.prompt_pending(),
       )
       .await;
     }
@@ -305,7 +316,7 @@ pub(crate) async fn install_components(
           &update,
           &included_bundles,
           on_progress,
-          || !attempt.responses.lock().unwrap().is_empty(),
+          || context.prompt_pending(),
         )
       })
       .await?;
@@ -337,6 +348,7 @@ pub(crate) async fn install_components(
   result
 }
 
+#[cfg(unix)]
 fn require_restart_support(identity: &ctl_proto::RemoteIdentity) -> CommandResult<()> {
   if identity.ctmux_restart_supported {
     return Ok(());
@@ -348,6 +360,7 @@ fn require_restart_support(identity: &ctl_proto::RemoteIdentity) -> CommandResul
 }
 
 /// Called only after the UI's destructive restart confirmation.
+#[cfg(unix)]
 pub async fn restart_ctmux(
   app: tauri::AppHandle,
   window: String,
@@ -356,25 +369,8 @@ pub async fn restart_ctmux(
   channel: Channel<SshPromptDto>,
 ) -> CommandResult<ctl_proto::RemoteCtmuxRestartResult> {
   connection::require_unix_target(&target, "Remote ctmux restart")?;
-  let key = (window, attempt_id);
-  let (cancel, mut cancelled) = watch::channel(false);
-  let attempt = Arc::new(Attempt {
-    target: broker::broker_target(&target)?,
-    cancel,
-    responses: Mutex::default(),
-  });
-  {
-    let mut registry = registry().lock().unwrap();
-    if registry.attempts.contains_key(&key) {
-      return Err(CommandErrorDto::new(
-        "ssh_attempt_exists",
-        "This connection attempt is already running.",
-      ));
-    }
-    registry.attempts.insert(key.clone(), attempt.clone());
-  }
-  let _guard = AttemptGuard(key);
-  let context = PromptContext { attempt, channel };
+  let (_guard, context, mut cancelled) =
+    begin_attempt(window, attempt_id, channel, broker::broker_target(&target)?)?;
   let restart = async {
     let prepare = async {
       crate::vpn::ensure_for_host(&app, &target, &context).await?;
@@ -476,6 +472,7 @@ pub fn cancel(window: &str, attempt_id: &str) {
   }
 }
 
+#[cfg(unix)]
 pub async fn disconnect(targets: &[ConnectionTargetDto]) -> CommandResult<()> {
   let targets_to_cancel: std::collections::HashSet<_> = targets
     .iter()
@@ -500,6 +497,7 @@ pub fn cancel_window(window: &str) {
   }
 }
 
+#[cfg(unix)]
 pub async fn forget(target: &ConnectionTargetDto) -> CommandResult<()> {
   broker::delete_credentials(target).await
 }

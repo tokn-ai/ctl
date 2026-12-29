@@ -624,6 +624,12 @@ New addresses start with a method named `SSH`; saved aliases retain their `SSH c
 Additional methods and gateway routes are
 available in **Host settings**. New-host creation does not modify OpenSSH config.
 
+On Windows, the desktop uses keys available to OpenSSH. When OpenSSH asks
+about a new host, compare the displayed fingerprint with one supplied by the
+server administrator before choosing **Trust and connect**. OpenSSH records
+the approved key in its configured known-hosts file. If a saved key changes,
+verify the change with the administrator before updating that file.
+
 Concrete aliases from `~/.ssh/config` and its `Include` files are available in
 **Connect host** and session pickers. They appear in the sidebar after connecting;
 aliases with remembered work remain visible after restart. Connecting to an

@@ -490,7 +490,13 @@ Rows, tabs, shell-state caches, mutations, and reconnect intent use
 connection method. Task references and port forwards also retain host ownership.
 A failed target reports its own error without hiding successful targets.
 OpenSSH remains responsible for key contents, proxies, host verification, and
-the encrypted transport. On macOS/Linux, the per-user `ctld` owns explicit
+the encrypted transport. On Windows, explicit desktop connections and remote
+component installs run OpenSSH directly. A short-lived copy of the desktop
+executable relays first-use host-key questions over an owner-only named pipe
+with a per-attempt token. Only the initiating window can approve the key.
+Background operations use batch mode.
+
+On macOS/Linux, the per-user `ctld` owns explicit
 OpenSSH control masters shared by the desktop and `ctl`. Ctld retains one local
 mux-client descriptor for each committed private master, keeping its transport
 alive while ctld owns the connection. Releasing that lease, including on daemon

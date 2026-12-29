@@ -2,6 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+  #[cfg(windows)]
+  if let Some(code) = ctmux_app_lib::ssh_askpass_exit_code() {
+    std::process::exit(code);
+  }
   match std::env::args_os().nth(1).as_deref() {
     Some(flag) if flag == "--version" || flag == "-V" => {
       let build = ctmux_app_lib::DesktopBuildInfo::current();

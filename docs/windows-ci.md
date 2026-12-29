@@ -360,6 +360,19 @@ The desktop saves the platform with each connection method. Selecting Windows
 uses the same fixed gateway command and OpenSSH configuration, including the
 existing host-key policy and credentials. Older saved methods default to Unix.
 
+An explicit connection or remote component installation from the Windows
+desktop can show OpenSSH's first-use host-key question. Check the host, port
+and fingerprint before choosing **Trust and connect**. Cancel or Escape
+ends the attempt. OpenSSH manages its own known-hosts file and retains the
+configured `StrictHostKeyChecking` policy. A changed key or a missing key
+under `StrictHostKeyChecking yes` stays blocked. Use an identity that OpenSSH
+can unlock without a password prompt. Background connections and forwards
+still use batch mode.
+
+The Windows SSH fixture runs the desktop executable as OpenSSH's askpass
+helper against isolated loopback aliases. It checks refusal, first-use
+approval, repeat connections, strict checking, and a conflicting saved key.
+
 [Proposal 0006](proposals/0006-remote-tasks.md) extends this convention to tasks:
 `ctl --host HOST --remote-platform windows task ...` selects
 `ctl-agent.exe connect --service task`. The companion is `ctl-taskd.exe`, while
@@ -368,8 +381,7 @@ The native SSH fixture exercises both services and both destination selectors.
 
 When the desktop connection reports that a Windows x64 SSH account needs
 components, choose **Install remote components**, then reconnect. The installer
-uses the selected SSH route and verifies the active bundle on the target. A
-Windows desktop client uses its existing noninteractive OpenSSH configuration.
+uses the selected SSH route and verifies the active bundle on the target.
 From a terminal, `ctlup install --ssh ALIAS --remote-platform windows`
 provisions the same account. SSH prefers the managed agent and also supports an
 existing agent and companion executables on the server's `PATH`. The Windows CI

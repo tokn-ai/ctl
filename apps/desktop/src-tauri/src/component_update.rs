@@ -140,15 +140,10 @@ pub async fn update_components(
     ));
   }
   let (_guard, mut cancelled) = register_operation(window.label(), &request.attempt_id)?;
-  #[cfg(not(unix))]
-  let _ = on_prompt;
   let context = Context {
     app: &app,
-    #[cfg(unix)]
     window: window.label(),
-    #[cfg(unix)]
     attempt_id: &request.attempt_id,
-    #[cfg(unix)]
     on_prompt,
     on_progress: &on_progress,
   };
@@ -171,11 +166,8 @@ pub async fn update_components(
 
 struct Context<'a> {
   app: &'a AppHandle,
-  #[cfg(unix)]
   window: &'a str,
-  #[cfg(unix)]
   attempt_id: &'a str,
-  #[cfg(unix)]
   on_prompt: Channel<crate::ssh_auth::SshPromptDto>,
   on_progress: &'a Channel<UpdateProgress>,
 }
@@ -236,12 +228,23 @@ impl Context<'_> {
       }
     }?;
     #[cfg(not(unix))]
-    let update = install_windows_host(
-      &target,
-      &options,
-      &crate::remote_agent::bundle_directories(self.app)?,
-      report,
-    )
+    let update = Box::pin(crate::ssh_auth::host_trust::run(
+      self.window.into(),
+      format!("{}:{host_index}", self.attempt_id),
+      self.on_prompt.clone(),
+      crate::ssh_auth::host_trust::Operation::Install,
+      |interaction, context| async move {
+        install_windows_host(
+          &target,
+          &options,
+          &crate::remote_agent::bundle_directories(self.app)?,
+          report,
+          &interaction,
+          || context.prompt_pending(),
+        )
+        .await
+      },
+    ))
     .await?;
     Ok(InstalledUpdate {
       update,
@@ -256,6 +259,8 @@ pub(crate) async fn install_windows_host(
   options: &UpdateOptions,
   included_bundles: &[std::path::PathBuf],
   on_progress: impl Fn(RemoteAgentInstallProgressDto) -> CommandResult<()>,
+  interaction: &ctl_client::SshInteraction,
+  authenticating: impl Fn() -> bool,
 ) -> CommandResult<UpdateResult> {
   if target.remote_platform() != ctl_client::RemotePlatform::Windows {
     return Err(CommandErrorDto::new(
@@ -265,11 +270,11 @@ pub(crate) async fn install_windows_host(
   }
   crate::remote_agent::install(
     target,
-    &ctl_client::SshInteraction::Batch,
+    interaction,
     options,
     included_bundles,
     on_progress,
-    || false,
+    authenticating,
   )
   .await
   .map(|installed| installed.result)

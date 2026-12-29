@@ -1,9 +1,7 @@
 //! One daemon's heartbeat interest in a shared `OpenConnect` container.
 
-use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
+use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
@@ -11,11 +9,12 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use ctl_ipc::{VpnProvider, VpnState, VpnStatus};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt as _;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::vpn_container::{self, ContainerDescriptor, Interest, RuntimeMetadata};
+use crate::vpn_engine::{ContainerEngine, find_engine};
 
 mod config;
 mod diagnostics;
@@ -84,7 +83,7 @@ pub struct ManagedVpn {
   container: Option<ContainerDescriptor>,
   container_name: String,
   endpoint: Option<String>,
-  engine: PathBuf,
+  engine: ContainerEngine,
   diagnostics: Option<Diagnostics>,
   runtime: RuntimeMetadata,
   image: TunImage,
@@ -192,7 +191,9 @@ impl ManagedVpn {
           {
             let ready = timeout(
               COMMAND_TIMEOUT,
-              engine_command(&self.engine)
+              self
+                .engine
+                .command()
                 .args(["exec", &container.id, "/usr/local/bin/vpn-healthcheck"])
                 .stdout(Stdio::null())
                 .status(),
@@ -261,7 +262,9 @@ pub(super) async fn discovered_status(container: &ContainerDescriptor) -> VpnSta
   {
     let ready = timeout(
       COMMAND_TIMEOUT,
-      engine_command(&container.engine)
+      container
+        .engine
+        .command()
         .args(["exec", &container.id, "/usr/local/bin/vpn-healthcheck"])
         .stdout(Stdio::null())
         .status(),
@@ -295,24 +298,15 @@ impl Drop for ManagedVpn {
   }
 }
 
-pub(super) fn engine_command(engine: &Path) -> Command {
-  let mut command = ctl_core::process::background_command(engine);
-  command
-    .stdin(Stdio::null())
-    .stderr(Stdio::null())
-    .kill_on_drop(true);
-  command
-}
-
 /// Starts a containerized TUN client from an immutable configuration snapshot.
 ///
 /// # Errors
 /// Returns engine failures or VPN readiness failures.
 pub(super) async fn start(config: Config) -> io::Result<ManagedVpn> {
-  start_config(config, &find_engine()?).await
+  start_config(config, &find_engine().await?).await
 }
 
-async fn start_config(mut config: Config, engine: &Path) -> io::Result<ManagedVpn> {
+async fn start_config(mut config: Config, engine: &ContainerEngine) -> io::Result<ManagedVpn> {
   let image = tun_image(config.runtime.provider)?;
   let cancellation = config.cancellation.take();
   let container_name = vpn_container::container_name(&config.runtime)?;
@@ -325,7 +319,7 @@ async fn start_config(mut config: Config, engine: &Path) -> io::Result<ManagedVp
     .is_none()
   {
     let image_id = verify_shared_image(engine, image).await?;
-    let mut command = engine_command(engine);
+    let mut command = engine.command();
     command.args([
       "run",
       "--rm",
@@ -345,7 +339,7 @@ async fn start_config(mut config: Config, engine: &Path) -> io::Result<ManagedVp
     let creator = uuid::Uuid::new_v4().to_string();
     command.args(["--label", &format!("io.ctl.vpn.creator={creator}")]);
     creation = Some(vpn_container::CreationGuard::new(
-      engine.to_path_buf(),
+      engine.clone(),
       container_name.clone(),
       creator,
     ));
@@ -383,7 +377,7 @@ async fn start_config(mut config: Config, engine: &Path) -> io::Result<ManagedVp
     container: None,
     container_name,
     endpoint: None,
-    engine: engine.to_path_buf(),
+    engine: engine.clone(),
     diagnostics,
     runtime: config.runtime,
     image,
@@ -448,13 +442,14 @@ struct ImageConfiguration {
   labels: Option<HashMap<String, String>>,
 }
 
-async fn verify_shared_image(engine: &Path, image: TunImage) -> io::Result<String> {
+async fn verify_shared_image(engine: &ContainerEngine, image: TunImage) -> io::Result<String> {
   // Runtime labels are supplied by ctld, so they cannot prove that an old local
   // image contains the shared heartbeat entrypoint. Check the image itself
   // before creating a container or handing its process any credentials.
   let output = timeout(
     COMMAND_TIMEOUT,
-    engine_command(engine)
+    engine
+      .command()
       .args(["image", "inspect", image.name])
       .stderr(Stdio::piped())
       .output(),
@@ -506,76 +501,6 @@ async fn verify_shared_image(engine: &Path, image: TunImage) -> io::Result<Strin
     return Err(io::Error::other(image.inspection_failed));
   }
   Ok(id.into())
-}
-
-pub(super) fn find_engine() -> io::Result<PathBuf> {
-  engine_candidates(
-    std::env::var_os("PATH").as_deref(),
-    dirs::home_dir().as_deref(),
-  )
-  .into_iter()
-  .find(|path| {
-    let Ok(metadata) = path.metadata() else {
-      return false;
-    };
-    if !metadata.is_file() {
-      return false;
-    }
-    #[cfg(unix)]
-    {
-      use std::os::unix::fs::PermissionsExt as _;
-      metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-      true
-    }
-  })
-  .ok_or_else(|| {
-    io::Error::new(
-      io::ErrorKind::NotFound,
-      "Docker or Podman was not found. Install and start a container engine on the VPN host.",
-    )
-  })
-}
-
-fn engine_candidates(search_path: Option<&OsStr>, home: Option<&Path>) -> Vec<PathBuf> {
-  let directories: Vec<PathBuf> = search_path
-    .into_iter()
-    .flat_map(std::env::split_paths)
-    .filter(|path| path.is_absolute())
-    .collect();
-  #[cfg(unix)]
-  let mut directories = directories;
-  #[cfg(unix)]
-  if let Some(home) = home.filter(|path| path.is_absolute()) {
-    directories.push(home.join(".local/bin"));
-  }
-  #[cfg(unix)]
-  directories
-    .extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
-  #[cfg(windows)]
-  let _ = home;
-  #[cfg(windows)]
-  let names = ["docker.exe", "podman.exe"];
-  #[cfg(unix)]
-  let names = ["docker", "podman"];
-  let mut candidates: Vec<_> = names
-    .into_iter()
-    .flat_map(|name| {
-      directories
-        .iter()
-        .map(move |directory| directory.join(name))
-    })
-    .collect();
-  #[cfg(target_os = "macos")]
-  candidates.extend([
-    PathBuf::from("/Applications/Docker.app/Contents/Resources/bin/docker"),
-    PathBuf::from("/opt/podman/bin/podman"),
-  ]);
-  let mut seen = HashSet::new();
-  candidates.retain(|path| seen.insert(path.clone()));
-  candidates
 }
 
 #[derive(Deserialize)]

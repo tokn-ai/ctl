@@ -65,6 +65,7 @@ export function VpnConnectionEditor({ connection, connections = [], saving, erro
   const [reading_config, setReadingConfig] = useState(false);
   const [replace_credentials, setReplaceCredentials] = useState(false);
   const password_input = useRef<HTMLInputElement>(null);
+  const close_button = useRef<HTMLButtonElement>(null);
   const openvpn_username_input = useRef<HTMLInputElement>(null);
   const mounted = useRef(false);
   const submitting = useRef(false);
@@ -76,7 +77,14 @@ export function VpnConnectionEditor({ connection, connections = [], saving, erro
   const enrolling = !connection && provider === "tailscale";
   const locked = saving || reading_config || (enrolling && enrollment.started);
   const enrollment_failed = Boolean(enrollment.snapshot?.error || (enrollment.error && !enrollment.snapshot));
+  const can_dismiss = Boolean(enrollment.snapshot?.error || enrollment.error || enrollment.snapshot?.status.status_unavailable);
   const name_locked = saving || reading_config || (enrolling && enrollment.started && !enrollment.ready && !enrollment_failed);
+
+  useEffect(() => {
+    // A disabled sign-in button can leave keyboard focus on the document body.
+    // Keep Escape inside this dialog after an asynchronous failure.
+    if (can_dismiss && document.activeElement === document.body) close_button.current?.focus();
+  }, [can_dismiss]);
 
   useEffect(() => {
     mounted.current = true;
@@ -94,7 +102,9 @@ export function VpnConnectionEditor({ connection, connections = [], saving, erro
   function close() {
     if (saving || (!enrolling && submitting.current)) return;
     clearPassword();
-    if (enrolling && enrollment.started) void enrollment.cancel();
+    // A failed engine can also make cancellation fail. Unmount still requests
+    // cleanup, but the user can leave the error without waiting for the engine.
+    if (enrolling && enrollment.started && !can_dismiss) void enrollment.cancel();
     else on_close();
   }
 
@@ -234,7 +244,7 @@ export function VpnConnectionEditor({ connection, connections = [], saving, erro
     >
       <header className="quick-input-heading vpn-editor-heading">
         <strong>{connection ? t("vpn.edit_connection") : t("vpn.add_connection")}</strong>
-        <button type="button" onClick={close} disabled={saving || reading_config}>{t("vpn.close")}</button>
+        <button ref={close_button} type="button" onClick={close} disabled={saving || reading_config}>{t("vpn.close")}</button>
       </header>
       <form className="vpn-editor-form" onSubmit={(event) => void save(event)}>
         <label>{t("vpn.provider")}

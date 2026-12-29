@@ -405,17 +405,20 @@ JSON from Docker and Podman, including their ID spelling variants, without
 engine-specific Go template assumptions.
 
 Desktop Tailscale setup uses a provisional, window-owned enrollment. Native code
-assigns the ID, fixes the connection settings, and starts asynchronously without
-writing `vpns.json`. The editor observes startup, browser sign-in, device approval,
-and errors, and opens the browser only for a current validated login URL. Once
+assigns the ID, fixes the connection settings, and checks container inventory
+before starting asynchronously without writing `vpns.json`. The editor observes
+startup, browser sign-in, device approval, and errors. It opens the browser only
+for a current validated login URL. Once
 connected, Save inserts the exact enrolled settings without reconnecting or
 replacing its identity. Failed writes leave the enrollment available for retry.
 Cancel releases the provisional connection's heartbeat interest and removes
 only an unused local identity volume. If a container still references it or
 inventory is unavailable, the draft stays registered with Cleanup pending and
-a retry action after watchdog expiry. This does not revoke the device in the
-remote tailnet. A profile
-already written to disk is never removed by delayed enrollment cancellation.
+a retry action after watchdog expiry. Close and Escape dismiss failed sign-ins
+immediately. The editor still requests cleanup on unmount and the owner keeps
+the identity until it can verify safe removal. This does not revoke the device
+in the remote tailnet. Delayed cancellation never removes a profile that was
+already written to disk.
 
 Starting a saved Tailscale profile from the CLI or desktop app launches a pinned official
 image in userspace mode, with a random loopback SOCKS5 port and no host route

@@ -12,7 +12,8 @@ use sha2::{Digest as _, Sha256};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, interval, sleep, timeout, timeout_at};
 
-use crate::openconnect::{engine_command, parse_published_port};
+use crate::openconnect::parse_published_port;
+use crate::vpn_engine::ContainerEngine;
 
 pub(super) const HEARTBEAT_SCRIPT: &str = include_str!("../assets/vpn/heartbeat.sh");
 pub(super) const WATCHDOG_SCRIPT: &str = include_str!("../assets/vpn/watchdog.sh");
@@ -205,7 +206,7 @@ const fn protocol(provider: VpnProvider) -> &'static str {
 
 #[derive(Clone, Debug)]
 pub(super) struct ContainerDescriptor {
-  pub engine: PathBuf,
+  pub engine: ContainerEngine,
   pub id: String,
   pub name: String,
   pub metadata: RuntimeMetadata,
@@ -300,7 +301,7 @@ impl Drop for Interest {
   }
 }
 
-pub(super) async fn heartbeat(engine: &Path, id: &str) -> io::Result<Interest> {
+pub(super) async fn heartbeat(engine: &ContainerEngine, id: &str) -> io::Result<Interest> {
   if !immutable_id(id) {
     return Err(invalid("Expected an immutable VPN container ID"));
   }
@@ -316,7 +317,7 @@ pub(super) async fn heartbeat(engine: &Path, id: &str) -> io::Result<Interest> {
   })
   .await
   .map_err(|_| io::Error::other("The shared VPN container did not accept its first heartbeat"))?;
-  let engine = engine.to_path_buf();
+  let engine = engine.clone();
   let id = id.to_owned();
   let task = tokio::spawn(async move {
     let mut ticks = interval(HEARTBEAT_INTERVAL);
@@ -330,13 +331,14 @@ pub(super) async fn heartbeat(engine: &Path, id: &str) -> io::Result<Interest> {
   Ok(Interest { task })
 }
 
-async fn beat(engine: &Path, id: &str) -> io::Result<()> {
+async fn beat(engine: &ContainerEngine, id: &str) -> io::Result<()> {
   if !immutable_id(id) {
     return Err(invalid("Expected an immutable VPN container ID"));
   }
   let status = timeout(
     COMMAND_TIMEOUT,
-    engine_command(engine)
+    engine
+      .command()
       .args(["exec", id, "/bin/sh", "/run/ctl/heartbeat.sh"])
       .stdout(Stdio::null())
       .status(),
@@ -351,13 +353,13 @@ async fn beat(engine: &Path, id: &str) -> io::Result<()> {
   }
 }
 
-async fn inventory_ids(engine: &Path) -> io::Result<Vec<String>> {
+async fn inventory_ids(engine: &ContainerEngine) -> io::Result<Vec<String>> {
   // List both supported markers in one owner-scoped query without relying
   // on the engine to match either of two label values.
   let marker_filter = format!("label={LABEL_PROTOCOL}");
   let owner_filter = format!("label={LABEL_USER}={}", namespace()?);
   let format = format!("{{{{.ID}}}} {{{{.Label \"{LABEL_PROTOCOL}\"}}}}");
-  let mut command = engine_command(engine);
+  let mut command = engine.command();
   command.args([
     "ps",
     "--all",
@@ -410,7 +412,7 @@ pub(super) struct Inventory<T> {
 /// Inspect and check each container in the same worker so a single slow
 /// inspection cannot hold back all of the other providers' readiness probes.
 pub(super) async fn list<T, F>(
-  engine: &Path,
+  engine: &ContainerEngine,
   observe: fn(ContainerDescriptor) -> F,
 ) -> io::Result<Inventory<T>>
 where
@@ -432,7 +434,7 @@ where
       let Some(id) = pending.next() else {
         break;
       };
-      let engine = engine.to_path_buf();
+      let engine = engine.clone();
       active.spawn(async move {
         match inspect_named(&engine, &id).await {
           Ok(Some(container)) => Ok(Some(observe(container).await)),
@@ -457,7 +459,7 @@ where
 }
 
 pub(super) async fn inspect_named(
-  engine: &Path,
+  engine: &ContainerEngine,
   name: &str,
 ) -> io::Result<Option<ContainerDescriptor>> {
   inspect_bytes(engine, name)
@@ -466,10 +468,11 @@ pub(super) async fn inspect_named(
     .transpose()
 }
 
-async fn inspect_bytes(engine: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
+async fn inspect_bytes(engine: &ContainerEngine, name: &str) -> io::Result<Option<Vec<u8>>> {
   let output = timeout(
     COMMAND_TIMEOUT,
-    engine_command(engine)
+    engine
+      .command()
       .args(["container", "inspect", name])
       .stderr(Stdio::piped())
       .output(),
@@ -534,7 +537,7 @@ struct InspectionNetwork {
 }
 
 fn parse_descriptor(
-  engine: &Path,
+  engine: &ContainerEngine,
   requested: &str,
   bytes: &[u8],
 ) -> io::Result<ContainerDescriptor> {
@@ -580,7 +583,7 @@ fn parse_descriptor(
   }
   let port = parse_published_port(&serde_json::to_vec(&raw.network.ports)?).ok();
   Ok(ContainerDescriptor {
-    engine: engine.to_path_buf(),
+    engine: engine.clone(),
     id: raw.id,
     name,
     metadata,
@@ -606,13 +609,13 @@ fn immutable_id(id: &str) -> bool {
 
 /// Cancellation cleanup is limited to our still-unstarted create reservation.
 pub(super) struct CreationGuard {
-  engine: PathBuf,
+  engine: ContainerEngine,
   name: String,
   token: String,
   armed: bool,
 }
 impl CreationGuard {
-  pub(super) fn new(engine: PathBuf, name: String, token: String) -> Self {
+  pub(super) fn new(engine: ContainerEngine, name: String, token: String) -> Self {
     Self {
       engine,
       name,
@@ -649,7 +652,7 @@ impl Drop for CreationGuard {
   }
 }
 
-async fn cleanup_reservation(engine: &Path, name: &str, token: &str) {
+async fn cleanup_reservation(engine: &ContainerEngine, name: &str, token: &str) {
   let _ = timeout(Duration::from_secs(3), async {
     loop {
       match inspect_named(engine, name).await {
@@ -664,7 +667,8 @@ async fn cleanup_reservation(engine: &Path, name: &str, token: &str) {
         {
           // An adopter may start the reservation between inspection and removal.
           // Non-force removal then refuses to remove that running container.
-          let _ = engine_command(engine)
+          let _ = engine
+            .command()
             .args(["rm", &container.id])
             .stdout(Stdio::null())
             .status()

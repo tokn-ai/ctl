@@ -150,8 +150,22 @@ impl Client {
   /// Ensures the selected owner can safely clean up a cancelled Tailscale setup.
   ///
   /// # Errors
-  /// Returns an update hint for older owners, or connection/startup errors.
+  /// Returns an update hint for older owners, or discovery/connection errors.
   pub async fn ensure_tailscale_enrollment_supported(&self) -> Result<(), VpnError> {
+    let snapshot = self.enrollment_capabilities().await?;
+    // A draft cannot be saved or safely discarded without container inventory.
+    // Report the discovery error before dispatching a start, while cancellation
+    // can still release the draft without contacting the failed engine.
+    if let Some(message) = snapshot.discovery_warnings.into_iter().next() {
+      return Err(VpnError::Daemon {
+        code: "vpn_discovery_incomplete".into(),
+        message,
+      });
+    }
+    Ok(())
+  }
+
+  async fn enrollment_capabilities(&self) -> Result<VpnSnapshot, VpnError> {
     let snapshot = self
       .request(ClientMessage::VpnStatus, true, Duration::from_secs(15))
       .await?
@@ -161,7 +175,7 @@ impl Client {
         .supported_providers
         .contains(&VpnProvider::Tailscale)
     {
-      Ok(())
+      Ok(snapshot)
     } else {
       Err(VpnError::Daemon {
         code: "vpn_enrollment_unsupported".into(),
@@ -185,7 +199,7 @@ impl Client {
         "Invalid Tailscale connection ID".into(),
       ));
     }
-    self.ensure_tailscale_enrollment_supported().await?;
+    self.enrollment_capabilities().await?;
     self
       .request(
         ClientMessage::ForgetTailscaleIdentity {

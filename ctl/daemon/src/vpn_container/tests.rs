@@ -67,7 +67,7 @@ async fn shared_inventory_inspections_are_parallel_with_a_fixed_concurrency_limi
 fn created_reservations_are_starting_and_keep_profiles_reserved() {
   let metadata = RuntimeMetadata::for_connection(&connection()).unwrap();
   let descriptor = parse_descriptor(
-    Path::new("engine"),
+    &ContainerEngine::Native("engine".into()),
     ID,
     &serde_json::to_vec(&inspection(&metadata, ID, false, "created")).unwrap(),
   )
@@ -109,7 +109,7 @@ fn routing_settings_detect_endpoint_changes_without_exposing_credentials() {
     let changed = RuntimeMetadata::for_connection(&changed).unwrap();
     assert_ne!(metadata.settings_key, changed.settings_key);
     let descriptor = parse_descriptor(
-      Path::new("engine"),
+      &ContainerEngine::Native("engine".into()),
       ID,
       &serde_json::to_vec(&inspection(&metadata, ID, true, "running")).unwrap(),
     )
@@ -137,7 +137,7 @@ fn environment_fingerprint_ignores_password_but_checks_the_complete_routing_url(
   .unwrap();
   assert_eq!(metadata, changed);
   let descriptor = parse_descriptor(
-    Path::new("engine"),
+    &ContainerEngine::Native("engine".into()),
     ID,
     &serde_json::to_vec(&inspection(&metadata, ID, true, "running")).unwrap(),
   )
@@ -223,7 +223,11 @@ fn openvpn_inventory_requires_provider_protocol_and_omits_credentials() {
   );
   let mut inspected = inspection(&metadata, ID, true, "running");
   let parse = |value: &serde_json::Value| {
-    parse_descriptor(Path::new("engine"), ID, &serde_json::to_vec(value).unwrap())
+    parse_descriptor(
+      &ContainerEngine::Native("engine".into()),
+      ID,
+      &serde_json::to_vec(value).unwrap(),
+    )
   };
   assert_eq!(
     parse(&inspected).unwrap().metadata.provider,
@@ -246,7 +250,7 @@ fn inspection_verifies_protocol_owner_profile_and_immutable_identity() {
     changed[0]["Config"]["Labels"][label] = value.into();
     assert!(
       parse_descriptor(
-        Path::new("engine"),
+        &ContainerEngine::Native("engine".into()),
         ID,
         &serde_json::to_vec(&changed).unwrap()
       )
@@ -255,7 +259,7 @@ fn inspection_verifies_protocol_owner_profile_and_immutable_identity() {
   }
   assert!(
     parse_descriptor(
-      Path::new("engine"),
+      &ContainerEngine::Native("engine".into()),
       OTHER_ID,
       &serde_json::to_vec(&original).unwrap()
     )
@@ -264,7 +268,7 @@ fn inspection_verifies_protocol_owner_profile_and_immutable_identity() {
   let mut legacy = original.clone();
   legacy[0]["Config"]["Labels"] = serde_json::json!({});
   let error = parse_descriptor(
-    Path::new("engine"),
+    &ContainerEngine::Native("engine".into()),
     ID,
     &serde_json::to_vec(&legacy).unwrap(),
   )
@@ -272,7 +276,7 @@ fn inspection_verifies_protocol_owner_profile_and_immutable_identity() {
   assert_eq!(error.kind(), io::ErrorKind::Unsupported);
   assert!(error.to_string().contains("recreate legacy"));
   let descriptor = parse_descriptor(
-    Path::new("engine"),
+    &ContainerEngine::Native("engine".into()),
     ID,
     &serde_json::to_vec(&original).unwrap(),
   )
@@ -285,7 +289,7 @@ fn inspection_verifies_protocol_owner_profile_and_immutable_identity() {
   let mut unready = original;
   unready[0]["State"]["Health"]["Status"] = "starting".into();
   let descriptor = parse_descriptor(
-    Path::new("engine"),
+    &ContainerEngine::Native("engine".into()),
     ID,
     &serde_json::to_vec(&unready).unwrap(),
   )
@@ -453,11 +457,13 @@ async fn dropping_one_interest_does_not_stop_or_remove_the_shared_container() {
   let second_engine = fixture.root.join("second-engine");
   ctl_core::test_fixtures::shell_command(
     &second_engine,
-    fs::read(fixture.engine.with_extension("script")).unwrap(),
+    fs::read(fixture.root.join("engine.script")).unwrap(),
   )
   .unwrap();
   let first = heartbeat(&fixture.engine, ID).await.unwrap();
-  let second = heartbeat(&second_engine, ID).await.unwrap();
+  let second = heartbeat(&ContainerEngine::Native(second_engine), ID)
+    .await
+    .unwrap();
   drop(first);
   let second_calls = || {
     fs::read_to_string(fixture.root.join("calls-second-engine"))
@@ -558,7 +564,7 @@ async fn cancellation_removes_only_our_unstarted_immutable_reservation() {
 #[test]
 fn cancellation_without_an_async_runtime_is_safe() {
   drop(CreationGuard::new(
-    PathBuf::from("unused-engine"),
+    ContainerEngine::Native("unused-engine".into()),
     "unused-name".into(),
     "unused-token".into(),
   ));

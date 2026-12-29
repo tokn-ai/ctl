@@ -10,7 +10,7 @@ pub(crate) const OTHER_ID: &str =
 
 pub(crate) struct Fixture {
   pub(crate) root: PathBuf,
-  pub(crate) engine: PathBuf,
+  pub(crate) engine: ContainerEngine,
 }
 
 impl Fixture {
@@ -63,7 +63,10 @@ esac
     )
     .unwrap();
     fs::write(root.join("inventory"), "").unwrap();
-    Self { root, engine }
+    Self {
+      root,
+      engine: ContainerEngine::Native(engine),
+    }
   }
 
   pub(crate) fn inspect(&self, name: &str, value: &serde_json::Value) {

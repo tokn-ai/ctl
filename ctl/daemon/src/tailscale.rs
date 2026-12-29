@@ -13,8 +13,8 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{interval, sleep, timeout};
 
-use crate::openconnect::{engine_command, find_engine};
 use crate::vpn_container::{self, ContainerDescriptor, CreationGuard, Interest, RuntimeMetadata};
+use crate::vpn_engine::{ContainerEngine, find_engine};
 
 mod socks;
 use socks::ready as socks_ready;
@@ -168,14 +168,17 @@ fn container_status(container: &ContainerDescriptor, mut status: VpnStatus) -> V
 }
 
 pub(super) async fn start(config: Config) -> io::Result<ManagedVpn> {
-  start_config(config, &find_engine()?).await
+  start_config(config, &find_engine().await?).await
 }
 
 pub(super) async fn forget_identity(connection_id: &str) -> io::Result<()> {
-  forget_identity_with_engine(connection_id, &find_engine()?).await
+  forget_identity_with_engine(connection_id, &find_engine().await?).await
 }
 
-async fn forget_identity_with_engine(connection_id: &str, engine: &Path) -> io::Result<()> {
+async fn forget_identity_with_engine(
+  connection_id: &str,
+  engine: &ContainerEngine,
+) -> io::Result<()> {
   let config = Config::from_connection(&VpnConnection {
     connection_id: connection_id.into(),
     name: "Tailscale enrollment".into(),
@@ -186,7 +189,8 @@ async fn forget_identity_with_engine(connection_id: &str, engine: &Path) -> io::
   })?;
   let containers = timeout(
     COMMAND_TIMEOUT,
-    engine_command(engine)
+    engine
+      .command()
       .args([
         "container",
         "ls",
@@ -211,7 +215,8 @@ async fn forget_identity_with_engine(connection_id: &str, engine: &Path) -> io::
   let volume = format!("{}-state", config.container_name);
   let volumes = timeout(
     COMMAND_TIMEOUT,
-    engine_command(engine)
+    engine
+      .command()
       .args([
         "volume",
         "ls",
@@ -238,7 +243,8 @@ async fn forget_identity_with_engine(connection_id: &str, engine: &Path) -> io::
   // The engine must reject removal while any container references the volume.
   let removed = timeout(
     COMMAND_TIMEOUT,
-    engine_command(engine)
+    engine
+      .command()
       .args(["volume", "rm", &volume])
       .stdout(Stdio::null())
       .status(),
@@ -260,7 +266,7 @@ async fn cancelled(cancellation: Option<oneshot::Receiver<()>>) {
   }
 }
 
-async fn start_config(mut config: Config, engine: &Path) -> io::Result<ManagedVpn> {
+async fn start_config(mut config: Config, engine: &ContainerEngine) -> io::Result<ManagedVpn> {
   let cancellation = config.cancellation.take();
   let mut reservation = None;
   let result = {
@@ -303,7 +309,7 @@ async fn start_config(mut config: Config, engine: &Path) -> io::Result<ManagedVp
 
 async fn prepare_container(
   config: &Config,
-  engine: &Path,
+  engine: &ContainerEngine,
   reservation: &mut Option<CreationGuard>,
 ) -> io::Result<ContainerDescriptor> {
   if let Some(container) = vpn_container::inspect_named(engine, &config.container_name).await? {
@@ -314,7 +320,7 @@ async fn prepare_container(
   // adopts the compatible winner rather than opening a second identity volume.
   let token = uuid::Uuid::new_v4().to_string();
   *reservation = Some(CreationGuard::new(
-    engine.to_path_buf(),
+    engine.clone(),
     config.container_name.clone(),
     token.clone(),
   ));
@@ -334,7 +340,10 @@ async fn prepare_container(
   }
 }
 
-async fn await_running(config: &Config, engine: &Path) -> io::Result<ContainerDescriptor> {
+async fn await_running(
+  config: &Config,
+  engine: &ContainerEngine,
+) -> io::Result<ContainerDescriptor> {
   timeout(ADOPTION_TIMEOUT, async {
     loop {
       if let Some(container) = vpn_container::inspect_named(engine, &config.container_name).await? {
@@ -360,9 +369,9 @@ async fn await_running(config: &Config, engine: &Path) -> io::Result<ContainerDe
   })?
 }
 
-async fn run_container(config: &Config, engine: &Path, token: &str) -> io::Result<()> {
+async fn run_container(config: &Config, engine: &ContainerEngine, token: &str) -> io::Result<()> {
   let volume = format!("{}-state:/state", config.container_name);
-  let mut command = engine_command(engine);
+  let mut command = engine.command();
   command.args([
     "run",
     "--detach",
@@ -406,10 +415,14 @@ fn entrypoint() -> String {
   )
 }
 
-async fn backend_status(engine: &Path, container_name: &str) -> io::Result<BackendStatus> {
+async fn backend_status(
+  engine: &ContainerEngine,
+  container_name: &str,
+) -> io::Result<BackendStatus> {
   let output = timeout(
     COMMAND_TIMEOUT,
-    engine_command(engine)
+    engine
+      .command()
       .args([
         "exec",
         container_name,
@@ -429,7 +442,7 @@ async fn backend_status(engine: &Path, container_name: &str) -> io::Result<Backe
 
 /// Observes a discovered container without acquiring a heartbeat interest.
 pub(super) async fn discovered_status(
-  engine: &Path,
+  engine: &ContainerEngine,
   container_id: &str,
   container_name: &str,
   port: u16,

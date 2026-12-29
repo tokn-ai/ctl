@@ -40,67 +40,6 @@ fn generated_config_preserves_literal_values_without_shell_quoting() {
 }
 
 #[test]
-#[cfg(unix)]
-fn engine_search_supports_gui_paths_and_never_searches_relative_directories() {
-  let paths = engine_candidates(
-    Some(OsStr::new(".:relative:/custom/bin:/custom/bin")),
-    Some(Path::new("/home/test")),
-  );
-  assert_eq!(paths[0], Path::new("/custom/bin/docker"));
-  assert!(paths.iter().all(|path| path.is_absolute()));
-  assert!(paths.contains(&PathBuf::from("/home/test/.local/bin/docker")));
-  assert!(paths.contains(&PathBuf::from("/opt/homebrew/bin/podman")));
-  assert_eq!(
-    paths
-      .iter()
-      .filter(|path| **path == Path::new("/custom/bin/docker"))
-      .count(),
-    1
-  );
-}
-
-#[cfg(windows)]
-#[test]
-fn windows_engine_search_uses_native_executables_and_absolute_directories() {
-  let paths = engine_candidates(
-    Some(OsStr::new(
-      r".;relative;C:\Program Files\Docker\resources\bin;C:\custom;C:\custom",
-    )),
-    Some(Path::new(r"C:\Users\fixture")),
-  );
-  assert_eq!(
-    paths[0],
-    Path::new(r"C:\Program Files\Docker\resources\bin\docker.exe")
-  );
-  assert!(paths.iter().all(|path| path.is_absolute()));
-  assert!(paths.contains(&PathBuf::from(r"C:\custom\podman.exe")));
-  assert_eq!(paths.len(), 4);
-}
-
-#[cfg(windows)]
-#[tokio::test]
-async fn windows_engine_command_has_no_console_window() {
-  let (powershell, args) = ctl_core::test_fixtures::windows_console_probe();
-
-  let output = timeout(
-    Duration::from_secs(30),
-    engine_command(&powershell)
-      .args(args)
-      .stderr(Stdio::piped())
-      .output(),
-  )
-  .await
-  .expect("console probe timed out")
-  .expect("could not run console probe");
-  assert!(
-    output.status.success(),
-    "{}",
-    String::from_utf8_lossy(&output.stderr)
-  );
-  assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
-}
-
-#[test]
 fn accepts_only_a_single_nonzero_loopback_port() {
   assert_eq!(
     parse_published_port(br#"{"1080/tcp":[{"HostIp":"127.0.0.1","HostPort":"49152"}]}"#).unwrap(),
@@ -125,6 +64,7 @@ mod engine {
   use rustix::process::{Pid, Signal, kill_process};
   use std::fs;
   use std::os::unix::fs::PermissionsExt as _;
+  use std::path::{Path, PathBuf};
 
   const TEST_TIMEOUT: Duration = Duration::from_secs(5);
   const FAKE_ENGINE_PATH: &str = concat!(
@@ -134,7 +74,7 @@ mod engine {
 
   struct FakeEngine {
     root: PathBuf,
-    executable: PathBuf,
+    executable: ContainerEngine,
     config: PathBuf,
   }
 
@@ -284,7 +224,7 @@ printf '%s %s\n' "${0##*/}" "$*"
       fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
       Self {
         root,
-        executable,
+        executable: ContainerEngine::Native(executable),
         config,
       }
     }

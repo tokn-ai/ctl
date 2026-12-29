@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
 import { validateOpenvpnProfile, beginVpnEnrollment, cancelVpnEnrollment, openVpnSignIn, vpnEnrollmentStatus } from "../../lib/tauri";
 import type { VpnConnection, VpnEnrollmentSnapshot } from "../../lib/types";
 import { VpnConnectionEditor } from "./VpnConnectionEditor";
@@ -303,6 +304,33 @@ beforeEach(() => {
 });
 
 describe("Tailscale connection editor", () => {
+  it.each(["Close", "Escape"])("dismisses a failed engine with %s even if cleanup cannot check inventory", async (action) => {
+    const user = userEvent.setup();
+    const failed = { ...enrollment, status: { ...enrollment.status, auth_url: null, status_unavailable: true },
+      error: { code: "vpn_failed", message: "Docker or Podman is unavailable." } };
+    vi.mocked(beginVpnEnrollment).mockResolvedValue({ ...enrollment, status: { ...enrollment.status, auth_url: null } });
+    vi.mocked(vpnEnrollmentStatus).mockResolvedValue(failed);
+    vi.mocked(cancelVpnEnrollment).mockRejectedValue({ code: "vpn_cleanup_pending", message: "Inventory unavailable." });
+    function Editor() {
+      const [open, setOpen] = useState(true);
+      return open ? <VpnConnectionEditor connection={null} saving={false} error={null} on_save={vi.fn()}
+        on_close={() => setOpen(false)} enrollment_supported /> : null;
+    }
+    render(<Editor />);
+    await user.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "tailscale");
+    await user.type(screen.getByLabelText("Name"), "Tailnet");
+    const start = screen.getByRole("button", { name: "Sign in with Tailscale" });
+    await user.click(start);
+    start.blur();
+    fireEvent(window, new Event("focus"));
+    await screen.findByText(failed.error.message);
+    if (action === "Escape") await user.keyboard("{Escape}");
+    else await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(cancelVpnEnrollment).toHaveBeenCalledExactlyOnceWith("draft-one"));
+    expect(openVpnSignIn).not.toHaveBeenCalled();
+  });
+
   it("signs in before saving, freezes settings, and confirms the authenticated account", async () => {
     const user = userEvent.setup();
     const on_save = vi.fn();

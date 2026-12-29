@@ -11,7 +11,7 @@ const LOGIN: &str = r#"{"BackendState":"NeedsLogin","AuthURL":"https://login.tai
 
 struct Engine {
   root: PathBuf,
-  executable: PathBuf,
+  executable: ContainerEngine,
   proxy: JoinHandle<()>,
   port: u16,
 }
@@ -63,7 +63,7 @@ impl Engine {
     });
     Self {
       root,
-      executable,
+      executable: ContainerEngine::Native(executable),
       proxy,
       port,
     }

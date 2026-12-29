@@ -7,12 +7,14 @@ use std::path::PathBuf;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use ctl_ipc::{VpnConnection, VpnProvider, VpnSettings, VpnSnapshot, VpnState, VpnStatus};
 use tokio::sync::{OnceCell, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::openconnect::{self, Metadata};
+use crate::vpn_engine::{self, ContainerEngine};
 use crate::{openvpn, tailscale};
 
 type Reply = oneshot::Sender<Result<VpnStatus, String>>;
@@ -20,6 +22,9 @@ type PendingDiscovery = OnceCell<Result<crate::vpn_container::Inventory<VpnStatu
 type LocalSnapshot = (VpnSnapshot, Arc<PendingDiscovery>);
 const MAX_CONNECTIONS: usize = 16;
 const MAX_WAITING_REPLIES: usize = 16;
+// Leave time to return a warning inside the five-second status request even
+// when the first scan must probe several Windows and WSL engines.
+const DISCOVERY_TIMEOUT: Duration = Duration::from_millis(4750);
 
 enum Request {
   Start {
@@ -43,7 +48,7 @@ pub(super) struct VpnService {
   requests: mpsc::Sender<Request>,
   discover_containers: bool,
   #[cfg(test)]
-  fixture_engine: Option<PathBuf>,
+  fixture_engine: Option<ContainerEngine>,
 }
 
 impl VpnService {
@@ -171,12 +176,33 @@ impl VpnService {
     )
   }
 
+  // A daemon restart releases only this owner's leases. Passive component
+  // checks should never have to wake WSL or wait for a container engine.
+  pub(super) async fn active_local_count(&self) -> Result<usize, String> {
+    let (snapshot, _) = self.local_list().await?;
+    Ok(
+      snapshot
+        .connections
+        .iter()
+        .filter(|status| {
+          status.state != VpnState::Stopped && status.locally_connected != Some(false)
+        })
+        .count(),
+    )
+  }
+
   pub(super) async fn list(&self) -> Result<VpnSnapshot, String> {
     let (mut snapshot, discovery) = self.local_list().await?;
     if !self.discover_containers {
       return Ok(snapshot);
     }
-    let discovered = discovery.get_or_init(|| self.discover()).await;
+    let discovered = discovery
+      .get_or_init(|| async {
+        tokio::time::timeout(DISCOVERY_TIMEOUT, self.discover())
+          .await
+          .map_err(|_| "Checking Docker or Podman timed out. Refresh to retry.".to_owned())?
+      })
+      .await;
     // Only a fresh observation of the same immutable container can establish
     // readiness. Failed inspections leave just those leases unverified.
     for status in &mut snapshot.connections {
@@ -200,15 +226,16 @@ impl VpnService {
     Ok(snapshot)
   }
 
-  async fn discover(&self) -> Result<crate::vpn_container::Inventory<VpnStatus>, String> {
+  async fn engine(&self) -> io::Result<ContainerEngine> {
     #[cfg(test)]
-    let engine = self
-      .fixture_engine
-      .clone()
-      .map_or_else(openconnect::find_engine, Ok);
-    #[cfg(not(test))]
-    let engine = openconnect::find_engine();
-    let engine = engine.map_err(|error| error.to_string())?;
+    if let Some(engine) = &self.fixture_engine {
+      return Ok(engine.clone());
+    }
+    vpn_engine::find_engine().await
+  }
+
+  async fn discover(&self) -> Result<crate::vpn_container::Inventory<VpnStatus>, String> {
+    let engine = self.engine().await.map_err(|error| error.to_string())?;
     let mut inventory = crate::vpn_container::list(&engine, observe_container)
       .await
       .map_err(|error| error.to_string())?;

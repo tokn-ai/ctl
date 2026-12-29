@@ -8,7 +8,7 @@ pub const AGENT_REQUIRED: &str = "This operation needs ctl-agent and its Linux c
 /// paths, credentials and task definitions only travel on the negotiated stream.
 #[must_use]
 pub fn agent_command(arguments: &[&str]) -> Command {
-  let mut command = Command::new("wsl.exe");
+  let mut command = ctl_core::process::background_command("wsl.exe");
   command
     .args([
       "--cd",
@@ -24,8 +24,6 @@ pub fn agent_command(arguments: &[&str]) -> Command {
       "ctl-agent",
     ])
     .args(arguments);
-  #[cfg(windows)]
-  command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
   command
 }
 

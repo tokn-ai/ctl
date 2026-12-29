@@ -520,7 +520,11 @@ impl Client {
 
   async fn ssh_command(&self, target: &SshTarget) -> Result<Command, Error> {
     validate_target(target)?;
-    let mut command = Command::new("ssh");
+    let mut command = if self.terminal_interaction {
+      Command::new("ssh")
+    } else {
+      ctl_core::process::background_command("ssh")
+    };
     command.args([
       "-T",
       "-o",

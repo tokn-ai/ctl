@@ -598,6 +598,11 @@ pub async fn open_identified_ssh_service_after_authentication(
 }
 
 fn configure_ssh_interaction(command: &mut Command, interaction: &SshInteraction) -> Vec<OsString> {
+  // Only an inherited interactive SSH session needs the caller's console.
+  // BatchMode controls OpenSSH prompts, not Windows console allocation.
+  if !matches!(interaction, SshInteraction::Inherit) {
+    ctl_core::process::configure_background(command.as_std_mut());
+  }
   match interaction {
     SshInteraction::CallerSupplied(authentication) => {
       authentication.configure(command.as_std_mut());

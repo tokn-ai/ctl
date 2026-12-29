@@ -23,6 +23,8 @@ pub mod paths;
 pub mod presence;
 #[cfg(all(feature = "private-fs", any(unix, windows)))]
 pub mod private_fs;
+#[cfg(feature = "background-process")]
+pub mod process;
 pub mod protocol;
 pub mod windows_shell;
 

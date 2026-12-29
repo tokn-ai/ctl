@@ -371,6 +371,7 @@ fn prompts_disabled(requirement: Option<&OsStr>) -> bool {
 
 fn gateway_prompt_policy(command: &mut Command, requirement: Option<&OsStr>) {
   if prompts_disabled(requirement) {
+    ctl_core::process::configure_background(command.as_std_mut());
     // BatchMode is an SSH option, so an outer SSH process cannot pass it to a
     // fresh gateway child through its environment. Preserve the same policy
     // explicitly, before config can enable password/keyboard interaction.

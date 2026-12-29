@@ -5,7 +5,6 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt as _;
-use tokio::process::Command;
 use tokio::time::{Instant, timeout, timeout_at};
 
 const IDLE_LIMIT: Duration = Duration::from_secs(20);
@@ -79,10 +78,7 @@ async fn fetch(
   unavailable_codes: &[i32],
   deadline: Instant,
 ) -> io::Result<Option<Vec<u8>>> {
-  let mut command = Command::new(program);
-  #[cfg(windows)]
-  command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-  let mut child = match command
+  let mut child = match ctl_core::process::background_command(program)
     .args(args)
     .env_remove("WGET_ASKPASS")
     .env_remove("SSH_ASKPASS")

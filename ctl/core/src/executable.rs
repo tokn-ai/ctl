@@ -148,7 +148,7 @@ async fn fingerprint(path: PathBuf) -> io::Result<Vec<u8>> {
 
 async fn metadata(path: &Path) -> io::Result<ComponentInfo> {
   tokio::time::timeout(Duration::from_secs(3), async {
-    let mut child = tokio::process::Command::new(path)
+    let mut child = crate::process::background_command(path)
       .arg("--component-info")
       .env_remove("CTLD_ASKPASS")
       .env_remove("CTLD_IDENTITY_ASKPASS")

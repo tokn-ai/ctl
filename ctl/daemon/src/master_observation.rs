@@ -55,7 +55,7 @@ pub(super) async fn observe(target: &SshTarget, path: &Path) -> Result<bool, Req
 }
 
 fn check_command(target: &SshTarget, path: &Path) -> Command {
-  let mut command = Command::new(SSH_PROGRAM);
+  let mut command = ctl_core::process::background_command(SSH_PROGRAM);
   // The selected socket is sufficient for mux control. Reading user config
   // here would execute Match exec during passive status polls.
   command

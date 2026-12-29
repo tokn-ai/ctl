@@ -12,7 +12,7 @@ keywords = ["ctl", "ssh", "daemon", "vpn"]
 publish = ["crates-io"]
 
 [dependencies]
-ctl-core = { workspace = true, features = ["observability", "bundles"] }
+ctl-core = { workspace = true, features = ["observability", "bundles", "background-job"] }
 clap.workspace = true
 base64.workspace = true
 dirs.workspace = true
@@ -31,10 +31,6 @@ zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["event", "net"] }
-
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Win32_System_Threading"] }
-process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ctl-keychain-client.workspace = true

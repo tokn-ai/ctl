@@ -54,6 +54,7 @@ pub async fn exchange(
     .await
     .map_err(|_| errors::timeout())?
     .map_err(|_| errors::unavailable())?;
+  ctl_core::process::configure_background(command.as_std_mut());
   let mut child = command
     .arg(operation)
     .env_remove("CTLD_ASKPASS")

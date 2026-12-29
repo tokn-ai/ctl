@@ -4,7 +4,6 @@ use super::{SavedTarget, UpdaterBuildInfo};
 use crate::error::{CommandErrorDto, CommandResult};
 use ctl_core::component_update::BundleChannel;
 use ctl_core::installations::{Installations, Lease};
-use process_wrap::tokio::{CommandWrap, KillOnDrop};
 use std::{
   io,
   path::{Path, PathBuf},
@@ -237,24 +236,23 @@ async fn run(
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
-  let mut wrapped = CommandWrap::from(command);
-  wrapped.wrap(KillOnDrop);
-  // A desktop command must never prompt on its launcher's controlling terminal.
-  #[cfg(unix)]
-  wrapped.wrap(process_wrap::tokio::ProcessSession);
-  #[cfg(windows)]
-  wrapped
-    .wrap(process_wrap::tokio::CreationFlags(
-      windows::Win32::System::Threading::CREATE_NO_WINDOW,
-    ))
-    .wrap(process_wrap::tokio::JobObject);
   if *cancelled.borrow() {
     return Err(io::Error::new(
       io::ErrorKind::Interrupted,
       "The runtime operation was cancelled.",
     ));
   }
-  let mut child = wrapped.spawn()?;
+  #[cfg(windows)]
+  let mut child = ctl_core::process::spawn_background_job(command)?;
+  #[cfg(unix)]
+  let mut child = {
+    use process_wrap::tokio::{CommandWrap, KillOnDrop, ProcessSession};
+    // Do not allow the updater to prompt on the launcher's controlling terminal.
+    CommandWrap::from(command)
+      .wrap(KillOnDrop)
+      .wrap(ProcessSession)
+      .spawn()?
+  };
   let stdout = child.stdout().take().expect("piped stdout");
   let stderr = child.stderr().take().expect("piped stderr");
   let output = async {

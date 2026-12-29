@@ -535,6 +535,38 @@ mod endpoints {
   }
 
   #[tokio::test]
+  async fn enrollment_fails_preflight_when_container_discovery_is_unavailable() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("enrollment.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let client = Client::new(path);
+    let daemon = tokio::spawn(async move {
+      let (mut stream, message) = read_request(&listener).await;
+      assert!(matches!(message, ClientMessage::VpnStatus));
+      crate::write_frame(
+        &mut stream,
+        &ServerMessage::VpnStatus {
+          status: Box::default(),
+          snapshot: Some(VpnSnapshot {
+            supports_tailscale_enrollment: true,
+            discovery_warnings: vec!["Start Docker or Podman.".into()],
+            ..VpnSnapshot::default()
+          }),
+        },
+      )
+      .await
+      .unwrap();
+    });
+    let error = client
+      .ensure_tailscale_enrollment_supported()
+      .await
+      .unwrap_err();
+    assert_eq!(error.code(), "vpn_discovery_incomplete");
+    assert!(error.to_string().contains("Start Docker or Podman."));
+    daemon.await.unwrap();
+  }
+
+  #[tokio::test]
   async fn forgetting_identity_requires_capability_and_explicit_acknowledgement() {
     for (supported, acknowledge) in [(false, false), (true, false), (true, true)] {
       let fixture = Fixture::new();

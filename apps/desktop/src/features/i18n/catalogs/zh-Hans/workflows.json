@@ -353,6 +353,7 @@
   "vpn.empty": "暂无已保存的 VPN 连接。",
   "vpn.engine_help": "容器设置",
   "vpn.engine_note": "请在运行 VPN 的主机上使用 Docker 或 Podman。在 ctl 源码目录中，使用与 ctld 相同的账户和容器引擎运行此命令。",
+  "vpn.engine_windows": "本地 VPN 优先使用 Windows 上的 Docker 或 Podman。如果两者都不可用，会尝试默认 WSL 发行版中的 Docker 或 Podman。此时无需在 WSL 中安装 ctl-agent。",
   "vpn.enrollment_requires_update": "请更新并重启 ctld，以便在保存 Tailscale 连接前登录。",
   "vpn.finish_sign_in": "请在浏览器中完成登录",
   "vpn.finish_sign_in_persistent": "请在浏览器中完成登录。此设备将保持登录状态。",
@@ -457,7 +458,7 @@
   "vpn.validation_single_line_name": "请输入单行连接名称。",
   "vpn.validation_username": "请输入用户名。",
   "vpn.validation_username_for_password": "请输入此密码对应的用户名。",
-  "vpn.wsl_helper": "在默认 WSL 发行版中管理 VPN 需要在其中安装 ctl-agent 和 ctld。",
+  "vpn.wsl_helper": "使用本机 WSL 主机的 VPN 控件需要在默认 WSL 发行版中安装 ctl-agent 和 ctld。",
   "vpn.verify_owner": "请重新检查网关以验证其身份，然后管理此 VPN。",
   "vpn.waiting_sign_in": "正在等待登录…",
   "vpn.work_vpn": "工作 VPN"

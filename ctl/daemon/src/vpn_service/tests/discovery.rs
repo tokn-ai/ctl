@@ -50,6 +50,17 @@ async fn exchange(service: &VpnService, request: ClientMessage) -> (VpnStatus, V
 }
 
 #[tokio::test]
+async fn lifecycle_counts_only_local_leases_without_probing_the_engine() {
+  let mut test = TestFixture::new();
+  let fixture = engine(&mut test.service);
+  assert_eq!(test.service.active_local_count().await.unwrap(), 0);
+  let _exit = join(&mut test, saved_connection(), ID).await;
+  assert_eq!(test.service.active_local_count().await.unwrap(), 1);
+  assert_eq!(fixture.calls(), [] as [String; 0]);
+  test.owner.shutdown().await;
+}
+
+#[tokio::test]
 async fn only_overlapping_status_requests_share_engine_commands() {
   let mut test = TestFixture::new();
   let fixture = engine(&mut test.service);

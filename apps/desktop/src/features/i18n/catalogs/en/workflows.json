@@ -353,6 +353,7 @@
   "vpn.empty": "No saved VPN connections.",
   "vpn.engine_help": "Container setup",
   "vpn.engine_note": "Use Docker or Podman on the machine running the VPN. Run this from the ctl source folder with the same account and engine as ctld.",
+  "vpn.engine_windows": "Local VPNs try Docker and Podman on Windows first, then in the default WSL distribution. Using a WSL engine here requires no ctl-agent installation.",
   "vpn.enrollment_requires_update": "Update and restart ctld to sign in before saving a Tailscale connection.",
   "vpn.finish_sign_in": "Finish signing in with your browser",
   "vpn.finish_sign_in_persistent": "Finish in your browser. This device stays signed in.",
@@ -457,7 +458,7 @@
   "vpn.validation_single_line_name": "Use a single-line connection name.",
   "vpn.validation_username": "Enter your username.",
   "vpn.validation_username_for_password": "Enter the username for this password.",
-  "vpn.wsl_helper": "Managing a VPN in the default WSL distribution requires ctl-agent and ctld inside WSL.",
+  "vpn.wsl_helper": "The Local WSL host controls require ctl-agent and ctld inside the default WSL distribution.",
   "vpn.verify_owner": "Check the gateway again to verify its identity before managing this VPN.",
   "vpn.waiting_sign_in": "Waiting for sign-in…",
   "vpn.work_vpn": "Work VPN"

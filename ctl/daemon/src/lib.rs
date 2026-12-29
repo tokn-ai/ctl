@@ -40,6 +40,7 @@ mod tailscale;
 mod target_lifecycle;
 mod udp_forwarding;
 mod vpn_container;
+mod vpn_engine;
 mod vpn_service;
 #[cfg(target_os = "macos")]
 mod wake_authorization;

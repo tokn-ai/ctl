@@ -14,6 +14,7 @@ export function VpnSetup({ provider }: { provider: VpnProvider }) {
   const { t } = useLocale();
   return <details className="vpn-setup">
     <summary>{t("vpn.engine_help")}</summary>
+    {isWindowsClient() ? <p>{t("vpn.engine_windows")}</p> : null}
     {provider === "tailscale" ? <p>{t("vpn.tailscale_setup")}</p> : <>
       <p>{t("vpn.engine_note")}</p>
       <code>./docker/{provider}/run.sh build</code>

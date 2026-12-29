@@ -58,16 +58,9 @@ pub(super) async fn handle(
   };
   let active_vpn_count = if let Some(service) = &state.vpn_service {
     service
-      .list()
+      .active_local_count()
       .await
       .map_err(RequestError::VpnFailed)?
-      .connections
-      .into_iter()
-      .filter(|connection| {
-        connection.state != ctl_ipc::VpnState::Stopped
-          && connection.locally_connected != Some(false)
-      })
-      .count()
   } else {
     0
   };

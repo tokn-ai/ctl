@@ -225,8 +225,11 @@ impl Pane {
     let mut model = Model::new(&attached.session.terminal_size);
     model.extended_keys =
       ctmux_proto::supports_extended_keys(attached.handshake_info.protocol_version);
-    let (controller, control, events) =
-      AttachmentController::new(stream, &attached, AttachmentControllerOptions::default())?;
+    let mut options = AttachmentControllerOptions::default();
+    if !transport.is_local() {
+      options.history_compression = ctmux_client::HistoryCompression::Zstd;
+    }
+    let (controller, control, events) = AttachmentController::new(stream, &attached, options)?;
     let (controller, scrollback) = match history_cache {
       Some(cache) => {
         let session_id = attached.session.session_id.clone();

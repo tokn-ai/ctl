@@ -3,9 +3,10 @@
 use crate::{AttachmentEvent, ClientError};
 use ctl_core::protocol::ProtocolVersion;
 use ctmux_proto::{
-  ClientMessage, HistoryDeltaManifest, MAX_ENCODED_HISTORY_BYTES, MAX_HISTORY_DELTA_COPIES,
-  TerminalCheckpoint, TerminalHistoryManifest, TerminalHistoryRow, TerminalHistorySnapshot,
-  history_page_bytes, normalize_history_rows, supports_incremental_history,
+  ClientMessage, HistoryCompression, HistoryDeltaManifest, MAX_ENCODED_HISTORY_BYTES,
+  MAX_HISTORY_DELTA_COPIES, TerminalCheckpoint, TerminalHistoryManifest, TerminalHistoryRow,
+  TerminalHistorySnapshot, history_page_bytes, normalize_history_rows,
+  supports_incremental_history,
 };
 use sha2::{Digest, Sha256};
 use std::{ops::Range, sync::Arc};
@@ -123,8 +124,7 @@ pub(crate) struct HistoryTransfer {
   checkpoint: TerminalCheckpoint,
   history: TerminalHistorySnapshot,
   history_gap: bool,
-  max_page_bytes: usize,
-  incremental: bool,
+  protocol_version: ProtocolVersion,
   delta: Option<HistoryDelta>,
   bytes: Vec<u8>,
 }
@@ -169,8 +169,7 @@ impl HistoryTransfer {
       checkpoint,
       history,
       history_gap,
-      max_page_bytes: history_page_bytes(protocol_version),
-      incremental: supports_incremental_history(protocol_version),
+      protocol_version,
       delta: None,
       bytes: Vec::new(),
     })
@@ -184,10 +183,20 @@ impl HistoryTransfer {
     self.checkpoint.sequence
   }
 
-  pub(crate) fn request(&self) -> ClientMessage {
+  pub(crate) fn request(&self, compression: HistoryCompression) -> ClientMessage {
     let snapshot_id = self.manifest.snapshot_id.clone();
     let offset = self.bytes.len() as u64;
-    let max_bytes = self.max_page_bytes as u64;
+    let max_bytes = history_page_bytes(self.protocol_version) as u64;
+    if compression == HistoryCompression::Zstd
+      && ctmux_proto::supports_compact_history(self.protocol_version)
+    {
+      return ClientMessage::HistoryZstdRequest {
+        snapshot_id,
+        baseline_hash: self.delta.as_ref().map(|delta| delta.baseline_hash.clone()),
+        offset,
+        max_bytes,
+      };
+    }
     match &self.delta {
       Some(delta) => ClientMessage::HistoryDeltaRequest {
         snapshot_id,
@@ -204,7 +213,7 @@ impl HistoryTransfer {
   }
 
   pub(crate) fn prefer_delta(&mut self, baseline: &HistoryBaseline) -> bool {
-    if self.incremental
+    if supports_incremental_history(self.protocol_version)
       && let Some(manifest) = &self.manifest.delta
     {
       self.delta = HistoryDelta::new(manifest, baseline, self.manifest.total_bytes);
@@ -240,7 +249,7 @@ impl HistoryTransfer {
     let total_bytes = self.transfer_bytes();
     let end = offset.checked_add(data.len() as u64);
     if offset != self.bytes.len() as u64
-      || data.len() > self.max_page_bytes
+      || data.len() > history_page_bytes(self.protocol_version)
       || end.is_none_or(|end| end > total_bytes)
       || (data.is_empty() && !self.is_complete())
       || next_offset != end.filter(|end| *end < total_bytes)
@@ -263,7 +272,7 @@ impl HistoryTransfer {
   }
 
   pub(crate) fn matches_baseline(&self, baseline: &HistoryBaseline) -> bool {
-    self.incremental
+    supports_incremental_history(self.protocol_version)
       && self.manifest.content_hash == baseline.content_hash
       && self.manifest.total_bytes == baseline.bytes.len() as u64
   }
@@ -682,7 +691,7 @@ pub(crate) mod tests {
       .unwrap();
       assert!(!transfer.prefer_delta(&baseline));
       assert!(matches!(
-        transfer.request(),
+        transfer.request(HistoryCompression::None),
         ClientMessage::HistoryRequest { offset: 0, .. }
       ));
       transfer.accept_page(0, &bytes, None).unwrap();

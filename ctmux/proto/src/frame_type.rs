@@ -72,6 +72,7 @@ frame_types! {
     PresentationApplied { .. } => "presentation_applied",
     HistoryRequest { .. } => "history_request",
     HistoryDeltaRequest { .. } => "history_delta_request",
+    HistoryZstdRequest { .. } => "history_zstd_request",
     HistoryReceived { .. } => "history_received",
     RequestCheckpoint => "request_checkpoint",
     Detach => "detach",

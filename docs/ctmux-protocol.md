@@ -1,4 +1,4 @@
-# ctmux published protocol 1.5.29
+# ctmux published protocol 1.5.30
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -8,9 +8,10 @@ The maximum encoded frame size is 8 MiB.
 
 ### Raw output and history frames in 1.4.24
 
-After negotiation selects 1.4.24 or later, attachment output and history pages use raw
-bytes after a compact header. The four-byte length includes the entire payload
-below, including the tag and excluding the length itself.
+After negotiation selects 1.4.24 or later, attachment output and history pages use
+binary frames. The four-byte length includes the entire payload below, including
+the tag and excluding the length itself. Starting with 1.5.30, a history page
+can also use a [compact or compressed body](#compact-history-pages-in-1530).
 
 | Tag | Payload after the tag |
 | --- | --- |
@@ -100,7 +101,7 @@ normal checkpoint recovery. Switching delivery mode never requests history.
 
 ### Program status in 1.5.29
 
-After negotiating `1.5.29`, `shell_state_response.shell_state`,
+After negotiating `1.5.29` or later, `shell_state_response.shell_state`,
 `attached.shell_state` (also on resume) and `shell_state_changed.state`
 include `program_status`. A supporting daemon sends an empty `records` array
 when the terminal has no reports. All earlier contracts omit the entire field.
@@ -275,7 +276,8 @@ attachment:
   replacing `checkpoint`, requested `history_page`, and `shell_state_changed`;
 - client to daemon: `input`, `resize`, `set_view_zoom`, `resize_pane`,
   `resize_divider`, lease acquire/release, `heartbeat`, `set_delivery_mode`,
-  `presentation_applied`, `history_request`, `request_checkpoint`, or `detach`;
+  `presentation_applied`, `history_request`, `history_delta_request`,
+  `history_zstd_request`, `history_received`, `request_checkpoint`, or `detach`;
 - daemon to client: `heartbeat_ack`, `detached` after an explicit detach is
   processed, and `session_ended` when the child exits.
 
@@ -807,6 +809,49 @@ unusable delta request against the current pin. The client can request the
 full bytes of that same snapshot. Superseded or expired pins retain the
 existing `history_snapshot_expired` behavior. Earlier contracts continue to
 transfer full snapshots.
+
+### Compact history pages in 1.5.30
+
+The selected contract permits compact pages for both `history_request` and
+`history_delta_request`. A client can also allow Zstandard for one page by
+sending `history_zstd_request { snapshot_id, offset, max_bytes, baseline_hash? }`.
+Omit `baseline_hash` for a full snapshot. Include it to request the literal
+stream of an incremental transfer. The same pin, expiry, fallback and
+acknowledgement rules apply. The desktop, TUI and CLI request Zstandard over
+SSH. Earlier contracts retain their original requests and page formats.
+
+All three page tags use the [same header](#raw-output-and-history-frames-in-1424).
+The length prefix counts the encoded wire payload. The 64 KiB page limit,
+`max_bytes`, `offset` and `next_offset` count decoded bytes in the requested
+stream. When the continuation byte is 1, add the decoded page length to
+`offset`. Decode each page independently before assembling the stream.
+Snapshot hashes, byte counts and delta copy ranges still use canonical JSONL.
+
+| Tag | Body after the snapshot ID |
+| --- | --- |
+| `0x02` | Original bytes, including an empty final page. |
+| `0x05` | Compact records that expand to the exact original bytes. |
+| `0x06` | A single Zstandard frame of the original bytes with a declared content size and no trailing data. Only allowed in response to `history_zstd_request`. |
+
+An encoded body must be smaller than its decoded bytes. The daemon tries
+level 1 Zstandard on opted-in pages of at least 1,024 bytes and uses it
+only if it beats both raw and compact sizes. A request can therefore
+receive different encodings on successive pages.
+
+Each compact record begins with a two-byte unsigned big-endian header.
+Read both bytes before scanning for LF, since either header byte can equal
+LF. A header of `0xffff` copies the following bytes verbatim through the
+next LF or the end of the page. This preserves fragments even when a
+page boundary splits a UTF-8 character or an escape sequence.
+
+For other headers, bit 15 is the wrapped flag and the low 15 bits count
+trailing ASCII spaces. The remaining record contains the original JSON-escaped
+text without surrounding quotes or trailing spaces, optionally a NUL followed
+by the original JSON styles array including brackets, then LF. Rebuild
+`{"text":"…","wrapped":false}` with the indicated spaces restored inside
+the string, `true` for a wrapped row, and `,"styles":[…]` before the closing
+brace when present. Append LF. Preserve the original escaping and style
+bytes, including styles on padded cells.
 
 ## Deliberately deferred
 

@@ -570,6 +570,75 @@ async fn attach_history_owner(socket: &Path, session: &str) -> TestResult<UnixSt
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn previous_contract_rejects_zstd_and_keeps_raw_history_pages() -> TestResult {
+  use tokio::io::AsyncReadExt;
+
+  let _guard = pty_test_lock().await;
+  let directory = TestDirectory::new();
+  let socket = directory.path.join("ctmux.sock");
+  let daemon = spawn_daemon(&socket, 64 * 1024, 4 * 1024);
+  let (session, owner) = create_styled_history(&socket).await?;
+  let mut stream = historical_connection(&socket, ctmux_proto::CONTRACT_V1_5_29).await?;
+  write_frame(
+    &mut stream,
+    &ClientMessage::AttachSession {
+      session: session.clone(),
+      resume_from: None,
+      terminal_size: TerminalSize::default(),
+      request_input_lease: false,
+      request_layout_lease: false,
+      request_command_line: false,
+      request_running_command: false,
+      presentation_window_bytes: DEFAULT_PRESENTATION_WINDOW_BYTES,
+    },
+  )
+  .await?;
+  let ServerMessage::Attached {
+    history_manifest: Some(manifest),
+    ..
+  } = raw_message(&mut stream).await?
+  else {
+    return Err("missing legacy history manifest".into());
+  };
+  acknowledge_output(&mut stream, manifest.sequence).await?;
+  let max_bytes = ctmux_proto::history_page_bytes(ctmux_proto::CONTRACT_V1_5_29) as u64;
+  write_frame(
+    &mut stream,
+    &ClientMessage::HistoryZstdRequest {
+      snapshot_id: manifest.snapshot_id.clone(),
+      baseline_hash: None,
+      offset: 0,
+      max_bytes,
+    },
+  )
+  .await?;
+  expect_error(&mut stream, ErrorCode::InvalidRequest).await?;
+  write_frame(
+    &mut stream,
+    &ClientMessage::HistoryRequest {
+      snapshot_id: manifest.snapshot_id.clone(),
+      offset: 0,
+      max_bytes,
+    },
+  )
+  .await?;
+  loop {
+    let mut prefix = [0; 5];
+    timeout(Duration::from_secs(3), stream.read_exact(&mut prefix)).await??;
+    let frame = raw_message(&mut prefix.as_slice().chain(&mut stream)).await?;
+    if let ServerMessage::HistoryPage { data, .. } = frame {
+      assert_eq!(prefix[4], 0x02);
+      assert_colored_numbered_history(&data, &manifest)?;
+      break;
+    }
+  }
+  drop(owner);
+  drop(stream);
+  kill_shell_session(&socket, &session).await?;
+  wait_for_daemon_exit(daemon, "daemon still running after legacy transfer").await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_page_in_flight_does_not_block_resize_for_another_viewer() -> TestResult {
   use tokio::io::AsyncReadExt;
 
@@ -602,12 +671,14 @@ async fn history_page_in_flight_does_not_block_resize_for_another_viewer() -> Te
   )
   .await?;
 
-  // Wait for the page to start before resizing. Its body exceeds the macOS
-  // socket buffer. Withhold it until the other client sees the new geometry.
+  // Identify the page by tag. The manifest counts decoded bytes. Keep the
+  // wire body larger than the macOS socket buffer to exercise backpressure.
   let prefix = loop {
-    let mut prefix = [0; 4];
+    let mut prefix = [0; 5];
     timeout(Duration::from_secs(3), owner.read_exact(&mut prefix)).await??;
-    if u64::from(u32::from_be_bytes(prefix)) >= manifest.total_bytes {
+    if prefix[4] == 0x05 {
+      let length = u32::from_be_bytes(prefix[..4].try_into()?);
+      assert!(length > 32 * 1024 && u64::from(length) < manifest.total_bytes);
       break prefix;
     }
     let metadata = raw_message(&mut prefix.as_slice().chain(&mut owner)).await?;

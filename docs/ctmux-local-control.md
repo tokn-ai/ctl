@@ -66,11 +66,14 @@ After negotiating `1.1.4` or later, send `get_frame_statistics`. The
   and `sent.screen_delta` counts compact paints. Add `sent.output` and
   `sent.screen_delta` for total live presentation traffic. Byte counts reflect
   what crossed the wire, including both offsets in a delta.
+  With data contract 1.5.30 or newer, `received.history_zstd_request` counts
+  opt-in requests. `sent.history_page` counts the actual bytes sent across
+  raw, compact and Zstandard pages, including their headers.
 - `checkpoint_reasons` counts successfully sent checkpoints from
   `client_request`, `replay_gap`, and `geometry_change`. `initial_attach` counts
   checkpoints embedded in `attached` replies, including resumes that need one.
 - `repeated_history_pages` counts pages containing any previously sent history
-  bytes. `repeated_history_payload_bytes` counts just the overlap with the
+  bytes. `repeated_history_payload_bytes` counts the decoded overlap with the
   previously served contiguous prefix, within a snapshot or across consecutive
   unexpired, hash-identical snapshots on the same connection.
 

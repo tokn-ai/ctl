@@ -5,6 +5,7 @@ use super::{
   ServerMessage, traffic, write_before_deadline, write_server_before_deadline,
 };
 use ctl_core::protocol::ProtocolVersion;
+use ctmux_proto::HistoryCompression;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, timeout_at};
 
@@ -20,6 +21,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> AttachmentIo<R, W> {
     page: &ServerMessage,
     repeated_bytes: usize,
     version: ProtocolVersion,
+    compression: HistoryCompression,
     deadline: Instant,
     control: &mut impl AttachmentControl,
   ) -> Result<ControlEffect, ConnectionError> {
@@ -29,7 +31,8 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> AttachmentIo<R, W> {
     {
       // Poll the same write first on every turn. It may already have written
       // part of the length prefix or body, so it must never be restarted.
-      let send = write_server_before_deadline(&mut self.writer, page, version, deadline);
+      let send =
+        write_server_before_deadline(&mut self.writer, page, version, compression, deadline);
       tokio::pin!(send);
       loop {
         let detached = matches!(after_page, ControlEffect::Exit(AttachmentExit::Detached));

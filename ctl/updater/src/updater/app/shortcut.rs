@@ -4,8 +4,7 @@ use lnks::Shortcut;
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
-use std::os::windows::process::CommandExt as _;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::{
   fs, io,
   path::{Path, PathBuf},
@@ -64,12 +63,10 @@ pub(super) fn managed(
 }
 
 fn shell_item(target: &Path) -> io::Result<Vec<u8>> {
-  const CREATE_NO_WINDOW: u32 = 0x0800_0000;
   let system_root = std::env::var_os("SystemRoot")
     .ok_or_else(|| io::Error::other("Windows system directory is unavailable"))?;
   let powershell = Path::new(&system_root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-  let output = Command::new(powershell)
-    .creation_flags(CREATE_NO_WINDOW)
+  let output = ctl_core::process::background_std_command(powershell)
     .args([
       "-NoLogo",
       "-NoProfile",

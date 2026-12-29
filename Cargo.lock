@@ -1455,7 +1455,6 @@ dependencies = [
  "flate2",
  "glob",
  "hex",
- "process-wrap",
  "reqwest",
  "rpassword",
  "rustix 1.1.6",
@@ -1615,7 +1614,6 @@ dependencies = [
  "ctmuxd",
  "dirs",
  "interprocess",
- "process-wrap",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -1623,7 +1621,6 @@ dependencies = [
  "tokio",
  "tokn-ctl-core",
  "uuid",
- "windows",
 ]
 
 [[package]]
@@ -1638,7 +1635,6 @@ dependencies = [
  "dirs",
  "hex",
  "plist",
- "process-wrap",
  "rpassword",
  "rustix 1.1.6",
  "security-framework",
@@ -1650,7 +1646,6 @@ dependencies = [
  "tokn-ctl-core",
  "url",
  "uuid",
- "windows",
  "zeroize",
 ]
 
@@ -1732,7 +1727,6 @@ dependencies = [
  "tokn-ctl-core",
  "uuid",
  "webbrowser",
- "windows",
  "zeroize",
 ]
 
@@ -1984,10 +1978,10 @@ dependencies = [
  "ctream-driver-codec",
  "ctream-proto",
  "png",
- "process-wrap",
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "tokn-ctl-core",
  "uuid",
 ]
 
@@ -8000,6 +7994,7 @@ version = "0.2.0"
 dependencies = [
  "dirs",
  "hex",
+ "process-wrap",
  "rusqlite",
  "rustix 1.1.6",
  "semver",
@@ -8009,6 +8004,7 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
+ "windows",
 ]
 
 [[package]]

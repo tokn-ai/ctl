@@ -4,14 +4,12 @@ use std::io;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-#[cfg(windows)]
-use process_wrap::tokio::{ChildWrapper, CommandWrap, CreationFlags, JobObject, KillOnDrop};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 
 pub(super) struct Process {
   #[cfg(windows)]
-  inner: Box<dyn ChildWrapper>,
+  inner: ctl_core::process::BackgroundChild,
   #[cfg(not(windows))]
   inner: tokio::process::Child,
   diagnostics: Option<JoinHandle<String>>,
@@ -21,15 +19,7 @@ impl Process {
   pub(super) fn spawn(mut command: Command) -> io::Result<Self> {
     command.kill_on_drop(true);
     #[cfg(windows)]
-    let mut inner = CommandWrap::from(command)
-      .wrap(KillOnDrop)
-      .wrap(CreationFlags(
-        windows::Win32::System::Threading::CREATE_NO_WINDOW,
-      ))
-      // Creation stays suspended until job assignment. A ProxyCommand cannot
-      // escape ownership by starting a descendant before assignment completes.
-      .wrap(JobObject)
-      .spawn()?;
+    let mut inner = ctl_core::process::spawn_background_job(command)?;
     #[cfg(not(windows))]
     let mut inner = command.spawn()?;
     #[cfg(windows)]

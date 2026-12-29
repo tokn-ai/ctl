@@ -1183,10 +1183,7 @@ async fn query_daemon_metadata(
   query_timeout: Duration,
 ) -> io::Result<ComponentInfo> {
   timeout(query_timeout, async {
-    let mut command = tokio::process::Command::new(executable);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
-    let mut child = command
+    let mut child = ctl_core::process::background_command(executable)
       .arg("--component-info")
       .env_remove("CTLD_ASKPASS")
       .env_remove("CTLD_IDENTITY_ASKPASS")

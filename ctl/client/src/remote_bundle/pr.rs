@@ -180,7 +180,7 @@ pub async fn trigger_build(number: u64) -> Result<PullRequestBuildRequest, Error
 }
 
 async fn dispatch_workflow(reference: &str) -> Result<Option<String>, Error> {
-  let output = tokio::process::Command::new("gh")
+  let output = ctl_core::process::background_command("gh")
     .args([
       "workflow",
       "run",

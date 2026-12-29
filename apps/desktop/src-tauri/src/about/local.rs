@@ -381,7 +381,7 @@ pub(super) fn reported_binary_version(output: &[u8], component: &str) -> Result<
 
 async fn binary_output(executable: &Path, argument: &str) -> Result<Vec<u8>, String> {
   let result = tokio::time::timeout(Duration::from_secs(3), async {
-    let mut child = tokio::process::Command::new(executable)
+    let mut child = ctl_core::process::background_command(executable)
       .arg(argument)
       .env_remove("CTLD_ASKPASS")
       .stdin(Stdio::null())

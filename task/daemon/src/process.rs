@@ -6,8 +6,6 @@ use std::{
 };
 use tokio::process::{ChildStderr, ChildStdout, Command};
 
-#[cfg(windows)]
-use process_wrap::tokio::{ChildWrapper, CommandWrap, CreationFlags, JobObject, KillOnDrop};
 #[cfg(unix)]
 use rustix::process::{Pid, Signal, kill_process_group};
 
@@ -17,7 +15,7 @@ pub struct Child {
   #[cfg(unix)]
   group: Option<Pid>,
   #[cfg(windows)]
-  inner: Box<dyn ChildWrapper>,
+  inner: ctl_core::process::BackgroundChild,
 }
 
 pub fn spawn(definition: &TaskDefinition) -> io::Result<Child> {
@@ -41,15 +39,7 @@ pub fn spawn(definition: &TaskDefinition) -> io::Result<Child> {
   }
   #[cfg(windows)]
   {
-    // JobObject suspends creation until assignment, preventing escaping children.
-    // CREATE_NO_WINDOW keeps background console programs out of the desktop.
-    let inner = CommandWrap::from(command)
-      .wrap(KillOnDrop)
-      .wrap(CreationFlags(
-        windows::Win32::System::Threading::CREATE_NO_WINDOW,
-      ))
-      .wrap(JobObject)
-      .spawn()?;
+    let inner = ctl_core::process::spawn_background_job(command)?;
     Ok(Child { inner })
   }
 }

@@ -641,7 +641,7 @@ async fn verify_updater_name(path: &Path) -> io::Result<()> {
 
 async fn updater_output(path: &Path, argument: &str) -> io::Result<Option<Vec<u8>>> {
   use std::process::Stdio;
-  let mut child = tokio::process::Command::new(path)
+  let mut child = ctl_core::process::background_command(path)
     .arg(argument)
     .stdin(Stdio::null())
     .stdout(Stdio::piped())

@@ -17,7 +17,7 @@ ctl-core = { workspace = true, features = ["development", "build-timestamp"] }
 tauri-build = { version = "2.7.6", features = [] }
 
 [dependencies]
-ctl-core.workspace = true
+ctl-core = { workspace = true, features = ["background-job"] }
 ctl-proto.workspace = true
 ctl-task-client.workspace = true
 ctl-task-proto.workspace = true
@@ -34,7 +34,6 @@ http-body-util = "0.1.5"
 hyper = { version = "1.12.0", features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 percent-encoding = "2.3.2"
-process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "process-session", "job-object", "creation-flags", "kill-on-drop"] }
 rfd = { version = "0.16.1", default-features = false, features = ["gtk3"] }
 tempfile = "3.27.0"
 avt.workspace = true
@@ -60,6 +59,7 @@ tar = { version = "0.4.46", default-features = false }
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(unix)'.dependencies]
+process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "process-session", "kill-on-drop"] }
 rustix.workspace = true
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
@@ -67,9 +67,6 @@ gio = "0.18"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 webbrowser = "1.2.7"
-
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

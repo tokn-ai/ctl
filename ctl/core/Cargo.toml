@@ -29,14 +29,22 @@ uuid = { workspace = true, optional = true }
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", optional = true, features = ["Win32_System_Threading"] }
+process-wrap = { version = "10.0.1", optional = true, default-features = false, features = ["job-object", "creation-flags"] }
+
 [features]
+background-process = ["dep:windows"]
+background-async = ["background-process", "dep:tokio"]
+background-job = ["background-async", "dep:process-wrap", "process-wrap/tokio1", "process-wrap/kill-on-drop"]
+background-std-job = ["background-process", "dep:process-wrap", "process-wrap/std"]
 build-timestamp = ["dep:time"]
 presence = ["dep:uuid", "dep:rustix", "dep:serde_json", "rustix/system"]
 development = ["dep:hex", "dep:sha2"]
 ctld-bundle-build = ["development", "dep:serde_json", "dep:rustix"]
 observability = ["dep:time", "dep:rusqlite", "dep:serde_json", "dep:hex", "dep:sha2", "dep:uuid", "uuid/serde", "dep:rustix"]
 test-fixtures = ["dep:tokio", "dep:uuid"]
-executable = ["dep:serde_json", "dep:hex", "dep:sha2", "dep:tokio", "bundles"]
+executable = ["dep:serde_json", "dep:hex", "dep:sha2", "background-async", "bundles"]
 private-fs = ["dep:rustix"]
 bundles = ["dep:semver", "dep:serde_json", "dep:hex", "dep:sha2", "dep:uuid", "private-fs", "dep:time"]
 

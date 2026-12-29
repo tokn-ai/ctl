@@ -7,6 +7,51 @@ use tokio::time::timeout;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 
+#[test]
+fn ssh_keeps_the_terminal_for_interactive_host_confirmation() {
+  assert!(SshInteraction::Inherit.needs_terminal());
+  assert!(!SshInteraction::Batch.needs_terminal());
+  for allow_host_key_confirmation in [false, true] {
+    let interaction = SshInteraction::CallerSupplied(caller_auth::Authentication {
+      credential: caller_auth::Credential::Key("key".into()),
+      host_options: Vec::new(),
+      prompt_program: "ctl".into(),
+      allow_host_key_confirmation,
+    });
+    assert_eq!(interaction.needs_terminal(), allow_host_key_confirmation);
+  }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn background_ssh_and_jobs_use_pipes_without_a_windows_console() {
+  let _guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;
+  let (powershell, args) = ctl_core::test_fixtures::windows_console_probe();
+  let fixture = || {
+    let mut command = Command::new(&powershell);
+    command
+      .args(args)
+      .stdin(Stdio::null())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
+      .kill_on_drop(true);
+    command
+  };
+  let mut batch = fixture();
+  let _options = configure_ssh_interaction(&mut batch, &SshInteraction::Batch);
+  let job = ctl_core::process::spawn_background_job(fixture()).unwrap();
+  let (batch, job) = timeout(Duration::from_secs(30), async {
+    tokio::try_join!(batch.output(), Box::into_pin(job.wait_with_output()))
+  })
+  .await
+  .expect("console probes timed out")
+  .expect("could not run console probes");
+  for output in [batch, job] {
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
+  }
+}
+
 #[tokio::test]
 async fn hostname_override_preserves_openssh_alias_settings() {
   let _process_guard = ctl_core::test_fixtures::ProcessGuard::acquire().await;

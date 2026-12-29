@@ -22,4 +22,4 @@ uuid = { workspace = true, features = ["serde"] }
 rustix = { workspace = true, features = ["event"] }
 
 [target.'cfg(windows)'.dependencies]
-process-wrap = { version = "10.0.1", default-features = false, features = ["std", "job-object"] }
+ctl-core = { workspace = true, features = ["background-std-job"] }

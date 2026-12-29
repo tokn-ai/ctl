@@ -27,7 +27,7 @@ struct SharingPolicy {
 /// `ssh -G` resolves Host/Match/Include, the account, and `ControlPath` tokens.
 /// Keep connection options identical to shared startup, including session type.
 fn config_command(target: &SshTarget) -> Command {
-  let mut command = Command::new(SSH_PROGRAM);
+  let mut command = ctl_core::process::background_command(SSH_PROGRAM);
   command.arg("-G");
   append_session_options(&mut command);
   append_target_arguments(&mut command, target);

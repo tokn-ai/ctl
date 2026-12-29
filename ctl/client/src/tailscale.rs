@@ -11,7 +11,6 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
-use tokio::process::Command;
 
 #[cfg(test)]
 mod tests;
@@ -154,7 +153,7 @@ struct StatusOutput {
 }
 
 async fn read_status(executable: &Path, timeout: Duration) -> io::Result<StatusOutput> {
-  let mut child = Command::new(executable)
+  let mut child = ctl_core::process::background_command(executable)
     .args(["status", "--json", "--peers=true"])
     // The app executable also serves as the CLI. Without this variable a GUI
     // process may open another Tailscale window instead of reading status.

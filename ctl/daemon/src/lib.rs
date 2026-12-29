@@ -2168,7 +2168,7 @@ async fn connection_status(
 }
 
 fn exit_master_command(target: &SshTarget, control_path: &Path) -> Command {
-  let mut command = Command::new(SSH_PROGRAM);
+  let mut command = ctl_core::process::background_command(SSH_PROGRAM);
   command
     .args(["-F", "none"])
     .arg("-S")
@@ -2325,7 +2325,7 @@ fn listener_discovery_command(
   control_path: &Path,
   protocol: ctl_ipc::PortForwardProtocol,
 ) -> Command {
-  let mut command = Command::new(SSH_PROGRAM);
+  let mut command = ctl_core::process::background_command(SSH_PROGRAM);
   command
     // The route is already selected. Avoid running Match exec during refresh.
     .args(["-F", "none"])
@@ -2493,7 +2493,7 @@ fn master_command_with_identities(
   endpoint: &MasterEndpoint,
   #[cfg(target_os = "macos")] identities: Option<&identity_connection::PreparedIdentities>,
 ) -> Command {
-  let mut command = Command::new(SSH_PROGRAM);
+  let mut command = ctl_core::process::background_command(SSH_PROGRAM);
   #[cfg(target_os = "macos")]
   if let Some(identities) = identities {
     identities.append_options(&mut command);

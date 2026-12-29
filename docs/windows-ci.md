@@ -123,6 +123,17 @@ A missing runtime is a GUI launch prerequisite diagnostic; the fixture validates
 installation without opening a GUI or installing system software. It does not
 establish interactive rendering, keyboard or accessibility behavior.
 
+## Windows background commands
+
+Use the constructors in `ctl_core::process` for unattended console programs.
+For commands that support interactive and batch modes, apply
+`configure_background` only on the unattended path. Redirecting standard I/O
+or setting OpenSSH batch mode alone can still cause Windows Terminal to open.
+Use `spawn_background_job` for owned process trees so the Job Object wrapper
+preserves the console policy during suspended startup. User shells run in
+ConPTY, interactive CLI commands inherit their terminal, and service owners
+use their dedicated detached startup paths.
+
 ## Windows local ctld owner
 
 `ctld` listens on a local, owner-only named pipe derived from its runtime

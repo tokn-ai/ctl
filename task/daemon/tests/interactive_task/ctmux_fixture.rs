@@ -5,8 +5,6 @@ use std::{
   time::Duration,
 };
 
-#[cfg(windows)]
-use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, KillOnDrop};
 use tokio::{process::Command, time::timeout};
 
 const SOCKET: &str = "CTL_TASK_TEST_CTMUX_SOCKET";
@@ -14,7 +12,7 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(super) struct CtmuxFixture {
   #[cfg(windows)]
-  child: Box<dyn ChildWrapper>,
+  child: ctl_core::process::BackgroundChild,
   #[cfg(not(windows))]
   child: tokio::process::Child,
 }
@@ -37,11 +35,7 @@ impl CtmuxFixture {
       .stderr(Stdio::inherit())
       .kill_on_drop(true);
     #[cfg(windows)]
-    let child = CommandWrap::from(command)
-      .wrap(KillOnDrop)
-      .wrap(JobObject)
-      .spawn()
-      .expect("start ctmuxd fixture job");
+    let child = ctl_core::process::spawn_background_job(command).expect("start ctmuxd fixture job");
     #[cfg(not(windows))]
     let child = command.spawn().expect("start ctmuxd fixture process");
     Self { child }

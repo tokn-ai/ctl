@@ -330,14 +330,7 @@ async fn run_recipe(mut command: tokio::process::Command, operation: &str) -> io
   #[cfg(unix)]
   let mut child = command.spawn().map_err(start_error)?;
   #[cfg(windows)]
-  let mut job = {
-    use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
-    CommandWrap::from(command)
-      .wrap(KillOnDrop)
-      .wrap(JobObject)
-      .spawn()
-      .map_err(start_error)?
-  };
+  let mut job = ctl_core::process::spawn_background_job(command).map_err(start_error)?;
   #[cfg(windows)]
   let child = job.inner_mut();
   #[cfg(unix)]

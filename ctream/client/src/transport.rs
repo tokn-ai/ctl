@@ -15,9 +15,6 @@ use std::{
   time::{Duration, Instant},
 };
 
-#[cfg(windows)]
-use process_wrap::std::{ChildWrapper, CommandWrap, JobObject};
-
 const STDERR_LIMIT: usize = 4 * 1024;
 const STDERR_GRACE: Duration = Duration::from_millis(100);
 
@@ -48,7 +45,7 @@ mod windows_tests;
 /// A subprocess whose Windows SSH descendants are owned together with its launcher.
 pub struct ChildProcess {
   #[cfg(windows)]
-  child: Box<dyn ChildWrapper>,
+  child: ctl_core::process::BackgroundStdChild,
   #[cfg(not(windows))]
   child: std::process::Child,
 }
@@ -56,7 +53,7 @@ pub struct ChildProcess {
 impl ChildProcess {
   pub fn spawn(command: Command) -> io::Result<Self> {
     #[cfg(windows)]
-    let child = CommandWrap::from(command).wrap(JobObject).spawn()?;
+    let child = ctl_core::process::spawn_background_std_job(command)?;
     #[cfg(not(windows))]
     let child = {
       let mut command = command;
@@ -752,10 +749,8 @@ impl Local {
 
 #[cfg(windows)]
 fn prepare_desktop_daemon(agent: &Path) -> io::Result<()> {
-  use std::os::windows::process::CommandExt;
-  let mut child = Command::new(agent)
+  let mut child = ctl_core::process::background_std_command(agent)
     .arg("ensure-daemon")
-    .creation_flags(0x08000000) // CREATE_NO_WINDOW
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::null())

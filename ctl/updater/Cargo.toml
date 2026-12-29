@@ -15,7 +15,7 @@ publish = ["crates-io"]
 clap.workspace = true
 ctl-bundle = { workspace = true, features = ["install"] }
 ctl-client = { workspace = true, features = ["cli"] }
-ctl-core = { workspace = true, features = ["bundles"] }
+ctl-core = { workspace = true, features = ["bundles", "background-process"] }
 ctl-ipc.workspace = true
 dirs.workspace = true
 serde.workspace = true

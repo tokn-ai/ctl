@@ -11,6 +11,30 @@ use tokio::sync::{Mutex, MutexGuard};
 
 static PROCESSES: Mutex<()> = Mutex::const_new(());
 
+/// Program and arguments for printing the child's Windows console window handle.
+///
+/// # Panics
+/// Panics if Windows has no `SystemRoot`.
+#[cfg(windows)]
+#[must_use]
+pub fn windows_console_probe() -> (std::path::PathBuf, [&'static str; 4]) {
+  let powershell =
+    std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("missing SystemRoot"))
+      .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+  // Query the window handle without opening a console device in the child.
+  let probe = r#"
+    $ErrorActionPreference = 'Stop'
+    Add-Type -Namespace ConsoleProbe -Name Native -MemberDefinition '
+      [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+    '
+    [ConsoleProbe.Native]::GetConsoleWindow().ToInt64()
+  "#;
+  (
+    powershell,
+    ["-NoProfile", "-NonInteractive", "-Command", probe],
+  )
+}
+
 /// Initialize observability with an isolated history store in a fixture child.
 ///
 /// Windows resolves home through the OS profile API, so changing a child's

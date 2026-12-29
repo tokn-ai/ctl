@@ -62,7 +62,7 @@ pub(super) async fn download_artifact(
   name: &str,
   destination: &Path,
 ) -> Result<(), Error> {
-  let status = tokio::process::Command::new("gh")
+  let status = ctl_core::process::background_command("gh")
     .args([
       "run",
       "download",

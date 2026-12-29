@@ -386,6 +386,10 @@ async fn open_reserved_attachment(
   )
   .await?;
   let options = AttachmentControllerOptions {
+    history_compression: match &stream {
+      ctl_client::Transport::Ssh(_) => ctmux_client::HistoryCompression::Zstd,
+      ctl_client::Transport::Local(_) => ctmux_client::HistoryCompression::None,
+    },
     // This bridge is paired with the GUI's xterm presenter, which always
     // creates a renderer at the authoritative attached grid before draining
     // queued events. An initial checkpoint still invalidates the cursor until

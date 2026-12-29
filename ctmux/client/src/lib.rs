@@ -15,7 +15,7 @@ use ctmux_proto::{
   TerminalHistoryRow, TerminalHistorySnapshot, TerminalSize, read_frame,
   supports_incremental_history, write_frame,
 };
-pub use ctmux_proto::{DEFAULT_PRESENTATION_WINDOW_BYTES, DeliveryMode};
+pub use ctmux_proto::{DEFAULT_PRESENTATION_WINDOW_BYTES, DeliveryMode, HistoryCompression};
 pub use metrics::AttachmentStatistics;
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal};
@@ -178,7 +178,7 @@ pub struct HandshakeInfo {
   pub attachment_liveness: AttachmentLiveness,
 }
 
-/// Optional automatic lease recovery for an interactive attachment.
+/// History transfer and automatic lease recovery for an interactive attachment.
 ///
 /// This is a fallback after a reconnect token expires and the client must open
 /// a new attachment while a stale attachment still owns a lease. The client
@@ -186,6 +186,8 @@ pub struct HandshakeInfo {
 /// another logical attachment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InteractiveAttachOptions {
+  /// Permit extra compression on remote history transfers when negotiated.
+  pub history_compression: HistoryCompression,
   pub reacquire_input_lease: bool,
   pub reacquire_layout_lease: bool,
   /// Apply the current local terminal size once after a later layout lease
@@ -226,6 +228,9 @@ pub struct AttachExit {
 /// without taking responsibility for protocol liveness.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentControllerOptions {
+  /// Allow extra compression on full and incremental history page requests.
+  /// The default still uses compact rows under contract 1.5.30 and later.
+  pub history_compression: HistoryCompression,
   /// Whether the presentation layer can faithfully render the attached PTY
   /// grid before it receives a checkpoint.
   ///
@@ -258,6 +263,7 @@ pub struct AttachmentControllerOptions {
 impl Default for AttachmentControllerOptions {
   fn default() -> Self {
     Self {
+      history_compression: HistoryCompression::None,
       renderer_starts_compatible: true,
       reacquire_input_lease: false,
       reacquire_layout_lease: false,
@@ -1501,6 +1507,7 @@ impl<S> AttachmentController<S> {
       Arc::clone(&peer_activity),
       self.state.metrics.clone(),
       self.protocol_version,
+      self.options.history_compression,
       &state_delivery_requested,
     );
     let peer_silence = wait_for_peer_silence(peer_activity, self.liveness.peer_timeout);
@@ -2021,7 +2028,7 @@ impl<S> AttachmentController<S> {
         Err(error) => return Err(error),
       }
     }
-    self.queue_history_request(Some(transfer.request()));
+    self.queue_history_request(Some(transfer.request(self.options.history_compression)));
     self.history_transfer = Some(transfer);
     Ok(())
   }
@@ -2827,13 +2834,17 @@ async fn read_server_messages<R>(
   peer_activity: Arc<Mutex<Instant>>,
   metrics: metrics::Metrics,
   protocol_version: ctl_core::protocol::ProtocolVersion,
+  history_compression: HistoryCompression,
   state_delivery_requested: &AtomicBool,
 ) where
   R: AsyncRead + Unpin,
 {
   let mut reader = FrameReader::new(reader);
   loop {
-    let message = match reader.read_server_frame(protocol_version).await {
+    let message = match reader
+      .read_server_frame_with_compression(protocol_version, history_compression)
+      .await
+    {
       Ok(Some(message)) => {
         if matches!(message, ServerMessage::ScreenDelta { .. })
           && (!ctmux_proto::supports_state_delivery(protocol_version)
@@ -2972,6 +2983,7 @@ where
   let _raw_mode = RawModeGuard::enable_if(interactive)?;
   let local_terminal_size = current_terminal_size();
   let controller_options = AttachmentControllerOptions {
+    history_compression: options.history_compression,
     renderer_starts_compatible: terminal_grid_matches(
       &local_terminal_size,
       &attached.session.terminal_size,
@@ -5346,6 +5358,105 @@ mod tests {
         content_hash: expected_hash.into()
       },
     );
+  }
+
+  #[tokio::test]
+  async fn remote_history_negotiates_compression_for_full_and_incremental_pages() {
+    use ctmux_proto::{
+      CONTRACT_V1_5_29, CONTRACT_V1_5_30, write_sized_server_frame_with_compression,
+    };
+
+    for version in [CONTRACT_V1_5_29, CONTRACT_V1_5_30] {
+      let row = TerminalHistoryRow {
+        text: "界  ".repeat(24),
+        wrapped: false,
+        styles: Vec::new(),
+      };
+      let mut rows = vec![row.clone(); 12];
+      let (mut attached, initial) = paged_attachment(5, "initial", &rows);
+      attached.handshake_info.protocol_version = version;
+      let initial_hash = attached
+        .history_manifest
+        .as_ref()
+        .unwrap()
+        .content_hash
+        .clone();
+      let (client, mut daemon) = tokio::io::duplex(8192);
+      let options = AttachmentControllerOptions {
+        history_compression: HistoryCompression::Zstd,
+        ..controller_options()
+      };
+      let (controller, control, mut events) =
+        AttachmentController::new(client, &attached, options).unwrap();
+      let runner = tokio::spawn(controller.run());
+      assert!(matches!(
+        next_attachment_event(&mut events).await,
+        AttachmentEvent::Checkpoint { .. }
+      ));
+      control.acknowledge_checkpoint(5).await.unwrap();
+      assert_eq!(
+        next_client_message(&mut daemon).await,
+        ClientMessage::PresentationApplied { sequence: 5 }
+      );
+
+      let initial_size = initial.len();
+      let mut page = initial;
+      let mut hash = initial_hash.clone();
+      for id in ["initial", "appended"] {
+        let delta = id == "appended";
+        if delta {
+          rows.extend(vec![row.clone(); 12]);
+          let (next_hash, bytes) = offer_history_checkpoint(
+            &mut daemon,
+            &control,
+            &mut events,
+            id,
+            &rows,
+            Some((&initial_hash, initial_size)),
+          )
+          .await;
+          hash = next_hash;
+          page = bytes[initial_size..].to_vec();
+        }
+        let request = next_client_message(&mut daemon).await;
+        let compression = if version == CONTRACT_V1_5_30 {
+          assert_eq!(
+            request,
+            ClientMessage::HistoryZstdRequest {
+              snapshot_id: id.into(),
+              baseline_hash: delta.then(|| initial_hash.clone()),
+              offset: 0,
+              max_bytes: 65_536,
+            }
+          );
+          HistoryCompression::Zstd
+        } else {
+          assert!(matches!(
+            (delta, request),
+            (false, ClientMessage::HistoryRequest { .. })
+              | (true, ClientMessage::HistoryDeltaRequest { .. })
+          ));
+          HistoryCompression::None
+        };
+        let sent = write_sized_server_frame_with_compression(
+          &mut daemon,
+          &ServerMessage::HistoryPage {
+            snapshot_id: id.into(),
+            offset: 0,
+            data: page.clone(),
+            next_offset: None,
+          },
+          version,
+          compression,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent < page.len() / 2, version == CONTRACT_V1_5_30);
+        expect_received_history(&mut daemon, &mut events, id, &hash, &rows).await;
+      }
+      drop(daemon);
+      runner.await.unwrap().unwrap();
+    }
   }
 
   #[tokio::test]

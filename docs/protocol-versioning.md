@@ -1235,3 +1235,16 @@ private hotreload checkpoint retains live reports and an optional partial
 OSC. The receiving image must understand that partial observer when present.
 `ctmux_control` remains `1.1.4` (build 4). Desktop worker reports are local.
 No other named contract or product release version changes.
+
+## Compact history transfers
+
+`ctmux` advances from `1.5.29` (build 29) to `1.5.30` (build 30).
+[Compact history pages](ctmux-protocol.md#compact-history-pages-in-1530)
+add binary tag `0x05` for full and incremental history. The new
+`history_zstd_request` permits tag `0x06` for one page and takes an optional
+`baseline_hash` for delta literals. Raw pages remain valid. All earlier
+major-1 contracts retain their existing encodings. Page offsets, limits,
+delta copies and hashes still describe the original bytes.
+`ctmux_control` stays at `1.1.4` (build 4). Its existing statistics maps
+can include the new request name. No other named contract or product
+release version changes.

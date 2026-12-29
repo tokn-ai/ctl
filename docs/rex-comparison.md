@@ -19,9 +19,10 @@ are marked separately. The UI review uses Rex's published screenshots and
 the ctmux desktop source. It does not measure speed or resource use.
 
 **Implementation update.** The comparison below records the starting point.
-The working tree now includes [daemon-owned OSC 7501](program-status.md)
-under `ctmux` `1.5.29`. Desktop workers can supplement program reports locally.
-The CLI and TUI read the daemon records even if no desktop has been open.
+Contract `1.5.29` added [daemon-owned OSC 7501](program-status.md).
+Desktop workers can supplement program reports locally. The CLI and TUI
+read the daemon records even if no desktop has been open. Contract `1.5.30`
+adds [compact history and optional Zstandard](rex-wire.md#history-transfers-in-ctmux-1530).
 
 ## Architecture
 
@@ -56,10 +57,10 @@ See [Rex's object model](https://www.superlogical.com/rex/docs/what-is-rex).
 The ctmux protocol also specifies [output flow control](ctmux-protocol.md#presentation-flow-control),
 checkpoints and [incremental history](ctmux-protocol.md#incremental-history-in-1426).
 A reconnect can continue after the last safely applied bytes or restore a
-checkpoint. Background clients can accept coalesced redraws. Rex publishes a
-[server control API](https://www.superlogical.com/rex/docs/automate/server-api),
-but that API alone cannot establish how Rex encodes terminal updates or
-which renderer is faster.
+checkpoint. Background clients can accept coalesced redraws. A follow-up
+[wire comparison](rex-wire.md) measures both Linux servers. It covers
+screen updates, input, status events, layout changes and history transfer,
+with a proposal for a read-only ctmux event subscription.
 
 ## What survives a restart
 

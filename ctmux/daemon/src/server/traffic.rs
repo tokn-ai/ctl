@@ -3,8 +3,8 @@
 use ctl_core::protocol::ProtocolVersion;
 use ctmux_ipc::{FrameCount, FrameStatistics};
 use ctmux_proto::{
-  ClientFrameType, ClientMessage, CodecError, ServerFrameType, ServerMessage, write_sized_frame,
-  write_sized_server_frame,
+  ClientFrameType, ClientMessage, CodecError, HistoryCompression, ServerFrameType, ServerMessage,
+  write_sized_frame, write_sized_server_frame_with_compression,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -145,8 +145,10 @@ pub(super) async fn write_negotiated_frame<W: AsyncWrite + Unpin>(
   writer: &mut W,
   message: &ServerMessage,
   version: ProtocolVersion,
+  compression: HistoryCompression,
 ) -> Result<(), CodecError> {
-  let bytes = write_sized_server_frame(writer, message, version).await?;
+  let bytes =
+    write_sized_server_frame_with_compression(writer, message, version, compression).await?;
   record_sent(message, bytes);
   Ok(())
 }

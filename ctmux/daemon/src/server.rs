@@ -12,9 +12,9 @@ use ctmux_ipc::{
   read_local_control_frame, write_local_control_frame,
 };
 use ctmux_proto::{
-  ARCHIVE_CHUNK_BYTES, ClientMessage, CodecError, ErrorCode, FrameReader, LeaseKind,
-  MAX_ARCHIVE_TRANSFER_BYTES, PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, ServerMessage,
-  ShellState, TerminalHistoryManifest, TerminalHistorySnapshot, history_page_bytes,
+  ARCHIVE_CHUNK_BYTES, ClientMessage, CodecError, ErrorCode, FrameReader, HistoryCompression,
+  LeaseKind, MAX_ARCHIVE_TRANSFER_BYTES, PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS,
+  ServerMessage, ShellState, TerminalHistoryManifest, TerminalHistorySnapshot, history_page_bytes,
   read_sized_frame, supports_incremental_history,
 };
 use std::collections::VecDeque;
@@ -1254,6 +1254,7 @@ async fn send_session_archive(
         data: chunk.to_vec(),
       },
       version,
+      HistoryCompression::None,
     )
     .await?;
   }
@@ -2023,6 +2024,7 @@ struct LiveAttachment {
 struct HistoryRequest {
   snapshot_id: String,
   baseline_hash: Option<String>,
+  compression: HistoryCompression,
   offset: u64,
   max_bytes: u64,
 }
@@ -2590,6 +2592,18 @@ impl AttachmentControl for AttachmentDriver {
       {
         ControlEffect::invalid("incremental history requires contract 1.4.26")
       }
+      ClientMessage::HistoryZstdRequest {
+        snapshot_id,
+        baseline_hash,
+        offset,
+        max_bytes,
+      } => self.queue_history_page(HistoryRequest {
+        snapshot_id,
+        baseline_hash,
+        compression: HistoryCompression::Zstd,
+        offset,
+        max_bytes,
+      }),
       ClientMessage::HistoryRequest {
         snapshot_id,
         offset,
@@ -2597,6 +2611,7 @@ impl AttachmentControl for AttachmentDriver {
       } => self.queue_history_page(HistoryRequest {
         snapshot_id,
         baseline_hash: None,
+        compression: HistoryCompression::None,
         offset,
         max_bytes,
       }),
@@ -2608,34 +2623,15 @@ impl AttachmentControl for AttachmentDriver {
       } => self.queue_history_page(HistoryRequest {
         snapshot_id,
         baseline_hash: Some(baseline_hash),
+        compression: HistoryCompression::None,
         offset,
         max_bytes,
       }),
       ClientMessage::HistoryReceived {
         snapshot_id,
         content_hash,
-      } => {
-        if let Some(baseline) = self
-          .attachment
-          .pinned_history
-          .as_mut()
-          .and_then(|history| history.acknowledge(&snapshot_id, &content_hash))
-        {
-          self.attachment.history_baseline = Some(baseline);
-          self.renew_liveness();
-        }
-        ControlEffect::Continue
-      }
-      ClientMessage::Heartbeat { nonce } => {
-        self.renew_liveness();
-        let session_history = ctmux_proto::supports_session_statistics(version)
-          .then(|| self.session.session_history_statistics())
-          .flatten();
-        ControlEffect::reply(ServerMessage::HeartbeatAck {
-          nonce,
-          session_history,
-        })
-      }
+      } => self.acknowledge_history(&snapshot_id, &content_hash),
+      ClientMessage::Heartbeat { nonce } => self.heartbeat(nonce),
       mutation @ (ClientMessage::Input { .. }
       | ClientMessage::Resize { .. }
       | ClientMessage::SetViewZoom { .. }
@@ -2692,7 +2688,37 @@ impl AttachmentDriver {
       .unwrap_or(Ok(ControlEffect::Exit(AttachmentExit::Disconnected)))
   }
 
+  fn heartbeat(&mut self, nonce: u64) -> ControlEffect {
+    self.renew_liveness();
+    let session_history =
+      ctmux_proto::supports_session_statistics(self.attachment.protocol_version)
+        .then(|| self.session.session_history_statistics())
+        .flatten();
+    ControlEffect::reply(ServerMessage::HeartbeatAck {
+      nonce,
+      session_history,
+    })
+  }
+
+  fn acknowledge_history(&mut self, snapshot_id: &str, content_hash: &str) -> ControlEffect {
+    if let Some(baseline) = self
+      .attachment
+      .pinned_history
+      .as_mut()
+      .and_then(|history| history.acknowledge(snapshot_id, content_hash))
+    {
+      self.attachment.history_baseline = Some(baseline);
+      self.renew_liveness();
+    }
+    ControlEffect::Continue
+  }
+
   fn queue_history_page(&mut self, request: HistoryRequest) -> ControlEffect {
+    if request.compression == HistoryCompression::Zstd
+      && !ctmux_proto::supports_compact_history(self.attachment.protocol_version)
+    {
+      return ControlEffect::invalid("Zstandard history requires contract 1.5.30");
+    }
     self.renew_liveness();
     if self
       .attachment
@@ -2712,7 +2738,7 @@ impl AttachmentDriver {
     ControlEffect::Continue
   }
 
-  fn take_history_page(&mut self) -> Option<(ServerMessage, usize)> {
+  fn take_history_page(&mut self) -> Option<(ServerMessage, usize, HistoryCompression)> {
     let request = self.attachment.pending_history.take()?;
     let protocol_version = self.attachment.protocol_version;
     let (response, served_prefix) = if let Some(history) = &mut self.attachment.pinned_history {
@@ -2744,7 +2770,7 @@ impl AttachmentDriver {
         .min(data.len()),
       _ => 0,
     };
-    Some((message, repeated_bytes))
+    Some((message, repeated_bytes, request.compression))
   }
 
   async fn send_history_page(
@@ -2752,7 +2778,7 @@ impl AttachmentDriver {
     io: &mut AttachmentIo<OwnedReadHalf, OwnedWriteHalf>,
   ) -> Result<Option<AttachmentExit>, ConnectionError> {
     // The preceding output turn may have replaced the requested snapshot.
-    let Some((page, repeated_bytes)) = self.take_history_page() else {
+    let Some((page, repeated_bytes, compression)) = self.take_history_page() else {
       return Ok(None);
     };
     let effect = io
@@ -2760,6 +2786,7 @@ impl AttachmentDriver {
         &page,
         repeated_bytes,
         self.attachment.protocol_version,
+        compression,
         self.deadline,
         self,
       )
@@ -2960,6 +2987,7 @@ impl AttachmentDriver {
         writer,
         &message,
         self.attachment.protocol_version,
+        HistoryCompression::None,
         self.deadline,
       )
       .await?
@@ -3226,6 +3254,7 @@ async fn write_server_before_deadline<W>(
   writer: &mut W,
   message: &ServerMessage,
   protocol_version: ctl_core::protocol::ProtocolVersion,
+  compression: HistoryCompression,
   deadline: Instant,
 ) -> Result<Option<()>, ConnectionError>
 where
@@ -3233,7 +3262,7 @@ where
 {
   timeout_at(
     deadline,
-    write_negotiated_frame(writer, message, protocol_version),
+    write_negotiated_frame(writer, message, protocol_version, compression),
   )
   .await
   .ok()
@@ -3931,6 +3960,7 @@ mod tests {
           &HistoryRequest {
             snapshot_id: old.manifest.snapshot_id.clone(),
             baseline_hash: None,
+            compression: HistoryCompression::None,
             offset: 0,
             max_bytes: 5,
           },
@@ -3971,6 +4001,7 @@ mod tests {
     let mut request = HistoryRequest {
       snapshot_id: new.manifest.snapshot_id.clone(),
       baseline_hash: Some("stale hash".into()),
+      compression: HistoryCompression::None,
       offset: 0,
       max_bytes: MAX_HISTORY_PAGE_BYTES as u64,
     };
@@ -4101,6 +4132,7 @@ mod tests {
         let request = HistoryRequest {
           snapshot_id: pinned.manifest.snapshot_id.clone(),
           baseline_hash: None,
+          compression: HistoryCompression::None,
           offset,
           max_bytes: u64::MAX,
         };
@@ -4154,6 +4186,7 @@ mod tests {
     let mut request = HistoryRequest {
       snapshot_id: pinned.manifest.snapshot_id.clone(),
       baseline_hash: None,
+      compression: HistoryCompression::None,
       offset: 0,
       max_bytes: 1,
     };
@@ -4202,6 +4235,7 @@ mod tests {
     let request = HistoryRequest {
       snapshot_id: pinned.manifest.snapshot_id.clone(),
       baseline_hash: None,
+      compression: HistoryCompression::None,
       offset: pinned.manifest.total_bytes - 1,
       max_bytes: 1,
     };

@@ -817,7 +817,8 @@ pub async fn attach_session<C: Connector>(
     terminal_selector = attached.session.terminal_id.clone();
     attachment_token = Some(attached.attachment_token.clone());
 
-    let interactive_options = reconnect_lease_options(
+    let interactive_options = interactive_attach_options(
+      connector,
       &attached,
       recover_leases_after_connection_loss && request_input_lease,
       recover_leases_after_connection_loss && request_layout_lease,
@@ -876,7 +877,8 @@ async fn open_raw_attachment<S: AsyncRead + AsyncWrite + Unpin>(
   }
 }
 
-fn reconnect_lease_options(
+fn interactive_attach_options(
+  connector: &impl Connector,
   attached: &AttachedSession,
   reacquire_input: bool,
   reacquire_layout: bool,
@@ -886,6 +888,11 @@ fn reconnect_lease_options(
     reacquire_input_lease: reacquire_input && !attached.input_lease.owned_by_client,
     reacquire_layout_lease,
     resize_after_layout_reacquire: reacquire_layout_lease,
+    history_compression: if connector.is_local() {
+      ctmux_client::HistoryCompression::None
+    } else {
+      ctmux_client::HistoryCompression::Zstd
+    },
   }
 }
 

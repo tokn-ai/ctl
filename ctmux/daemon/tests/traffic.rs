@@ -4,9 +4,9 @@ mod support;
 
 use ctmux_ipc::{FrameCount, FrameStatistics, request_frame_statistics};
 use ctmux_proto::{
-  ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, MAX_FRAME_SIZE, PROTOCOL_VERSION,
-  ServerMessage, TerminalHistoryManifest, TerminalSize, protocol_offer, read_server_frame,
-  write_frame,
+  ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, FrameReader, HistoryCompression,
+  MAX_FRAME_SIZE, PROTOCOL_VERSION, ServerMessage, TerminalHistoryManifest, TerminalSize,
+  protocol_offer, write_frame,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -93,6 +93,7 @@ impl Drop for Daemon {
 
 #[derive(Default)]
 struct Wire {
+  history_compression: HistoryCompression,
   received: Counts,
   sent: Counts,
 }
@@ -121,6 +122,9 @@ impl Wire {
   }
 
   async fn send(&mut self, stream: &mut UnixStream, frame: ClientMessage) -> TestResult {
+    if matches!(frame, ClientMessage::HistoryZstdRequest { .. }) {
+      self.history_compression = HistoryCompression::Zstd;
+    }
     let bytes = serde_json::to_vec(&frame)?.len() + 4;
     write_frame(stream, &frame).await?;
     count(&mut self.received, frame.frame_type().name(), bytes);
@@ -170,12 +174,16 @@ impl Wire {
       let mut data = prefix.to_vec();
       data.resize(length + 4, 0);
       stream.read_exact(&mut data[4..]).await?;
-      let frame = read_server_frame(&mut data.as_slice(), PROTOCOL_VERSION)
+      let frame = FrameReader::new(data.as_slice())
+        .read_server_frame_with_compression(PROTOCOL_VERSION, self.history_compression)
         .await?
         .ok_or("server returned no message")?;
       Ok::<_, Box<dyn Error + Send + Sync>>((frame, data.len()))
     })
     .await??;
+    if matches!(frame, ServerMessage::HistoryPage { .. }) {
+      self.history_compression = HistoryCompression::None;
+    }
     count(&mut self.sent, frame.frame_type().name(), bytes);
     Ok(frame)
   }
@@ -526,13 +534,21 @@ async fn download_history(
   stream: &mut UnixStream,
   manifest: &TerminalHistoryManifest,
   baseline_hash: Option<&str>,
+  zstd: bool,
 ) -> TestResult<Vec<u8>> {
   let mut bytes = Vec::new();
   let max_bytes = ctmux_proto::history_page_bytes(PROTOCOL_VERSION) as u64;
   loop {
     let snapshot_id = manifest.snapshot_id.clone();
     let offset = bytes.len() as u64;
-    let request = if let Some(baseline_hash) = baseline_hash {
+    let request = if zstd {
+      ClientMessage::HistoryZstdRequest {
+        snapshot_id,
+        baseline_hash: baseline_hash.map(str::to_owned),
+        offset,
+        max_bytes,
+      }
+    } else if let Some(baseline_hash) = baseline_hash {
       ClientMessage::HistoryDeltaRequest {
         snapshot_id,
         baseline_hash: baseline_hash.to_owned(),
@@ -631,6 +647,50 @@ async fn assert_stale_request_preserves_current_page(
 }
 
 #[tokio::test]
+async fn remote_pages_preserve_styled_history_and_delta_offsets() -> TestResult {
+  let daemon = Daemon::start().await?;
+  let mut wire = Wire::default();
+  let (session_id, mut stream, _) = attach_mock(&daemon, &mut wire, INCREMENTAL_COMMAND).await?;
+  run_mock_prompt(&mut wire, &mut stream, "seed").await?;
+  let first = wire.checkpoint(&mut stream).await?;
+  let local = download_history(&mut wire, &mut stream, &first, None, false).await?;
+  let compact_bytes = wire.sent["history_page"].bytes;
+  assert!(first.total_bytes > 64 * 1024 && compact_bytes < first.total_bytes);
+  let remote = download_history(&mut wire, &mut stream, &first, None, true).await?;
+  let remote_bytes = wire.sent["history_page"].bytes - compact_bytes;
+  assert!(remote_bytes < compact_bytes / 2);
+  assert_eq!(remote, local);
+  confirm_history(&mut wire, &mut stream, &first, &remote).await?;
+
+  run_mock_prompt(&mut wire, &mut stream, "changed-history").await?;
+  let second = wire.checkpoint(&mut stream).await?;
+  let delta = second.delta.as_ref().ok_or("missing history delta")?;
+  let before = wire.sent["history_page"].bytes;
+  let literal = download_history(
+    &mut wire,
+    &mut stream,
+    &second,
+    Some(&first.content_hash),
+    true,
+  )
+  .await?;
+  assert_eq!(literal.len() as u64, delta.literal_bytes);
+  assert!(wire.sent["history_page"].bytes - before < delta.literal_bytes / 2);
+  let rebuilt = assemble_delta(&remote, &literal, delta)?;
+  confirm_history(&mut wire, &mut stream, &second, &rebuilt).await?;
+  wire.detach(&mut stream).await?;
+  let stats = request_frame_statistics(&daemon.socket).await?;
+  assert_eq!(stats.received, wire.received);
+  assert_eq!(stats.sent, wire.sent);
+  assert_eq!(stats.repeated_history_payload_bytes, first.total_bytes);
+  eprintln!(
+    "styled scrollback: {} canonical, {compact_bytes} compact, {remote_bytes} compressed bytes",
+    first.total_bytes
+  );
+  kill_mock(&daemon, &mut wire, session_id).await
+}
+
+#[tokio::test]
 async fn changed_scrollback_sends_a_delta_and_stale_baselines_can_fetch_full_history() -> TestResult
 {
   let daemon = Daemon::start().await?;
@@ -641,7 +701,7 @@ async fn changed_scrollback_sends_a_delta_and_stale_baselines_can_fetch_full_his
   run_mock_prompt(&mut wire, &mut stream, "seed").await?;
   let first = wire.checkpoint(&mut stream).await?;
   assert!(first.delta.is_none());
-  let baseline = download_history(&mut wire, &mut stream, &first, None).await?;
+  let baseline = download_history(&mut wire, &mut stream, &first, None, false).await?;
   assert!(baseline.len() > 64 * 1024);
   confirm_history(&mut wire, &mut stream, &first, &baseline).await?;
 
@@ -652,8 +712,14 @@ async fn changed_scrollback_sends_a_delta_and_stale_baselines_can_fetch_full_his
     .as_ref()
     .ok_or("expected incremental history")?;
   assert_eq!(delta.baseline_hash, first.content_hash);
-  let literal =
-    download_history(&mut wire, &mut stream, &second, Some(&first.content_hash)).await?;
+  let literal = download_history(
+    &mut wire,
+    &mut stream,
+    &second,
+    Some(&first.content_hash),
+    false,
+  )
+  .await?;
   assert_eq!(literal.len() as u64, delta.literal_bytes);
   assert!(delta.literal_bytes < second.total_bytes / 20);
   let rebuilt = assemble_delta(&baseline, &literal, delta)?;
@@ -695,7 +761,7 @@ async fn changed_scrollback_sends_a_delta_and_stale_baselines_can_fetch_full_his
     }
   }
   assert_stale_request_preserves_current_page(&mut wire, &mut stream, &second, &third).await?;
-  let full = download_history(&mut wire, &mut stream, &third, None).await?;
+  let full = download_history(&mut wire, &mut stream, &third, None, false).await?;
   confirm_history(&mut wire, &mut stream, &third, &full).await?;
 
   let unchanged = wire.checkpoint(&mut stream).await?;

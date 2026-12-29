@@ -1,5 +1,6 @@
 import { Channel, invoke as nativeInvoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { targetKey } from "../features/targets/targets";
 import { LocalizedError } from "../features/i18n/messages";
 import type {
   AboutRuntimeStatus,
@@ -28,6 +29,7 @@ import type {
   ComponentUpdateCatalog,
   BundleChannel,
   SshConnectionTarget,
+  VpnOwnerTarget,
   KillSessionRequest,
   OpenAttachmentRequest,
   OpenAttachmentResponse,
@@ -192,6 +194,7 @@ export async function getComponentVersions(host_id?: string): Promise<ComponentV
 }
 
 function runtimeTarget(target: ConnectionTarget) {
+  if (target.kind === "local_wsl") throw new LocalizedError("about.runtime_saved_required");
   if (target.kind === "local") return { host_id: null, method_id: null };
   if (target.unavailable) throw new Error(target.unavailable);
   if (!target.host_id) throw new LocalizedError("about.runtime_saved_required");
@@ -293,7 +296,7 @@ export async function deleteVpnConnection(
   return invoke("delete_vpn_connection", { request: { expected_revision, connection_id } });
 }
 
-export async function connectVpn(connection_id: string, target?: SshConnectionTarget): Promise<VpnActionResult> {
+export async function connectVpn(connection_id: string, target?: VpnOwnerTarget): Promise<VpnActionResult> {
   return invoke("connect_vpn", { request: { connection_id, ...(target ? { target } : {}) } });
 }
 
@@ -313,15 +316,15 @@ export async function cancelVpnEnrollment(enrollment_id: string): Promise<void> 
   return invoke("cancel_vpn_enrollment", { request: { enrollment_id } });
 }
 
-export async function openVpnSignIn(vpn_id: string, target?: SshConnectionTarget): Promise<void> {
+export async function openVpnSignIn(vpn_id: string, target?: VpnOwnerTarget): Promise<void> {
   return invoke("open_vpn_sign_in", { request: { vpn_id, ...(target ? { target } : {}) } });
 }
 
-export async function vpnStatus(target?: SshConnectionTarget): Promise<VpnSnapshot> {
+export async function vpnStatus(target?: VpnOwnerTarget): Promise<VpnSnapshot> {
   return target ? invoke("vpn_status", { target }) : invoke("vpn_status");
 }
 
-export async function stopVpn(vpn_id: string, target?: SshConnectionTarget): Promise<VpnActionResult> {
+export async function stopVpn(vpn_id: string, target?: VpnOwnerTarget): Promise<VpnActionResult> {
   return invoke("stop_vpn", { request: { vpn_id, ...(target ? { target } : {}) } });
 }
 
@@ -686,7 +689,7 @@ export async function openAttachment(
   signal?.addEventListener("abort", abort, { once: true });
   try {
     const attached = await invoke<OpenAttachmentResponse>("open_attachment", {
-      request: { ...request, cache_host_key: request.target.kind === "local" ? "local" : request.target.host_id ? `host:${request.target.host_id}` : `ssh:${request.target.destination}` },
+      request: { ...request, cache_host_key: targetKey(request.target) },
       on_event: channel,
       on_opening: opening,
     });

@@ -15,6 +15,25 @@
 
 .shell-directory-picker .quick-input-heading button { flex: none; }
 
+.shell-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px 8px;
+  font-size: 13px;
+}
+
+.shell-profile select {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 5px 8px;
+  background: var(--surface-1);
+  color: inherit;
+  font: inherit;
+}
+
 .shell-directory-picker form,
 .shell-directory-field,
 .shell-folder-heading {

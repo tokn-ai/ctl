@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { localizedErrorText } from "../../lib/errors";
-import type { ConnectionTarget, SshConnectionTarget, WorkspacePortForward } from "../../lib/types";
+import type { ConnectionTarget, PortForwardTarget, WorkspacePortForward } from "../../lib/types";
 import { LocalizedError, type DisplayText } from "../i18n/messages";
 import type { useWorkspace } from "../workspace/useWorkspace";
 import type { PortForwardingController } from "./usePortForwarding";
@@ -42,8 +42,9 @@ export function usePortControls(
     }
   }
 
-  async function verify(target: SshConnectionTarget) {
-    const current = workspace.viewRef.current.targets.find((item) => item.kind === "ssh" && item.host_id === target.host_id);
+  async function verify(target: PortForwardTarget) {
+    const current = workspace.viewRef.current.targets.find((item) => item.kind === target.kind && item.host_id === target.host_id);
+    if (current?.kind === "local_wsl") return current;
     if (current?.kind !== "ssh") throw new LocalizedError("ports.host_missing");
     const verified = await prepare(current);
     if (verified.kind !== "ssh" || verified.host_id !== target.host_id || workspace.isClosing()) {
@@ -57,7 +58,7 @@ export function usePortControls(
     setErrors((previous) => new Map(previous).set(id, localizedErrorText(failure)));
   }
 
-  async function change(target: SshConnectionTarget, forward: WorkspacePortForward, enabled: boolean) {
+  async function change(target: PortForwardTarget, forward: WorkspacePortForward, enabled: boolean) {
     const id = forward.forward_id;
     try {
       await run(id, enabled ? "start" : "stop", async () => {
@@ -71,7 +72,7 @@ export function usePortControls(
     }
   }
 
-  async function save(target: SshConnectionTarget, previous: WorkspacePortForward | undefined,
+  async function save(target: PortForwardTarget, previous: WorkspacePortForward | undefined,
     forward: WorkspacePortForward, start: boolean) {
     const id = forward.forward_id;
     await run(id, "save", async () => {
@@ -95,7 +96,7 @@ export function usePortControls(
     });
   }
 
-  async function remove(target: SshConnectionTarget, forward: WorkspacePortForward) {
+  async function remove(target: PortForwardTarget, forward: WorkspacePortForward) {
     const id = forward.forward_id;
     await run(id, "delete", async () => {
       if (!workspace.viewRef.current.port_forwards.includes(forward)) throw new LocalizedError("ports.forward_changed");
@@ -110,7 +111,7 @@ export function usePortControls(
     });
   }
 
-  const targets = workspace.targets.filter((target): target is SshConnectionTarget => target.kind === "ssh");
+  const targets = workspace.targets.filter((target): target is PortForwardTarget => target.kind !== "local");
   const inspection = usePortInspection(workspace, controller, targets, isConnected, visible);
   return {
     ...inspection,

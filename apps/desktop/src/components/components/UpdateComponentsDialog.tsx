@@ -69,7 +69,7 @@ export function UpdateComponentsDialog({ targets, context, connection_install = 
   const macos = /^Mac/i.test(navigator.platform);
   const local_macos_automatic = source_choice === "automatic" && macos && chosen.some((target) => target.kind === "local");
   const automatic_publication = source_choice === "automatic" && chosen.some((target) =>
-    target.kind === "local" ? !macos : !target.unavailable);
+    target.kind === "local" ? !macos : target.kind === "ssh" && !target.unavailable);
   const [path, setPath] = useState(initial_source?.kind === "provided" ? initial_source.path : "");
   const [local_build, setLocalBuild] = useState(initial_source?.kind === "provided" && initial_source.local_build);
   const [ctld_package, setCtldPackage] = useState(initial_source?.kind === "provided" ? initial_source.ctld_package ?? "" : "");

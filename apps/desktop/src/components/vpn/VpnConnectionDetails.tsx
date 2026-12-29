@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { LocalizedError, message } from "../../features/i18n/messages";
 import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
+import { isWindowsClient, LOCAL_WSL_TARGET, targetLabel } from "../../features/targets/targets";
 import { vpnRuntimeId, vpnServer } from "../../features/vpn/status";
 import type { VpnTab, VpnUsage } from "../../features/vpn/usage";
 import { localizedErrorText } from "../../lib/errors";
@@ -43,7 +44,8 @@ interface Props {
 }
 
 export function VpnConnectionDetails({ connection, runtime, usage, tabs, endpoint_id, can_copy, show_endpoint }: Props) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
+  const wsl = connection && isWindowsClient() ? targetLabel(LOCAL_WSL_TARGET, locale) : null;
   const notifications = useNotificationEnvironment()?.store;
   const [copied_endpoint, setCopiedEndpoint] = useState<string | null>(null);
   const provider = runtime?.provider ?? connection?.provider ?? "openconnect";
@@ -75,7 +77,7 @@ export function VpnConnectionDetails({ connection, runtime, usage, tabs, endpoin
       <ul>{tabs.map(({ host, name }, index) =>
         <li key={index}><Icon name="terminal" size={14} />{name} · {host}</li>)}</ul>
     </div> : null}
-    {usage?.owners.size ? <strong className="vpn-owner">{t("vpn.local")}</strong> : null}
+    {wsl || usage?.owners.size ? <strong className="vpn-owner">{t("vpn.local")}</strong> : null}
     {runtime?.locally_connected === false && endpoint ? <small>{t("vpn.proxy_linger")}</small> : null}
     <dl className="vpn-connection-details">
       {provider === "tailscale" ? <>
@@ -104,6 +106,11 @@ export function VpnConnectionDetails({ connection, runtime, usage, tabs, endpoin
         <dd><code id={endpoint_id}>{endpoint ?? (runtime?.state === "starting" ? t("vpn.pending") : t("vpn.unavailable"))}</code></dd>
       </div> : null}
     </dl>
+    {connection && wsl ? <div className="vpn-gateways">
+      <strong>{wsl}</strong>
+      <small>{t("vpn.wsl_helper")}</small>
+      <RemoteVpnControls key={connection.connection_id} connection={connection} owner={LOCAL_WSL_TARGET} owner_label={wsl} />
+    </div> : null}
     {connection && usage?.owners.size ? <div className="vpn-gateways">
       <strong>{t("vpn.other_hosts")}</strong>
       {[...usage.owners].map(([key, { name, target }]) =>

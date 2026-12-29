@@ -182,6 +182,7 @@ import type {
   SshConnectionTarget,
   WorkspaceSshGateway,
   WorkspaceHost,
+  WindowsShell,
   WorkspaceConnectionMethod,
   ComponentActionPreflight,
 } from "../lib/types";
@@ -1005,7 +1006,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     taskWorkspace.busy || hasPendingTabCloses() || portControls.isBusy();
 
   function managePortForwards(target: ConnectionTarget, forward_id?: string, mode?: "new") {
-    if (target.kind !== "ssh" || !target.host_id) return;
+    if (target.kind === "local" || !target.host_id) return;
     if (!paletteOpen) rememberQuickNavigationOrigin();
     setPortSelection({ host_id: target.host_id, forward_id, mode });
   }
@@ -1019,7 +1020,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     attached_tabs: workspace.attached_tabs,
     active_tab_key: activeTabKey,
     startupStatus: (target) => {
-      if (target.kind === "local") return "ready";
+      if (target.kind !== "ssh") return "ready";
       if (!target.host_id || target.unavailable || !target.remote_info) return "offline";
       const status = hostConnections.statuses.get(target.host_id);
       if (!status || status.observation?.completeness === "pending") return "pending";
@@ -1068,7 +1069,8 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     }
     if (attachment.selectExisting(key)) {
       setPaneFocusRequest({ session_key: key, active_pane: true });
-    } else if (shell.target.kind === "local" && daemon_epoch === daemonEpochRef.current &&
+    } else if ((shell.target.kind === "local_wsl" ||
+        (shell.target.kind === "local" && daemon_epoch === daemonEpochRef.current)) &&
         !sessionHasEnded(shell)) {
       await attachment.connect(shell, { exact_session_id: true });
     } else {
@@ -1111,7 +1113,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
 
   const removeHost = useCallback(
     async (target: ConnectionTarget) => {
-      if (target.kind === "local" || !target.host_id || daemonRestartBlocksInteractions()) {
+      if (target.kind !== "ssh" || !target.host_id || daemonRestartBlocksInteractions()) {
         return;
       }
       const host_id = target.host_id;
@@ -1191,7 +1193,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
   const create = useCallback(
     async (
       target: ConnectionTarget,
-      { cwd, display, after_tab_key }: { cwd: string | null; display?: string; after_tab_key?: string },
+      { cwd, display, after_tab_key, shell }: { cwd: string | null; display?: string; after_tab_key?: string; shell?: WindowsShell },
     ): Promise<void> => {
       if (
         !workspace.ready ||
@@ -1211,6 +1213,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
         const session = await createSession({
           target,
           working_directory: cwd,
+          ...(shell ? { shell } : {}),
           terminal_size: measuredSize(renderer),
         });
         if (!isCurrent()) {
@@ -1603,7 +1606,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
   const folder_copy = useStatusCopy();
 
   function canLaunchInFolder(target: ConnectionTarget) {
-    return target.kind === "local" || (!!target.remote_info?.remote_id && connectableHostKeys.has(targetKey(target)) &&
+    return target.kind !== "ssh" || (!!target.remote_info?.remote_id && connectableHostKeys.has(targetKey(target)) &&
       connectionTargets.some((host) => directoryDraftKey(host) === directoryDraftKey(target)));
   }
 
@@ -2107,7 +2110,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
       const session = attachmentNotifications.recoverySession(args?.value);
       if (!session) return;
       if (session.target.kind === "ssh") setComponentUpdateContext({ targets: [session.target] });
-      else requestDaemonRestart();
+      else if (session.target.kind === "local") requestDaemonRestart();
     },
   }, {
     id: COMMAND_IDS.reconnectNotificationAttachment,
@@ -2423,7 +2426,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
       const { session } = candidate;
       const target = session.target;
       const can_attach = candidate.entry.was_attached &&
-        (target.kind === "local" || hostConnections.isConnected(target));
+        (target.kind !== "ssh" || hostConnections.isConnected(target));
       if (can_attach) {
         await attachment.connect(session, { exact_session_id: true });
         return;
@@ -2749,9 +2752,9 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
                   onAddHost={openAddHost}
                   onOpen={managePortForwards}
                   onNew={(target) => {
-                    const preferred = activeTab?.target.kind === "ssh" ? activeTab.target : undefined;
-                    const ssh = target ?? preferred ?? portControls.targets[0];
-                    if (ssh) managePortForwards(ssh, undefined, "new");
+                    const preferred = activeTab && activeTab.target.kind !== "local" ? activeTab.target : undefined;
+                    const host = target ?? preferred ?? portControls.targets[0];
+                    if (host) managePortForwards(host, undefined, "new");
                   }}
                 />
               }
@@ -2994,12 +2997,12 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
             discoveryMessage={discoveryWarning ?? (workspace.discoveryLoading ? t("shell.discovering_tailscale") : null)}
             onVerifyHost={recoverHost}
             onConnectionChange={hostConnections.connectionChanged}
-            onCreate={(target, directory) => {
+            onCreate={(target, directory, shell) => {
               // Back can switch hosts. Keep the source position only for its original environment.
               const same_host = new_shell.target && directoryDraftKey(target) === directoryDraftKey(new_shell.target);
               const folder = directory ? shellFolders(target, folder_sources).find((entry) => entry.cwd === directory) : null;
               return create(target, {
-                cwd: directory, display: folder?.display,
+                cwd: directory, display: folder?.display, shell,
                 after_tab_key: same_host ? new_shell.after_tab_key : undefined,
               });
             }}

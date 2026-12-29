@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkLocalPort, listRemoteListeners } from "../../lib/tauri";
-import type { LocalPortAvailability, SshConnectionTarget, WorkspacePortForward } from "../../lib/types";
+import { LOCAL_WSL_TARGET } from "../../features/targets/targets";
+import type { LocalPortAvailability, PortForwardTarget, SshConnectionTarget, WorkspacePortForward } from "../../lib/types";
 import { PortForwardEditor } from "./PortForwardEditor";
 
 vi.mock("../../lib/tauri", () => ({ checkLocalPort: vi.fn(), listRemoteListeners: vi.fn() }));
@@ -21,7 +22,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-function editor(forward?: WorkspacePortForward, target = host) {
+function editor(forward?: WorkspacePortForward, target: PortForwardTarget = host) {
   const onSave = vi.fn(async (_rule: WorkspacePortForward, _start: boolean) => {});
   const onDiscover = vi.fn(async () => target);
   const onCancel = vi.fn();
@@ -131,6 +132,31 @@ describe("PortForwardEditor", () => {
     expect(document.activeElement).toBe(input(field));
     expect(input(field).getAttribute("aria-invalid")).toBe("true");
     expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("saves a TCP rule for local-wsl without SSH discovery or a Linux helper", async () => {
+    const { user, onSave, onDiscover } = editor(undefined, LOCAL_WSL_TARGET);
+    expect(protocol().value).toBe("tcp");
+    expect(screen.queryByText(/requires ctl-agent/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Choose listener" })).toBeNull();
+    await user.keyboard("8080{Enter}");
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      host_id: "local-wsl", remote_port: 8080, protocol: "tcp",
+    }), true));
+    expect(onDiscover).not.toHaveBeenCalled();
+    expect(listRemoteListeners).not.toHaveBeenCalled();
+  });
+
+  it.each(["udp", "any"])("explains the Local WSL helper requirement for %s", async (value) => {
+    const { user, onSave } = editor(undefined, LOCAL_WSL_TARGET);
+    await user.keyboard("5353");
+    await user.selectOptions(protocol(), value);
+    expect(screen.getByText(/UDP requires ctl-agent in the default WSL distribution/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Choose listener" })).toBeNull();
+    await user.click(button("Save stopped"));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      host_id: "local-wsl", protocol: value, remote_port: 5353,
+    }), false);
   });
 
   it("offers manual TCP forwarding only on a Windows host", () => {

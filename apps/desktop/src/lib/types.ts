@@ -423,7 +423,17 @@ export interface ResolvedVpnGateway {
 
 export type ResolvedSshGateway = ResolvedSshGatewayReference | ResolvedVpnGateway;
 
-export type ConnectionTarget = { kind: "local" } | SshConnectionTarget;
+export interface LocalWslTarget {
+  kind: "local_wsl";
+  /** Stable workspace identity for the Windows default distribution. */
+  host_id: "local-wsl";
+  /** Only explicit helper actions pin the observed Linux account. */
+  remote_info?: RemoteIdentity;
+}
+
+export type VpnOwnerTarget = LocalWslTarget | SshConnectionTarget;
+export type PortForwardTarget = LocalWslTarget | SshConnectionTarget;
+export type ConnectionTarget = { kind: "local" } | PortForwardTarget;
 
 /** Live broker observation; never persisted in the host catalog. */
 export interface SshConnectionStatus {
@@ -1009,9 +1019,12 @@ export interface SessionInspection {
   error: { code: string; message: string } | null;
 }
 
+export type WindowsShell = "cmd" | "powershell" | "pwsh" | "wsl" | "mingw";
+
 export interface CreateSessionRequest {
   target: ConnectionTarget;
   working_directory: string | null;
+  shell?: WindowsShell;
   terminal_size: TerminalSize;
 }
 

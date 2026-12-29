@@ -8,11 +8,12 @@ import { ConnectHostFlow } from "./ConnectHostFlow";
 import { HostPicker, type HostSelection } from "./HostPicker";
 import {
   LOCAL_TARGET,
+  isWindowsClient,
   targetKey,
   targetLabel,
 } from "../../features/targets/targets";
 import { localizedErrorText } from "../../lib/errors";
-import type { ConnectionTarget, HostConnectionChange, RemoteIdentity, WorkspaceHost, WorkspaceSshGateway } from "../../lib/types";
+import type { ConnectionTarget, HostConnectionChange, RemoteIdentity, WindowsShell, WorkspaceHost, WorkspaceSshGateway } from "../../lib/types";
 
 interface NewShellFlowProps {
   targets: readonly ConnectionTarget[];
@@ -31,6 +32,7 @@ interface NewShellFlowProps {
   onCreate(
     target: ConnectionTarget,
     working_directory: string | null,
+    shell?: WindowsShell,
   ): Promise<void>;
   onClose(outcome: "cancelled" | "created"): void;
 }
@@ -60,6 +62,7 @@ export function NewShellFlow({
   // Local is always first, regardless of the active tab or stored host order.
   const choices = [
     targets.find((target) => target.kind === "local") ?? LOCAL_TARGET,
+    ...targets.filter((target) => target.kind === "local_wsl"),
     ...targets.filter((target) => target.kind === "ssh"),
   ];
   const target = step.kind === "directory"
@@ -74,6 +77,7 @@ export function NewShellFlow({
     }
     return initial;
   });
+  const [shell, setShell] = useState<WindowsShell>("cmd");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<DisplayText | null>(null);
   const [connecting, setConnecting] = useState<ConnectionTarget | null>(null);
@@ -109,7 +113,11 @@ export function NewShellFlow({
   async function create(verified: ConnectionTarget, working_directory: string | null) {
     setCreating(true);
     try {
-      await onCreate(verified, working_directory);
+      if (verified.kind === "local" && isWindowsClient()) {
+        await onCreate(verified, working_directory, shell);
+      } else {
+        await onCreate(verified, working_directory);
+      }
       if (!closedRef.current) {
         closedRef.current = true;
         onClose("created");
@@ -197,6 +205,8 @@ export function NewShellFlow({
   }
   const draft_key = directoryDraftKey(target);
   return <ShellDirectoryPicker key={draft_key} target={target} folders={folders}
+    shell={target.kind === "local" && isWindowsClient() ? shell : undefined}
+    onShellChange={(value) => { setShell(value); setError(null); }}
     draft={drafts.get(draft_key)} error={error ? formatText(error) : null}
     onChange={(draft) => {
       setDrafts((previous) => new Map(previous).set(draft_key, draft));

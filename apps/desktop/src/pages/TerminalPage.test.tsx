@@ -6253,18 +6253,24 @@ describe("workspace-backed terminal page", () => {
     await act(async () => { finish_open(); });
   });
 
-  it.each(["tab", "sidebar", "shortcut"])(
-    "closes an attaching tab through %s after closing the preceding tab",
-    async (control) => {
+  it.each([
+    { control: "tab", host_id: "local" },
+    { control: "sidebar", host_id: "local" },
+    { control: "shortcut", host_id: "local" },
+    { control: "tab", host_id: "local-wsl" },
+  ])(
+    "closes an attaching $host_id tab through $control after closing the preceding tab",
+    async ({ control, host_id }) => {
+      if (host_id === "local-wsl") vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
       const saved = snapshot();
       saved.document.sessions.push({
-        host_id: "local",
+        host_id,
         session_id: "next-id",
         name: "next-local",
         last_known_cwd: null,
         last_known_cwd_display: null,
       });
-      saved.document.tabs.push({ host_id: "local", session_id: "next-id" });
+      saved.document.tabs.push({ host_id, session_id: "next-id" });
       api.loadWorkspace.mockResolvedValue(saved);
       const restored = restoreWorkspace(saved.document, hostSnapshot().document);
       Object.assign(attachment.state, {
@@ -6286,6 +6292,7 @@ describe("workspace-backed terminal page", () => {
       fireEvent.click(screen.getByRole("button", { name: "Close remembered tab" }));
       await waitFor(() => expect(screen.queryByRole("button", { name: "Close remembered tab" })).toBeNull());
       expect(attachment.connect).toHaveBeenCalledOnce();
+      expect(attachment.connect.mock.calls[0][0].target.kind).toBe(host_id === "local-wsl" ? "local_wsl" : "local");
 
       if (control === "shortcut") nativeCommand(COMMAND_IDS.disconnect);
       else if (control === "sidebar") chooseSessionAction("next-local", "Close tab");

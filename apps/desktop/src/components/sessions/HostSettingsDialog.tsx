@@ -1,3 +1,4 @@
+import { isBuiltinHost } from "../../features/workspace/workspaceModel";
 import { methodEndpoint, methodRoute } from "../../features/targets/methodDetails";
 import { localizedErrorText } from "../../lib/errors";
 import { type DisplayText } from "../../features/i18n/messages";
@@ -31,7 +32,7 @@ export function HostSettingsDialog({ host, vpn_connections = [], onSave, onAddMe
   const [error, setError] = useState<DisplayText | null>(null);
   const [confirm_remove, setConfirmRemove] = useState(false);
   const unavailable = host.source === "unavailable";
-  const removable = Boolean(on_remove) && host.host_id !== "local" && host.source !== "ssh_config" && host.source !== "tailscale";
+  const removable = Boolean(on_remove) && !isBuiltinHost(host) && host.source !== "ssh_config" && host.source !== "tailscale";
   const dirty = JSON.stringify(draft) !== JSON.stringify(host);
   const valid = validName(draft.name) && draft.connection_methods.every((method) => validName(method.name));
   const close = () => { if (!saving) onClose(); };

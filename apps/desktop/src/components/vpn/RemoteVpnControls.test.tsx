@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { connectVpn, openVpnSignIn, stopVpn, vpnStatus } from "../../lib/tauri";
 import type { SshConnectionTarget, VpnConnection, VpnStatus } from "../../lib/types";
 import { RemoteVpnControls } from "./RemoteVpnControls";
+import { VpnConnectionDetails } from "./VpnConnectionDetails";
+import { LOCAL_WSL_TARGET } from "../../features/targets/targets";
 
 vi.mock("../../lib/tauri", () => ({ connectVpn: vi.fn(), openVpnSignIn: vi.fn(), stopVpn: vi.fn(), vpnStatus: vi.fn() }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
@@ -22,6 +24,29 @@ const shared: VpnStatus = {
 };
 
 describe("Gateway VPN actions", () => {
+  it("checks the WSL helper on demand and binds a connect to the checked Linux account", async () => {
+    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      const identity = { remote_id: "linux-account", agent_version: "0.2.0" };
+      vi.mocked(vpnStatus).mockRejectedValueOnce(new Error("Install ctl-agent inside WSL"))
+        .mockResolvedValue({ supports_multiple: true, supported_providers: ["tailscale"], connections: [], remote_info: identity });
+      vi.mocked(connectVpn).mockResolvedValue({ ...shared, locally_connected: true });
+      const user = userEvent.setup();
+      render(<VpnConnectionDetails connection={connection} runtime={null} endpoint_id="local" can_copy={false} show_endpoint={false} />);
+      expect(screen.getByText("Local WSL")).toBeTruthy();
+      expect(vpnStatus).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Check VPN status" }));
+      expect(vpnStatus).toHaveBeenCalledExactlyOnceWith(LOCAL_WSL_TARGET);
+      expect(screen.getByText("Install ctl-agent inside WSL")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Check VPN status" }));
+      await user.click(screen.getByRole("button", { name: "Connect" }));
+      expect(connectVpn).toHaveBeenCalledExactlyOnceWith("office", { ...LOCAL_WSL_TARGET, remote_info: identity });
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
   it.each([true, false])("offers explicit Connect then sign-in on the checked gateway (cold start %s)", async (cold) => {
     vi.mocked(vpnStatus).mockResolvedValue({
       supports_multiple: true, supported_providers: ["tailscale"], connections: [],

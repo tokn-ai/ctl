@@ -54,6 +54,13 @@ describe("attachment feedback recovery capabilities", () => {
     });
   });
 
+  it("never offers to restart the Windows Local daemon for a Local WSL session", () => {
+    const session: SessionSummary = { ...local_session, target: { kind: "local_wsl", host_id: "local-wsl" } };
+    const feedback = displayedFeedback(state({ session, error_code: "protocol_version_mismatch" }), true);
+    expect(feedback.action).toBeNull();
+    expect(feedback.message).toContain("Local WSL");
+  });
+
   it.each([
     { windows_client: false, remote_platform: "windows" as const, guidance: "Update the components on the Windows host, then reconnect." },
     { windows_client: true, remote_platform: "windows" as const, guidance: "Update the components on the Windows host, then reconnect." },

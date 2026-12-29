@@ -1,17 +1,27 @@
 import { LocalizedError, translate, type Locale } from "../i18n/messages";
 import type {
   ConnectionTarget,
+  LocalWslTarget,
   SessionSummary,
   SshConnectionTarget,
   SshConfigHost,
   SshHostDefinition,
 } from "../../lib/types";
 
-export const LOCAL_TARGET: ConnectionTarget = Object.freeze({ kind: "local" });
+export const LOCAL_TARGET = Object.freeze({ kind: "local" } as const);
+export const LOCAL_WSL_TARGET: LocalWslTarget = Object.freeze({ kind: "local_wsl", host_id: "local-wsl" });
+
+export function isWindowsClient(): boolean {
+  return /^Win/i.test(globalThis.navigator?.platform ?? "");
+}
+
+export function localTargets(): ConnectionTarget[] {
+  return isWindowsClient() ? [LOCAL_TARGET, LOCAL_WSL_TARGET] : [LOCAL_TARGET];
+}
 
 /** The Windows desktop updater supports Windows SSH destinations. */
 export function supportsComponentUpdate(target: ConnectionTarget): boolean {
-  return !/^Win/i.test(navigator.platform) || (target.kind === "ssh" && target.remote_platform === "windows");
+  return !isWindowsClient() || (target.kind === "ssh" && target.remote_platform === "windows");
 }
 
 const STORAGE_KEY = "ctmux.remote_hosts";
@@ -36,6 +46,7 @@ interface StoredRemoteHostsV2 {
 }
 
 export function targetKey(target: ConnectionTarget): string {
+  if (target.kind === "local_wsl") return "host:local-wsl";
   return target.kind === "local"
     ? "local"
     : target.host_id
@@ -44,6 +55,7 @@ export function targetKey(target: ConnectionTarget): string {
 }
 
 export function targetLabel(target: ConnectionTarget, locale: Locale = "en"): string {
+  if (target.kind === "local_wsl") return translate(locale, "target.local_wsl");
   return target.kind === "local" ? translate(locale, "target.local") : target.host_name ?? target.destination;
 }
 

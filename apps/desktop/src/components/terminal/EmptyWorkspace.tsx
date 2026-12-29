@@ -33,7 +33,7 @@ export function EmptyWorkspace({
   const title_id = useId();
   const remembered = sessions.filter((session) =>
     !sessionHasEnded(session) &&
-    (session.target.kind === "local" || connectable_host_keys.has(targetKey(session.target))));
+    (session.target.kind !== "ssh" || connectable_host_keys.has(targetKey(session.target))));
 
   function openDialog(trigger: HTMLButtonElement, command: string) {
     // WebKit does not focus clicked buttons. Give Escape an explicit origin.
@@ -145,7 +145,7 @@ function WorkspaceLists({
           const args = recent ? { tab_key } : { session_key: tab_key };
           const label = [recent && t("command.reopen_closed_tab"), name, host, directory].filter(Boolean).join(" ");
           const description = [kind === "task" && t("shell.saved_task"), pinned && t("tabs.pinned")].filter(Boolean).join(", ");
-          const icon = kind === "task" ? "tasks" : kind === "local" ? "monitor" : "server";
+          const icon = kind === "task" ? "tasks" : kind === "ssh" ? "server" : "monitor";
           return (
             <li key={tab_key}>
               <button type="button" className={recent ? "workspace-reopen" : undefined}

@@ -25,7 +25,7 @@ import type {
   RemoteIdentity,
 } from "../../lib/types";
 import { folderState } from "../../lib/shellState";
-import { LOCAL_TARGET, sessionKey, targetKey } from "../targets/targets";
+import { LOCAL_TARGET, LOCAL_WSL_TARGET, localTargets, sessionKey, targetKey } from "../targets/targets";
 import { renderedTabOrder } from "../tabs/tabState";
 import { rememberShellState } from "../shell/shellStateCache";
 import { prependSession } from "../sessions/sessionListState";
@@ -66,6 +66,7 @@ export interface WorkspaceView {
 }
 
 export function emptyWorkspaceView(): WorkspaceView {
+  const targets = localTargets();
   return {
     sidebar_view: "sessions",
     task_drafts: [],
@@ -77,8 +78,8 @@ export function emptyWorkspaceView(): WorkspaceView {
     pinned_tab_keys: [],
     attached_tabs: [],
     closed_tabs: [],
-    targets: [LOCAL_TARGET],
-    hosts: [hostFromTarget(LOCAL_TARGET)],
+    targets,
+    hosts: targets.map((target) => hostFromTarget(target)),
     host_colors: {},
     sessions: [],
     tabs: [],
@@ -90,7 +91,7 @@ export function emptyWorkspaceView(): WorkspaceView {
 }
 
 export function withHostId(target: ConnectionTarget): ConnectionTarget {
-  if (target.kind === "local") return LOCAL_TARGET;
+  if (target.kind !== "ssh") return target;
   return { ...target, host_id: target.host_id ?? crypto.randomUUID() };
 }
 
@@ -126,8 +127,10 @@ export function connectionSettings(target: SshConnectionTarget): SshConnectionTa
 }
 
 export function hostFromTarget(target: ConnectionTarget, name?: string): WorkspaceHost {
-  if (target.kind === "local") return {
-    host_id: "local", name: "Local", connection_methods: [], preferred_method_id: null,
+  if (target.kind !== "ssh") return {
+    host_id: target.kind === "local" ? "local" : target.host_id,
+    name: target.kind === "local" ? "Local" : "Local WSL",
+    connection_methods: [], preferred_method_id: null,
   };
   const method_id = target.tailscale_node_id ? target.method_id ?? "tailscale" : "default";
   return {
@@ -146,7 +149,7 @@ export function hostFromTarget(target: ConnectionTarget, name?: string): Workspa
 
 export function normalizeWorkspaceHost(host: WorkspaceHost | LegacyWorkspaceHost): WorkspaceHost {
   return "target" in host
-    ? hostFromTarget(host.target.kind === "local" ? host.target : { ...host.target, host_id: host.host_id })
+    ? hostFromTarget(host.target.kind === "ssh" ? { ...host.target, host_id: host.host_id } : host.target)
     : host;
 }
 
@@ -157,6 +160,7 @@ export function hostTarget(
   hosts: readonly WorkspaceHost[] = [],
 ): ConnectionTarget {
   if (host.host_id === "local") return LOCAL_TARGET;
+  if (host.host_id === LOCAL_WSL_TARGET.host_id && !host.connection_methods.length) return LOCAL_WSL_TARGET;
   const method = host.connection_methods.find((item) => item.method_id === method_id);
   if (!method) throw new LocalizedError("workspace.choose_method", { host: host.name });
   if (host.source === "unavailable" || method.target.unavailable) return {
@@ -191,6 +195,11 @@ export function isVirtualHost(host: WorkspaceHost): boolean {
   return host.source === "ssh_config" || host.source === "tailscale";
 }
 
+/** Built-in hosts have no editable or discoverable SSH connection method. */
+export function isBuiltinHost(host: WorkspaceHost): boolean {
+  return host.host_id === "local" || (host.host_id === LOCAL_WSL_TARGET.host_id && !host.connection_methods.length);
+}
+
 /** Discovery offers connection choices; the sidebar shows hosts already in use. */
 export function workspaceSidebarTargets(view: WorkspaceView): ConnectionTarget[] {
   const referenced = new Set([
@@ -203,7 +212,7 @@ export function workspaceSidebarTargets(view: WorkspaceView): ConnectionTarget[]
   ]);
   const hosts = new Map(view.hosts.map((host) => [host.host_id, host]));
   return view.targets.filter((target) => {
-    if (target.kind === "local") return true;
+    if (target.kind !== "ssh") return true;
     const host = target.host_id ? hosts.get(target.host_id) : undefined;
     return !host || !isVirtualHost(host) || Boolean(expectedHostIdentity(host)) || referenced.has(host.host_id);
   });
@@ -296,9 +305,12 @@ function composeHosts(
   for (const host_id of linkedHostIds(saved)) referenced.add(host_id);
   const aliases = new Set(ssh_config_hosts.map((host) => host.destination));
   const devices = new Map(tailscale_devices.map((device) => [device.node_id, device]));
-  const hosts = new Map<string, WorkspaceHost>([["local", hostFromTarget(LOCAL_TARGET)]]);
+  const hosts = new Map<string, WorkspaceHost>(localTargets().map((target) => {
+    const host = hostFromTarget(target);
+    return [host.host_id, host];
+  }));
   for (const host of saved) {
-    if (host.host_id === "local") continue;
+    if (hosts.has(host.host_id)) continue;
     const original_alias = projectedAlias(host.host_id);
     const { tailscale_device: _previous_device, ...saved_host } = host;
     const device = devices.get(host.connection_methods.find((method) => method.method_id === host.preferred_method_id)?.tailscale_node_id ?? "")
@@ -355,7 +367,7 @@ function composeHosts(
   }
   for (const observation of document.host_identities ?? []) {
     const host = hosts.get(observation.host_id);
-    if (host && host.host_id !== "local")
+    if (host && !isBuiltinHost(host))
       hosts.set(host.host_id, { ...host, expected_remote_info: observation.remote_info });
   }
   return [...hosts.values()];
@@ -368,7 +380,7 @@ export function hostCatalogDocument(view: WorkspaceView): HostCatalogDocument {
     schema_version: has_colors ? 2 : 1,
     ...(has_colors ? { host_colors: { ...view.host_colors } } : {}),
     hosts: view.hosts
-      .filter((host) => host.host_id !== "local" && (!host.source || host.source === "saved"))
+      .filter((host) => !isBuiltinHost(host) && (!host.source || host.source === "saved"))
       .map((host) => ({
         host_id: host.host_id,
         name: host.name,
@@ -647,7 +659,7 @@ export function workspaceDocument(
   ]);
   return {
     schema_version: 10,
-    host_identities: view.hosts.flatMap((host) => host.host_id !== "local" &&
+    host_identities: view.hosts.flatMap((host) => !isBuiltinHost(host) &&
       referenced.has(host.host_id) && expectedHostIdentity(host)
       ? [{ host_id: host.host_id, remote_info: expectedHostIdentity(host)! }] : []),
     port_forwards: view.port_forwards,

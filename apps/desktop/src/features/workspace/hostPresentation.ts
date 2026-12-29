@@ -60,7 +60,7 @@ export function hostPresentation(
   locale: Locale = "en",
 ): HostPresentation {
   const t = (id: string) => translate(locale, id);
-  const local = target.kind === "local";
+  const local = target.kind !== "ssh";
   const observation = local ? undefined : connection?.observation;
   const reachability = local ? undefined : connection?.reachability;
   const operation = local ? undefined : connection?.operation;

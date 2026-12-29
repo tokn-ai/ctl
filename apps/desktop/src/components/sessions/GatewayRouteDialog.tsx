@@ -3,7 +3,7 @@ import { message, type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { vpnRouteDetail } from "../../features/vpn/status";
 import { isHostRouteStep, isVpnRouteStep, orderedSshRoute, resolvedVpnExecutionTarget } from "../../features/workspace/sshRoute";
-import { resolveSshGateways } from "../../features/workspace/workspaceModel";
+import { isBuiltinHost, resolveSshGateways } from "../../features/workspace/workspaceModel";
 import { RemoteVpnControls } from "../vpn/RemoteVpnControls";
 import { localizedErrorText } from "../../lib/errors";
 import { useMemo, useState } from "react";
@@ -112,7 +112,7 @@ export function GatewayRouteDialog({
   const [route, setRoute] = useState<SshGatewayRouteStep[]>(() => orderedSshRoute(target));
   const onlyVpn = route.length === 1 && isVpnRouteStep(route[0]) ? route[0].vpn_connection_id : undefined;
   const [host_methods, setHostMethods] = useState<Record<string, string>>({});
-  const saved_hosts = hosts.filter((host) => host.host_id !== "local" && host.host_id !== target.host_id &&
+  const saved_hosts = hosts.filter((host) => !isBuiltinHost(host) && host.host_id !== target.host_id &&
     (!host.source || host.source === "saved") && host.connection_methods.length > 0);
   const resolved_route = resolveRoute(route);
   const missingVpn = [...route.flatMap((step) => isVpnRouteStep(step) ? [step.vpn_connection_id] : []),

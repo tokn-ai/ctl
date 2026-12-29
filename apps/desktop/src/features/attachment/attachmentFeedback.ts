@@ -19,6 +19,11 @@ export function attachmentFeedback(
     return { message: detail, action: null };
   if (error_code === "protocol_version_mismatch") {
     if (phase !== "error") return { message: detail, action: null };
+    // Restart local daemon targets the Windows endpoint, which owns a
+    // different set of sessions from the built-in WSL endpoint.
+    if (session.target.kind === "local_wsl") {
+      return { message: detail ? message("attachment.wsl_guidance", { detail }) : null, action: null };
+    }
     if (session.target.kind === "ssh" && (windows_client || session.target.remote_platform === "windows")) {
       const guidance = session.target.remote_platform === "windows" ? "attachment.windows_guidance" : "attachment.remote_guidance";
       return {

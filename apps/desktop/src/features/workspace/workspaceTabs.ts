@@ -8,7 +8,7 @@ const MAX_CLOSED_WORKSPACE_TABS = 20;
 
 export interface WorkspaceTabSummary {
   tab_key: string;
-  kind: "local" | "ssh" | "task";
+  kind: SessionSummary["target"]["kind"] | "task";
   name: string;
   host: string;
   pinned: boolean;

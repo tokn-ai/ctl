@@ -12,7 +12,7 @@ import type {
   WorkspaceHost,
   WorkspaceSshGateway,
 } from "../../lib/types";
-import { hostTarget } from "./workspaceModel";
+import { hostTarget, isBuiltinHost } from "./workspaceModel";
 import { localVpnConnectionId } from "./sshRoute";
 
 export const HOST_REACHABILITY_INTERVAL_MS = 30_000;
@@ -92,7 +92,7 @@ export function useHostReachability(options: Options) {
 
   const next = new Map<string, ProbeConfiguration>();
   for (const host of options.hosts) {
-    if (host.host_id === "local") continue;
+    if (isBuiltinHost(host)) continue;
     // Historical runtime routes remain relevant to master ownership, but only
     // current saved/projected methods may advertise a new connection as available.
     const methods = host.connection_methods.map((method): ProbeMethod => {

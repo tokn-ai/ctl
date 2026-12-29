@@ -42,7 +42,7 @@ export function hostSelectorChoices(
     const host = target.kind === "ssh" && target.host_id ? hostRecords.get(target.host_id) : undefined;
     const source = host?.source;
     if (source === "tailscale" && host?.tailscale_device?.online !== true) continue;
-    const group = target.kind === "local" ? "host_group.machine"
+    const group = target.kind !== "ssh" ? "host_group.machine"
       : source === "ssh_config" ? "host_group.virtual_ssh"
       : source === "tailscale" ? "host_group.virtual_tailscale"
       : source === "unavailable" ? "host_group.unavailable" : "host_group.saved";
@@ -59,7 +59,7 @@ export function hostSelectorChoices(
       const hits = match([choice.label, choice.detail, choice.group], {
         host: host?.name,
         methods: host?.connection_methods.map(methodSearchText).join(" "),
-        target: target.kind === "ssh" ? sshSearchText(target) : undefined,
+        target: target.kind === "ssh" ? sshSearchText(target) : target.kind === "local_wsl" ? target.host_id : undefined,
       });
       if (!hits) continue;
       if (hits.length) choice.matched_terms = hits.map(({ terms }) => terms).join(" ");

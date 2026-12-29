@@ -1,4 +1,4 @@
-import type { SshConnectionTarget, WorkspacePortForward } from "../../lib/types";
+import type { PortForwardTarget, WorkspacePortForward } from "../../lib/types";
 import type { DisplayText } from "../i18n/messages";
 import type { PortControls } from "./usePortControls";
 import type { RemoteListenerObservation } from "./useRemoteListeners";
@@ -21,14 +21,15 @@ export interface PortRow {
   paused: boolean;
   unavailable: boolean;
   last_used_at_ms?: number;
-  remote: RemoteListenerObservation;
+  remote: RemoteListenerObservation | null;
 }
 
 const changing = { start: "starting", stop: "stopping", save: "saving", delete: "deleting" } as const;
 
-export function portRows(model: PortControls, target: SshConnectionTarget): PortRow[] {
+export function portRows(model: PortControls, target: PortForwardTarget): PortRow[] {
   const { saved, controller } = model;
   const host = target.host_id!;
+  const unavailable = target.kind === "ssh" && !!target.unavailable;
   function row(forward: WorkspacePortForward, external: boolean): PortRow {
     const id = forward.forward_id;
     const operation = controller.pending.get(id) ?? model.pending.get(id);
@@ -43,12 +44,13 @@ export function portRows(model: PortControls, target: SshConnectionTarget): Port
     else if (observed?.state === "waiting_for_authentication") state = "waiting_ssh";
     else if (observed?.state === "error") state = "error";
     else if (!forward.enabled) state = "stopped";
-    else if (controller.hostErrors.has(host) || target.unavailable) state = "unavailable";
+    else if (controller.hostErrors.has(host) || unavailable) state = "unavailable";
     else state = controller.checkedHosts.has(host) ? "retry_needed" : "checking";
     return {
       forward, external, state, failure, canStop, detail: observed?.message,
-      last_used_at_ms: model.lastUsedAt(forward), remote: model.listenerFor(forward),
-      paused: controller.pausedHosts.has(host), unavailable: !!target.unavailable, busy: !!operation,
+      last_used_at_ms: model.lastUsedAt(forward),
+      remote: target.kind === "ssh" ? model.listenerFor(forward) : null,
+      paused: controller.pausedHosts.has(host), unavailable, busy: !!operation,
     };
   }
   return [

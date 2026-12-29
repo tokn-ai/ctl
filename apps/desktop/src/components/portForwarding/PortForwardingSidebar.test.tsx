@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { endpoint } from "../../features/portForwarding/portRows";
+import { LOCAL_WSL_TARGET } from "../../features/targets/targets";
 import type { PortControls } from "../../features/portForwarding/usePortControls";
 import type { SshConnectionTarget, WorkspacePortForward } from "../../lib/types";
 import { PortForwardingSidebar } from "./PortForwardingSidebar";
@@ -51,6 +52,22 @@ afterEach(() => {
 });
 
 describe("Ports", () => {
+  it("shows WSL usage and restoration without SSH listener checks", async () => {
+    const model = controls();
+    const rule = { ...db, host_id: LOCAL_WSL_TARGET.host_id };
+    model.targets = [LOCAL_WSL_TARGET];
+    model.saved = [rule];
+    model.listenerFor = vi.fn();
+    const connect = vi.fn();
+    render(<PortPanel model={model} initial={{ host_id: rule.host_id }} onConnect={connect} onClose={vi.fn()} />);
+    expect(screen.getByText(/default WSL distribution/)).toBeTruthy();
+    expect(screen.getByText("Last used")).toBeTruthy();
+    expect(model.listenerFor).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(model.change).toHaveBeenCalledWith(LOCAL_WSL_TARGET, rule, false);
+    expect(connect).not.toHaveBeenCalled();
+  });
+
   it("creates on a chosen host and preserves the selected rule across entry points", async () => {
     const { user, model, onNew, onOpen } = setup();
     expect(screen.getByText("1 enabled")).toBeTruthy();

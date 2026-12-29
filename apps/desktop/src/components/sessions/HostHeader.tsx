@@ -103,7 +103,7 @@ export function HostHeader({
     const disconnect = on_disconnect && (connection?.state === "connected" ||
       connection?.state === "disconnecting" ||
       (connection?.state === "error" && connection.method_names.length > 0));
-    if (!disconnect) items.unshift({
+    if (target.kind === "ssh" && !disconnect) items.unshift({
       icon: "plug", title: t("ssh_flow.connect"), label: t("sidebar.connect_to", { host: label }),
       tooltip: t("sidebar.connect_to", { host: hostTitle(target, locale) }),
       disabled: cannot_connect, run: () => on_connect(target),
@@ -112,6 +112,7 @@ export function HostHeader({
       icon: "ports", title: t("shell.port_forwarding"), label: t("sidebar.forwards_for", { host: label }),
       run: () => on_forward(target),
     });
+    if (target.kind === "local_wsl") return [...items, ...moveActions(t, moves)];
     if (on_settings) items.push({
       icon: "settings", title: t("host_settings.title"), label: t("sidebar.settings_for", { host: label }),
       run: () => on_settings(target),
@@ -144,7 +145,7 @@ export function HostHeader({
         <span>{t("sidebar.unseen_count", { count: unseen_count })}</span>
       </span>}
       {can_expand && <span className="host-group-count">{session_count}</span>}
-      {target.kind === "local" && current}
+      {target.kind !== "ssh" && current}
     </span>
     {target.kind === "ssh" ? <span
       className="host-group-state"
@@ -197,7 +198,7 @@ export function HostHeader({
         );
       }}</HostDetailsCard>
       <div className="host-color-control">
-        {target.kind === "local" ? <span className="host-color-fixed" title={t("sidebar.local_color")} aria-hidden="true">
+        {target.kind !== "ssh" ? <span className="host-color-fixed" title={t("sidebar.local_color")} aria-hidden="true">
           <span className="host-color-dot" style={{ background: hostColor(target) }} />
         </span> : <HostColorPicker
           host_name={label}

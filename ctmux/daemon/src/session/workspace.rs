@@ -140,7 +140,13 @@ impl SessionManager {
           rows: pane.history.clone(),
           truncated: pane.history_truncated,
         });
-        let (creation, state) = pane.prepare(&owner, self.inner.journal_capacity_bytes, &window)?;
+        let (creation, state) = pane.prepare(
+          &owner,
+          self.inner.journal_capacity_bytes,
+          &window,
+          #[cfg(windows)]
+          self.inner.wsl,
+        )?;
         let launched = self
           .launch_terminal(creation, pane.size.clone(), None, |_| state)
           .map_err(io::Error::other)?;
@@ -498,8 +504,16 @@ impl SavedPane {
     owner: &TerminalOwner,
     journal_capacity: usize,
     window: &HistoryWindow,
+    #[cfg(windows)] wsl: bool,
   ) -> io::Result<(NewTerminal, TerminalState)> {
-    let cwd = self.cwd.as_ref().filter(|cwd| usable_directory(cwd));
+    let cwd = self.cwd.as_ref().filter(|cwd| {
+      // Linux directories belong to the distribution, outside the Windows filesystem.
+      #[cfg(windows)]
+      if wsl && (cwd.starts_with('/') || cwd.as_str() == "~") {
+        return true;
+      }
+      usable_directory(cwd)
+    });
     let mut state = TerminalState::new(
       self.size.clone(),
       journal_capacity,
@@ -776,6 +790,33 @@ mod tests {
       next_automatic_name: Some(1),
       sessions: vec![session],
     }
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn wsl_recovery_preserves_linux_directories_only_for_the_wsl_pipe() -> io::Result<()> {
+    let native = SessionManager::new(ctmux_ipc::socket_path(), 1024, 1024);
+    let wsl = SessionManager::new(ctmux_ipc::wsl_socket_path(), 1024, 1024);
+    assert!(!native.inner.wsl && wsl.inner.wsl);
+
+    let mut session = legacy_workspace().sessions.remove(0);
+    let owner = session.owner();
+    let window = HistoryWindow {
+      generation: 0,
+      next_row: 0,
+      rows: vec![],
+      truncated: false,
+    };
+    let pane = &mut session.panes[0];
+    for directory in ["/home/user/project with spaces", "~"] {
+      pane.cwd = Some(directory.into());
+      let (creation, state) = pane.prepare(&owner, 1024, &window, wsl.inner.wsl)?;
+      assert_eq!(creation.initial_working_directory, pane.cwd);
+      assert_eq!(state.shell_state.cwd, pane.cwd);
+      let (creation, _) = pane.prepare(&owner, 1024, &window, native.inner.wsl)?;
+      assert_eq!(creation.initial_working_directory, None);
+    }
+    Ok(())
   }
 
   #[test]

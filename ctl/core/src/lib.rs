@@ -24,6 +24,7 @@ pub mod presence;
 #[cfg(all(feature = "private-fs", any(unix, windows)))]
 pub mod private_fs;
 pub mod protocol;
+pub mod windows_shell;
 
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod test_fixtures;

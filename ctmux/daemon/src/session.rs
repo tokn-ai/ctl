@@ -1634,6 +1634,8 @@ impl ManagedRun {
 }
 
 struct SessionManagerInner {
+  #[cfg(windows)]
+  wsl: bool,
   instance_id: String,
   managed: Mutex<ManagedSessions>,
   registry: Mutex<SessionRegistry>,
@@ -1757,13 +1759,15 @@ impl SessionManager {
     &self.inner.instance_id
   }
 
+  /// Unix uses the runtime directory for shell reports. Windows passes the
+  /// account's named pipe so every pane starts in the same host environment.
   pub fn new(
-    runtime_directory: std::path::PathBuf,
+    runtime_path: std::path::PathBuf,
     journal_capacity_bytes: usize,
     checkpoint_interval_bytes: usize,
   ) -> Self {
     Self::with_instance(
-      runtime_directory,
+      runtime_path,
       journal_capacity_bytes,
       checkpoint_interval_bytes,
       Uuid::new_v4().to_string(),
@@ -1772,21 +1776,21 @@ impl SessionManager {
   }
 
   fn with_instance(
-    runtime_directory: std::path::PathBuf,
+    runtime_path: std::path::PathBuf,
     journal_capacity_bytes: usize,
     checkpoint_interval_bytes: usize,
     instance_id: String,
     ever_had_session: bool,
   ) -> Self {
-    #[cfg(windows)]
-    drop(runtime_directory);
     Self {
       inner: Arc::new(SessionManagerInner {
+        #[cfg(windows)]
+        wsl: runtime_path.into_os_string() == ctmux_ipc::wsl_socket_path().as_os_str(),
         instance_id,
         managed: Mutex::new(HashMap::new()),
         registry: Mutex::new(SessionRegistry::default()),
         #[cfg(unix)]
-        runtime_directory,
+        runtime_directory: runtime_path,
         journal_capacity_bytes,
         checkpoint_interval_bytes: checkpoint_interval_bytes.max(1),
         ever_had_session: AtomicBool::new(ever_had_session),
@@ -1928,6 +1932,13 @@ impl SessionManager {
     #[cfg(unix)]
     let (shell_report_target, shell_reporter) =
       start_shell_reporter(&self.inner.runtime_directory)?;
+    let directory = creation.initial_working_directory.clone();
+    #[cfg(windows)]
+    let (command, directory) = if self.inner.wsl {
+      (Some(wsl_command(command, directory)), None)
+    } else {
+      (command, directory)
+    };
     let LaunchedPty {
       pty,
       process_inspector,
@@ -1938,7 +1949,7 @@ impl SessionManager {
       initial_output,
     } = launch_pty(
       &terminal_size,
-      build_command(command, creation.initial_working_directory.clone()),
+      build_command(command, directory),
       #[cfg(unix)]
       shell_reporter,
     )?;
@@ -2469,6 +2480,44 @@ fn launch_pty(
     #[cfg(windows)]
     initial_output,
   })
+}
+
+#[cfg(any(windows, test))]
+fn wsl_command(command: Option<CommandSpec>, directory: Option<String>) -> CommandSpec {
+  let arguments = command
+    .into_iter()
+    .flat_map(|command| std::iter::once(command.program).chain(command.arguments));
+  let mut argv = ctl_core::windows_shell::wsl_command(directory, arguments).into_iter();
+  CommandSpec {
+    program: argv.next().expect("WSL launcher"),
+    arguments: argv.collect(),
+  }
+}
+
+#[test]
+fn wsl_panes_start_in_linux_home_and_preserve_structured_commands() {
+  let shell = wsl_command(None, None);
+  assert_eq!(shell.program, "wsl.exe");
+  assert_eq!(shell.arguments, ["--cd", "~"]);
+  let program = wsl_command(
+    Some(CommandSpec {
+      program: "/usr/bin/printf".into(),
+      arguments: vec!["%s".into(), "a $value; b".into()],
+    }),
+    Some("/home/a b".into()),
+  );
+  assert_eq!(program.program, "wsl.exe");
+  assert_eq!(
+    program.arguments,
+    [
+      "--cd",
+      "/home/a b",
+      "--exec",
+      "/usr/bin/printf",
+      "%s",
+      "a $value; b"
+    ]
+  );
 }
 
 fn build_command(

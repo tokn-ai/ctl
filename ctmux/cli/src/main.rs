@@ -55,6 +55,7 @@ async fn run(arguments: Arguments) -> ctmux_tui::Result<()> {
   let command = arguments.command.unwrap_or(Command::New {
     name: None,
     cwd: None,
+    shell: None,
     command: Vec::new(),
     detached: false,
     attach_if_exists: false,
@@ -86,6 +87,7 @@ async fn run(arguments: Arguments) -> ctmux_tui::Result<()> {
     Command::New {
       name,
       cwd,
+      shell,
       command,
       detached,
       attach_if_exists,
@@ -97,7 +99,8 @@ async fn run(arguments: Arguments) -> ctmux_tui::Result<()> {
         Some(ctmux_tui::Settings::load()?)
       };
       let session =
-        ctmux_cli::new_session(&connector, name, command, cwd, attach_if_exists).await?;
+        ctmux_cli::new_session_with_shell(&connector, name, command, cwd, attach_if_exists, shell)
+          .await?;
       let Some(settings) = settings else {
         println!("{}\t{}", session.session_id, session.name);
         return Ok(());

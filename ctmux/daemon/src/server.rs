@@ -405,7 +405,7 @@ async fn prepare_daemon(
     }
   };
   #[cfg(windows)]
-  let runtime_directory = ctmux_ipc::runtime_directory();
+  let runtime_directory = config.socket_path.clone();
   let sessions = SessionManager::new(
     runtime_directory,
     config.journal_capacity_bytes,

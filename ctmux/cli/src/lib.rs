@@ -4,10 +4,12 @@ mod commands;
 mod shell;
 
 use clap::{Subcommand, ValueEnum};
+use ctl_core::windows_shell::WindowsShell;
 
 pub use commands::{
   CommandError, ConnectFuture, Connector, LocalConnector, attach_session, new_session,
-  resolve_session, run, run_tui, run_tui_with_startup, run_tui_with_startup_and_settings,
+  new_session_with_shell, resolve_session, run, run_tui, run_tui_with_startup,
+  run_tui_with_startup_and_settings,
 };
 pub use ctmux_tui::{Settings, StartupMode};
 
@@ -36,6 +38,14 @@ pub enum Command {
     /// Initial working directory. Local sessions default to the current directory.
     #[arg(long, short = 'c')]
     cwd: Option<String>,
+
+    /// Local Windows shell profile. Omit to keep the default shell.
+    #[arg(
+      long,
+      conflicts_with = "command",
+      value_name = "cmd|powershell|pwsh|wsl|mingw"
+    )]
+    shell: Option<WindowsShell>,
 
     /// Program and arguments. Omit to use the target's default shell.
     #[arg(last = true)]
@@ -79,6 +89,13 @@ pub enum Command {
     vertical: bool,
     #[arg(long)]
     cwd: Option<String>,
+    /// Local Windows shell profile for the new pane.
+    #[arg(
+      long,
+      conflicts_with = "command",
+      value_name = "cmd|powershell|pwsh|wsl|mingw"
+    )]
+    shell: Option<WindowsShell>,
     #[arg(last = true)]
     command: Vec<String>,
   },

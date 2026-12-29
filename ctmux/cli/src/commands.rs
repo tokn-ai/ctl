@@ -1,5 +1,6 @@
 use super::{Command, ShellCommand, shell};
 use ctl_core::presence::display_label;
+use ctl_core::windows_shell::WindowsShell;
 use ctmux_client::session::{CreateSessionRequest, SessionClient, SessionId};
 use ctmux_client::view::{SplitTerminalRequest, TerminalId, ViewClient};
 use ctmux_client::{
@@ -58,6 +59,9 @@ pub trait Connector {
     0
   }
   fn is_local(&self) -> bool;
+  fn is_wsl(&self) -> bool {
+    false
+  }
   fn label(&self) -> &str;
   fn archive_key(&self) -> String {
     self.label().to_owned()
@@ -241,37 +245,34 @@ where
     Command::New {
       name,
       cwd,
+      shell,
       command,
       attach_if_exists,
       ..
     } => {
-      let session = new_session(connector, name, command, cwd, attach_if_exists).await?;
+      let session =
+        new_session_with_shell(connector, name, command, cwd, attach_if_exists, shell).await?;
       println!("{}\t{}", session.session_id, session.name);
       Ok(())
     }
     Command::View { session } => {
-      let view = view_client(connector)
-        .await?
-        .get(SessionId(session))
-        .await?;
-      print_view(&view);
+      let client = view_client(connector).await?;
+      print_view(&client.get(SessionId(session)).await?);
       Ok(())
     }
     Command::Split {
       terminal_id,
       vertical,
-      cwd,
+      mut cwd,
+      shell,
       command,
     } => {
+      let command = selected_command(connector, shell, command, &mut cwd)?;
       let view = view_client(connector)
         .await?
         .split(SplitTerminalRequest {
           terminal_id: TerminalId(terminal_id),
-          axis: if vertical {
-            SplitAxis::Vertical
-          } else {
-            SplitAxis::Horizontal
-          },
+          axis: split_axis(vertical),
           command,
           cwd,
           terminal_size: current_terminal_size(),
@@ -336,6 +337,14 @@ where
   }
 }
 
+fn split_axis(vertical: bool) -> SplitAxis {
+  if vertical {
+    SplitAxis::Vertical
+  } else {
+    SplitAxis::Horizontal
+  }
+}
+
 async fn rename_session<C: Connector>(
   connector: &C,
   target: String,
@@ -373,7 +382,54 @@ pub async fn new_session<C: Connector>(
   working_directory: Option<String>,
   attach_if_exists: bool,
 ) -> Result<SessionInfo, CommandError> {
-  let working_directory = target_working_directory(connector, working_directory)?;
+  new_session_with_shell(
+    connector,
+    name,
+    command,
+    working_directory,
+    attach_if_exists,
+    None,
+  )
+  .await
+}
+
+fn selected_command<C: Connector>(
+  connector: &C,
+  shell: Option<WindowsShell>,
+  command: Vec<String>,
+  cwd: &mut Option<String>,
+) -> Result<Vec<String>, CommandError> {
+  if shell.is_none() {
+    return Ok(command);
+  }
+  if !command.is_empty() {
+    return Err(CommandError::Shell(
+      "Choose either --shell or an explicit command.",
+    ));
+  }
+  WindowsShell::local_command(
+    shell,
+    cfg!(windows) && connector.is_local(),
+    connector.is_wsl(),
+    cwd,
+  )
+  .map_err(CommandError::Shell)
+}
+
+/// Create a session with an optional local Windows profile.
+///
+/// # Errors
+/// Returns an error for invalid profiles, directories, transport or protocol failures.
+pub async fn new_session_with_shell<C: Connector>(
+  connector: &C,
+  name: Option<String>,
+  command: Vec<String>,
+  working_directory: Option<String>,
+  attach_if_exists: bool,
+  shell: Option<WindowsShell>,
+) -> Result<SessionInfo, CommandError> {
+  let mut working_directory = target_working_directory(connector, working_directory)?;
+  let command = selected_command(connector, shell, command, &mut working_directory)?;
   let stream = connector.connect().await.map_err(connection_error)?;
   let response = SessionClient::new(stream, client_identity(connector))
     .create(CreateSessionRequest {
@@ -803,7 +859,7 @@ fn target_working_directory<C: Connector>(
   connector: &C,
   requested: Option<String>,
 ) -> Result<Option<String>, CommandError> {
-  if requested.is_some() || !connector.is_local() {
+  if requested.is_some() || !connector.is_local() || connector.is_wsl() {
     return Ok(requested);
   }
   let directory = std::env::current_dir().map_err(CommandError::CurrentDirectory)?;
@@ -921,6 +977,8 @@ fn connection_error(error: impl Error + Send + Sync + 'static) -> CommandError {
 
 #[derive(Debug, Error)]
 pub enum CommandError {
+  #[error("{0}")]
+  Shell(&'static str),
   #[error("this daemon does not report client presence; --unused requires ctmux protocol 1.3.23")]
   UnknownPresence,
   #[error("session '{0}' was not found")]

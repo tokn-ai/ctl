@@ -575,6 +575,16 @@ including when all viewers disconnect. Use a terminal ID to inspect a split.
 Desktop extensions can add local indicators while that pane is open.
 Treat reported titles and messages as untrusted program output.
 
+Watch [live program activity](docs/program-status.md#watch-live-activity) without
+opening a terminal viewer. A new subscription includes current reports, so it
+can discover an approval that was already pending.
+
+```sh
+ctmux events work --json
+ctmux events --terminal <terminal-id> --json
+ctl -H build ctmux events --topic status,layout --json
+```
+
 `ctmux state` never prints an editable command buffer. The protocol lets an
 input-owning GUI request it explicitly, but the initial desktop client
 deliberately leaves it redacted.

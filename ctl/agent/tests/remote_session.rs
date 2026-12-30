@@ -2,12 +2,13 @@
 
 use ctl_core::protocol::ProtocolVersion;
 use ctmux_client::{
-  AttachRequest, ClientIdentity, DEFAULT_PRESENTATION_WINDOW_BYTES, begin_attach, request,
-  resume_attach,
+  AttachRequest, ClientIdentity, DEFAULT_PRESENTATION_WINDOW_BYTES, begin_attach,
+  events::EventStream, request, resume_attach,
 };
 use ctmux_proto::{
-  ClientMessage, CommandSpec, PROTOCOL_VERSION, ServerMessage, SessionStatus, TerminalSize,
-  read_server_frame, write_frame, write_server_frame,
+  ClientMessage, CommandSpec, EventScope, EventTopic, PROTOCOL_VERSION, ServerMessage,
+  SessionStatus, SubscriptionEvent, TerminalPresence, TerminalSize, read_server_frame, write_frame,
+  write_server_frame,
 };
 use std::error::Error;
 use std::os::unix::fs::PermissionsExt;
@@ -93,10 +94,20 @@ async fn ssh_scoped_gateway_disconnect_does_not_end_the_remote_session() -> Test
   .await?;
   read_attached_output_until(&mut attachment, &attached, b"ready").await?;
 
+  // A second SSH channel can observe the session without becoming a viewer.
+  let mut events = watch_presence(&socket, &identity, &session).await?;
+  let presence = |connected, reconnecting| SubscriptionEvent::PresenceChanged {
+    terminal_id: session.terminal_id.clone(),
+    presence: TerminalPresence {
+      connected,
+      reconnecting,
+    },
+  };
+
   // This is the lifecycle of a broken SSH channel: its disposable `ctl-agent`
   // relay disappears, but the daemon-owned shell must remain alive.
   drop(attachment);
-  sleep(Duration::from_millis(50)).await;
+  assert_event(&mut events, presence(0, 1)).await?;
 
   let listed = request(
     open_gateway(&socket).await?,
@@ -119,6 +130,8 @@ async fn ssh_scoped_gateway_disconnect_does_not_end_the_remote_session() -> Test
   )
   .await?;
   assert!(resumed_attachment.input_lease.owned_by_client);
+  assert_event(&mut events, presence(1, 0)).await?;
+  drop(events);
   write_frame(
     &mut resumed,
     &ClientMessage::Input {
@@ -142,6 +155,51 @@ async fn ssh_scoped_gateway_disconnect_does_not_end_the_remote_session() -> Test
   timeout(TEST_TIMEOUT, daemon)
     .await
     .map_err(|_| "ctmuxd did not exit after its final session ended")???;
+  Ok(())
+}
+
+async fn watch_presence(
+  socket: &Path,
+  identity: &ClientIdentity,
+  session: &ctmux_proto::SessionInfo,
+) -> TestResult<EventStream<DuplexStream>> {
+  let mut events = EventStream::subscribe(
+    open_gateway(socket).await?,
+    identity,
+    EventScope::Session {
+      session: session.session_id.clone(),
+    },
+    vec![EventTopic::Presence],
+  )
+  .await?;
+  let connected = TerminalPresence {
+    connected: 1,
+    reconnecting: 0,
+  };
+  for expected in [
+    SubscriptionEvent::SnapshotBegin,
+    SubscriptionEvent::TerminalSnapshot {
+      session_id: session.session_id.clone(),
+      session_name: session.name.clone(),
+      terminal_id: session.terminal_id.clone(),
+      program_status: None,
+      presence: Some(connected),
+    },
+    SubscriptionEvent::SnapshotEnd,
+  ] {
+    assert_event(&mut events, expected).await?;
+  }
+  Ok(events)
+}
+
+async fn assert_event(
+  events: &mut EventStream<DuplexStream>,
+  expected: SubscriptionEvent,
+) -> TestResult {
+  let frame = timeout(TEST_TIMEOUT, events.next())
+    .await??
+    .ok_or("gateway closed before the expected event")?;
+  assert_eq!(frame.event.as_ref(), &expected);
   Ok(())
 }
 

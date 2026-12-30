@@ -46,6 +46,44 @@ The `program_status` field is `null` when the negotiated daemon contract
 predates status support. An empty `records` array means a supporting daemon
 has no current reports.
 
+## Watch live activity
+
+With ctmux protocol 1.5.31, use `events` to watch a job without opening a viewer.
+For example, start the demo above, then run the following in another shell.
+
+```sh
+ctmux events demo
+ctmux events demo --json
+ctmux events --terminal <terminal-id> --json
+ctl -H build ctmux events --topic status,layout,presence --json
+```
+
+Choose one command at a time. Press Ctrl+C to stop. The host-wide form
+includes sessions created after the command starts. A session name or ID
+selects all its current and future terminals, including hidden splits.
+Renaming the session keeps the subscription. Promoting a terminal takes it
+out of that session. Use `--terminal ID` to follow it through promotion
+and merging. The ID comes from `ctmux view SESSION`.
+
+Use `--json` for scripts. Each line is a complete event. A subscription
+starts with `snapshot_begin`, current entries and `snapshot_end`. For an
+approval monitor, inspect the records in each `terminal_snapshot` as well as
+later `program_status_changed` events. Track one entry per host, terminal ID
+and report ID. Remove cleared records on `program_status_removed`, and drop
+all records for a terminal on `terminal_removed`. Wait for `snapshot_end`
+before displaying a refreshed list. Treat existing completions as a baseline.
+
+The default `status` topic includes OSC 7501 reports. Every feed includes
+terminal membership. Select `--topic lifecycle` for membership alone,
+`layout` for view revisions, or `presence` for attachment counts. Combine
+topics with commas. Watching takes no leases, sends no terminal output
+and leaves `ctmux ls --unused` unchanged. Desktop worker reports stay local.
+
+A slow reader can receive `gap` and a new snapshot. A lost connection
+ends the command with an error. Starting it again reads current state.
+A snapshot cannot recover transitions that occurred during an interruption.
+See the [event contract](ctmux-protocol.md#event-subscriptions-in-1531).
+
 ## Reporting rules
 
 - Write `ESC ] 7501 ;`, a colon-separated list of `key=value` pairs and

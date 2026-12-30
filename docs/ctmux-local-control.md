@@ -69,6 +69,8 @@ After negotiating `1.1.4` or later, send `get_frame_statistics`. The
   With data contract 1.5.30 or newer, `received.history_zstd_request` counts
   opt-in requests. `sent.history_page` counts the actual bytes sent across
   raw, compact and Zstandard pages, including their headers.
+  With data contract 1.5.31, `received.subscribe_events` counts subscription
+  requests and `sent.event` includes snapshot frames and live changes.
 - `checkpoint_reasons` counts successfully sent checkpoints from
   `client_request`, `replay_gap`, and `geometry_change`. `initial_attach` counts
   checkpoints embedded in `attached` replies, including resumes that need one.

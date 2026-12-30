@@ -43,6 +43,7 @@ pub use hotreload::run_inherited;
 mod admission;
 use admission::{MutationKind, MutationPermit, RestartCoordinator, RestartCoordinatorError};
 
+mod events;
 mod history_delta;
 mod history_write;
 mod state_delivery;
@@ -1167,6 +1168,9 @@ async fn handle_session_request(
         protocol_version,
       )
       .await?;
+    }
+    ClientMessage::SubscribeEvents { scope, topics } => {
+      return events::serve(stream, &sessions, protocol_version, scope, topics).await;
     }
     ClientMessage::GetShellState { session } => {
       handle_shell_state_request(&mut stream, &sessions, session, protocol_version).await?;

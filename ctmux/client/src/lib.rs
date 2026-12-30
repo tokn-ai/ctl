@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod cache;
+pub mod events;
 pub mod history;
 pub mod history_cache;
 mod history_retention;
@@ -3318,6 +3319,10 @@ pub enum ClientError {
   Io(#[from] io::Error),
   #[error("daemon closed the connection before responding")]
   UnexpectedEof,
+  #[error("event subscriptions require ctmux 1.5.31, daemon negotiated {0}")]
+  UnsupportedEvents(ctl_core::protocol::ProtocolVersion),
+  #[error("invalid event stream data or sequence")]
+  InvalidEventStream,
   #[error(
     "server announced invalid attachment liveness settings: heartbeat {heartbeat_interval_ms}ms, timeout {attachment_liveness_timeout_ms}ms"
   )]

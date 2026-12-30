@@ -29,6 +29,14 @@ one split. `--json` includes the records and completion counter, or
 `"program_status": null` with an older daemon. Neither format includes
 editable or running command text. Report text is supplied by the program.
 
+With ctmux protocol 1.5.31, `ctmux events [SESSION] --json` streams one JSON object
+per line, starting with a snapshot. Omit the session for the entire host or
+use `--terminal ID` to follow a pane through moves. The default topic is
+`status`. Use `--topic lifecycle` for membership alone or add layout and
+attachment counts with `--topic status,layout,presence`. The subscription
+takes no leases and does not count as a viewer. See
+[watch live activity](../../docs/program-status.md#watch-live-activity).
+
 `ctmux --resume` opens the existing-session picker, or creates one shell when
 no sessions exist. `--socket PATH` and `--prefix Ctrl+a` still apply; resume
 cannot be combined with another subcommand. Over SSH, use

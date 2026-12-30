@@ -10212,6 +10212,7 @@ dependencies = [
  "ctl-ipc",
  "hickory-proto",
  "ipnet",
+ "libc",
  "openvpn-connect",
  "rand 0.10.4",
  "rcgen",

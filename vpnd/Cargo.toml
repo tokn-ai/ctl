@@ -11,7 +11,7 @@ publish = false
 [features]
 default = ["openvpn", "openconnect", "tailscale"]
 openvpn = ["dep:openvpn-connect", "dep:ctl-ipc"]
-openconnect = ["dep:anyconnect"]
+openconnect = ["dep:anyconnect", "dep:libc"]
 tailscale = ["dep:tailscale", "dep:rustls"]
 
 [dependencies]
@@ -35,6 +35,7 @@ zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 anyconnect = { version = "0.1.2", default-features = false, features = ["static"], optional = true }
+libc = { version = "0.2.191", optional = true }
 
 [lints]
 workspace = true

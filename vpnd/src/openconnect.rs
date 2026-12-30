@@ -1,6 +1,9 @@
 //! Run `OpenConnect` against a private datagram socket pair. No TUN interface,
 //! network scripts or changes to system routes are needed.
 
+#[cfg(any(target_vendor = "apple", test))]
+mod utun;
+
 use std::net::{IpAddr, Ipv4Addr};
 use std::os::unix::net::UnixDatagram as StdDatagram;
 
@@ -202,14 +205,21 @@ impl Drop for Cancel {
 }
 
 async fn relay(local: UnixDatagram, mut pipe: WakingPipe) -> Result<()> {
-  let mut packet = vec![0; 65_535];
+  let mut buffer = vec![0; 65_535 + 4];
   loop {
     tokio::select! {
-      size = local.recv(&mut packet) => {
-        pipe.tx.try_send(&packet[..size?]);
+      size = local.recv(&mut buffer) => {
+        let packet = &buffer[..size?];
+        #[cfg(target_vendor = "apple")]
+        let Some(packet) = utun::decode(packet) else { continue };
+        pipe.tx.try_send(packet);
       }
       outgoing = pipe.rx.recv_async() => {
-        local.send(&outgoing.context("OpenConnect network stack stopped")?).await?;
+        let outgoing = outgoing.context("OpenConnect network stack stopped")?;
+        let packet = outgoing.as_ref();
+        #[cfg(target_vendor = "apple")]
+        let Some(packet) = utun::encode(packet, &mut buffer) else { continue };
+        local.send(packet).await?;
       }
     }
   }

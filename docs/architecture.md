@@ -114,7 +114,10 @@ Task routing appends the fixed `--service task` arguments on either platform.
 An ordinary attaching client requests input only when no other attachment owns
 it. It does not resize an existing PTY. A client must explicitly request the
 layout lease before its terminal size is applied, so a small secondary client
-cannot disturb an established desktop layout.
+cannot disturb an established desktop layout. A separate
+[one-shot input request](ctmux-protocol.md#pane-input-in-1534) targets an
+exact terminal ID. It can write while a viewer owns input, leaves ownership
+unchanged and supports an atomic check for an unheld input lease.
 
 ## Desktop client boundary
 

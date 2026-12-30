@@ -1172,6 +1172,22 @@ async fn handle_session_request(
     ClientMessage::SubscribeEvents { scope, topics } => {
       return events::serve(stream, &sessions, protocol_version, scope, topics).await;
     }
+    ClientMessage::SendPane {
+      terminal_id,
+      data,
+      if_idle,
+    } => {
+      handle_pane_send(
+        &mut stream,
+        sessions,
+        &restart,
+        terminal_id,
+        data,
+        if_idle,
+        protocol_version,
+      )
+      .await?;
+    }
     ClientMessage::CapturePane {
       session,
       lines,
@@ -1306,6 +1322,51 @@ async fn handle_rename_session_request(
     }
     Some(Err(error)) => send_session_manager_error(stream, &error).await?,
     None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
+  }
+  Ok(())
+}
+
+async fn handle_pane_send(
+  stream: &mut Stream,
+  sessions: SessionManager,
+  restart: &RestartCoordinator,
+  terminal_id: String,
+  data: ctmux_proto::PaneInput,
+  if_idle: bool,
+  version: ctl_core::protocol::ProtocolVersion,
+) -> Result<(), ConnectionError> {
+  if !ctmux_proto::supports_pane_send(version) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "pane input requires contract 1.5.34",
+    )
+    .await?;
+  } else if !data.is_valid() {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      &format!(
+        "pane input must contain 1 to {} UTF-8 bytes",
+        ctmux_proto::MAX_PANE_INPUT_BYTES
+      ),
+    )
+    .await?;
+  } else {
+    match restart
+      .run_blocking_while_accepting(MutationKind::Other, move || {
+        sessions.send_pane(&terminal_id, data.0.as_bytes(), if_idle)?;
+        Ok(ctmux_proto::PaneSent {
+          terminal_id,
+          bytes_written: data.0.len(),
+        })
+      })
+      .await?
+    {
+      Some(Ok(receipt)) => write_data_frame(stream, &ServerMessage::PaneSent { receipt }).await?,
+      Some(Err(error)) => send_session_manager_error(stream, &error).await?,
+      None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
+    }
   }
   Ok(())
 }
@@ -3709,12 +3770,14 @@ fn session_manager_error_code(error: &SessionManagerError) -> ErrorCode {
     SessionManagerError::InvalidView(_) => ErrorCode::InvalidRequest,
     SessionManagerError::InvalidName { .. } => ErrorCode::InvalidSessionName,
     SessionManagerError::AlreadyExists { .. } => ErrorCode::SessionAlreadyExists,
-    SessionManagerError::NotFound { .. } | SessionManagerError::PaneUndoUnavailable => {
-      ErrorCode::SessionNotFound
-    }
+    SessionManagerError::InputLeaseHeld => ErrorCode::InputLeaseHeld,
+    SessionManagerError::NotFound { .. }
+    | SessionManagerError::PaneUnavailable
+    | SessionManagerError::PaneUndoUnavailable => ErrorCode::SessionNotFound,
     #[cfg(unix)]
     SessionManagerError::ShellReporter(_) => ErrorCode::Internal,
     SessionManagerError::Pty(_)
+    | SessionManagerError::PaneWrite(_)
     | SessionManagerError::Spawn(_)
     | SessionManagerError::ReaderThread(_)
     | SessionManagerError::WaiterThread(_) => ErrorCode::Internal,

@@ -79,6 +79,12 @@ demand. For example, run `ctmux capture-pane "$terminal_id" --lines 20`
 when a program reports `blocked`. The screen may have changed since the
 report. Captured text can include secrets and untrusted instructions.
 
+`ctl pane watch "$terminal_id" --json` and `ctl pane capture "$terminal_id"`
+also address the terminal directly. With ctmux 1.5.34, [`ctl pane send`](../ctmux/cli/README.md#send-pane-input)
+can supply explicit input. A report alone never authorizes a response.
+`--if-idle` checks the input lease only. A prompt may have changed or
+disappeared before the write.
+
 The default `status` topic includes OSC 7501 reports. Every feed includes
 terminal membership. Select `--topic lifecycle` for membership alone,
 `layout` for view revisions, or `presence` for attachment counts. Combine

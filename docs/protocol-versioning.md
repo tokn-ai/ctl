@@ -1290,3 +1290,19 @@ Capture requires the new contract. All earlier published contracts remain
 negotiable with their existing behavior. `ctmux_control` remains at `1.1.4`
 (build 4). Its statistics maps can include `capture_pane` and `pane_captured`.
 Other named protocols and the product version (`0.2.0`) are unchanged.
+
+## One-shot pane input
+
+`ctmux` advances from `1.5.33` (build 33) to `1.5.34` (build 34).
+[Pane input](ctmux-protocol.md#pane-input-in-1534) adds `send_pane`
+with an exact terminal ID, bounded UTF-8 input and an optional `if_idle`
+guard. The daemon replies with `pane_sent` carrying the terminal ID and
+byte count. The new `input_lease_held` error reports a rejected guarded
+write. Attached input still requires ownership.
+
+Clients send the new request only under 1.5.34. Earlier contracts remain
+negotiable with their existing behavior. The grouped CLI commands reuse
+existing operations for listing, watching, capture, session and layout
+changes. `ctmux_control` stays at `1.1.4` (build 4) and its statistics maps
+can include `send_pane` and `pane_sent`. Other named protocols and product
+version `0.2.0` are unchanged.

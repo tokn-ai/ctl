@@ -24,6 +24,7 @@ ctl-core = { workspace = true, features = ["build-timestamp"] }
 
 [dependencies]
 ctl-core = { workspace = true, features = ["bundles"] }
+serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 ctmux-client.workspace = true

@@ -236,6 +236,8 @@ async fn run_selected(
     Command::Components { .. } => {
       unreachable!("component store commands run before target resolution")
     }
+    Command::Pane(pane) => ctmux_cli::run(pane.into(), connector).await?,
+    Command::Session(session) => ctmux_cli::run(session.into(), connector).await?,
     Command::Ctmux { command } => {
       ctmux_cli::run(command, connector).await?;
     }

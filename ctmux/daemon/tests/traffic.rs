@@ -4,9 +4,9 @@ mod support;
 
 use ctmux_ipc::{FrameCount, FrameStatistics, request_frame_statistics};
 use ctmux_proto::{
-  ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, FrameReader, HistoryCompression,
-  MAX_FRAME_SIZE, PROTOCOL_VERSION, ServerMessage, TerminalHistoryManifest, TerminalSize,
-  protocol_offer, write_frame,
+  ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, ErrorCode, FrameReader,
+  HistoryCompression, MAX_FRAME_SIZE, PROTOCOL_VERSION, PaneInput, ServerMessage,
+  TerminalHistoryManifest, TerminalSize, protocol_offer, write_frame,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -236,6 +236,11 @@ async fn run_mock_prompt(wire: &mut Wire, stream: &mut UnixStream, prompt: &str)
       },
     )
     .await?;
+  read_mock_response(wire, stream).await?;
+  Ok(())
+}
+
+async fn read_mock_response(wire: &mut Wire, stream: &mut UnixStream) -> TestResult<Vec<u8>> {
   let mut rendered = Vec::new();
   while !rendered.ends_with(REQUEST_COMPLETE) {
     if let ServerMessage::Output {
@@ -246,7 +251,7 @@ async fn run_mock_prompt(wire: &mut Wire, stream: &mut UnixStream, prompt: &str)
       wire.acknowledge(stream, sequence_end).await?;
     }
   }
-  Ok(())
+  Ok(rendered)
 }
 
 fn assert_cli_statistics(
@@ -398,21 +403,87 @@ async fn capture_is_one_bounded_reply_and_does_not_disturb_the_input_owner() -> 
 }
 
 #[tokio::test]
-async fn capture_requires_negotiation_and_valid_row_limits_before_lookup() -> TestResult {
-  use ctmux_proto::{CONTRACT_V1_5_32, ErrorCode, MAX_CAPTURE_LINES};
+async fn one_shot_input_respects_the_optional_guard_and_preserves_the_owner() -> TestResult {
   let daemon = Daemon::start().await?;
   let mut wire = Wire::default();
-  for (version, lines) in [
-    (CONTRACT_V1_5_32, None),
-    (PROTOCOL_VERSION, Some(0)),
-    (PROTOCOL_VERSION, Some(MAX_CAPTURE_LINES + 1)),
+  let (session_id, mut owner, _) = attach_mock(&daemon, &mut wire, MOCK_COMMAND).await?;
+  let mut list = wire.connect(&daemon.socket).await?;
+  wire.send(&mut list, ClientMessage::ListSessions).await?;
+  let ServerMessage::SessionList { sessions } = wire.receive(&mut list).await? else {
+    return Err("expected one session".into());
+  };
+  let id = &sessions[0].terminal_id;
+  let request = |if_idle| ClientMessage::SendPane {
+    terminal_id: id.clone(),
+    data: PaneInput(format!("{TERMINAL_TEXT}\r")),
+    if_idle,
+  };
+
+  let mut guarded = wire.connect(&daemon.socket).await?;
+  wire.send(&mut guarded, request(true)).await?;
+  assert!(matches!(
+    wire.receive(&mut guarded).await?,
+    ServerMessage::Error {
+      code: ErrorCode::InputLeaseHeld,
+      ..
+    }
+  ));
+
+  let mut sender = wire.connect(&daemon.socket).await?;
+  wire.send(&mut sender, request(false)).await?;
+  let ServerMessage::PaneSent { receipt } = wire.receive(&mut sender).await? else {
+    return Err("expected a write receipt".into());
+  };
+  assert_eq!(&receipt.terminal_id, id);
+  assert_eq!(receipt.bytes_written, TERMINAL_TEXT.len() + 1);
+  assert_eq!(timeout(TEST_TIMEOUT, sender.read(&mut [0])).await??, 0);
+  let response = read_mock_response(&mut wire, &mut owner).await?;
+  assert!(std::str::from_utf8(&response)?.contains(&format!("mock response 10: {TERMINAL_TEXT}")));
+  run_mock_prompt(&mut wire, &mut owner, NEXT_PROMPT).await?;
+  wire.detach(&mut owner).await?;
+
+  let stats = request_frame_statistics(&daemon.socket).await?;
+  assert_eq!(stats.received, wire.received);
+  assert_eq!(stats.sent, wire.sent);
+  assert_eq!(stats.received["send_pane"].frames, 2);
+  assert_eq!(stats.sent["pane_sent"].frames, 1);
+  assert!(stats.sent["pane_sent"].bytes < 256);
+  assert_eq!(stats.sent["attached"].frames, 1);
+  assert!(!stats.sent.contains_key("history_page"));
+  assert!(!stats.sent.contains_key("checkpoint"));
+  assert_cli_statistics(&daemon.socket, stats, &[TERMINAL_TEXT, &session_id, id])?;
+  kill_mock(&daemon, &mut wire, session_id).await
+}
+
+#[tokio::test]
+async fn capture_and_send_require_negotiation_and_valid_sizes_before_lookup() -> TestResult {
+  use ctmux_proto::{CONTRACT_V1_5_32, CONTRACT_V1_5_33, MAX_CAPTURE_LINES, MAX_PANE_INPUT_BYTES};
+  let daemon = Daemon::start().await?;
+  let mut wire = Wire::default();
+  let capture = |lines| ClientMessage::CapturePane {
+    session: "missing".into(),
+    lines,
+    join_wrapped: false,
+  };
+  let send = |text| ClientMessage::SendPane {
+    terminal_id: "missing".into(),
+    data: PaneInput(text),
+    if_idle: false,
+  };
+  for (version, request) in [
+    (CONTRACT_V1_5_32, capture(None)),
+    (PROTOCOL_VERSION, capture(Some(0))),
+    (PROTOCOL_VERSION, capture(Some(MAX_CAPTURE_LINES + 1))),
+    (CONTRACT_V1_5_33, send("a".into())),
+    (PROTOCOL_VERSION, send(String::new())),
+    (PROTOCOL_VERSION, send("b".repeat(MAX_PANE_INPUT_BYTES + 1))),
   ] {
     let mut stream = UnixStream::connect(&daemon.socket).await?;
     wire
       .send(
         &mut stream,
         ClientMessage::Handshake {
-          client_name: "capture-test".into(),
+          client_name: "pane-test".into(),
           client_version: "test".into(),
           protocol: ctl_core::protocol::ProtocolOffer::new(version.build, version, &[version]),
         },
@@ -420,16 +491,7 @@ async fn capture_requires_negotiation_and_valid_row_limits_before_lookup() -> Te
       .await?;
     assert!(matches!(wire.receive(&mut stream).await?,
       ServerMessage::HandshakeAccepted {protocol_version, ..} if protocol_version == version));
-    wire
-      .send(
-        &mut stream,
-        ClientMessage::CapturePane {
-          session: "missing".into(),
-          lines,
-          join_wrapped: false,
-        },
-      )
-      .await?;
+    wire.send(&mut stream, request).await?;
     assert!(matches!(
       wire.receive(&mut stream).await?,
       ServerMessage::Error {

@@ -1156,7 +1156,19 @@ pub async fn request<S>(
 where
   S: AsyncRead + AsyncWrite + Unpin,
 {
-  handshake(&mut stream, identity).await?;
+  // A one-shot write may contain sensitive input. Check compatibility here
+  // so raw request callers have the same protection as the typed client.
+  if matches!(&message, ClientMessage::SendPane { data, .. } if !data.is_valid()) {
+    return Err(ClientError::InvalidPaneInput);
+  }
+  let negotiated = handshake(&mut stream, identity).await?;
+  if matches!(message, ClientMessage::SendPane { .. })
+    && !ctmux_proto::supports_pane_send(negotiated.protocol_version)
+  {
+    return Err(ClientError::UnsupportedPaneSend(
+      negotiated.protocol_version,
+    ));
+  }
   write_frame(&mut stream, &message).await?;
   read_response(&mut stream).await
 }
@@ -3321,6 +3333,15 @@ pub enum ClientError {
   UnexpectedEof,
   #[error("pane edits require ctmux 1.5.32, daemon negotiated {0}")]
   UnsupportedPaneEdit(ctl_core::protocol::ProtocolVersion),
+  #[error("pane input requires ctmux 1.5.34, daemon negotiated {0}")]
+  UnsupportedPaneSend(ctl_core::protocol::ProtocolVersion),
+  #[error(
+    "pane input must contain 1 to {} UTF-8 bytes",
+    ctmux_proto::MAX_PANE_INPUT_BYTES
+  )]
+  InvalidPaneInput,
+  #[error("pane input acknowledgement did not match the request")]
+  InvalidPaneReceipt,
   #[error("pane capture requires ctmux 1.5.33, daemon negotiated {0}")]
   UnsupportedPaneCapture(ctl_core::protocol::ProtocolVersion),
   #[error(

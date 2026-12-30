@@ -442,3 +442,87 @@ async fn capture_negotiates_before_sending_and_rejects_unsafe_text() {
     }
   }
 }
+
+#[tokio::test]
+async fn invalid_pane_input_is_rejected_before_handshake() {
+  let (client, mut peer) = tokio::io::duplex(4096);
+  let result = ctmux_client::request(
+    client,
+    &identity(),
+    ClientMessage::SendPane {
+      terminal_id: "target".into(),
+      data: ctmux_proto::PaneInput(String::new()),
+      if_idle: false,
+    },
+  )
+  .await;
+  assert!(matches!(result, Err(ClientError::InvalidPaneInput)));
+  assert_eq!(
+    read_frame::<_, ClientMessage>(&mut peer).await.unwrap(),
+    None
+  );
+}
+
+#[tokio::test]
+async fn send_checks_the_contract_before_disclosing_input_and_validates_receipts() {
+  use ctmux_proto::{CONTRACT_V1_5_33, PaneInput, PaneSent};
+  let send = |stream| {
+    ViewClient::new(stream, identity()).send_pane(
+      TerminalId("target".into()),
+      PaneInput("privateλ\r".into()),
+      true,
+    )
+  };
+  let (client, mut peer) = tokio::io::duplex(4096);
+  let (result, ()) = tokio::join!(send(client), async {
+    accept_version(&mut peer, CONTRACT_V1_5_33).await;
+    assert_eq!(
+      read_frame::<_, ClientMessage>(&mut peer).await.unwrap(),
+      None
+    );
+  });
+  assert!(matches!(
+    result,
+    Err(ClientError::UnsupportedPaneSend(CONTRACT_V1_5_33))
+  ));
+
+  for (id, bytes) in [("target", 10), ("other", 10), ("target", 9), ("lost", 0)] {
+    let (client, mut peer) = tokio::io::duplex(4096);
+    let (result, ()) = tokio::join!(send(client), async {
+      accept(&mut peer).await;
+      assert_eq!(
+        read_frame::<_, ClientMessage>(&mut peer).await.unwrap(),
+        Some(ClientMessage::SendPane {
+          terminal_id: "target".into(),
+          data: PaneInput("privateλ\r".into()),
+          if_idle: true
+        })
+      );
+      if id == "lost" {
+        peer.shutdown().await.unwrap();
+      } else {
+        write_frame(
+          &mut peer,
+          &ServerMessage::PaneSent {
+            receipt: PaneSent {
+              terminal_id: id.into(),
+              bytes_written: bytes,
+            },
+          },
+        )
+        .await
+        .unwrap();
+      }
+      // Never replay input, even if the reply was lost.
+      assert_eq!(
+        read_frame::<_, ClientMessage>(&mut peer).await.unwrap(),
+        None
+      );
+    });
+    match (id, bytes) {
+      ("target", 10) => assert_eq!(result.unwrap().bytes_written, 10),
+      ("lost", _) => assert!(matches!(result, Err(ClientError::UnexpectedEof))),
+      _ => assert!(matches!(result, Err(ClientError::InvalidPaneReceipt))),
+    }
+  }
+}

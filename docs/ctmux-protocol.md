@@ -1,4 +1,4 @@
-# ctmux published protocol 1.5.33
+# ctmux published protocol 1.5.34
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -259,6 +259,7 @@ Each of the following view and terminal requests uses a fresh connection.
 | Request | Effect |
 | --- | --- |
 | `get_view { session }` | Return the root's complete `view_snapshot` |
+| `send_pane { terminal_id, data, if_idle? }` | Write to a live terminal by exact ID with [1.5.34](#pane-input-in-1534) |
 | `capture_pane { session, lines?, join_wrapped? }` | Read one terminal's rendered text with [1.5.33](#pane-capture-in-1533) |
 | `rename_session { session, name }` | Rename the root in place; requires negotiated 1.1.20 |
 | `split_terminal { terminal_id, axis, command, working_directory, terminal_size }` | Create a terminal beside the target in the same view |
@@ -316,6 +317,43 @@ format names. Published `1.0.13` is the first contract. Handshakes negotiate the
 highest explicit shared contract, with advertisements retained separately from
 the selection. See [versioning policy](protocol-versioning.md). Unpublished older
 daemons need replacement; this does not migrate their running sessions.
+
+### Pane input in 1.5.34
+
+After negotiating `1.5.34` (build 34), a client can send one `send_pane`
+on a fresh connection. The daemon returns `pane_sent` or an error and closes
+that connection. The client checks the selected contract before sending any
+input. It never falls back to attaching, taking a lease or retrying a write.
+
+```json
+{"type":"send_pane","terminal_id":"term-1","data":"cargo test\r","if_idle":true}
+```
+
+```json
+{"type":"pane_sent","receipt":{"terminal_id":"term-1","bytes_written":11}}
+```
+
+- `terminal_id` must match a live terminal on this daemon. Session names and
+  root IDs never resolve to a pane here. Floating and detached terminals
+  remain writable. An absent, closed or terminating target returns
+  `session_not_found`.
+- `data` is a JSON string containing 1–65,536 UTF-8 bytes after decoding.
+  Control bytes, including carriage return, must be explicit. Unsupported
+  versions and out-of-range input return `invalid_request` before lookup.
+- `if_idle` defaults to false. A one-shot write uses the same per-terminal
+  writer as attached input. It neither claims nor releases a lease. When
+  `if_idle` is true, the daemon checks input ownership under the lock held
+  through the write. Any owner, including one in reconnect grace, causes
+  `input_lease_held`. Read-only viewers alone do not block it. This check
+  says nothing about the program's state or a pending prompt.
+- The receipt confirms the entire PTY write and flush. A write error or lost
+  reply may mean partial or complete delivery. Clients check both the ID and
+  the UTF-8 byte count and must avoid automatic replay. A receipt contains
+  no input text. The PTY itself may echo input into output and history.
+
+The attached `input` message still requires the attachment's input lease.
+A send creates no attachment, checkpoint, history transfer or program-status
+report. Any resulting PTY output follows the usual output path.
 
 ### Pane capture in 1.5.33
 

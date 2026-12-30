@@ -77,6 +77,9 @@ After negotiating `1.1.4` or later, send `get_frame_statistics`. The
   With 1.5.33 or newer, `received.capture_pane` and `sent.pane_captured` count
   requests and successful replies. Only frame counts and byte totals appear
   in statistics. A capture generates no attachment or history page.
+  With 1.5.34 or newer, `received.send_pane` counts explicit input requests
+  and `sent.pane_sent` counts successful write receipts. These counters
+  omit terminal IDs and input. A refused write contributes to `sent.error`.
 - `checkpoint_reasons` counts successfully sent checkpoints from
   `client_request`, `replay_gap`, and `geometry_change`. `initial_attach` counts
   checkpoints embedded in `attached` replies, including resumes that need one.

@@ -66,8 +66,9 @@ Cargo package names and installed command names are intentionally separate:
 | `ctream-wayland-input` | `ctream-wayland-input`, `ctream-wayland-window` (Linux) |
 
 For example, `cargo build -p ctl-cli -p ctmux-cli` builds `ctl` and `ctmux`.
-The terminal subcommand is `ctl ctmux`; task-daemon maintenance remains
-`ctl taskd restart`. Library crates use names such as `ctl-client`, `ctl-ipc`,
+Use `ctl session` and `ctl pane` for terminal operations. `ctl ctmux` exposes
+the full ctmux command set. Use `ctl taskd restart` for task-daemon maintenance.
+Library crates use names such as `ctl-client`, `ctl-ipc`,
 `ctl-task-client`, and `ctmux-client`.
 
 This is a clean break from the development names. No old-name aliases or data
@@ -510,6 +511,27 @@ The standalone `ctmux new` now attaches by default; existing scripts should add
 Without `--name`, `ctmuxd` assigns a short name such as `session-1`, increasing
 monotonically for that daemon lifetime. Explicit names remain available for
 scripts and stable workflows.
+
+For scripts, `ctl session create` always starts detached. Use `ctl pane list`
+to find a terminal ID, then reuse it as the pane moves. Keep the same host
+selection on every command. Omit `-H build` for local work.
+
+```sh
+ctl -H build session create work --cwd /srv/app
+ctl -H build pane list work --json
+# Use terminal_id from the list as $id.
+ctl -H build pane capture "$id" --lines 50
+ctl -H build pane send "$id" 'cargo test' --enter --if-idle
+ctl -H build pane watch "$id" --json
+```
+
+[Sending pane input](ctmux/cli/README.md#send-pane-input) requires ctmux
+1.5.34. Text is literal. `--enter` appends a carriage return. An explicit
+send can write alongside a viewer without taking their input lease.
+`--if-idle` refuses while the lease is held, including during reconnect.
+A running program may still be busy even when nobody holds the lease.
+See [session and pane commands](ctl/cli/README.md#sessions-and-panes)
+for placement, undo and compatibility with `ctl ctmux`.
 
 List and attach to sessions:
 

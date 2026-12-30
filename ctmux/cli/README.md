@@ -51,12 +51,24 @@ Mouse selection keeps its position by default; press `y`, Enter, Alt+W, or
 Ctrl+W to copy. Configure copying on release and what follows a copy in
 `~/.tokn/ctl/ctmux/config.json`; see [selection settings](../../apps/tui/README.md#selection-settings).
 
+## Find a pane
+
+`ctmux list-panes [SESSION]` and `ctl pane list [SESSION]` list terminal
+IDs and connected and reconnecting attachment counts. Omit the session for
+every session on the selected host. With `--json` each row includes
+`session_id`, `session_name`, `terminal_id`, `presence`, `view_id` and
+`revision`. Use the last two fields to guard layout edits.
+
+The list reads one snapshot from the 1.5.31 event feed, including floating
+and detached terminals. To keep following an ID, run `ctl pane watch ID`
+or `ctmux events --terminal ID`. Use `ctmux view SESSION` for geometry.
+
 ## Capture pane text
 
 With ctmux protocol 1.5.33, read a live terminal without opening a viewer,
 resizing the pane or taking control of input. Use a session name or ID for
 its first terminal in layout order. To follow a particular split across
-moves, take its terminal ID from `ctmux view SESSION` or `ctmux events`.
+moves, take its terminal ID from `ctmux list-panes` or `ctmux events`.
 Floating and detached terminals remain readable by ID. A pane pending undo
 becomes readable again when restored.
 
@@ -81,6 +93,38 @@ ctl -H build ctmux capture-pane "$tests_id" --lines 100 --json
 Use `events` to decide when to capture. A capture reads the screen at request
 time, which may have changed since the event. Output can contain echoed
 commands, secrets or misleading instructions. Treat it as untrusted data.
+
+## Send pane input
+
+With ctmux protocol 1.5.34, `ctmux send-pane` (alias `send`) and
+`ctl pane send` write to an exact live terminal ID. A session name or
+session ID cannot select a destination for input. Use the same host that
+returned the ID. A floating or detached pane can receive input. A closed
+pane must be restored first.
+
+```sh
+ctmux send-pane "$id" 'cargo test' --enter --if-idle
+ctmux send "$id" --key Ctrl+C
+printf '%s' 'hello' | ctl -H build pane send "$remote_id" --stdin --enter --json
+```
+
+- Choose literal text, `--stdin` or `--key`. Use `--` before text starting
+  with a dash. No shell expansion or backslash processing occurs in the
+  client. The program receiving input may interpret it as a command.
+- `--stdin` reads UTF-8 through EOF and preserves line breaks, which can
+  submit commands. It keeps the input out of command arguments. The
+  terminal may still echo and record it. Use `--enter` alone or with text
+  or stdin to append one carriage return. The total must be 1–65,536 bytes.
+- `--key` accepts Enter, Tab, Escape, Backspace, Space and Ctrl+A through
+  Ctrl+Z, case-insensitively. It sends the corresponding control byte or space.
+- Sending leaves the input lease unchanged. By default it can write while
+  someone else is typing. `--if-idle` refuses when any viewer holds the
+  input lease, including during reconnect grace. It cannot detect a busy
+  command, a partial line or a password prompt.
+- Success is silent. `--json` prints `terminal_id` and `bytes_written`.
+  This confirms the PTY write only. The foreground program may still be
+  reading input. If the connection fails, inspect the pane before retrying.
+  The client never resends the write automatically.
 
 ## Arrange running panes
 

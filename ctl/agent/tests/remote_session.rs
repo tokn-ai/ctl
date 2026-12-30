@@ -109,18 +109,7 @@ async fn ssh_scoped_gateway_disconnect_does_not_end_the_remote_session() -> Test
   drop(attachment);
   assert_event(&mut events, presence(0, 1)).await?;
 
-  let listed = request(
-    open_gateway(&socket).await?,
-    &identity,
-    ClientMessage::ListSessions,
-  )
-  .await?;
-  let ServerMessage::SessionList { sessions } = listed else {
-    return Err(format!("expected session_list, received {listed:?}").into());
-  };
-  assert_eq!(sessions.len(), 1);
-  assert_eq!(sessions[0].session_id, session.session_id);
-  assert_eq!(sessions[0].status, SessionStatus::Running);
+  assert_session_still_readable(&socket, &identity, &session).await?;
 
   let (mut resumed, resumed_attachment) = resume_attach(
     open_gateway(&socket).await?,
@@ -155,6 +144,34 @@ async fn ssh_scoped_gateway_disconnect_does_not_end_the_remote_session() -> Test
   timeout(TEST_TIMEOUT, daemon)
     .await
     .map_err(|_| "ctmuxd did not exit after its final session ended")???;
+  Ok(())
+}
+
+async fn assert_session_still_readable(
+  socket: &Path,
+  identity: &ClientIdentity,
+  session: &ctmux_proto::SessionInfo,
+) -> TestResult {
+  // Reading the live grid on another channel must leave the suspended
+  // attachment's leases and reconnecting presence intact.
+  let capture = ctmux_client::view::ViewClient::new(open_gateway(socket).await?, identity.clone())
+    .capture_pane(&session.terminal_id, None, false)
+    .await?;
+  assert_eq!(capture.text, "ready");
+  assert_eq!(capture.terminal_id, session.terminal_id);
+
+  let listed = request(
+    open_gateway(socket).await?,
+    identity,
+    ClientMessage::ListSessions,
+  )
+  .await?;
+  let ServerMessage::SessionList { sessions } = listed else {
+    return Err(format!("expected session_list, received {listed:?}").into());
+  };
+  assert_eq!(sessions.len(), 1);
+  assert_eq!(sessions[0].session_id, session.session_id);
+  assert_eq!(sessions[0].status, SessionStatus::Running);
   Ok(())
 }
 

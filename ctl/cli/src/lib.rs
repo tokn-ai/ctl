@@ -557,6 +557,31 @@ mod tests {
   }
 
   #[test]
+  fn ctmux_capture_preserves_the_selected_host() {
+    let arguments = Arguments::try_parse_from([
+      "ctl",
+      "-H",
+      "build",
+      "ctmux",
+      "capture-pane",
+      "-t",
+      "terminal-id",
+      "-n",
+      "20",
+      "-J",
+      "--json",
+    ])
+    .unwrap();
+    assert_eq!(arguments.host.as_deref(), Some("build"));
+    assert!(matches!(
+      arguments.command,
+      Command::Ctmux {
+        command: CtmuxCommand::CapturePane(_)
+      }
+    ));
+  }
+
+  #[test]
   fn ctmux_rename_preserves_the_explicit_host_and_target() {
     let arguments = Arguments::try_parse_from([
       "ctl",

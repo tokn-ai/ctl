@@ -79,6 +79,7 @@ frame_types! {
     Detach => "detach",
     SetDeliveryMode { .. } => "set_delivery_mode",
     SubscribeEvents { .. } => "subscribe_events",
+    CapturePane { .. } => "capture_pane",
   }
 }
 
@@ -113,5 +114,6 @@ frame_types! {
     ScreenDelta { .. } => "screen_delta",
     PaneEdited { .. } => "pane_edited",
     Event { .. } => "event",
+    PaneCaptured { .. } => "pane_captured",
   }
 }

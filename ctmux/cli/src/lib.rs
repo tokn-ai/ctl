@@ -7,9 +7,9 @@ use clap::{Subcommand, ValueEnum};
 use ctl_core::windows_shell::WindowsShell;
 
 pub use commands::{
-  CommandError, ConnectFuture, Connector, Events, LocalConnector, PaneCommand, attach_session,
-  new_session, new_session_with_shell, resolve_session, run, run_tui, run_tui_with_startup,
-  run_tui_with_startup_and_settings,
+  CapturePane, CommandError, ConnectFuture, Connector, Events, LocalConnector, PaneCommand,
+  attach_session, new_session, new_session_with_shell, resolve_session, run, run_tui,
+  run_tui_with_startup, run_tui_with_startup_and_settings,
 };
 pub use ctmux_tui::{Settings, StartupMode};
 
@@ -118,6 +118,10 @@ pub enum Command {
 
   /// Watch terminal activity without attaching. Defaults to all sessions on this host.
   Events(Events),
+
+  /// Print the rendered text of a live terminal without attaching.
+  #[command(visible_alias = "capture")]
+  CapturePane(CapturePane),
 
   /// Show shell metadata and program status for a session or terminal.
   State {

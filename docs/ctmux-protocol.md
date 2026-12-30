@@ -1,4 +1,4 @@
-# ctmux published protocol 1.5.32
+# ctmux published protocol 1.5.33
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -230,7 +230,7 @@ when terminals move or the first terminal exits.
 Contract 1.1.20 adds explicit root renaming; it preserves those identities and
 the creation time while changing the authoritative name.
 
-`attach_session`, `resume_attachment`, and `get_shell_state` accept a root name,
+`attach_session`, `resume_attachment`, `get_shell_state` and `capture_pane` accept a root name,
 root ID, or terminal ID. A root selector opens the first terminal in layout order.
 Clients must pin subsequent reconnects to the returned `terminal_id`, because
 layout order and ownership may change. Output and input ownership remain scoped to that
@@ -254,11 +254,12 @@ Desktop and TUI clients can render the same coordinates without pixel-dependent
 layout calculations. Geometry stream events continue to describe each PTY's own
 allocated size, while `get_view` supplies the complete canvas geometry.
 
-One-shot topology requests are:
+Each of the following view and terminal requests uses a fresh connection.
 
 | Request | Effect |
 | --- | --- |
 | `get_view { session }` | Return the root's complete `view_snapshot` |
+| `capture_pane { session, lines?, join_wrapped? }` | Read one terminal's rendered text with [1.5.33](#pane-capture-in-1533) |
 | `rename_session { session, name }` | Rename the root in place; requires negotiated 1.1.20 |
 | `split_terminal { terminal_id, axis, command, working_directory, terminal_size }` | Create a terminal beside the target in the same view |
 | `update_view { session, expected_revision, layout }` | Replace arrangement with exactly the same terminal membership; reject stale revisions |
@@ -315,6 +316,54 @@ format names. Published `1.0.13` is the first contract. Handshakes negotiate the
 highest explicit shared contract, with advertisements retained separately from
 the selection. See [versioning policy](protocol-versioning.md). Unpublished older
 daemons need replacement; this does not migrate their running sessions.
+
+### Pane capture in 1.5.33
+
+After negotiating `1.5.33` (build 33), send `capture_pane` on a fresh
+connection. The daemon sends one `pane_captured` reply or an error and closes
+the connection. The request opens no viewer, takes no input or layout lease
+and makes no changes to the PTY. Earlier contracts remain available. A
+client negotiating an earlier contract should report capture as unavailable.
+
+```json
+{"type":"capture_pane","session":"term-1","lines":2,"join_wrapped":true}
+```
+
+```json
+{"type":"pane_captured","capture":{"session_id":"s-1","view_id":"v-1","terminal_id":"term-1","next_sequence":62000,"terminal_size":{"columns":80,"rows":24,"pixel_width":0,"pixel_height":0},"buffer":"primary","row_count":2,"truncated":true,"text":"tests passed\n$"}}
+```
+
+- A session name or ID selects the first terminal in layout order. Use a
+  terminal ID to follow a split, floating or detached pane across moves.
+  Terminals pending undo are unavailable until restored.
+- Without `lines` the source is the active screen. With `lines` the primary
+  buffer also includes in-memory scrollback. The `alternate` buffer always
+  exposes just its own screen. The optional count is an unsigned 16-bit
+  integer. Values outside 1–10,000 receive `invalid_request`. Capture reads
+  neither the durable archive nor a client's scroll position.
+- The daemon reads the current grid after redraws and erasures. It skips
+  blank rows below the last text, then selects the most recent physical
+  rows. `row_count` counts selected rows. `join_wrapped` defaults to false.
+  When true, it joins adjacent selected rows across soft wraps, preserving
+  spaces at the wrap. Other rows lose trailing ASCII spaces. Indentation
+  and interior blank lines remain.
+- `text` is UTF-8 without terminal styling or control sequences. LF separates
+  rows, with no final separator. An empty capture has zero rows and empty
+  text. The plain CLI adds one newline to nonempty text. `--json` prints
+  the inner `capture` object.
+- Text is bounded to 1 MiB including separators. The daemon examines at
+  most 2,097,152 cells. It keeps whole recent rows and sets `truncated` if
+  the row, text or scan limit omits older rows from the selected source.
+  A screen-only capture ignores scrollback when computing this flag.
+  The flag says nothing about history already evicted or cleared.
+- `terminal_size`, `buffer`, text and `next_sequence` reflect one PTY output
+  boundary. The sequence is the next raw byte offset. A resize can change
+  the grid without advancing it. Capture after an event reads the current
+  screen, which may have changed since that event.
+
+Captured text can include echoed input and application data. Treat it as
+sensitive, untrusted output. For status alone use `get_shell_state` or
+[subscribe to events](#event-subscriptions-in-1531).
 
 ### Pane placement and undo in 1.5.32
 

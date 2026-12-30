@@ -1276,3 +1276,17 @@ the optional layout. The 1.5.31 event stream maps a close to `moved`.
 `ctmux_control` stays at `1.1.4` (build 4). Its statistics maps can include
 the new frame names. Other named protocols and the product version stay
 unchanged.
+
+## Live pane capture
+
+`ctmux` advances from `1.5.32` (build 32) to `1.5.33` (build 33).
+[Pane capture](ctmux-protocol.md#pane-capture-in-1533) adds `capture_pane`
+with a terminal or session selector, an optional row limit and an optional
+soft-wrap flag. Its one-shot `pane_captured` reply contains bounded UTF-8
+text, IDs, the active buffer, dimensions, output boundary, physical row
+count and truncation flag. It acquires no leases.
+
+Capture requires the new contract. All earlier published contracts remain
+negotiable with their existing behavior. `ctmux_control` remains at `1.1.4`
+(build 4). Its statistics maps can include `capture_pane` and `pane_captured`.
+Other named protocols and the product version (`0.2.0`) are unchanged.

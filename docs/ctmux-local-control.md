@@ -74,6 +74,9 @@ After negotiating `1.1.4` or later, send `get_frame_statistics`. The
   With 1.5.32 or newer, `received.edit_pane` counts placement, close and
   undo requests. `sent.pane_edited` counts successful replies, including
   unchanged placements. Neither counter contains terminal IDs or tickets.
+  With 1.5.33 or newer, `received.capture_pane` and `sent.pane_captured` count
+  requests and successful replies. Only frame counts and byte totals appear
+  in statistics. A capture generates no attachment or history page.
 - `checkpoint_reasons` counts successfully sent checkpoints from
   `client_request`, `replay_gap`, and `geometry_change`. `initial_attach` counts
   checkpoints embedded in `attached` replies, including resumes that need one.

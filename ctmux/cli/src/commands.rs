@@ -1,5 +1,7 @@
+mod capture;
 mod events;
 mod panes;
+pub use capture::CapturePane;
 pub use events::Events;
 pub use panes::PaneCommand;
 
@@ -318,6 +320,7 @@ where
     Command::Archives => show_archives(None),
     Command::Archive { session_id } => show_archives(Some(&session_id)),
     Command::Events(options) => options.run(connector).await,
+    Command::CapturePane(options) => options.run(connector).await,
     Command::State { session, json } => show_shell_state(connector, &session, json).await,
     Command::Attach {
       session,
@@ -1041,6 +1044,8 @@ pub enum CommandError {
   Json(#[from] serde_json::Error),
   #[error("could not write subscription output: {0}")]
   EventOutput(io::Error),
+  #[error("could not write pane capture: {0}")]
+  CaptureOutput(io::Error),
   #[error("terminal UI failed: {0}")]
   Tui(#[source] Box<dyn Error + Send + Sync>),
   #[error("local archive failed: {0}")]

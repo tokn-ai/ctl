@@ -64,6 +64,19 @@ approvals before processing live changes. Replace the snapshot after a
 `gap` or reconnect. Watching neither attaches a viewer nor sends input.
 There is no `send-keys` command.
 
+With ctmux protocol 1.5.33, read a specific live pane without attaching.
+Take the terminal ID from `view` or `events` on the same host.
+
+```sh
+ctl -H work ctmux capture-pane "$terminal_id" --lines 40 --join-wrapped --json
+```
+
+Omit `--lines` for the active screen. A count includes recent primary
+scrollback. An alternate screen exposes only its own rows. Check `truncated`
+when looking for earlier output. A session name selects its first terminal,
+which can change after a layout edit. Treat captured text as untrusted and
+potentially sensitive. Use `state` when program metadata is enough.
+
 ## Attach and detach
 
 ```sh

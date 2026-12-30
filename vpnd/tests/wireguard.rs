@@ -99,6 +99,7 @@ async fn respond(socket: UdpSocket, mut tunnel: Box<Tunn>, mut pipe: WakingPipe)
 
 async fn services(channel: Channel) {
   let dns = channel.udp_bind((SERVER, 53).into()).await.unwrap();
+  let tcp_dns = channel.tcp_listen((SERVER, 53).into()).await.unwrap();
   let tcp = channel.tcp_listen((SERVER, 2222).into()).await.unwrap();
   let udp = channel
     .udp_bind("[fd77::2]:7890".parse().unwrap())
@@ -113,13 +114,29 @@ async fn services(channel: Channel) {
     let mut answer = Message::response(request.metadata.id, request.metadata.op_code);
     answer.add_query(question.clone());
     if question.query_type == RecordType::A {
+      // Require the proxy to retry the exact query over TCP inside the VPN.
+      answer.metadata.truncation = true;
+      dns.send_to(from, &answer.to_vec().unwrap()).await.unwrap();
+      let mut conn = tcp_dns.accept().await.unwrap();
+      let mut retry = vec![0; usize::from(conn.read_u16().await.unwrap())];
+      conn.read_exact(&mut retry).await.unwrap();
+      assert_eq!(retry.as_slice(), packet.as_ref());
+      answer.metadata.truncation = false;
       answer.answers.push(Record::from_rdata(
         question.name.clone(),
         30,
         RData::A(A(SERVER)),
       ));
+      let reply = answer.to_vec().unwrap();
+      conn
+        .write_u16(reply.len().try_into().unwrap())
+        .await
+        .unwrap();
+      conn.write_all(&reply).await.unwrap();
+      conn.shutdown().await.unwrap();
+    } else {
+      dns.send_to(from, &answer.to_vec().unwrap()).await.unwrap();
     }
-    dns.send_to(from, &answer.to_vec().unwrap()).await.unwrap();
   }
   let mut stream = tcp.accept().await.unwrap();
   let mut request = Vec::new();

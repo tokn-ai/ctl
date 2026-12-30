@@ -109,4 +109,4 @@ Run interactively to receive a sign-in URL on stderr. For unattended login, supp
 
 ## Test scope
 
-The tests use generated keys, loopback sockets and isolated userspace stacks. They cover a second WireGuard peer with in-tunnel DNS, TCP half-close and IPv6 UDP, a local TLS AnyConnect gateway, Tailscale identity reuse, OpenVPN option parsing, route exclusions and offline profile validation. They do not sign into a live tailnet or need an external VPN account.
+The tests use generated keys, loopback sockets and isolated userspace stacks. They cover a second WireGuard peer with in-tunnel DNS including TCP retry, TCP half-close and IPv6 UDP, a local TLS AnyConnect gateway, Tailscale identity reuse, OpenVPN option parsing, route exclusions and offline profile validation. They do not sign into a live tailnet or need an external VPN account.

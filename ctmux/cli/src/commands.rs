@@ -1,3 +1,6 @@
+mod events;
+pub use events::Events;
+
 use super::{Command, ShellCommand, shell};
 use ctl_core::presence::display_label;
 use ctl_core::windows_shell::WindowsShell;
@@ -311,6 +314,7 @@ where
     Command::Clients { session, json } => list_clients(connector, session.as_deref(), json).await,
     Command::Archives => show_archives(None),
     Command::Archive { session_id } => show_archives(Some(&session_id)),
+    Command::Events(options) => options.run(connector).await,
     Command::State { session, json } => show_shell_state(connector, &session, json).await,
     Command::Attach {
       session,
@@ -1030,6 +1034,8 @@ pub enum CommandError {
   SessionNotFound(String),
   #[error(transparent)]
   Json(#[from] serde_json::Error),
+  #[error("could not write subscription output: {0}")]
+  EventOutput(io::Error),
   #[error("terminal UI failed: {0}")]
   Tui(#[source] Box<dyn Error + Send + Sync>),
   #[error("local archive failed: {0}")]

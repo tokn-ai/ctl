@@ -4,6 +4,7 @@ mod attachment_checkpoint;
 mod checkpoint;
 mod diagnostics;
 mod durable_history;
+mod events;
 #[cfg(unix)]
 pub(crate) mod handoff;
 #[cfg(all(test, unix))]
@@ -815,6 +816,7 @@ impl Terminal {
           superseded,
         },
       );
+      self.publish_presence(&attachments);
       candidate
     };
     let leases = lock(&self.leases).request_initial(&attachment_id, request_input_lease, false);
@@ -856,11 +858,13 @@ impl Terminal {
       }
       record.reconnect_deadline = None;
       record.superseded.send_replace(record.generation);
-      (
+      let registration = (
         record.attachment_id.clone(),
         record.generation,
         record.superseded.subscribe(),
-      )
+      );
+      self.publish_presence(&attachments);
+      registration
     };
     let input = lock(&self.leases).status(&attachment_id, LeaseKind::Input);
     let leases = AttachmentLeases {
@@ -893,6 +897,7 @@ impl Terminal {
       return false;
     }
     record.reconnect_deadline = Some(deadline);
+    self.publish_presence(&attachments);
     true
   }
 
@@ -929,9 +934,9 @@ impl Terminal {
       if record.generation != generation || !may_remove(record) {
         return false;
       }
-      attachments
-        .remove(attachment_token)
-        .map(|record| record.attachment_id)
+      let removed = attachments.remove(attachment_token);
+      self.publish_presence(&attachments);
+      removed.map(|record| record.attachment_id)
     };
     let Some(attachment_id) = attachment_id else {
       return false;
@@ -1441,6 +1446,7 @@ impl Terminal {
     let publication = self.shell_state_publisher.begin();
     let mut state = lock(&self.state);
     let (appended, shell_state) = state.append_output(data, self.checkpoint_interval_bytes);
+    self.publish_status(&mut state);
     let query = std::mem::take(&mut state.program_status.query);
     drop(state);
     if appended {
@@ -1505,7 +1511,12 @@ impl Terminal {
     let publication = self.shell_state_publisher.begin();
     let shell_state = {
       let mut terminal = lock(&self.state);
-      if !program_status::expire_active(&mut terminal.shell_state.program_status)
+      let state = &mut *terminal;
+      let expired = state
+        .program_status
+        .expire_active(&mut state.shell_state.program_status);
+      self.publish_status(state);
+      if !expired
         && terminal.shell_state.current_command_line.is_none()
         && terminal.shell_state.running_command.is_none()
         && terminal.shell_state.process.is_none()
@@ -1542,6 +1553,7 @@ impl Terminal {
       let mut terminal = lock(&self.state);
       let cwd = terminal.shell_state.cwd.clone();
       let shell_state = apply_shell_report_to_terminal(&mut terminal, report);
+      self.publish_status(&mut terminal);
       if cwd != terminal.shell_state.cwd {
         self.notify_workspace_change();
       }
@@ -1588,6 +1600,7 @@ impl Terminal {
       let mut terminal = lock(&self.state);
       let cwd = terminal.shell_state.cwd.clone();
       let shell_state = apply_process_observation_to_terminal(&mut terminal, observation);
+      self.publish_status(&mut terminal);
       if cwd != terminal.shell_state.cwd {
         self.notify_workspace_change();
       }
@@ -1694,6 +1707,7 @@ struct SessionManagerInner {
   instance_id: String,
   managed: Mutex<ManagedSessions>,
   registry: Mutex<SessionRegistry>,
+  events: Mutex<Weak<events::Hub>>,
   #[cfg(unix)]
   runtime_directory: std::path::PathBuf,
   journal_capacity_bytes: usize,
@@ -1844,6 +1858,7 @@ impl SessionManager {
         instance_id,
         managed: Mutex::new(HashMap::new()),
         registry: Mutex::new(SessionRegistry::default()),
+        events: Mutex::default(),
         #[cfg(unix)]
         runtime_directory: runtime_path,
         journal_capacity_bytes,
@@ -2136,7 +2151,7 @@ impl SessionManager {
       .filter_map(|session| {
         registry
           .terminals
-          .get(&session.view.layout.first_terminal())
+          .get(session.view.layout.first_terminal())
           .map(|terminal| ctmux_proto::SessionUsage {
             session: terminal.info(),
             clients: include_clients.then(|| presence::session_viewers(&registry, session)),
@@ -2170,7 +2185,7 @@ impl SessionManager {
     let session = registry.root(selector)?;
     registry
       .terminals
-      .get(&session.view.layout.first_terminal())
+      .get(session.view.layout.first_terminal())
       .cloned()
       .ok_or_else(|| SessionManagerError::NotFound {
         selector: selector.into(),
@@ -2246,6 +2261,7 @@ impl NameReservation {
       root.view.revision += 1;
       *lock(&session.owner) = owner.clone();
       registry.terminals.insert(session_id, session);
+      registry.publish_event_view(&owner.session_id);
       registry
         .reflow_view(&owner.session_id)
         .map_err(|error| SessionManagerError::Pty(error.to_string()))?;
@@ -2256,7 +2272,7 @@ impl NameReservation {
     registry.sessions.insert(
       owner.session_id.clone(),
       Session {
-        id: owner.session_id,
+        id: owner.session_id.clone(),
         closing: false,
         name: self.name.clone(),
         view: View {
@@ -2272,6 +2288,7 @@ impl NameReservation {
       },
     );
     registry.terminals.insert(session_id, session);
+    registry.publish_event_view(&owner.session_id);
     self.active = false;
     Ok(())
   }
@@ -2392,7 +2409,13 @@ fn finish_terminal(
 ) {
   terminal.publish_ended(exit_code);
   if let Some(manager) = manager.upgrade() {
-    lock(&manager.registry).remove_terminal(&terminal.id);
+    {
+      let mut registry = lock(&manager.registry);
+      if let Some(hub) = lock(&manager.events).upgrade() {
+        hub.exited(&terminal.id, exit_code);
+      }
+      registry.remove_terminal(&terminal.id);
+    }
     manager.changed.notify_one();
     terminal.notify_workspace_change();
   }
@@ -2636,9 +2659,6 @@ fn apply_shell_report_to_terminal(
   let mut candidate = terminal.shell_state.clone();
   candidate.shell = shell;
   set_observed_cwd(&mut candidate, cwd.as_ref(), terminal.native_cwd.as_ref());
-  if prompt_phase == PromptPhase::AtPrompt {
-    program_status::expire_active(&mut candidate.program_status);
-  }
   candidate.prompt_phase = prompt_phase;
   candidate.command_line_redacted = false;
   candidate.current_command_line = current_command_line;
@@ -2646,6 +2666,11 @@ fn apply_shell_report_to_terminal(
   candidate.running_command = running_command;
   if !candidate.has_valid_metadata() {
     return None;
+  }
+  if prompt_phase == PromptPhase::AtPrompt {
+    terminal
+      .program_status
+      .expire_active(&mut candidate.program_status);
   }
   terminal.reported_cwd = cwd;
   if candidate == terminal.shell_state {
@@ -2695,15 +2720,13 @@ fn apply_process_observation_to_terminal(
       }),
     )
   });
-  if matches!(
+  let returned_to_shell = matches!(
     candidate.process.as_ref().map(|p| &p.foreground),
     Some(ForegroundProcess::Child { .. })
   ) && matches!(
     process.as_ref().map(|p| &p.foreground),
     Some(ForegroundProcess::Shell)
-  ) {
-    program_status::expire_active(&mut candidate.program_status);
-  }
+  );
   candidate.process = process;
   set_observed_cwd(
     &mut candidate,
@@ -2712,6 +2735,11 @@ fn apply_process_observation_to_terminal(
   );
   if !candidate.has_valid_metadata() {
     return None;
+  }
+  if returned_to_shell {
+    terminal
+      .program_status
+      .expire_active(&mut candidate.program_status);
   }
   terminal.native_cwd = native_cwd;
   if candidate == terminal.shell_state {
@@ -3090,6 +3118,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(all(test, unix))]
 mod tests {
+  mod subscriptions;
   use super::*;
   use ctmux_proto::TerminalHistoryRow;
   use std::sync::mpsc;

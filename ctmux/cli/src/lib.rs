@@ -7,7 +7,7 @@ use clap::{Subcommand, ValueEnum};
 use ctl_core::windows_shell::WindowsShell;
 
 pub use commands::{
-  CommandError, ConnectFuture, Connector, LocalConnector, attach_session, new_session,
+  CommandError, ConnectFuture, Connector, Events, LocalConnector, attach_session, new_session,
   new_session_with_shell, resolve_session, run, run_tui, run_tui_with_startup,
   run_tui_with_startup_and_settings,
 };
@@ -112,6 +112,9 @@ pub enum Command {
 
   /// Terminate one terminal, keeping its siblings alive.
   KillTerminal { terminal_id: String },
+
+  /// Watch terminal activity without attaching. Defaults to all sessions on this host.
+  Events(Events),
 
   /// Show shell metadata and program status for a session or terminal.
   State {

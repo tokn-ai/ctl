@@ -26,7 +26,7 @@ pub(super) struct View {
 }
 
 pub(super) trait LayoutExt {
-  fn first_terminal(&self) -> String;
+  fn first_terminal(&self) -> &str;
   fn terminal_ids(&self) -> Vec<String>;
   fn remove_terminal(self, id: &str) -> Option<Self>
   where
@@ -35,9 +35,9 @@ pub(super) trait LayoutExt {
 }
 
 impl LayoutExt for ViewLayout {
-  fn first_terminal(&self) -> String {
+  fn first_terminal(&self) -> &str {
     match self {
-      Self::Terminal { terminal_id } => terminal_id.clone(),
+      Self::Terminal { terminal_id } => terminal_id,
       Self::Split { children, .. } => children[0].first_terminal(),
     }
   }
@@ -382,6 +382,7 @@ impl SessionRegistry {
   }
 
   pub(super) fn publish_view(&self, id: &str) {
+    self.publish_event_view(id);
     let Ok(view) = self.view_info(id) else {
       return;
     };
@@ -533,7 +534,9 @@ impl SessionRegistry {
     }
     // Lease changes are committed independently of fallible PTY reflow.
     self.publish_layout_leases(&owner_id);
-    let _ = self.reflow_view(&owner_id);
+    if self.reflow_view(&owner_id).is_err() {
+      self.publish_event_view(&owner_id);
+    }
   }
 
   pub(super) fn remove_terminal(&mut self, id: &str) {
@@ -742,11 +745,11 @@ impl SessionManager {
       .remove(&source_id)
       .expect("validated source");
     let created_at_ms = lock(
-      &registry.terminals[&registry.sessions[&destination_id]
+      &registry.terminals[registry.sessions[&destination_id]
         .view
         .layout
         .first_terminal()]
-        .owner,
+      .owner,
     )
     .created_at_ms;
     let destination = registry
@@ -768,6 +771,7 @@ impl SessionManager {
     }
     // Source attachments now consult the destination registry even if its
     // geometry update fails before a view snapshot can be published.
+    registry.publish_event_view(&destination_id);
     registry.publish_layout_leases(&destination_id);
     registry
       .reflow_view(&destination_id)

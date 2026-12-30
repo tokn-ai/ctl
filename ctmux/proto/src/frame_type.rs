@@ -77,6 +77,7 @@ frame_types! {
     RequestCheckpoint => "request_checkpoint",
     Detach => "detach",
     SetDeliveryMode { .. } => "set_delivery_mode",
+    SubscribeEvents { .. } => "subscribe_events",
   }
 }
 
@@ -109,5 +110,6 @@ frame_types! {
     Success => "success",
     Error { .. } => "error",
     ScreenDelta { .. } => "screen_delta",
+    Event { .. } => "event",
   }
 }

@@ -23,6 +23,7 @@ Contract `1.5.29` added [daemon-owned OSC 7501](program-status.md).
 Desktop workers can supplement program reports locally. The CLI and TUI
 read the daemon records even if no desktop has been open. Contract `1.5.30`
 adds [compact history and optional Zstandard](rex-wire.md#history-transfers-in-ctmux-1530).
+Contract `1.5.31` adds [read-only event subscriptions](rex-wire.md#event-subscriptions-in-ctmux-1531).
 
 ## Architecture
 
@@ -159,10 +160,11 @@ report alone never authorizes a relaunch.
 1. **Navigate to requests for input.** Add a “Next pane needing input” action
    that selects the exact split. Test with two simultaneous approvals and
    replayed output. Opening history should produce no fresh alert.
-2. **Give scripts a read-only view of live work.** The current
-   `ctmux state SESSION --json` returns a snapshot. A future event stream
-   and bounded selected-pane capture could complement it. Keep input subject
-   to the existing lease rules.
+2. **Give scripts a read-only view of live work.** Use
+   `ctmux state SESSION --json` for a snapshot or
+   [`ctmux events SESSION --json`](program-status.md#watch-live-activity)
+   for ongoing activity. Bounded pane capture could complement the stream.
+   Keep input subject to the existing lease rules.
 3. **Decide what a project must share before adding new pane types.** A local
    named group can reopen tabs across hosts. Having another client discover
    the same ordered group requires shared membership and ownership rules.

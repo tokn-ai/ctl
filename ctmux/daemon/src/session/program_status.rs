@@ -5,7 +5,9 @@ use base64::{
   Engine as _,
   engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
 };
-use ctmux_proto::{BlockReason, ProgramState, ProgramStatus, ProgramStatusRecord as Record};
+use ctmux_proto::{
+  BlockReason, ProgramState, ProgramStatus, ProgramStatusRecord as Record, StatusRemoval,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -24,6 +26,13 @@ pub(super) struct Observer {
   pub(super) changed: bool,
   #[serde(skip)]
   pub(super) query: bool,
+  // Installed under the terminal lock when the first watcher subscribes.
+  #[serde(skip)]
+  pub(super) hub: std::sync::Weak<super::events::Hub>,
+  // Drained at each publication boundary. Replayed bytes and handoffs
+  // must never emit these a second time.
+  #[serde(skip)]
+  pub(super) changes: Vec<Change>,
 }
 
 impl Observer {
@@ -76,21 +85,27 @@ impl Observer {
 
   fn finish(&mut self, body: &str, status: &mut Snapshot) {
     if body == "133;A" || body.starts_with("133;A;") {
-      self.changed |= expire_active(status);
+      self.changed |= self.expire_active(status);
     } else if let Some(body) = body.strip_prefix("7501;") {
       if body == "?" {
         self.query = true;
       } else if !body.starts_with("?:")
         && let Some(report) = parse(body)
       {
-        self.changed |= apply(status, report);
+        self.changed |= self.apply(status, report);
       }
     }
   }
 
   pub(super) fn reset(&mut self, status: &mut Snapshot) {
-    self.changed |= apply(status, Report::Clear(None));
+    self.changed |= self.remove_where(status, |_| true, StatusRemoval::Reset);
   }
+}
+
+#[derive(Clone)]
+pub(super) enum Change {
+  Replace(Record, u32),
+  Remove(Vec<Option<String>>, StatusRemoval),
 }
 
 enum Report {
@@ -178,53 +193,87 @@ fn parse(body: &str) -> Option<Report> {
   }))
 }
 
-fn remove_where(status: &mut Snapshot, remove: impl Fn(&Record) -> bool) -> bool {
-  let Some(status) = status else { return false };
-  if !status.records.iter().any(&remove) {
-    return false;
-  }
-  Arc::make_mut(status)
-    .records
-    .retain(|record| !remove(record));
-  true
-}
-
-/// Results survive a new prompt or process exit. Idle also expires so a
-/// previous program cannot claim the next command's activity.
-pub(super) fn expire_active(status: &mut Snapshot) -> bool {
-  remove_where(status, |r| !r.state.is_completion())
-}
-
-fn apply(status: &mut Snapshot, report: Report) -> bool {
-  let record = match report {
-    Report::Clear(None) => return remove_where(status, |_| true),
-    Report::Clear(Some(id)) => {
-      return remove_where(status, |r| {
-        r.id.as_deref().is_some_and(|path| {
-          path == id || path.strip_prefix(&id).is_some_and(|s| s.starts_with('/'))
-        })
-      });
+impl Observer {
+  fn remove_where(
+    &mut self,
+    status: &mut Snapshot,
+    remove: impl Fn(&Record) -> bool,
+    reason: StatusRemoval,
+  ) -> bool {
+    let Some(status) = status else { return false };
+    if !status.records.iter().any(&remove) {
+      return false;
     }
-    Report::Replace(record) => record,
-  };
-  let status = status.get_or_insert_default();
-  if status.records.last() == Some(&record) {
-    return false;
+    let collect = self.hub.strong_count() != 0;
+    let mut ids = Vec::new();
+    Arc::make_mut(status).records.retain(|record| {
+      if remove(record) {
+        if collect {
+          ids.push(record.id.clone());
+        }
+        false
+      } else {
+        true
+      }
+    });
+    if collect {
+      self.changes.push(Change::Remove(ids, reason));
+    }
+    true
   }
-  let status = Arc::make_mut(status);
-  let previous = status
-    .records
-    .iter()
-    .position(|r| r.id == record.id)
-    .map(|i| status.records.remove(i));
-  if record.state.is_completion() && previous.is_none_or(|old| old.state != record.state) {
-    status.completion_count = status.completion_count.wrapping_add(1);
+
+  /// Results survive a new prompt or process exit. Idle also expires so a
+  /// previous program cannot claim the next command's activity.
+  pub(super) fn expire_active(&mut self, status: &mut Snapshot) -> bool {
+    self.remove_where(status, |r| !r.state.is_completion(), StatusRemoval::Expired)
   }
-  if status.records.len() == ProgramStatus::MAX_RECORDS {
-    status.records.remove(0);
+
+  fn apply(&mut self, status: &mut Snapshot, report: Report) -> bool {
+    let record = match report {
+      Report::Clear(None) => return self.remove_where(status, |_| true, StatusRemoval::Clear),
+      Report::Clear(Some(id)) => {
+        return self.remove_where(
+          status,
+          |r| {
+            r.id.as_deref().is_some_and(|path| {
+              path == id || path.strip_prefix(&id).is_some_and(|s| s.starts_with('/'))
+            })
+          },
+          StatusRemoval::Clear,
+        );
+      }
+      Report::Replace(record) => record,
+    };
+    let status = status.get_or_insert_default();
+    if status.records.last() == Some(&record) {
+      return false;
+    }
+    let status = Arc::make_mut(status);
+    let previous = status
+      .records
+      .iter()
+      .position(|r| r.id == record.id)
+      .map(|i| status.records.remove(i));
+    if record.state.is_completion() && previous.is_none_or(|old| old.state != record.state) {
+      status.completion_count = status.completion_count.wrapping_add(1);
+    }
+    let collect = self.hub.strong_count() != 0;
+    if status.records.len() == ProgramStatus::MAX_RECORDS {
+      let old = status.records.remove(0);
+      if collect {
+        self
+          .changes
+          .push(Change::Remove(vec![old.id], StatusRemoval::Evicted));
+      }
+    }
+    if collect {
+      self
+        .changes
+        .push(Change::Replace(record.clone(), status.completion_count));
+    }
+    status.records.push(record);
+    true
   }
-  status.records.push(record);
-  true
 }
 
 #[cfg(test)]
@@ -387,7 +436,7 @@ mod tests {
   fn evicts_least_recently_updated_record() {
     let mut status = None;
     for i in (0..ProgramStatus::MAX_RECORDS).chain([0, ProgramStatus::MAX_RECORDS]) {
-      apply(
+      Observer::default().apply(
         &mut status,
         parse(&format!("state=working:id={i}")).unwrap(),
       );

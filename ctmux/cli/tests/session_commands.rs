@@ -632,3 +632,78 @@ async fn state_reports_detached_program_status_in_text_and_json() {
   assert!(text.contains("PROGRAM\tbuild\t/\tworking 8%\tHi"), "{text}");
   daemon.success(&["kill", "jobs"]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn event_cli_flushes_a_pending_approval_then_exits_with_its_terminal() {
+  use std::process::Stdio;
+  use tokio::io::{AsyncBufReadExt as _, BufReader};
+  let daemon = Daemon::start().await;
+  daemon.success(&[
+    "new",
+    "-ds",
+    "approvals",
+    "--",
+    "/bin/sh",
+    "-c",
+    r"printf '\033]7501;state=blocked:id=publish:kind=permission\007'; IFS= read -r answer",
+  ]);
+  let state = timeout(Duration::from_secs(4), async {
+    loop {
+      let json = daemon.success(&["state", "approvals", "--json"]);
+      let state: serde_json::Value = serde_json::from_str(&json).unwrap();
+      if state["program_status"]["records"][0]["state"] == "blocked" {
+        break state;
+      }
+      sleep(Duration::from_millis(10)).await;
+    }
+  })
+  .await
+  .unwrap();
+  let id = state["terminal_id"].as_str().unwrap();
+  let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_ctmux"))
+    .arg("-S")
+    .arg(daemon.directory.join("ctmux.sock"))
+    .args([
+      "events",
+      "--terminal",
+      id,
+      "--topic",
+      "status,presence",
+      "--json",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .kill_on_drop(true)
+    .spawn()
+    .unwrap();
+  let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+  timeout(Duration::from_secs(5), async {
+    // The terminal stays alive until the reader sees the full snapshot.
+    for (seq, name) in (1..).zip([
+      "snapshot_begin",
+      "terminal_snapshot",
+      "snapshot_end",
+      "program_status_removed",
+      "terminal_removed",
+      "scope_ended",
+    ]) {
+      let json = lines.next_line().await.unwrap().unwrap();
+      let frame: serde_json::Value = serde_json::from_str(&json).unwrap();
+      assert_eq!(frame["seq"], seq);
+      assert_eq!(frame["event"], name);
+      if name == "terminal_snapshot" {
+        assert_eq!(frame["terminal_id"], id);
+        assert_eq!(frame["program_status"], state["program_status"]);
+        assert_eq!(frame["presence"]["connected"], 0);
+      }
+      if name == "snapshot_end" {
+        assert_eq!(daemon.unused().len(), 1);
+        daemon.success(&["kill", "approvals"]);
+      }
+    }
+    assert!(lines.next_line().await.unwrap().is_none());
+    assert!(child.wait().await.unwrap().success());
+  })
+  .await
+  .expect("JSON pipeline stalled");
+}

@@ -1,4 +1,4 @@
-# ctmux published protocol 1.5.30
+# ctmux published protocol 1.5.31
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -139,6 +139,63 @@ Clients negotiating an earlier contract can keep processing OSC 7501 locally.
   command text are unchanged. Any viewer can read the program's untrusted
   display text. Local extension reports never enter this contract.
 
+### Event subscriptions in 1.5.31
+
+After a handshake selecting 1.5.31, send one `subscribe_events` request
+on a dedicated connection. For example, a watcher for all terminals in the
+session named `work` can ask for program activity and layout revisions.
+
+```json
+{"type":"subscribe_events","scope":{"kind":"session","session":"work"},"topics":["status","layout"]}
+```
+
+The daemon resolves a session name or ID once. A session feed includes its
+current and future members, even when zoom hides them. A rename retains
+the subscription. Scope `{"kind":"terminal","terminal_id":"<id>"}` follows
+one terminal through promotion, pane moves and merges. Scope
+`{"kind":"host"}` includes all sessions on the connected daemon and can
+start empty. A missing target returns `session_not_found`. Older contracts reject
+the operation and retain their existing attachment and inspection behavior.
+
+Select one or more distinct topics. Every subscription includes terminal
+membership. `lifecycle` alone selects only membership. `status` adds OSC
+7501 records, `layout` adds view revisions, and `presence` adds per-terminal
+attachment counts. The daemon filters before queueing. Observers create
+no attachments, acquire no leases and do not affect session usage. They
+receive no PTY output, history, shell metadata or desktop extension reports.
+Program titles and messages remain untrusted display text.
+
+Every JSON response carries `type: "event"`, an `event` discriminator and
+a connection-local `seq` starting at one and increasing by one per frame.
+The CLI's newline-delimited JSON omits the outer `type`. For example, the
+fourth frame following a single-terminal baseline could be
+
+```json
+{"type":"event","seq":4,"event":"program_status_changed","terminal_id":"<id>","record":{"id":"publish","state":"blocked","kind":"permission"},"completion_count":0}
+```
+
+| Event | Meaning |
+| --- | --- |
+| `snapshot_begin`, `snapshot_end` | Replace the selected scope atomically with the enclosed entries. Each terminal occupies its own frame. Changes during delivery follow the end marker. |
+| `terminal_snapshot` | Insert a terminal on startup or on entry into the scope. Carries `terminal_id`, `session_id`, `session_name`, and the selected `program_status` and `presence` fields. An empty status has zero records. |
+| `program_status_changed` | Replace one `record` for `terminal_id`, make it newest and adopt `completion_count`. Resolve inherited `app` from the current records. |
+| `program_status_removed` | Delete every ID in `ids` for `terminal_id`. A null ID denotes the root. Reasons are `clear`, `expired`, `evicted` and `reset`. |
+| `terminal_moved` | Update `session_id` and `session_name` for a `terminal_id` that remains in scope. Retain the terminal's other state. |
+| `terminal_removed` | Drop a `terminal_id` on exit (`reason: "exited"`, nullable `exit_code`) or when it moves out of the watched session (`reason: "moved"`). |
+| `session_renamed` | Update `session_name` for the given `session_id`. |
+| `view_changed` | Current `session_id`, `view_id` and `revision`, once per selected view during a snapshot and again on layout changes. Fetch `get_view` on a separate connection when needed. Compare revisions within one view. |
+| `presence_changed` | Replace the terminal's `presence` with counts of `connected` and `reconnecting` attachments. |
+| `gap` | Discard the previous baseline. A new snapshot follows. Intermediate changes may have been lost. |
+| `scope_ended` | The selected terminal exited or its session no longer exists. The daemon closes the stream. |
+
+The daemon captures accepted changes before shell snapshots coalesce.
+An identical report for the newest record produces no event. Slow readers
+have a bounded queue of 256 matching events. The daemon takes a new
+snapshot on overflow. Sequence numbers and terminal output offsets cannot
+resume a subscription. A transport failure can lose changes. Reconnect with
+a fresh request and treat its snapshot as a new baseline. Close the socket
+to cancel. Any additional request on this stream is invalid.
+
 ### Internal build 7 attachment reconnect
 
 Internal build 7 adds an opaque `attachment_token` to `attached` and a corresponding
@@ -265,7 +322,9 @@ explicit `supported_versions` set. The daemon replies with
 `handshake_accepted` or a structured error. One command follows a successful
 handshake.
 
-Most commands receive one response and close. `attach_session` creates a
+Most commands receive one response and close.
+[`subscribe_events`](#event-subscriptions-in-1531) opens a one-way metadata stream.
+`attach_session` creates a
 logical attachment and changes the connection into a bidirectional stream.
 `resume_attachment` rebinds a replacement stream to an existing logical
 attachment:

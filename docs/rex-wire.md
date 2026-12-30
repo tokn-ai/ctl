@@ -1,10 +1,12 @@
 # Rex and ctmux on the wire
 
-For automation, the key difference is **which changes a viewer gets to
-see**. In these tests Rex sent a program event for each report. ctmux
-published the latest shell state. Both streamed the original terminal
-bytes to a foreground viewer. See the [architecture comparison](rex-comparison.md)
-for how each server organizes sessions and panes.
+For automation, the key difference is **which changes a client sees**.
+Rex sent a program event for each report. A ctmux attachment receives the
+latest shell state. The [ctmux 1.5.31 event stream](#event-subscriptions-in-ctmux-1531)
+delivers individual changes and starts with a snapshot of pending work.
+Both terminals stream the original bytes to a foreground viewer. See the
+[architecture comparison](rex-comparison.md) for how each server organizes
+sessions and panes.
 
 ## One progress change
 
@@ -45,18 +47,22 @@ We sent 20 reports for `app=build`, with progress increasing from 10 to 29.
 Each test used the same 860 bytes of terminal output. The table excludes
 that output and its acknowledgements.
 
-| Delivery | Rex metadata | ctmux metadata |
-| --- | ---: | ---: |
-| One write, received in one batch | 20 events, 10,298 B | 1 snapshot, 682 B |
-| Wait for each update before sending the next | 20 events, 10,298 B | 20 snapshots, 13,640 B |
+| Delivery | Rex 1.0.1 | ctmux 1.5.29 attachment | ctmux 1.5.31 subscription |
+| --- | ---: | ---: | ---: |
+| One write | 20 events, 10,298 B | 1 snapshot, 682 B | 20 events, 3,854 B |
+| Wait for each update before sending the next | 20 events, 10,298 B | 20 snapshots, 13,640 B | 20 events, 3,854 B |
 
-In a separate write Rex delivered **working → blocked → clear approval →
-done → idle**. ctmux delivered `idle` and `completion_count: 1`. That
-counter tells a viewer a result occurred. A script cannot recover the
-approval request from that snapshot.
+The subscription received all 20 progress values in order, with sequence
+numbers 4 through 23 after the three initial frames. The table counts
+only the updates.
 
-The [daemon](../ctmux/daemon/src/session.rs) publishes at the end of a PTY
-read. The [attachment writer](../ctmux/daemon/src/server.rs) can also
+In a separate write Rex and the ctmux subscription delivered **working →
+blocked → clear approval → done → idle**. The ctmux attachment delivered
+`idle` and `completion_count: 1`. That counter tells a viewer a result
+occurred. A script cannot recover the approval request from that snapshot.
+
+The [daemon](../ctmux/daemon/src/session.rs) publishes shell state at the
+end of a PTY read. The [attachment writer](../ctmux/daemon/src/server.rs) can also
 combine pending snapshots. PTY reads can split or join writes, so the
 burst result depends on scheduling.
 
@@ -201,46 +207,66 @@ respective inputs, including their manifest hashes. The
 spans and incremental transfers. These figures measure application bytes
 before SSH framing and transport compression.
 
-## Proposed read-only event subscription
+## Event subscriptions in ctmux 1.5.31
 
-Today `ctmux state SESSION --json` returns the current snapshot. For a
-script that must notice a short-lived approval, we could add an opt-in
-`ctmux events SESSION --json` subscription alongside the current
-coalesced desktop and TUI updates. This is a design sketch.
+A script can now run [`ctmux events SESSION --json`](program-status.md#watch-live-activity)
+to receive an initial snapshot and changes. A terminal watcher follows its
+ID through a move. A session watcher sees it leave. A host watcher sees
+both its old and new session assignments. The daemon publishes each
+accepted status change before coalescing updates for attached viewers.
 
-Rex's [event catalog](https://www.superlogical.com/rex/docs/reference/events)
-suggests choosing the payload by what the consumer needs to do.
+We repeated the one-record test with a single-terminal session. The
+program seeded `job00` through `jobNN` at 20% before subscription, then
+updated `job00` to 21%, repeated it and cleared all records. We took
+differences of [`sent.event.bytes`](ctmux-local-control.md#data-frame-statistics-114)
+between stages. These numbers include the four-byte length prefix on each
+server frame. They exclude the handshake and opening request.
 
-| Consumer | Useful event | Why |
-| --- | --- | --- |
-| Script waiting for an approval or result | One changed record or removed IDs and a reason | A later change can erase the evidence before a query returns. |
-| Sidebar tracking layouts | Session ID and new view revision | Skip stale revisions and fetch the whole view only when needed. |
-| Monitor tracking process exits | Terminal ID and exit result | The process may already be gone when the monitor reacts. |
+| Reports | Initial snapshot, 3 frames | Update one | Repeat | Clear all |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 386 B | 191 B | 0 B | 147 B |
+| 16 | 1,091 B | 191 B | 0 B | 267 B |
+| 64 | 3,347 B | 191 B | 0 B | 651 B |
 
-For ctmux, start with daemon-owned program status.
-
-1. Bind the subscriber to a terminal once. Start with an atomic snapshot
-   and a sequence number. Send no terminal bytes and acquire no leases.
-   For a future session-wide subscription, identify the source terminal
-   by stable ID so moving focus cannot redirect a script.
-2. Capture accepted changes in order before shell snapshots coalesce.
-   Send a complete replacement for each changed record. Include removals
-   for clears, expiry and eviction. Resolve inherited `app` from the
-   subscriber's local records. Keep desktop extension reports local.
-3. Bound the queue so a slow subscriber cannot stall the PTY. On overflow
-   or reconnect, signal a possible gap and send a fresh snapshot. A
-   terminal output offset alone cannot recover missed status events.
-
-For example, this proposed message would take **102 bytes** with the
-current four-byte length prefix, independent of the other 63 jobs.
+The initial snapshot in this run used the session name `jobs` and 36-byte
+session and terminal IDs. The live update had sequence 4. The terminal ID
+routes it within a multi-terminal subscription. The completion counter stays
+at zero for progress reports.
 
 ```json
-{"type":"program_status_changed","seq":73,"record":{"id":"job00","state":"working","progress":23}}
+{"type":"event","seq":4,"event":"program_status_changed","terminal_id":"00000000-0000-0000-0000-000000000001","record":{"id":"job00","state":"working","progress":21},"completion_count":0}
 ```
 
-The estimate assumes a single-terminal subscription and omits Rex's owner,
-timestamp and routing fields. It describes an event-only client. An ordinary
-viewer would still pay for its screen and state traffic.
+With 64 reports, the earlier Rex update cost 494 B and ctmux's full
+shell-state update cost 3,641 B. The 191 B figure applies to an independent
+metadata subscriber. An attached viewer still gets its normal screen and
+shell state. A brief burst can cost more on a subscription because it
+preserves intermediate changes. See [what a burst hides](#what-a-burst-hides).
+
+We also stopped reading from a CLI pipe while a job sent 12,000 progress
+changes and then requested approval. A second watcher saw the pending
+approval in its initial snapshot. On resuming, the first reader received
+[`gap` and replacement snapshots](ctmux-protocol.md#event-subscriptions-in-1531)
+and recovered the same records. The queue bounds memory per reader.
+It can lose intermediate transitions during sustained overload.
+
+### Following a hidden approval
+
+On Rex Server 1.0.1 we detached a running block with
+[`session.detach_block`](https://www.superlogical.com/rex/docs/reference/api).
+It disappeared from the view and remained in `session.list_blocks`.
+A [session event watcher](https://www.superlogical.com/rex/docs/reference/events)
+received the approval request while detached. A second watcher started
+during the wait first saw the approval's removal. A separate
+`program_status` call found the pending request. In the ctmux trial the
+late watcher received the blocked record in its initial snapshot.
+
+We also read the same unchanged status ten times. Running ten separate Rex
+CLI clients produced 20 connection events (6,930 bytes) on a session watcher.
+Ten reads inside a single Lua invocation produced two (693 bytes). These
+counts measure newline-delimited CLI output, separate from the frame sizes
+above. In ctmux, `state` queries and `events` watchers create no viewer
+presence. A watcher can opt into layout revisions and attachment counts.
 
 ## Measurement scope
 
@@ -248,9 +274,9 @@ The baseline was measured on Linux on 29 December 2026 with Rex Server 1.0.1 (AP
 31, [server API](https://www.superlogical.com/rex/docs/automate/server-api),
 `GET /llms.txt` on the tested server) and a release build of `ctmuxd`
 from `d9717924` (contract `1.5.29`, build 29) using Rust 1.97 nightly
-and the repository's locked dependency versions. The follow-up used a
-development build of `ctmuxd` (contract `1.5.30`, build 30) with Rust
-1.99.0. All runs used isolated local Unix sockets. A Python process wrote
+and the repository's locked dependency versions. The history and event follow-ups used
+development builds of `ctmuxd` (contracts `1.5.30`, build 30 and `1.5.31`,
+build 31) with Rust 1.99.0. All runs used isolated local Unix sockets. A Python process wrote
 identical bytes to each raw PTY. The probes counted application frames
 including [WebSocket framing](https://www.rfc-editor.org/rfc/rfc6455#section-5.2)
 and client masking or the ctmux length prefix. Byte counts vary with

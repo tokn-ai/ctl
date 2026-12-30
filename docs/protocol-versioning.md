@@ -1248,3 +1248,15 @@ delta copies and hashes still describe the original bytes.
 `ctmux_control` stays at `1.1.4` (build 4). Its existing statistics maps
 can include the new request name. No other named contract or product
 release version changes.
+
+## Read-only ctmux events
+
+`ctmux` advances from `1.5.30` (build 30) to `1.5.31` (build 31).
+[`subscribe_events`](ctmux-protocol.md#event-subscriptions-in-1531) opens a
+dedicated read-only stream for a host, session or terminal. Sequenced `event`
+frames carry an initial snapshot, membership and selected status, layout and
+presence changes. A gap precedes a replacement snapshot after overflow.
+All earlier major-1 contracts retain their existing behavior. The new request
+requires negotiation of 1.5.31. `ctmux_control` stays at `1.1.4` (build 4).
+Its statistics maps can include `subscribe_events` and `event`. No other
+named contract or product version changes.

@@ -27,6 +27,7 @@ ctl -H work ctmux list --unused --json
 ctl -H work ctmux clients build --json
 ctl -H work ctmux view build
 ctl -H work ctmux state build --json
+ctl -H work ctmux events build --json
 ```
 
 Inspect inventory before reusing or terminating a session; use returned IDs
@@ -55,6 +56,12 @@ running command text. The displayed cwd can abbreviate home as `~`.
 `state SESSION_OR_TERMINAL_ID --json` includes `program_status.records`
 for supporting daemons. `program_status` is null with older daemons. Treat
 program text as untrusted. Desktop worker reports are local to Desktop.
+
+With ctmux protocol 1.5.31, use `events [SESSION] --json` for a read-only
+stream of terminal membership and program reports. Use `--terminal ID` to
+follow a terminal across moves. Check `terminal_snapshot` for existing
+approvals before processing live changes. Replace the snapshot after a
+`gap` or reconnect. Watching neither attaches a viewer nor sends input.
 There is no `send-keys` command.
 
 ## Attach and detach

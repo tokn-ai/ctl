@@ -6011,3 +6011,107 @@ async fn program_status_feature_probe_is_answered_without_a_viewer() -> TestResu
   );
   Ok(())
 }
+
+#[tokio::test]
+async fn event_stream_is_negotiated_read_only_and_starts_with_existing_approvals() -> TestResult {
+  use ctmux_proto::{
+    CONTRACT_V1_5_30, EventScope, EventTopic, ProgramState, SubscriptionEvent as Event,
+  };
+
+  let _guard = pty_test_lock().await;
+  let dir = TestDirectory::new();
+  let socket = dir.path.join("s");
+  let daemon = spawn_daemon(&socket, 4096, 1024);
+  let job = create_shell_session(
+    &socket, "work",
+    r"printf 'private-output\033]7501;state=blocked:id=publish:kind=permission\007'; IFS= read -r answer",
+  ).await?;
+  wait_for_shell_state_matching(&socket, "work", |s| {
+    s.program_status
+      .as_ref()
+      .and_then(|s| s.primary())
+      .is_some_and(|r| r.state == ProgramState::Blocked)
+  })
+  .await?;
+  let request = |topics| ClientMessage::SubscribeEvents {
+    scope: EventScope::Session {
+      session: "work".into(),
+    },
+    topics,
+  };
+  for (version, topics) in [
+    (CONTRACT_V1_5_30, vec![EventTopic::Status]),
+    (PROTOCOL_VERSION, vec![]),
+    (
+      PROTOCOL_VERSION,
+      vec![EventTopic::Status, EventTopic::Status],
+    ),
+  ] {
+    assert!(matches!(
+      historical_view_request(&socket, version, request(topics)).await?,
+      ServerMessage::Error {
+        code: ErrorCode::InvalidRequest,
+        ..
+      }
+    ));
+  }
+  let mut stream = historical_connection(&socket, PROTOCOL_VERSION).await?;
+  write_frame(&mut stream, &request(vec![EventTopic::Status])).await?;
+  for seq in 1..=3 {
+    let ServerMessage::Event { frame } = required_message(&mut stream).await? else {
+      return Err("expected event snapshot".into());
+    };
+    assert_eq!(frame.seq, seq);
+    match (seq, frame.event.as_ref()) {
+      (1, Event::SnapshotBegin) | (3, Event::SnapshotEnd) => {}
+      (
+        2,
+        Event::TerminalSnapshot {
+          session_id,
+          terminal_id,
+          program_status: Some(status),
+          presence: None,
+          ..
+        },
+      ) => {
+        assert_eq!(session_id, &job.session_id);
+        assert_eq!(terminal_id, &job.terminal_id);
+        assert_eq!(status.primary().unwrap().id.as_deref(), Some("publish"));
+        assert_eq!(status.primary().unwrap().state, ProgramState::Blocked);
+        let json = serde_json::to_string(&frame)?;
+        for field in [
+          "private-output",
+          "command_line",
+          "running_command",
+          "attachment_token",
+          "history_manifest",
+        ] {
+          assert!(!json.contains(field));
+        }
+      }
+      _ => return Err("unexpected snapshot event".into()),
+    }
+  }
+  let ServerMessage::SessionClients { sessions } =
+    topology_request(&socket, ClientMessage::ListSessionClients).await?
+  else {
+    return Err("expected session usage".into());
+  };
+  assert_eq!(sessions[0].unused(), Some(true));
+  write_frame(
+    &mut stream,
+    &ClientMessage::Input {
+      data: b"yes\n".to_vec(),
+    },
+  )
+  .await?;
+  assert!(matches!(
+    required_message(&mut stream).await?,
+    ServerMessage::Error {
+      code: ErrorCode::InvalidRequest,
+      ..
+    }
+  ));
+  kill_shell_session(&socket, &job.session_id).await?;
+  wait_for_daemon_exit(daemon, "event subscriber kept the daemon alive").await
+}

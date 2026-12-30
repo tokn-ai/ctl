@@ -20,6 +20,14 @@ pub(super) enum ContainerEngine {
 }
 
 impl ContainerEngine {
+  pub(super) fn is_wsl(&self) -> bool {
+    match self {
+      Self::Native(_) => false,
+      #[cfg(any(windows, test))]
+      Self::Wsl { .. } => true,
+    }
+  }
+
   pub(super) fn command(&self) -> Command {
     let mut command = match self {
       Self::Native(path) => ctl_core::process::background_command(path),

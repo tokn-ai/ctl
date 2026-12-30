@@ -446,7 +446,7 @@ printf '%s %s\n' "${0##*/}" "$*"
     vpn.shutdown().await;
     sleep(Duration::from_millis(100)).await;
     let before = fs::read_to_string(engine.root.join("heartbeats")).unwrap();
-    let containers = vpn_container::list(&engine.executable, std::future::ready)
+    let containers = vpn_container::list(&engine.executable, &[], std::future::ready)
       .await
       .unwrap();
     assert!(!containers.incomplete);

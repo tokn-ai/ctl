@@ -16,6 +16,8 @@ use tokio::time::{interval, sleep, timeout};
 use crate::vpn_container::{self, ContainerDescriptor, CreationGuard, Interest, RuntimeMetadata};
 use crate::vpn_engine::{ContainerEngine, find_engine};
 
+mod peers;
+pub(super) use peers::{PeerSource, write_peers};
 mod socks;
 use socks::ready as socks_ready;
 

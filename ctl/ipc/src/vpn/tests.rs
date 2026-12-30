@@ -254,6 +254,99 @@ async fn handshake_rejects_mismatched_protocol_and_preserves_daemon_error_codes(
 }
 
 #[tokio::test]
+async fn managed_discovery_requires_the_new_contract_before_sending_the_request() {
+  let (mut client, mut server) = tokio::io::duplex(1024);
+  let daemon = tokio::spawn(async move {
+    let Some(ClientMessage::Handshake { protocol }) = crate::read_frame(&mut server).await.unwrap()
+    else {
+      panic!("expected handshake")
+    };
+    assert!(protocol.accepts(crate::CONTRACT_V1_5_22));
+    crate::write_frame(
+      &mut server,
+      &ServerMessage::HandshakeAccepted {
+        protocol_version: crate::CONTRACT_V1_5_22,
+      },
+    )
+    .await
+    .unwrap();
+    assert!(
+      crate::read_frame::<_, ClientMessage>(&mut server)
+        .await
+        .unwrap()
+        .is_none()
+    );
+  });
+  assert!(matches!(
+    discover_peers(&mut client, true).await,
+    Err(VpnError::TailscaleDiscoveryUnsupported)
+  ));
+  drop(client);
+  daemon.await.unwrap();
+}
+
+#[tokio::test]
+async fn discovery_collects_only_complete_bounded_peer_responses() {
+  for complete in [false, true] {
+    let (mut client, mut server) = tokio::io::duplex(1024);
+    let daemon = tokio::spawn(async move {
+      let _: Option<ClientMessage> = crate::read_frame(&mut server).await.unwrap();
+      crate::write_frame(
+        &mut server,
+        &ServerMessage::HandshakeAccepted {
+          protocol_version: crate::CONTRACT_V1_5_23,
+        },
+      )
+      .await
+      .unwrap();
+      assert!(matches!(
+        crate::read_frame(&mut server).await.unwrap(),
+        Some(ClientMessage::ListTailscalePeers)
+      ));
+      for (id, count) in [("one", 16), ("one", 1), ("two", 0)] {
+        let peers = (0..count)
+          .map(|index| crate::tailscale::Peer {
+            node_id: format!("n{count}-{index}"),
+            name: "Example".into(),
+            addresses: vec!["100.64.0.1".into()],
+            dns_name: None,
+            online: Some(true),
+            os: None,
+          })
+          .collect();
+        crate::write_frame(
+          &mut server,
+          &ServerMessage::TailscalePeers {
+            connection_id: id.into(),
+            peers,
+          },
+        )
+        .await
+        .unwrap();
+      }
+      if complete {
+        crate::write_frame(
+          &mut server,
+          &ServerMessage::TailscalePeersComplete { incomplete: true },
+        )
+        .await
+        .unwrap();
+      }
+    });
+    let result = discover_peers(&mut client, true).await;
+    if complete {
+      let result = result.unwrap();
+      assert_eq!(result.profiles["one"].len(), 17);
+      assert_eq!(result.profiles["two"], Vec::<crate::tailscale::Peer>::new());
+      assert!(result.incomplete);
+    } else {
+      assert!(matches!(result, Err(VpnError::ConnectionClosed)));
+    }
+    daemon.await.unwrap();
+  }
+}
+
+#[tokio::test]
 async fn legacy_contract_never_receives_an_openvpn_profile() {
   let (mut client, mut server) = tokio::io::duplex(1024);
   let daemon = tokio::spawn(async move {

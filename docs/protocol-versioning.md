@@ -1223,3 +1223,14 @@ require the new negotiated contract and reuse the existing forward status
 replies. All earlier contracts remain available. Shell selection uses the
 existing `ctmux` command arguments. Optional WSL services use the existing
 Linux agent contracts. No other named protocol or product version changes.
+
+## Local Tailscale peer discovery
+
+The `ctld` contract advances from `1.5.22` (build 22) to `1.5.23` (build 23).
+After negotiating this version, clients can send `list_tailscale_peers` to
+read devices from connected local Tailscale leases. Profile-scoped
+`tailscale_peers` batches end with `tailscale_peers_complete`, including an
+`incomplete` flag for partial results. All earlier contracts remain supported.
+Clients skip the request on older daemons and retain installed-client
+discovery. The existing VPN status exchange, `ctl_remote_vpn`, other named
+contracts and the product release version are unchanged.

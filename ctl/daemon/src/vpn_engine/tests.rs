@@ -139,7 +139,7 @@ async fn wsl_engine_supports_managed_vpn_inventory() {
   let engine = select_windows_engine(Vec::new(), Some("wsl.exe".into()))
     .await
     .unwrap();
-  let inventory = crate::vpn_container::list(&engine, crate::vpn_service::observe_container)
+  let inventory = crate::vpn_container::list(&engine, &[], crate::vpn_service::observe_container)
     .await
     .unwrap();
   assert!(!inventory.incomplete);

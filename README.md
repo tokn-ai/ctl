@@ -656,13 +656,17 @@ until an explicit connection. Session, tab, and port references retain the same
 host ID through these changes. Workspace schema 8 moves existing saved hosts and
 gateways into `hosts.json`, preserving their IDs and a backup of the workspace.
 
-Online devices from the installed Tailscale client appear separately as **Tailscale · Virtual**
-in Add host, Connect host, New shell, and Add existing session. Discovery runs in
-the background and leaves definitions in memory until customized or explicitly
-saved. Unused devices stay out of the main sidebar. Device Online/Offline is a
-Tailscale observation; the host's Connected status still means authenticated SSH.
-Opening Add host refreshes discovery, hiding stale device suggestions until it
-finishes; Refresh sessions also refreshes discovery. Saved hosts and remembered
+Online devices from the installed Tailscale client and connected local Tailscale
+VPNs appear under **Tailscale · Virtual** in Add host, Connect host, New shell,
+and Add existing session. A managed device shows its VPN name. Selecting it
+automatically routes SSH through that profile. This works with a Windows daemon
+using Docker or Podman in WSL without installing Tailscale on Windows.
+Managed discovery requires `ctld 1.5.23`. It runs in the background and keeps
+devices in memory until customized or explicitly saved. Unused devices stay
+out of the main sidebar. Online and Offline reflect Tailscale status. Connected
+means SSH authentication succeeded. Joining or leaving a local tailnet, opening
+Add host and choosing Refresh sessions all refresh discovery. Add host hides
+stale device suggestions until the refresh finishes. Saved hosts and remembered
 work remain available when devices go offline. Saved Tailscale methods retain
 a stable device binding across name/address changes and preserve the host's account
 identity. Connections use the existing SSH authentication flow.

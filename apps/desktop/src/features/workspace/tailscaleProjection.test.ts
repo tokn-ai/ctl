@@ -45,6 +45,28 @@ function document(host_id?: string): WorkspaceDocument {
 }
 
 describe("Tailscale virtual hosts", () => {
+  it("keeps managed peers on their local VPN across promotion, refresh and disconnection", () => {
+    const managed = { ...device, node_id: "vpn_scoped", vpn_name: "Office", vpn_connection_id: "profile" };
+    const view = restoreWorkspace(document(), empty_catalog, [], [device, managed]);
+    expect(view.targets[2]).toEqual(tailscaleTarget(managed));
+    expect(view.targets[2]).toMatchObject({
+      host_id: "tailscale:vpn_scoped", vpn_connection_id: "profile", use_ssh_config_master: false,
+    });
+    const saved = promoteHost(view.hosts[2]);
+    const catalog = hostCatalogDocument({ ...view, hosts: [saved] });
+    expect(catalog.hosts[0].connection_methods[0].target.vpn_connection_id).toBe("profile");
+    expect(catalog.hosts[0]).not.toHaveProperty("tailscale_device");
+    const offline = restoreWorkspace(document(), catalog, [], [device]);
+    expect(offline.targets[1]).toMatchObject({ unavailable: expect.any(String), vpn_connection_id: "profile" });
+    expect(offline.targets[2]).not.toHaveProperty("vpn_connection_id");
+    const renamed = { ...managed, name: "Renamed", addresses: ["100.64.0.9"] };
+    const returned = refreshHostCatalog(offline, catalog, [], [device, renamed]);
+    expect(returned.targets[1]).toMatchObject({ hostname: "100.64.0.9", vpn_connection_id: "profile" });
+    expect(returned.targets[1]).not.toHaveProperty("unavailable");
+    delete catalog.hosts[0].connection_methods[0].target.vpn_connection_id;
+    expect(restoreWorkspace(document(), catalog, [], [managed]).targets[1]).toHaveProperty("unavailable");
+  });
+
   it("uses stable node identities and does not persist discovery definitions or sidebar choices", () => {
     const view = restoreWorkspace(document(), empty_catalog, [], [device]);
     expect(tailscaleHostId("node/%id")).toBe("tailscale:node%2F%25id");

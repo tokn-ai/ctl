@@ -381,6 +381,10 @@ and excluded from inventory. Overlapping status requests can share an in-flight
 container scan. The daemon never reuses a completed scan or one preceding a
 change in heartbeat interest. When a connection cannot be verified, the daemon
 marks its status unavailable and withholds the endpoint and login URL.
+For connected leases in WSL, the daemon inspects known immutable container IDs
+while it lists the user's containers. It waits for both results before running
+the provider health check and discards inspections for IDs absent from the list.
+This scan has a 4.25-second budget within the five-second client request.
 OpenConnect and OpenVPN verify the image's protocol label on the VPN owner before
 sending credentials and use its immutable image ID, so a mutable tag cannot replace the
 verified image. Adopting a compatible running container does not require that
@@ -440,6 +444,22 @@ browser. A remote login error identifies the VPN step by its ordinal in the
 expanded VPN sequence. The app reconstructs its SSH owner and route prefix,
 opens sign-in on request and waits for an explicit retry of the original route.
 An absent or invalid ordinal leads to the route editor without guessing an owner.
+
+Managed Tailscale discovery uses a separate read-only request to the local
+daemon. The lease registry supplies the engine and immutable container ID of
+each ready Tailscale connection. The daemon reads peers concurrently outside
+the registry, then checks that each lease is still current. Health checks
+continue to request status without peers. Both native and managed discovery
+use the same peer filtering in `ctl-ipc`.
+
+The client retains only saved Tailscale profiles. It scopes each managed
+binding to the profile and the stable Tailscale node ID, so two local VPNs
+can expose the same peer independently. The existing `tailscale_node_id`
+field holds `vpn_` followed by the lowercase hexadecimal SHA-256 digest of
+the UTF-8 profile ID, a zero byte and the node ID. Installed-client bindings
+keep their original node IDs. The explicit `vpn_connection_id` routes SSH
+through the originating profile. A missing binding remains unavailable until
+discovery succeeds again. Neither workspace nor host catalog schemas change.
 
 IPC 11 snapshots add `supported_providers`, defaulting to OpenConnect when absent,
 and `supports_tailscale_enrollment`, defaulting to false for older owners.

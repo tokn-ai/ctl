@@ -23,6 +23,8 @@ mod unix_pty;
 #[cfg(unix)]
 pub(crate) mod unix_workers;
 pub(crate) mod workspace;
+#[cfg(any(windows, test))]
+pub(crate) mod wsl;
 
 use crate::history_snapshot::PhysicalHistory;
 use crate::process_monitor::ProcessMonitor;
@@ -120,6 +122,7 @@ struct TerminalPty {
 
 struct LaunchedPty {
   pty: TerminalPty,
+  #[cfg(unix)]
   process_inspector: Option<ctmux_process_info::Inspector>,
   #[cfg(unix)]
   reader: UnixReader,
@@ -156,6 +159,8 @@ impl StartedTerminal {
 pub struct Terminal {
   manager: Weak<SessionManagerInner>,
   initial_working_directory: Option<String>,
+  #[cfg(windows)]
+  wsl_profile: bool,
   managed: bool,
   workspace_recovered: AtomicBool,
   workspace_closed: AtomicBool,
@@ -582,12 +587,15 @@ impl Terminal {
     creation: NewTerminal,
     state: TerminalState,
     pty: TerminalPty,
+    #[cfg(windows)] wsl_profile: bool,
   ) -> Self {
     let (events, _) = broadcast::channel(256);
     let shell_state = state.shell_state.clone();
     Self {
       manager: Arc::downgrade(manager),
       initial_working_directory: creation.initial_working_directory,
+      #[cfg(windows)]
+      wsl_profile,
       managed: creation.managed,
       workspace_recovered: AtomicBool::new(false),
       workspace_closed: AtomicBool::new(false),
@@ -1589,30 +1597,23 @@ impl Terminal {
     self.process_observation_enabled.load(Ordering::Acquire)
   }
 
-  #[cfg_attr(
-    windows,
-    allow(
-      clippy::unused_self,
-      reason = "Windows has no POSIX foreground process group"
-    )
-  )]
+  #[cfg(unix)]
   pub(crate) fn foreground_process_group(&self) -> Option<u32> {
-    #[cfg(unix)]
-    {
-      lock(&self.master)
-        .as_ref()
-        .and_then(UnixPty::foreground_pgid)
-    }
-    #[cfg(windows)]
-    {
-      None
-    }
+    lock(&self.master)
+      .as_ref()
+      .and_then(UnixPty::foreground_pgid)
   }
 
+  #[cfg(unix)]
   pub(crate) fn apply_process_observation(
     &self,
     observation: Option<ctmux_process_info::Snapshot>,
   ) {
+    self
+      .publish_observation(|terminal| apply_process_observation_to_terminal(terminal, observation));
+  }
+
+  fn publish_observation(&self, update: impl FnOnce(&mut TerminalState) -> Option<ShellState>) {
     let publication = self.shell_state_publisher.begin();
     if !self.process_observation_enabled() {
       return;
@@ -1620,7 +1621,7 @@ impl Terminal {
     let shell_state = {
       let mut terminal = lock(&self.state);
       let cwd = terminal.shell_state.cwd.clone();
-      let shell_state = apply_process_observation_to_terminal(&mut terminal, observation);
+      let shell_state = update(&mut terminal);
       self.publish_status(&mut terminal);
       if cwd != terminal.shell_state.cwd {
         self.notify_workspace_change();
@@ -1892,11 +1893,7 @@ impl SessionManager {
         workspace_revision: AtomicU64::new(0),
         workspace_pending: AtomicBool::new(false),
         workspace_changed: Notify::new(),
-        process_monitor: if cfg!(unix) {
-          ProcessMonitor::new()
-        } else {
-          None
-        },
+        process_monitor: ProcessMonitor::new(),
       }),
     }
   }
@@ -1952,9 +1949,24 @@ impl SessionManager {
     terminal_size: TerminalSize,
   ) -> Result<Arc<Terminal>, SessionManagerError> {
     let source = self.resolve(&terminal_id)?;
-    let working_directory = working_directory
-      .or_else(|| source.shell_state_for_inspection().cwd)
-      .or_else(|| source.initial_working_directory.clone());
+    let working_directory = working_directory.or_else(|| {
+      // An explicit program on Local runs on Windows and can't inherit a
+      // Linux path. The WSL profile carries its own --cd in its arguments.
+      #[cfg(windows)]
+      if source.wsl_profile && command.is_some() {
+        return None;
+      }
+      source
+        .shell_state_for_inspection()
+        .cwd
+        .or_else(|| source.initial_working_directory.clone())
+    });
+    #[cfg(windows)]
+    let (command, working_directory) = if source.wsl_profile && command.is_none() {
+      (Some(wsl_command(None, working_directory)), None)
+    } else {
+      (command, working_directory)
+    };
     self.create_terminal(
       None,
       command,
@@ -2027,13 +2039,24 @@ impl SessionManager {
       start_shell_reporter(&self.inner.runtime_directory)?;
     let directory = creation.initial_working_directory.clone();
     #[cfg(windows)]
-    let (command, directory) = if self.inner.wsl {
-      (Some(wsl_command(command, directory)), None)
+    let (mut command, directory, wsl_profile) = if self.inner.wsl {
+      (Some(wsl_command(command, directory)), None, false)
+    } else if let Some(cwd) = command.as_ref().and_then(wsl::profile_directory) {
+      creation.initial_working_directory = Some(cwd.to_owned());
+      (command, None, true)
     } else {
-      (command, directory)
+      (command, directory, false)
     };
+    #[cfg(windows)]
+    let process_inspector =
+      if (self.inner.wsl || wsl_profile) && self.inner.process_monitor.is_some() {
+        command.as_mut().and_then(wsl::Inspector::attach)
+      } else {
+        None
+      };
     let LaunchedPty {
       pty,
+      #[cfg(unix)]
       process_inspector,
       reader,
       #[cfg(windows)]
@@ -2052,6 +2075,8 @@ impl SessionManager {
       creation,
       initial_state(terminal_size),
       pty,
+      #[cfg(windows)]
+      wsl_profile,
     ));
 
     #[cfg(windows)]
@@ -2529,6 +2554,7 @@ fn launch_pty(
     .map_err(|error| SessionManagerError::Spawn(error.to_string()))?;
   // Capture the birth token while we still own the unreaped child handle.
   // Slow cwd and process tree work runs on the monitor's thread.
+  #[cfg(unix)]
   let process_inspector = child
     .process_id()
     .and_then(|pid| ctmux_process_info::Inspector::new(pid).ok());
@@ -2583,6 +2609,7 @@ fn launch_pty(
       #[cfg(unix)]
       shell_reporter: Some(shell_reporter),
     },
+    #[cfg(unix)]
     process_inspector,
     reader,
     #[cfg(windows)]
@@ -2726,11 +2753,11 @@ fn set_observed_cwd(state: &mut ShellState, reported: Option<&String>, native: O
   state.cwd_source = source;
 }
 
+#[cfg(unix)]
 fn apply_process_observation_to_terminal(
   terminal: &mut TerminalState,
   observation: Option<ctmux_process_info::Snapshot>,
 ) -> Option<ShellState> {
-  let mut candidate = terminal.shell_state.clone();
   let (native_cwd, process) = observation.map_or((None, None), |observation| {
     let cwd = observation
       .cwd
@@ -2752,6 +2779,16 @@ fn apply_process_observation_to_terminal(
       }),
     )
   });
+  apply_native_observation(terminal, native_cwd, process, None)
+}
+
+fn apply_native_observation(
+  terminal: &mut TerminalState,
+  native_cwd: Option<String>,
+  process: Option<ShellProcessState>,
+  display: Option<String>,
+) -> Option<ShellState> {
+  let mut candidate = terminal.shell_state.clone();
   let returned_to_shell = matches!(
     candidate.process.as_ref().map(|p| &p.foreground),
     Some(ForegroundProcess::Child { .. })
@@ -2765,6 +2802,9 @@ fn apply_process_observation_to_terminal(
     terminal.reported_cwd.as_ref(),
     native_cwd.as_ref(),
   );
+  if display.is_some() && terminal.reported_cwd.is_none() {
+    candidate.cwd_display = display;
+  }
   if !candidate.has_valid_metadata() {
     return None;
   }

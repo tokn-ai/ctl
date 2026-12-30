@@ -43,7 +43,7 @@ import { useManualReconnect } from "../features/attachment/ManualReconnect";
 import { initialAttachmentState } from "../features/attachment/attachmentState";
 import * as paneAttachments from "../features/attachment/useAttachment";
 import type { XtermRenderer } from "../features/terminal/XtermRenderer";
-import { sessionKey } from "../features/targets/targets";
+import { LOCAL_TARGET, LOCAL_WSL_TARGET, sessionKey } from "../features/targets/targets";
 import { publishSessionView, registerAttachmentControl, requestSessionResizeControl } from "../features/attachment/componentActions";
 
 const nativeEvents = vi.hoisted(() => ({
@@ -402,24 +402,26 @@ function localSidebarNames() {
   return Array.from(group.querySelectorAll(".session-row .session-title strong"), (title) => title.textContent);
 }
 
-function newTabWorkspace() {
-  const source = { ...newSession(), session_id: "source", name: "source" };
+function newTabWorkspace(target: typeof LOCAL_TARGET | typeof LOCAL_WSL_TARGET = LOCAL_TARGET) {
+  const source = { ...newSession(target), session_id: "source", name: "source" };
+  const host_id = target.kind === "local" ? "local" : target.host_id;
   const saved: WorkspaceSnapshot = {
     revision: "ordered-tabs",
     document: {
       schema_version: 9,
       workspace_id: "default",
       sessions: ["first", "source", "last"].map((id) => ({
-        host_id: "local", session_id: id, name: id, last_known_cwd: `/${id}`, last_known_cwd_display: `/${id}`,
+        host_id: id === "source" ? host_id : "local", session_id: id, name: id,
+        last_known_cwd: `/${id}`, last_known_cwd_display: `/${id}`,
       })),
       task_references: [{ host_id: "local", task_id: "job", definition_id: null, applied_revision: null, is_default: false }],
       tabs: [
         { kind: "session", host_id: "local", session_id: "first" },
-        { kind: "session", host_id: "local", session_id: "source" },
+        { kind: "session", host_id, session_id: "source" },
         { kind: "task", host_id: "local", task_id: "job" },
         { kind: "session", host_id: "local", session_id: "last" },
       ],
-      active_tab: { kind: "session", host_id: "local", session_id: "source" },
+      active_tab: { kind: "session", host_id, session_id: "source" },
     },
   };
   api.loadWorkspace.mockResolvedValue(saved);
@@ -6674,6 +6676,27 @@ describe("workspace-backed terminal page", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(api.probeSshHost).not.toHaveBeenCalled();
     expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { target: LOCAL_WSL_TARGET, cwd: "/home/me/Release notes", shell: undefined },
+    { target: LOCAL_TARGET, cwd: "/home/me/Release notes", shell: "wsl" },
+    { target: LOCAL_TARGET, cwd: "C:\\work", shell: undefined },
+    { target: LOCAL_TARGET, cwd: "//server/share", shell: undefined },
+  ])("opens a new $target.kind tab in the reported folder ($cwd)", async ({ target, cwd, shell }) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    newTabWorkspace(target);
+    Object.assign(attachment.state.shell_state!, { cwd, cwd_display: "~/display only" });
+    api.createSession.mockResolvedValue(newSession(target));
+    render(<TerminalPage />);
+    const add = await screen.findByRole<HTMLButtonElement>("button", { name: "New tab in current folder" });
+    await waitFor(() => expect(add.disabled).toBe(false));
+    fireEvent.click(add);
+    await waitFor(() => expect(api.createSession).toHaveBeenCalledTimes(1));
+    const [request] = api.createSession.mock.calls[0];
+    expect(request.target).toEqual(target);
+    expect(request.working_directory).toBe(cwd);
+    expect(request.shell).toBe(shell);
   });
 
   it.each(["shortcut", "button"])("opens the tab and sidebar row after their source and restores both orders (%s)", async (trigger) => {

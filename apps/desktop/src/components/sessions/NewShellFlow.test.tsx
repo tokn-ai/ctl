@@ -100,6 +100,23 @@ describe("new-shell quick-input flow", () => {
       expect(probeSshHost).not.toHaveBeenCalled();
     });
 
+    it.each(["review", "suggestion"])("selects WSL for a reported Linux folder on Local (%s)", async (source) => {
+      const path = "/work/Release notes";
+      const { user, create } = setup({
+        targets: localTargets(), initial_target: local, folders: recentFolders(),
+        initial_directory: source === "review" ? path : undefined,
+      });
+      const shell = screen.getByRole("combobox", { name: "Shell" });
+      if (source === "suggestion") {
+        expect(shell).toHaveProperty("value", "cmd");
+        await user.click(screen.getByRole("option", { name: /Release notes/ }));
+      }
+      expect(shell).toHaveProperty("value", "wsl");
+      expect(screen.getByLabelText("Working directory")).toHaveProperty("value", path);
+      await user.keyboard("{Enter}");
+      expect(create).toHaveBeenCalledExactlyOnceWith(local, path, "wsl");
+    });
+
     it("keeps a failed profile editable and clears it when launching the WSL host", async () => {
       const { create, user, verify } = setup({ targets: [...localTargets(), remote], initial_target: local });
       create.mockRejectedValueOnce(new Error("PowerShell was not found"));

@@ -1,0 +1,47 @@
+[package]
+name = "vpnd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A per-profile userspace VPN and loopback SOCKS5 proxy"
+publish = false
+
+[features]
+default = ["openvpn", "openconnect", "tailscale"]
+openvpn = ["dep:openvpn-connect", "dep:ctl-ipc"]
+openconnect = ["dep:anyconnect"]
+tailscale = ["dep:tailscale"]
+
+[dependencies]
+anyhow = "1.0.104"
+base64.workspace = true
+boringtun = { version = "0.7.1", default-features = false }
+clap.workspace = true
+ctl-ipc = { workspace = true, optional = true }
+hickory-proto = { version = "0.26.4", default-features = false, features = ["std"] }
+ipnet = "2.12.2"
+openvpn-connect = { version = "0.1.2", default-features = false, features = ["external-tun", "vendor"], optional = true }
+rand = "0.10.4"
+serde.workspace = true
+serde_json.workspace = true
+tailscale = { version = "0.8.1", optional = true }
+tokio.workspace = true
+ts_netstack_smoltcp = { version = "0.8.1", features = ["tokio"] }
+url = "2.5.9"
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+anyconnect = { version = "0.1.2", default-features = false, features = ["static"], optional = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+ctl-core = { workspace = true, features = ["background-async"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rcgen = { version = "0.13.2", default-features = false, features = ["ring", "pem"] }
+tempfile = "3.27.0"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }

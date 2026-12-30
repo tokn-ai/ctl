@@ -56,12 +56,16 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             cmake \
             libayatana-appindicator3-dev \
+            libclang-dev \
             libpulse-dev \
             librsvg2-dev \
             libssl-dev \
             libwebkit2gtk-4.1-dev \
             libxdo-dev \
-            libxkbcommon-dev
+            libxkbcommon-dev \
+            libxml2-dev \
+            pkg-config \
+            zlib1g-dev
 
       - name: Install Node.js
         uses: actions/setup-node@v6
@@ -101,12 +105,16 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             cmake \
             libayatana-appindicator3-dev \
+            libclang-dev \
             libpulse-dev \
             librsvg2-dev \
             libssl-dev \
             libwebkit2gtk-4.1-dev \
             libxdo-dev \
-            libxkbcommon-dev
+            libxkbcommon-dev \
+            libxml2-dev \
+            pkg-config \
+            zlib1g-dev
 
       - name: Install Node.js
         id: setup_node

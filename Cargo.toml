@@ -41,6 +41,7 @@ members = [
   "task/cli",
   "task/client",
   "task/store",
+  "vpnd",
 ]
 resolver = "3"
 

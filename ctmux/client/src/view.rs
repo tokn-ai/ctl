@@ -89,6 +89,32 @@ impl<S: AsyncRead + AsyncWrite + Unpin> ViewClient<S> {
       .await
   }
 
+  /// Edit an existing terminal in place, without attaching or replaying mutations.
+  /// # Errors
+  /// Returns negotiation, transport or daemon errors, including stale observations.
+  pub async fn edit_pane(
+    mut self,
+    edit: ctmux_proto::PaneEdit,
+  ) -> Result<ctmux_proto::PaneReceipt, ClientError> {
+    let version = crate::handshake(&mut self.stream, &self.identity)
+      .await?
+      .protocol_version;
+    if !ctmux_proto::supports_pane_lifecycle(version) {
+      return Err(ClientError::UnsupportedPaneEdit(version));
+    }
+    ctmux_proto::write_frame(
+      &mut self.stream,
+      &ClientMessage::EditPane {
+        edit: Box::new(edit),
+      },
+    )
+    .await?;
+    match crate::read_response(&mut self.stream).await? {
+      ServerMessage::PaneEdited { receipt } => Ok(receipt),
+      response => Err(unexpected("pane_edited", &response)),
+    }
+  }
+
   /// Move a terminal into a new session and return the new view.
   /// # Errors
   /// Returns handshake, transport, or daemon response errors; never retries.

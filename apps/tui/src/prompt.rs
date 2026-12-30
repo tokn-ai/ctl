@@ -10,6 +10,13 @@ const COMMAND_NAMES: &[&str] = &[
   "split-window",
   "swap-pane",
   "break-pane",
+  "move-pane",
+  "float-pane",
+  "dock-pane",
+  "detach-pane",
+  "list-panes",
+  "close-pane",
+  "undo-close",
   "select-pane",
   "last-pane",
   "display-panes",
@@ -353,6 +360,8 @@ pub(crate) enum Command {
   },
   KillSession(Option<String>),
   SelectPane(usize),
+  ListPanes,
+  Pane(PaneCommand),
   BreakPane {
     name: Option<String>,
     detached: bool,
@@ -361,6 +370,61 @@ pub(crate) enum Command {
     kind: LeaseKind,
     requested: bool,
   },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PaneCommand {
+  Move(ctmux_proto::PaneSide, String),
+  Float(ctmux_proto::FloatBounds),
+  Dock(Option<String>),
+  Detach,
+  Close,
+  Undo,
+}
+
+fn pane_command(name: &str, args: &[String]) -> Result<Command, String> {
+  let args: Vec<_> = args.iter().map(String::as_str).collect();
+  let action = match (name, args.as_slice()) {
+    ("move-pane", [direction, anchor]) => {
+      use ctmux_proto::PaneSide;
+      let side = match *direction {
+        "-L" | "--left" => PaneSide::Left,
+        "-R" | "--right" => PaneSide::Right,
+        "-U" | "--above" => PaneSide::Above,
+        "-D" | "--below" => PaneSide::Below,
+        _ => return Err(usage("move-pane -L|-R|-U|-D PANE")),
+      };
+      PaneCommand::Move(side, (*anchor).into())
+    }
+    ("float-pane", []) => PaneCommand::Float(ctmux_proto::FloatBounds::default()),
+    ("float-pane", [left, top, width, height]) => {
+      let number = |value: &str| {
+        value
+          .parse::<u8>()
+          .map_err(|_| usage("float-pane [LEFT TOP WIDTH HEIGHT]"))
+      };
+      let bounds = ctmux_proto::FloatBounds {
+        left: number(left)?,
+        top: number(top)?,
+        width: number(width)?,
+        height: number(height)?,
+      };
+      if !bounds.is_valid() {
+        return Err("Use percentages that fit inside the canvas".into());
+      }
+      PaneCommand::Float(bounds)
+    }
+    ("dock-pane", [] | [_]) => PaneCommand::Dock(args.first().map(|id| (*id).into())),
+    ("detach-pane", []) => PaneCommand::Detach,
+    ("close-pane", []) => PaneCommand::Close,
+    ("undo-close", []) => PaneCommand::Undo,
+    ("list-panes", []) => return Ok(Command::ListPanes),
+    ("float-pane", _) => return Err(usage("float-pane [LEFT TOP WIDTH HEIGHT]")),
+    ("move-pane", _) => return Err(usage("move-pane -L|-R|-U|-D PANE")),
+    ("dock-pane", _) => return Err(usage("dock-pane [PANE]")),
+    _ => return Err(usage(name)),
+  };
+  Ok(Command::Pane(action))
 }
 
 pub(crate) fn parse(text: &str) -> Result<Command, String> {
@@ -385,6 +449,8 @@ pub(crate) fn parse(text: &str) -> Result<Command, String> {
       ["-h"] => Ok(Command::Action(Action::Split(SplitAxis::Horizontal))),
       _ => Err(usage("split-window [-h|-v]")),
     },
+    "move-pane" | "float-pane" | "dock-pane" | "detach-pane" | "close-pane" | "undo-close"
+    | "list-panes" => pane_command(name, args),
     "select-pane" => select_pane_command(args),
     "resize-pane" => resize_command(args),
     "swap-pane" => swap_command(args),
@@ -458,6 +524,13 @@ fn command_name(name: &str) -> Option<&'static str> {
     "split-window" | "splitw" => "split-window",
     "swap-pane" | "swapp" => "swap-pane",
     "break-pane" | "breakp" => "break-pane",
+    "move-pane" => "move-pane",
+    "float-pane" => "float-pane",
+    "dock-pane" => "dock-pane",
+    "detach-pane" => "detach-pane",
+    "close-pane" => "close-pane",
+    "undo-close" | "undo" => "undo-close",
+    "list-panes" => "list-panes",
     "select-pane" | "selectp" => "select-pane",
     "last-pane" | "lastp" => "last-pane",
     "display-panes" | "displayp" => "display-panes",

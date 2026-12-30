@@ -140,7 +140,17 @@ impl HistoryStore {
   }
 
   /// Save a complete list of current panes and the corresponding metadata.
+  #[cfg(test)]
   pub(crate) fn record(&self, workspace: &[u8], panes: &[PaneUpdate<'_>]) -> io::Result<()> {
+    self.record_retaining(workspace, panes, &HashSet::new())
+  }
+
+  pub(crate) fn record_retaining(
+    &self,
+    workspace: &[u8],
+    panes: &[PaneUpdate<'_>],
+    held: &HashSet<String>,
+  ) -> io::Result<()> {
     if workspace.len() as u64 > MAX_WORKSPACE_BYTES {
       return Err(invalid("history checkpoint exceeds its size limit"));
     }
@@ -156,7 +166,7 @@ impl HistoryStore {
       record_pane(&transaction, pane, self.max_pending_bytes)?;
     }
     for (id, key, rows, tail) in known_panes(&transaction)? {
-      if !pane_ids.contains(id.as_str()) {
+      if !pane_ids.contains(id.as_str()) && !held.contains(&id) {
         retire_pane(&transaction, &id, key, rows, tail)?;
       }
     }

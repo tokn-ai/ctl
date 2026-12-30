@@ -1,4 +1,4 @@
-# ctmux published protocol 1.5.31
+# ctmux published protocol 1.5.32
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -141,7 +141,7 @@ Clients negotiating an earlier contract can keep processing OSC 7501 locally.
 
 ### Event subscriptions in 1.5.31
 
-After a handshake selecting 1.5.31, send one `subscribe_events` request
+After negotiating 1.5.31 or later, send one `subscribe_events` request
 on a dedicated connection. For example, a watcher for all terminals in the
 session named `work` can ask for program activity and layout revisions.
 
@@ -181,12 +181,12 @@ fourth frame following a single-terminal baseline could be
 | `program_status_changed` | Replace one `record` for `terminal_id`, make it newest and adopt `completion_count`. Resolve inherited `app` from the current records. |
 | `program_status_removed` | Delete every ID in `ids` for `terminal_id`. A null ID denotes the root. Reasons are `clear`, `expired`, `evicted` and `reset`. |
 | `terminal_moved` | Update `session_id` and `session_name` for a `terminal_id` that remains in scope. Retain the terminal's other state. |
-| `terminal_removed` | Drop a `terminal_id` on exit (`reason: "exited"`, nullable `exit_code`) or when it moves out of the watched session (`reason: "moved"`). |
+| `terminal_removed` | Drop a `terminal_id` on exit (`reason: "exited"`, nullable `exit_code`) or on leaving the watched session (`reason: "moved"`). From 1.5.32, an undoable close uses `reason: "closed"`. |
 | `session_renamed` | Update `session_name` for the given `session_id`. |
 | `view_changed` | Current `session_id`, `view_id` and `revision`, once per selected view during a snapshot and again on layout changes. Fetch `get_view` on a separate connection when needed. Compare revisions within one view. |
 | `presence_changed` | Replace the terminal's `presence` with counts of `connected` and `reconnecting` attachments. |
 | `gap` | Discard the previous baseline. A new snapshot follows. Intermediate changes may have been lost. |
-| `scope_ended` | The selected terminal exited or its session no longer exists. The daemon closes the stream. |
+| `scope_ended` | The selected terminal exited, closed or its session no longer exists. The daemon closes the stream. |
 
 The daemon captures accepted changes before shell snapshots coalesce.
 An identical report for the newest record produces no event. Slow readers
@@ -224,8 +224,8 @@ Internal build 10 separates three identities:
 Creation allocates a session, view, and initial terminal with distinct IDs.
 `SessionInfo` includes `session_id`, `view_id`, and `terminal_id`. Its size and
 output sequence describe the selected terminal, not an aggregate across a view.
-Listing selects the first leaf in each view; attachment and shell inspection
-select the requested terminal. The root name and creation time remain stable
+Listing selects the first terminal in view order. Attachment and shell
+inspection select the requested terminal. The root name and creation time remain stable
 when terminals move or the first terminal exits.
 Contract 1.1.20 adds explicit root renaming; it preserves those identities and
 the creation time while changing the authoritative name.
@@ -240,15 +240,15 @@ terminal's exit; other terminals in the root may still be running.
 Internal build 11 makes `resize` and the layout lease view-wide. An attachment to any
 member terminal may acquire the one layout lease; input leases remain independent.
 The resize owner supplies the full canvas size. The daemon allocates integer cell
-rectangles and resizes every member PTY, including hidden tab groups. Horizontal
+rectangles and resizes placed PTYs. Detached members keep their last size. Horizontal
 splits divide columns, vertical splits divide rows; dividers consume one cell.
 Remainder cells go to earlier children. The minimum is two columns and one row
 per terminal. Resize requests smaller than the layout minimum use the minimum
 canvas, which smaller clients can scroll. Splits that cannot fit are rejected.
 
 `panes` entries contain `terminal_id`, `left`, `top`, `columns`, and `rows`.
-Their coordinates are relative to `canvas_size`. Tab children share bounds;
-clients retain their own selected tab and active pane. Observers display the
+Their coordinates are relative to `canvas_size`. Clients retain their own
+active pane. Observers display the
 shared grid through a viewport and must not resize individual PTYs to fit.
 Desktop and TUI clients can render the same coordinates without pixel-dependent
 layout calculations. Geometry stream events continue to describe each PTY's own
@@ -264,11 +264,12 @@ One-shot topology requests are:
 | `update_view { session, expected_revision, layout }` | Replace arrangement with exactly the same terminal membership; reject stale revisions |
 | `promote_terminal { terminal_id, name }` | Move one of a root's multiple terminals to a new session/view |
 | `merge_sessions { source, destination }` | Join destination and source layouts in a horizontal split; remove source root/view |
-| `kill_terminal { terminal_id }` | Terminate only that terminal |
+| `edit_pane { terminal_id, action, source?, destination? }` | Move, float, detach, dock, close or recover a terminal with [1.5.32](#pane-placement-and-undo-in-1532) |
+| `kill_terminal { terminal_id }` | Terminate only that terminal, including one pending undo |
 | `kill_session { session }` | Terminate every terminal owned by the root; prevent new splits or moves into it |
 
-Successful view operations return `view_snapshot { view }`; terminal termination
-returns `success`. Rename returns `session_renamed { session }` with the updated
+`edit_pane` returns `pane_edited { receipt }`. Other successful layout edits
+return `view_snapshot { view }`. Terminal termination returns `success`. Rename returns `session_renamed { session }` with the updated
 `SessionInfo`. Names retain the existing 1–64 byte ASCII letters, digits,
 `-`, `_`, and `.` rule and must be unique. Closing and task-managed roots
 reject renaming. Clients pin the root ID before editing; a failed mutation is
@@ -294,8 +295,8 @@ layout, canvas size, membership (including exit), or root name. Layout nodes use
 `horizontal` places children side by side and `vertical` stacks them.
 Splits without weights divide space equally. Contract `1.1.16` adds optional
 positive `weights`, one per child, for proportional allocation (see below).
-Sessions provide tab-like navigation; views contain
-only terminals and splits. Legacy `tabs` input decodes recursively into horizontal
+Sessions provide tab-like navigation. A grid contains terminals and splits.
+Contract 1.5.32 also permits a `layers` root. Legacy `tabs` input decodes recursively into horizontal
 splits, preserving terminal IDs and child order. The server
 validates unique and complete membership, at most 64 terminals, and at most 16
 levels of nesting. Pane focus is client-local; layout and membership are
@@ -304,15 +305,100 @@ terminal IDs, processes, history, and existing attachments intact.
 
 Exiting terminals are removed from their view; redundant one-child groups
 collapse. The last exit removes the session and view, retaining the existing
-daemon idle-exit behavior. Layouts survive client disconnects, but like PTYs,
-do not survive daemon restart. Task-managed roots retain one terminal and reject
-splits and transfers so task lifecycle ownership remains unambiguous.
+daemon idle-exit behavior once all pending closes expire. The persistent
+[workspace](daemon-hotreload.md#recover-sessions-on-startup) restores layouts
+on a cold start with fresh shells. Task-managed roots retain one terminal
+and reject splits, transfers and pane edits.
 
 Internal build 12 removed tabbed views; build 13 adopted the ctmux checkpoint/history
 format names. Published `1.0.13` is the first contract. Handshakes negotiate the
 highest explicit shared contract, with advertisements retained separately from
 the selection. See [versioning policy](protocol-versioning.md). Unpublished older
 daemons need replacement; this does not migrate their running sessions.
+
+### Pane placement and undo in 1.5.32
+
+After negotiating `1.5.32` (build 32), send a one-shot `edit_pane` on the
+daemon that owns both terminal IDs. For example, this request places the
+test runner below the log in another view.
+
+```json
+{"type":"edit_pane","terminal_id":"tests","action":{"kind":"move","anchor_id":"log","side":"below","percent":50},"source":{"view_id":"dev-view","expected_revision":3},"destination":{"view_id":"logs-view","expected_revision":5}}
+```
+
+```json
+{"type":"pane_edited","receipt":{"terminal_id":"tests","session_id":"logs","view_id":"logs-view","revision":6}}
+```
+
+The receipt identifies the resulting owner, or the previous owner for
+`close`. Use `get_view` for the layout. A cross-session move commits both
+layouts under one registry lock. It advances each surviving view once,
+removes an empty source, releases any source layout lease on the moving
+terminal and preserves its input lease, attachments, process, status and
+history. It cannot steal the destination resize lease. Focus stays local.
+
+The optional `source` and `destination` guards pin a view ID and revision.
+Pass the active owner's `attachment_token` inside the corresponding guard
+when the view has a layout lease. Keep credentials private. An unguarded
+move resolves both stable IDs at commit time and requires unleased views.
+A stale guard, invalid anchor, task-managed terminal, terminating root,
+invalid bounds or impossible geometry rejects the placement before
+publication. An unchanged placement keeps its revision. Placement changes
+clear shared zoom on the affected views.
+
+| `action.kind` | Other action fields and effect |
+| --- | --- |
+| `move` | Split the tiled `anchor_id` on `side` (`left`, `right`, `above` or `below`). `percent` from 1 to 99 gives the moving pane's share, subject to integer sizing and minimums. |
+| `float` | Supply `bounds` as below. Position the terminal above the grid and raise it to the top of the stack. |
+| `detach` | Remove the rectangle for everyone. Keep the terminal in the session with its last PTY size. |
+| `dock` | Place a floating or detached member to the right of the whole grid. Start a grid if needed. |
+| `close` | Revoke attachments, remove public membership and return `receipt.undo`. |
+| `undo` | Supply the same `terminal_id` and the close `ticket`. The daemon consumes the ticket on success. |
+
+A view with floating or detached members uses one outer `layers` node.
+
+```json
+{"kind":"layers","tiled":{"kind":"terminal","terminal_id":"editor"},"floating":[{"terminal_id":"tests","bounds":{"left":15,"top":15,"width":70,"height":70}}],"detached":["log"]}
+```
+
+- `tiled` is a grid or `null`. Divider paths start at the grid. The grid
+  can be rearranged with `update_view` if the floating and detached lists
+  stay identical. Splits and swaps target tiled terminals.
+- `floating` is ordered back to front. The four integer percentages measure
+  position and extent from the top left of the canvas. Each extent must
+  be positive and fit within 100%. Round to the nearest cell, enforce a
+  two-column, one-row minimum and clamp the origin to fit.
+- `terminals` contains every member once in grid, floating, then detached
+  order. `panes` contains only placed rectangles in paint order. A session
+  may have zero rectangles. It remains addressable, including through
+  status events and archives. A pure grid keeps its original wire shape.
+
+A close returns `"undo":{"ticket":"<opaque>","expires_at_ms":<unix-ms>}`
+only to the caller. Keep this bearer credential in memory. The daemon
+allows up to 64 concurrent pending closes for 60 seconds each, measured
+with a monotonic clock. Natural exit, explicit termination or a daemon
+restart can end recovery earlier. The original split or floating position
+returns if the surviving layout still matches and the caller can resize
+it. With a conflicting edit, lease or smaller canvas, undo restores a
+detached member so the current placement stays intact. If the root vanished,
+undo recreates its IDs and chooses a new name if the old one is in use.
+A new attachment needs a fresh token.
+
+An invalid, expired or already used ticket returns `session_not_found`.
+Clients can discard that ticket and offer the previous close. A transport
+error leaves the outcome unknown.
+
+`terminal_removed` reports `closed` immediately with a null exit code. The
+terminal's scoped stream ends. An undo emits a new `terminal_snapshot`
+to matching active subscriptions. A move within scope emits `terminal_moved`
+when the owner changes. Placement changes use `view_changed`. No ticket
+appears in an event, archive or workspace.
+
+Contracts through `1.5.31` retain the previous request and layout shapes.
+They receive the grid, or a single member at canvas size when there is no
+grid. Layered archives omit the optional layout for these readers. A
+1.5.31 observer receives `moved` for a close, indicating departure from
+scope. Older clients cannot issue `edit_pane`.
 
 ## Connection lifecycle
 
@@ -929,8 +1015,9 @@ ownership is independent, and zoom never takes another client's lease. Invalid
 targets and denied ownership produce nonfatal control errors.
 
 `view_snapshot` adds optional `zoomed_terminal_id`. The saved `layout` and
-`panes` retain every terminal and its ordinary split rectangle; `terminals`
-reports each actual PTY size. When zoomed, clients render only that terminal at
+`panes` retain each placed terminal's ordinary rectangle. `terminals` reports
+each actual PTY size, including detached members. A detached member cannot
+be zoomed. When zoomed, clients render only that terminal at
 `(0, 0)` with the full `canvas_size`. Membership always comes from `terminals`,
 so hiding a pane does not close its attachment or discard copy state.
 

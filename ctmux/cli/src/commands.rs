@@ -1,5 +1,7 @@
 mod events;
+mod panes;
 pub use events::Events;
+pub use panes::PaneCommand;
 
 use super::{Command, ShellCommand, shell};
 use ctl_core::presence::display_label;
@@ -284,6 +286,7 @@ where
       print_view(&view);
       Ok(())
     }
+    Command::Panes(command) => command.run(connector).await,
     Command::Promote { terminal_id, name } => {
       let view = view_client(connector)
         .await?
@@ -1030,6 +1033,8 @@ pub enum CommandError {
   Shell(&'static str),
   #[error("this daemon does not report client presence; --unused requires ctmux protocol 1.3.23")]
   UnknownPresence,
+  #[error("expected a close-pane JSON receipt on standard input")]
+  InvalidPaneReceipt,
   #[error("session '{0}' was not found")]
   SessionNotFound(String),
   #[error(transparent)]

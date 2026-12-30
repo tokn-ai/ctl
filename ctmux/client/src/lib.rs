@@ -3319,6 +3319,8 @@ pub enum ClientError {
   Io(#[from] io::Error),
   #[error("daemon closed the connection before responding")]
   UnexpectedEof,
+  #[error("pane edits require ctmux 1.5.32, daemon negotiated {0}")]
+  UnsupportedPaneEdit(ctl_core::protocol::ProtocolVersion),
   #[error("event subscriptions require ctmux 1.5.31, daemon negotiated {0}")]
   UnsupportedEvents(ctl_core::protocol::ProtocolVersion),
   #[error("invalid event stream data or sequence")]

@@ -10,7 +10,8 @@ use ctmux_ipc::{
 use ctmux_process_info::{Inspector, ProcessIdentity, birth_identity};
 use ctmux_proto::{
   CONTRACT_V1_0_13, ClientMessage, CommandSpec, DEFAULT_PRESENTATION_WINDOW_BYTES, ErrorCode,
-  PROTOCOL_VERSION, ServerMessage, SessionInfo, TerminalSize, read_server_frame, write_frame,
+  FloatBounds, PROTOCOL_VERSION, PaneAction, PaneEdit, ServerMessage, SessionInfo, SplitAxis,
+  TerminalSize, read_server_frame, write_frame,
 };
 use nix::{
   sys::signal::{Signal, killpg},
@@ -91,6 +92,141 @@ async fn production_hotreload_resumes_the_original_shell_and_transport_state() {
     "ctmuxd hotreload fixture failed: {result:?}\n{}",
     fs::read_to_string(fixture.directory.0.join("daemon.log")).unwrap()
   );
+}
+
+async fn request(socket: &Path, message: &ClientMessage) -> TestResult<ServerMessage> {
+  let mut stream = open(socket).await?;
+  write_frame(&mut stream, message).await?;
+  read_server_frame(&mut stream, PROTOCOL_VERSION)
+    .await?
+    .ok_or_else(|| "missing response".into())
+}
+
+async fn place(socket: &Path, terminal_id: &str, action: PaneAction) -> TestResult {
+  let reply = request(
+    socket,
+    &ClientMessage::EditPane {
+      edit: Box::new(PaneEdit {
+        terminal_id: terminal_id.into(),
+        action,
+        source: None,
+        destination: None,
+      }),
+    },
+  )
+  .await?;
+  assert!(
+    matches!(reply, ServerMessage::PaneEdited { .. }),
+    "{reply:?}"
+  );
+  Ok(())
+}
+
+#[tokio::test]
+async fn hotreload_and_cold_recovery_keep_floating_and_detached_members_without_a_grid()
+-> TestResult {
+  timeout(Duration::from_secs(60), async {
+    let mut fixture = Fixture::start()?;
+    let dir = fixture.directory.0.clone();
+    let socket = dir.join("s");
+    let client = Client::new(socket.clone());
+    let before = fixture.wait_for_control(&client).await?;
+    let size = TerminalSize::default();
+    let original = create_session(&socket, &dir, &size, SHELL).await?;
+    let shell = fixture.remember_shell().await?;
+    let split = request(
+      &socket,
+      &ClientMessage::SplitTerminal {
+        terminal_id: original.terminal_id.clone(),
+        axis: SplitAxis::Horizontal,
+        command: Some(CommandSpec {
+          program: "/bin/sh".into(),
+          arguments: vec![
+            "-c".into(),
+            "printf 'kept-while-detached\\n'; IFS= read -r line".into(),
+          ],
+        }),
+        working_directory: Some(dir.to_string_lossy().into_owned()),
+        terminal_size: size,
+      },
+    )
+    .await?;
+    let ServerMessage::ViewSnapshot { view } = split else {
+      return Err("split failed".into());
+    };
+    let second = &view.terminals[1].terminal_id;
+    place(&socket, second, PaneAction::Detach).await?;
+    place(
+      &socket,
+      &original.terminal_id,
+      PaneAction::Float {
+        bounds: FloatBounds::default(),
+      },
+    )
+    .await?;
+    let session = &original.session_id;
+    let saved = loop {
+      let snapshot = archive(&socket, session).await?;
+      if snapshot.panes[1]
+        .rows
+        .iter()
+        .any(|row| row.text.contains("kept-while-detached"))
+      {
+        break snapshot;
+      }
+      sleep(Duration::from_millis(15)).await;
+    };
+    let layout = saved.info.layout.as_ref().unwrap();
+    assert_eq!(layout.floating()[0].terminal_id, original.terminal_id);
+    assert_eq!(layout.detached(), std::slice::from_ref(second));
+    assert!(layout.tiled().is_none());
+
+    let candidate = dir.join("replacement");
+    fs::copy(env!("CARGO_BIN_EXE_ctmuxd"), &candidate)?;
+    let expected = PreparedExecutable::prepare(candidate.clone(), &[]).await?;
+    let receipt = client
+      .prepare_hotreload(candidate, &expected.info, &expected.sha256_hex())
+      .await?
+      .activate()
+      .await?;
+    assert_eq!(receipt.pid, before.pid);
+    assert_eq!(birth_identity(shell.pid)?, shell);
+    let live = archive(&socket, session).await?;
+    assert_eq!(live.info.layout, saved.info.layout);
+    assert_eq!(live.panes, saved.panes);
+
+    let mut control = Stream::connect(&ctmux_ipc::control_socket_path(&socket)?).await?;
+    local_control_handshake(&mut control).await?;
+    write_local_control_frame(&mut control, &LocalControlClientMessage::RestartDaemon).await?;
+    assert!(matches!(
+      read_local_control_frame(&mut control).await?,
+      Some(LocalControlServerMessage::RestartAccepted { .. })
+    ));
+    fixture.wait_for_exit().await?;
+    assert!(birth_identity(shell.pid).is_err());
+    fixture.child = spawn_daemon(&dir)?;
+    fixture.wait_for_control(&client).await?;
+    let cold = archive(&socket, session).await?;
+    assert_eq!(cold.info.layout, saved.info.layout);
+    assert_eq!(cold.panes[1].terminal_id, *second);
+    assert!(
+      cold.panes[1]
+        .rows
+        .iter()
+        .any(|row| row.text.contains("kept-while-detached"))
+    );
+    place(&socket, second, PaneAction::Dock).await?;
+    let finished = request(
+      &socket,
+      &ClientMessage::KillSession {
+        session: session.clone(),
+      },
+    )
+    .await?;
+    assert!(matches!(finished, ServerMessage::Success));
+    fixture.wait_for_exit().await
+  })
+  .await?
 }
 
 #[tokio::test]

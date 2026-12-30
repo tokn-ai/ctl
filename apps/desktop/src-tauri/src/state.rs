@@ -401,6 +401,14 @@ impl AppState {
 }
 
 impl AttachmentActor {
+  fn view_changed(&self, view: ctmux_proto::ViewInfo) -> AttachmentEventDto {
+    self.observe_view_id(&view.view_id);
+    AttachmentEventDto::ViewChanged {
+      attachment_id: self.attachment_id.clone(),
+      view: view.into(),
+    }
+  }
+
   pub fn new(
     attachment_id: String,
     window_label: String,
@@ -957,10 +965,7 @@ async fn forward_event(
       request_id,
       outcome,
     } => AttachmentEventDto::pane_resize_result(&actor.attachment_id, request_id, outcome),
-    AttachmentEvent::ViewChanged { view } => AttachmentEventDto::ViewChanged {
-      attachment_id: actor.attachment_id.clone(),
-      view: view.into(),
-    },
+    AttachmentEvent::ViewChanged { view } => actor.view_changed(view),
     AttachmentEvent::LeaseStatus {
       lease,
       status,
@@ -1573,6 +1578,49 @@ mod tests {
     assert_eq!(state.registry.lock().unwrap().by_window["main"].len(), 1);
     state.cancel_opening("main", "first");
     assert!(*first.borrow());
+  }
+
+  #[tokio::test]
+  async fn pane_credentials_follow_a_transfer_only_for_an_active_owner_in_the_same_window() {
+    use ctmux_client::{AttachmentController, AttachmentControllerOptions};
+    for owns in [true, false] {
+      let (client, _peer, mut attached) = buffered_test_attachment().await;
+      attached.layout_lease = ctmux_proto::LeaseStatus {
+        held: true,
+        owned_by_client: owns,
+      };
+      let (_, control, _) =
+        AttachmentController::new(client, &attached, AttachmentControllerOptions::default())
+          .unwrap();
+      let target = ConnectionTargetDto::Local;
+      let actor = Arc::new(
+        AttachmentActor::new("owner".into(), "main".into(), target.clone(), control)
+          .with_resume(&attached),
+      );
+      let state = AppState::default();
+      state.reserve_window("main", "owner").unwrap();
+      state
+        .activate("main", "owner", Arc::clone(&actor), None)
+        .unwrap();
+      let expected = owns.then(|| (target.clone(), "token".to_string()));
+      assert_eq!(state.layout_credential("main", &target, "view"), expected);
+      assert_eq!(state.layout_credential("other", &target, "view"), None);
+      assert_eq!(
+        state.layout_credential("main", &ConnectionTargetDto::ssh("different"), "view"),
+        None
+      );
+      actor.observe_view_id("destination");
+      assert_eq!(state.layout_credential("main", &target, "view"), None);
+      assert_eq!(
+        state.layout_credential("main", &target, "destination"),
+        expected
+      );
+      state.finish_attachment(&actor, true);
+      assert_eq!(
+        state.layout_credential("main", &target, "destination"),
+        None
+      );
+    }
   }
 
   #[tokio::test]

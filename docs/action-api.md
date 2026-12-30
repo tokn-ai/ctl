@@ -68,6 +68,8 @@ command registry/parser; related UI flows may still use the operation.
 | `layout.merge` | `ctmux merge` | Session merge | No direct command | ctmuxd |
 | `terminal.split` | `ctmux split` | Terminal controls | `split-window` | ctmuxd |
 | `terminal.promote` | `ctmux promote` | Terminal promotion | No direct command | ctmuxd |
+| `terminal.move/float/detach/dock` | `ctmux move-pane/float-pane/detach-pane/dock-pane` | **Arrange pane…** | `move-pane`, `float-pane`, `detach-pane`, `dock-pane` | ctmuxd |
+| `terminal.close/undo` | `ctmux close-pane/undo-close` | **Close pane** and **Undo close** | `close-pane`, `undo-close` | ctmuxd with a caller-held ticket |
 | `terminal.terminate` | `ctmux kill-terminal` | Terminal controls | `kill-pane` | ctmuxd |
 | `layout.swap/break/resize/zoom` | No direct subcommand | Pane controls | `swap-pane`; `break-pane`; `resize-pane` including zoom | ctmuxd; attached controls |
 | `shell_state.inspect` | `ctmux state` | Session metadata inspection | No direct command; attachments receive state events | ctmuxd |
@@ -105,7 +107,7 @@ the proposal status.
 | `host status/connect/disconnect`; desktop connection flows | `ctl_client::connection::ConnectionClient` | Target selection, prompts, and presentation |
 | `ctmux list/new/rename-session/kill/attach`; desktop and TUI session flows | `ctmux_client::session::SessionClient` | Target selection, UI session lifecycle, confirmations, and presentation; desktop has no rename entry |
 | `ctmux --resume`; `ctl ctmux --resume`; `ctl shell --resume` | Shared TUI `StartupMode::Resume`, using session list/create/attach APIs | Startup presentation and host/endpoint selection |
-| `ctmux view/split/promote/merge/kill-terminal`; desktop view actions; TUI view refresh/split/kill | `ctmux_client::view::ViewClient` | Target selection, geometry/cwd policy, confirmations, and focus/reconciliation |
+| `ctmux view/split/promote/merge/kill-terminal` and pane edits, desktop and TUI view actions | `ctmux_client::view::ViewClient` | Target selection, geometry/cwd policy, confirmations, and focus/reconciliation |
 | Attachment input, PTY resize, zoom, pane/divider resize, swap/break, detach, leases, and checkpoint recovery | `ctmux_client::AttachmentControl` | Controller ownership, presentation acknowledgements, and authoritative outcome events |
 | `ctmux state`; desktop session metadata | `ctmux_client::get_shell_state` | Target selection and presentation |
 | Local `components status`; desktop local About rows | `ctl_client::component_status::observe_local` passively inspects the chosen owner endpoint | Available-helper discovery, compatibility/status presentation, and desktop SSH/VPN owner selection |
@@ -268,6 +270,7 @@ pub struct UpdateViewRequest {
 fn new(stream: S, identity: ClientIdentity) -> Self;
 async fn get(self, session_id: SessionId) -> Result<ViewInfo, ClientError>;
 async fn split(self, request: SplitTerminalRequest) -> Result<ViewInfo, ClientError>;
+async fn edit_pane(self, edit: PaneEdit) -> Result<PaneReceipt, ClientError>;
 async fn update(self, request: UpdateViewRequest) -> Result<ViewInfo, ClientError>;
 async fn promote(self, terminal_id: TerminalId, name: Option<String>) -> Result<ViewInfo, ClientError>;
 async fn merge(self, source: SessionId, destination: SessionId) -> Result<ViewInfo, ClientError>;

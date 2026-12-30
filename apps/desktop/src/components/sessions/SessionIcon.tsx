@@ -31,6 +31,7 @@ const shell_glyphs: Record<ShellType, ReactNode> = {
 };
 
 export function paneCount(layout: ViewLayout): number {
+  if (layout.kind === "layers") return (layout.tiled ? paneCount(layout.tiled) : 0) + layout.floating.length + layout.detached.length;
   return layout.kind === "terminal"
     ? 1
     : layout.children.reduce((total, child) => total + paneCount(child), 0);
@@ -76,6 +77,18 @@ function visibleLengths(weights: number[], span: number): number[] {
 
 /** Subdivide the full layout, independent of the currently zoomed terminal. */
 function layoutDividers(layout: ViewLayout, region: Region, paths: string[], focused?: string): Region | undefined {
+  if (layout.kind === "layers") {
+    let active = layout.tiled ? layoutDividers(layout.tiled, region, paths, focused) : undefined;
+    for (const { terminal_id, bounds } of layout.floating) {
+      const x = region.x + region.width * bounds.left / 100;
+      const y = region.y + region.height * bounds.top / 100;
+      const width = region.width * bounds.width / 100;
+      const height = region.height * bounds.height / 100;
+      paths.push(`M${x} ${y}h${width}v${height}h-${width}Z`);
+      if (terminal_id === focused) active = { x, y, width, height };
+    }
+    return active;
+  }
   if (layout.kind === "terminal") return focused === layout.terminal_id ? region : undefined;
 
   const valid_weights = layout.weights?.length === layout.children.length

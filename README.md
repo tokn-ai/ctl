@@ -610,6 +610,13 @@ The TUI requests the shared view resize lease and fits the canvas when available
 Use uppercase `I` and `R` after the prefix to take or release input and resize
 ownership. Read-only attachment requests neither lease.
 
+With ctmux 1.5.32, explicitly requesting occupied input gives the writer
+five seconds to decline by typing or pressing **Ctrl+B I**. The requester
+can cancel with the same shortcut. [Agents](ctmux/client/README.md#choosing-how-to-take-input)
+can also borrow input with a fixed or idle timeout. After a loan starts,
+**Ctrl+B I** reclaims input immediately. Typing alone leaves the borrower
+in control. Input changes do not affect resize ownership.
+
 For the original single-terminal presenter, use `--raw`. It detaches with
 Ctrl+] and resizes only with an explicit `--resize` request:
 

@@ -224,10 +224,12 @@ async fn stalled_initial_checkpoint_reports_preparation_phase_and_closes_attachm
         input_lease: LeaseStatus {
           held: false,
           owned_by_client: false,
+          input_control: None,
         },
         layout_lease: LeaseStatus {
           held: false,
           owned_by_client: false,
+          input_control: None,
         },
         shell_state: ShellState::default(),
       },

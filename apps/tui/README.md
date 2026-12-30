@@ -93,7 +93,7 @@ The default prefix is **Ctrl+B**. Change it with `--prefix Ctrl+a` or
 | `[` | Browse history and select text in copy mode |
 | Page Up | Open history one page back |
 | `]` | Paste the local copy buffer into the active pane |
-| `I` | Take or release the active pane's input lease |
+| `I` | Take or release input, decline an incoming request, cancel your request or reclaim input you lent |
 | `R` | Take or release the view's resize lease |
 | `x` | Terminate the active pane; `y` confirms |
 | `d` | Detach and exit; sessions keep running |
@@ -178,13 +178,28 @@ The first command set uses familiar tmux names and aliases:
 | `refresh-client` / `refresh` | Redraw the terminal |
 | `detach-client` / `detach` | Detach this client |
 | `list-keys` / `lsk` | Open help |
-| `take-input` / `release-input` | Request or release the focused pane's input ownership |
+| `take-input` / `acquire-input` | Request the focused pane's input or reclaim it from a borrower |
+| `release-input` | Give up input |
+| `allow-input` / `decline-input` | Answer another client's request |
+| `cancel-input` | Withdraw your pending request |
 | `take-resize` / `release-resize` | Request or release the view's resize ownership |
 
-Ownership commands are idempotent: repeating `take-resize` keeps ownership,
-and repeating `release-resize` keeps it released. Requests never displace another
-client. Read-only attachments can use local navigation, copy, and help commands;
-mutating commands retain their existing ownership and read-only checks.
+A normal attach takes input only if the pane is free. With ctmux 1.5.32,
+an explicit `take-input` on an occupied pane starts a five-second countdown.
+The current writer can type or paste to decline without losing that input,
+press **Ctrl+B I** to decline without typing, or use `allow-input` to grant
+immediately. Without a conflict, the requester gets input when time runs out.
+Press **Ctrl+B I** while waiting to cancel. Repeating `take-input` leaves
+the original countdown in place. Substitute your configured prefix for
+**Ctrl+B**.
+
+[Agents](../../ctmux/client/README.md#choosing-how-to-take-input) can also
+request a timed loan. The TUI shows the requested duration or idle limit.
+Once granted, typing while input is lent has no effect. Use **Ctrl+B I**
+or `take-input` to reclaim it immediately, or wait for return or timeout.
+The TUI only initiates lasting acquisitions. Older writers keep control
+until they release it. Resize requests still require a free layout lease.
+Read-only attachments retain local navigation, copy and help.
 
 For example, enter `resize-pane -R 5` or `new-session -s "build-logs"`.
 Each submission accepts one command with literal quoted or escaped arguments.

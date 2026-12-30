@@ -11,6 +11,7 @@ import type {
   AttachmentDividerResizeRequest,
   AttachmentIdRequest,
   AttachmentInputRequest,
+  AttachmentInputDecisionRequest,
   AttachmentLeaseRequest,
   AttachmentPaneResizeRequest,
   AttachmentResizeRequest,
@@ -749,6 +750,12 @@ export async function acquireAttachmentLease(
   request: AttachmentLeaseRequest,
 ): Promise<void> {
   await invoke("acquire_attachment_lease", { request });
+}
+
+export async function respondAttachmentInput(
+  request: AttachmentInputDecisionRequest,
+): Promise<void> {
+  await invoke("respond_attachment_input", { request });
 }
 
 export async function resizeAttachmentDivider(

@@ -84,6 +84,7 @@ impl AttachmentLeaseRegistry {
     LeaseStatus {
       held: owner.is_some(),
       owned_by_client: owner == Some(attachment_id),
+      input_control: None,
     }
   }
 
@@ -461,10 +462,12 @@ mod tests {
         input: LeaseStatus {
           held: true,
           owned_by_client: true,
+          input_control: None,
         },
         layout: LeaseStatus {
           held: true,
           owned_by_client: true,
+          input_control: None,
         },
       }
     );
@@ -476,10 +479,12 @@ mod tests {
         input: LeaseStatus {
           held: true,
           owned_by_client: false,
+          input_control: None,
         },
         layout: LeaseStatus {
           held: true,
           owned_by_client: false,
+          input_control: None,
         },
       }
     );
@@ -488,6 +493,7 @@ mod tests {
       LeaseStatus {
         held: true,
         owned_by_client: false,
+        input_control: None,
       }
     );
   }
@@ -504,6 +510,7 @@ mod tests {
       LeaseStatus {
         held: true,
         owned_by_client: true,
+        input_control: None,
       }
     );
     assert_eq!(
@@ -511,6 +518,7 @@ mod tests {
       LeaseStatus {
         held: true,
         owned_by_client: false,
+        input_control: None,
       }
     );
 
@@ -519,6 +527,7 @@ mod tests {
       LeaseStatus {
         held: false,
         owned_by_client: false,
+        input_control: None,
       }
     );
     assert_eq!(
@@ -526,6 +535,7 @@ mod tests {
       LeaseStatus {
         held: true,
         owned_by_client: true,
+        input_control: None,
       }
     );
   }

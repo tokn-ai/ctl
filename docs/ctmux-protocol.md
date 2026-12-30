@@ -1,4 +1,4 @@
-# ctmux published protocol 1.5.31
+# ctmux published protocol 1.5.32
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -141,7 +141,7 @@ Clients negotiating an earlier contract can keep processing OSC 7501 locally.
 
 ### Event subscriptions in 1.5.31
 
-After a handshake selecting 1.5.31, send one `subscribe_events` request
+After a handshake selecting 1.5.31 or later, send one `subscribe_events` request
 on a dedicated connection. For example, a watcher for all terminals in the
 session named `work` can ask for program activity and layout revisions.
 
@@ -482,6 +482,95 @@ independent: the client must still supply only its renderer-applied
 The two requested leases are intentionally independent. A desktop client can
 retain input while a separate client owns layout, and a viewer can attach
 without requesting either capability.
+
+### Input handoff in 1.5.32
+
+An agent should attach with `request_input_lease: false` and choose an
+explicit request. `acquire` transfers input until release, detach, expiry of
+the attachment or another successful handoff. `borrow` temporarily transfers
+input and remembers the previous writer. The following are alternative
+requests on an attached connection.
+
+```json
+{"type":"request_input","expected_revision":0,"request":{"mode":"acquire"}}
+```
+
+```json
+{"type":"request_input","expected_revision":0,"request":{"mode":"borrow","timeout":{"idle_ms":30000}}}
+```
+
+```json
+{"type":"request_input","expected_revision":0,"request":{"mode":"borrow","timeout":{"duration_ms":60000}}}
+```
+
+Use the last observed `input_control.revision`, or zero if absent, as
+`expected_revision`. A free pane grants immediately. When another attachment
+owns input, the daemon reserves one request per terminal and starts a
+five-second countdown. The current writer keeps input during the countdown.
+Other requests receive `busy`. Repeating the same request from the requester
+keeps the existing deadline. Passive attach, reconnect, `acquire_lease` and
+layout operations never initiate a handoff.
+
+The direct reply is `lease_status` for `input`. Changes also reach other
+negotiated attachments as `lease_status` with `notification: true`. These
+snapshots can coalesce. `attached.input_lease` and `lease_status.status` carry
+the same optional `input_control` object. A pending reply is an acknowledgement.
+Wait for `owned_by_client: true` before sending input.
+
+```json
+{"type":"lease_status","lease":"input","notification":true,"status":{"held":true,"owned_by_client":true,"input_control":{"revision":0,"pending":{"request_id":2,"request":{"mode":"borrow","timeout":{"idle_ms":30000}},"requester":"agent","by_client":false,"remaining_ms":4998}}}
+```
+
+`requester` is an untrusted client display label. `by_client` identifies
+the requester to itself. The current writer may send `allow` to grant
+immediately or `decline` to keep input. Only the requester may send `cancel`.
+The daemon checks the request ID and role for every response.
+
+```json
+{"type":"respond_input","request_id":2,"decision":"decline"}
+```
+
+Nonempty user input from the current writer automatically declines the
+pending request and the same bytes reach the PTY. A transport interruption
+or replacement involving either participant cancels a pending request.
+If the countdown ends without a conflict, the daemon grants input.
+
+During a loan, `borrowed` carries `timeout`, `lent_by_client` and a snapshot of
+`remaining_ms`. Choose exactly one timeout from 1 to 4,294,967,295 milliseconds.
+Both clocks start at grant. Only the borrower's nonempty user input restarts
+`idle_ms`. A `duration_ms` deadline stays fixed. Output, terminal replies and
+heartbeats leave both clocks unchanged. An active loan rejects further
+requests except `acquire` from the lender, which reclaims input immediately.
+Lender typing is rejected and never replayed. The borrower can return input
+with `release_lease` for `input` or detach. Otherwise the loan times out.
+Transport loss preserves the loan during reconnect grace and keeps the
+original deadline. Expiry of the borrower's attachment also releases input.
+If the lender has detached or expired, or the pane was free when borrowed,
+return leaves input unheld.
+
+On grant and return the ownership revision changes. Bind each queued input
+to the revision observed when accepting those bytes. The original `input`
+frame represents revision zero. Use `input_for_lease` for later revisions
+and for automatic terminal replies. Set `terminal_reply: true` only for
+generated replies. The default is false. Old input cannot be delivered
+after a loan returns to the same writer.
+
+```json
+{"type":"input_for_lease","revision":3,"data":[108,115,13]}
+```
+
+`input_control.outcome` describes a refusal or ended turn for the affected
+client. Possible values are `busy`, `unavailable`, `stale`, `declined`,
+`owner_active`, `cancelled`, `reclaimed` and `timed_out`. A stale request
+or response leaves the current negotiation intact. A stale input frame
+from a current writer gets `invalid_request`. A non-owner gets
+`input_lease_required`. Neither closes the attachment.
+
+Contracts through 1.5.31 keep their original input frames, passive
+acquisition and lease status shape. They receive no input notifications.
+An owner on an older contract or waiting for reconnect cannot receive a
+proposal, so a competing request receives `unavailable`. Earlier contracts
+reject the three new operations with `invalid_request`.
 
 ## Shell awareness
 

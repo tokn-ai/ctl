@@ -1,5 +1,13 @@
-import type { AttachmentViewState } from "../../lib/types";
+import type { AttachmentViewState, InputControl } from "../../lib/types";
 import { message, type DisplayText, type LocalizedMessage } from "../i18n/messages";
+
+export function inputRequestDescription({ by_client, request, requester }: NonNullable<InputControl["pending"]>) {
+  if (by_client) return message("pane.input_waiting");
+  if (request.mode === "acquire") return message("pane.input_acquire", { requester });
+  return "idle_ms" in request.timeout
+    ? message("pane.input_borrow_idle", { requester, seconds: request.timeout.idle_ms / 1000 })
+    : message("pane.input_borrow_duration", { requester, seconds: request.timeout.duration_ms / 1000 });
+}
 
 export interface AttachmentFeedback {
   message: DisplayText | null;

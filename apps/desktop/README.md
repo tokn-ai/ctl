@@ -1176,7 +1176,19 @@ Losing or releasing input control discards input still waiting in the app.
 Pasting into a read-only pane leaves the selection and scroll position intact.
 Click **Read only** or choose **Take input** in the command palette. Focus
 returns to that pane immediately. Once control is granted, paste again.
-The app does not queue a blocked paste. To give up control, click the
+The app does not queue a blocked paste.
+
+With ctmux 1.5.32, requesting an occupied pane gives the current writer five
+seconds to respond. The footer shows who is asking and whether the request
+is for lasting control or a timed loan. Choose **Keep input** or type in
+the pane to decline. Choose **Allow now** to grant early. The requester
+can choose **Cancel request**. If nobody objects, control passes when the
+countdown ends. The notification bell can take you to a background pane.
+Older clients keep input until they release it.
+
+When an agent borrows input, your pane stays read-only until you choose
+**Reclaim input**, the agent gives it back or the loan times out. Typing
+does not take it back. To give up control of a writable pane, click the
 keyboard icon or choose **Release input**. These actions work in a live
 pane even after a neighboring process has exited. Click the focused pane’s
 folder in the footer to copy its full path and keep typing in the terminal.

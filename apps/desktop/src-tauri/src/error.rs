@@ -43,6 +43,9 @@ impl CommandErrorDto {
   pub fn attachment_command(error: AttachmentCommandError) -> Self {
     match error {
       AttachmentCommandError::Closed => Self::new("attachment_closing", error.to_string()),
+      AttachmentCommandError::InputLeaseRequired => {
+        Self::new("input_lease_required", error.to_string())
+      }
       error => Self::backend(error),
     }
   }
@@ -159,8 +162,8 @@ mod tests {
       "attachment_closing"
     );
     assert_eq!(
-      CommandErrorDto::attachment_command(AttachmentCommandError::InputLeaseRequired),
-      CommandErrorDto::backend(AttachmentCommandError::InputLeaseRequired)
+      CommandErrorDto::attachment_command(AttachmentCommandError::InputLeaseRequired).code,
+      "input_lease_required"
     );
   }
 

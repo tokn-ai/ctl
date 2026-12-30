@@ -942,6 +942,35 @@ describe("focused pane input control", () => {
     return { command, update, on_toggle_input, inputs: screen.getAllByLabelText("Terminal input") };
   }
 
+  it("shows the borrow window, explicit decisions and the lender's reclaim action", async () => {
+    const { command, update, on_toggle_input } = await mount();
+    const pending = { request_id: 8, requester: "agent", by_client: false, remaining_ms: 4900,
+      request: { mode: "borrow", timeout: { idle_ms: 30000 } } } as const;
+    update({ input_owned: true, input_control: { revision: 1, pending } });
+    expect(screen.getByText("agent asks to borrow input (30s idle limit)")).toBeTruthy();
+    expect(screen.getByText("Transfer in 5s")).toBeTruthy();
+    expect(command()).toMatchObject({ enabled: true, title: "Keep input" });
+    fireEvent.click(button("Keep input"));
+    expect(on_toggle_input).toHaveBeenLastCalledWith("decline");
+    fireEvent.click(button("Allow now"));
+    expect(on_toggle_input).toHaveBeenLastCalledWith("allow");
+    update({ input_owned: false, input_control: { revision: 2,
+      borrowed: { lent_by_client: true, remaining_ms: 30000, timeout: pending.request.timeout } } });
+    expect(command()).toMatchObject({ enabled: true, title: "Reclaim input" });
+    fireEvent.click(button("Reclaim input"));
+    expect(on_toggle_input).toHaveBeenLastCalledWith();
+    expect(screen.queryByText("Transfer in 5s")).toBeNull();
+    update({ input_control: { revision: 3, pending: { ...pending, by_client: true, deadline_ms: performance.now() + 1800 } } });
+    expect(screen.getByText("Transfer in 2s")).toBeTruthy();
+    fireEvent.click(button("Cancel request"));
+    expect(on_toggle_input).toHaveBeenLastCalledWith("cancel");
+    update({ input_control: { revision: 3, pending } });
+    expect(command().enabled).toBe(false);
+    expect(button("Take input").disabled).toBe(true);
+    update({ input_control: { revision: 3, outcome: "owner_active" } });
+    expect(screen.getByText("The current writer is typing.")).toBeTruthy();
+  });
+
   it.each([
     { pane: "primary", title: "Take input", progress: "Requesting input…" },
     { pane: "secondary", title: "Release input", progress: "Releasing input…" },

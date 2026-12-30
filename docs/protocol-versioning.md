@@ -1260,3 +1260,16 @@ All earlier major-1 contracts retain their existing behavior. The new request
 requires negotiation of 1.5.31. `ctmux_control` stays at `1.1.4` (build 4).
 Its statistics maps can include `subscribe_events` and `event`. No other
 named contract or product version changes.
+
+## Negotiated ctmux input ownership
+
+`ctmux` advances from `1.5.31` (build 31) to `1.5.32` (build 32).
+[Input handoff](ctmux-protocol.md#input-handoff-in-1532) adds `request_input`
+for acquisition and timed borrowing, `respond_input` for decisions and
+`input_for_lease` for revision-checked writes and automatic terminal replies.
+Input lease snapshots can include `input_control` and changes can arrive as
+unsolicited `lease_status` notifications. All earlier major-1 contracts keep
+their existing wire shapes and passive input ownership. The private daemon
+reload checkpoint preserves an active loan and its monotonic deadline.
+`ctmux_control` stays at `1.1.4` (build 4). Its statistics maps can include
+the three new frame names. No other named contract or product version changes.

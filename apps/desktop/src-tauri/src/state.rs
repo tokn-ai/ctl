@@ -1049,10 +1049,12 @@ mod tests {
           input_lease: LeaseStatus {
             held: false,
             owned_by_client: false,
+            input_control: None,
           },
           layout_lease: LeaseStatus {
             held: false,
             owned_by_client: false,
+            input_control: None,
           },
           shell_state: ShellState::default(),
         },

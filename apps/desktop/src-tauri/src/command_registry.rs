@@ -99,6 +99,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
     commands::resize_attachment_divider,
     commands::set_attachment_view_zoom,
     commands::acquire_attachment_lease,
+    commands::respond_attachment_input,
     commands::release_attachment_lease,
     commands::acknowledge_attachment_event,
     commands::request_attachment_checkpoint,

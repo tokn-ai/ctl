@@ -1,6 +1,6 @@
 use super::{AttachmentRecord, Terminal, lock, presence::AttachmentPeer};
 use crate::server::MAX_ATTACHMENT_LIVENESS_TIMEOUT;
-use ctmux_proto::LeaseKind;
+use ctmux_proto::{BorrowTimeout, LeaseKind};
 use nix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -31,6 +31,18 @@ pub(super) enum AttachmentCheckpointError {
 pub(super) struct AttachmentCheckpoint {
   attachments: Vec<SavedAttachment>,
   input_owner: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  input_revision: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  loan: Option<SavedLoan>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SavedLoan {
+  lender: Option<String>,
+  timeout: BorrowTimeout,
+  deadline_ns: u64,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -54,7 +66,7 @@ impl AttachmentCheckpoint {
       .leases
       .try_lock()
       .map_err(|_| AttachmentCheckpointError::LeaseOwnership)?;
-    if leases.lease_owner(LeaseKind::Layout).is_some() {
+    if leases.owners.lease_owner(LeaseKind::Layout).is_some() {
       return Err(AttachmentCheckpointError::LeaseOwnership);
     }
     let mut attachments = Vec::with_capacity(records.len());
@@ -73,7 +85,16 @@ impl AttachmentCheckpoint {
     attachments.sort_unstable_by(|left, right| left.token.cmp(&right.token));
     let checkpoint = Self {
       attachments,
-      input_owner: leases.lease_owner(LeaseKind::Input).map(str::to_owned),
+      input_owner: leases.owner().map(str::to_owned),
+      input_revision: (leases.revision != 0).then_some(leases.revision),
+      loan: match &leases.loan {
+        Some(loan) => Some(SavedLoan {
+          lender: loan.lender.clone(),
+          timeout: loan.timeout,
+          deadline_ns: absolute_deadline_ns(loan.deadline, now, stamp)?,
+        }),
+        None => None,
+      },
     };
     checkpoint.validate_at(stamp)?;
     Ok(checkpoint)
@@ -114,10 +135,21 @@ impl AttachmentCheckpoint {
         ));
       }
     }
-    if self
-      .input_owner
-      .as_deref()
-      .is_some_and(|owner| !ids.contains(owner))
+    if self.input_revision == Some(u64::MAX)
+      || self
+        .input_owner
+        .as_deref()
+        .is_some_and(|owner| !ids.contains(owner))
+    {
+      return Err(AttachmentCheckpointError::LeaseOwnership);
+    }
+    if let Some(loan) = &self.loan
+      && (self.input_owner.is_none()
+        || loan.lender == self.input_owner
+        || loan.lender.as_deref().is_some_and(|id| !ids.contains(id))
+        || loan.timeout.milliseconds() == 0
+        || Duration::from_nanos(loan.deadline_ns.saturating_sub(stamp))
+          > Duration::from_millis(u64::from(loan.timeout.milliseconds())))
     {
       return Err(AttachmentCheckpointError::LeaseOwnership);
     }
@@ -145,6 +177,7 @@ impl AttachmentCheckpoint {
         saved.token,
         AttachmentRecord {
           attachment_id: saved.attachment_id,
+          input_handoff: false,
           peer: saved.peer,
           generation: saved.generation,
           reconnect_deadline: Some(deadline),
@@ -155,19 +188,33 @@ impl AttachmentCheckpoint {
     let mut records = lock(&terminal.attachments);
     let mut leases = lock(&terminal.leases);
     if !records.is_empty()
-      || leases.lease_owner(LeaseKind::Input).is_some()
-      || leases.lease_owner(LeaseKind::Layout).is_some()
+      || leases.owners.lease_owner(LeaseKind::Input).is_some()
+      || leases.owners.lease_owner(LeaseKind::Layout).is_some()
     {
       return Err(AttachmentCheckpointError::Invalid(
         "restore requires an empty terminal",
       ));
     }
     *records = restored;
-    if let Some(owner) = self.input_owner
-      && !expired.contains(&owner)
-    {
-      let _status = leases.acquire(&owner, LeaseKind::Input);
+    let mut owner = self.input_owner.filter(|id| !expired.contains(id));
+    let mut revision = self.input_revision.unwrap_or_default();
+    if let Some(loan) = self.loan {
+      let lender = loan.lender.filter(|id| !expired.contains(id));
+      if owner.is_none() || loan.deadline_ns <= stamp {
+        owner = lender;
+        revision += 1;
+      } else {
+        leases.loan = Some(super::input::Loan {
+          lender,
+          timeout: loan.timeout,
+          deadline: now + Duration::from_nanos(loan.deadline_ns - stamp),
+        });
+      }
     }
+    if let Some(owner) = owner {
+      leases.acquire(&owner);
+    }
+    leases.restore_revision(revision);
     Ok(expired)
   }
 }
@@ -176,6 +223,9 @@ impl Terminal {
   /// Start timers after installed views can release their restored layout
   /// leases. Finish any expiry that came due during registry installation now.
   pub(super) fn rearm_attachment_deadlines(self: &Arc<Self>) {
+    if lock(&self.leases).loan.is_some() {
+      self.arm_input_deadline();
+    }
     let pending: Vec<_> = lock(&self.attachments)
       .iter()
       .filter_map(|(token, record)| {

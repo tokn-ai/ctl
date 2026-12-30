@@ -94,6 +94,7 @@ export function TerminalWorkspaceCanvas({
         shell_state={state.shell_state}
         renderer={renderer}
         input_owned={state.input_lease.owned_by_client}
+        input_control={state.input_lease.input_control}
         input_request={state.input_lease_request}
         input_feedback={state.message_kind === "input" ? attachment_message : null}
         on_toggle_input={attachment.toggleInputLease}

@@ -10,8 +10,9 @@ use ctmux_client::{
   DEFAULT_PRESENTATION_WINDOW_BYTES,
 };
 use ctmux_proto::{
-  DividerResize, ErrorCode, LeaseKind, PaneMoveOutcome, PaneResizeOutcome, PaneTarget,
-  ResizeDirection, TerminalCheckpoint, TerminalHistoryRow, TerminalSize, ViewInfo,
+  BorrowTimeout, DividerResize, ErrorCode, InputDecision, InputOutcome, InputRequest, LeaseKind,
+  PaneMoveOutcome, PaneResizeOutcome, PaneTarget, ResizeDirection, TerminalCheckpoint,
+  TerminalHistoryRow, TerminalSize, ViewInfo,
 };
 use std::{
   collections::{BTreeMap, VecDeque},
@@ -74,6 +75,7 @@ pub struct Pane {
   events: AttachmentEvents,
   pub token: String,
   pub reconnect_leases: ReconnectLeases,
+  input_deadline: Option<tokio::time::Instant>,
   runner: Option<JoinHandle<()>>,
   checkpoint_ready: bool,
   sequence: u64,
@@ -258,6 +260,7 @@ impl Pane {
       events,
       token,
       reconnect_leases: leases,
+      input_deadline: input_deadline(&attached.input_lease),
       runner: Some(runner),
       checkpoint_ready: false,
       sequence: attached.replay_from,
@@ -319,6 +322,73 @@ impl Pane {
       LeaseKind::Input => leases.input,
       LeaseKind::Layout => leases.layout,
     }
+  }
+
+  pub async fn respond_input(&self, decision: InputDecision) -> Result<()> {
+    let status = self.lease_status(LeaseKind::Input);
+    let pending = status
+      .input_control
+      .as_ref()
+      .and_then(|state| state.pending.as_ref())
+      .ok_or("No input request pending")?;
+    if !self.connected
+      || !match decision {
+        InputDecision::Cancel => pending.by_client,
+        InputDecision::Allow | InputDecision::Decline => status.owned_by_client,
+      }
+    {
+      return Err("Cannot answer this input request".into());
+    }
+    self
+      .control
+      .respond_input(pending.request_id, decision)
+      .await?;
+    Ok(())
+  }
+
+  pub fn input_notice(&self, prefix: &str, background: Option<usize>) -> Option<String> {
+    if !self.connected || self.ended.is_some() {
+      return None;
+    }
+    let status = self.lease_status(LeaseKind::Input);
+    let state = status.input_control?;
+    if let Some(pending) = state.pending {
+      let seconds = self.input_deadline.map_or(5, |deadline| {
+        deadline
+          .saturating_duration_since(tokio::time::Instant::now())
+          .as_millis()
+          .div_ceil(1000)
+      });
+      if let Some(number) = background {
+        return status
+          .owned_by_client
+          .then(|| format!("Pane {number}: input request · {seconds}s | Focus pane to decline"));
+      }
+      if pending.by_client {
+        return Some(format!(
+          "Requesting input · {seconds}s | {prefix} I to cancel"
+        ));
+      }
+      if status.owned_by_client {
+        let action = match pending.request {
+          InputRequest::Acquire => "take input".into(),
+          InputRequest::Borrow {
+            timeout: BorrowTimeout::IdleMs(ms),
+          } => format!("borrow input ({}s idle)", f64::from(ms) / 1000.0),
+          InputRequest::Borrow {
+            timeout: BorrowTimeout::DurationMs(ms),
+          } => format!("borrow input ({}s)", f64::from(ms) / 1000.0),
+        };
+        return Some(format!(
+          "{seconds}s | Type or {prefix} I to decline | {} wants to {action} | :allow-input",
+          pending.requester
+        ));
+      }
+    }
+    if background.is_none() && state.borrowed.is_some_and(|loan| loan.lent_by_client) {
+      return Some(format!("Input lent | {prefix} I to reclaim"));
+    }
+    None
   }
 
   pub fn request_lease(&mut self, lease: LeaseKind, requested: bool) {
@@ -562,6 +632,9 @@ impl Pane {
       } => {
         return Ok(self.apply_resize_result(&request_id, outcome));
       }
+      AttachmentEvent::LeaseStatus { lease, status, .. } => {
+        return Ok(self.apply_lease_status(lease, &status));
+      }
       AttachmentEvent::ServerError { message: error, .. } => return Ok(Some(error)),
       AttachmentEvent::SessionEnded { exit_code, .. } => {
         self.connected = false;
@@ -574,6 +647,22 @@ impl Pane {
       _ => {}
     }
     Ok(None)
+  }
+
+  fn apply_lease_status(
+    &mut self,
+    lease: LeaseKind,
+    status: &ctmux_proto::LeaseStatus,
+  ) -> Option<String> {
+    if lease != LeaseKind::Input {
+      return None;
+    }
+    self.input_deadline = input_deadline(status);
+    status
+      .input_control
+      .as_ref()?
+      .outcome
+      .map(|outcome| input_outcome(outcome).into())
   }
 
   async fn apply_output(
@@ -664,8 +753,12 @@ impl Pane {
     if !reply.is_empty() && self.control.state().leases().input.owned_by_client {
       // Final output may request a terminal reply after the reader has
       // already queued SessionEnded and closed its command endpoint.
-      if let Err(error) = self.control.input(reply).await
-        && error != ctmux_client::AttachmentCommandError::Closed
+      if let Err(error) = self.control.terminal_reply(reply).await
+        && !matches!(
+          error,
+          ctmux_client::AttachmentCommandError::Closed
+            | ctmux_client::AttachmentCommandError::InputLeaseRequired
+        )
       {
         return Err(error.into());
       }
@@ -799,6 +892,24 @@ impl Pane {
     if let Some(scrollback) = &mut self.scrollback {
       scrollback.flush(&self.model, self.sequence).await;
     }
+  }
+}
+
+fn input_deadline(status: &ctmux_proto::LeaseStatus) -> Option<tokio::time::Instant> {
+  let pending = status.input_control.as_ref()?.pending.as_ref()?;
+  Some(tokio::time::Instant::now() + Duration::from_millis(u64::from(pending.remaining_ms)))
+}
+
+fn input_outcome(reason: InputOutcome) -> &'static str {
+  match reason {
+    InputOutcome::Busy => "Input handoff already in progress",
+    InputOutcome::Unavailable => "Input owner unavailable for handoff",
+    InputOutcome::Stale => "Input ownership has changed",
+    InputOutcome::Declined => "Input request declined",
+    InputOutcome::OwnerActive => "Input request declined: owner is active",
+    InputOutcome::Cancelled => "Input request cancelled",
+    InputOutcome::Reclaimed => "Input reclaimed",
+    InputOutcome::TimedOut => "Input borrow expired",
   }
 }
 
@@ -1093,6 +1204,7 @@ mod tests {
     attached.layout_lease = ctmux_proto::LeaseStatus {
       held: true,
       owned_by_client: true,
+      input_control: None,
     };
     let (stream, _peer) = tokio::io::duplex(4096);
     let (paused_controller, paused_control, _events) = AttachmentController::new(

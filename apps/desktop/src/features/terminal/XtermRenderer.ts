@@ -360,7 +360,7 @@ export class XtermRenderer {
 
   constructor(
     private readonly container: HTMLElement,
-    private readonly onInput: (data: Uint8Array) => void,
+    private readonly onInput: (data: Uint8Array, terminal_reply?: boolean) => void,
     initialSize: TerminalSize,
     private readonly on_open_link: (url: string) => void = () => {},
     private readonly on_copy_text?: (text: string) => void,
@@ -890,8 +890,21 @@ export class XtermRenderer {
     const activity = new ActivityReader(terminal);
     const links = installTerminalLinks(terminal, this.on_open_link, this.on_copy_text, this.on_open_file, () => this.locale);
     if (!options.background) activate();
+    // xterm 6 fires onUserInput immediately before onData for keystrokes,
+    // pastes and mouse input. The public onData also carries automatic
+    // replies. Fall back to treating everything as user input if the
+    // internal signal is unavailable, so an active writer keeps control.
+    type InputOrigin = { _core?: { coreService?: { onUserInput?(handler: () => void): unknown } } };
+    const service = (terminal as InputOrigin)._core?.coreService;
+    let user_input = false;
+    service?.onUserInput?.(() => { user_input = true; });
     terminal.onData((data) => {
-      if (this.active?.container === container && mount.parentElement === container) this.onInput(encodeTerminalText(data));
+      const reply = !!service?.onUserInput && !user_input;
+      user_input = false;
+      if (this.active?.container !== container || mount.parentElement !== container) return;
+      const bytes = encodeTerminalText(data);
+      if (reply) this.onInput(bytes, true);
+      else this.onInput(bytes);
     });
     terminal.onBinary((data) => {
       if (this.active?.container === container && mount.parentElement === container) this.onInput(encodeTerminalBinary(data));

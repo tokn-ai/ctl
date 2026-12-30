@@ -37,6 +37,17 @@ attachment counts with `--topic status,layout,presence`. The subscription
 takes no leases and does not count as a viewer. See
 [watch live activity](../../docs/program-status.md#watch-live-activity).
 
+Attaching claims free input only. With ctmux 1.5.32, press **Ctrl+B I**
+or use `:take-input` to request input from the current writer. The writer
+can type to decline during the five-second countdown. The same shortcut
+declines an incoming request, cancels your pending request or reclaims
+input lent to an agent. The CLI initiates acquisitions only. The
+[agent API](../client/README.md#choosing-how-to-take-input) also offers
+fixed-duration and idle-timeout loans. In interactive `--raw` mode,
+**Ctrl+G** declines a pending request or reclaims lent input.
+Raw mode treats forwarded stdin bytes as typing, so an automatic terminal
+reply can also decline a pending request.
+
 `ctmux --resume` opens the existing-session picker, or creates one shell when
 no sessions exist. `--socket PATH` and `--prefix Ctrl+a` still apply; resume
 cannot be combined with another subcommand. Over SSH, use

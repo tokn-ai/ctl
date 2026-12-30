@@ -77,6 +77,9 @@ impl Profile {
   }
 
   async fn config(&self) -> Result<Config> {
+    // Tailscale uses ClientConfig::builder(). Cargo may also enable ring
+    // through WebRTC or test dependencies, making auto-selection ambiguous.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut config = if let Some(path) = &self.state_file {
       Config::default_with_key_file(path)
         .await
@@ -143,6 +146,8 @@ mod tests {
       serde_json::from_str(r#"{"experimental":true,"hostname":"test-node"}"#).unwrap();
     profile.validate().unwrap();
     let ephemeral = profile.config().await.unwrap();
+    // Exercise the same builder as the control connection, without logging in.
+    let _tls = rustls::ClientConfig::builder();
     assert!(ephemeral.ephemeral);
     assert_eq!(ephemeral.requested_hostname.as_deref(), Some("test-node"));
 

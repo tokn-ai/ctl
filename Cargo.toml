@@ -93,6 +93,7 @@ ctmux-proto = { path = "ctmux/proto", version = "=0.2.0" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rpassword = "7.5.5"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
+rustls = { version = "0.23.46", default-features = false, features = ["std"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
@@ -124,6 +125,11 @@ zeroize = { version = "1.9.2", features = ["serde"] }
 # Managed development binaries verify their installation before opening sockets.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# CMake's Debug configuration links the MSVC debug CRT, which conflicts
+# with Rust's CRT. MinSizeRel uses the same runtime as Rust in dev and test.
+[profile.dev.package.openvpn-connect-sys]
+opt-level = "s"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

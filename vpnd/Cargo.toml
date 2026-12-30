@@ -12,7 +12,7 @@ publish = false
 default = ["openvpn", "openconnect", "tailscale"]
 openvpn = ["dep:openvpn-connect", "dep:ctl-ipc"]
 openconnect = ["dep:anyconnect"]
-tailscale = ["dep:tailscale"]
+tailscale = ["dep:tailscale", "dep:rustls"]
 
 [dependencies]
 anyhow = "1.0.104"
@@ -24,6 +24,7 @@ hickory-proto = { version = "0.26.4", default-features = false, features = ["std
 ipnet = "2.12.2"
 openvpn-connect = { version = "0.1.2", default-features = false, features = ["external-tun", "vendor"], optional = true }
 rand = "0.10.4"
+rustls = { workspace = true, features = ["aws_lc_rs"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tailscale = { version = "0.8.1", optional = true }

@@ -566,11 +566,20 @@ or response leaves the current negotiation intact. A stale input frame
 from a current writer gets `invalid_request`. A non-owner gets
 `input_lease_required`. Neither closes the attachment.
 
-Contracts through 1.5.31 keep their original input frames, passive
-acquisition and lease status shape. They receive no input notifications.
-An owner on an older contract or waiting for reconnect cannot receive a
-proposal, so a competing request receives `unavailable`. Earlier contracts
-reject the three new operations with `invalid_request`.
+Only the requester and daemon need 1.5.32 to start a handoff. A connected
+writer on a contract through 1.5.31 has the same five seconds to veto
+`acquire` or `borrow` by typing. It receives no prompt or unsolicited input
+status and cannot explicitly answer. Every nonempty `input` frame from
+that writer counts, including automatic replies it cannot mark separately.
+Silence grants the request. A writer still attaching or waiting to reconnect
+keeps input and the requester receives `unavailable`.
+
+Older clients keep their original input frames, passive acquisition and
+lease status shape. They receive `invalid_request` for the three new
+operations. After a transfer their writes receive `input_lease_required`
+until they own input again. A loan returns to a surviving older lender
+on release or timeout. A client that cached a lost lease can refresh it
+with `acquire_lease` for input.
 
 ## Shell awareness
 

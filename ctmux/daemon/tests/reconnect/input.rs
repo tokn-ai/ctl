@@ -89,13 +89,48 @@ async fn type_line(stream: &mut UnixStream, revision: u64, data: &[u8]) -> TestR
   Ok(())
 }
 
+async fn legacy_input(stream: &mut UnixStream, data: &[u8]) -> TestResult {
+  write_frame(stream, &ClientMessage::Input { data: data.into() }).await?;
+  Ok(())
+}
+
+// The first input status on this connection must be the direct reply. Legacy
+// writers never see an unsolicited proposal or the new input_control fields.
+async fn check_legacy_input(stream: &mut UnixStream, owned: bool) -> TestResult {
+  write_frame(
+    stream,
+    &ClientMessage::AcquireLease {
+      lease: LeaseKind::Input,
+    },
+  )
+  .await?;
+  loop {
+    if let ServerMessage::LeaseStatus {
+      lease: LeaseKind::Input,
+      status,
+      notification,
+    } = presented_message(stream).await?
+    {
+      assert!(!notification);
+      assert!(status.input_control.is_none());
+      assert_lease_status(&status, true, owned);
+      return Ok(());
+    }
+  }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn older_writers_keep_exclusive_input_and_receive_only_legacy_lease_status() -> TestResult {
+async fn older_writers_can_veto_by_typing_or_yield_to_a_quiet_acquisition() -> TestResult {
   let _guard = pty_test_lock().await;
   let directory = TestDirectory::new();
   let socket = directory.path.join("ctmux.sock");
   let daemon = spawn_daemon(&socket, 64 * 1024, 4 * 1024);
-  let session = create_shell_session(&socket, "legacy-writer", "IFS= read -r line").await?;
+  let session = create_shell_session(
+    &socket,
+    "legacy-writer",
+    r#"while IFS= read -r line; do printf 'received:%s\n' "$line"; done"#,
+  )
+  .await?;
   let mut old = attach_legacy_delivery_viewer(
     &socket,
     &session.session_id,
@@ -103,21 +138,17 @@ async fn older_writers_keep_exclusive_input_and_receive_only_legacy_lease_status
     ctmux_proto::CONTRACT_V1_5_31,
   )
   .await?;
-  let original = acquire_lease(&mut old, LeaseKind::Input).await?;
-  assert!(original.owned_by_client && original.input_control.is_none());
+  check_legacy_input(&mut old, true).await?;
   let (mut agent, _) = attach_session(&socket, &session.session_id, None, false, false).await?;
-  let refused = request(&mut agent, InputRequest::Acquire, 0).await?;
-  assert_eq!(
-    refused.input_control.unwrap().outcome,
-    Some(InputOutcome::Unavailable)
-  );
+  let first = proposal(&request(&mut agent, InputRequest::Acquire, 0).await?, true);
+  check_legacy_input(&mut old, true).await?;
   for frame in [
     ClientMessage::RequestInput {
       request: InputRequest::Acquire,
       expected_revision: 0,
     },
     ClientMessage::RespondInput {
-      request_id: 1,
+      request_id: first,
       decision: InputDecision::Allow,
     },
     ClientMessage::InputForLease {
@@ -129,32 +160,99 @@ async fn older_writers_keep_exclusive_input_and_receive_only_legacy_lease_status
     write_frame(&mut old, &frame).await?;
     expect_error(&mut old, ErrorCode::InvalidRequest).await?;
   }
+  legacy_input(&mut old, b"typing\n").await?;
+  let veto = notification(&mut agent).await?;
+  assert_eq!(
+    veto.input_control.unwrap().outcome,
+    Some(InputOutcome::OwnerActive)
+  );
+  read_output_until(&mut old, b"received:typing").await?;
+
+  let started = Instant::now();
+  let second = proposal(&request(&mut agent, InputRequest::Acquire, 0).await?, true);
+  assert_ne!(first, second);
+  legacy_input(&mut old, b"").await?;
+  heartbeat(&mut old, 1).await?;
+  let granted = notification(&mut agent).await?;
+  assert!(started.elapsed() >= Duration::from_millis(u64::from(ctmux_proto::INPUT_VETO_MS)));
+  assert_lease_status(&granted, true, true);
+  check_legacy_input(&mut old, false).await?;
+  legacy_input(&mut old, b"blocked-").await?;
+  expect_error(&mut old, ErrorCode::InputLeaseRequired).await?;
+  type_line(&mut agent, granted.input_revision(), b"agent\n").await?;
+  read_output_until(&mut old, b"received:agent").await?;
+  assert!(!release_lease(&mut agent, LeaseKind::Input).await?.held);
+  check_legacy_input(&mut old, true).await?;
   let released = release_lease(&mut old, LeaseKind::Input).await?;
   assert!(!released.held && released.input_control.is_none());
-  let granted = request(&mut agent, InputRequest::Acquire, 0).await?;
-  assert!(granted.owned_by_client);
-  write_frame(
-    &mut old,
-    &ClientMessage::AcquireLease {
-      lease: LeaseKind::Input,
-    },
-  )
-  .await?;
-  loop {
-    if let ServerMessage::LeaseStatus {
-      lease: LeaseKind::Input,
-      status,
-      notification,
-    } = presented_message(&mut old).await?
-    {
-      assert!(!notification);
-      assert!(status.input_control.is_none());
-      assert_lease_status(&status, true, false);
-      break;
-    }
-  }
   kill_shell_session(&socket, &session.session_id).await?;
   wait_for_daemon_exit(daemon, "legacy input daemon did not exit").await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn older_lenders_can_veto_a_borrow_but_typing_does_not_reclaim_an_active_loan() -> TestResult
+{
+  let _guard = pty_test_lock().await;
+  let directory = TestDirectory::new();
+  let socket = directory.path.join("ctmux.sock");
+  let daemon = spawn_daemon(&socket, 64 * 1024, 4 * 1024);
+  let session = create_shell_session(
+    &socket,
+    "legacy-lender",
+    r#"while IFS= read -r line; do printf 'received:%s\n' "$line"; done"#,
+  )
+  .await?;
+  let mut old = attach_legacy_delivery_viewer(
+    &socket,
+    &session.session_id,
+    0,
+    ctmux_proto::CONTRACT_V1_4_26,
+  )
+  .await?;
+  check_legacy_input(&mut old, true).await?;
+  let (mut agent, _) = attach_session(&socket, &session.session_id, None, false, false).await?;
+  let borrow = InputRequest::Borrow {
+    timeout: BorrowTimeout::IdleMs(10_000),
+  };
+  proposal(&request(&mut agent, borrow, 0).await?, true);
+  legacy_input(&mut old, b"keep\n").await?;
+  let veto = notification(&mut agent).await?;
+  assert_eq!(
+    veto.input_control.unwrap().outcome,
+    Some(InputOutcome::OwnerActive)
+  );
+  read_output_until(&mut old, b"received:keep").await?;
+
+  proposal(&request(&mut agent, borrow, 0).await?, true);
+  let granted = notification(&mut agent).await?;
+  assert!(granted.owned_by_client && granted.input_control.as_ref().unwrap().borrowed.is_some());
+  check_legacy_input(&mut old, false).await?;
+  legacy_input(&mut old, b"blocked-").await?;
+  expect_error(&mut old, ErrorCode::InputLeaseRequired).await?;
+  type_line(&mut agent, granted.input_revision(), b"borrowed\n").await?;
+  read_output_until(&mut old, b"received:borrowed").await?;
+  let returned = release_lease(&mut agent, LeaseKind::Input).await?;
+  assert_lease_status(&returned, true, false);
+  legacy_input(&mut old, b"returned\n").await?;
+  read_output_until(&mut old, b"received:returned").await?;
+  check_legacy_input(&mut old, true).await?;
+
+  // A disconnected writer cannot veto by typing, even on a legacy contract.
+  let revision = returned.input_revision();
+  proposal(&request(&mut agent, borrow, revision).await?, true);
+  drop(old);
+  let cancelled = notification(&mut agent).await?;
+  assert_eq!(
+    cancelled.input_control.unwrap().outcome,
+    Some(InputOutcome::Cancelled)
+  );
+  let unavailable = request(&mut agent, borrow, revision).await?;
+  assert_eq!(
+    unavailable.input_control.unwrap().outcome,
+    Some(InputOutcome::Unavailable)
+  );
+  kill_shell_session(&socket, &session.session_id).await?;
+  wait_for_daemon_exit(daemon, "legacy loan daemon did not exit").await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -298,11 +298,11 @@ impl InputLeases {
 }
 
 impl Terminal {
-  pub(crate) fn enable_input_handoff(&self, token: &str, generation: u64) {
+  pub(crate) fn mark_attached(&self, token: &str, generation: u64) {
     if let Some(record) = lock(&self.attachments).get_mut(token)
       && record.generation == generation
     {
-      record.input_handoff = true;
+      record.attached_sent = true;
     }
   }
 
@@ -367,7 +367,7 @@ impl Terminal {
       let Some(record) = records.get(token).filter(|record| {
         record.generation == generation
           && record.reconnect_deadline.is_none()
-          && record.input_handoff
+          && record.attached_sent
       }) else {
         return (None, false);
       };
@@ -378,8 +378,10 @@ impl Terminal {
           request,
           expected_revision,
         } => {
+          // An older writer can still veto with ordinary input. Wait for an
+          // active transport so every writer gets the full window to type.
           let available = records.values().any(|other| {
-            other.input_handoff
+            other.attached_sent
               && other.reconnect_deadline.is_none()
               && Some(other.attachment_id.as_str()) == leases.owner()
           });

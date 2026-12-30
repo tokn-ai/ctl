@@ -1894,12 +1894,10 @@ async fn handle_attach(
     return Ok(());
   }
   attachment_guard.preserve_on_drop = true;
-  if input_handoff {
-    attachment.session.enable_input_handoff(
-      &attachment.attachment_token,
-      attachment.attachment_generation,
-    );
-  }
+  attachment.session.mark_attached(
+    &attachment.attachment_token,
+    attachment.attachment_generation,
+  );
 
   let io = AttachmentIo {
     reader: FrameReader::new(reader),

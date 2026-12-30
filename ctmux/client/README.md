@@ -31,7 +31,10 @@ call `input_for_lease` to discard bytes from a previous turn.
 
 Call `respond_input(request_id, decision)` with `InputDecision::Allow` or
 `Decline` as the writer, or `Cancel` as the requester. Only the lender
-can reclaim a live loan. Automatic reconnect remains passive. With a
+can reclaim a live loan. Automatic reconnect remains passive.
+
+An older writer can veto either request by typing during the five-second
+window. It receives no prompt. If it stays quiet, the request succeeds. With a
 daemon older than [ctmux 1.5.32](../../docs/ctmux-protocol.md#input-handoff-in-1532),
 `acquire_input` can claim a free pane and borrowing returns
 `InputHandoffUnavailable`.

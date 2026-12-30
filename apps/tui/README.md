@@ -197,8 +197,10 @@ the original countdown in place. Substitute your configured prefix for
 request a timed loan. The TUI shows the requested duration or idle limit.
 Once granted, typing while input is lent has no effect. Use **Ctrl+B I**
 or `take-input` to reclaim it immediately, or wait for return or timeout.
-The TUI only initiates lasting acquisitions. Older writers keep control
-until they release it. Resize requests still require a free layout lease.
+The TUI only initiates lasting acquisitions. An older writer sees no
+prompt but can still decline by typing during the five seconds. If the
+writer stays quiet, control passes to the requester.
+Resize requests still require a free layout lease.
 Read-only attachments retain local navigation, copy and help.
 
 For example, enter `resize-pane -R 5` or `new-session -s "build-logs"`.

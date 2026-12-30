@@ -1268,8 +1268,10 @@ named contract or product version changes.
 for acquisition and timed borrowing, `respond_input` for decisions and
 `input_for_lease` for revision-checked writes and automatic terminal replies.
 Input lease snapshots can include `input_control` and changes can arrive as
-unsolicited `lease_status` notifications. All earlier major-1 contracts keep
-their existing wire shapes and passive input ownership. The private daemon
+unsolicited `lease_status` notifications. Earlier major-1 clients keep their
+existing wire shapes and passive acquisition. A connected older writer
+receives no prompt. Its nonempty input vetoes a request during the same
+five-second window, and silence allows the transfer. The private daemon
 reload checkpoint preserves an active loan and its monotonic deadline.
 `ctmux_control` stays at `1.1.4` (build 4). Its statistics maps can include
 the three new frame names. No other named contract or product version changes.

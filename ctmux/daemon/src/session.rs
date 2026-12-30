@@ -192,7 +192,8 @@ pub struct Terminal {
 
 struct AttachmentRecord {
   attachment_id: String,
-  input_handoff: bool,
+  /// The current transport has been sent its initial `attached` frame.
+  attached_sent: bool,
   peer: presence::AttachmentPeer,
   generation: u64,
   reconnect_deadline: Option<Instant>,
@@ -813,7 +814,7 @@ impl Terminal {
         candidate.clone(),
         AttachmentRecord {
           attachment_id: attachment_id.clone(),
-          input_handoff: false,
+          attached_sent: false,
           peer,
           generation: 0,
           reconnect_deadline: None,
@@ -860,7 +861,7 @@ impl Terminal {
         return None;
       }
       record.generation = record.generation.checked_add(1)?;
-      record.input_handoff = false;
+      record.attached_sent = false;
       if let Some(peer) = peer {
         record.peer = peer;
       }
@@ -3552,7 +3553,7 @@ mod tests {
     let lender = source.create_attachment(true, false);
     let borrower = source.create_attachment(false, false);
     for participant in [&lender, &borrower] {
-      source.enable_input_handoff(&participant.attachment_token, participant.generation);
+      source.mark_attached(&participant.attachment_token, participant.generation);
     }
     let request = InputRequest::Borrow {
       timeout: BorrowTimeout::IdleMs(10000),

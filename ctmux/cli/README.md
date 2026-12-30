@@ -39,9 +39,10 @@ takes no leases and does not count as a viewer. See
 
 Attaching claims free input only. With ctmux 1.5.32, press **Ctrl+B I**
 or use `:take-input` to request input from the current writer. The writer
-can type to decline during the five-second countdown. The same shortcut
-declines an incoming request, cancels your pending request or reclaims
-input lent to an agent. The CLI initiates acquisitions only. The
+can type to decline during the five-second countdown. Older writers get
+the same window without a prompt. Press **Ctrl+B I** to decline an incoming
+request, cancel your pending request or reclaim input lent to an agent.
+The CLI initiates acquisitions only. The
 [agent API](../client/README.md#choosing-how-to-take-input) also offers
 fixed-duration and idle-timeout loans. In interactive `--raw` mode,
 **Ctrl+G** declines a pending request or reclaims lent input.

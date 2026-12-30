@@ -177,7 +177,7 @@ impl AttachmentCheckpoint {
         saved.token,
         AttachmentRecord {
           attachment_id: saved.attachment_id,
-          input_handoff: false,
+          attached_sent: false,
           peer: saved.peer,
           generation: saved.generation,
           reconnect_deadline: Some(deadline),

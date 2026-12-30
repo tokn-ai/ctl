@@ -1184,7 +1184,8 @@ is for lasting control or a timed loan. Choose **Keep input** or type in
 the pane to decline. Choose **Allow now** to grant early. The requester
 can choose **Cancel request**. If nobody objects, control passes when the
 countdown ends. The notification bell can take you to a background pane.
-Older clients keep input until they release it.
+An older writer sees no prompt. Typing during the same five seconds
+declines the request, and silence allows the transfer.
 
 When an agent borrows input, your pane stays read-only until you choose
 **Reclaim input**, the agent gives it back or the loan times out. Typing

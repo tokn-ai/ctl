@@ -371,3 +371,74 @@ async fn a_legacy_handshake_never_receives_a_pane_request_or_credential() {
     ))
   ));
 }
+
+#[tokio::test]
+async fn capture_negotiates_before_sending_and_rejects_unsafe_text() {
+  use ctmux_proto::{CONTRACT_V1_5_32, CaptureBuffer, PaneCapture};
+  let (client, mut server) = tokio::io::duplex(4096);
+  let (response, ()) = tokio::join!(
+    ViewClient::new(client, identity()).capture_pane("logs", None, false),
+    async {
+      accept_version(&mut server, CONTRACT_V1_5_32).await;
+      assert_eq!(
+        read_frame::<_, ClientMessage>(&mut server).await.unwrap(),
+        None
+      );
+    }
+  );
+  assert!(matches!(
+    response,
+    Err(ClientError::UnsupportedPaneCapture(CONTRACT_V1_5_32))
+  ));
+
+  for (text, rows, valid) in [
+    ("  top\n界", 2, true),
+    ("wrapped", 2, true),
+    ("", 0, true),
+    ("private\x1b]52;c;abc\x07", 1, false),
+    ("line\u{009b}2J", 1, false),
+    ("old\rnew", 1, false),
+    ("first\nsecond", 1, false),
+    ("too many rows", 3, false),
+  ] {
+    let (client, mut server) = tokio::io::duplex(4096);
+    let capture = PaneCapture {
+      session_id: "logs".into(),
+      view_id: "a".into(),
+      terminal_id: "job".into(),
+      terminal_size: geometry(),
+      next_sequence: 987,
+      buffer: CaptureBuffer::Primary,
+      row_count: rows,
+      truncated: false,
+      text: text.into(),
+    };
+    let (response, ()) = tokio::join!(
+      ViewClient::new(client, identity()).capture_pane("job", Some(2), true),
+      async {
+        accept(&mut server).await;
+        assert_eq!(
+          read_frame::<_, ClientMessage>(&mut server).await.unwrap(),
+          Some(ClientMessage::CapturePane {
+            session: "job".into(),
+            lines: Some(2),
+            join_wrapped: true,
+          })
+        );
+        write_frame(
+          &mut server,
+          &ServerMessage::PaneCaptured {
+            capture: capture.clone(),
+          },
+        )
+        .await
+        .unwrap();
+      }
+    );
+    if valid {
+      assert_eq!(response.unwrap(), capture);
+    } else {
+      assert!(matches!(response, Err(ClientError::InvalidPaneCapture)));
+    }
+  }
+}

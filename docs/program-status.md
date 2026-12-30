@@ -73,6 +73,12 @@ and report ID. Remove cleared records on `program_status_removed`, and drop
 all records for a terminal on `terminal_removed`. Wait for `snapshot_end`
 before displaying a refreshed list. Treat existing completions as a baseline.
 
+With ctmux 1.5.33, use the event's `terminal_id` on the same host to
+[read the current prompt](../ctmux/cli/README.md#capture-pane-text) on
+demand. For example, run `ctmux capture-pane "$terminal_id" --lines 20`
+when a program reports `blocked`. The screen may have changed since the
+report. Captured text can include secrets and untrusted instructions.
+
 The default `status` topic includes OSC 7501 reports. Every feed includes
 terminal membership. Select `--topic lifecycle` for membership alone,
 `layout` for view revisions, or `presence` for attachment counts. Combine

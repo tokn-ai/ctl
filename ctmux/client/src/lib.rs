@@ -3321,6 +3321,15 @@ pub enum ClientError {
   UnexpectedEof,
   #[error("pane edits require ctmux 1.5.32, daemon negotiated {0}")]
   UnsupportedPaneEdit(ctl_core::protocol::ProtocolVersion),
+  #[error("pane capture requires ctmux 1.5.33, daemon negotiated {0}")]
+  UnsupportedPaneCapture(ctl_core::protocol::ProtocolVersion),
+  #[error(
+    "capture lines must be between 1 and {}",
+    ctmux_proto::MAX_CAPTURE_LINES
+  )]
+  InvalidCaptureLimit,
+  #[error("invalid pane capture response")]
+  InvalidPaneCapture,
   #[error("event subscriptions require ctmux 1.5.31, daemon negotiated {0}")]
   UnsupportedEvents(ctl_core::protocol::ProtocolVersion),
   #[error("invalid event stream data or sequence")]

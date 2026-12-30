@@ -593,6 +593,18 @@ ctmux events --terminal <terminal-id> --json
 ctl -H build ctmux events --topic status,layout --json
 ```
 
+With ctmux protocol 1.5.33, [capture a live pane](ctmux/cli/README.md#capture-pane-text)
+without attaching. Pass a terminal ID from `view` or `events` to target a
+specific split. A session name selects the first pane in layout order.
+
+```sh
+ctmux capture-pane work
+ctl -H build ctmux capture-pane "$terminal_id" --lines 40 --join-wrapped --json
+```
+
+The default reads the active screen. `--lines` can include recent primary
+scrollback. Captured text can expose echoed commands or secrets.
+
 `ctmux state` never prints an editable command buffer. The protocol lets an
 input-owning GUI request it explicitly, but the initial desktop client
 deliberately leaves it redacted.

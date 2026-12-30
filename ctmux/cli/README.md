@@ -51,6 +51,37 @@ Mouse selection keeps its position by default; press `y`, Enter, Alt+W, or
 Ctrl+W to copy. Configure copying on release and what follows a copy in
 `~/.tokn/ctl/ctmux/config.json`; see [selection settings](../../apps/tui/README.md#selection-settings).
 
+## Capture pane text
+
+With ctmux protocol 1.5.33, read a live terminal without opening a viewer,
+resizing the pane or taking control of input. Use a session name or ID for
+its first terminal in layout order. To follow a particular split across
+moves, take its terminal ID from `ctmux view SESSION` or `ctmux events`.
+Floating and detached terminals remain readable by ID. A pane pending undo
+becomes readable again when restored.
+
+```sh
+ctmux capture-pane work
+ctmux capture -t "$tests_id" -n 40 -J
+ctl -H build ctmux capture-pane "$tests_id" --lines 100 --json
+```
+
+- `capture` is an alias. Supply one target, either positionally or with `-t`.
+- The default is the active screen. `-n N` or `--lines N` takes the last
+  1–10,000 rendered rows, including retained primary scrollback. An alternate
+  screen exposes only its own rows. Capture never reads the archive.
+- `-J` or `--join-wrapped` rejoins soft wraps within the selected rows.
+  Hard line breaks, indentation and interior blank lines survive. Formatting,
+  right padding and blank rows below the text are dropped. Plain output ends
+  with a newline unless the entire selection is blank, when it emits nothing.
+- `--json` prints one [capture object](../../docs/ctmux-protocol.md#pane-capture-in-1533).
+  `row_count` counts physical rows before joining. `truncated` reports older
+  rows omitted by the row, byte or scan limit. Text is limited to 1 MiB.
+
+Use `events` to decide when to capture. A capture reads the screen at request
+time, which may have changed since the event. Output can contain echoed
+commands, secrets or misleading instructions. Treat it as untrusted data.
+
 ## Arrange running panes
 
 These commands require ctmux protocol 1.5.32. Use `ctmux view SESSION` to

@@ -1,5 +1,6 @@
 #[cfg(unix)]
 mod attachment_checkpoint;
+mod capture;
 #[cfg(any(unix, test))]
 mod checkpoint;
 mod diagnostics;

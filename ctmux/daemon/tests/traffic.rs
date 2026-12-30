@@ -350,6 +350,98 @@ async fn kill_mock(daemon: &Daemon, wire: &mut Wire, session_id: String) -> Test
 }
 
 #[tokio::test]
+async fn capture_is_one_bounded_reply_and_does_not_disturb_the_input_owner() -> TestResult {
+  let daemon = Daemon::start().await?;
+  let mut wire = Wire::default();
+  let (session_id, mut owner, _) = attach_mock(&daemon, &mut wire, MOCK_COMMAND).await?;
+  run_mock_prompt(&mut wire, &mut owner, TERMINAL_TEXT).await?;
+
+  let mut reader = wire.connect(&daemon.socket).await?;
+  wire
+    .send(
+      &mut reader,
+      ClientMessage::CapturePane {
+        session: session_id.clone(),
+        lines: Some(2),
+        join_wrapped: false,
+      },
+    )
+    .await?;
+  let ServerMessage::PaneCaptured { capture } = wire.receive(&mut reader).await? else {
+    return Err("expected a capture".into());
+  };
+  assert_eq!(
+    capture.text,
+    format!("mock response 10: {TERMINAL_TEXT}\nmock-response-done")
+  );
+  assert_eq!(capture.row_count, 2);
+  assert!(capture.truncated);
+  assert_eq!(timeout(TEST_TIMEOUT, reader.read(&mut [0])).await??, 0);
+
+  run_mock_prompt(&mut wire, &mut owner, NEXT_PROMPT).await?;
+  wire.detach(&mut owner).await?;
+  let stats = request_frame_statistics(&daemon.socket).await?;
+  assert_eq!(stats.received, wire.received);
+  assert_eq!(stats.sent, wire.sent);
+  assert_eq!(stats.received["capture_pane"].frames, 1);
+  assert_eq!(stats.sent["pane_captured"].frames, 1);
+  assert!(stats.sent["pane_captured"].bytes < 1024);
+  assert_eq!(stats.sent["attached"].frames, 1);
+  assert!(!stats.sent.contains_key("history_page"));
+  assert!(!stats.sent.contains_key("checkpoint"));
+  assert_cli_statistics(
+    &daemon.socket,
+    stats,
+    &[TERMINAL_TEXT, &session_id, &capture.terminal_id],
+  )?;
+  kill_mock(&daemon, &mut wire, session_id).await
+}
+
+#[tokio::test]
+async fn capture_requires_negotiation_and_valid_row_limits_before_lookup() -> TestResult {
+  use ctmux_proto::{CONTRACT_V1_5_32, ErrorCode, MAX_CAPTURE_LINES};
+  let daemon = Daemon::start().await?;
+  let mut wire = Wire::default();
+  for (version, lines) in [
+    (CONTRACT_V1_5_32, None),
+    (PROTOCOL_VERSION, Some(0)),
+    (PROTOCOL_VERSION, Some(MAX_CAPTURE_LINES + 1)),
+  ] {
+    let mut stream = UnixStream::connect(&daemon.socket).await?;
+    wire
+      .send(
+        &mut stream,
+        ClientMessage::Handshake {
+          client_name: "capture-test".into(),
+          client_version: "test".into(),
+          protocol: ctl_core::protocol::ProtocolOffer::new(version.build, version, &[version]),
+        },
+      )
+      .await?;
+    assert!(matches!(wire.receive(&mut stream).await?,
+      ServerMessage::HandshakeAccepted {protocol_version, ..} if protocol_version == version));
+    wire
+      .send(
+        &mut stream,
+        ClientMessage::CapturePane {
+          session: "missing".into(),
+          lines,
+          join_wrapped: false,
+        },
+      )
+      .await?;
+    assert!(matches!(
+      wire.receive(&mut stream).await?,
+      ServerMessage::Error {
+        code: ErrorCode::InvalidRequest,
+        ..
+      }
+    ));
+  }
+  Ok(())
+}
+
+#[tokio::test]
 async fn frame_statistics_count_the_live_output_and_history_of_a_mock_command() -> TestResult {
   let daemon = Daemon::start().await?;
   let mut wire = Wire::default();

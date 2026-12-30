@@ -1172,6 +1172,21 @@ async fn handle_session_request(
     ClientMessage::SubscribeEvents { scope, topics } => {
       return events::serve(stream, &sessions, protocol_version, scope, topics).await;
     }
+    ClientMessage::CapturePane {
+      session,
+      lines,
+      join_wrapped,
+    } => {
+      handle_capture_pane(
+        &mut stream,
+        sessions,
+        session,
+        lines,
+        join_wrapped,
+        protocol_version,
+      )
+      .await?;
+    }
     ClientMessage::GetShellState { session } => {
       handle_shell_state_request(&mut stream, &sessions, session, protocol_version).await?;
     }
@@ -1291,6 +1306,48 @@ async fn handle_rename_session_request(
     }
     Some(Err(error)) => send_session_manager_error(stream, &error).await?,
     None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
+  }
+  Ok(())
+}
+
+async fn handle_capture_pane(
+  stream: &mut Stream,
+  sessions: SessionManager,
+  session: String,
+  lines: Option<u16>,
+  join_wrapped: bool,
+  version: ctl_core::protocol::ProtocolVersion,
+) -> Result<(), ConnectionError> {
+  if !ctmux_proto::supports_pane_capture(version) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "pane capture requires contract 1.5.33",
+    )
+    .await?;
+  } else if lines.is_some_and(|n| !(1..=ctmux_proto::MAX_CAPTURE_LINES).contains(&n)) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "capture lines must be between 1 and 10000",
+    )
+    .await?;
+  } else {
+    let result = tokio::task::spawn_blocking(move || {
+      sessions
+        .resolve(&session)
+        .map(|terminal| terminal.capture_pane(lines, join_wrapped))
+    })
+    .await?;
+    match result {
+      Ok(capture) => tokio::time::timeout(
+        Duration::from_secs(30),
+        write_data_frame(stream, &ServerMessage::PaneCaptured { capture }),
+      )
+      .await
+      .map_err(io::Error::from)??,
+      Err(error) => send_session_manager_error(stream, &error).await?,
+    }
   }
   Ok(())
 }

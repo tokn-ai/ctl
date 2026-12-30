@@ -149,6 +149,10 @@ async fn invoke(action: Action, stream: DuplexStream) -> Result<Option<ViewInfo>
 }
 
 async fn accept(server: &mut DuplexStream) {
+  accept_version(server, ctmux_proto::PROTOCOL_VERSION).await;
+}
+
+async fn accept_version(server: &mut DuplexStream, version: ctl_core::protocol::ProtocolVersion) {
   assert!(matches!(
     read_frame::<_, ClientMessage>(server).await.unwrap(),
     Some(ClientMessage::Handshake { protocol, client_name, client_version })
@@ -159,12 +163,12 @@ async fn accept(server: &mut DuplexStream) {
   write_frame(
     server,
     &ServerMessage::HandshakeAccepted {
-      protocol_version: ctmux_proto::PROTOCOL_VERSION,
+      protocol_version: version,
       protocols: vec![ctl_core::component::ProtocolInfo::new(
         "ctmux",
-        ctmux_proto::PROTOCOL_VERSION.build,
-        ctmux_proto::PROTOCOL_VERSION,
-        &[ctmux_proto::PROTOCOL_VERSION],
+        version.build,
+        version,
+        &[version],
       )],
       server_version: "test".into(),
       build: None,
@@ -338,4 +342,32 @@ async fn empty_split_command_selects_default_shell() {
     view()
   );
   peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_legacy_handshake_never_receives_a_pane_request_or_credential() {
+  let (client, mut server) = tokio::io::duplex(8 * 1024);
+  let edit = ctmux_proto::PaneEdit {
+    terminal_id: "mover".into(),
+    action: ctmux_proto::PaneAction::Close,
+    source: Some(ctmux_proto::PaneGuard {
+      view_id: "view".into(),
+      expected_revision: 10,
+      attachment_token: Some("private".into()),
+    }),
+    destination: None,
+  };
+  let (result, ()) = tokio::join!(ViewClient::new(client, identity()).edit_pane(edit), async {
+    accept_version(&mut server, ctmux_proto::CONTRACT_V1_5_31).await;
+    assert_eq!(
+      read_frame::<_, ClientMessage>(&mut server).await.unwrap(),
+      None
+    );
+  },);
+  assert!(matches!(
+    result,
+    Err(ClientError::UnsupportedPaneEdit(
+      ctmux_proto::CONTRACT_V1_5_31
+    ))
+  ));
 }

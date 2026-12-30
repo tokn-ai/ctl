@@ -2,7 +2,7 @@ import type { PaneUpdate } from "../../features/terminal/TabActivityContext";
 import { message, type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { usePaneDimming } from "../../features/terminal/TerminalAppearanceContext";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useAttachment } from "../../features/attachment/useAttachment";
@@ -10,11 +10,11 @@ import { resizeControlHint, useResizeControl } from "../../features/attachment/u
 import { COMMAND_IDS } from "../../features/commands/commandIds";
 import { usePaneNewTab } from "../../features/commands/usePaneNewTab";
 import { keybindingText } from "../../features/commands/keybindings";
-import { resizeSessionPane, setSessionViewZoom, subscribeSessionViews } from "../../features/attachment/componentActions";
+import { resizeSessionPane, setSessionViewZoom, subscribePaneDepartures, subscribeSessionViews } from "../../features/attachment/componentActions";
 import { useAttachmentNotifications } from "../../features/notifications/useAttachmentNotifications";
 import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
 import { InlineFeedback } from "../feedback/InlineFeedback";
-import { adjacentPane, paneRect, swapPanes } from "../../features/terminal/viewLayout";
+import { adjacentPane, paneRect, swapPanes, tiledPanes } from "../../features/terminal/viewLayout";
 import { NO_EXITED_PANES, useSessionViewCache, type ViewObservation } from "../../features/terminal/useSessionViewCache";
 import { useViewportPosition } from "../../features/terminal/useViewportPosition";
 import { retainedPanes } from "../../features/terminal/retainedPanes";
@@ -28,8 +28,10 @@ import { sameShellHost } from "../../features/sessions/shellFolders";
 import { useFocusedPane, type FocusedPane, type PaneReporter } from "../../features/terminal/useFocusedPane";
 import { errorCode, localizedErrorText } from "../../lib/errors";
 import { terminalPaneTitle } from "../../lib/shellState";
-import { sessionView } from "../../lib/tauri";
-import type { AttachmentViewState, ResizeDirection, SessionSummary, SessionView, ShellStateSummary, ViewAction } from "../../lib/types";
+import { editPane, sessionView } from "../../lib/tauri";
+import { FloatingPaneHandles } from "./FloatingPaneHandles";
+import { PaneArrangement, type PaneManagement } from "./PaneArrangement";
+import type { AttachmentViewState, PaneAction, ResizeDirection, SessionSummary, SessionView, ShellStateSummary, ViewAction } from "../../lib/types";
 import { PaneActions } from "./PaneActions";
 import { paneEditShortcuts } from "./paneEditShortcuts";
 import { PanePicker, type PanePickerControl } from "./PanePicker";
@@ -100,6 +102,7 @@ interface Props extends SurfaceProps {
   focus_request?: PaneFocusRequest | null;
   pane_picker?: PanePickerControl;
   pane_termination?: PaneTerminationControl;
+  pane_management?: PaneManagement;
   open_session_keys?: ReadonlySet<string>;
   shell_state?: ShellStateSummary | null;
   renderer?: XtermRenderer | null;
@@ -121,7 +124,7 @@ interface Props extends SurfaceProps {
 }
 
 export function SessionViewSurface({
-  controls_container, center_canvas, session, selected_session_key, focus_request, pane_picker, pane_termination, open_session_keys,
+  controls_container, center_canvas, session, selected_session_key, focus_request, pane_picker, pane_termination, pane_management, open_session_keys,
   shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input,
   on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true,
   input_blocked = false, pane_visible = true, on_command, on_pane_commands, on_live_output, on_focused_pane, on_view, ...surface
@@ -214,6 +217,7 @@ export function SessionViewSurface({
   const [refresh_attempt, setRefreshAttempt] = useState(0);
   const notifications = useNotificationEnvironment()?.store;
   const [busy, setBusy] = useState(false);
+  const [arranging, setArranging] = useState<{ view: SessionView; id?: string; configure_bounds?: boolean } | null>(null);
   const busy_ref = useRef(false);
   const resize_worker = useRef<{
     generation: number;
@@ -233,6 +237,7 @@ export function SessionViewSurface({
   select_ref.current = on_select_terminal;
 
   useEffect(() => {
+    setArranging(null);
     setViewObservation((previous) => previous?.session_key === key ? previous : null);
     setError(null);
     busy_ref.current = false;
@@ -391,6 +396,87 @@ export function SessionViewSurface({
     }
   }
 
+  async function refreshPlacement(owner: SessionSummary, source: SessionView, id: string, removed: boolean, external = false) {
+    const owner_key = sessionKey(owner);
+    const remaining = await sessionView(owner.target, { kind: "get", session_id: owner.session_id })
+      .catch((failure) => {
+        if (errorCode(failure) === "session_not_found" && removed) return null;
+        throw failure;
+      });
+    if (open_keys.current && !open_keys.current.has(owner_key)) return;
+    const selected = session_ref.current && sessionKey(session_ref.current) === owner_key;
+    if (!remaining) {
+      if (removed) await pane_management?.on_empty(owner);
+      return;
+    }
+    if (remaining.view_id !== source.view_id || BigInt(remaining.revision) < BigInt(source.revision)) return;
+    if (external && remaining.terminals.some((terminal) => terminal.terminal_id === id)) return;
+    const first = remaining.terminals[0];
+    const replacement = !remaining.terminals.some((terminal) => terminal.terminal_id === owner.terminal_id)
+      ? { ...owner, ...first, name: remaining.session_name, view_id: remaining.view_id } : undefined;
+    if (selected) {
+      ++sequence.current;
+      // An ordinary exit concurrent with the move still has a final screen.
+      const retained = removed && retainedPanes(view_ref.current, remaining, id);
+      if (retained) {
+        reportView(remaining);
+        storeView(retained.view, retained.ended_ids);
+        return;
+      }
+      if (!storeView(remaining)) return;
+    } else updateBackground(owner_key, remaining, { primary: replacement });
+    if (replacement) {
+      await pane_detachers.current.get(paneKey(owner_key, first.terminal_id))?.();
+      await select_ref.current(replacement, Boolean(selected));
+    } else if (selected && !external) {
+      const target = remaining.panes.find((pane) => pane.terminal_id === id) ?? remaining.panes[0];
+      if (target) schedulePaneFocus(target.terminal_id);
+    }
+  }
+
+  const onDeparture = useEffectEvent((previous: SessionSummary) => {
+    if (!pane_management || !previous.terminal_id) return;
+    const owner_key = sessionKey(previous);
+    const entry = rendered_views.get(owner_key);
+    if (!entry || (owner_key === key && busy_ref.current)) return;
+    if (previous.view_id && previous.view_id !== entry.view.view_id) return;
+    if (!entry.view.terminals.some((item) => item.terminal_id === previous.terminal_id)) return;
+    void refreshPlacement(entry.session, entry.view, previous.terminal_id, true, true)
+      .catch((failure) => notifyActionFailure(localizedErrorText(failure)));
+  });
+  useEffect(() => subscribePaneDepartures(onDeparture), []);
+
+  async function applyPlacement(id: string, action: PaneAction, source: SessionView, destination?: SessionView) {
+    if (!session || !pane_management || busy_ref.current || key !== selected_key) return;
+    setArranging(null);
+    const owner = session;
+    busy_ref.current = true;
+    setBusy(true);
+    ++sequence.current;
+    try {
+      const receipt = await editPane(owner.target, id, action, source, destination);
+      if (receipt.undo) pane_management.on_close(owner, receipt);
+      const moved = receipt.session_id !== owner.session_id;
+      if (moved) {
+        const target = await sessionView(owner.target, { kind: "get", session_id: receipt.session_id });
+        if (target) {
+          const dest = { ...owner, ...target.terminals[0], session_id: target.session_id, name: target.session_name, view_id: target.view_id };
+          updateBackground(sessionKey(dest), target);
+          on_view_ref.current?.(dest, target);
+        }
+      }
+      await refreshPlacement(owner, source, id, moved || !!receipt.undo);
+    } catch (failure) {
+      notifyActionFailure(localizedErrorText(failure));
+      setRefreshAttempt((previous) => previous + 1);
+    } finally {
+      if (session_ref.current && sessionKey(session_ref.current) === key) {
+        busy_ref.current = false;
+        setBusy(false);
+      }
+    }
+  }
+
   async function mutate(action: ViewAction) {
     if (!session || busy_ref.current) return;
     const source = document.activeElement;
@@ -436,11 +522,12 @@ export function SessionViewSurface({
   // The primary can be dismissed before its siblings. Keep those secondary
   // renderers mounted until the final exit is dismissed and takeover is safe.
   const primary_hidden = !!current_view && !!primary_id && !primary_rect;
-  const takeover_id = primary_hidden && !ended_ids.size
+  const layers = current_view?.layout.kind === "layers" ? current_view.layout : null;
+  const takeover_id = primary_hidden && !layers?.detached.includes(primary_id) && !ended_ids.size
     ? current_view.terminals[0]?.terminal_id
     : null;
   const active_zoom = panes.some((pane) => pane.terminal_id === current_view?.zoomed_terminal_id) ? current_view!.zoomed_terminal_id : null;
-  const focused = active_zoom ?? focused_id ?? panes[0]?.terminal_id ?? primary_id;
+  const focused = active_zoom ?? focused_id ?? panes[0]?.terminal_id ?? (primary_hidden ? undefined : primary_id);
   function paneRenderer(id: string | null | undefined) {
     return id === primary_id ? renderer : id ? pane_renderers.get(paneKey(key, id)) : undefined;
   }
@@ -624,10 +711,11 @@ export function SessionViewSurface({
   })), [panes, focused]);
   const can_select = !!pane_picker && can_navigate;
   const can_previous = can_navigate && !!previous_id;
-  const can_split = layout_live && Boolean(current_view && focused) && !busy;
+  const can_edit = layout_live && Boolean(current_view && focused) && !busy;
+  const can_split = can_edit && !layers?.floating.some((pane) => pane.terminal_id === focused);
   const resize_control = useResizeControl(session, null);
   const owns_layout = resize_control === "owned";
-  const zoom_available = can_split && pane_visible && layout_ready && key === selected_key &&
+  const zoom_available = can_edit && pane_visible && layout_ready && key === selected_key &&
     !takeover_id && !input_blocked && (panes.length > 1 || !!active_zoom);
   const can_zoom = zoom_available && owns_layout;
   const can_switch_zoom = !!pane_picker && !!active_zoom && can_zoom && panes.length > 1;
@@ -681,7 +769,7 @@ export function SessionViewSurface({
           : { session_key: key, terminal_id });
       }} />;
   function moveToNewSession() {
-    if (can_split && focused && panes.length > 1) void mutate({ kind: "promote", terminal_id: focused, name: null });
+    if (can_edit && focused && panes.length > 1) void mutate({ kind: "promote", terminal_id: focused, name: null });
   }
   // A cached view can still be visible during a tab change or reconnection.
   // The daemon accepts a terminal ID alone, so never retarget an open prompt.
@@ -742,7 +830,9 @@ export function SessionViewSurface({
     schedulePaneFocus();
     await changeZoom(active_zoom ? null : focused);
   };
-  const can_resize = layout_live && panes.length > 1 && Boolean(focused) && (!busy || resize_worker.current !== null);
+  const grid_panes = useMemo(() => current_view && layers?.floating.length ? tiledPanes(current_view) : panes, [current_view, layers, panes]);
+  const can_resize = layout_live && grid_panes.length > 1 && grid_panes.some((pane) => pane.terminal_id === focused) &&
+    (!busy || resize_worker.current !== null);
   const resize_focused = useRef<(direction: ResizeDirection, amount: number) => void>(() => {});
   resize_focused.current = (direction, amount) => {
     if (!can_resize || !focused || !session || busy_ref.current && !resize_worker.current) return;
@@ -911,7 +1001,8 @@ export function SessionViewSurface({
         resize_focused.current(direction, action.endsWith("_large") ? 5 : 1);
       } else if (action.startsWith("pane.focus_") || action.startsWith("pane.move_")) {
         const direction = action.slice(action.lastIndexOf("_") + 1);
-        const neighbor = neighbors.find((item) => item.direction === direction)?.target;
+        const moving = action.startsWith("pane.move_");
+        const neighbor = adjacentPane(moving ? grid_panes : panes, focused, direction);
         if (!neighbor) return;
         const source = document.activeElement;
         void (async () => {
@@ -919,8 +1010,8 @@ export function SessionViewSurface({
           if (!next || next.view_id !== current_view.view_id) return;
           // A shared split can overtake the restore. Never jump past it or
           // swap a different pair using the newer revision.
-          if (active_zoom && adjacentPane(next.panes.map(paneRect), focused, direction) !== neighbor) return;
-          if (action.startsWith("pane.move_")) {
+          if (active_zoom && adjacentPane(moving ? tiledPanes(next) : next.panes.map(paneRect), focused, direction) !== neighbor) return;
+          if (moving) {
             await mutate({ kind: "update", session_id: session!.session_id, expected_revision: next.revision, layout: swapPanes(next.layout, focused, neighbor) });
           } else {
             schedulePaneFocus(neighbor, source);
@@ -939,16 +1030,34 @@ export function SessionViewSurface({
     if (element) pane_elements.current.set(id, element);
     else pane_elements.current.delete(id);
   };
-  primary_input.current.enabled = input_enabled && !takeover_id && (!active_zoom || active_zoom === primary_id);
+  primary_input.current.enabled = input_enabled && !primary_hidden && !arranging && !takeover_id && (!active_zoom || active_zoom === primary_id);
   const grid = current_view?.canvas_size ?? session?.terminal_size;
   const canvas_size = grid ? {
     width: Math.round(grid.columns * cell.width),
     height: Math.round(grid.rows * cell.height),
   } : { width: "100%", height: "100%" };
+  const stackIndex = (id?: string) => layers?.floating.findIndex((pane) => pane.terminal_id === id) ?? -1;
   const paneStyle = (rect: typeof primary_rect) => rect ? {
+    zIndex: !active_zoom && stackIndex(rect.terminal_id) >= 0 ? 10 + stackIndex(rect.terminal_id) : undefined,
     ...(rect.terminal_id === active_zoom ? { left: 0, top: 0, ...canvas_size } : panePixelRect(rect, cell)),
     visibility: rect.visible && (!active_zoom || rect.terminal_id === active_zoom) ? "visible" as const : "hidden" as const,
   } : { inset: 0 };
+
+  function floatHandles(rect: typeof primary_rect) {
+    if (!rect || !pane_management || !view || !layers || active_zoom || !layout_ready || !can_edit ||
+        !pane_visible || !input_enabled || input_blocked || arranging || key !== selected_key ||
+        resize_control === "held_elsewhere") return null;
+    const id = rect.terminal_id;
+    const placement = layers.floating.find((pane) => pane.terminal_id === id);
+    if (!placement) return null;
+    // A concurrent view revision cancels the local pointer capture and preview.
+    return <FloatingPaneHandles key={JSON.stringify([view.view_id, view.revision, id])}
+      bounds={placement.bounds} at_top={rect.top * cell.height < 18}
+      at_right={rect.left + rect.width >= view.canvas_size.columns}
+      at_bottom={rect.top + rect.height >= view.canvas_size.rows}
+      on_change={(bounds) => void applyPlacement(id, { kind: "float", bounds }, view)}
+      on_configure={() => setArranging({ view, id, configure_bounds: true })} />;
+  }
 
   const edit_keys = paneEditShortcuts(prefix_settings);
   function paneShortcut(action: string) {
@@ -1001,6 +1110,8 @@ export function SessionViewSurface({
       } : undefined}
       on_zoom={() => void toggle_zoom.current()}
       on_split={splitPane}
+      on_arrange={pane_management && view && can_edit && layout_ready && !input_blocked
+        ? () => setArranging({ view, id: terminal_id }) : undefined}
       on_promote={moveToNewSession}
       on_terminate={requestTermination}
     />;
@@ -1027,6 +1138,11 @@ export function SessionViewSurface({
     if (!(event.relatedTarget instanceof Element) || !event.currentTarget.contains(event.relatedTarget) || !event.relatedTarget.closest(".terminal-container")) prefix.cancel();
   }}>
     {picker}
+    {pane_management && session && arranging && arranging.view.session_id === session.session_id && pane_visible && key === selected_key &&
+      <PaneArrangement session={session} view={arranging.view} id={arranging.id} management={pane_management}
+        configure_bounds={arranging.configure_bounds}
+        on_cancel={() => { setArranging(null); schedulePaneFocus(); }}
+        on_apply={(id, action, destination) => void applyPlacement(id, action, arranging.view, destination)} />}
     {context_menu.menu}
     {pane_termination && pending && valid_target && session && view && <PaneTerminationDialog
       target={pending} session={session} view={view}
@@ -1046,6 +1162,11 @@ export function SessionViewSurface({
     <div className="view-viewport" data-centered={center_canvas || undefined} ref={setViewport}>
     <div className="view-panes" data-split={split_visible || undefined} data-dim-inactive={dim_inactive && split_visible}
       data-local-shortcuts={prefix.mode ? "" : undefined} style={canvas_size}>
+      {pane_management && view && layers?.detached.length && !panes.length ? <div className="view-no-panes">
+        <p>{t("pane.empty")}</p>
+        <button type="button" disabled={!layout_live || busy || input_blocked}
+          onClick={() => setArranging({ view })}>{t("pane.show_detached")}</button>
+      </div> : null}
       <ViewDividers session={session} view={current_view} cell={cell}
         on_resume={() => schedulePaneFocus()}
         enabled={layout_live && !active_zoom && input_enabled}
@@ -1053,13 +1174,14 @@ export function SessionViewSurface({
         can_begin={() => !busy_ref.current}
         on_busy={(next) => { busy_ref.current = next; setBusy(next); if (next) { ++sequence.current; prefix.cancel(); } }}
         on_error={(message) => { if (message) notifyActionFailure(message, "pane.resize_failed"); }} on_confirm={(next) => { ++sequence.current; storeView(next); }} />
-      <div className="view-pane" {...context_menu.handlers(primary_id)} hidden={primary_hidden} data-active={focused === primary_id} tabIndex={-1} ref={(element) => {
+      <div className="view-pane" {...context_menu.handlers(primary_id)} hidden={primary_hidden} data-floating={!active_zoom && stackIndex(primary_id) >= 0 || undefined} data-active={focused === primary_id} tabIndex={-1} ref={(element) => {
         primary_element.current = element;
         paneRef(primary_id)(element);
       }} onFocusCapture={() => setFocusedId(primary_id ?? null)} style={paneStyle(primary_rect)}>
         <TerminalSurface {...surface} file_context={session ? { target: session.target, cwd: shell_state?.cwd ?? null } : undefined}
           interaction_enabled={primary_input.current.enabled} input_owned={input_owned} onInput={handlePrimaryInput}
           ended_message={primary_exit} on_dismiss={dismiss_primary} />
+        {floatHandles(primary_rect)}
         {focused === primary_id && pane_overlays}
       </div>
       {[...rendered_views].flatMap(([owner_key, cached]) => {
@@ -1068,7 +1190,7 @@ export function SessionViewSurface({
         return cached.view.panes.filter((pane) => pane.terminal_id !== owner_primary && (!visible || pane.terminal_id !== takeover_id)).map((pane) => {
           const terminal = cached.view.terminals.find((candidate) => candidate.terminal_id === pane.terminal_id)!;
           const rect = paneRect(pane);
-          return <div className="view-pane" {...(visible && context_menu.handlers(pane.terminal_id))} hidden={!visible} data-active={visible && focused === pane.terminal_id} key={paneKey(owner_key, pane.terminal_id)} tabIndex={-1} ref={visible ? paneRef(pane.terminal_id) : undefined} onFocusCapture={() => setFocusedId(pane.terminal_id)} style={paneStyle(rect)}>
+          return <div className="view-pane" {...(visible && context_menu.handlers(pane.terminal_id))} hidden={!visible} data-floating={visible && !active_zoom && stackIndex(pane.terminal_id) >= 0 || undefined} data-active={visible && focused === pane.terminal_id} key={paneKey(owner_key, pane.terminal_id)} tabIndex={-1} ref={visible ? paneRef(pane.terminal_id) : undefined} onFocusCapture={() => setFocusedId(pane.terminal_id)} style={paneStyle(rect)}>
             <AdditionalTerminal
               visible={visible}
               fitted_size={visible ? surface.fitted_size : undefined}
@@ -1078,7 +1200,7 @@ export function SessionViewSurface({
                 // renderer finish installing its input before moving focus.
                 if (attached && view_ref.current === current_view) schedulePaneFocus(pane.terminal_id);
               } : undefined}
-              input_enabled={input_enabled && (!active_zoom || active_zoom === pane.terminal_id)}
+              input_enabled={input_enabled && !arranging && (!active_zoom || active_zoom === pane.terminal_id)}
               on_ended={() => { if (visible) markEnded([pane.terminal_id]); }}
               on_dismiss={() => void dismissPane(pane.terminal_id)}
               closing={closing}
@@ -1095,6 +1217,7 @@ export function SessionViewSurface({
               render_controls={(state, input_control) => visible && focused === pane.terminal_id && controls_host
                 ? createPortal(controls(pane.terminal_id, state, input_control), controls_host) : null}
             />
+            {visible && floatHandles(rect)}
             {visible && focused === pane.terminal_id && pane_overlays}
           </div>;
         });

@@ -57,6 +57,7 @@ frame_types! {
     ResizeDivider { .. } => "resize_divider",
     SwapPane { .. } => "swap_pane",
     BreakPane { .. } => "break_pane",
+    EditPane { .. } => "edit_pane",
     PromoteTerminal { .. } => "promote_terminal",
     MergeSessions { .. } => "merge_sessions",
     KillTerminal { .. } => "kill_terminal",
@@ -110,6 +111,7 @@ frame_types! {
     Success => "success",
     Error { .. } => "error",
     ScreenDelta { .. } => "screen_delta",
+    PaneEdited { .. } => "pane_edited",
     Event { .. } => "event",
   }
 }

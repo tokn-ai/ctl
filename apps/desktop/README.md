@@ -1136,11 +1136,38 @@ for details.
 After a split, focus moves to the new pane when it connects. **Previous pane**
 returns to the original. Typing or moving focus while waiting keeps your
 selection. Splits made by another client leave your focus alone.
+
+### Arrange running panes
+
+With ctmux protocol 1.5.32, open **Pane actions → Arrange pane…** to
+change a live pane's placement for everyone viewing the session.
+
+- **Move beside another pane…** lets you pick a tiled pane and a side.
+  The destination can be another session with a known layout on the same
+  host. The process, history and terminal ID follow the move.
+- **Float over the grid** centers the pane. Drag its top grip to move it
+  or its lower-right corner to resize it. Escape cancels a drag. For
+  precise placement, choose **Set floating position and size…** and enter
+  four whole percentages. For example, `10 5 60 80` starts 10% from the
+  left and 5% from the top, and uses 60% of the width and 80% of the height.
+  Use **Bring to front** to raise a pane or **Dock in grid** to tile it.
+- **Detach pane** removes the rectangle and keeps the process running.
+  Choose a pane under **Detached panes** to dock it. If all panes are
+  detached, choose **Restore a detached pane…** on the empty canvas.
+- **Close pane** asks for confirmation. **Undo close** restores the last
+  close in this window for up to 60 seconds, even after the last tab
+  disappears. If the previous layout no longer fits, look under
+  **Detached panes**. Closing a tab only disconnects this client.
+  **Terminate pane…** ends the process immediately.
+
 **Move to new session** in **Pane actions** moves the focused pane into
 its own session in the sidebar with its last known folder, if available.
 With the default prefix, press **Ctrl+B**
 then **!**. The original tab stays open on a remaining pane. If you switch
 tabs or focus another control while waiting, your newer choice wins.
+
+### Select, copy and paste
+
 Hold **⌘** on macOS or **Ctrl** on Linux and Windows while dragging
 to copy terminal text on release. If you release outside the window,
 moving back with the button up cancels the selection and restores scrolling.

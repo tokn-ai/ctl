@@ -9,6 +9,7 @@ mod events;
 pub(crate) mod handoff;
 #[cfg(all(test, unix))]
 mod handoff_tests;
+mod panes;
 mod path;
 pub(crate) mod presence;
 mod program_status;
@@ -797,7 +798,15 @@ impl Terminal {
     request_input_lease: bool,
     request_layout_lease: bool,
     peer: presence::AttachmentPeer,
-  ) -> AttachmentRegistration {
+  ) -> Option<AttachmentRegistration> {
+    // Input writes can block. Acquire their lock before the registry, then
+    // admit the attachment and both leases in one topology transaction.
+    let mut input = lock(&self.leases);
+    let manager = self.manager.upgrade()?;
+    let mut registry = lock(&manager.registry);
+    if !registry.terminals.contains_key(&self.id) {
+      return None;
+    }
     let attachment_id = Uuid::new_v4().to_string();
     let (superseded, receiver) = watch::channel(0_u64);
     let attachment_token = {
@@ -819,22 +828,22 @@ impl Terminal {
       self.publish_presence(&attachments);
       candidate
     };
-    let leases = lock(&self.leases).request_initial(&attachment_id, request_input_lease, false);
+    let leases = input.request_initial(&attachment_id, request_input_lease, false);
     let leases = AttachmentLeases {
       input: leases.input,
-      layout: self.change_view_leases(|leases| {
+      layout: self.change_view_leases_locked(&mut registry, |leases| {
         leases
           .request_initial(&attachment_id, false, request_layout_lease)
           .layout
       }),
     };
-    AttachmentRegistration {
+    Some(AttachmentRegistration {
       attachment_id,
       attachment_token,
       generation: 0,
       leases,
       superseded: receiver,
-    }
+    })
   }
 
   /// Rebinds a replacement transport and invalidates the previous generation.
@@ -964,10 +973,22 @@ impl Terminal {
   }
 
   fn acquire_lease_inner(&self, attachment_id: &str, lease: LeaseKind) -> LeaseStatus {
+    let acquire = |leases: &mut AttachmentLeaseRegistry| {
+      // A command already queued when an undoable close revoked this
+      // attachment cannot reclaim either lease after the pane returns.
+      if lock(&self.attachments)
+        .values()
+        .any(|record| record.attachment_id == attachment_id)
+      {
+        leases.acquire(attachment_id, lease)
+      } else {
+        leases.status(attachment_id, lease)
+      }
+    };
     if lease == LeaseKind::Layout {
-      return self.change_view_leases(|leases| leases.acquire(attachment_id, lease));
+      return self.change_view_leases(acquire);
     }
-    lock(&self.leases).acquire(attachment_id, lease)
+    acquire(&mut lock(&self.leases))
   }
 
   fn release_lease_inner(&self, attachment_id: &str, lease: LeaseKind) -> LeaseStatus {
@@ -1342,7 +1363,7 @@ impl Terminal {
       ));
     }
     if let Some(id) = &terminal_id {
-      if !root.view.layout.terminal_ids().contains(id) {
+      if !root.view.layout.contains_terminal(id) || root.view.layout.detached().contains(id) {
         return Err(SessionControlError::InvalidView(
           "zoom terminal must belong to the attached view".into(),
         ));
@@ -1779,6 +1800,7 @@ fn attach_shell_report_target(target: &Arc<Mutex<ShellReportTarget>>, session: &
 }
 
 struct SessionRegistry {
+  held: HashMap<String, panes::HeldPane>,
   terminals: HashMap<String, Arc<Terminal>>,
   sessions: HashMap<String, Session>,
   pending_names: HashSet<String>,
@@ -1800,6 +1822,7 @@ impl SessionRegistry {
     Self {
       sessions,
       terminals,
+      held: HashMap::new(),
       pending_names: HashSet::new(),
       // Saved workspaces and handoffs can omit the counter or store null.
       // It only hints where to start looking. Live and pending names decide availability.
@@ -2169,9 +2192,11 @@ impl SessionManager {
   }
 
   pub(crate) fn snapshot_for_cooperative_restart(&self) -> Vec<Arc<Terminal>> {
-    lock(&self.inner.registry)
+    let registry = lock(&self.inner.registry);
+    registry
       .terminals
       .values()
+      .chain(registry.held.values().map(|held| &held.terminal))
       .cloned()
       .collect()
   }
@@ -2204,7 +2229,7 @@ impl SessionManager {
         ManagedRun::Retired => false,
       })
       .count();
-    registry.terminals.len() + retained
+    registry.terminals.len() + registry.held.len() + retained
   }
 
   pub fn ever_had_session(&self) -> bool {
@@ -2412,8 +2437,13 @@ fn finish_terminal(
     {
       let mut registry = lock(&manager.registry);
       if let Some(hub) = lock(&manager.events).upgrade() {
-        hub.exited(&terminal.id, exit_code);
+        hub.removed(
+          &terminal.id,
+          ctmux_proto::TerminalRemoval::Exited,
+          exit_code,
+        );
       }
+      registry.held.remove(&terminal.id);
       registry.remove_terminal(&terminal.id);
     }
     manager.changed.notify_one();
@@ -2431,6 +2461,8 @@ pub enum SessionManagerError {
   AlreadyExists { name: String },
   #[error("session '{selector}' was not found")]
   NotFound { selector: String },
+  #[error("pane undo ticket is invalid or expired")]
+  PaneUndoUnavailable,
   #[error("could not create PTY: {0}")]
   Pty(String),
   #[error("could not spawn child process: {0}")]
@@ -3118,6 +3150,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(all(test, unix))]
 mod tests {
+  mod lifecycle;
   mod subscriptions;
   use super::*;
   use ctmux_proto::TerminalHistoryRow;
@@ -3497,6 +3530,7 @@ mod tests {
             swap(child, left, right);
           }
         }
+        ctmux_proto::ViewLayout::Layers { .. } => unreachable!("tiled fixture"),
         ctmux_proto::ViewLayout::Terminal { .. } => {}
       }
     }
@@ -3549,11 +3583,13 @@ mod tests {
       client_name: "fixture-client".into(),
       client_version: "1".into(),
     };
-    let attachment = terminal.create_peer_attachment(
-      true,
-      true,
-      presence::AttachmentPeer::Process(identity.clone()),
-    );
+    let attachment = terminal
+      .create_peer_attachment(
+        true,
+        true,
+        presence::AttachmentPeer::Process(identity.clone()),
+      )
+      .unwrap();
     assert!(AttachmentCheckpoint::capture(terminal).is_err());
     let deadline = Instant::now() + std::time::Duration::from_secs(30);
     let token = &attachment.attachment_token;

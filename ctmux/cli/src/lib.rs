@@ -7,8 +7,8 @@ use clap::{Subcommand, ValueEnum};
 use ctl_core::windows_shell::WindowsShell;
 
 pub use commands::{
-  CommandError, ConnectFuture, Connector, Events, LocalConnector, attach_session, new_session,
-  new_session_with_shell, resolve_session, run, run_tui, run_tui_with_startup,
+  CommandError, ConnectFuture, Connector, Events, LocalConnector, PaneCommand, attach_session,
+  new_session, new_session_with_shell, resolve_session, run, run_tui, run_tui_with_startup,
   run_tui_with_startup_and_settings,
 };
 pub use ctmux_tui::{Settings, StartupMode};
@@ -99,6 +99,9 @@ pub enum Command {
     #[arg(last = true)]
     command: Vec<String>,
   },
+
+  #[command(flatten)]
+  Panes(PaneCommand),
 
   /// Move a terminal into a new top-level session.
   Promote {

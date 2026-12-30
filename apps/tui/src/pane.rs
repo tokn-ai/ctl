@@ -65,6 +65,9 @@ pub struct Pane {
   pub control: AttachmentControl,
   pub connected: bool,
   pub ended: Option<String>,
+  /// An unsolicited Detach revokes the token. A sibling view can then
+  /// remove this pane without waiting for a final PTY exit.
+  pub revoked: bool,
   pub view_update: Option<ViewInfo>,
   /// Results for locally queued requests, including acknowledgement timeouts.
   pub resize_results: VecDeque<(String, PaneResizeOutcome)>,
@@ -250,6 +253,7 @@ impl Pane {
       control,
       connected: true,
       ended: None,
+      revoked: false,
       view_update: None,
       resize_results: VecDeque::new(),
       move_result: None,
@@ -570,7 +574,10 @@ impl Pane {
           |code| format!("Exited (code {code})"),
         ));
       }
-      AttachmentEvent::Exited { .. } => self.connected = false,
+      AttachmentEvent::Exited { exit } => {
+        self.connected = false;
+        self.revoked = exit.reason == ctmux_client::AttachExitReason::Detached;
+      }
       _ => {}
     }
     Ok(None)

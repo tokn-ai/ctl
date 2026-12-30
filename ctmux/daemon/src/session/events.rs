@@ -398,7 +398,7 @@ impl State {
 }
 
 impl Hub {
-  pub(super) fn exited(&self, id: &str, exit_code: Option<u32>) {
+  pub(super) fn removed(&self, id: &str, reason: TerminalRemoval, exit_code: Option<u32>) {
     let mut state = lock(&self.state);
     let Some(entry) = state.terminals.remove(id) else {
       return;
@@ -407,7 +407,7 @@ impl Hub {
       if feed.matches(id, &entry.session_id) {
         feed.send(Event::TerminalRemoved {
           terminal_id: id.into(),
-          reason: TerminalRemoval::Exited,
+          reason,
           exit_code,
         });
         if matches!(feed.scope, EventScope::Terminal { .. }) {

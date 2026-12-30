@@ -25,6 +25,9 @@ read the daemon records even if no desktop has been open. Contract `1.5.30`
 adds [compact history and optional Zstandard](rex-wire.md#history-transfers-in-ctmux-1530).
 Contract `1.5.31` adds [read-only event subscriptions](rex-wire.md#event-subscriptions-in-ctmux-1531).
 
+Contract `1.5.32` adds [anchored moves, floating panes, detachment and undo](rex-panes.md).
+The panes still belong to one view per session.
+
 ## Architecture
 
 Consider a project with an editor, tests and logs on a build machine. These
@@ -58,10 +61,11 @@ See [Rex's object model](https://www.superlogical.com/rex/docs/what-is-rex).
 The ctmux protocol also specifies [output flow control](ctmux-protocol.md#presentation-flow-control),
 checkpoints and [incremental history](ctmux-protocol.md#incremental-history-in-1426).
 A reconnect can continue after the last safely applied bytes or restore a
-checkpoint. Background clients can accept coalesced redraws. A follow-up
-[wire comparison](rex-wire.md) measures both Linux servers. It covers
-screen updates, input, status events, layout changes and history transfer,
-with a proposal for a read-only ctmux event subscription.
+checkpoint. Background clients can accept coalesced redraws. The
+[wire comparison](rex-wire.md) measures both Linux servers, including
+read-only subscriptions. The [pane comparison](rex-panes.md) follows one
+running job across layouts and tests what happens when the last pane leaves
+a window, a user undoes a close, or the server restarts.
 
 ## What survives a restart
 
@@ -103,7 +107,9 @@ The difference is easiest to see when several jobs run at once.
   in the sidebar. Its [dark workbench](../apps/desktop/src/App.css) uses
   [host colors](../apps/desktop/src/features/workspace/hostColor.ts) and short
   folder paths to distinguish similar tabs. Tabs can mix a local shell, a
-  remote split view and a task.
+  remote split view and a task. [Arrange pane…](../apps/desktop/README.md#arrange-running-panes)
+  moves a shell into another layout on the same host, floats it above
+  the grid or detaches it for all viewers.
   The [tab switcher](../apps/desktop/src/features/tabs/recentTabs.ts) uses
   recent order and context such as host, command and path. A tab can show a
   Codex approval shield, a Cargo progress ring or an htop CPU graph. The

@@ -37,6 +37,7 @@ interface PaneActionsProps {
   on_zoom(): void;
   on_split(axis: "horizontal" | "vertical"): void;
   on_promote(): void;
+  on_arrange?(): void;
   on_terminate?(): void;
 }
 
@@ -65,7 +66,7 @@ const noSubscription = () => () => {};
 
 export function PaneActions({
   shell_state, input_control, multiple, position, zoomed, zoom_hint, can_zoom, can_find, can_change,
-  on_find, copy_source, on_select_all, on_latest, on_resume, on_select, on_switch_zoom, on_previous, shortcut, edit_keys, on_take_resize, on_zoom, on_split, on_promote, on_terminate,
+  on_find, copy_source, on_select_all, on_latest, on_resume, on_select, on_switch_zoom, on_previous, shortcut, edit_keys, on_take_resize, on_zoom, on_split, on_promote, on_arrange, on_terminate,
 }: PaneActionsProps) {
   const { t, locale } = useLocale();
   const can_copy = useSyncExternalStore(
@@ -117,6 +118,7 @@ export function PaneActions({
           ? <PaneAction icon="monitor" label={t("layout.take")} shortcut={shortcut(COMMAND_IDS.toggleResizeControl)}
               hint={zoomed ? t("pane.restore_control_hint") : t("layout.take_hint")} on_click={on_take_resize} />
           : zoom_hint && <span className="pane-zoom-hint">{zoom_hint}</span>}
+        {on_arrange && <PaneAction icon="panes" label={t("pane.arrange")} dialog on_click={on_arrange} />}
         {multiple && <PaneAction icon="arrow_right" label={t("pane.promote")} shortcut={shortcut("pane.promote")}
           disabled={!can_change} on_click={on_promote} />}
         {on_latest && <PaneAction icon="locate" label={t("terminal.return_to_latest_output")}

@@ -151,10 +151,12 @@ export function useSessionLayouts(options: Options) {
   });
 
   const layouts = new Map<string, ViewLayout>();
+  const views: Observation[] = [];
   const zoomed_session_keys = new Set<string>();
   for (const [key, entry] of observations) {
     const session = sources.current.get(key)?.session;
     if (!session || !observationMatches(entry, session)) continue;
+    views.push(entry);
     layouts.set(key, entry.view.layout);
     if (entry.view.zoomed_terminal_id) zoomed_session_keys.add(key);
   }
@@ -167,5 +169,5 @@ export function useSessionLayouts(options: Options) {
     if (session.view_id || session.terminal_size_known === false) return null;
     return knownTerminalSize(session.terminal_size) ? session.terminal_size : null;
   }
-  return { layouts, zoomed_session_keys, observeView, canvasSize };
+  return { layouts, views, zoomed_session_keys, observeView, canvasSize };
 }

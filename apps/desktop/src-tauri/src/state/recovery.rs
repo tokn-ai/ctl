@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ctmux_client::AttachedSession;
@@ -15,6 +15,7 @@ const MAX_RESUME_RETENTION: Duration = Duration::from_mins(10);
 pub(super) struct AttachmentResume {
   target: ConnectionTargetDto,
   terminal_id: String,
+  view_id: Mutex<String>,
   token: String,
   retention: Duration,
 }
@@ -50,10 +51,19 @@ impl AttachmentResume {
 }
 
 impl AttachmentActor {
+  /// An attachment survives a transfer. Only a daemon snapshot may update
+  /// the view for which this actor can supply a layout credential.
+  pub(super) fn observe_view_id(&self, view_id: &str) {
+    if let Some(resume) = &self.resume {
+      view_id.clone_into(&mut resume.view_id.lock().unwrap());
+    }
+  }
+
   pub fn with_resume(mut self, attached: &AttachedSession) -> Self {
     self.resume = Some(Arc::new(AttachmentResume {
       target: self.target.clone(),
       terminal_id: attached.session.terminal_id.clone(),
+      view_id: Mutex::new(attached.session.view_id.clone()),
       token: attached.attachment_token.clone(),
       // Allow for the daemon to detect a disconnect later than the client
       // and then reserve the lease for another liveness interval.
@@ -68,6 +78,29 @@ impl AttachmentActor {
 }
 
 impl AppState {
+  /// Only this window's active lease holder may prove ownership. Keep the
+  /// attachment credential in Rust and pin the edit to its verified host.
+  pub(crate) fn layout_credential(
+    &self,
+    window: &str,
+    target: &ConnectionTargetDto,
+    view_id: &str,
+  ) -> Option<(ConnectionTargetDto, String)> {
+    let registry = self.registry.lock().unwrap();
+    registry.by_window.get(window)?.values().find_map(|slot| {
+      let AttachmentSlot::Active(actor) = slot else {
+        return None;
+      };
+      let resume = actor.resume.as_ref()?;
+      (*resume.view_id.lock().unwrap() == view_id
+        && !actor.closed.load(Ordering::Acquire)
+        && !actor.detaching.load(Ordering::Acquire)
+        && actor.control.state().leases().layout.owned_by_client
+        && resume.matches(target, &resume.terminal_id))
+      .then(|| (resume.target.clone(), resume.token.clone()))
+    })
+  }
+
   pub fn resume_attachment(
     &self,
     window_label: &str,

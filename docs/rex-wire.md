@@ -101,6 +101,12 @@ full to establish that baseline. OSC 7501 still went through in full.
 
 ## Layout and history
 
+**Move one pane between layouts.** Placing a running job below a specific
+log pane took one Rex call (499 B), three operations in ctmux 1.5.31
+(4,145 B) and one in ctmux 1.5.32 (386 B). The
+[four-pane test](rex-panes.md#what-crossed-the-wire) separates the caller's
+requests and replies from the cost of refreshing a second client.
+
 **Zoom one of two panes.** A second Rex client got a 200-byte
 [`session_view_changed` event](https://www.superlogical.com/rex/docs/reference/api)
 with the new revision. Fetching the current `session.view` cost another

@@ -21,6 +21,7 @@ export function createdSplitTerminal(
 
   // The daemon replaces the original leaf with [original, new] at the requested axis.
   function matches(layout: ViewLayout): boolean {
+    if (layout.kind === "layers") return !!layout.tiled && matches(layout.tiled);
     if (layout.kind === "terminal") return false;
     const [first, second] = layout.children;
     if (layout.axis === axis && layout.children.length === 2 &&

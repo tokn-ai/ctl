@@ -537,11 +537,19 @@ Promotion and merging preserve terminal IDs, processes, history, and existing
 attachments. `ctmux list` shows roots only; `ctmux kill work` terminates every
 terminal in that root. These commands also work through `ctl ctmux`.
 
-The desktop renders the server layout with **Split right**, **Split below**,
-**Move to new session**, and **Terminate pane** controls. Its merge selector
-combines remembered sessions on the same host. Protocol version 10 requires
-updating both the client and daemon; existing version 9 daemons are not migrated
-while running.
+With ctmux 1.5.32, use `ctmux move-pane "$tests_id" --below "$log_id"`
+to place a running terminal beside a tiled pane on the same daemon.
+`float-pane` positions a pane above the grid. `detach-pane` hides it for all
+viewers while its process keeps running. Use `dock-pane` to bring it back.
+`close-pane` returns a ticket for `undo-close` that lasts up to 60 seconds.
+[See the commands and receipt format](ctmux/cli/README.md#arrange-running-panes).
+
+On desktop, open [**Pane actions → Arrange pane…**](apps/desktop/README.md#arrange-running-panes).
+Drag the top grip to move a floating pane or its lower-right corner to
+resize. **Undo close** stays available after the last pane's tab disappears.
+**Terminate pane** stops a process immediately. Closing a desktop tab
+disconnects this client. The [TUI command prompt](apps/tui/README.md#rearranging-panes)
+also supports placement and undo.
 
 On macOS and Linux, `ctmuxd` observes the managed shell's physical cwd and
 foreground job on a background worker, including while detached. The reusable

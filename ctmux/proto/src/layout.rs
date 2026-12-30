@@ -1,10 +1,45 @@
 use crate::{PaneGeometry, ResizeDirection, SplitAxis, TerminalSize, ViewLayout};
 
 impl ViewLayout {
+  /// The grid alone defines divider paths and tile navigation.
+  #[must_use]
+  pub fn tiled(&self) -> Option<&Self> {
+    match self {
+      Self::Layers { tiled, .. } => tiled.as_deref(),
+      _ => Some(self),
+    }
+  }
+
+  #[must_use]
+  pub fn floating(&self) -> &[crate::FloatingPane] {
+    match self {
+      Self::Layers { floating, .. } => floating,
+      _ => &[],
+    }
+  }
+
+  #[must_use]
+  pub fn detached(&self) -> &[String] {
+    match self {
+      Self::Layers { detached, .. } => detached,
+      _ => &[],
+    }
+  }
+
+  fn grid_mut(&mut self) -> Result<&mut Self, String> {
+    match self {
+      Self::Layers { tiled, .. } => tiled
+        .as_deref_mut()
+        .ok_or_else(|| "view has no tiled panes".into()),
+      _ => Ok(self),
+    }
+  }
+
   /// Minimum canvas that leaves every PTY at least two columns and one row.
   #[must_use]
   pub fn minimum_size(&self) -> (u32, u32) {
     match self {
+      Self::Layers { tiled, .. } => tiled.as_deref().map_or((2, 1), Self::minimum_size),
       Self::Terminal { .. } => (2, 1),
       Self::Split {
         axis,
@@ -75,6 +110,32 @@ impl ViewLayout {
     panes: &mut Vec<PaneGeometry>,
   ) -> Result<(), String> {
     match self {
+      Self::Layers {
+        tiled, floating, ..
+      } => {
+        if let Some(grid) = tiled {
+          grid.place(left, top, columns, rows, panes)?;
+        }
+        for pane in floating {
+          let rect = pane.bounds;
+          if !rect.is_valid() {
+            return Err("floating pane must fit inside the canvas".into());
+          }
+          let scale = |extent: u16, percent: u8| {
+            u16::try_from((u32::from(extent) * u32::from(percent) + 50) / 100)
+              .expect("validated percentage is bounded by extent")
+          };
+          let width = scale(columns, rect.width).max(2);
+          let height = scale(rows, rect.height).max(1);
+          panes.push(PaneGeometry {
+            terminal_id: pane.terminal_id.clone(),
+            left: left + scale(columns, rect.left).min(columns - width),
+            top: top + scale(rows, rect.top).min(rows - height),
+            columns: width,
+            rows: height,
+          });
+        }
+      }
       Self::Terminal { terminal_id } => panes.push(PaneGeometry {
         terminal_id: terminal_id.clone(),
         left,
@@ -122,12 +183,13 @@ impl ViewLayout {
     if amount == 0 {
       return Err("pane resize amount must be positive".into());
     }
-    if !self.contains_terminal(terminal_id) {
-      return Err("resize terminal must belong to the attached view".into());
+    if !self.grid_mut()?.contains_terminal(terminal_id) {
+      return Err("resize terminal must belong to the tiled grid".into());
     }
     self.pane_geometry(size)?;
     Ok(
       self
+        .grid_mut()?
         .move_divider(terminal_id, direction, amount, size.columns, size.rows)?
         .unwrap_or(false),
     )
@@ -148,7 +210,7 @@ impl ViewLayout {
       return Err("divider split path exceeds 16 levels".into());
     }
     self.pane_geometry(size)?;
-    self.place_divider(
+    self.grid_mut()?.place_divider(
       split_path,
       usize::from(boundary),
       position,
@@ -227,6 +289,12 @@ impl ViewLayout {
 
   /// Removes fields unavailable to contracts before proportional pane sizing.
   pub fn clear_weights(&mut self) {
+    if let Self::Layers {
+      tiled: Some(grid), ..
+    } = self
+    {
+      grid.clear_weights();
+    }
     if let Self::Split {
       children, weights, ..
     } = self
@@ -241,6 +309,7 @@ impl ViewLayout {
   #[must_use]
   pub fn has_weights(&self) -> bool {
     match self {
+      Self::Layers { tiled, .. } => tiled.as_deref().is_some_and(Self::has_weights),
       Self::Terminal { .. } => false,
       Self::Split {
         children, weights, ..
@@ -248,8 +317,20 @@ impl ViewLayout {
     }
   }
 
-  fn contains_terminal(&self, id: &str) -> bool {
+  #[must_use]
+  pub fn contains_terminal(&self, id: &str) -> bool {
     match self {
+      Self::Layers {
+        tiled,
+        floating,
+        detached,
+      } => {
+        tiled
+          .as_deref()
+          .is_some_and(|grid| grid.contains_terminal(id))
+          || floating.iter().any(|pane| pane.terminal_id == id)
+          || detached.iter().any(|terminal_id| terminal_id == id)
+      }
       Self::Terminal { terminal_id } => terminal_id == id,
       Self::Split { children, .. } => children.iter().any(|child| child.contains_terminal(id)),
     }
@@ -490,6 +571,91 @@ mod tests {
       pixel_width: 0,
       pixel_height: 0,
     }
+  }
+
+  #[test]
+  fn layers_round_trip_keep_grid_paths_and_scale_with_the_canvas() {
+    let mut layout = ViewLayout::Layers {
+      tiled: Some(Box::new(horizontal(&["one", "two"], &[1, 2]))),
+      floating: vec![crate::FloatingPane {
+        terminal_id: "over".into(),
+        bounds: crate::FloatBounds {
+          left: 20,
+          top: 10,
+          width: 30,
+          height: 50,
+        },
+      }],
+      detached: vec!["offscreen".into()],
+    };
+    let json = serde_json::to_string(&layout).unwrap();
+    assert_eq!(serde_json::from_str::<ViewLayout>(&json).unwrap(), layout);
+    assert!(layout.contains_terminal("offscreen"));
+    assert_eq!(layout.minimum_size(), (5, 1));
+    let canvas = size(100, 40);
+    let before = layout.pane_geometry(&canvas).unwrap();
+    assert_eq!(before.len(), 3);
+    assert_eq!(
+      before[2],
+      PaneGeometry {
+        terminal_id: "over".into(),
+        left: 20,
+        top: 4,
+        columns: 30,
+        rows: 20,
+      }
+    );
+    assert!(layout.resize_divider(&[], 0, 40, &canvas).unwrap());
+    assert!(
+      layout
+        .resize_pane("two", ResizeDirection::Right, 2, &canvas)
+        .unwrap()
+    );
+    assert!(
+      layout
+        .resize_pane("over", ResizeDirection::Right, 1, &canvas)
+        .is_err()
+    );
+    let changed = layout.pane_geometry(&canvas).unwrap();
+    assert_eq!(changed[0].columns, 42);
+    assert_eq!(changed[2], before[2]);
+    let scaled = layout.pane_geometry(&size(200, 80)).unwrap();
+    assert_eq!(scaled[2].columns, 60);
+    assert_eq!(scaled[2].rows, 40);
+  }
+
+  #[test]
+  fn corner_float_is_bounded_at_both_canvas_extremes_and_detached_has_no_rect() {
+    let mut layout = ViewLayout::Layers {
+      tiled: None,
+      floating: vec![crate::FloatingPane {
+        terminal_id: "corner".into(),
+        bounds: crate::FloatBounds {
+          left: 99,
+          top: 99,
+          width: 1,
+          height: 1,
+        },
+      }],
+      detached: vec!["offscreen".into()],
+    };
+    for canvas in [
+      size(2, 1),
+      size(3, 2),
+      size(41, 22),
+      size(u16::MAX, u16::MAX),
+    ] {
+      let panes = layout.pane_geometry(&canvas).unwrap();
+      assert_eq!(panes.len(), 1);
+      let pane = &panes[0];
+      assert!(pane.columns >= 2 && pane.rows >= 1);
+      assert!(pane.left + pane.columns <= canvas.columns);
+      assert!(pane.top + pane.rows <= canvas.rows);
+    }
+    if let ViewLayout::Layers { floating, .. } = &mut layout {
+      floating[0].bounds.width = u8::MAX;
+    }
+    assert!(layout.pane_geometry(&size(40, 20)).is_err());
   }
 
   #[test]

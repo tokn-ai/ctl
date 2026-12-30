@@ -166,6 +166,12 @@ The first command set uses familiar tmux names and aliases:
 | `resize-pane` / `resizep -L\|-R\|-U\|-D [N]` | Move the adjacent divider by `N` cells, default 1 |
 | `resize-pane -Z` | Toggle shared pane zoom |
 | `swap-pane` / `swapp -U\|-D [-d]` | Swap with the previous / next pane; `-d` keeps focus in the original slot |
+| `list-panes` | Show numbered terminal IDs, including floating and detached members |
+| `move-pane -L\|-R\|-U\|-D PANE` | Place the focused pane left, right, above or below a tiled pane in this session or `SESSION:PANE` |
+| `float-pane [LEFT TOP WIDTH HEIGHT]` | Float and raise the pane at whole canvas percentages |
+| `detach-pane` | Hide the focused pane for all clients while its process runs |
+| `dock-pane [PANE]` | Dock a floating or detached member in the grid |
+| `close-pane` / `undo-close` | Close with a 60-second undo window, or restore the most recent close in this TUI |
 | `break-pane` / `breakp [-d] [-n NAME]` | Move to a new flat session; `-d` stays in the original session |
 | `new-session` / `new [-s NAME]` | Create and select a session |
 | `switch-client` / `switchc -n\|-p\|-l\|-t NAME` | Next/previous/last session, or select an exact name or ID |
@@ -404,6 +410,26 @@ Output, input, local controls, and resizing continue while a move awaits
 confirmation.
 Connected source observers remove a moved pane without treating it as an exit;
 actual exited panes still retain their final output until dismissed.
+
+With ctmux 1.5.32, press **Ctrl+B :** and enter `list-panes` for one-based
+member numbers and terminal IDs. `move-pane -D logs:1` moves the focused
+terminal below the first tiled member of `logs` and follows it. Omit `logs:`
+to move inside the current view. A different client's resize lease on
+either view blocks the move.
+
+`float-pane` raises the focused terminal over the grid. The default is
+centered at 70% of the canvas. For example, `float-pane 10 5 60 80` places
+its top left corner 10% from the left and 5% from the top. `detach-pane`
+hides it for all clients. **Ctrl+B d** disconnects only this TUI.
+`dock-pane 2` places member 2 beside the grid. With no argument, it docks
+the focused floating pane or the first detached member. This also works
+when the last visible pane has been detached.
+
+`close-pane` removes a pane for everyone and keeps the process alive for
+up to 60 seconds. `undo-close` (alias `undo`) restores it, including when
+the session disappeared. A conflicting layout change can leave it detached.
+Tickets live in this TUI until used, expired or the client exits.
+`kill-pane` terminates the process without an undo window.
 
 Each pane has its own bounded VT emulator. The renderer uses authoritative pane
 rectangles and the server's reserved separator cells, without taking rows or

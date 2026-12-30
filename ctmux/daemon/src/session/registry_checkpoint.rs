@@ -81,6 +81,11 @@ struct SavedView {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum SavedLayout {
+  Layers {
+    tiled: Option<Box<SavedLayout>>,
+    floating: Vec<ctmux_proto::FloatingPane>,
+    detached: Vec<String>,
+  },
   Terminal {
     terminal_id: String,
   },
@@ -127,6 +132,9 @@ impl RegistryCheckpoint {
       .registry
       .try_lock()
       .map_err(|_| Busy("session topology is unavailable"))?;
+    if !registry.held.is_empty() {
+      return Err(Busy("a pane is pending undo"));
+    }
     if !registry.pending_names.is_empty() {
       return Err(Busy("a session name is reserved"));
     }
@@ -211,7 +219,7 @@ impl RegistryCheckpoint {
       let layout = session.view.layout.restore();
       validate_layout(&layout, 0).map_err(|_| Invalid("invalid view layout"))?;
       let leaves = layout.terminal_ids();
-      if matches!(layout, ViewLayout::Split { .. }) {
+      if !matches!(layout, ViewLayout::Terminal { .. }) {
         layout
           .pane_geometry(&session.view.canvas_size)
           .map_err(|_| Invalid("invalid split geometry"))?;
@@ -221,7 +229,7 @@ impl RegistryCheckpoint {
           .view
           .zoomed_terminal_id
           .as_ref()
-          .is_some_and(|id| !leaves.contains(id))
+          .is_some_and(|id| !leaves.contains(id) || layout.detached().contains(id))
         || session
           .view
           .layout_lease_owner
@@ -235,7 +243,7 @@ impl RegistryCheckpoint {
         if terminal.session_id != session.id || !placed.insert(terminal.id.as_str()) {
           return Err(Invalid("duplicate pane or mismatched owner"));
         }
-        if terminal.managed && leaves.len() != 1 {
+        if terminal.managed && !matches!(layout, ViewLayout::Terminal { .. }) {
           return Err(Invalid("managed terminal has multiple panes"));
         }
       }
@@ -546,6 +554,15 @@ impl SavedSession {
 impl SavedLayout {
   fn capture(layout: &ViewLayout) -> Self {
     match layout {
+      ViewLayout::Layers {
+        tiled,
+        floating,
+        detached,
+      } => Self::Layers {
+        tiled: tiled.as_deref().map(|grid| Box::new(Self::capture(grid))),
+        floating: floating.clone(),
+        detached: detached.clone(),
+      },
       ViewLayout::Terminal { terminal_id } => Self::Terminal {
         terminal_id: terminal_id.clone(),
       },
@@ -563,6 +580,15 @@ impl SavedLayout {
 
   fn restore(&self) -> ViewLayout {
     match self {
+      Self::Layers {
+        tiled,
+        floating,
+        detached,
+      } => ViewLayout::Layers {
+        tiled: tiled.as_ref().map(|grid| Box::new(grid.restore())),
+        floating: floating.clone(),
+        detached: detached.clone(),
+      },
       Self::Terminal { terminal_id } => ViewLayout::Terminal {
         terminal_id: terminal_id.clone(),
       },

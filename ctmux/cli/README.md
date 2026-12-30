@@ -29,7 +29,7 @@ one split. `--json` includes the records and completion counter, or
 `"program_status": null` with an older daemon. Neither format includes
 editable or running command text. Report text is supplied by the program.
 
-With ctmux protocol 1.5.31, `ctmux events [SESSION] --json` streams one JSON object
+With ctmux protocol 1.5.31 or later, `ctmux events [SESSION] --json` streams one JSON object
 per line, starting with a snapshot. Omit the session for the entire host or
 use `--terminal ID` to follow a pane through moves. The default topic is
 `status`. Use `--topic lifecycle` for membership alone or add layout and
@@ -50,6 +50,52 @@ then d detaches while work keeps running. Rename requires ctmuxd 1.1.20.
 Mouse selection keeps its position by default; press `y`, Enter, Alt+W, or
 Ctrl+W to copy. Configure copying on release and what follows a copy in
 `~/.tokn/ctl/ctmux/config.json`; see [selection settings](../../apps/tui/README.md#selection-settings).
+
+## Arrange running panes
+
+These commands require ctmux protocol 1.5.32. Use `ctmux view SESSION` to
+find terminal IDs, including detached members in `terminals`. Commands
+also work through `ctl -H HOST ctmux` on one daemon. A move keeps the PTY,
+history, status, input owner and existing attachments. It removes the source
+session if its last member moves away.
+
+```sh
+ctmux view dev
+ctmux view logs
+ctmux move-pane "$tests_id" --below "$app_log_id" --percent 40
+ctmux float-pane "$tests_id" --left 10 --top 5 --width 60 --height 80
+ctmux detach-pane "$tests_id"
+ctmux dock-pane "$tests_id"
+```
+
+Choose one tiled anchor with `--left`, `--right`, `--above` or `--below`.
+The moving pane gets `--percent` of the split (1–99, default 50).
+Floating bounds use whole percentages of the canvas. The default is a
+centered 70% rectangle. Repeating `float-pane` also raises the pane.
+`detach-pane` removes its rectangle for everyone. It keeps running at the
+last size until docked, placed elsewhere or terminated.
+
+Each command prints a JSON receipt with `terminal_id`, `session_id`,
+`view_id` and `revision`. To guard against a concurrent change, pass
+`--view-id ID --revision N` and, for a move, optionally
+`--destination-view-id ID --destination-revision N`. If a viewer holds
+resize control, make the edit from that viewer or release control first.
+
+```sh
+receipt=$(ctmux close-pane "$tests_id")
+printf '%s\n' "$receipt" | ctmux undo-close --stdin
+```
+
+Save the close receipt privately. `--stdin` keeps the ticket out of the
+command arguments. `ctmux undo-close TERMINAL_ID TICKET` also works.
+The single-use ticket lasts until `undo.expires_at_ms`, at most 60 seconds.
+If the process exits or the daemon restarts, the ticket stops working.
+Undo restores the original placement when possible. Otherwise the
+terminal returns detached. Check `ctmux view` to see its position.
+`kill-terminal` is immediate and has no undo.
+See [pane placement and undo](../../docs/ctmux-protocol.md#pane-placement-and-undo-in-1532).
+
+## Installation notes
 
 Keep `ctmux` and `ctmuxd` in the same binary directory, or set `CTMUXD_BIN` to
 the daemon executable. Cargo does not install a dependency's executables.

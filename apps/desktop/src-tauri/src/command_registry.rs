@@ -70,6 +70,7 @@ pub fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wr
     commands::archives::session_archive,
     commands::cache::session_cache,
     commands::views::session_view,
+    commands::views::edit_pane,
     commands::list_ssh_config_hosts,
     tailscale::list_tailscale_devices,
     commands::list_ssh_identity_files,

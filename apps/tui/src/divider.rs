@@ -16,14 +16,14 @@ impl Divider {
   /// Parent gaps win at junctions, including parallel nested split boundaries.
   pub fn hit(view: &ViewInfo, point: (u16, u16)) -> Option<Self> {
     if view.zoomed_terminal_id.is_some()
-      || view
-        .panes
-        .iter()
-        .any(|pane| Bounds::pane(pane).is_some_and(|bounds| bounds.contains(point)))
+      || view.panes.iter().any(|pane| {
+        Bounds::pane(pane).is_some_and(|bounds| bounds.contains(point))
+          || crate::render::on_float_frame(view, pane, point)
+      })
     {
       return None;
     }
-    Self::find(&view.layout, &view.panes, point, &mut Vec::new())
+    Self::find(view.layout.tiled()?, &view.panes, point, &mut Vec::new())
   }
 
   fn find(
@@ -89,6 +89,7 @@ impl Bounds {
 
   fn layout(layout: &ViewLayout, panes: &[PaneGeometry]) -> Option<Self> {
     match layout {
+      ViewLayout::Layers { .. } => Self::layout(layout.tiled()?, panes),
       ViewLayout::Terminal { terminal_id } => {
         Self::pane(panes.iter().find(|pane| &pane.terminal_id == terminal_id)?)
       }

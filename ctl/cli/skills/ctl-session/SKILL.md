@@ -121,6 +121,16 @@ ctl -H work ctmux rename-session -t development build
 ctl -H work ctmux kill build
 ```
 
+With ctmux 1.5.32, `move-pane TERMINAL_ID --below ANCHOR_ID` moves a live
+terminal beside a tiled anchor on the same daemon. The other directions
+are `--left`, `--right` and `--above`. `float-pane TERMINAL_ID` raises a
+pane above the grid. `detach-pane TERMINAL_ID` hides it for everyone while
+retaining membership. `dock-pane TERMINAL_ID` places it back in the grid.
+For a reversible close, `close-pane TERMINAL_ID` returns a private
+`undo.ticket`. Pipe the JSON receipt to `undo-close --stdin` within 60 seconds
+while the original process and daemon are running. Check `view` after undo
+because a changed layout may leave the terminal detached.
+
 Split inherits the source terminal's known cwd unless overridden. Promotion and
 merging preserve processes and terminal IDs. `kill-terminal` ends one terminal;
 `kill` terminates every terminal in the selected root for all clients. Choose

@@ -1260,3 +1260,19 @@ All earlier major-1 contracts retain their existing behavior. The new request
 requires negotiation of 1.5.31. `ctmux_control` stays at `1.1.4` (build 4).
 Its statistics maps can include `subscribe_events` and `event`. No other
 named contract or product version changes.
+
+## Pane placement and undo
+
+`ctmux` advances from `1.5.31` (build 31) to `1.5.32` (build 32).
+[Pane placement and undo](ctmux-protocol.md#pane-placement-and-undo-in-1532)
+add one-shot `edit_pane` and `pane_edited`, optional source and destination
+guards, a `layers` layout root with floating and detached members, and
+the event removal reason `closed`. Only the direct close receipt contains
+the single-use undo ticket. Membership can exceed the number of rectangles.
+
+All previously published contracts remain negotiable. Earlier clients
+receive a grid or single-terminal projection, and layered archives omit
+the optional layout. The 1.5.31 event stream maps a close to `moved`.
+`ctmux_control` stays at `1.1.4` (build 4). Its statistics maps can include
+the new frame names. Other named protocols and the product version stay
+unchanged.

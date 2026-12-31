@@ -691,6 +691,18 @@ New addresses start with a method named `SSH`; saved aliases retain their `SSH c
 Additional methods and gateway routes are
 available in **Host settings**. New-host creation does not modify OpenSSH config.
 
+On Windows, the desktop uses keys available to OpenSSH. When OpenSSH asks
+about a new host, compare the displayed fingerprint with one supplied by the
+server administrator before choosing **Trust and connect**. OpenSSH records
+the approved key in its configured known-hosts file. If a saved key changes,
+verify the change with the administrator before updating that file.
+
+If a host uses a saved local VPN, connecting from Windows starts or joins
+that VPN before opening SSH. Complete any Tailscale sign-in and retry the
+connection. If the proxy closes during setup, check the device and its
+configured SSH port. OpenSSH can show `UNKNOWN port 65535` when a proxy
+closes, even when the configured port is correct.
+
 Concrete aliases from `~/.ssh/config` and its `Include` files are available in
 **Connect host** and session pickers. They appear in the sidebar after connecting;
 aliases with remembered work remain visible after restart. Connecting to an
@@ -711,13 +723,17 @@ until an explicit connection. Session, tab, and port references retain the same
 host ID through these changes. Workspace schema 8 moves existing saved hosts and
 gateways into `hosts.json`, preserving their IDs and a backup of the workspace.
 
-Online devices from the installed Tailscale client appear separately as **Tailscale · Virtual**
-in Add host, Connect host, New shell, and Add existing session. Discovery runs in
-the background and leaves definitions in memory until customized or explicitly
-saved. Unused devices stay out of the main sidebar. Device Online/Offline is a
-Tailscale observation; the host's Connected status still means authenticated SSH.
-Opening Add host refreshes discovery, hiding stale device suggestions until it
-finishes; Refresh sessions also refreshes discovery. Saved hosts and remembered
+Online devices from the installed Tailscale client and connected local Tailscale
+VPNs appear under **Tailscale · Virtual** in Add host, Connect host, New shell,
+and Add existing session. A managed device shows its VPN name. Selecting it
+automatically routes SSH through that profile. This works with a Windows daemon
+using Docker or Podman in WSL without installing Tailscale on Windows.
+Managed discovery requires `ctld 1.5.23`. It runs in the background and keeps
+devices in memory until customized or explicitly saved. Unused devices stay
+out of the main sidebar. Online and Offline reflect Tailscale status. Connected
+means SSH authentication succeeded. Joining or leaving a local tailnet, opening
+Add host and choosing Refresh sessions all refresh discovery. Add host hides
+stale device suggestions until the refresh finishes. Saved hosts and remembered
 work remain available when devices go offline. Saved Tailscale methods retain
 a stable device binding across name/address changes and preserve the host's account
 identity. Connections use the existing SSH authentication flow.

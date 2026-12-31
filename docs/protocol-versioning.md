@@ -1322,3 +1322,14 @@ reload checkpoint preserves an active loan and its monotonic deadline.
 `ctmux_control` stays at `1.1.4` (build 4). Its statistics maps can include
 the three new frame names. Other named contracts and product version `0.2.0`
 are unchanged.
+
+## Local Tailscale peer discovery
+
+The `ctld` contract advances from `1.5.22` (build 22) to `1.5.23` (build 23).
+After negotiating this version, clients can send `list_tailscale_peers` to
+read devices from connected local Tailscale leases. Profile-scoped
+`tailscale_peers` batches end with `tailscale_peers_complete`, including an
+`incomplete` flag for partial results. All earlier contracts remain supported.
+Clients skip the request on older daemons and retain installed-client
+discovery. The existing VPN status exchange, `ctl_remote_vpn`, other named
+contracts and the product release version are unchanged.

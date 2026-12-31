@@ -246,6 +246,31 @@ impl Client {
       .map(Response::snapshot)
   }
 
+  /// Discover peers using only this endpoint's already connected local leases.
+  /// A missing daemon is equivalent to having no connected profiles.
+  ///
+  /// # Errors
+  /// Returns connection, protocol, or timeout failures.
+  pub async fn tailscale_peers(&self) -> Result<crate::tailscale::ManagedPeers, VpnError> {
+    tokio::time::timeout(Duration::from_secs(6), async {
+      let mut stream = match crate::connect_existing_at(&self.socket_path).await {
+        Ok(stream) => stream,
+        Err(ConnectError::Connect(error))
+          if matches!(
+            error.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+          ) =>
+        {
+          return Ok(crate::tailscale::ManagedPeers::default());
+        }
+        Err(error) => return Err(error.into()),
+      };
+      discover_peers(&mut stream, self.allow_openvpn).await
+    })
+    .await
+    .map_err(|_| VpnError::Timeout)?
+  }
+
   /// Releases exactly one local connection. Legacy owners cannot stop by ID atomically,
   /// so an active legacy connection requires an update or an explicit `stop()`.
   ///
@@ -466,11 +491,10 @@ fn normalize_status(mut status: VpnStatus) -> VpnStatus {
   status
 }
 
-async fn exchange<S>(
+async fn negotiate<S>(
   stream: &mut S,
-  message: &ClientMessage,
   allow_openvpn: bool,
-) -> Result<Response, VpnError>
+) -> Result<ctl_core::protocol::ProtocolVersion, VpnError>
 where
   S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -497,15 +521,77 @@ where
           actual: protocol_version,
         });
       }
-      if matches!(message, ClientMessage::StartVpnConnection { connection } if connection.provider() == VpnProvider::Openvpn)
-        && !crate::openvpn_supported(protocol_version)
-      {
-        return Err(VpnError::OpenvpnUnsupported);
-      }
+      Ok(protocol_version)
     }
-    Some(ServerMessage::Error { code, message }) => return Err(VpnError::Daemon { code, message }),
-    None => return Err(VpnError::ConnectionClosed),
-    Some(_) => return Err(VpnError::UnexpectedResponse),
+    Some(ServerMessage::Error { code, message }) => Err(VpnError::Daemon { code, message }),
+    None => Err(VpnError::ConnectionClosed),
+    Some(_) => Err(VpnError::UnexpectedResponse),
+  }
+}
+
+async fn discover_peers<S>(
+  stream: &mut S,
+  allow_openvpn: bool,
+) -> Result<crate::tailscale::ManagedPeers, VpnError>
+where
+  S: AsyncRead + AsyncWrite + Unpin,
+{
+  use crate::tailscale::{BATCH_SIZE, MAX_MANAGED_PEERS, ManagedPeers};
+
+  if negotiate(stream, allow_openvpn).await? < crate::CONTRACT_V1_5_23 {
+    return Err(VpnError::TailscaleDiscoveryUnsupported);
+  }
+  crate::write_frame(stream, &ClientMessage::ListTailscalePeers).await?;
+  let mut result = ManagedPeers::default();
+  let mut remaining = MAX_MANAGED_PEERS;
+  loop {
+    match crate::read_frame::<_, ServerMessage>(stream).await? {
+      Some(ServerMessage::TailscalePeers {
+        connection_id,
+        peers,
+      }) => {
+        if peers.len() > BATCH_SIZE
+          || peers.len() > remaining
+          || connection_id.is_empty()
+          || connection_id.len() > 128
+          || (peers.is_empty() && result.profiles.contains_key(&connection_id))
+          || (!result.profiles.contains_key(&connection_id) && result.profiles.len() >= 16)
+        {
+          return Err(VpnError::UnexpectedResponse);
+        }
+        remaining -= peers.len();
+        result
+          .profiles
+          .entry(connection_id)
+          .or_default()
+          .extend(peers);
+      }
+      Some(ServerMessage::TailscalePeersComplete { incomplete }) => {
+        result.incomplete = incomplete;
+        return Ok(result);
+      }
+      Some(ServerMessage::Error { code, message }) => {
+        return Err(VpnError::Daemon { code, message });
+      }
+      None => return Err(VpnError::ConnectionClosed),
+      Some(_) => return Err(VpnError::UnexpectedResponse),
+    }
+  }
+}
+
+async fn exchange<S>(
+  stream: &mut S,
+  message: &ClientMessage,
+  allow_openvpn: bool,
+) -> Result<Response, VpnError>
+where
+  S: AsyncRead + AsyncWrite + Unpin,
+{
+  let protocol_version = negotiate(stream, allow_openvpn).await?;
+  if matches!(message, ClientMessage::StartVpnConnection { connection } if connection.provider() == VpnProvider::Openvpn)
+    && !crate::openvpn_supported(protocol_version)
+  {
+    return Err(VpnError::OpenvpnUnsupported);
   }
   crate::write_frame(stream, message).await?;
   match crate::read_frame::<_, ServerMessage>(stream).await? {
@@ -533,6 +619,8 @@ where
 
 #[derive(Debug, thiserror::Error)]
 pub enum VpnError {
+  #[error("Managed Tailscale device discovery requires ctld 1.5.23. Update and restart ctld.")]
+  TailscaleDiscoveryUnsupported,
   #[error("This ctld does not support Tailscale; update and restart ctld")]
   TailscaleUnsupported,
   #[error("This ctld does not support OpenVPN; update and restart ctld")]
@@ -568,6 +656,7 @@ impl VpnError {
   #[must_use]
   pub fn code(&self) -> &str {
     match self {
+      Self::TailscaleDiscoveryUnsupported => "tailscale_discovery_unsupported",
       Self::TailscaleUnsupported | Self::OpenvpnUnsupported => "vpn_provider_unsupported",
       Self::EnvFile(_) | Self::InvalidConnection(_) => "vpn_invalid_connection",
       Self::Connect(_) => "ctld_connection_failed",

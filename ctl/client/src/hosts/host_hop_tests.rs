@@ -265,6 +265,53 @@ fn alias_overrides_survive_remote_vpn_owner_preparation() {
 }
 
 #[test]
+fn managed_peer_bindings_require_the_originating_local_vpn_for_endpoints_and_hops() {
+  let mut jump = host("jump", json!([]));
+  jump["connection_methods"][0]["tailscale_node_id"] = json!("vpn_scoped");
+  jump["connection_methods"][0]["target"]["vpn_connection_id"] = json!("home");
+  let device = crate::tailscale::TailscaleDevice {
+    peer: ctl_ipc::tailscale::Peer {
+      node_id: "vpn_scoped".into(),
+      name: "Builder".into(),
+      addresses: vec!["100.64.0.5".into()],
+      dns_name: None,
+      online: Some(true),
+      os: None,
+    },
+    vpn_connection_id: Some("home".into()),
+    vpn_name: Some("Home".into()),
+  };
+  let devices = [device];
+  let hosts = catalog(vec![host("target", json!([linked("jump")])), jump.clone()]);
+  hosts.validate().unwrap();
+  for selected in ["jump", "target"] {
+    let mut resolved = resolve(&hosts, selected, None).unwrap();
+    resolved.resolve_tailscale(&devices).unwrap();
+    let target = resolved.target.to_ssh_target().unwrap();
+    assert_eq!(
+      target.gateways[0].vpn.as_ref().unwrap().connection_id,
+      "home"
+    );
+    let address = if selected == "jump" {
+      &target.hostname
+    } else {
+      &target.gateways[1].hostname
+    };
+    assert_eq!(address.as_deref(), Some("100.64.0.5"));
+  }
+  for route in [serde_json::Value::Null, json!("other")] {
+    jump["connection_methods"][0]["target"]["vpn_connection_id"] = route;
+    let mut resolved = resolve(&catalog(vec![jump.clone()]), "jump", None).unwrap();
+    let before = resolved.target.clone();
+    assert_eq!(
+      resolved.resolve_tailscale(&devices).unwrap_err().code,
+      "tailscale_unavailable"
+    );
+    assert_eq!(before, resolved.target);
+  }
+}
+
+#[test]
 fn tailscale_refresh_includes_nested_hops_and_is_atomic() {
   let mut jump = host("jump", json!([linked("inner")]));
   jump["connection_methods"][0]["tailscale_node_id"] = json!("jump-node");
@@ -275,13 +322,16 @@ fn tailscale_refresh_includes_nested_hops_and_is_atomic() {
   let mut resolved = resolve(&catalog, "target", None).unwrap();
   assert!(resolved.requires_tailscale());
   assert!(resolved.tailscale_node_id.is_none());
-  let device = |id: &str, address: &str| crate::tailscale::TailscaleDevice {
-    node_id: id.into(),
-    name: id.into(),
-    dns_name: Some(format!("{id}.ts.net")),
-    addresses: vec![address.into()],
-    online: Some(true),
-    os: None,
+  let device = |id: &str, address: &str| {
+    ctl_ipc::tailscale::Peer {
+      node_id: id.into(),
+      name: id.into(),
+      dns_name: Some(format!("{id}.ts.net")),
+      addresses: vec![address.into()],
+      online: Some(true),
+      os: None,
+    }
+    .into()
   };
   let original = resolved.target.clone();
   assert!(

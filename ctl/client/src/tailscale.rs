@@ -1,17 +1,19 @@
-//! Read-only discovery through the user's installed Tailscale client.
+//! Read-only discovery through installed Tailscale and connected local VPNs.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+pub(crate) use ctl_ipc::tailscale::valid_node_id;
+use ctl_ipc::tailscale::{Peer, running_peers};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
+mod managed;
 #[cfg(test)]
 mod tests;
 
@@ -21,12 +23,30 @@ const MAX_STDERR_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TailscaleDevice {
-  pub node_id: String,
-  pub name: String,
-  pub dns_name: Option<String>,
-  pub addresses: Vec<String>,
-  pub online: Option<bool>,
-  pub os: Option<String>,
+  #[serde(flatten)]
+  pub peer: Peer,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub vpn_connection_id: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub vpn_name: Option<String>,
+}
+
+impl From<Peer> for TailscaleDevice {
+  fn from(peer: Peer) -> Self {
+    Self {
+      peer,
+      vpn_connection_id: None,
+      vpn_name: None,
+    }
+  }
+}
+
+impl std::ops::Deref for TailscaleDevice {
+  type Target = Peer;
+
+  fn deref(&self) -> &Peer {
+    &self.peer
+  }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -62,7 +82,9 @@ pub async fn discover_devices() -> TailscaleDiscovery {
     std::env::var_os("PATH").as_deref(),
     &platform_candidates(dirs::home_dir().as_deref()),
   );
-  discover(&candidates, STATUS_TIMEOUT).await
+  let (installed, managed) =
+    tokio::join!(discover(&candidates, STATUS_TIMEOUT), managed::discover());
+  managed::combine(installed, managed)
 }
 
 fn cli_candidates(search_path: Option<&OsStr>, fallback_paths: &[PathBuf]) -> Vec<PathBuf> {
@@ -271,116 +293,17 @@ fn parse_status(status: &Value) -> TailscaleDiscovery {
     warnings: Vec::new(),
     state: DiscoveryState::Available,
   };
-  let Some(peers) = status.get("Peer").filter(|value| !value.is_null()) else {
-    return discovery;
-  };
-  let Some(peers) = peers.as_object() else {
+  let Some(peers) = running_peers(status) else {
     return TailscaleDiscovery::unavailable(
       DiscoveryState::Error,
       "Tailscale returned an invalid device list. Update or restart its client and refresh.",
     );
   };
-  let self_id = status.pointer("/Self/ID").and_then(Value::as_str);
-  let mut seen = HashSet::new();
-  let mut invalid = false;
-  for peer in peers.values() {
-    // ShareeNode is an inbound-only sharing recipient, not a shared-in device.
-    // Match the CLI's filtering: tailscale/ipn/ipnstate/ipnstate.go PeerStatus.
-    if peer.get("ID").and_then(Value::as_str) == self_id && self_id.is_some()
-      || peer.get("ShareeNode").and_then(Value::as_bool) == Some(true)
-      || peer.get("Expired").and_then(Value::as_bool) == Some(true)
-      || peer.get("InNetworkMap").and_then(Value::as_bool) == Some(false)
-    {
-      continue;
-    }
-    if let Some(device) = parse_peer(peer) {
-      if seen.insert(device.node_id.clone()) {
-        discovery.devices.push(device);
-      }
-    } else {
-      invalid = true;
-    }
-  }
-  if invalid {
+  discovery.devices = peers.peers.into_iter().map(TailscaleDevice::from).collect();
+  if peers.incomplete {
     discovery.warnings.push(
       "Some Tailscale devices were skipped because their identity or address was invalid.".into(),
     );
   }
-  discovery.devices.sort_by(|left, right| {
-    left
-      .name
-      .to_lowercase()
-      .cmp(&right.name.to_lowercase())
-      .then_with(|| left.node_id.cmp(&right.node_id))
-  });
   discovery
-}
-
-pub(crate) fn valid_node_id(value: &str) -> bool {
-  !value.is_empty()
-    && value.len() <= 256
-    && value
-      .bytes()
-      .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-}
-
-fn valid_display_text(value: &str) -> bool {
-  !value.trim().is_empty() && value.len() <= 255 && !value.chars().any(char::is_control)
-}
-
-fn valid_dns_name(value: &str) -> bool {
-  value.len() <= 253
-    && value.split('.').all(|label| {
-      !label.is_empty()
-        && label.len() <= 63
-        && label.as_bytes()[0].is_ascii_alphanumeric()
-        && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
-        && label
-          .bytes()
-          .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    })
-}
-
-fn parse_peer(peer: &Value) -> Option<TailscaleDevice> {
-  let node_id = peer.get("ID")?.as_str().filter(|id| valid_node_id(id))?;
-  let mut addresses: Vec<String> = peer
-    .get("TailscaleIPs")
-    .and_then(Value::as_array)
-    .into_iter()
-    .flatten()
-    .filter_map(Value::as_str)
-    .filter_map(|address| address.parse::<IpAddr>().ok())
-    .filter(|address| {
-      !address.is_unspecified() && !address.is_loopback() && !address.is_multicast()
-    })
-    .map(|address| address.to_string())
-    .collect();
-  addresses.dedup();
-  // Requiring an address avoids inventing a route from a display-only hostname.
-  let address = addresses.first()?;
-  let dns_name = peer
-    .get("DNSName")
-    .and_then(Value::as_str)
-    .map(|name| name.trim_end_matches('.'))
-    .filter(|name| valid_dns_name(name))
-    .map(str::to_owned);
-  let name = peer
-    .get("HostName")
-    .and_then(Value::as_str)
-    .filter(|name| valid_display_text(name))
-    .map(str::to_owned)
-    .or_else(|| dns_name.clone())
-    .unwrap_or_else(|| address.clone());
-  Some(TailscaleDevice {
-    node_id: node_id.into(),
-    name,
-    dns_name,
-    addresses,
-    online: peer.get("Online").and_then(Value::as_bool),
-    os: peer
-      .get("OS")
-      .and_then(Value::as_str)
-      .filter(|os| valid_display_text(os))
-      .map(str::to_owned),
-  })
 }

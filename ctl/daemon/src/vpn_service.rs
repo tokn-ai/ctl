@@ -37,6 +37,7 @@ enum Request {
     reply: Reply,
   },
   List(oneshot::Sender<Result<LocalSnapshot, String>>),
+  TailscaleSources(oneshot::Sender<Result<Vec<tailscale::PeerSource>, String>>),
   ForgetTailscaleIdentity {
     connection_id: String,
     reply: oneshot::Sender<Result<(), String>>,
@@ -198,7 +199,7 @@ impl VpnService {
     }
     let discovered = discovery
       .get_or_init(|| async {
-        tokio::time::timeout(DISCOVERY_TIMEOUT, self.discover())
+        tokio::time::timeout(DISCOVERY_TIMEOUT, self.discover(&snapshot.connections))
           .await
           .map_err(|_| "Checking Docker or Podman timed out. Refresh to retry.".to_owned())?
       })
@@ -234,9 +235,12 @@ impl VpnService {
     vpn_engine::find_engine().await
   }
 
-  async fn discover(&self) -> Result<crate::vpn_container::Inventory<VpnStatus>, String> {
+  async fn discover(
+    &self,
+    local: &[VpnStatus],
+  ) -> Result<crate::vpn_container::Inventory<VpnStatus>, String> {
     let engine = self.engine().await.map_err(|error| error.to_string())?;
-    let mut inventory = crate::vpn_container::list(&engine, observe_container)
+    let mut inventory = crate::vpn_container::list(&engine, local, observe_container)
       .await
       .map_err(|error| error.to_string())?;
     inventory.items.sort_by(|left, right| {
@@ -251,6 +255,13 @@ impl VpnService {
   async fn local_list(&self) -> Result<LocalSnapshot, String> {
     let (reply, result) = oneshot::channel();
     self.request(Request::List(reply), result).await
+  }
+
+  // Copy only active leases. Peer queries run outside the actor and never
+  // enumerate unrelated engines, start a container, or acquire an interest.
+  pub(super) async fn tailscale_sources(&self) -> Result<Vec<tailscale::PeerSource>, String> {
+    let (reply, result) = oneshot::channel();
+    self.request(Request::TailscaleSources(reply), result).await
   }
 
   pub(super) async fn forget_tailscale_identity(
@@ -400,7 +411,9 @@ fn unavailable() -> String {
   "ctld VPN service is shutting down".to_owned()
 }
 
-async fn observe_container(container: crate::vpn_container::ContainerDescriptor) -> VpnStatus {
+pub(super) async fn observe_container(
+  container: crate::vpn_container::ContainerDescriptor,
+) -> VpnStatus {
   let mut status = match container.metadata.provider {
     VpnProvider::Openconnect | VpnProvider::Openvpn => {
       openconnect::discovered_status(&container).await
@@ -459,11 +472,21 @@ fn merge_discovered(snapshot: &mut VpnSnapshot, discovered: Vec<VpnStatus>) {
 // starting Docker or making a real VPN connection.
 trait Lease: Send {
   fn status(&self) -> VpnStatus;
+  fn tailscale_source(&self) -> Option<tailscale::PeerSource> {
+    None
+  }
   fn exited(&mut self) -> impl Future<Output = io::Result<()>> + Send;
   fn shutdown(&mut self) -> impl Future<Output = ()> + Send;
 }
 
 impl Lease for ManagedVpn {
+  fn tailscale_source(&self) -> Option<tailscale::PeerSource> {
+    match self {
+      Self::Tailscale(lease) => lease.peer_source(),
+      Self::Tun(_) => None,
+    }
+  }
+
   fn status(&self) -> VpnStatus {
     match self {
       Self::Tun(lease) => lease.status(),
@@ -999,6 +1022,14 @@ where
             let discovery = pending.upgrade().filter(|scan| !scan.initialized()).unwrap_or_default();
             pending = Arc::downgrade(&discovery);
             let _ = reply.send(Ok((registry.snapshot(), discovery)));
+            continue;
+          }
+          Some(Request::TailscaleSources(reply)) => {
+            let sources = registry.entries.values().filter_map(|entry| match &entry.phase {
+              Phase::Connected(lease) => lease.tailscale_source(),
+              _ => None,
+            }).collect();
+            let _ = reply.send(Ok(sources));
             continue;
           }
           Some(Request::ForgetTailscaleIdentity { connection_id, reply }) => {

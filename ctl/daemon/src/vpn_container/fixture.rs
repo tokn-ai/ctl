@@ -48,6 +48,9 @@ case "$1" in
     fi
     ;;
   exec)
+    if [ "${3:-}" = tailscale ] && [ "${7:-}" = --peers=true ]; then
+      exec cat "$root/peers-$2"
+    fi
     if [ -f "$root/health-failed-$2" ] && [ "$3" = /usr/local/bin/vpn-healthcheck ]; then
       exit 1
     fi

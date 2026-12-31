@@ -788,7 +788,10 @@ export interface SshConfigHostCatalog {
 }
 
 export interface TailscaleDevice {
+  /** Native node ID or a stable managed binding scoped to one local VPN. */
   node_id: string;
+  vpn_connection_id?: string;
+  vpn_name?: string;
   name: string;
   dns_name: string | null;
   addresses: string[];

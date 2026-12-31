@@ -50,12 +50,103 @@ async fn exchange(service: &VpnService, request: ClientMessage) -> (VpnStatus, V
 }
 
 #[tokio::test]
+async fn peer_discovery_is_local_bounded_and_retains_healthy_profiles() {
+  let fixture = Fixture::new();
+  let mut test = TestFixture::new();
+  let mut exits = Vec::new();
+  for (profile, container_id) in [("work", ID), ("other", OTHER_ID)] {
+    let connection = VpnConnection {
+      connection_id: profile.into(),
+      name: profile.into(),
+      settings: VpnSettings::Tailscale {
+        hostname: None,
+        accept_routes: false,
+      },
+    };
+    let service = test.service.clone();
+    let request = tokio::spawn(async move { service.start_connection(connection).await });
+    let ready = timeout(TEST_TIMEOUT, test.starts.recv())
+      .await
+      .unwrap()
+      .unwrap();
+    let (mut lease, exit) = FakeLease::new(&test.probe);
+    lease.source = Some(tailscale::PeerSource {
+      connection_id: profile.into(),
+      container_id: container_id.into(),
+      engine: fixture.engine.clone(),
+    });
+    exits.push(exit);
+    assert!(ready.send(Ok(lease)).is_ok());
+    request.await.unwrap().unwrap();
+  }
+  let peers: serde_json::Map<_, _> = (0..17)
+    .map(|n| {
+      (
+        format!("key-{n}"),
+        serde_json::json!({
+          "ID": format!("n{n}"), "TailscaleIPs": ["100.64.0.1"], "Online": true,
+          "Private": "secret", "HostName": "Builder",
+        }),
+      )
+    })
+    .collect();
+  fs::write(
+    fixture.root.join(format!("peers-{ID}")),
+    serde_json::json!({
+      "BackendState": "Running", "Peer": peers, "AuthURL": "secret",
+    })
+    .to_string(),
+  )
+  .unwrap();
+  fs::write(fixture.root.join(format!("peers-{OTHER_ID}")), "secret").unwrap();
+  let state = crate::State {
+    vpn_service: Some(test.service.clone()),
+    ..crate::State::default()
+  };
+  let (mut client, mut server) = ctl_ipc::Stream::pair().unwrap();
+  crate::handle_vpn_request(
+    &mut server,
+    &state,
+    ClientMessage::ListTailscalePeers,
+    ctl_ipc::PROTOCOL_VERSION,
+  )
+  .await
+  .unwrap();
+  for count in [16, 1] {
+    let message: ServerMessage = ctl_ipc::read_frame(&mut client).await.unwrap().unwrap();
+    assert!(!serde_json::to_string(&message).unwrap().contains("secret"));
+    let ServerMessage::TailscalePeers {
+      connection_id,
+      peers,
+    } = message
+    else {
+      panic!("expected peers")
+    };
+    assert_eq!(connection_id, "work");
+    assert_eq!(peers.len(), count);
+  }
+  assert!(matches!(
+    ctl_ipc::read_frame(&mut client).await.unwrap(),
+    Some(ServerMessage::TailscalePeersComplete { incomplete: true })
+  ));
+  let calls = fixture.calls();
+  assert_eq!(calls.len(), 2);
+  for id in [ID, OTHER_ID] {
+    assert!(calls.contains(&format!(
+      "exec {id} tailscale --socket=/run/tailscale/tailscaled.sock status --json --peers=true"
+    )));
+  }
+  test.owner.shutdown().await;
+}
+
+#[tokio::test]
 async fn lifecycle_counts_only_local_leases_without_probing_the_engine() {
   let mut test = TestFixture::new();
   let fixture = engine(&mut test.service);
   assert_eq!(test.service.active_local_count().await.unwrap(), 0);
   let _exit = join(&mut test, saved_connection(), ID).await;
   assert_eq!(test.service.active_local_count().await.unwrap(), 1);
+  assert_eq!(test.service.tailscale_sources().await.unwrap().len(), 0);
   assert_eq!(fixture.calls(), [] as [String; 0]);
   test.owner.shutdown().await;
 }
@@ -92,7 +183,7 @@ async fn only_overlapping_status_requests_share_engine_commands() {
   // Each uses the same three commands but none can share an in-flight read.
   let before = fixture.calls().len();
   for _ in 0..8 {
-    service.discover().await.unwrap();
+    service.discover(&[]).await.unwrap();
   }
   assert_eq!(fixture.calls().len() - before, 24);
   test.owner.shutdown().await;

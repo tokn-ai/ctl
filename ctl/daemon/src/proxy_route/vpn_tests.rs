@@ -1,7 +1,7 @@
 use super::*;
 use ctl_ipc::{ClientMessage, ServerMessage, SshGatewayMode, VpnSnapshot, VpnState, VpnStatus};
 use std::path::PathBuf;
-use tokio::net::{TcpListener, UnixListener};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 struct OwnerFixture {
@@ -12,14 +12,20 @@ struct OwnerFixture {
 impl OwnerFixture {
   fn new(snapshots: Vec<Vec<VpnStatus>>) -> Self {
     // Leave room for a worktree-specific TMPDIR on macOS.
+    #[cfg(unix)]
     let path = std::env::temp_dir().join(format!(
       "vpn-{:016x}.sock",
       uuid::Uuid::new_v4().as_u64_pair().0
     ));
-    let listener = UnixListener::bind(&path).unwrap();
+    #[cfg(unix)]
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    #[cfg(windows)]
+    let path = PathBuf::from(format!(r"\\.\pipe\ctld-vpn-test-{}", uuid::Uuid::new_v4()));
+    #[cfg(windows)]
+    let listener = ctl_ipc::Listener::bind(&path).unwrap();
     let task = tokio::spawn(async move {
       for connections in snapshots {
-        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut stream = listener.accept().await.unwrap().0;
         assert!(matches!(
           ctl_ipc::read_frame(&mut stream).await.unwrap(),
           Some(ClientMessage::Handshake { .. })
@@ -75,6 +81,7 @@ impl OwnerFixture {
 impl Drop for OwnerFixture {
   fn drop(&mut self) {
     self.task.abort();
+    #[cfg(unix)]
     let _ = std::fs::remove_file(&self.path);
   }
 }
@@ -172,8 +179,8 @@ async fn unavailable_inventory_does_not_reuse_a_cached_connected_endpoint() {
   let owner = OwnerFixture::new(vec![vec![status]]);
   let vpn = owner.gateway().vpn.unwrap();
   assert_eq!(
-    vpn_endpoint(&vpn).await.unwrap_err().to_string(),
-    "selected VPN is not connected"
+    diagnostic(&vpn_endpoint(&vpn).await.unwrap_err()),
+    "The selected VPN is not connected. Reconnect it and try again."
   );
 }
 

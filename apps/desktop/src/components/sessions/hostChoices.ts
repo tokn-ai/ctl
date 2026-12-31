@@ -16,6 +16,7 @@ interface HostChoice {
 export function tailscaleDeviceDetail(device: TailscaleDevice, locale: Locale = "en"): string {
   return [
     translate(locale, device.online === null ? "host_group.unknown" : device.online ? "host_group.online" : "host_group.offline"),
+    device.vpn_name,
     device.os,
     device.dns_name || device.addresses[0],
   ].filter(Boolean).join(" · ");

@@ -418,7 +418,7 @@
   "vpn.setup": "Set up",
   "vpn.setup_named": "Set up {name}",
   "vpn.sidebar_could_not_refresh": "Could not refresh saved VPN connections.",
-  "vpn.sidebar_partial": "Some VPN status could not be checked.",
+  "vpn.sidebar_partial": "Some VPN checks failed.",
   "vpn.sidebar_saved_unavailable": "Saved VPN connections unavailable.",
   "vpn.sidebar_unavailable": "VPN status unavailable.",
   "vpn.sign_in": "Sign in",

@@ -13,6 +13,50 @@ const MAX_STARTUP_BYTES: usize = 64 * 1024;
 const MAX_STARTUP_PREVIEW: usize = 256;
 const MAX_MARKER_BYTES: usize = 128;
 
+/// A display diagnostic for the CLI and desktop. Keep the original stderr
+/// on `CoreError::SshStartup` for callers that need the full context.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+pub enum SshStartupDiagnostic<'a> {
+  #[error("SSH proxy: {0}")]
+  Proxy(&'a str),
+  #[error(
+    "The SSH proxy closed the connection. Check the selected VPN or jump host and the destination SSH port."
+  )]
+  ProxyClosed,
+  #[error("SSH connection failed before ctl-agent was ready: {0}")]
+  Other(&'a str),
+}
+
+impl<'a> SshStartupDiagnostic<'a> {
+  /// OpenSSH reports a placeholder peer when the transport is a pipe.
+  /// Preserve specific SSH failures, including authentication at a jump host.
+  #[must_use]
+  pub fn from_stderr(message: &'a str) -> Self {
+    let mut closed = false;
+    let mut detail = None;
+    for line in message.lines().map(str::trim) {
+      match line {
+        "" | "kex_exchange_identification: Connection closed by remote host" => {}
+        "Connection closed by UNKNOWN port 65535" => closed = true,
+        _ if line.starts_with("Warning: ") => {}
+        _ => {
+          let Some(cause) = line.strip_prefix("ctld: SSH proxy: ") else {
+            return Self::Other(message);
+          };
+          detail.get_or_insert(cause);
+        }
+      }
+    }
+    if let Some(cause) = detail {
+      Self::Proxy(cause)
+    } else if closed {
+      Self::ProxyClosed
+    } else {
+      Self::Other(message)
+    }
+  }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("unsupported readiness marker {0:?}")]
 struct UnsupportedMarker(String);
@@ -224,6 +268,22 @@ pub async fn terminate(child: &mut Child) -> io::Result<ExitStatus> {
 mod preface_tests {
   use super::*;
   use tokio::io::{AsyncWriteExt as _, BufReader};
+
+  #[test]
+  fn proxy_startup_display_reports_the_cause_instead_of_the_placeholder_port() {
+    let closed = "Connection closed by UNKNOWN port 65535";
+    let error = CoreError::SshStartup(format!(
+      "Warning: ctl logging unavailable\r\nctld: SSH proxy: Host unreachable.\r\n{closed}"
+    ));
+    assert_eq!(error.to_string(), "SSH proxy: Host unreachable.");
+    assert!(
+      !CoreError::SshStartup(closed.into())
+        .to_string()
+        .contains("65535")
+    );
+    let denied = CoreError::SshStartup(format!("Permission denied (publickey).\n{closed}"));
+    assert!(denied.to_string().contains("Permission denied"));
+  }
 
   const MARKERS: &[&[u8]] = &[b"ctl-ssh-v1\n", b"ctl-ssh-v3\n", b"ctl-ssh-nf\n"];
 

@@ -159,8 +159,11 @@ and VPN profile selections from other daemon owners.
 
 Windows `ctld` checks the native Docker and Podman clients on the absolute
 search path first. If neither can list containers, it tries Docker and Podman
-through `wsl.exe --cd ~ --exec` in the default distribution. These probes run
-in the background. Once a probe succeeds, the daemon keeps that engine for
+through `wsl.exe --cd ~ --exec` in the default distribution. WSL engine
+commands use the Linux search path alone so repeated status checks avoid
+searching mounted Windows directories. This leaves the Windows environment,
+native clients and interactive WSL shells unchanged. These probes run in
+the background. Once a probe succeeds, the daemon keeps that engine for
 inventory, startup, heartbeats and identity cleanup. Failed searches can be
 retried after starting an engine. Restart `ctld` to select a different engine.
 Component status and restart checks count local leases without waking WSL.
@@ -171,7 +174,8 @@ daemon. For OpenConnect and OpenVPN, build the image in the chosen engine's
 image store. The published SOCKS port must be reachable on Windows loopback.
 
 The optional `vpn_engine::tests::wsl_engine_supports_managed_vpn_inventory`
-test checks inventory and a missing-container lookup against a real WSL engine.
+test checks inventory, including provider status for managed containers,
+and a missing-container lookup against a real WSL engine.
 It does not create a container or start a VPN.
 
 ## Windows local SSH forwards
@@ -360,6 +364,32 @@ The desktop saves the platform with each connection method. Selecting Windows
 uses the same fixed gateway command and OpenSSH configuration, including the
 existing host-key policy and credentials. Older saved methods default to Unix.
 
+An explicit connection or remote component installation from the Windows
+desktop can show OpenSSH's first-use host-key question. Check the host, port
+and fingerprint before choosing **Trust and connect**. Cancel or Escape
+ends the attempt. OpenSSH manages its own known-hosts file and retains the
+configured `StrictHostKeyChecking` policy. A changed key or a missing key
+under `StrictHostKeyChecking yes` stays blocked. Use an identity that OpenSSH
+can unlock without a password prompt. Background connections and forwards
+still use batch mode.
+
+For a host that uses a saved local VPN, an explicit desktop connection,
+Windows component installation or interactive `ctl` terminal connection
+starts or joins the VPN first. The desktop starts its SSH timeout after the
+VPN is ready. A pending Tailscale sign-in can be completed before retrying.
+If the route fails, SSH never falls back to a direct connection. Windows
+does not support a VPN running on an intermediate SSH gateway.
+
+The proxy helper writes a short diagnostic to stderr when setup fails.
+The desktop uses that diagnostic in place of OpenSSH's `UNKNOWN port 65535`
+placeholder. Native tests use a private named pipe and loopback SOCKS5
+listeners to check that each connection resolves the current VPN endpoint
+and rejects stale or unavailable endpoints.
+
+The Windows SSH fixture runs the desktop executable as OpenSSH's askpass
+helper against isolated loopback aliases. It checks refusal, first-use
+approval, repeat connections, strict checking, and a conflicting saved key.
+
 [Proposal 0006](proposals/0006-remote-tasks.md) extends this convention to tasks:
 `ctl --host HOST --remote-platform windows task ...` selects
 `ctl-agent.exe connect --service task`. The companion is `ctl-taskd.exe`, while
@@ -368,8 +398,7 @@ The native SSH fixture exercises both services and both destination selectors.
 
 When the desktop connection reports that a Windows x64 SSH account needs
 components, choose **Install remote components**, then reconnect. The installer
-uses the selected SSH route and verifies the active bundle on the target. A
-Windows desktop client uses its existing noninteractive OpenSSH configuration.
+uses the selected SSH route and verifies the active bundle on the target.
 From a terminal, `ctlup install --ssh ALIAS --remote-platform windows`
 provisions the same account. SSH prefers the managed agent and also supports an
 existing agent and companion executables on the server's `PATH`. The Windows CI

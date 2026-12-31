@@ -5,58 +5,6 @@ use std::io;
 
 const MAX_RESPONSE_BYTES: usize = 256;
 
-/// Recognize only OpenSSH's full, locally generated first-use host prompt.
-/// Other prompt types must not gain access to a terminal or a supplied secret.
-pub(super) fn fingerprint(prompt: &str) -> Option<&str> {
-  if prompt.len() > 16 * 1024
-    || !prompt.starts_with("The authenticity of host '")
-    || ![
-      "Are you sure you want to continue connecting (yes/no/[fingerprint])?",
-      "Are you sure you want to continue connecting (yes/no)?",
-    ]
-    .iter()
-    .any(|question| prompt.trim_end().ends_with(question))
-    || prompt
-      .chars()
-      .any(|character| character.is_control() && !matches!(character, '\r' | '\n' | '\t'))
-  {
-    return None;
-  }
-  let mut lines = prompt.lines();
-  let authenticity = lines.next()?;
-  if !authenticity.ends_with("can't be established.") {
-    // A new key type can still require first-use approval when other key types
-    // are known. OpenSSH adds this warning before displaying the fingerprint.
-    if !authenticity.ends_with("can't be established")
-      || lines.next()? != "but keys of different type are already known for this host."
-    {
-      return None;
-    }
-  }
-  let line = lines.next()?;
-  // OpenSSH 10.1 changed "fingerprint is HASH." to "fingerprint is: HASH".
-  let (algorithm, fingerprint) = if let Some(parts) = line.split_once(" key fingerprint is: ") {
-    parts
-  } else {
-    let (algorithm, fingerprint) = line.split_once(" key fingerprint is ")?;
-    (algorithm, fingerprint.strip_suffix('.')?)
-  };
-  if algorithm.is_empty() || algorithm.contains(char::is_whitespace) {
-    return None;
-  }
-  if fingerprint.starts_with("SHA256:") || fingerprint.starts_with("MD5:") {
-    let (_, value) = fingerprint.split_once(':')?;
-    if !value.is_empty()
-      && value
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"+/=:".contains(&byte))
-    {
-      return Some(fingerprint);
-    }
-  }
-  None
-}
-
 struct Terminal {
   input: File,
   output: File,
@@ -149,6 +97,7 @@ fn read_confirmation(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::caller_auth::host_key_fingerprint as fingerprint;
 
   const FINGERPRINT: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 

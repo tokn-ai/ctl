@@ -16,6 +16,7 @@ impl Failure for SessionControlError {
     match self {
       Self::InvalidView(_) => ("view_invalid", Level::Warn),
       Self::InputLeaseRequired => ("input_lease_required", Level::Warn),
+      Self::StaleInput => ("stale_input", Level::Warn),
       Self::LayoutLeaseRequired => ("layout_lease_required", Level::Warn),
       Self::Io(_) => ("terminal_io_failed", Level::Error),
       Self::Pty(_) => ("pty_failed", Level::Error),
@@ -30,6 +31,9 @@ impl Failure for SessionManagerError {
       Self::InvalidName { .. } => ("session_name_invalid", Level::Warn),
       Self::AlreadyExists { .. } => ("session_exists", Level::Warn),
       Self::NotFound { .. } => ("session_not_found", Level::Warn),
+      Self::PaneUnavailable => ("pane_unavailable", Level::Warn),
+      Self::InputLeaseHeld => ("input_lease_held", Level::Warn),
+      Self::PaneWrite(_) => ("pane_write_failed", Level::Error),
       Self::PaneUndoUnavailable => ("pane_undo_unavailable", Level::Warn),
       Self::Pty(_) => ("pty_failed", Level::Error),
       Self::Spawn(_) => ("pane_spawn_failed", Level::Error),

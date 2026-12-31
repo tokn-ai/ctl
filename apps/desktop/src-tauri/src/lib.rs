@@ -18,11 +18,9 @@ mod native_menu;
 mod port_forwarding;
 mod preview_windows;
 mod remote_agent;
-#[cfg(unix)]
 mod ssh_auth;
-#[cfg(not(unix))]
-#[path = "ssh_auth/unsupported.rs"]
-mod ssh_auth;
+#[cfg(windows)]
+pub use ssh_auth::askpass_exit_code as ssh_askpass_exit_code;
 mod ssh_config;
 mod ssh_identity;
 mod ssh_reachability;
@@ -64,7 +62,8 @@ pub fn run() {
     .menu(native_menu::build)
     .on_menu_event(|app_handle, event| native_menu::handle(app_handle, &event));
 
-  command_registry::register(builder)
+  builder
+    .invoke_handler(command_registry::INVOKE_HANDLER)
     .setup(setup_desktop)
     .on_page_load(track_attachment_document)
     .on_window_event(cleanup_destroyed_window)

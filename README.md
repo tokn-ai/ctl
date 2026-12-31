@@ -67,8 +67,9 @@ Cargo package names and installed command names are intentionally separate:
 | `ctream-wayland-input` | `ctream-wayland-input`, `ctream-wayland-window` (Linux) |
 
 For example, `cargo build -p ctl-cli -p ctmux-cli` builds `ctl` and `ctmux`.
-The terminal subcommand is `ctl ctmux`; task-daemon maintenance remains
-`ctl taskd restart`. Library crates use names such as `ctl-client`, `ctl-ipc`,
+Use `ctl session` and `ctl pane` for terminal operations. `ctl ctmux` exposes
+the full ctmux command set. Use `ctl taskd restart` for task-daemon maintenance.
+Library crates use names such as `ctl-client`, `ctl-ipc`,
 `ctl-task-client`, and `ctmux-client`.
 
 This is a clean break from the development names. No old-name aliases or data
@@ -512,6 +513,27 @@ Without `--name`, `ctmuxd` assigns a short name such as `session-1`, increasing
 monotonically for that daemon lifetime. Explicit names remain available for
 scripts and stable workflows.
 
+For scripts, `ctl session create` always starts detached. Use `ctl pane list`
+to find a terminal ID, then reuse it as the pane moves. Keep the same host
+selection on every command. Omit `-H build` for local work.
+
+```sh
+ctl -H build session create work --cwd /srv/app
+ctl -H build pane list work --json
+# Use terminal_id from the list as $id.
+ctl -H build pane capture "$id" --lines 50
+ctl -H build pane send "$id" 'cargo test' --enter --if-idle
+ctl -H build pane watch "$id" --json
+```
+
+[Sending pane input](ctmux/cli/README.md#send-pane-input) requires ctmux
+1.5.34. Text is literal. `--enter` appends a carriage return. An explicit
+send can write alongside a viewer without taking their input lease.
+`--if-idle` refuses while the lease is held, including during reconnect.
+A running program may still be busy even when nobody holds the lease.
+See [session and pane commands](ctl/cli/README.md#sessions-and-panes)
+for placement, undo and compatibility with `ctl ctmux`.
+
 List and attach to sessions:
 
 ```sh
@@ -594,6 +616,18 @@ ctmux events --terminal <terminal-id> --json
 ctl -H build ctmux events --topic status,layout --json
 ```
 
+With ctmux protocol 1.5.33, [capture a live pane](ctmux/cli/README.md#capture-pane-text)
+without attaching. Pass a terminal ID from `view` or `events` to target a
+specific split. A session name selects the first pane in layout order.
+
+```sh
+ctmux capture-pane work
+ctl -H build ctmux capture-pane "$terminal_id" --lines 40 --join-wrapped --json
+```
+
+The default reads the active screen. `--lines` can include recent primary
+scrollback. Captured text can expose echoed commands or secrets.
+
 `ctmux state` never prints an editable command buffer. The protocol lets an
 input-owning GUI request it explicitly, but the initial desktop client
 deliberately leaves it redacted.
@@ -618,6 +652,14 @@ ctmux attach work --read-only
 The TUI requests the shared view resize lease and fits the canvas when available.
 Use uppercase `I` and `R` after the prefix to take or release input and resize
 ownership. Read-only attachment requests neither lease.
+
+With ctmux 1.5.35, explicitly requesting occupied input gives the writer
+five seconds to decline by typing or pressing **Ctrl+B I**. An older
+writer sees no prompt but can still decline by typing. The requester can
+cancel with the same shortcut. [Agents](ctmux/client/README.md#choosing-how-to-take-input)
+can also borrow input with a fixed or idle timeout. After a loan starts,
+**Ctrl+B I** reclaims input immediately. Typing alone leaves the borrower
+in control. Input changes do not affect resize ownership.
 
 For the original single-terminal presenter, use `--raw`. It detaches with
 Ctrl+] and resizes only with an explicit `--resize` request:
@@ -650,6 +692,18 @@ New addresses start with a method named `SSH`; saved aliases retain their `SSH c
 Additional methods and gateway routes are
 available in **Host settings**. New-host creation does not modify OpenSSH config.
 
+On Windows, the desktop uses keys available to OpenSSH. When OpenSSH asks
+about a new host, compare the displayed fingerprint with one supplied by the
+server administrator before choosing **Trust and connect**. OpenSSH records
+the approved key in its configured known-hosts file. If a saved key changes,
+verify the change with the administrator before updating that file.
+
+If a host uses a saved local VPN, connecting from Windows starts or joins
+that VPN before opening SSH. Complete any Tailscale sign-in and retry the
+connection. If the proxy closes during setup, check the device and its
+configured SSH port. OpenSSH can show `UNKNOWN port 65535` when a proxy
+closes, even when the configured port is correct.
+
 Concrete aliases from `~/.ssh/config` and its `Include` files are available in
 **Connect host** and session pickers. They appear in the sidebar after connecting;
 aliases with remembered work remain visible after restart. Connecting to an
@@ -670,13 +724,17 @@ until an explicit connection. Session, tab, and port references retain the same
 host ID through these changes. Workspace schema 8 moves existing saved hosts and
 gateways into `hosts.json`, preserving their IDs and a backup of the workspace.
 
-Online devices from the installed Tailscale client appear separately as **Tailscale · Virtual**
-in Add host, Connect host, New shell, and Add existing session. Discovery runs in
-the background and leaves definitions in memory until customized or explicitly
-saved. Unused devices stay out of the main sidebar. Device Online/Offline is a
-Tailscale observation; the host's Connected status still means authenticated SSH.
-Opening Add host refreshes discovery, hiding stale device suggestions until it
-finishes; Refresh sessions also refreshes discovery. Saved hosts and remembered
+Online devices from the installed Tailscale client and connected local Tailscale
+VPNs appear under **Tailscale · Virtual** in Add host, Connect host, New shell,
+and Add existing session. A managed device shows its VPN name. Selecting it
+automatically routes SSH through that profile. This works with a Windows daemon
+using Docker or Podman in WSL without installing Tailscale on Windows.
+Managed discovery requires `ctld 1.5.23`. It runs in the background and keeps
+devices in memory until customized or explicitly saved. Unused devices stay
+out of the main sidebar. Online and Offline reflect Tailscale status. Connected
+means SSH authentication succeeded. Joining or leaving a local tailnet, opening
+Add host and choosing Refresh sessions all refresh discovery. Add host hides
+stale device suggestions until the refresh finishes. Saved hosts and remembered
 work remain available when devices go offline. Saved Tailscale methods retain
 a stable device binding across name/address changes and preserve the host's account
 identity. Connections use the existing SSH authentication flow.
@@ -937,6 +995,12 @@ Choose **Local WSL** (`-H local-wsl`) for a separate session list where new
 panes and commands run in the default WSL distribution. The Windows daemon
 owns these sessions. A blank directory on Local WSL starts in the Linux home
 directory. Use `--cwd` to supply a Linux path.
+
+For both choices, `ctmuxd` tracks the Linux shell's physical working
+directory as you change folders, including while detached. **New Tab in
+Current Folder** and a default split open in that folder in WSL. The desktop
+may show `~` for your Linux home. Copying the folder uses its full Linux path.
+This works without shell startup edits or a Linux ctl installation.
 
 ```powershell
 ctl -H local-wsl shell

@@ -1,4 +1,4 @@
-use ctl_client::CoreError;
+use ctl_client::{CoreError, SshStartupDiagnostic};
 use ctmux_client::{AttachmentCommandError, ClientError};
 use ctmux_proto::ErrorCode;
 use serde::Serialize;
@@ -43,6 +43,9 @@ impl CommandErrorDto {
   pub fn attachment_command(error: AttachmentCommandError) -> Self {
     match error {
       AttachmentCommandError::Closed => Self::new("attachment_closing", error.to_string()),
+      AttachmentCommandError::InputLeaseRequired => {
+        Self::new("input_lease_required", error.to_string())
+      }
       error => Self::backend(error),
     }
   }
@@ -79,11 +82,20 @@ impl CommandErrorDto {
       CoreError::ReadSshPreface(_) => Self::new("ssh_connection_failed", error.to_string()),
       CoreError::SshStartup(message) => {
         let lower = message.to_lowercase();
-        let code = if lower.contains("host key verification")
+        if lower.contains("host key verification")
           || lower.contains("host identification has changed")
         {
-          "ssh_host_key_failed"
-        } else if lower.contains("permission denied") {
+          // Host verification precedes authentication and any remote agent.
+          return Self::new("ssh_host_key_failed", message);
+        }
+        match SshStartupDiagnostic::from_stderr(message) {
+          SshStartupDiagnostic::Proxy(detail) => return Self::new("ssh_proxy_failed", detail),
+          diagnostic @ SshStartupDiagnostic::ProxyClosed => {
+            return Self::new("ssh_proxy_closed", diagnostic.to_string());
+          }
+          SshStartupDiagnostic::Other(_) => {}
+        }
+        let code = if lower.contains("permission denied") {
           "ssh_authentication_failed"
         } else if lower.contains("--identity") && lower.contains("unexpected argument") {
           "ctl_agent_identity_unsupported"
@@ -126,6 +138,7 @@ pub fn protocol_error_code(code: &ErrorCode) -> &'static str {
     ErrorCode::SessionNotFound => "session_not_found",
     ErrorCode::AttachmentResumeRejected => "attachment_resume_rejected",
     ErrorCode::InputLeaseRequired => "input_lease_required",
+    ErrorCode::InputLeaseHeld => "input_lease_held",
     ErrorCode::LayoutLeaseRequired => "layout_lease_required",
     ErrorCode::Internal => "internal",
   }
@@ -159,8 +172,8 @@ mod tests {
       "attachment_closing"
     );
     assert_eq!(
-      CommandErrorDto::attachment_command(AttachmentCommandError::InputLeaseRequired),
-      CommandErrorDto::backend(AttachmentCommandError::InputLeaseRequired)
+      CommandErrorDto::attachment_command(AttachmentCommandError::InputLeaseRequired).code,
+      "input_lease_required"
     );
   }
 
@@ -196,6 +209,42 @@ mod tests {
       "Permission denied (publickey).".into(),
     ));
     assert_eq!(error.code, "ssh_authentication_failed");
+  }
+
+  #[test]
+  fn proxy_diagnostics_preserve_specific_failures_and_identify_unexplained_closures() {
+    let failure = |details: &str| {
+      CommandErrorDto::transport(&CoreError::SshStartup(format!(
+        "{details}\r\nConnection closed by UNKNOWN port 65535"
+      )))
+    };
+    let error = failure("ctld: SSH proxy: The SSH host is unreachable through the proxy.");
+    assert_eq!(error.code, "ssh_proxy_failed");
+    assert_eq!(
+      error.message,
+      "The SSH host is unreachable through the proxy."
+    );
+    assert_eq!(failure("").code, "ssh_proxy_closed");
+    assert_eq!(
+      failure("kex_exchange_identification: Connection closed by remote host").code,
+      "ssh_proxy_closed"
+    );
+    assert_eq!(
+      failure("Host key verification failed.").code,
+      "ssh_host_key_failed"
+    );
+    assert_eq!(
+      failure(
+        "Permission denied (publickey).\r\nctld: SSH proxy: The proxy closed the connection."
+      )
+      .code,
+      "ssh_authentication_failed"
+    );
+    assert!(
+      failure("Could not resolve hostname jump")
+        .message
+        .contains("resolve hostname jump")
+    );
   }
 
   #[test]

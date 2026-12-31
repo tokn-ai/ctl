@@ -18,7 +18,7 @@ pub(crate) async fn askpass() -> io::Result<()> {
       "This SSH authentication prompt is not supported with a supplied credential",
     ));
   }
-  if let Some(fingerprint) = host_trust::fingerprint(&prompt) {
+  if let Some(fingerprint) = crate::caller_auth::host_key_fingerprint(&prompt) {
     if std::env::var("CTL_CALLER_CONFIRM_TTY").ok().as_deref() != Some("1") {
       return Err(host_trust::terminal_required());
     }

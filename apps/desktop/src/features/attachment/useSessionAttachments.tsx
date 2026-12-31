@@ -1,7 +1,7 @@
 import type { DisplayText } from "../i18n/messages";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import type { AttachmentViewState, SessionSummary } from "../../lib/types";
+import type { AttachmentViewState, InputDecision, SessionSummary } from "../../lib/types";
 import { sessionCache } from "../../lib/tauri";
 import { localizedErrorText } from "../../lib/errors";
 import { sessionKey, targetKey } from "../targets/targets";
@@ -242,8 +242,8 @@ export function useSessionAttachments(
   }
 
   const input_action = actions.toggleInputLease;
-  const toggleInputLease = useCallback(async () => {
-    if (activeEntry()?.actions?.toggleInputLease === input_action) await input_action();
+  const toggleInputLease = useCallback(async (...args: [InputDecision?]) => {
+    if (activeEntry()?.actions?.toggleInputLease === input_action) await input_action(...args);
   }, [activeEntry, input_action]);
   return {
     state: actions.state,
@@ -282,7 +282,7 @@ export function useSessionAttachments(
       }
       notify();
     },
-    handleInput: (data) => activeEntry()?.actions?.handleInput(data),
+    handleInput: (...args) => activeEntry()?.actions?.handleInput(...args),
     toggleInputLease,
     toggleResizeWithWindow: () => {
       const current = activeEntry()?.actions?.state;

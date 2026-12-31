@@ -21,7 +21,9 @@ use ctmux_client::{
 };
 #[cfg(all(test, unix))]
 use ctmux_proto::{ClientMessage, ServerMessage};
-use ctmux_proto::{LeaseKind, SessionInfo, SessionStatus, SplitAxis, TerminalSize, ViewInfo};
+use ctmux_proto::{
+  InputDecision, LeaseKind, SessionInfo, SessionStatus, SplitAxis, TerminalSize, ViewInfo,
+};
 use std::{
   collections::{BTreeMap, BTreeSet},
   io,
@@ -1709,11 +1711,16 @@ impl<'a> App<'a> {
       PromptCommand::Lease { kind, requested } if !self.read_only => {
         self.change_lease(kind, Some(requested)).await?;
       }
+      PromptCommand::RespondInput(decision) if !self.read_only => {
+        let pane = self.panes.get(&self.focused).ok_or("No focused pane")?;
+        pane.respond_input(decision).await?;
+      }
       PromptCommand::NewSession(_)
       | PromptCommand::RenameSession { .. }
       | PromptCommand::KillSession(_)
       | PromptCommand::Pane(_)
       | PromptCommand::BreakPane { .. }
+      | PromptCommand::RespondInput(_)
       | PromptCommand::Lease { .. } => {
         self.notice("This attachment is read only".into());
       }
@@ -1892,6 +1899,26 @@ impl<'a> App<'a> {
   }
 
   async fn toggle_lease(&mut self, lease: LeaseKind) -> Result<()> {
+    if lease == LeaseKind::Input
+      && let Some(pane) = self.panes.get(&self.focused)
+      && pane.connected
+    {
+      let status = pane.control.state().leases().input;
+      if let Some(pending) = status.input_control.and_then(|state| state.pending)
+        && (pending.by_client || status.owned_by_client)
+      {
+        let decision = if pending.by_client {
+          InputDecision::Cancel
+        } else {
+          InputDecision::Decline
+        };
+        pane
+          .control
+          .respond_input(pending.request_id, decision)
+          .await?;
+        return Ok(());
+      }
+    }
     self.change_lease(lease, None).await
   }
 
@@ -1951,7 +1978,9 @@ impl<'a> App<'a> {
         // Preserve reconnect intent even when no wire change is needed now.
         return Ok(());
       }
-      if requested {
+      if requested && lease == LeaseKind::Input {
+        control.acquire_input().await?;
+      } else if requested {
         control.request_lease(lease).await?;
       } else {
         control.release_lease(lease).await?;
@@ -2191,6 +2220,15 @@ impl<'a> App<'a> {
     if let Some(status) = self.mode_status() {
       return status;
     }
+    if !self.keys.is_prefix()
+      && matches!(self.overlay, Overlay::None)
+      && let Some(notice) = self.input_notice()
+    {
+      if self.notice_kind == NoticeKind::Action && Instant::now() < self.message_until {
+        return format!(" {notice} | {}", self.message);
+      }
+      return format!(" {notice}");
+    }
     if self.notice_kind == NoticeKind::Action
       && Instant::now() < self.message_until
       && matches!(self.overlay, Overlay::None)
@@ -2296,6 +2334,31 @@ impl<'a> App<'a> {
       .or(record.id.as_deref())
       .unwrap_or("program");
     format!(" | {name} {}", record.label())
+  }
+
+  fn input_notice(&self) -> Option<String> {
+    let prefix = &self.prefix.label;
+    let focused = self
+      .panes
+      .get(&self.focused)
+      .and_then(|pane| pane.input_notice(prefix, None));
+    focused.or_else(|| {
+      self
+        .view
+        .as_ref()?
+        .panes
+        .iter()
+        .enumerate()
+        .find_map(|(index, info)| {
+          if info.terminal_id == self.focused {
+            return None;
+          }
+          self
+            .panes
+            .get(&info.terminal_id)?
+            .input_notice(prefix, Some(index + 1))
+        })
+    })
   }
 
   fn mode_status(&self) -> Option<String> {
@@ -2500,6 +2563,7 @@ impl<'a> App<'a> {
         "Prompt sessions: new-session, switch-client, list-sessions, rename-session, kill-session"
           .into(),
         "Prompt ownership: take-input/release-input, take-resize/release-resize".into(),
+        "Input requests: allow-input, decline-input, cancel-input. I reclaims lent input.".into(),
         "[: history/copy mode    ]: paste copied text    A: archives".into(),
         "r: redraw    I: take/release input    R: take/release resize".into(),
         "d: detach (sessions keep running)    Esc: cancel prefix".into(),

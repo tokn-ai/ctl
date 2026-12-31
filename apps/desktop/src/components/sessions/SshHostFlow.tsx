@@ -1,16 +1,16 @@
 import type { VpnObservation } from "../../features/vpn/status";
 import { message, LocalizedError, type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { UpdateComponentsDialog } from "../components/UpdateComponentsDialog";
 import { QuickInput, type QuickInputMode } from "../commands/QuickInput";
-import { promptMode, promptTitle } from "./sshPrompt";
+import { promptMode, promptTitle, promptWarning } from "./sshPrompt";
 import { GatewayRouteDialog } from "./GatewayRouteDialog";
 import { SshRemotePlatformSelect } from "./SshRemotePlatformSelect";
 import { tailscaleDeviceDetail } from "./hostChoices";
 import { connectionMethodOptions, connectionSettings, isBuiltinHost, resolveSshGateways, tailscaleTarget } from "../../features/workspace/workspaceModel";
 import { vpnRouteDetail } from "../../features/vpn/status";
-import { hasVpnRoute } from "../../features/workspace/sshRoute";
+import { hasVpnRoute, localVpnConnectionId } from "../../features/workspace/sshRoute";
 import { sameSshEndpoint } from "../../features/workspace/remoteRecovery";
 import { remoteVpnUpdateOwner, vpnSignInRecovery, type VpnSignIn } from "../../features/workspace/remoteVpnRecovery";
 import { parseHostAddress } from "../../features/targets/hostAddress";
@@ -54,6 +54,7 @@ export interface SshHostFlowProps {
   suggestions: readonly string[];
   tailscaleDevices?: readonly TailscaleDevice[];
   discoveryLoading?: boolean;
+  discoveryFailed?: boolean;
   warning: string | null;
   target?: ConnectionTarget;
   /** Begin verification on mount when a target was already selected. */
@@ -132,6 +133,7 @@ export function SshHostFlow({
   on_components_complete,
   tailscaleDevices = [],
   discoveryLoading = false,
+  discoveryFailed = false,
   warning,
   target,
   autoConnect = false,
@@ -166,6 +168,7 @@ export function SshHostFlow({
   const can_manage_target = !windows_client && (target?.kind !== "ssh" || target.remote_platform !== "windows");
   const opens_update = can_manage_target && (updateRequired || component_mode === "update");
   const availableTailscaleDevices = discoveryLoading ? [] : tailscaleDevices.filter((device) => device.online === true);
+  const missingDevice = discoveryFailed ? "target.tailscale_discovery_failed" : "ssh_flow.device_offline";
   const needsSshUser = target?.kind === "ssh" && Boolean(target.tailscale_node_id) && !target.remote_info && !target.user;
   const [step, setStep] = useState<Step>(() => {
     if (opens_update) return "update";
@@ -212,6 +215,9 @@ export function SshHostFlow({
   const candidateRef = useRef<ConnectionTarget | null>(target ?? null);
   const configuredRef = useRef(false);
   const selectedProviderTargetRef = useRef<SshConnectionTarget | null>(null);
+  const [pendingDiscovery, setPendingDiscovery] = useState<
+    { kind: "select"; choice: string } | { kind: "connect" } | null
+  >(null);
   const closedRef = useRef(false);
   const uncommittedTargetRef = useRef<ConnectionTarget | null>(null);
 
@@ -379,6 +385,12 @@ export function SshHostFlow({
   }
 
   function connectionFailure(failure: unknown) {
+    if (errorCode(failure) === "ssh_proxy_closed" && candidateRef.current?.kind === "ssh" && hasVpnRoute(candidateRef.current)) {
+      return message("ssh_flow.vpn_proxy_closed");
+    }
+    if (errorCode(failure) === "ssh_host_key_failed") {
+      return message("ssh_flow.host_key_failed", { detail: localizedErrorText(failure) });
+    }
     // Older agents included a browser URL. Only the native command may read a fresh one.
     return errorCode(failure) === "remote_vpn_sign_in_required"
       ? message("ssh_flow.remote_vpn_login_required") : localizedErrorText(failure);
@@ -447,8 +459,23 @@ export function SshHostFlow({
 
   function connectDefinition(next = definition) {
     const selected = selectedProviderTargetRef.current;
+    // A VPN can disconnect or change addresses while the account and key
+    // prompts are open. Only refresh from the originally selected profile.
+    let currentDevice: TailscaleDevice | undefined;
+    if (selected?.vpn_connection_id) {
+      if (discoveryLoading) {
+        setPendingDiscovery({ kind: "connect" });
+        return;
+      }
+      currentDevice = availableTailscaleDevices.find((device) =>
+        device.node_id === selected.tailscale_node_id && device.vpn_connection_id === selected.vpn_connection_id);
+      if (!currentDevice) {
+        setError(message(missingDevice));
+        return;
+      }
+    }
     const candidate = selected
-      ? { ...selected }
+      ? { ...selected, ...(currentDevice ? tailscaleTarget(currentDevice) : {}) }
       : onSaveNewHost && configuredRef.current
         ? configuredSshTarget(address)
         : appLocalSshTarget(next);
@@ -620,13 +647,31 @@ export function SshHostFlow({
     }
   }
 
+  // A refresh can overtake a click or the last SSH prompt. Resume just that
+  // action against the latest catalog, including any address change.
+  const resumeDiscovery = useEffectEvent(() => {
+    if (!pendingDiscovery || closedRef.current) return;
+    setPendingDiscovery(null);
+    if (pendingDiscovery.kind === "select") void submit(pendingDiscovery.choice);
+    else connectDefinition();
+  });
+  useEffect(() => {
+    if (pendingDiscovery && !discoveryLoading) resumeDiscovery();
+  }, [pendingDiscovery, discoveryLoading]);
+
+  if (pendingDiscovery) {
+    return <QuickInput key="discovery" title={t("ssh_flow.add_host")}
+      mode={{ kind: "progress", message: t("target.tailscale_checking") }}
+      onSubmit={() => {}} onCancel={close} onBack={() => setPendingDiscovery(null)} />;
+  }
+
   if (prompt)
     return (
       <QuickInput
         key={prompt.prompt_id}
         title={promptTitle(prompt, locale)}
         description={prompt.message}
-        warning={prompt.warning}
+        warning={promptWarning(prompt, locale)}
         mode={promptMode(prompt, locale)}
         onSubmit={answer}
         onCancel={close}
@@ -687,16 +732,24 @@ export function SshHostFlow({
         requireGateway={!editingConnection}
         closeLabel={t("ssh_flow.cancel")}
         onSave={async (nextGateways, nextRoute, vpn_connection_id) => {
-          const candidate = routedHostCandidate();
+          const candidate: SshConnectionTarget = {
+            ...routedHostCandidate(), gateway_route: nextRoute,
+            ...(vpn_connection_id ? { vpn_connection_id, use_ssh_config_master: false } : {}),
+          };
+          if (candidate.tailscale_node_id) {
+            const device = tailscaleDevices.find((item) => item.node_id === candidate.tailscale_node_id);
+            if (device?.vpn_connection_id && device.vpn_connection_id !== localVpnConnectionId(candidate)) {
+              throw new LocalizedError("ssh_flow.require_managed_vpn", { name: device.vpn_name ?? device.vpn_connection_id });
+            }
+            if (!device && initialTarget?.unavailable) {
+              throw new LocalizedError("ssh_flow.unavailable_endpoint", { detail: initialTarget.unavailable });
+            }
+          }
           draftGatewaysRef.current = nextGateways;
           setDraftGateways(nextGateways);
           setGatewayRoute(nextRoute);
           setVpnConnectionId(vpn_connection_id);
-          void connect(resolveSshGateways(
-            { ...candidate, gateway_route: nextRoute, ...(vpn_connection_id ? { vpn_connection_id, use_ssh_config_master: false } : {}) },
-            nextGateways,
-            hosts,
-          ));
+          void connect(resolveSshGateways(candidate, nextGateways, hosts));
         }}
         onClose={close}
       />
@@ -711,6 +764,11 @@ export function SshHostFlow({
     setError(null);
     setStep(previous);
   };
+  const managedVpn = selectedProviderTargetRef.current?.vpn_connection_id;
+  const managedVpnName = managedVpn && (
+    vpn_connections.find((connection) => connection.connection_id === managedVpn)?.name ??
+    tailscaleDevices.find((device) => device.vpn_connection_id === managedVpn)?.vpn_name ?? managedVpn
+  );
   switch (step) {
     case "host":
       title = t("ssh_flow.add_host_step");
@@ -749,7 +807,7 @@ export function SshHostFlow({
       };
       break;
     case "name":
-      title = selectedProviderTargetRef.current ? t("ssh_flow.host_name_five") : t("ssh_flow.host_name_four");
+      title = selectedProviderTargetRef.current && !managedVpn ? t("ssh_flow.host_name_five") : t("ssh_flow.host_name_four");
       mode = {
         kind: "input",
         label: onSaveNewHost ? t("ssh_flow.host_name") : t("ssh_flow.name_alias"),
@@ -758,8 +816,9 @@ export function SshHostFlow({
       onBack = back("host");
       break;
     case "ssh_user":
-      title = target ? t("ssh_flow.ssh_user") : t("ssh_flow.ssh_user_step");
+      title = target ? t("ssh_flow.ssh_user") : managedVpn ? t("ssh_flow.ssh_user_four") : t("ssh_flow.ssh_user_step");
       description = t("ssh_flow.tailscale_account") +
+        (managedVpnName ? ` ${t("ssh_flow.managed_vpn", { name: managedVpnName })}` : "") +
         (target ? ` ${t("ssh_flow.save_account")}` : "");
       mode = {
         kind: "input",
@@ -805,7 +864,7 @@ export function SshHostFlow({
       onBack = back(selectedProviderTargetRef.current ? "ssh_user" : "name");
       break;
     case "auth":
-      title = selectedProviderTargetRef.current ? t("ssh_flow.auth_five") : t("ssh_flow.auth_four");
+      title = selectedProviderTargetRef.current && !managedVpn ? t("ssh_flow.auth_five") : t("ssh_flow.auth_four");
       description = windows_client ? t("ssh_flow.auth_trust")
         : t("ssh_flow.auth_description");
       mode = {
@@ -828,7 +887,7 @@ export function SshHostFlow({
           }]),
         ],
       };
-      onBack = back("connect_through");
+      onBack = back(managedVpn ? "ssh_user" : "connect_through");
       break;
     case "identity":
       title = t("ssh_flow.auth_identity");
@@ -972,6 +1031,9 @@ export function SshHostFlow({
           return;
         }
         selectedProviderTargetRef.current = candidate;
+        // A previous choice in this dialog must not override the discovery route.
+        setVpnConnectionId(undefined);
+        setGatewayRoute([]);
         configuredRef.current = false;
         candidateRef.current = candidate;
         setAddress(candidate.destination);
@@ -987,9 +1049,8 @@ export function SshHostFlow({
         return;
       }
       if (value.startsWith("tailscale:")) {
-        setError(discoveryLoading
-          ? message("ssh_flow.wait_discovery")
-          : message("ssh_flow.device_offline"));
+        if (discoveryLoading) setPendingDiscovery({ kind: "select", choice: value });
+        else setError(message(missingDevice));
         return;
       }
       const selectedAlias = value.startsWith("ssh-config:")
@@ -1055,7 +1116,7 @@ export function SshHostFlow({
       } else {
         selectedProviderTargetRef.current = next;
         setDefinition((current) => ({ ...current, user: user || null }));
-        setStep("connect_through");
+        setStep(next.vpn_connection_id ? "auth" : "connect_through");
       }
     } else if (step === "connect_through") {
       if (value === "custom_route") {
@@ -1137,6 +1198,7 @@ export function SshHostFlow({
         void installAgent(vpn_update_owner.target, candidateRef.current);
       } else if (value === "restart_ctmux") setStep("restart_confirm");
       else if (value === "install_agent") void installAgent(candidateRef.current);
+      else if (selectedProviderTargetRef.current?.vpn_connection_id) connectDefinition();
       else void connect(candidateRef.current);
     }
   }

@@ -68,7 +68,7 @@ try {
   $hosts = Invoke-Native -Program $ctl -Arguments @('host', 'list', '--json') | ConvertFrom-Json
   if ('local-wsl' -notin $hosts.host.host_id) { throw 'Missing built-in local-wsl host' }
   Invoke-Ctmux -Arguments @('new', '-d', '--name', 'smoke', '--', 'cmd.exe', '/D', '/Q')
-  Invoke-Ctmux -Arguments @('new', '-d', '--name', 'default')
+  Invoke-Native -Program $ctl -Arguments @('session', 'create', 'default')
   $profiles = @('cmd', 'powershell', 'pwsh', 'mingw')
   if ($IncludeWsl) { $profiles += 'wsl' }
   foreach ($profileName in $profiles) {
@@ -80,6 +80,24 @@ try {
       throw "ctl ctmux did not find a running $name session"
     }
   }
+  # Verify a one-shot write to the cmd.exe fixture through ConPTY. Match the
+  # command's output on its own line so an echoed input line cannot pass.
+  $panes = @(Invoke-Native -Program $ctl -Arguments @('pane', 'list', 'smoke', '--json') | ConvertFrom-Json)
+  if ($panes.Count -ne 1 -or -not $panes[0].terminal_id) { throw 'Expected one smoke pane' }
+  $id = $panes[0].terminal_id
+  $text = 'echo ctl-pane-send-ok'
+  $receipt = Invoke-Native -Program $ctl -Arguments @('pane', 'send', $id, $text, '--enter', '--if-idle', '--json') | ConvertFrom-Json
+  if ($receipt.terminal_id -ne $id -or $receipt.bytes_written -ne ($text.Length + 1)) {
+    throw 'Unexpected input receipt'
+  }
+  $deadline = [DateTime]::UtcNow.AddSeconds(10)
+  while ($true) {
+    $capture = Invoke-Native -Program $ctl -Arguments @('pane', 'capture', $id, '--json') | ConvertFrom-Json
+    if ($capture.text -match '(?m)^ctl-pane-send-ok\r?$') { break }
+    if ([DateTime]::UtcNow -ge $deadline) { throw 'Missing cmd.exe output from pane send' }
+    Start-Sleep -Milliseconds 100
+  }
+
   if ($IncludeWsl) {
     # A separate named pipe lets both hosts use the same session name.
     $prefix = @('-H', 'local-wsl', 'ctmux')

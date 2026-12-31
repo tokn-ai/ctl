@@ -1276,3 +1276,60 @@ the optional layout. The 1.5.31 event stream maps a close to `moved`.
 `ctmux_control` stays at `1.1.4` (build 4). Its statistics maps can include
 the new frame names. Other named protocols and the product version stay
 unchanged.
+
+## Live pane capture
+
+`ctmux` advances from `1.5.32` (build 32) to `1.5.33` (build 33).
+[Pane capture](ctmux-protocol.md#pane-capture-in-1533) adds `capture_pane`
+with a terminal or session selector, an optional row limit and an optional
+soft-wrap flag. Its one-shot `pane_captured` reply contains bounded UTF-8
+text, IDs, the active buffer, dimensions, output boundary, physical row
+count and truncation flag. It acquires no leases.
+
+Capture requires the new contract. All earlier published contracts remain
+negotiable with their existing behavior. `ctmux_control` remains at `1.1.4`
+(build 4). Its statistics maps can include `capture_pane` and `pane_captured`.
+Other named protocols and the product version (`0.2.0`) are unchanged.
+
+## One-shot pane input
+
+`ctmux` advances from `1.5.33` (build 33) to `1.5.34` (build 34).
+[Pane input](ctmux-protocol.md#pane-input-in-1534) adds `send_pane`
+with an exact terminal ID, bounded UTF-8 input and an optional `if_idle`
+guard. The daemon replies with `pane_sent` carrying the terminal ID and
+byte count. The new `input_lease_held` error reports a rejected guarded
+write. Attached input still requires ownership.
+
+Clients send the new request under 1.5.34 or later. Earlier contracts remain
+negotiable with their existing behavior. The grouped CLI commands reuse
+existing operations for listing, watching, capture, session and layout
+changes. `ctmux_control` stays at `1.1.4` (build 4) and its statistics maps
+can include `send_pane` and `pane_sent`. Other named protocols and product
+version `0.2.0` are unchanged.
+
+## Negotiated ctmux input ownership
+
+`ctmux` advances from `1.5.34` (build 34) to `1.5.35` (build 35).
+[Input handoff](ctmux-protocol.md#input-handoff-in-1535) adds `request_input`
+for acquisition and timed borrowing, `respond_input` for decisions and
+`input_for_lease` for revision-checked writes and automatic terminal replies.
+Input lease snapshots can include `input_control` and changes can arrive as
+unsolicited `lease_status` notifications. Earlier major-1 clients keep their
+existing wire shapes and passive acquisition. A connected older writer
+receives no prompt. Its nonempty input vetoes a request during the same
+five-second window, and silence allows the transfer. The private daemon
+reload checkpoint preserves an active loan and its monotonic deadline.
+`ctmux_control` stays at `1.1.4` (build 4). Its statistics maps can include
+the three new frame names. Other named contracts and product version `0.2.0`
+are unchanged.
+
+## Local Tailscale peer discovery
+
+The `ctld` contract advances from `1.5.22` (build 22) to `1.5.23` (build 23).
+After negotiating this version, clients can send `list_tailscale_peers` to
+read devices from connected local Tailscale leases. Profile-scoped
+`tailscale_peers` batches end with `tailscale_peers_complete`, including an
+`incomplete` flag for partial results. All earlier contracts remain supported.
+Clients skip the request on older daemons and retain installed-client
+discovery. The existing VPN status exchange, `ctl_remote_vpn`, other named
+contracts and the product release version are unchanged.

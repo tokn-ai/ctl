@@ -1,4 +1,4 @@
-# ctmux published protocol 1.5.32
+# ctmux published protocol 1.5.35
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -230,7 +230,7 @@ when terminals move or the first terminal exits.
 Contract 1.1.20 adds explicit root renaming; it preserves those identities and
 the creation time while changing the authoritative name.
 
-`attach_session`, `resume_attachment`, and `get_shell_state` accept a root name,
+`attach_session`, `resume_attachment`, `get_shell_state` and `capture_pane` accept a root name,
 root ID, or terminal ID. A root selector opens the first terminal in layout order.
 Clients must pin subsequent reconnects to the returned `terminal_id`, because
 layout order and ownership may change. Output and input ownership remain scoped to that
@@ -254,11 +254,13 @@ Desktop and TUI clients can render the same coordinates without pixel-dependent
 layout calculations. Geometry stream events continue to describe each PTY's own
 allocated size, while `get_view` supplies the complete canvas geometry.
 
-One-shot topology requests are:
+Each of the following view and terminal requests uses a fresh connection.
 
 | Request | Effect |
 | --- | --- |
 | `get_view { session }` | Return the root's complete `view_snapshot` |
+| `send_pane { terminal_id, data, if_idle? }` | Write to a live terminal by exact ID with [1.5.34](#pane-input-in-1534) |
+| `capture_pane { session, lines?, join_wrapped? }` | Read one terminal's rendered text with [1.5.33](#pane-capture-in-1533) |
 | `rename_session { session, name }` | Rename the root in place; requires negotiated 1.1.20 |
 | `split_terminal { terminal_id, axis, command, working_directory, terminal_size }` | Create a terminal beside the target in the same view |
 | `update_view { session, expected_revision, layout }` | Replace arrangement with exactly the same terminal membership; reject stale revisions |
@@ -315,6 +317,95 @@ format names. Published `1.0.13` is the first contract. Handshakes negotiate the
 highest explicit shared contract, with advertisements retained separately from
 the selection. See [versioning policy](protocol-versioning.md). Unpublished older
 daemons need replacement; this does not migrate their running sessions.
+
+### Pane input in 1.5.34
+
+After negotiating `1.5.34` (build 34) or later, a client can send one `send_pane`
+on a fresh connection. The daemon returns `pane_sent` or an error and closes
+that connection. The client checks the selected contract before sending any
+input. It never falls back to attaching, taking a lease or retrying a write.
+
+```json
+{"type":"send_pane","terminal_id":"term-1","data":"cargo test\r","if_idle":true}
+```
+
+```json
+{"type":"pane_sent","receipt":{"terminal_id":"term-1","bytes_written":11}}
+```
+
+- `terminal_id` must match a live terminal on this daemon. Session names and
+  root IDs never resolve to a pane here. Floating and detached terminals
+  remain writable. An absent, closed or terminating target returns
+  `session_not_found`.
+- `data` is a JSON string containing 1–65,536 UTF-8 bytes after decoding.
+  Control bytes, including carriage return, must be explicit. Unsupported
+  versions and out-of-range input return `invalid_request` before lookup.
+- `if_idle` defaults to false. A one-shot write uses the same per-terminal
+  writer as attached input. It neither claims nor releases a lease. When
+  `if_idle` is true, the daemon checks input ownership under the lock held
+  through the write. Any owner, including one in reconnect grace, causes
+  `input_lease_held`. Read-only viewers alone do not block it. This check
+  says nothing about the program's state or a pending prompt.
+- The receipt confirms the entire PTY write and flush. A write error or lost
+  reply may mean partial or complete delivery. Clients check both the ID and
+  the UTF-8 byte count and must avoid automatic replay. A receipt contains
+  no input text. The PTY itself may echo input into output and history.
+
+A one-shot send neither vetoes a [pending handoff](#input-handoff-in-1535)
+nor extends an idle loan. The `if_idle` guard checks the current owner after
+applying any due timeout, including a return to the lender.
+
+The attached `input` message still requires the attachment's input lease.
+A send creates no attachment, checkpoint, history transfer or program-status
+report. Any resulting PTY output follows the usual output path.
+
+### Pane capture in 1.5.33
+
+After negotiating `1.5.33` (build 33), send `capture_pane` on a fresh
+connection. The daemon sends one `pane_captured` reply or an error and closes
+the connection. The request opens no viewer, takes no input or layout lease
+and makes no changes to the PTY. Earlier contracts remain available. A
+client negotiating an earlier contract should report capture as unavailable.
+
+```json
+{"type":"capture_pane","session":"term-1","lines":2,"join_wrapped":true}
+```
+
+```json
+{"type":"pane_captured","capture":{"session_id":"s-1","view_id":"v-1","terminal_id":"term-1","next_sequence":62000,"terminal_size":{"columns":80,"rows":24,"pixel_width":0,"pixel_height":0},"buffer":"primary","row_count":2,"truncated":true,"text":"tests passed\n$"}}
+```
+
+- A session name or ID selects the first terminal in layout order. Use a
+  terminal ID to follow a split, floating or detached pane across moves.
+  Terminals pending undo are unavailable until restored.
+- Without `lines` the source is the active screen. With `lines` the primary
+  buffer also includes in-memory scrollback. The `alternate` buffer always
+  exposes just its own screen. The optional count is an unsigned 16-bit
+  integer. Values outside 1–10,000 receive `invalid_request`. Capture reads
+  neither the durable archive nor a client's scroll position.
+- The daemon reads the current grid after redraws and erasures. It skips
+  blank rows below the last text, then selects the most recent physical
+  rows. `row_count` counts selected rows. `join_wrapped` defaults to false.
+  When true, it joins adjacent selected rows across soft wraps, preserving
+  spaces at the wrap. Other rows lose trailing ASCII spaces. Indentation
+  and interior blank lines remain.
+- `text` is UTF-8 without terminal styling or control sequences. LF separates
+  rows, with no final separator. An empty capture has zero rows and empty
+  text. The plain CLI adds one newline to nonempty text. `--json` prints
+  the inner `capture` object.
+- Text is bounded to 1 MiB including separators. The daemon examines at
+  most 2,097,152 cells. It keeps whole recent rows and sets `truncated` if
+  the row, text or scan limit omits older rows from the selected source.
+  A screen-only capture ignores scrollback when computing this flag.
+  The flag says nothing about history already evicted or cleared.
+- `terminal_size`, `buffer`, text and `next_sequence` reflect one PTY output
+  boundary. The sequence is the next raw byte offset. A resize can change
+  the grid without advancing it. Capture after an event reads the current
+  screen, which may have changed since that event.
+
+Captured text can include echoed input and application data. Treat it as
+sensitive, untrusted output. For status alone use `get_shell_state` or
+[subscribe to events](#event-subscriptions-in-1531).
 
 ### Pane placement and undo in 1.5.32
 
@@ -418,11 +509,12 @@ attachment:
 - daemon to client: `attached` (including a complete `shell_state` snapshot),
   an optional checkpoint/history pair, replayed `output`, then live `output`
   or negotiated `screen_delta`,
-  replacing `checkpoint`, requested `history_page`, and `shell_state_changed`;
+  replacing `checkpoint`, requested `history_page`, `lease_status` and `shell_state_changed`.
 - client to daemon: `input`, `resize`, `set_view_zoom`, `resize_pane`,
-  `resize_divider`, lease acquire/release, `heartbeat`, `set_delivery_mode`,
+  `resize_divider`, lease acquire/release, [`request_input`, `respond_input` and
+  `input_for_lease`](#input-handoff-in-1535), `heartbeat`, `set_delivery_mode`,
   `presentation_applied`, `history_request`, `history_delta_request`,
-  `history_zstd_request`, `history_received`, `request_checkpoint`, or `detach`;
+  `history_zstd_request`, `history_received`, `request_checkpoint`, or `detach`.
 - daemon to client: `heartbeat_ack`, `detached` after an explicit detach is
   processed, and `session_ended` when the child exits.
 
@@ -568,6 +660,108 @@ independent: the client must still supply only its renderer-applied
 The two requested leases are intentionally independent. A desktop client can
 retain input while a separate client owns layout, and a viewer can attach
 without requesting either capability.
+
+### Input handoff in 1.5.35
+
+An agent should attach with `request_input_lease: false` and choose an
+explicit request. `acquire` transfers input until release, detach, expiry of
+the attachment or another successful handoff. `borrow` temporarily transfers
+input and remembers the previous writer. The following are alternative
+requests on an attached connection.
+
+```json
+{"type":"request_input","expected_revision":0,"request":{"mode":"acquire"}}
+```
+
+```json
+{"type":"request_input","expected_revision":0,"request":{"mode":"borrow","timeout":{"idle_ms":30000}}}
+```
+
+```json
+{"type":"request_input","expected_revision":0,"request":{"mode":"borrow","timeout":{"duration_ms":60000}}}
+```
+
+Use the last observed `input_control.revision`, or zero if absent, as
+`expected_revision`. A free pane grants immediately. When another attachment
+owns input, the daemon reserves one request per terminal and starts a
+five-second countdown. The current writer keeps input during the countdown.
+Other requests receive `busy`. Repeating the same request from the requester
+keeps the existing deadline. Passive attach, reconnect, `acquire_lease` and
+layout operations never initiate a handoff.
+
+The direct reply is `lease_status` for `input`. Changes also reach other
+negotiated attachments as `lease_status` with `notification: true`. These
+snapshots can coalesce. `attached.input_lease` and `lease_status.status` carry
+the same optional `input_control` object. A pending reply is an acknowledgement.
+Wait for `owned_by_client: true` before sending input.
+
+```json
+{"type":"lease_status","lease":"input","notification":true,"status":{"held":true,"owned_by_client":true,"input_control":{"revision":0,"pending":{"request_id":2,"request":{"mode":"borrow","timeout":{"idle_ms":30000}},"requester":"agent","by_client":false,"remaining_ms":4998}}}
+```
+
+`requester` is an untrusted client display label. `by_client` identifies
+the requester to itself. The current writer may send `allow` to grant
+immediately or `decline` to keep input. Only the requester may send `cancel`.
+The daemon checks the request ID and role for every response.
+
+```json
+{"type":"respond_input","request_id":2,"decision":"decline"}
+```
+
+Nonempty user input from the current writer automatically declines the
+pending request and the same bytes reach the PTY. A transport interruption
+or replacement involving either participant cancels a pending request.
+If the countdown ends without a conflict, the daemon grants input.
+
+During a loan, `borrowed` carries `timeout`, `lent_by_client` and a snapshot of
+`remaining_ms`. Choose exactly one timeout from 1 to 4,294,967,295 milliseconds.
+Both clocks start at grant. Only the borrower's nonempty user input restarts
+`idle_ms`. A `duration_ms` deadline stays fixed. Output, terminal replies and
+heartbeats leave both clocks unchanged. An active loan rejects further
+requests except `acquire` from the lender, which reclaims input immediately.
+Lender typing is rejected and never replayed. The borrower can return input
+with `release_lease` for `input` or detach. Otherwise the loan times out.
+Transport loss preserves the loan during reconnect grace and keeps the
+original deadline. Expiry of the borrower's attachment also releases input.
+If the lender has detached or expired, or the pane was free when borrowed,
+return leaves input unheld.
+
+Moving, floating or hiding a pane keeps its attachments, handoff and loan
+deadline. Closing a pane for undo revokes the attachments. Undo restores
+the terminal without its previous owner, pending request or loan.
+
+On grant and return the ownership revision changes. Bind each queued input
+to the revision observed when accepting those bytes. The original `input`
+frame represents revision zero. Use `input_for_lease` for later revisions
+and for automatic terminal replies. Set `terminal_reply: true` only for
+generated replies. The default is false. Old input cannot be delivered
+after a loan returns to the same writer.
+
+```json
+{"type":"input_for_lease","revision":3,"data":[108,115,13]}
+```
+
+`input_control.outcome` describes a refusal or ended turn for the affected
+client. Possible values are `busy`, `unavailable`, `stale`, `declined`,
+`owner_active`, `cancelled`, `reclaimed` and `timed_out`. A stale request
+or response leaves the current negotiation intact. A stale input frame
+from a current writer gets `invalid_request`. A non-owner gets
+`input_lease_required`. Neither closes the attachment.
+
+Only the requester and daemon need 1.5.35 to start a handoff. A connected
+writer on a contract through 1.5.34 has the same five seconds to veto
+`acquire` or `borrow` by typing. It receives no prompt or unsolicited input
+status and cannot explicitly answer. Every nonempty `input` frame from
+that writer counts, including automatic replies it cannot mark separately.
+Silence grants the request. A writer still attaching or waiting to reconnect
+keeps input and the requester receives `unavailable`.
+
+Older clients keep their original input frames, passive acquisition and
+lease status shape. They receive `invalid_request` for the three new
+operations. After a transfer their writes receive `input_lease_required`
+until they own input again. A loan returns to a surviving older lender
+on release or timeout. A client that cached a lost lease can refresh it
+with `acquire_lease` for input.
 
 ## Shell awareness
 

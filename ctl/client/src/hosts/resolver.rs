@@ -149,40 +149,45 @@ impl ResolvedHost {
     }
     // Resolve all devices before mutating any endpoint; a missing hop must not
     // leave a partly refreshed route that could be used by a caller.
+    let ConnectionTargetDto::Ssh {
+      destination,
+      hostname,
+      vpn_connection_id,
+      gateways,
+      ..
+    } = &mut self.target
+    else {
+      return Ok(());
+    };
+    let local_vpn = vpn_connection_id
+      .as_deref()
+      .or_else(|| gateways.first()?.vpn_connection_id.as_deref());
     let endpoint = self
       .tailscale_node_id
       .as_deref()
-      .map(|id| tailscale_endpoint(devices, id))
+      .map(|id| tailscale_endpoint(devices, id, local_vpn))
       .transpose()?;
     let gateway_endpoints = self
       .gateway_tailscale_bindings
       .iter()
       .map(|binding| {
-        tailscale_endpoint(devices, &binding.node_id)
+        tailscale_endpoint(devices, &binding.node_id, local_vpn)
           .map(|endpoint| (binding.gateway_index, endpoint))
       })
       .collect::<Result<Vec<_>, _>>()?;
-    if let ConnectionTargetDto::Ssh {
-      destination,
-      hostname,
-      gateways,
-      ..
-    } = &mut self.target
-    {
-      if let Some((name, address)) = endpoint {
-        *destination = name;
-        *hostname = Some(address);
-      }
-      for (index, (name, address)) in gateway_endpoints {
-        let gateway = gateways.get_mut(index).ok_or_else(|| {
-          HostError::new(
-            "host_hop_invalid",
-            "A Tailscale hop is missing from the resolved route.",
-          )
-        })?;
-        gateway.destination = name;
-        gateway.hostname = Some(address);
-      }
+    if let Some((name, address)) = endpoint {
+      *destination = name;
+      *hostname = Some(address);
+    }
+    for (index, (name, address)) in gateway_endpoints {
+      let gateway = gateways.get_mut(index).ok_or_else(|| {
+        HostError::new(
+          "host_hop_invalid",
+          "A Tailscale hop is missing from the resolved route.",
+        )
+      })?;
+      gateway.destination = name;
+      gateway.hostname = Some(address);
     }
     Ok(())
   }
@@ -191,9 +196,20 @@ impl ResolvedHost {
 fn tailscale_endpoint(
   devices: &[crate::tailscale::TailscaleDevice],
   id: &str,
+  local_vpn: Option<&str>,
 ) -> Result<(String, String), HostError> {
-  let device = devices.iter().find(|device| device.node_id == id)
-    .ok_or_else(|| HostError::new("tailscale_unavailable", "The saved Tailscale device is unavailable. Check that Tailscale is running and signed in to the correct tailnet."))?;
+  let device = devices
+    .iter()
+    .find(|device| {
+      device.node_id == id
+        && device.vpn_connection_id.as_deref().is_none_or(|source| Some(source) == local_vpn)
+    })
+    .ok_or_else(|| {
+      HostError::new(
+        "tailscale_unavailable",
+        "The saved Tailscale device is unavailable. Check the selected VPN or sign in to the correct tailnet.",
+      )
+    })?;
   let address = device
     .addresses
     .iter()

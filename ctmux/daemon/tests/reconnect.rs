@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+#[path = "reconnect/input.rs"]
+mod input;
 mod support;
 
 use ctmux_ipc::{control_socket_path, request_local_daemon_restart};
@@ -4306,7 +4308,8 @@ async fn view_resize_lease_spans_panes_and_resizes_the_whole_canvas() -> TestRes
     ServerMessage::Attached {
       layout_lease: LeaseStatus {
         held: true,
-        owned_by_client: false
+        owned_by_client: false,
+        ..
       },
       input_lease: LeaseStatus {
         owned_by_client: true,

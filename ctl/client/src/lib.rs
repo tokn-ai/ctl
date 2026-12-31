@@ -49,6 +49,7 @@ pub use ssh_install::{
   RemoteInstallStalled, RemoteInstallWatchdog, probe_ssh_windows_platform,
   try_install_published_remote,
 };
+pub use ssh_startup::SshStartupDiagnostic;
 
 const SSH_PROGRAM: &str = "ssh";
 const MAX_SSH_COMMAND_OUTPUT: usize = 8192;
@@ -622,7 +623,11 @@ fn configure_ssh_interaction(command: &mut Command, interaction: &SshInteraction
       Vec::new()
     }
     SshInteraction::Inherit => Vec::new(),
-    SshInteraction::Batch => vec!["-o".into(), "BatchMode=yes".into()],
+    SshInteraction::Batch => {
+      // ProxyCommand children inherit the environment, not SSH's BatchMode.
+      command.env("SSH_ASKPASS_REQUIRE", "never");
+      vec!["-o".into(), "BatchMode=yes".into()]
+    }
     SshInteraction::Multiplexed { control_path }
     | SshInteraction::Brokered { control_path, .. } => vec![
       "-S".into(),
@@ -649,18 +654,31 @@ fn configure_ssh_interaction(command: &mut Command, interaction: &SshInteraction
       token,
     } => {
       command
+        .env_remove("SSH_ASKPASS_PROMPT")
         .env("SSH_ASKPASS", program)
         .env("SSH_ASKPASS_REQUIRE", "force")
         .env("DISPLAY", "ctmux-askpass")
         .env("CTL_SSH_ASKPASS", "1")
         .env("CTL_SSH_ASKPASS_SOCKET", socket)
         .env("CTL_SSH_ASKPASS_TOKEN", token);
-      vec![
-        "-o".into(),
-        "BatchMode=no".into(),
-        "-o".into(),
-        "StrictHostKeyChecking=ask".into(),
-      ]
+      // Windows desktop prompts are limited to first-use host verification.
+      // Let OpenSSH honor an explicitly configured host-key policy, including
+      // hosts that require a key to be provisioned before the first connection.
+      let options = [
+        "BatchMode=no",
+        #[cfg(unix)]
+        "StrictHostKeyChecking=ask",
+        #[cfg(windows)]
+        "PasswordAuthentication=no",
+        #[cfg(windows)]
+        "KbdInteractiveAuthentication=no",
+        #[cfg(windows)]
+        "NumberOfPasswordPrompts=0",
+      ];
+      options
+        .into_iter()
+        .flat_map(|value| ["-o".into(), value.into()])
+        .collect()
     }
   }
 }
@@ -1422,7 +1440,7 @@ pub enum CoreError {
   InvalidInstallationResponse(String),
   #[error("could not read the ctl-agent transport marker from SSH: {0}")]
   ReadSshPreface(#[source] io::Error),
-  #[error("SSH connection failed before ctl-agent was ready: {0}")]
+  #[error("{}", SshStartupDiagnostic::from_stderr(.0))]
   SshStartup(String),
   #[error("remote ctl-agent transport was not ready: {0}")]
   InvalidSshPreface(String),
@@ -1757,6 +1775,58 @@ mod tests {
       ]
       .map(OsString::from)
     );
+  }
+
+  #[test]
+  #[cfg(windows)]
+  fn desktop_askpass_preserves_host_policy_and_disables_login_prompts() {
+    let interaction = SshInteraction::Askpass {
+      program: "ctmux-app.exe".into(),
+      socket: "test-pipe".into(),
+      token: "test-token".into(),
+    };
+    let mut command = Command::new("ssh");
+    let args = configure_ssh_interaction(&mut command, &interaction);
+    assert!(!interaction.needs_terminal());
+    assert_eq!(
+      args,
+      [
+        "-o",
+        "BatchMode=no",
+        "-o",
+        "PasswordAuthentication=no",
+        "-o",
+        "KbdInteractiveAuthentication=no",
+        "-o",
+        "NumberOfPasswordPrompts=0"
+      ]
+      .map(OsString::from)
+    );
+    let environment = command
+      .as_std()
+      .get_envs()
+      .collect::<std::collections::HashMap<_, _>>();
+    for (name, value) in [
+      ("SSH_ASKPASS", "ctmux-app.exe"),
+      ("SSH_ASKPASS_REQUIRE", "force"),
+      ("CTL_SSH_ASKPASS", "1"),
+      ("CTL_SSH_ASKPASS_SOCKET", "test-pipe"),
+      ("CTL_SSH_ASKPASS_TOKEN", "test-token"),
+    ] {
+      assert_eq!(
+        environment[std::ffi::OsStr::new(name)],
+        Some(std::ffi::OsStr::new(value))
+      );
+    }
+    let mut batch = Command::new("ssh");
+    assert_eq!(
+      configure_ssh_interaction(&mut batch, &SshInteraction::Batch),
+      ["-o", "BatchMode=yes"].map(OsString::from)
+    );
+    assert!(batch.as_std().get_envs().eq([(
+      std::ffi::OsStr::new("SSH_ASKPASS_REQUIRE"),
+      Some(std::ffi::OsStr::new("never"))
+    )]));
   }
 
   #[test]

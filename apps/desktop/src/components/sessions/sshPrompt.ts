@@ -2,6 +2,13 @@ import { translate, type Locale } from "../../features/i18n/messages";
 import type { SshPrompt } from "../../lib/types";
 import type { QuickInputMode } from "../commands/QuickInput";
 
+export function promptWarning(prompt: SshPrompt, locale: Locale): string | null {
+  if (prompt.warning) return prompt.warning;
+  // Windows only offers confirmation for OpenSSH's first-use host question.
+  return prompt.kind === "confirm" && /^Win/i.test(navigator.platform)
+    ? translate(locale, "ssh_prompt.compare_fingerprint") : null;
+}
+
 export function promptTitle(prompt: SshPrompt, locale: Locale = "en"): string {
   switch (prompt.kind) {
     case "confirm":

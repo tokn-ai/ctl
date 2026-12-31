@@ -274,6 +274,60 @@ counts measure newline-delimited CLI output, separate from the frame sizes
 above. In ctmux, `state` queries and `events` watchers create no viewer
 presence. A watcher can opt into layout revisions and attachment counts.
 
+## Pane capture in ctmux 1.5.33
+
+An event subscriber can read the prompt for one terminal when it requests
+input. [`capture_pane`](ctmux-protocol.md#pane-capture-in-1533) returns a
+single JSON reply. The daemon reads the rendered rows directly, without
+sending an attachment checkpoint, a history page or a stream of PTY bytes.
+
+We filled an 80 × 24 terminal with 1,000 numbered lines. Each was 60 ASCII
+digits followed by CRLF at the PTY. The final newline left the bottom row
+blank. We requested the same 36-byte terminal ID at output offset 62,000
+with soft-wrap joining off. Request and reply sizes include the four-byte
+frame lengths. Text size counts UTF-8 bytes after JSON decoding.
+
+| Selection | Rows returned | Text | Request | Reply |
+| --- | ---: | ---: | ---: | ---: |
+| Active screen | 23 | 1,402 B | 76 B | 1,776 B |
+| `--lines 1` | 1 | 60 B | 86 B | 410 B |
+| `--lines 10` | 10 | 609 B | 87 B | 969 B |
+| `--lines 100` | 100 | 6,099 B | 88 B | 6,550 B |
+| `--lines 1000` | 1,000 | 60,999 B | 89 B | 62,352 B |
+
+For ten rows the reply adds 360 bytes, including IDs, geometry, sequence,
+flags, framing and nine extra bytes for JSON-escaped line breaks. Each new
+connection also exchanged a 326-byte handshake and 726-byte acceptance
+with the full build 33 offer and client name `ctmux`. For an agent watching
+for a prompt, keeping an event subscription open and capturing on demand
+avoids repeating that exchange on every poll.
+
+## Pane input in ctmux 1.5.34
+
+[`ctl pane send`](ctmux-protocol.md#pane-input-in-1534) makes one request
+on a fresh connection. The daemon writes to the PTY and returns the
+terminal ID and byte count. There is no attachment, checkpoint or history
+transfer. The table uses a 36-byte terminal ID. Frame sizes include the
+four-byte length prefix and exclude connection setup.
+
+| Input | PTY bytes | Request | Receipt |
+| --- | ---: | ---: | ---: |
+| `--key Ctrl+C` | 1 | 93 B | 107 B |
+| `'cargo test' --enter` | 11 | 99 B | 108 B |
+| `'cargo test' --enter --if-idle` | 11 | 114 B | 108 B |
+| 1 KiB of ASCII via `--stdin` | 1,024 | 1,111 B | 110 B |
+| 64 KiB of UTF-8 via `--stdin` | 65,536 | 65,623 B | 111 B |
+
+Unescaped text adds 87 bytes of request framing and metadata. JSON
+represents carriage return as `\r` and Ctrl+C as `\u0003`. The 64 KiB
+limit applies to decoded bytes. In the worst case, 65,536 NUL bytes fill
+a 393,303-byte request.
+
+Each invocation also exchanged a 333-byte handshake and a 735-byte
+acceptance. The full `cargo test` write therefore used 1,275 bytes.
+Send text and Enter together to save a second connection. Use a regular
+attachment for interactive typing.
+
 ## Measurement scope
 
 The baseline was measured on Linux on 29 December 2026 with Rex Server 1.0.1 (API revision
@@ -282,11 +336,15 @@ The baseline was measured on Linux on 29 December 2026 with Rex Server 1.0.1 (AP
 from `d9717924` (contract `1.5.29`, build 29) using Rust 1.97 nightly
 and the repository's locked dependency versions. The history and event follow-ups used
 development builds of `ctmuxd` (contracts `1.5.30`, build 30 and `1.5.31`,
-build 31) with Rust 1.99.0. All runs used isolated local Unix sockets. A Python process wrote
-identical bytes to each raw PTY. The probes counted application frames
-including [WebSocket framing](https://www.rfc-editor.org/rfc/rfc6455#section-5.2)
+build 31) with Rust 1.99.0. The pane capture measurement used `ctmuxd`
+contract `1.5.33` (build 33) and `/bin/sh` printing `%060d\n` for 1 through
+1,000. The input measurements used `ctl` and `ctmuxd` with contract
+`1.5.34` (build 34), daemon frame counters and a raw Python PTY reader
+checking delivered bytes. All runs used isolated local Unix sockets. For paired comparisons,
+a Python process wrote identical bytes to each raw PTY. The probes counted
+application frames including [WebSocket framing](https://www.rfc-editor.org/rfc/rfc6455#section-5.2)
 and client masking or the ctmux length prefix. Byte counts vary with
 sequence numbers, timestamps, process metadata, batching and terminal
-contents. Connection setup, idle traffic, SSH, TLS, TCP and desktop
-rendering are outside the measurements. These results do not measure CPU,
-memory use or latency.
+contents. Connection setup is counted only where explicitly stated. The
+measurements exclude idle traffic, SSH, TLS, TCP and desktop rendering.
+These results do not measure CPU, memory use or latency.

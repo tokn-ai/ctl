@@ -256,6 +256,18 @@ active only when both listeners are ready. Replies reuse
 including `last_used_at_ms`. Listing rules never starts WSL. Both peers
 require the negotiated contract before using either operation.
 
+### Local Tailscale device discovery
+
+With `ctld 1.5.23`, `list_tailscale_peers` takes no arguments. The daemon reads
+only its connected local Tailscale leases. Each `tailscale_peers` response
+contains a `connection_id` and up to 16 `peers` with `node_id`, `name`,
+`dns_name`, `addresses`, `online` and `os`. A connected profile with zero
+visible peers sends an empty batch. A final `tailscale_peers_complete` frame
+ends the response. Its `incomplete` flag indicates that a probe failed, a
+peer was invalid or the 8,192-peer limit was reached with peers remaining.
+Clients discard unfinished responses. Ordinary VPN status, heartbeat and
+remote VPN operations remain unchanged. Discovery never acquires a lease.
+
 ### Remote VPN requests
 
 `ctl-agent vpn` is a separate, narrow SSH command. It emits the stable `ctl-vpn\n`

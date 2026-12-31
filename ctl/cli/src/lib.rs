@@ -10,6 +10,7 @@ mod port;
 mod remote;
 mod setup;
 mod skill;
+mod terminal;
 mod vpn;
 mod who;
 
@@ -176,6 +177,12 @@ enum Command {
     #[command(subcommand)]
     command: TaskdCommand,
   },
+  /// Inspect, arrange and send input to persistent terminal panes.
+  #[command(subcommand)]
+  Pane(terminal::Pane),
+  /// Create, attach to and manage persistent terminal sessions.
+  #[command(subcommand)]
+  Session(terminal::Session),
   /// Run the canonical ctmux command surface through the selected target.
   Ctmux {
     #[command(subcommand)]
@@ -553,6 +560,108 @@ mod tests {
       Command::Ctmux {
         command: CtmuxCommand::Attach { session, .. }
       } if session.as_deref() == Some("development")
+    ));
+  }
+
+  #[test]
+  fn pane_commands_share_the_selected_target_and_existing_ctmux_actions() {
+    let args = Arguments::try_parse_from([
+      "ctl", "-H", "build", "pane", "move", "tests", "--right", "logs", "--method", "direct",
+    ])
+    .unwrap();
+    assert_eq!(args.host.as_deref(), Some("build"));
+    assert_eq!(args.method.as_deref(), Some("direct"));
+    assert!(matches!(
+      args.command,
+      Command::Pane(terminal::Pane::Move(_))
+    ));
+
+    let args = Arguments::try_parse_from([
+      "ctl",
+      "--destination",
+      "alice@build",
+      "pane",
+      "send",
+      "id",
+      "private text",
+      "--enter",
+    ])
+    .unwrap();
+    assert_eq!(args.destination.as_deref(), Some("alice@build"));
+    assert!(!format!("{args:?}").contains("private text"));
+    let Command::Pane(send) = args.command else {
+      panic!("expected pane command")
+    };
+    assert!(matches!(
+      CtmuxCommand::from(send),
+      CtmuxCommand::SendPane(_)
+    ));
+    assert!(
+      Arguments::try_parse_from(["ctl", "pane", "move", "a", "--left", "b", "--right", "c"])
+        .is_err()
+    );
+    assert!(Arguments::try_parse_from(["ctl", "pane", "send", "a", "--stdin", "b"]).is_err());
+    assert!(
+      Arguments::try_parse_from(["ctl", "pane", "split", "a", "--shell", "cmd", "--", "echo"])
+        .is_err()
+    );
+  }
+
+  #[test]
+  fn session_create_is_detached_and_attach_respects_explicit_controls() {
+    let args = Arguments::try_parse_from([
+      "ctl", "session", "create", "test", "--cwd", "/work", "-H", "dev", "--", "cargo", "test",
+      "-q",
+    ])
+    .unwrap();
+    assert_eq!(args.host.as_deref(), Some("dev"));
+    let Command::Session(create) = args.command else {
+      panic!("expected session command")
+    };
+    assert!(matches!(CtmuxCommand::from(create), CtmuxCommand::New {
+      detached: true, attach_if_exists: false, name: Some(name), command, cwd: Some(cwd), ..
+    } if name == "test" && cwd == "/work" && command == ["cargo", "test", "-q"]));
+
+    let args = Arguments::try_parse_from([
+      "ctl",
+      "session",
+      "attach",
+      "test",
+      "--read-only",
+      "--resize",
+    ])
+    .unwrap();
+    let Command::Session(attach) = args.command else {
+      panic!("expected session command")
+    };
+    assert!(matches!(CtmuxCommand::from(attach), CtmuxCommand::Attach {
+      session: Some(name), read_only: true, resize: true, ..
+    } if name == "test"));
+    assert!(Arguments::try_parse_from(["ctl", "session", "terminate"]).is_err());
+  }
+
+  #[test]
+  fn ctmux_capture_preserves_the_selected_host() {
+    let arguments = Arguments::try_parse_from([
+      "ctl",
+      "-H",
+      "build",
+      "ctmux",
+      "capture-pane",
+      "-t",
+      "terminal-id",
+      "-n",
+      "20",
+      "-J",
+      "--json",
+    ])
+    .unwrap();
+    assert_eq!(arguments.host.as_deref(), Some("build"));
+    assert!(matches!(
+      arguments.command,
+      Command::Ctmux {
+        command: CtmuxCommand::CapturePane(_)
+      }
     ));
   }
 

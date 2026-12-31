@@ -145,7 +145,8 @@ fn run_main() {
       result.as_ref().err().map(|_| "proxy_connection_failed"),
       None,
     );
-    if result.is_err() {
+    if let Err(error) = result {
+      eprintln!("ctld: SSH proxy: {}", ctld::proxy_route::diagnostic(&error));
       std::process::exit(1);
     }
     return;

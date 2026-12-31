@@ -58,6 +58,25 @@ it("shows only Windows SSH routes on a Windows desktop and never substitutes the
   expect(screen.getByRole("checkbox", { name: "Builder" })).toHaveProperty("checked", true);
 });
 
+it("confirms a new Windows host key against the active component update", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  const windows: SshConnectionTarget = { kind: "ssh", destination: "win", remote_platform: "windows" };
+  vi.mocked(updateComponents).mockImplementationOnce((_request, onPrompt, onProgress) => {
+    onProgress({ host_index: 0, state: "updating", progress: null });
+    onPrompt({ prompt_id: "key", kind: "confirm", message: "ED25519 key fingerprint is SHA256:example." });
+    return new Promise(() => undefined);
+  });
+  render(<UpdateComponentsDialog targets={[windows]} context={{ targets: [windows] }} on_close={vi.fn()} />);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Update" }));
+  expect(await screen.findByText(/SHA256:example/)).toBeTruthy();
+  expect(screen.getByText(/Only trust this host/)).toBeTruthy();
+  expect(respondSshPrompt).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Trust and connect" }));
+  const attempt = vi.mocked(updateComponents).mock.calls[0][0].attempt_id;
+  expect(respondSshPrompt).toHaveBeenCalledExactlyOnceWith(`${attempt}:0`, "key", "yes");
+});
+
 it("keeps per-host failures and retries only failed hosts", async () => {
   vi.mocked(updateComponents).mockResolvedValueOnce([complete(0), { host_index: 1, state: "failed", error: "SSH authentication failed.", result: null }]).mockResolvedValueOnce([complete(0)]);
   const updated = vi.fn();

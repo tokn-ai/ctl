@@ -3,9 +3,9 @@ use ctl_core::protocol::ProtocolVersion;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use ctl_ipc::{ClientMessage, PromptKind, ServerMessage, SshTarget};
+use ctl_ipc::{ClientMessage, ServerMessage, SshTarget};
 
-use super::{PromptContext, SshPromptKind, request_response};
+use super::{PromptContext, request_response};
 use crate::dto::{ConnectionTargetDto, SshConnectionStatusDto};
 use crate::error::{CommandErrorDto, CommandResult};
 
@@ -25,7 +25,7 @@ pub(crate) async fn ensure_target_master(
       target,
       InteractionPolicy::Interactive,
       |kind, message, warning| async move {
-        Ok(request_response(Some(context), prompt_kind(kind), message, warning).await)
+        Ok(request_response(Some(context), kind, message, warning).await)
       },
     )
     .await
@@ -316,15 +316,6 @@ where
 
 pub(super) fn broker_target(target: &ConnectionTargetDto) -> CommandResult<SshTarget> {
   target.to_ssh_target().map_err(Into::into)
-}
-
-fn prompt_kind(kind: PromptKind) -> SshPromptKind {
-  match kind {
-    PromptKind::Confirm => SshPromptKind::Confirm,
-    PromptKind::Secret => SshPromptKind::Secret,
-    PromptKind::CredentialSave => SshPromptKind::CredentialSave,
-    PromptKind::CredentialSaveError => SshPromptKind::CredentialSaveError,
-  }
 }
 
 fn authentication_required() -> CommandErrorDto {

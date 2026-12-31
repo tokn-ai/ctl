@@ -781,6 +781,7 @@ async fn handle_request(
       | ClientMessage::StartVpnConnection { .. }
       | ClientMessage::StopVpnById { .. }
       | ClientMessage::ForgetTailscaleIdentity { .. }
+      | ClientMessage::ListTailscalePeers
       | ClientMessage::StopVpn
       | ClientMessage::VpnStatus) => handle_vpn_request(stream, state, request, protocol).await,
       ClientMessage::Askpass {
@@ -849,6 +850,11 @@ fn validate_request_contract(
   request: &ClientMessage,
   protocol: ProtocolVersion,
 ) -> Result<(), RequestError> {
+  if matches!(request, ClientMessage::ListTailscalePeers) && protocol < ctl_ipc::CONTRACT_V1_5_23 {
+    return Err(RequestError::InvalidRequest(
+      "Managed Tailscale discovery requires ctld 1.5.23",
+    ));
+  }
   if matches!(
     request,
     ClientMessage::ConfigureWslPortForward { .. } | ClientMessage::ListWslPortForwards
@@ -953,6 +959,7 @@ async fn handle_vpn_request(
     .ok_or_else(|| RequestError::VpnFailed("VPN service is unavailable".into()))?;
   let allow_openvpn = ctl_ipc::openvpn_supported(protocol);
   let (status, mut snapshot) = match request {
+    ClientMessage::ListTailscalePeers => return tailscale::write_peers(service, stream).await,
     ClientMessage::VpnStatus => (None, service.list().await.map_err(RequestError::VpnFailed)?),
     request => {
       let (status, snapshot) = match request {
@@ -1021,6 +1028,7 @@ fn normalize_request_target(request: &mut ClientMessage) {
     | ClientMessage::PromptResponse { .. }
     | ClientMessage::Askpass { .. }
     | ClientMessage::VpnStatus
+    | ClientMessage::ListTailscalePeers
     | ClientMessage::StartVpn { .. }
     | ClientMessage::StartVpnConnection { .. }
     | ClientMessage::StopVpnById { .. }
@@ -3306,6 +3314,16 @@ mod tests {
         };
         assert_eq!(result.is_ok(), selected >= required);
       }
+    }
+  }
+
+  #[test]
+  fn peer_discovery_requires_its_selected_contract() {
+    for &protocol in ctl_ipc::SUPPORTED_PROTOCOL_VERSIONS {
+      assert_eq!(
+        validate_request_contract(&ClientMessage::ListTailscalePeers, protocol).is_ok(),
+        protocol >= ctl_ipc::CONTRACT_V1_5_23
+      );
     }
   }
 

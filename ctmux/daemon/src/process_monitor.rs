@@ -3,6 +3,9 @@
 //! cwd query can delay metadata but cannot stall PTY traffic or daemon shutdown.
 
 use crate::session::Terminal;
+#[cfg(windows)]
+use crate::session::wsl::Inspector;
+#[cfg(unix)]
 use ctmux_process_info::Inspector;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
@@ -72,9 +75,14 @@ impl Drop for ProcessMonitor {
 fn run(shared: &Shared) {
   loop {
     let watched = {
-      let mut registry = shared
+      let registry = shared
         .registry
         .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+      // A Windows manager with only native panes has nothing to sample.
+      let mut registry = shared
+        .wake
+        .wait_while(registry, |r| r.watched.is_empty() && !r.stopped)
         .unwrap_or_else(std::sync::PoisonError::into_inner);
       if registry.stopped {
         return;
@@ -88,6 +96,7 @@ fn run(shared: &Shared) {
       registry.watched.clone()
     };
     for watched in watched {
+      #[cfg(unix)]
       let Some(group) = watched.session.upgrade().and_then(|session| {
         session
           .process_observation_enabled()
@@ -95,7 +104,12 @@ fn run(shared: &Shared) {
       }) else {
         continue;
       };
+      #[cfg(unix)]
       let observation = watched.inspector.inspect(group).ok();
+      #[cfg(windows)]
+      let Ok(observation) = watched.inspector.inspect() else {
+        continue;
+      };
       if shared
         .registry
         .lock()
@@ -107,13 +121,17 @@ fn run(shared: &Shared) {
       if let Some(session) = watched.session.upgrade() {
         // Recheck the terminal group after the slow work. A changed foreground
         // group invalidates job identity without suppressing the shell's cwd.
+        #[cfg(unix)]
         let observation = observation.map(|mut observation| {
           if session.foreground_process_group() != group {
             observation.foreground = ctmux_process_info::Foreground::Unknown;
           }
           observation
         });
+        #[cfg(unix)]
         session.apply_process_observation(observation);
+        #[cfg(windows)]
+        session.apply_wsl_cwd(observation);
       }
     }
     let registry = shared

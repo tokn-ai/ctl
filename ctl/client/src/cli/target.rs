@@ -159,27 +159,28 @@ pub async fn ensure_vpn_with_interaction(
   if !target.is_local() {
     ssh_broker::check_route_support(&target.to_ssh_target()?).await?;
   }
-  for route in target.vpn_route()? {
+  let routes = target.vpn_route()?;
+  // Reject an unsupported later hop before starting a local VPN.
+  #[cfg(not(unix))]
+  if routes.iter().any(|route| route.owner.is_some()) {
+    return Err(Error::RemoteVpnUnsupported);
+  }
+  for route in routes {
     let remote_owner = route.owner.is_some();
+    #[cfg(unix)]
     let client = if let Some(owner) = route.owner {
-      #[cfg(unix)]
-      {
-        let control_path =
-          ssh_broker::ensure_master_with_interaction(owner.clone(), interactive).await?;
-        vpn_runtime::Client::Remote(
-          ctl_ipc::remote_vpn::Client::new(owner, route.expected_remote_id)
-            .with_control_path(control_path)
-            .with_terminal_interaction(interactive),
-        )
-      }
-      #[cfg(not(unix))]
-      {
-        let _ = owner;
-        return Err(Error::RemoteVpnUnsupported);
-      }
+      let control_path =
+        ssh_broker::ensure_master_with_interaction(owner.clone(), interactive).await?;
+      vpn_runtime::Client::Remote(
+        ctl_ipc::remote_vpn::Client::new(owner, route.expected_remote_id)
+          .with_control_path(control_path)
+          .with_terminal_interaction(interactive),
+      )
     } else {
       vpn_runtime::Client::Local(ctl_ipc::vpn::Client::default())
     };
+    #[cfg(not(unix))]
+    let client = vpn_runtime::Client::Local(ctl_ipc::vpn::Client::default());
     // A discovered proxy can disappear when another daemon releases it. Join
     // it before opening SSH. Older daemons only report their own connections.
     if !remote_owner

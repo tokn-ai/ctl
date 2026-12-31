@@ -1,7 +1,7 @@
 import { type DisplayText } from "../../features/i18n/messages";
 import { useLocale } from "../../features/i18n/LocaleContext";
 import { useEffect, useRef, useState } from "react";
-import { directoryDraftKey, type ShellFolderSources } from "../../features/sessions/shellFolders";
+import { directoryDraftKey, isLocalWslFolder, type ShellFolderSources } from "../../features/sessions/shellFolders";
 import { ShellDirectoryPicker, type DirectoryDraft } from "./ShellDirectoryPicker";
 import { QuickInput } from "../commands/QuickInput";
 import { ConnectHostFlow } from "./ConnectHostFlow";
@@ -77,7 +77,8 @@ export function NewShellFlow({
     }
     return initial;
   });
-  const [shell, setShell] = useState<WindowsShell>("cmd");
+  const [shell, setShell] = useState<WindowsShell>(() =>
+    initial_target && initial_directory && isLocalWslFolder(initial_target, initial_directory) ? "wsl" : "cmd");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<DisplayText | null>(null);
   const [connecting, setConnecting] = useState<ConnectionTarget | null>(null);
@@ -209,6 +210,7 @@ export function NewShellFlow({
     onShellChange={(value) => { setShell(value); setError(null); }}
     draft={drafts.get(draft_key)} error={error ? formatText(error) : null}
     onChange={(draft) => {
+      if (draft.from_folder && isLocalWslFolder(target, draft.value)) setShell("wsl");
       setDrafts((previous) => new Map(previous).set(draft_key, draft));
       setError(null);
     }}

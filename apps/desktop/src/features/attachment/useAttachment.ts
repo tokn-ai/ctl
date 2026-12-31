@@ -7,6 +7,7 @@ import {
   detachAttachment,
   openAttachment,
   releaseAttachmentLease,
+  respondAttachmentInput,
   requestAttachmentCheckpoint,
   resizeAttachment,
   resizeAttachmentPane,
@@ -22,7 +23,9 @@ import type {
   AttachmentEvent,
   AttachmentViewState,
   ConnectionPhase,
+  InputDecision,
   LeaseKind,
+  LeaseStatus,
   OpenAttachmentRequest,
   SessionSummary,
   ShellStateSummary,
@@ -62,6 +65,13 @@ import { useTerminalStatisticsStore } from "../statistics/TerminalStatisticsCont
 import { useAttachmentDelivery } from "./useAttachmentDelivery";
 
 const INITIAL_STATE = initialAttachmentState();
+
+function observedInputLease(lease: LeaseStatus): LeaseStatus {
+  const control = lease.input_control;
+  if (!control?.pending) return lease;
+  const pending = { ...control.pending, deadline_ms: performance.now() + control.pending.remaining_ms };
+  return { ...lease, input_control: { ...control, pending } };
+}
 
 function terminalSize(columns: number, rows: number): TerminalSize {
   return {
@@ -131,8 +141,8 @@ export interface AttachmentActions {
    * owns backend detachment, so this deliberately does not send DetachAttachment.
    */
   resetAfterDaemonRestart(): void;
-  handleInput(data: Uint8Array): void;
-  toggleInputLease(): Promise<void>;
+  handleInput(data: Uint8Array, terminal_reply?: boolean): void;
+  toggleInputLease(decision?: InputDecision): Promise<void>;
   toggleResizeWithWindow(initial_size?: TerminalSize): Promise<void>;
   requestResizeControl(acquire: boolean): Promise<void>;
 }
@@ -210,6 +220,7 @@ export function useAttachment(
   ));
   const pendingShellStateRef = useRef<ShellStateSummary | null>(null);
   const inputPumpRef = useRef<InputPump | null>(null);
+  const inputRevisionRef = useRef(0);
   const cancelInput = useCallback(() => {
     inputPumpRef.current?.clear();
     inputPumpRef.current = null;
@@ -446,13 +457,23 @@ export function useAttachment(
   // Each uninterrupted input lease owns a FIFO. A native send already in
   // flight cannot be recalled. Its completion must not affect a later lease,
   // even if the same attachment regains control before the send settles.
-  const setInputLease = useCallback((attachment_id: string, owned: boolean) => {
-    if (!owned) return cancelInput();
-    if (inputPumpRef.current) return;
+  const setInputLease = useCallback((attachment_id: string, lease: LeaseStatus) => {
+    if (!lease.owned_by_client) return cancelInput();
+    const revision = lease.input_control?.revision ?? 0;
+    if (inputPumpRef.current && inputRevisionRef.current === revision) return;
+    cancelInput();
+    inputRevisionRef.current = revision;
     const pump = new InputPump(
-      (data) => sendInput({ attachment_id, data_base64: encodeBase64(data) }),
+      (data, terminal_reply) => sendInput({
+        attachment_id,
+        data_base64: encodeBase64(data),
+        ...(revision ? { input_revision: revision } : {}),
+        ...(terminal_reply ? { terminal_reply } : {}),
+      }),
       (error) => {
-        if (inputPumpRef.current === pump) setFailure(error);
+        // The native actor can already know about a transfer whose lease
+        // event is still in transit to the window.
+        if (inputPumpRef.current === pump && errorCode(error) !== "input_lease_required") setFailure(error);
       },
     );
     inputPumpRef.current = pump;
@@ -767,16 +788,17 @@ export function useAttachment(
             const current = stateRef.current;
             let request = current.input_lease_request;
             if (request?.status === "pending" && !event.notification) {
-              request = request.acquire && event.status.held && !event.status.owned_by_client
+              request = request.acquire && event.status.held && !event.status.owned_by_client &&
+                !event.status.input_control?.pending?.by_client && !event.status.input_control?.outcome
                 ? { status: "denied" }
                 : undefined;
             } else if (request?.status === "denied" && (event.status.owned_by_client || !event.status.held)) {
               request = undefined;
             }
             // An unsolicited update cannot undo a release still in progress.
-            const lease = request?.status === "pending" && !request.acquire
-              ? { ...event.status, owned_by_client: false } : event.status;
-            setInputLease(event.attachment_id, lease.owned_by_client);
+            const lease = observedInputLease(request?.status === "pending" && !request.acquire
+              ? { ...event.status, owned_by_client: false } : event.status);
+            setInputLease(event.attachment_id, lease);
             setState({ ...current, input_lease: lease, input_lease_request: request,
               ...(lease.owned_by_client && current.message_kind === "input" ? { message: null, message_kind: null } : {}) });
             break;
@@ -1111,7 +1133,7 @@ export function useAttachment(
         requiredSessionIdRef.current = null;
         unclaimed_attachment_id = null;
         closeChannelRef.current = result.close;
-        setInputLease(result.attached.attachment_id, result.attached.input_lease.owned_by_client);
+        setInputLease(result.attached.attachment_id, result.attached.input_lease);
         layoutLeaseOwnedRef.current = result.attached.layout_lease.owned_by_client;
         const acquireAfterAttach = resizeControlDesired && !result.attached.layout_lease.held;
         const resizeActive = resizeWithWindow && (result.attached.layout_lease.owned_by_client || acquireAfterAttach);
@@ -1132,6 +1154,7 @@ export function useAttachment(
         setState((current) => transitionAttachment(current, {
           type: "attached", response: {
             ...result.attached,
+            input_lease: observedInputLease(result.attached.input_lease),
             session: mergeSessionObservation(current.session ?? undefined, { ...result.attached.session, terminal_size_known: true }),
           }, resize_with_window: resizeWithWindow, layout_request_pending: acquireAfterAttach,
           history_loading: resumeFrom === null || result.attached.history_gap,
@@ -1633,9 +1656,9 @@ export function useAttachment(
 
   useEffect(() => { publishLayoutOwnerChange(); }, [state.phase, state.error_code, state.attachment_id, state.session, state.layout_lease.held, state.layout_lease.owned_by_client, state.resize_with_window]);
 
-  const handleInput = useCallback((data: Uint8Array) => {
-    if (data.length && inputPumpRef.current) requestDelivery("stream");
-    const result = inputPumpRef.current?.push(data);
+  const handleInput = useCallback((data: Uint8Array, terminal_reply = false) => {
+    if (!terminal_reply && data.length && inputPumpRef.current) requestDelivery("stream");
+    const result = inputPumpRef.current?.push(data, terminal_reply);
     if (!result || result === "accepted") return;
     setState((current) => ({
       ...current,
@@ -1647,16 +1670,32 @@ export function useAttachment(
   // A delayed "Release input" must never turn into a request to take input
   // or run on a connection that replaced the one shown in the footer.
   const input_owner = state.input_lease.owned_by_client;
+  const input_control = state.input_lease.input_control;
   const input_attachment = state.attachment_id;
   const toggleInputLease = useCallback(
-    async () => {
+    async (decision?: InputDecision) => {
       const attachmentId = activeAttachmentRef.current;
       const generation = generationRef.current;
       const current = stateRef.current;
       if (!attachmentId || attachmentId !== input_attachment || current.phase !== "attached" ||
-        current.input_lease.owned_by_client !== input_owner || current.input_lease_request?.status === "pending") {
+        current.input_lease.owned_by_client !== input_owner || current.input_lease.input_control !== input_control ||
+        current.input_lease_request?.status === "pending") {
         return;
       }
+      const incoming = input_control?.pending;
+      if (incoming) {
+        const response = decision ?? (incoming.by_client ? "cancel" : "decline");
+        if (response === "cancel" ? !incoming.by_client : !input_owner) return;
+        try {
+          await respondAttachmentInput({ attachment_id: attachmentId, request_id: incoming.request_id, decision: response });
+        } catch (error) {
+          if (generation === generationRef.current && stateRef.current.input_lease.input_control === input_control) {
+            setFailure(error);
+          }
+        }
+        return;
+      }
+      if (decision || (input_control?.borrowed && !input_control.borrowed.lent_by_client && !input_owner)) return;
       const acquire = !input_owner;
       const request = { attachment_id: attachmentId, lease: "input" as const };
       const pending = { status: "pending", acquire } as const;
@@ -1680,7 +1719,7 @@ export function useAttachment(
         }
       }
     },
-    [cancelInput, input_attachment, input_owner, setFailure, setState],
+    [cancelInput, input_attachment, input_owner, input_control, setFailure, setState],
   );
 
   const toggleResizeWithWindow = useCallback(async (initial_size?: TerminalSize) => {

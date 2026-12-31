@@ -66,8 +66,11 @@ frame_types! {
     ResumeAttachment { .. } => "resume_attachment",
     KillSession { .. } => "kill_session",
     Input { .. } => "input",
+    InputForLease { .. } => "input_for_lease",
     Resize { .. } => "resize",
     AcquireLease { .. } => "acquire_lease",
+    RequestInput { .. } => "request_input",
+    RespondInput { .. } => "respond_input",
     ReleaseLease { .. } => "release_lease",
     Heartbeat { .. } => "heartbeat",
     PresentationApplied { .. } => "presentation_applied",
@@ -79,6 +82,8 @@ frame_types! {
     Detach => "detach",
     SetDeliveryMode { .. } => "set_delivery_mode",
     SubscribeEvents { .. } => "subscribe_events",
+    CapturePane { .. } => "capture_pane",
+    SendPane { .. } => "send_pane",
   }
 }
 
@@ -113,5 +118,7 @@ frame_types! {
     ScreenDelta { .. } => "screen_delta",
     PaneEdited { .. } => "pane_edited",
     Event { .. } => "event",
+    PaneCaptured { .. } => "pane_captured",
+    PaneSent { .. } => "pane_sent",
   }
 }

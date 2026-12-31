@@ -267,6 +267,8 @@ impl From<LeaseKind> for LeaseKindDto {
 pub struct LeaseStatusDto {
   pub held: bool,
   pub owned_by_client: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub input_control: Option<Box<ctmux_proto::InputControl>>,
 }
 
 impl From<LeaseStatus> for LeaseStatusDto {
@@ -274,6 +276,7 @@ impl From<LeaseStatus> for LeaseStatusDto {
     Self {
       held: value.held,
       owned_by_client: value.owned_by_client,
+      input_control: value.input_control,
     }
   }
 }
@@ -484,6 +487,17 @@ pub enum ActivityRegion {
 pub struct SendInputRequestDto {
   pub attachment_id: String,
   pub data_base64: String,
+  #[serde(default)]
+  pub input_revision: u64,
+  #[serde(default)]
+  pub terminal_reply: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RespondAttachmentInputRequestDto {
+  pub attachment_id: String,
+  pub request_id: u64,
+  pub decision: ctmux_proto::InputDecision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1443,6 +1457,7 @@ mod pane_resize_tests {
         LeaseStatus {
           held: true,
           owned_by_client: false,
+          input_control: None,
         },
         notification,
       ))

@@ -12,6 +12,7 @@ fn prompt_context() -> (PromptContext, mpsc::UnboundedReceiver<serde_json::Value
   (
     PromptContext {
       attempt: Arc::new(Attempt {
+        #[cfg(unix)]
         target: ctl_ipc::SshTarget {
           destination: "test".into(),
           ssh_config_alias: None,
@@ -110,6 +111,7 @@ async fn credential_save_choices_use_the_prompt_channel_without_sending_a_secret
   assert_eq!(task.await.unwrap().unwrap().as_str(), "never");
 }
 
+#[cfg(unix)]
 #[test]
 fn restart_support_is_opt_in_for_older_agents() {
   let mut identity: ctl_proto::RemoteIdentity = serde_json::from_value(serde_json::json!({

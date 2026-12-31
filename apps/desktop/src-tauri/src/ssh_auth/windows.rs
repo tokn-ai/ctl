@@ -1,26 +1,11 @@
-//! Keep non-Unix builds usable with preconfigured, noninteractive OpenSSH.
-#[path = "unsupported_broker.rs"]
-mod broker;
-#[path = "commands.rs"]
-pub mod commands;
-#[path = "connection.rs"]
-mod connection;
-#[path = "forwarding.rs"]
-mod forwarding;
-#[path = "install_identity.rs"]
-pub(crate) mod install_identity;
-#[path = "verification.rs"]
-mod verification;
+//! Direct OpenSSH on Windows. Only an explicit connection may ask for host trust.
 
+use super::{SshPromptDto, broker, connection, host_trust, verification};
 use crate::dto::ConnectionTargetDto;
 use crate::error::{CommandErrorDto, CommandResult};
 use ctl_client::{ConnectionTarget, RemotePlatform, SshInteraction, Transport};
-use serde::Serialize;
 use std::future::{Ready, ready};
 use tauri::ipc::Channel;
-
-#[derive(Clone, Serialize)]
-pub struct SshPromptDto {}
 
 pub(crate) fn existing_master(
   _target: &ConnectionTargetDto,
@@ -32,14 +17,13 @@ pub(crate) fn existing_master(
 }
 
 pub async fn connect(target: &ConnectionTargetDto) -> CommandResult<Transport> {
-  connection::remote_service(connect_identified(target))
+  check_master_selection(target)?;
+  connection::remote_service(connect_identified(target, &SshInteraction::Batch))
     .await
     .map(|(stream, _)| stream)
 }
 
-async fn connect_identified(
-  target: &ConnectionTargetDto,
-) -> CommandResult<(Transport, ctl_proto::RemoteIdentity)> {
+pub(super) fn check_master_selection(target: &ConnectionTargetDto) -> CommandResult<()> {
   if target.remote_platform() != RemotePlatform::Windows
     && matches!(
       target,
@@ -54,6 +38,13 @@ async fn connect_identified(
       "SSH master selection currently requires macOS or Linux.",
     ));
   }
+  Ok(())
+}
+
+async fn connect_identified(
+  target: &ConnectionTargetDto,
+  interaction: &SshInteraction,
+) -> CommandResult<(Transport, ctl_proto::RemoteIdentity)> {
   let ConnectionTarget::Ssh {
     destination,
     options,
@@ -64,15 +55,15 @@ async fn connect_identified(
       "Select a remote SSH host.",
     ));
   };
-  connection::open_terminal(target, &destination, &options, &SshInteraction::Batch).await
+  connection::open_terminal(target, &destination, &options, interaction).await
 }
 
 pub async fn probe(
-  _app: tauri::AppHandle,
-  _window: String,
-  _attempt_id: String,
+  app: tauri::AppHandle,
+  window: String,
+  attempt_id: String,
   target: ConnectionTargetDto,
-  _channel: Channel<SshPromptDto>,
+  channel: Channel<SshPromptDto>,
   restart_check: bool,
   components_only: bool,
 ) -> CommandResult<ctl_proto::RemoteIdentity> {
@@ -86,16 +77,26 @@ pub async fn probe(
   if restart_check {
     connection::require_unix_target(&target, "Remote ctmux restart")?;
   }
-  probe_terminal(&target).await
+  check_master_selection(&target)?;
+  let target = &target;
+  host_trust::run(
+    window,
+    attempt_id,
+    channel,
+    host_trust::Operation::Connect,
+    crate::vpn::ensure_for_host(&app, target),
+    |interaction, _| async move { probe_terminal(target, &interaction).await },
+  )
+  .await
 }
 
-async fn probe_terminal(target: &ConnectionTargetDto) -> CommandResult<ctl_proto::RemoteIdentity> {
-  connection::remote_service(async {
-    let (stream, identity) = connect_identified(target).await?;
-    verification::verify(stream, target.label()).await?;
-    Ok(identity)
-  })
-  .await
+async fn probe_terminal(
+  target: &ConnectionTargetDto,
+  interaction: &SshInteraction,
+) -> CommandResult<ctl_proto::RemoteIdentity> {
+  let (stream, identity) = connect_identified(target, interaction).await?;
+  verification::verify(stream, target.label()).await?;
+  Ok(identity)
 }
 
 pub fn install_agent(
@@ -125,20 +126,6 @@ pub fn restart_ctmux(
   )))
 }
 
-pub fn respond(
-  _window: &str,
-  _attempt_id: &str,
-  _prompt_id: &str,
-  _response: Option<String>,
-) -> CommandResult<()> {
-  Err(CommandErrorDto::new(
-    "ssh_prompt_unsupported",
-    "Interactive SSH prompts currently require macOS or Linux.",
-  ))
-}
-
-pub fn cancel(_window: &str, _attempt_id: &str) {}
-pub fn cancel_window(_window: &str) {}
 pub fn forget(_target: &ConnectionTargetDto) -> Ready<CommandResult<()>> {
   ready(Ok(()))
 }
@@ -151,7 +138,76 @@ pub fn disconnect(_targets: &[ConnectionTargetDto]) -> std::future::Ready<Comman
 mod tests {
   use super::*;
 
-  #[cfg(windows)]
+  #[tokio::test]
+  #[ignore = "requires the disposable OpenSSH aliases and desktop executable"]
+  async fn openssh_prompts_only_for_new_host_keys() {
+    let host = std::env::var("CTL_TEST_SSH_HOST").unwrap();
+    let app = std::env::var_os("CTL_TEST_ASKPASS_APP").unwrap();
+    let fingerprint = std::env::var("CTL_TEST_SSH_FINGERPRINT").unwrap();
+    // These fixture hosts disable user authentication. Once the key is trusted,
+    // reaching the separate authentication failure proves verification succeeded.
+    for (suffix, answer, expected) in [
+      ("strict", None, "ssh_host_key_failed"),
+      ("changed", None, "ssh_host_key_failed"),
+      ("new", Some("no"), "ssh_cancelled"),
+      ("new", Some("yes"), "ssh_authentication_failed"),
+      ("new", None, "ssh_authentication_failed"),
+    ] {
+      let target = serde_json::from_value(serde_json::json!({
+        "kind": "ssh",
+        "destination": format!("{host}-{suffix}"),
+      }))
+      .unwrap();
+      let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+      let channel = Channel::new(move |body| {
+        tx.send(body.deserialize::<serde_json::Value>().unwrap())
+          .unwrap();
+        Ok(())
+      });
+      let attempt = uuid::Uuid::new_v4().to_string();
+      let probe = host_trust::run(
+        "fixture".into(),
+        attempt.clone(),
+        channel,
+        host_trust::Operation::Connect,
+        ready(Ok(())),
+        |mut interaction, _| {
+          // The test harness is not the desktop executable.
+          let SshInteraction::Askpass { program, .. } = &mut interaction else {
+            panic!()
+          };
+          *program = app.clone().into();
+          async move { probe_terminal(&target, &interaction).await }
+        },
+      );
+      let respond = async {
+        let Some(prompt) = rx.recv().await else {
+          return;
+        };
+        let answer = answer.expect("unexpected host question");
+        assert_eq!(prompt["kind"], "confirm");
+        assert_eq!(
+          ctl_client::caller_auth::host_key_fingerprint(prompt["message"].as_str().unwrap()),
+          Some(fingerprint.as_str()),
+        );
+        crate::ssh_auth::respond(
+          "fixture",
+          &attempt,
+          prompt["prompt_id"].as_str().unwrap(),
+          Some(answer.into()),
+        )
+        .unwrap();
+      };
+      let (result, ()) = tokio::join!(probe, respond);
+      let error = result.unwrap_err();
+      assert_eq!(error.code, expected, "{suffix}: {error:?}");
+      assert!(
+        rx.try_recv().is_err(),
+        "unexpected host question for {suffix}"
+      );
+    }
+  }
+
   #[tokio::test]
   #[ignore = "requires the ephemeral Windows OpenSSH CI fixture and verified bundle"]
   async fn openssh_setup_installs_and_reconnects_windows_target() {
@@ -169,7 +225,9 @@ mod tests {
     }))
     .unwrap();
 
-    let missing = probe_terminal(&target).await.unwrap_err();
+    let missing = probe_terminal(&target, &SshInteraction::Batch)
+      .await
+      .unwrap_err();
     assert_eq!(
       missing.code, "windows_remote_agent_setup_required",
       "{missing:?}"
@@ -187,6 +245,8 @@ mod tests {
       },
       &[],
       |_| Ok(()),
+      &SshInteraction::Batch,
+      || false,
     )
     .await
     .unwrap();
@@ -196,7 +256,9 @@ mod tests {
     );
     assert!(result.services_preserved);
 
-    let identity = probe_terminal(&target).await.unwrap();
+    let identity = probe_terminal(&target, &SshInteraction::Batch)
+      .await
+      .unwrap();
     let bundle = identity
       .bundle
       .expect("the installed agent must report its bundle");
@@ -212,7 +274,7 @@ mod tests {
       "use_ssh_config_master": false,
     }))
     .unwrap();
-    let Err(error) = connect_identified(&target).await else {
+    let Err(error) = connect_identified(&target, &SshInteraction::Batch).await else {
       panic!("invalid destination opened a connection")
     };
     assert_eq!(error.code, "invalid_ssh_destination");
@@ -226,7 +288,7 @@ mod tests {
       "use_ssh_config_master": true,
     }))
     .unwrap();
-    let Err(error) = connect_identified(&target).await else {
+    let Err(error) = connect(&target).await else {
       panic!("unsupported master selection opened a connection")
     };
     assert_eq!(error.code, "ssh_master_selection_unsupported");

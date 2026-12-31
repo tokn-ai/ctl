@@ -100,20 +100,24 @@ async function bootstrapFiles(home: string): Promise<string[]> {
 }
 
 async function verifyDesktopSetup(destination: string, bundle: string, bundle_id: string): Promise<void> {
-  const test = "ssh_auth::tests::openssh_setup_installs_and_reconnects_windows_target";
+  const prefix = "ssh_auth::windows::tests::openssh_";
+  await execute("cargo", ["build", "--locked", "-p", "ctmux-app", "--bin", "ctmux-app"], { timeout: 600_000 });
   const { stdout } = await execute("cargo", [
-    "test", "--locked", "-p", "ctmux-app", "--lib", test, "--", "--ignored", "--exact", "--color", "never",
+    "test", "--locked", "-p", "ctmux-app", "--lib", prefix, "--", "--ignored", "--test-threads=1", "--color", "never",
   ], {
     env: {
       ...process.env,
       CTL_TEST_SSH_HOST: destination,
+      CTL_TEST_ASKPASS_APP: resolve("target/debug/ctmux-app.exe"),
       CTL_TEST_WINDOWS_DESKTOP_BUNDLE: bundle,
       CTL_TEST_WINDOWS_DESKTOP_BUNDLE_ID: bundle_id,
     },
     timeout: 600_000,
   });
-  assert.ok(stdout.split(/\r?\n/).includes(`test ${test} ... ok`), stdout);
-  console.log("Windows desktop installed the component bundle over OpenSSH and reconnected.");
+  for (const test of ["prompts_only_for_new_host_keys", "setup_installs_and_reconnects_windows_target"]) {
+    assert.ok(stdout.split(/\r?\n/).includes(`test ${prefix}${test} ... ok`), stdout);
+  }
+  console.log("Windows desktop verified SSH host trust, installed the component bundle and reconnected.");
 }
 
 async function main(): Promise<void> {

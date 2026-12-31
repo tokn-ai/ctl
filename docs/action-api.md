@@ -66,6 +66,9 @@ command registry/parser; related UI flows may still use the operation.
 | `layout.get` | `ctmux view`; archive capture before `ctmux kill` | View inspection | Session selection and refresh | ctmuxd |
 | `layout.update` | No direct command | Layout replacement with expected revision | No direct command | ctmuxd |
 | `layout.merge` | `ctmux merge` | Session merge | No direct command | ctmuxd |
+| `terminal.list` | `ctl pane list`, `ctmux list-panes` | No direct command | `list-panes` | ctmuxd event snapshot for the CLI |
+| `terminal.send` | `ctl pane send`, [`ctmux send-pane`](../ctmux/cli/README.md#send-pane-input) | No direct command | No direct command | ctmuxd |
+| `terminal.capture` | `ctl pane capture`, [`ctmux capture-pane`](../ctmux/cli/README.md#capture-pane-text) | No direct command | No direct command | ctmuxd |
 | `terminal.split` | `ctmux split` | Terminal controls | `split-window` | ctmuxd |
 | `terminal.promote` | `ctmux promote` | Terminal promotion | No direct command | ctmuxd |
 | `terminal.move/float/detach/dock` | `ctmux move-pane/float-pane/detach-pane/dock-pane` | **Arrange pane…** | `move-pane`, `float-pane`, `detach-pane`, `dock-pane` | ctmuxd |
@@ -77,6 +80,7 @@ command registry/parser; related UI flows may still use the operation.
 | `attachment.detach` | Interactive detach | `session.disconnect` | `detach-client` | ctmuxd + client cleanup |
 | `attachment.reconnect` | Interactive recovery | `terminal.reconnect` | No direct command | Client transport + ctmuxd |
 | `attachment.lease.request/release` | Attachment options request leases | `terminal.toggle_input`; `terminal.toggle_resize_control` | `take-input/release-input`; `take-resize/release-resize` | ctmuxd |
+| `attachment.input` | Agent API chooses `acquire_input` or `borrow_input` | Take, keep, allow, cancel or reclaim input | `acquire-input`, `allow-input`, `decline-input`, `cancel-input` | ctmuxd |
 | `task.create/list/show/start/stop/restart/remove` | `task …` | Task views/flows; supported subset | No direct command | ctl-taskd |
 | `task.register/update` | No direct command | Run/recreate or apply a saved definition | No direct command | ctl-taskd |
 | `task.logs/attach` | `task logs/attach` | Task views/flows | No direct command | ctl-taskd + stream adapter |
@@ -107,7 +111,7 @@ the proposal status.
 | `host status/connect/disconnect`; desktop connection flows | `ctl_client::connection::ConnectionClient` | Target selection, prompts, and presentation |
 | `ctmux list/new/rename-session/kill/attach`; desktop and TUI session flows | `ctmux_client::session::SessionClient` | Target selection, UI session lifecycle, confirmations, and presentation; desktop has no rename entry |
 | `ctmux --resume`; `ctl ctmux --resume`; `ctl shell --resume` | Shared TUI `StartupMode::Resume`, using session list/create/attach APIs | Startup presentation and host/endpoint selection |
-| `ctmux view/split/promote/merge/kill-terminal` and pane edits, desktop and TUI view actions | `ctmux_client::view::ViewClient` | Target selection, geometry/cwd policy, confirmations, and focus/reconciliation |
+| `ctmux view/capture-pane/send-pane/split/promote/merge/kill-terminal` and pane edits, desktop and TUI view actions | `ctmux_client::view::ViewClient` | Target selection, geometry/cwd policy, confirmations, and focus/reconciliation |
 | Attachment input, PTY resize, zoom, pane/divider resize, swap/break, detach, leases, and checkpoint recovery | `ctmux_client::AttachmentControl` | Controller ownership, presentation acknowledgements, and authoritative outcome events |
 | `ctmux state`; desktop session metadata | `ctmux_client::get_shell_state` | Target selection and presentation |
 | Local `components status`; desktop local About rows | `ctl_client::component_status::observe_local` passively inspects the chosen owner endpoint | Available-helper discovery, compatibility/status presentation, and desktop SSH/VPN owner selection |
@@ -248,8 +252,7 @@ existing attachment resume paths rather than forcing a new session or master.
 ### View and terminal API in ctmux-client
 
 [ViewClient](../ctmux/client/src/view.rs) consumes a selected transport and
-client identity, following the session API's one-shot lifecycle. It implements
-six existing actions without adding commands or wire messages:
+client identity, following the session API's one-shot lifecycle.
 
 ```rust
 pub struct TerminalId(pub String);
@@ -269,6 +272,10 @@ pub struct UpdateViewRequest {
 // ViewClient<S> methods:
 fn new(stream: S, identity: ClientIdentity) -> Self;
 async fn get(self, session_id: SessionId) -> Result<ViewInfo, ClientError>;
+async fn capture_pane(self, session: impl Into<String>, lines: Option<u16>, join_wrapped: bool)
+  -> Result<PaneCapture, ClientError>;
+async fn send_pane(self, terminal_id: TerminalId, data: PaneInput, if_idle: bool)
+  -> Result<PaneSent, ClientError>;
 async fn split(self, request: SplitTerminalRequest) -> Result<ViewInfo, ClientError>;
 async fn edit_pane(self, edit: PaneEdit) -> Result<PaneReceipt, ClientError>;
 async fn update(self, request: UpdateViewRequest) -> Result<ViewInfo, ClientError>;
@@ -277,17 +284,27 @@ async fn merge(self, source: SessionId, destination: SessionId) -> Result<ViewIn
 async fn terminate_terminal(self, terminal_id: TerminalId) -> Result<(), ClientError>;
 ```
 
-The first five methods require a view snapshot; terminal termination requires
-success. An unexpected response is an error, and daemon error codes/messages
-are preserved. Split retains argv boundaries, cwd, axis, and geometry. Layout
+Get, split, update, promote and merge return a view snapshot. Pane edits
+return a receipt. Terminal termination requires success. Capture requires
+[ctmux 1.5.33](ctmux-protocol.md#pane-capture-in-1533) and returns bounded
+rendered text with the resolved IDs and output boundary. The client rejects
+invalid row counts and terminal control characters before printing text.
+An unexpected response is an error, and daemon error codes/messages are
+preserved. Split retains argv boundaries, cwd, axis, and geometry. Layout
 update retains the exact expected revision and complete layout, including split
 weights; existing negotiated-contract checks and owner validation remain in
 force. A stale revision is never retried against a newer snapshot.
 
+The grouped `ctl session` and `ctl pane` commands use the same actions as
+`ctl ctmux`. `pane list` consumes one layout and presence snapshot from
+`EventStream`. `pane watch ID` keeps the subscription open for a terminal.
+Sending input requires [ctmux 1.5.34](ctmux-protocol.md#pane-input-in-1534).
+The client validates the input length and the exact terminal ID and byte
+count in the receipt. The optional guard checks for an existing input lease.
+
 CLI uses the API for its view/terminal commands and the view lookup before
-session termination/archive capture. Desktop uses all six methods behind its
-existing `session_view` DTO contract. TUI uses get, split, and terminal
-termination, preserving its timeout, background cancellation, and focus policy.
+session termination/archive capture. Desktop and TUI use the view and pane
+actions for layout changes. Live text capture is exposed through the CLI.
 No method reconnects or replays a mutation after a lost reply.
 
 `terminal.promote` is distinct from attached `layout.break`: promotion uses the
@@ -305,6 +322,9 @@ close/wait or cancel it through their existing cleanup paths.
 ```rust
 // AttachmentControl methods:
 async fn request_lease(&self, kind: LeaseKind) -> Result<(), AttachmentCommandError>;
+async fn acquire_input(&self) -> Result<(), AttachmentCommandError>;
+async fn borrow_input(&self, timeout: BorrowTimeout) -> Result<(), AttachmentCommandError>;
+async fn respond_input(&self, request_id: u64, decision: InputDecision) -> Result<(), AttachmentCommandError>;
 async fn release_lease(&self, kind: LeaseKind) -> Result<(), AttachmentCommandError>;
 async fn detach(&self) -> Result<(), AttachmentCommandError>;
 ```
@@ -313,6 +333,15 @@ async fn detach(&self) -> Result<(), AttachmentCommandError>;
 queue; authoritative lease outcomes arrive through `AttachmentEvent::LeaseStatus`.
 The API does not return a cached status as if it acknowledged that request.
 The legacy `acquire_lease` spelling remains as a compatibility alias.
+
+`request_lease` is passive. Explicit `acquire_input` and `borrow_input`
+start the [negotiated handoff](ctmux-protocol.md#input-handoff-in-1535)
+when another client owns the pane. Only the agent API initiates a borrow.
+Use `BorrowTimeout::IdleMs` for an inactivity limit or
+`BorrowTimeout::DurationMs` for a fixed limit. `respond_input` accepts
+`Allow` and `Decline` from the writer and `Cancel` from the requester.
+The lender calls `acquire_input` to reclaim. The borrower calls
+`release_lease(LeaseKind::Input)` to return input early.
 
 `detach` requests graceful closure without killing the session or disconnecting
 SSH. It retains the existing cloneable control endpoint; unlike the earlier

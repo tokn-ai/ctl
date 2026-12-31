@@ -431,9 +431,13 @@ impl SessionManager {
         registry.publish_view(&owner.session_id);
         drop(registry);
         // A slow writer can hold this lock. Never wait for it under the registry.
-        for attachment in revoked {
-          lock(&terminal.leases).release_attachment(&attachment);
-        }
+        // Detach the whole group in one turn so a loan cannot return to a
+        // revoked lender and an outstanding request cannot survive undo.
+        terminal.change_input(|input, _| {
+          for attachment in revoked {
+            input.detach(&attachment);
+          }
+        });
         reply
       } else {
         registry.place_pane(edit, &owner)?

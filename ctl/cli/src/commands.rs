@@ -236,6 +236,8 @@ async fn run_selected(
     Command::Components { .. } => {
       unreachable!("component store commands run before target resolution")
     }
+    Command::Pane(pane) => ctmux_cli::run(pane.into(), connector).await?,
+    Command::Session(session) => ctmux_cli::run(session.into(), connector).await?,
     Command::Ctmux { command } => {
       ctmux_cli::run(command, connector).await?;
     }
@@ -602,15 +604,12 @@ async fn ssh_interaction(
 }
 
 #[cfg(not(unix))]
-#[expect(
-  clippy::unused_async,
-  reason = "SSH interaction selection keeps the asynchronous Unix broker API on direct clients"
-)]
 async fn ssh_interaction(
-  _target: &ctl_client::hosts::ConnectionTargetDto,
+  target: &ctl_client::hosts::ConnectionTargetDto,
   interactive: bool,
 ) -> Result<ctl_client::SshInteraction, CtlConnectError> {
   Ok(if interactive {
+    crate::target::ensure_vpn(target).await?;
     ctl_client::SshInteraction::Inherit
   } else {
     ctl_client::SshInteraction::Batch
@@ -707,6 +706,33 @@ pub enum CliError {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(windows)]
+  #[tokio::test]
+  async fn direct_ssh_checks_vpn_routes_only_on_explicit_connect() {
+    let target = serde_json::from_value(serde_json::json!({
+      "kind": "ssh", "destination": "build", "vpn_connection_id": "local",
+      "gateways": [
+        { "gateway_id": "edge", "name": "Edge", "destination": "jump", "mode": "automatic" },
+        { "gateway_id": "vpn:work", "name": "Work", "kind": "vpn", "destination": "work", "vpn_connection_id": "work", "mode": "automatic" }
+      ]
+    })).unwrap();
+    assert!(matches!(
+      ssh_interaction(&target, false).await,
+      Ok(ctl_client::SshInteraction::Batch)
+    ));
+    assert!(matches!(
+      ssh_interaction(&target, true).await,
+      Err(CtlConnectError::Target(
+        crate::target::Error::RemoteVpnUnsupported
+      ))
+    ));
+    let direct = ctl_client::hosts::ConnectionTargetDto::ssh("build");
+    assert!(matches!(
+      ssh_interaction(&direct, true).await,
+      Ok(ctl_client::SshInteraction::Inherit)
+    ));
+  }
 
   #[cfg(unix)]
   #[test]

@@ -1,7 +1,7 @@
 use crate::history_snapshot::PhysicalHistory;
 use crate::session::{
-  AttachSnapshot, AttachmentRegistration, LiveDelivery, PaneMoveError, SessionControlError,
-  SessionEvent, SessionManager, SessionManagerError, Terminal,
+  AttachSnapshot, AttachmentRegistration, InputAction, LiveDelivery, PaneMoveError,
+  SessionControlError, SessionEvent, SessionManager, SessionManagerError, Terminal,
 };
 use crate::workspace_runtime::Workspace;
 use ctmux_core::JournalError;
@@ -1172,6 +1172,37 @@ async fn handle_session_request(
     ClientMessage::SubscribeEvents { scope, topics } => {
       return events::serve(stream, &sessions, protocol_version, scope, topics).await;
     }
+    ClientMessage::SendPane {
+      terminal_id,
+      data,
+      if_idle,
+    } => {
+      handle_pane_send(
+        &mut stream,
+        sessions,
+        &restart,
+        terminal_id,
+        data,
+        if_idle,
+        protocol_version,
+      )
+      .await?;
+    }
+    ClientMessage::CapturePane {
+      session,
+      lines,
+      join_wrapped,
+    } => {
+      handle_capture_pane(
+        &mut stream,
+        sessions,
+        session,
+        lines,
+        join_wrapped,
+        protocol_version,
+      )
+      .await?;
+    }
     ClientMessage::GetShellState { session } => {
       handle_shell_state_request(&mut stream, &sessions, session, protocol_version).await?;
     }
@@ -1291,6 +1322,93 @@ async fn handle_rename_session_request(
     }
     Some(Err(error)) => send_session_manager_error(stream, &error).await?,
     None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
+  }
+  Ok(())
+}
+
+async fn handle_pane_send(
+  stream: &mut Stream,
+  sessions: SessionManager,
+  restart: &RestartCoordinator,
+  terminal_id: String,
+  data: ctmux_proto::PaneInput,
+  if_idle: bool,
+  version: ctl_core::protocol::ProtocolVersion,
+) -> Result<(), ConnectionError> {
+  if !ctmux_proto::supports_pane_send(version) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "pane input requires contract 1.5.34",
+    )
+    .await?;
+  } else if !data.is_valid() {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      &format!(
+        "pane input must contain 1 to {} UTF-8 bytes",
+        ctmux_proto::MAX_PANE_INPUT_BYTES
+      ),
+    )
+    .await?;
+  } else {
+    match restart
+      .run_blocking_while_accepting(MutationKind::Other, move || {
+        sessions.send_pane(&terminal_id, data.0.as_bytes(), if_idle)?;
+        Ok(ctmux_proto::PaneSent {
+          terminal_id,
+          bytes_written: data.0.len(),
+        })
+      })
+      .await?
+    {
+      Some(Ok(receipt)) => write_data_frame(stream, &ServerMessage::PaneSent { receipt }).await?,
+      Some(Err(error)) => send_session_manager_error(stream, &error).await?,
+      None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
+    }
+  }
+  Ok(())
+}
+
+async fn handle_capture_pane(
+  stream: &mut Stream,
+  sessions: SessionManager,
+  session: String,
+  lines: Option<u16>,
+  join_wrapped: bool,
+  version: ctl_core::protocol::ProtocolVersion,
+) -> Result<(), ConnectionError> {
+  if !ctmux_proto::supports_pane_capture(version) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "pane capture requires contract 1.5.33",
+    )
+    .await?;
+  } else if lines.is_some_and(|n| !(1..=ctmux_proto::MAX_CAPTURE_LINES).contains(&n)) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "capture lines must be between 1 and 10000",
+    )
+    .await?;
+  } else {
+    let result = tokio::task::spawn_blocking(move || {
+      sessions
+        .resolve(&session)
+        .map(|terminal| terminal.capture_pane(lines, join_wrapped))
+    })
+    .await?;
+    match result {
+      Ok(capture) => tokio::time::timeout(
+        Duration::from_secs(30),
+        write_data_frame(stream, &ServerMessage::PaneCaptured { capture }),
+      )
+      .await
+      .map_err(io::Error::from)??,
+      Err(error) => send_session_manager_error(stream, &error).await?,
+    }
   }
   Ok(())
 }
@@ -1797,6 +1915,17 @@ struct PreparedAttachment {
 }
 
 impl PreparedAttachment {
+  fn watch_input(&mut self, handoff: bool) -> watch::Receiver<()> {
+    // A handoff can finish while the initial PTY snapshot is being built.
+    // Subscribe before re-reading the lease to avoid a lost update.
+    let updates = self.session.subscribe_input_leases();
+    self.attachment_leases.input = self.session.take_input_update(&self.attachment_id);
+    if !handoff {
+      self.attachment_leases.input.input_control = None;
+    }
+    updates
+  }
+
   fn guard(&self, reconnect_grace: Duration) -> AttachmentGuard {
     AttachmentGuard {
       session: Arc::clone(&self.session),
@@ -1892,7 +2021,7 @@ fn prepared_attachment(
 
 async fn handle_attach(
   mut stream: Stream,
-  attachment: PreparedAttachment,
+  mut attachment: PreparedAttachment,
   request: AttachParameters,
   restart: Arc<RestartCoordinator>,
   permit: MutationPermit,
@@ -1925,6 +2054,8 @@ async fn handle_attach(
   else {
     return Ok(());
   };
+  let input_handoff = ctmux_proto::supports_input_handoff(request.protocol_version);
+  let input_lease_updates = attachment.watch_input(input_handoff);
   let initial_shell_state = shell_state_for_attachment(
     shell_state_for_contract(snapshot.shell_state.clone(), request.protocol_version),
     request.request_command_line && attachment.attachment_leases.input.owned_by_client,
@@ -1951,6 +2082,10 @@ async fn handle_attach(
     return Ok(());
   }
   attachment_guard.preserve_on_drop = true;
+  attachment.session.mark_attached(
+    &attachment.attachment_token,
+    attachment.attachment_generation,
+  );
 
   let io = AttachmentIo {
     reader: FrameReader::new(reader),
@@ -1963,6 +2098,8 @@ async fn handle_attach(
     view_updates: attachment.view_updates,
     layout_lease_updates: attachment.layout_lease_updates,
     layout_lease_status: attachment.attachment_leases.layout,
+    input_lease_updates,
+    input_lease_status: attachment.attachment_leases.input,
     sent_sequence,
     checkpoint_geometry_revision,
     shell_state_revision: initial_shell_state.revision,
@@ -2079,6 +2216,8 @@ struct LiveAttachment {
   view_updates: watch::Receiver<Option<ctmux_proto::ViewInfo>>,
   layout_lease_updates: watch::Receiver<()>,
   layout_lease_status: ctmux_proto::LeaseStatus,
+  input_lease_updates: watch::Receiver<()>,
+  input_lease_status: ctmux_proto::LeaseStatus,
   sent_sequence: u64,
   /// Internal ordering for geometry changes represented by the last checkpoint.
   checkpoint_geometry_revision: Option<u64>,
@@ -2366,15 +2505,7 @@ async fn drive_attachment(
     // Give the terminal event queue bounded progress even when incoming
     // heartbeats are continuously ready. Process only one queued event here
     // so presentation acknowledgements still get a turn during heavy output.
-    let queued_event = match driver.attachment.events.try_recv() {
-      Ok(event) => Some(Ok(event)),
-      Err(broadcast::error::TryRecvError::Closed) => Some(Err(broadcast::error::RecvError::Closed)),
-      Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
-        Some(Err(broadcast::error::RecvError::Lagged(skipped)))
-      }
-      Err(broadcast::error::TryRecvError::Empty) => None,
-    };
-    if let Some(event) = queued_event
+    if let Some(event) = driver.queued_event()
       && !driver.process_session_event(&mut io.writer, event).await?
     {
       return Ok(AttachmentExit::Disconnected);
@@ -2447,6 +2578,11 @@ async fn drive_attachment(
           return Ok(AttachmentExit::Disconnected);
         }
       }
+      changed = driver.attachment.input_lease_updates.changed(), if ctmux_proto::supports_input_handoff(driver.attachment.protocol_version) && driver.pending_session_end.is_none() => {
+        if changed.is_err() || !driver.send_input_lease_update(&mut io.writer).await? {
+          return Ok(AttachmentExit::Disconnected);
+        }
+      }
     }
   }
 }
@@ -2501,12 +2637,32 @@ impl ControlEffect {
 }
 
 impl AttachmentDriver {
+  fn queued_event(&mut self) -> Option<Result<SessionEvent, broadcast::error::RecvError>> {
+    use broadcast::error::{RecvError, TryRecvError};
+    match self.attachment.events.try_recv() {
+      Ok(event) => Some(Ok(event)),
+      Err(TryRecvError::Closed) => Some(Err(RecvError::Closed)),
+      Err(TryRecvError::Lagged(skipped)) => Some(Err(RecvError::Lagged(skipped))),
+      Err(TryRecvError::Empty) => None,
+    }
+  }
+
   async fn send_pending_metadata(
     &mut self,
     writer: &mut OwnedWriteHalf,
   ) -> Result<bool, ConnectionError> {
     if self.pending_session_end.is_some() {
       return Ok(true);
+    }
+    if ctmux_proto::supports_input_handoff(self.attachment.protocol_version)
+      && self
+        .attachment
+        .input_lease_updates
+        .has_changed()
+        .unwrap_or(false)
+      && !self.send_input_lease_update(writer).await?
+    {
+      return Ok(false);
     }
     if ctmux_proto::supports_view_zoom(self.attachment.protocol_version)
       && self.attachment.view_updates.has_changed().unwrap_or(false)
@@ -2525,6 +2681,86 @@ impl AttachmentDriver {
       return Ok(false);
     }
     Ok(true)
+  }
+
+  async fn send_input_lease_update(
+    &mut self,
+    writer: &mut OwnedWriteHalf,
+  ) -> Result<bool, ConnectionError> {
+    self.attachment.input_lease_updates.borrow_and_update();
+    let status = self.session.take_input_update(&self.attachment_id);
+    // Elapsed milliseconds alone are never another acknowledgement.
+    let last = &mut self.attachment.input_lease_status;
+    if let (Some(old), Some(new)) = (&mut last.input_control, &status.input_control) {
+      if let (Some(a), Some(b)) = (&mut old.pending, &new.pending) {
+        a.remaining_ms = b.remaining_ms;
+      }
+      if let (Some(a), Some(b)) = (&mut old.borrowed, &new.borrowed) {
+        a.remaining_ms = b.remaining_ms;
+      }
+    }
+    if *last == status {
+      return Ok(true);
+    }
+    *last = status.clone();
+    let message = ServerMessage::LeaseStatus {
+      lease: LeaseKind::Input,
+      status,
+      notification: true,
+    };
+    Ok(
+      write_before_deadline(writer, &message, self.deadline)
+        .await?
+        .is_some(),
+    )
+  }
+
+  async fn process_input_action(&mut self, message: ClientMessage) -> ControlEffect {
+    if !ctmux_proto::supports_input_handoff(self.attachment.protocol_version) {
+      return ControlEffect::invalid("input handoff requires contract 1.5.35");
+    }
+    let action = match message {
+      ClientMessage::RequestInput {
+        request,
+        expected_revision,
+      } => InputAction::Request {
+        request,
+        expected_revision,
+      },
+      ClientMessage::RespondInput {
+        request_id,
+        decision,
+      } => InputAction::Respond {
+        request_id,
+        decision,
+      },
+      _ => unreachable!("only input requests and responses reach this handler"),
+    };
+    if let InputAction::Request {
+      request: ctmux_proto::InputRequest::Borrow { timeout },
+      ..
+    } = &action
+      && timeout.milliseconds() == 0
+    {
+      return ControlEffect::invalid("input borrow timeout must be positive");
+    }
+    let Some(_permit) = self.restart.admit_attached(self.deadline).await else {
+      return ControlEffect::Exit(AttachmentExit::Disconnected);
+    };
+    let Some(status) =
+      self
+        .session
+        .input_action(&self.guard.attachment_token, self.guard.generation, action)
+    else {
+      return ControlEffect::Exit(AttachmentExit::Superseded);
+    };
+    self.attachment.input_lease_status = status.clone();
+    self.renew_liveness();
+    ControlEffect::reply(ServerMessage::LeaseStatus {
+      lease: LeaseKind::Input,
+      status,
+      notification: false,
+    })
   }
 
   async fn send_layout_lease_update(
@@ -2558,22 +2794,28 @@ impl AttachmentDriver {
     };
     let previously_owned_input =
       lease == LeaseKind::Input && self.session.owns_input_lease(&self.attachment_id);
-    let status = if acquire {
+    let mut status = if acquire {
       self.session.acquire_lease(&self.attachment_id, lease)
     } else {
       self.session.release_lease(&self.attachment_id, lease)
     };
-    let owns_input = status.owned_by_client;
+    // Revisioned handoffs publish visibility for both participants in the
+    // terminal. Preserve the original opt-in refresh for passive ownership.
+    if lease == LeaseKind::Input
+      && status.input_revision() == 0
+      && (self.attachment.request_command_line || self.attachment.request_running_command)
+      && previously_owned_input != status.owned_by_client
+    {
+      self.session.refresh_shell_state_for_visibility();
+    }
     if lease == LeaseKind::Layout {
       // The requester receives this direct reply. Its watch notification must
       // not look like a second acknowledgement to clients with queued intents.
       self.attachment.layout_lease_status = status.clone();
-    }
-    if lease == LeaseKind::Input
-      && (self.attachment.request_command_line || self.attachment.request_running_command)
-      && previously_owned_input != owns_input
-    {
-      self.session.refresh_shell_state_for_visibility();
+    } else if ctmux_proto::supports_input_handoff(self.attachment.protocol_version) {
+      self.attachment.input_lease_status = status.clone();
+    } else {
+      status.input_control = None;
     }
     drop(permit);
     ControlEffect::reply(ServerMessage::LeaseStatus {
@@ -2654,6 +2896,12 @@ impl AttachmentControl for AttachmentDriver {
           .process_lease_change(lease, matches!(message, ClientMessage::AcquireLease { .. }))
           .await
       }
+      action @ (ClientMessage::RequestInput { .. } | ClientMessage::RespondInput { .. }) => {
+        self.process_input_action(action).await
+      }
+      ClientMessage::InputForLease { .. } if !ctmux_proto::supports_input_handoff(version) => {
+        ControlEffect::invalid("revisioned input requires contract 1.5.35")
+      }
       ClientMessage::RequestCheckpoint | ClientMessage::HistoryRequest { .. }
         if version == ctmux_proto::CONTRACT_V1_0_13 =>
       {
@@ -2710,6 +2958,7 @@ impl AttachmentControl for AttachmentDriver {
       } => self.acknowledge_history(&snapshot_id, &content_hash),
       ClientMessage::Heartbeat { nonce } => self.heartbeat(nonce),
       mutation @ (ClientMessage::Input { .. }
+      | ClientMessage::InputForLease { .. }
       | ClientMessage::Resize { .. }
       | ClientMessage::SetViewZoom { .. }
       | ClientMessage::ResizePane { .. }
@@ -3404,8 +3653,21 @@ async fn process_attach_mutation(
   let result = match mutation {
     ClientMessage::Input { data } => {
       let attachment_id = attachment_id.to_owned();
+      let revision = ctmux_proto::supports_input_handoff(protocol_version).then_some(0);
       permit
-        .run_blocking(move || session.write_input(&attachment_id, &data))
+        .run_blocking(move || session.write_input_for_lease(&attachment_id, revision, &data, false))
+        .await?
+    }
+    ClientMessage::InputForLease {
+      revision,
+      data,
+      terminal_reply,
+    } => {
+      let attachment_id = attachment_id.to_owned();
+      permit
+        .run_blocking(move || {
+          session.write_input_for_lease(&attachment_id, Some(revision), &data, terminal_reply)
+        })
         .await?
     }
     ClientMessage::Resize { terminal_size } => {
@@ -3652,12 +3914,14 @@ fn session_manager_error_code(error: &SessionManagerError) -> ErrorCode {
     SessionManagerError::InvalidView(_) => ErrorCode::InvalidRequest,
     SessionManagerError::InvalidName { .. } => ErrorCode::InvalidSessionName,
     SessionManagerError::AlreadyExists { .. } => ErrorCode::SessionAlreadyExists,
-    SessionManagerError::NotFound { .. } | SessionManagerError::PaneUndoUnavailable => {
-      ErrorCode::SessionNotFound
-    }
+    SessionManagerError::InputLeaseHeld => ErrorCode::InputLeaseHeld,
+    SessionManagerError::NotFound { .. }
+    | SessionManagerError::PaneUnavailable
+    | SessionManagerError::PaneUndoUnavailable => ErrorCode::SessionNotFound,
     #[cfg(unix)]
     SessionManagerError::ShellReporter(_) => ErrorCode::Internal,
     SessionManagerError::Pty(_)
+    | SessionManagerError::PaneWrite(_)
     | SessionManagerError::Spawn(_)
     | SessionManagerError::ReaderThread(_)
     | SessionManagerError::WaiterThread(_) => ErrorCode::Internal,
@@ -3684,7 +3948,9 @@ where
 
 fn control_error_code(error: &SessionControlError) -> ErrorCode {
   match error {
-    SessionControlError::InvalidView(_) => ErrorCode::InvalidRequest,
+    SessionControlError::InvalidView(_) | SessionControlError::StaleInput => {
+      ErrorCode::InvalidRequest
+    }
     SessionControlError::InputLeaseRequired => ErrorCode::InputLeaseRequired,
     SessionControlError::LayoutLeaseRequired => ErrorCode::LayoutLeaseRequired,
     SessionControlError::Io(_) | SessionControlError::Pty(_) => ErrorCode::Internal,
@@ -4445,10 +4711,12 @@ mod tests {
       input: LeaseStatus {
         held: true,
         owned_by_client: true,
+        input_control: None,
       },
       layout: LeaseStatus {
         held: false,
         owned_by_client: false,
+        input_control: None,
       },
     };
     let (mut writer, mut reader) = tokio::io::duplex(128);

@@ -1,7 +1,13 @@
+mod capture;
 mod events;
-mod panes;
-pub use events::Events;
+mod list_panes;
+pub mod panes;
+mod send;
+pub use capture::CapturePane;
+pub use events::{Events, WatchPane};
+pub use list_panes::ListPanes;
 pub use panes::PaneCommand;
+pub use send::SendPane;
 
 use super::{Command, ShellCommand, shell};
 use ctl_core::presence::display_label;
@@ -268,24 +274,10 @@ where
     Command::Split {
       terminal_id,
       vertical,
-      mut cwd,
+      cwd,
       shell,
       command,
-    } => {
-      let command = selected_command(connector, shell, command, &mut cwd)?;
-      let view = view_client(connector)
-        .await?
-        .split(SplitTerminalRequest {
-          terminal_id: TerminalId(terminal_id),
-          axis: split_axis(vertical),
-          command,
-          cwd,
-          terminal_size: current_terminal_size(),
-        })
-        .await?;
-      print_view(&view);
-      Ok(())
-    }
+    } => split_terminal(connector, terminal_id, vertical, cwd, shell, command).await,
     Command::Panes(command) => command.run(connector).await,
     Command::Promote { terminal_id, name } => {
       let view = view_client(connector)
@@ -318,6 +310,9 @@ where
     Command::Archives => show_archives(None),
     Command::Archive { session_id } => show_archives(Some(&session_id)),
     Command::Events(options) => options.run(connector).await,
+    Command::ListPanes(options) => options.run(connector).await,
+    Command::SendPane(options) => options.run(connector).await,
+    Command::CapturePane(options) => options.run(connector).await,
     Command::State { session, json } => show_shell_state(connector, &session, json).await,
     Command::Attach {
       session,
@@ -342,6 +337,29 @@ where
       Ok(())
     }
   }
+}
+
+async fn split_terminal<C: Connector>(
+  connector: &C,
+  terminal_id: String,
+  vertical: bool,
+  mut cwd: Option<String>,
+  shell: Option<WindowsShell>,
+  command: Vec<String>,
+) -> Result<(), CommandError> {
+  let command = selected_command(connector, shell, command, &mut cwd)?;
+  let view = view_client(connector)
+    .await?
+    .split(SplitTerminalRequest {
+      terminal_id: TerminalId(terminal_id),
+      axis: split_axis(vertical),
+      command,
+      cwd,
+      terminal_size: current_terminal_size(),
+    })
+    .await?;
+  print_view(&view);
+  Ok(())
 }
 
 fn split_axis(vertical: bool) -> SplitAxis {
@@ -1041,6 +1059,16 @@ pub enum CommandError {
   Json(#[from] serde_json::Error),
   #[error("could not write subscription output: {0}")]
   EventOutput(io::Error),
+  #[error("could not write pane list: {0}")]
+  PaneListOutput(io::Error),
+  #[error("could not read pane input: {0}")]
+  ReadPaneInput(io::Error),
+  #[error("pane input must be UTF-8")]
+  PaneInputEncoding,
+  #[error("pane input was sent but the receipt could not be printed: {0}")]
+  PaneReceiptOutput(io::Error),
+  #[error("could not write pane capture: {0}")]
+  CaptureOutput(io::Error),
   #[error("terminal UI failed: {0}")]
   Tui(#[source] Box<dyn Error + Send + Sync>),
   #[error("local archive failed: {0}")]

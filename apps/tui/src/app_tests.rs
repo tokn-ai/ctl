@@ -799,10 +799,14 @@ async fn shared_zoom_preserves_hidden_attachments_and_frozen_selections() -> Res
   Ok(())
 }
 
-impl Daemon {
+trait FixtureApp {
+  fn app(&self, read_only: bool) -> App<'_>;
+}
+
+impl FixtureApp for Daemon {
   fn app(&self, read_only: bool) -> App<'_> {
     let mut app = App::new(
-      self.directory.join("ctmux.sock"),
+      self.socket.clone(),
       read_only,
       input::parse_prefix("Ctrl+b").unwrap(),
     );

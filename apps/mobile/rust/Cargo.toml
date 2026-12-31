@@ -1,0 +1,45 @@
+[package]
+name = "ctl-mobile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Mobile ctl session runtime and Flutter surface bindings"
+publish = false
+
+[lib]
+name = "ctl_mobile"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+ctmux-client.workspace = true
+ctmux-terminal.workspace = true
+ctmux-proto.workspace = true
+ctmux-renderer.workspace = true
+ctl-proto.workspace = true
+ctl-core = { workspace = true, features = ["presence"] }
+flutter_rust_bridge = "=2.13.0"
+pollster = "1"
+russh = { version = "0.67.1", default-features = false, features = ["ring", "key-encryption", "key-rsa", "key-ecdsa", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh"] }
+tokio.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.3.1"
+raw-window-handle = "0.6.2"
+ndk = { version = "0.9", features = ["rwh_06"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
+
+[target.'cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))'.dev-dependencies]
+ctl-agent = { path = "../../../ctl/agent" }
+ctmuxd = { workspace = true, features = ["test-fixtures"] }
+uuid.workspace = true
+rand = "0.10.4"

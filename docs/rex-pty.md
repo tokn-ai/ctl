@@ -236,7 +236,7 @@ Neither observation establishes a general connected-client buffer limit.
 | --- | --- |
 | Rex | The API specifies resume or fresh state. The trimmed capture started directly at the oldest retained line. The [iOS 1.0.0 notes](https://www.superlogical.com/rex/changelog) describe dimming, a reason, retry and continued scrolling while disconnected. We could not verify an eviction marker or gap banner in the native clients. |
 | ctmux desktop | [Checkpoint handling](../apps/desktop/src/features/attachment/useAttachment.ts) shows the live screen while syncing. [Status details](../apps/desktop/src/components/status/statusItems.ts) distinguish an unresolved **HISTORY GAP** from **Older lines unavailable** after a successful sync of a truncated window. A successful complete replacement can clear a replay gap. |
-| ctmux TUI | The [pane](../apps/tui/src/pane.rs) reports syncing or incomplete history. [Copy mode](../apps/tui/src/copy.rs) can show **Snapshot incomplete**. |
+| ctmux TUI | The [pane](../ctmux/terminal/src/pane.rs) reports syncing or incomplete history. [Copy mode](../ctmux/terminal/src/copy.rs) can show **Snapshot incomplete**. |
 | ctmux archive | The [archive viewer](../apps/desktop/src/components/sessions/ArchivePane.tsx) keeps a pane-wide warning across pages. The archive flag does not locate the missing interval. |
 
 The [desktop repair loop](../apps/desktop/src/features/attachment/HistoryRecovery.ts)

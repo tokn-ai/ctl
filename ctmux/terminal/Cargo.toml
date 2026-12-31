@@ -1,0 +1,34 @@
+[package]
+name = "ctmux-terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Headless ctmux terminal state, attachment, history, selection and search"
+readme = "README.md"
+categories = ["command-line-interface"]
+keywords = ["ctmux", "terminal", "client"]
+publish = ["crates-io"]
+
+[features]
+local = ["dep:ctmux-ipc"]
+
+[dependencies]
+avt.workspace = true
+crossterm.workspace = true
+ctmux-client.workspace = true
+ctmux-core.workspace = true
+ctmux-ipc = { workspace = true, optional = true }
+ctmux-proto.workspace = true
+serde.workspace = true
+tokio.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+ctmux-ipc.workspace = true
+ctmuxd = { workspace = true, features = ["test-fixtures"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

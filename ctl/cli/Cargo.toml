@@ -60,7 +60,7 @@ nix = { workspace = true, features = ["signal"] }
 [target.'cfg(unix)'.dev-dependencies]
 avt.workspace = true
 ctmux-client.workspace = true
-ctmuxd.workspace = true
+ctmuxd = { workspace = true, features = ["test-fixtures"] }
 nix = { workspace = true, features = ["signal"] }
 rustix = { workspace = true, features = ["termios"] }
 

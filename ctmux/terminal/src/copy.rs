@@ -61,12 +61,14 @@ pub struct CopyMode {
   query: String,
   searching: bool,
   backwards: bool,
+  select_match: bool,
   pub notice: String,
   pub coverage: HistoryCoverage,
   pub bottom_behavior: BottomBehavior,
 }
 
 impl CopyMode {
+  #[must_use]
   pub fn new(lines: Vec<String>) -> Self {
     let lines: Vec<Vec<char>> = lines
       .into_iter()
@@ -89,6 +91,7 @@ impl CopyMode {
       query: String::new(),
       searching: false,
       backwards: false,
+      select_match: false,
       notice: String::new(),
       coverage: HistoryCoverage::Complete,
       bottom_behavior: BottomBehavior::Stay,
@@ -96,6 +99,7 @@ impl CopyMode {
   }
 
   /// Freeze logical lines into physical rows at the pane's current width.
+  #[must_use]
   pub fn new_wrapped(lines: Vec<String>, width: usize) -> Self {
     let width = width.max(1);
     let mut rows = Vec::new();
@@ -122,6 +126,7 @@ impl CopyMode {
   }
 
   /// Keep active-buffer row coordinates exact, wrapping only the legacy logical prefix.
+  #[must_use]
   pub fn from_rows(
     prefix: Vec<String>,
     rows: Vec<ctmux_proto::TerminalHistoryRow>,
@@ -145,6 +150,7 @@ impl CopyMode {
     mode
   }
 
+  #[must_use]
   pub fn wants_full_history(&self) -> bool {
     self.searching || !self.query.is_empty()
   }
@@ -197,6 +203,7 @@ impl CopyMode {
   }
 
   /// Visible physical rows in the frozen snapshot, including its live screen.
+  #[must_use]
   pub fn history_status(&self, first_visible: usize, height: usize) -> String {
     let total = self.lines.len();
     let start = self.top.saturating_add(first_visible).min(total);
@@ -210,10 +217,12 @@ impl CopyMode {
     )
   }
 
+  #[must_use]
   pub fn width(ch: char) -> usize {
     ch.width().unwrap_or(0)
   }
 
+  #[must_use]
   pub fn cursor_column(&self) -> usize {
     self.lines.get(self.cursor.row).map_or(0, |line| {
       line
@@ -306,6 +315,79 @@ impl CopyMode {
     self.notice.clear();
   }
 
+  /// A long press picks the token under the finger. Moving to another cell
+  /// starts a precise range at the original touch, as with a mouse drag.
+  pub fn begin_touch(&mut self, column: usize, row: usize) {
+    self.begin_drag(column, row);
+    let DragState::Pressed { anchor: hit, .. } = self.drag_state else {
+      return;
+    };
+    if hit.row != self.top.saturating_add(row)
+      || self
+        .lines
+        .get(hit.row)
+        .and_then(|line| line.get(hit.column))
+        .is_none_or(|ch| ch.is_whitespace())
+    {
+      return;
+    }
+    self.cursor = hit;
+    if self.left.saturating_add(column)
+      >= self.cursor_column() + Self::width(self.lines[hit.row][hit.column]).max(1)
+    {
+      return;
+    }
+    let mut anchor = hit;
+    loop {
+      let previous = if anchor.column > 0 {
+        Position {
+          column: anchor.column - 1,
+          ..anchor
+        }
+      } else if anchor.row > 0
+        && self.soft_wrapped[anchor.row - 1]
+        && !self.lines[anchor.row - 1].is_empty()
+      {
+        Position {
+          row: anchor.row - 1,
+          column: self.lines[anchor.row - 1].len() - 1,
+        }
+      } else {
+        break;
+      };
+      if self.lines[previous.row][previous.column].is_whitespace() {
+        break;
+      }
+      anchor = previous;
+    }
+    let mut end = hit;
+    loop {
+      let next = if end.column + 1 < self.lines[end.row].len() {
+        Position {
+          column: end.column + 1,
+          ..end
+        }
+      } else if self.soft_wrapped[end.row]
+        && self
+          .lines
+          .get(end.row + 1)
+          .is_some_and(|line| !line.is_empty())
+      {
+        Position {
+          row: end.row + 1,
+          column: 0,
+        }
+      } else {
+        break;
+      };
+      if self.lines[next.row][next.column].is_whitespace() {
+        break;
+      }
+      end = next;
+    }
+    self.selection = Some(Selection::Complete { anchor, end });
+  }
+
   pub fn drag(&mut self, column: usize, row: usize) {
     match self.drag_state {
       DragState::Idle => return,
@@ -329,10 +411,7 @@ impl CopyMode {
         self.complete_selection();
         true
       }
-      DragState::Pressed { .. } => {
-        self.selection = None;
-        false
-      }
+      DragState::Pressed { .. } => self.selection.is_some(),
       DragState::Idle => false,
     }
   }
@@ -377,13 +456,20 @@ impl CopyMode {
     Some((anchor.min(end), anchor.max(end)))
   }
 
+  #[must_use]
   pub fn selected(&self, position: Position) -> bool {
     self
       .selection_bounds()
       .is_some_and(|(start, end)| (start..=end).contains(&position))
   }
 
-  fn selected_text(&self) -> Option<String> {
+  #[must_use]
+  pub fn has_selection(&self) -> bool {
+    self.selection.is_some()
+  }
+
+  #[must_use]
+  pub fn selected_text(&self) -> Option<String> {
     let (start, end) = self.selection_bounds()?;
     let mut selected = String::new();
     for row in start.row..=end.row {
@@ -499,6 +585,7 @@ impl CopyMode {
       KeyCode::Char('/' | '?') => {
         self.backwards = code == KeyCode::Char('?');
         self.searching = true;
+        self.select_match = false;
         self.query.clear();
       }
       KeyCode::Char('n') => self.search(self.backwards),
@@ -508,6 +595,17 @@ impl CopyMode {
     self.cursor.row = self.cursor.row.min(self.lines.len().saturating_sub(1));
     self.cursor.column = self.cursor.column.min(self.line_len().saturating_sub(1));
     Action::Stay
+  }
+
+  /// Find and highlight a match for a graphical viewer. The same search
+  /// walks soft wraps and physical rows for the keyboard-driven TUI.
+  pub fn find(&mut self, query: &str, backwards: bool) -> bool {
+    self.clear_selection();
+    self.select_match = true;
+    self.backwards = backwards;
+    query.clone_into(&mut self.query);
+    self.search(backwards);
+    self.has_selection()
   }
 
   fn search(&mut self, backwards: bool) {
@@ -530,30 +628,41 @@ impl CopyMode {
       for (column, candidate) in text.windows(needle.len()).enumerate() {
         if candidate == needle {
           let position = positions[column];
-          first.get_or_insert(position);
-          last = Some(position);
+          let range = (position, positions[column + needle.len() - 1]);
+          first.get_or_insert(range);
+          last = Some(range);
           if position > self.cursor {
-            next.get_or_insert(position);
+            next.get_or_insert(range);
           }
           if position < self.cursor {
-            previous = Some(position);
+            previous = Some(range);
           }
         }
       }
       text.clear();
       positions.clear();
     }
-    if let Some(position) = if backwards {
+    if let Some((anchor, end)) = if backwards {
       previous.or(last)
     } else {
       next.or(first)
     } {
-      self.cursor = position;
+      self.cursor = anchor;
+      // A pending search can finish here when an older page arrives.
+      // TUI searches move the cursor and leave an existing selection alone.
+      if self.select_match {
+        self.selection = Some(Selection::Complete { anchor, end });
+        self.top = anchor
+          .row
+          .saturating_sub(self.viewport_rows / 2)
+          .min(self.lines.len().saturating_sub(self.viewport_rows));
+      }
     } else {
       self.notice = "No match".into();
     }
   }
 
+  #[must_use]
   pub fn status(&self) -> String {
     if self.searching {
       return format!("{}{}", if self.backwards { '?' } else { '/' }, self.query);
@@ -577,6 +686,7 @@ impl CopyMode {
   }
 }
 
+#[must_use]
 pub fn format_line_count(count: usize) -> String {
   let digits = count.to_string();
   let mut formatted = String::new();
@@ -747,6 +857,67 @@ mod tests {
     mode.query = "needle".into();
     mode.search(false);
     assert_eq!(mode.notice, "No match");
+  }
+
+  #[test]
+  fn graphical_find_selects_the_whole_match_and_moves_the_viewport() {
+    let mut copy = CopyMode::new_wrapped(vec!["界xneedle---needle".into()], 4);
+    copy.viewport_rows = 2;
+    assert!(copy.find("needle", false));
+    assert!(copy.wants_full_history());
+    assert_eq!(copy.selected_text().as_deref(), Some("needle"));
+    assert_eq!(copy.cursor_column(), 3);
+    assert_eq!(copy.top, 0);
+    assert!(copy.find("needle", false));
+    assert_eq!(copy.selected_text().as_deref(), Some("needle"));
+    assert!(copy.top > 0);
+    assert!(copy.find("needle", true));
+    assert_eq!(copy.top, 0);
+    assert!(!copy.find("other", true));
+    assert!(!copy.has_selection());
+    assert!(!copy.find("", false));
+    assert!(!copy.wants_full_history());
+  }
+
+  #[test]
+  fn deferred_find_selects_the_newly_loaded_reverse_match() {
+    let mut copy = CopyMode::new(vec!["live".into(), "screen".into()]);
+    copy.viewport_rows = 2;
+    assert!(!copy.find("match", true));
+    copy.prepend_history(
+      [("match first", false), ("last ma", true), ("tch", false)]
+        .into_iter()
+        .map(|(text, wrapped)| ctmux_proto::TerminalHistoryRow {
+          text: text.into(),
+          wrapped,
+          styles: Vec::new(),
+        })
+        .collect(),
+    );
+    assert_eq!(copy.cursor.row, 1);
+    assert_eq!(copy.selected_text().as_deref(), Some("match"));
+    assert_eq!(copy.notice, "");
+  }
+
+  #[test]
+  fn long_press_selects_a_wrapped_token_but_drag_keeps_the_exact_anchor() {
+    let mut copy = CopyMode::new_wrapped(vec!["$ a界bcdef z".into(), "last".into()], 5);
+    copy.begin_touch(4, 0);
+    assert!(copy.finish_drag());
+    assert_eq!(copy.selected_text().as_deref(), Some("a界bcdef"));
+    copy.begin_touch(1, 1);
+    assert!(copy.finish_drag());
+    assert_eq!(copy.selected_text().as_deref(), Some("a界bcdef"));
+    copy.begin_touch(4, 0);
+    copy.drag(1, 1);
+    assert!(copy.finish_drag());
+    assert_eq!(copy.selected_text().as_deref(), Some("界bc"));
+    copy.begin_touch(1, 0);
+    assert!(!copy.finish_drag());
+    copy.begin_touch(20, 1);
+    assert!(!copy.finish_drag());
+    copy.begin_drag(4, 0);
+    assert!(!copy.finish_drag());
   }
 
   #[test]

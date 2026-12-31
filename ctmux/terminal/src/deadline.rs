@@ -6,10 +6,10 @@ use crate::{
 };
 use std::{fmt, future::Future, time::Duration};
 
-pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
-pub(crate) enum ConnectionMode {
+pub enum ConnectionMode {
   // Startup authentication and route preparation retain the connector's policy.
   Startup,
   // Quiet runtime work remains bounded and can be cancelled by UI maintenance.
@@ -38,7 +38,9 @@ impl fmt::Display for DeadlineExceeded {
 
 impl std::error::Error for DeadlineExceeded {}
 
-pub(crate) async fn connect(
+/// # Errors
+/// Propagates connection failures and an expired runtime connection deadline.
+pub async fn connect(
   transport: &dyn Transport,
   operation: &str,
   mode: ConnectionMode,
@@ -57,7 +59,9 @@ pub(crate) async fn connect(
   }
 }
 
-pub(crate) async fn connect_pane(
+/// # Errors
+/// Propagates pane setup failures and an expired runtime connection deadline.
+pub async fn connect_pane(
   transport: &dyn Transport,
   operation: &str,
   mode: ConnectionMode,
@@ -71,7 +75,7 @@ pub(crate) async fn connect_pane(
   }
 }
 
-pub(crate) fn request<'a, T: 'a>(
+pub fn request<'a, T: 'a>(
   transport: &'a dyn Transport,
   operation: &'a str,
   job: impl Future<Output = Result<T>> + 'a,
@@ -84,7 +88,7 @@ pub(crate) fn request<'a, T: 'a>(
   )
 }
 
-pub(crate) fn checkpoint<'a, T: 'a>(
+pub fn checkpoint<'a, T: 'a>(
   transport: &'a dyn Transport,
   operation: &'a str,
   job: impl Future<Output = Result<T>> + 'a,
@@ -97,7 +101,7 @@ pub(crate) fn checkpoint<'a, T: 'a>(
   )
 }
 
-pub(crate) fn confirmation<'a, T: 'a>(
+pub fn confirmation<'a, T: 'a>(
   transport: &'a dyn Transport,
   operation: &'a str,
   job: impl Future<Output = Result<T>> + 'a,

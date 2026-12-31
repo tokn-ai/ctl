@@ -1,10 +1,9 @@
 //! Real terminal-process fixtures shared by the TUI integration cases.
-mod daemon;
 mod process;
 mod proxy;
 mod screen;
 
-pub use daemon::TestDaemon;
+pub use ctmuxd::test_fixtures::TestDaemon;
 pub use process::Tui;
 pub use proxy::TestProxy;
 pub use screen::Screen;

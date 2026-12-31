@@ -14,9 +14,12 @@ members = [
   "ctmux/client",
   "ctmux/cli",
   "ctmux/core",
+  "ctmux/terminal",
+  "ctmux/renderer",
   "ctmux/avt",
   "ctmux/daemon",
   "apps/desktop/src-tauri",
+  "apps/mobile/rust",
   "apps/tui",
   "ctmux/ipc",
   "ctmux/process-info",
@@ -91,6 +94,8 @@ ctmuxd = { path = "ctmux/daemon", version = "=0.2.0" }
 ctmux-client = { path = "ctmux/client", version = "=0.2.0" }
 ctmux-cli = { path = "ctmux/cli", version = "=0.2.0" }
 ctmux-ipc = { path = "ctmux/ipc", version = "=0.2.0" }
+ctmux-renderer = { path = "ctmux/renderer" }
+ctmux-terminal = { path = "ctmux/terminal", version = "=0.2.0" }
 ctmux-tui = { path = "apps/tui", version = "=0.2.0" }
 ctmux-proto = { path = "ctmux/proto", version = "=0.2.0" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }

@@ -100,7 +100,7 @@ async fn open_scroll(profile: &Path, socket: &Path, cwd: &Path) -> Result<Tui> {
   let mut tui = Tui::spawn(command, SIZE.columns, SIZE.rows + 1)?;
   tui
     .wait_screen("remote session in the picker", |screen| {
-      screen.contains(SESSION) && screen.contains("Enter opens")
+      screen.contains(SESSION) && footer(screen).contains("Enter Open")
     })
     .await?;
   tui.send(b"\r")?;

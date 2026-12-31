@@ -154,7 +154,7 @@ The default prefix is **Ctrl+B**. Change it with `--prefix Ctrl+a` or
 | `c` | Create and select a session |
 | `n` / `p` | Next / previous session |
 | `l` / `L` | Return to the last session, restoring its remembered pane |
-| `s` / `w` | Session manager; arrows select, Enter opens, `n` creates, `r` renames, `x` confirms whole-session termination |
+| `s` / `w` | Open the [session manager](#session-manager) |
 | `r` | Redraw the terminal |
 | `A` | Browse retained session archives |
 | `[` | Browse history and select text in copy mode |
@@ -168,8 +168,8 @@ The default prefix is **Ctrl+B**. Change it with `--prefix Ctrl+a` or
 | `:` | Open the command prompt |
 | Esc | Cancel prefix |
 
-Sessions take the place of tmux windows for `c`, `n`, `p`, `l`, and `w`; ctmux
-has no extra window layer. Uppercase `I` and `R` are ctmux-specific lease controls.
+Use `c`, `n`, `p`, and `l` to create or switch sessions directly. Uppercase
+`I` controls input and `R` controls who can resize the view.
 
 Pane numbers start at **1**, matching the status row. While numbers are shown,
 digits select a pane and any other key or paste dismisses the overlay locally.
@@ -179,22 +179,6 @@ displayed mapping, while changed membership, order, or zoom visibility cancels i
 Returning to a pane preserves its frozen copy selection. Returning to a session
 reattaches normally and restores its remembered pane when it still exists.
 Missing previous targets report an error without closing the current session.
-The session manager shows names, short IDs, status, and the current session.
-It keeps the highlighted session by ID during background refresh; if it
-disappears, choose another session with the arrows before opening it. Editing
-or confirmation pins that ID, so a changed list cannot redirect the mutation.
-Rename requires ctmux 1.1.20 and preserves running processes and every session,
-view, and terminal ID. Termination confirms the chosen name and ID and ends
-every pane in that session for every viewer. Read-only clients can navigate
-but cannot create, rename, or terminate. Esc returns to the current shell;
-in the unattached `--resume` manager it exits. Terminating the active session
-returns to the manager without creating replacement work.
-
-When creating a session, leave the name empty and press Enter to let ctmuxd
-assign a unique name such as `session-1`. Blank or whitespace-only creation
-names, including `new-session -s ''`, use the same automatic naming. Rename
-still requires a nonempty valid name.
-
 Press the prefix twice to send it to the active pane. Other keys, including
 Ctrl+C, are forwarded to the active PTY. The TUI supports conventional xterm
 keys, modified arrows, function keys, Unicode input, and bracketed paste.
@@ -206,6 +190,44 @@ Commands such as detach and split always require a fresh prefix. Ctrl, Alt,
 and Shift remain part of the binding: Ctrl/Alt arrows resize, while Shift arrows
 have no prefix binding. Outside a prefix or repeat window, modified arrows go
 to the active PTY.
+
+## Session manager
+
+Press **Ctrl+B s** or **Ctrl+B w**, run `list-sessions` in the command prompt,
+or launch with `--resume`. The manager lists running sessions on this host.
+The **>** marker follows your selection. **[current]** marks the attached
+session, shortened to **\*** on narrow screens. Wider screens also show
+the short ID, terminal size, and time since creation.
+
+| In the manager | Action |
+| --- | --- |
+| ↑ / ↓, click, mouse wheel | Select a session |
+| Page Up / Page Down | Move one page |
+| Home / End | Jump to the first or last session outside text entry |
+| `/` | Search by name or any part of the full session ID |
+| Enter | Open the selected session, including while searching |
+| Tab during search | Keep the results and enable session actions |
+| `n` or `+` | Create a session. Leave the name blank for an automatic name |
+| `r` | Edit the selected session’s name |
+| `x` then `y` | Terminate all panes in the selected session for everyone |
+| Esc | Cancel a dialog, clear search, or leave the manager |
+| `q` outside text entry | Return to the attached session or exit an unattached manager |
+
+Search is local and case-insensitive. Separate words with spaces to match
+all of them. For example, type `/build`, press **Tab**, then press **r** to
+rename the highlighted result. Press **/** again to edit the filter. Clearing
+the search restores your previous selection and scroll position.
+
+The manager tracks sessions by ID through list refreshes. If the selected
+session disappears, choose another row before opening, renaming, or
+terminating it. Editing and confirmation stay tied to the original ID.
+Read-only clients can search and open sessions. Terminating the attached
+session returns to the manager without creating a replacement.
+
+Rename requires ctmux 1.1.20 and preserves running processes and every
+session, view, and terminal ID. Names must be nonempty when renaming.
+When creating a session, blank or whitespace-only names, including
+`new-session -s ''`, let ctmuxd assign a unique name such as `session-1`.
 
 ## Command prompt
 

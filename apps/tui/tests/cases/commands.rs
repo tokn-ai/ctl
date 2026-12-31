@@ -676,6 +676,7 @@ async fn shortcuts_keep_search_scrolling_and_copy_mode_local_to_the_client() -> 
     .wait_screen("full shortcut guide", |s| {
       s.contains("Commands after Ctrl+b")
         && s.contains("Resize by five cells")
+        && s.contains("Search by name or ID")
         && s.contains("Leave session list")
         && footer(s).contains("/ Search")
     })

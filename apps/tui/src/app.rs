@@ -39,11 +39,11 @@ enum Overlay {
   None,
   Help(Box<Guide>),
   PaneList,
-  Sessions(Option<String>),
+  Sessions(Box<sessions::Picker>),
   SessionName(Box<sessions::NameEntry>),
   KillSession {
     target: sessions::Target,
-    return_to_picker: bool,
+    picker: Option<Box<sessions::Picker>>,
   },
   Kill(String),
   Archives(usize),
@@ -248,13 +248,18 @@ impl<'a> App<'a> {
     if !self.sessions.iter().any(|session| session.session_id == id) {
       return Err("Session no longer exists".into());
     }
-    // The protocol also accepts names. A name resembling an expired ID must
-    // never redirect a selection to a different session.
+    let view = self.session_view_by_id(id).await?;
+    self.select_view(pane.unwrap_or(id), view).await
+  }
+
+  // The protocol also accepts names. A name resembling an expired ID must
+  // never redirect a list selection to a different session.
+  async fn session_view_by_id(&self, id: &str) -> Result<ViewInfo> {
     let view = self.get_view(id).await?;
     if view.session_id != id {
-      return Err("Session changed while opening".into());
+      return Err("Selected session no longer exists".into());
     }
-    self.select_view(pane.unwrap_or(id), view).await
+    Ok(view)
   }
 
   pub fn workspace_session(&self) -> Option<(&str, &str)> {
@@ -420,9 +425,6 @@ impl<'a> App<'a> {
     // A remembered session can disappear while another session is active.
     let view = match self.find_view(session).await {
       Ok(view) => view,
-      Err(error) if session_not_found(&error) && matches!(self.overlay, Overlay::Sessions(_)) => {
-        return Err(error);
-      }
       Err(error) if session_not_found(&error) && self.view.is_none() => {
         session.clone_into(&mut self.selected_id);
         self.ended = Some("Session no longer exists — press any key to exit".into());
@@ -610,6 +612,7 @@ impl<'a> App<'a> {
   pub async fn run(&mut self, mut events: mpsc::Receiver<io::Result<Event>>) -> Result<()> {
     self.runtime = true;
     self.renderer.invalidate();
+    self.overlay.invalidate_sessions();
     // Keep event-loop state out of the futures owned by CLI callers.
     let result = Box::pin(self.run_loop(&mut events)).await;
     self.runtime = false;
@@ -757,6 +760,7 @@ impl<'a> App<'a> {
 
   async fn adopt_snapshot(&mut self, snapshot: Snapshot) -> Result<()> {
     self.sessions = snapshot.sessions;
+    self.overlay.invalidate_sessions();
     self.retain_navigation();
     if let Some(view) = snapshot.view {
       // A sibling can publish a newer topology/zoom while GetView is pending.
@@ -960,6 +964,7 @@ impl<'a> App<'a> {
   }
 
   fn notice(&mut self, message: String) {
+    self.overlay.invalidate_sessions();
     self.message = message;
     self.message_until = Instant::now() + Duration::from_secs(6);
     self.notice_kind = NoticeKind::Action;
@@ -998,6 +1003,7 @@ impl<'a> App<'a> {
 
   async fn event(&mut self, event: Event) -> Result<bool> {
     self.expire_pane_labels();
+    self.overlay.invalidate_sessions();
     if let Overlay::Help(guide) = &mut self.overlay
       && !matches!(event, Event::Key(_))
     {
@@ -1009,6 +1015,10 @@ impl<'a> App<'a> {
     }
     match event {
       Event::Mouse(mouse) => {
+        if let Overlay::Sessions(picker) = &mut self.overlay {
+          picker.mouse(mouse, &self.sessions, self.size);
+          return Ok(false);
+        }
         if self.pane_labels.is_some() {
           if matches!(
             mouse.kind,
@@ -1046,7 +1056,9 @@ impl<'a> App<'a> {
         }
         self.divider_drag = None;
         self.keys.cancel_repeat();
-        if let Overlay::SessionName(entry) = &mut self.overlay {
+        if let Overlay::Sessions(picker) = &mut self.overlay {
+          picker.paste(&text, &self.sessions);
+        } else if let Overlay::SessionName(entry) = &mut self.overlay {
           entry.input.paste(&text);
         } else if self.prompt.is_active() {
           self.prompt.paste(&text);
@@ -1724,7 +1736,7 @@ impl<'a> App<'a> {
         let target = self.resolve_session_target(target.as_deref()).await?;
         self.overlay = Overlay::KillSession {
           target,
-          return_to_picker: false,
+          picker: None,
         };
       }
       PromptCommand::BreakPane { name, detached } if !self.read_only => {
@@ -1856,7 +1868,10 @@ impl<'a> App<'a> {
           .await?;
       }
       Action::Help => self.open_shortcuts().await?,
-      Action::Sessions => self.open_sessions(),
+      Action::Sessions => {
+        self.release_mouse().await?;
+        self.open_sessions();
+      }
       Action::NextSession => self.next_session(1).await?,
       Action::PreviousSession => self.next_session(-1).await?,
       Action::CreateSession if !self.read_only => self.create().await?,
@@ -2187,6 +2202,9 @@ impl<'a> App<'a> {
     if let Overlay::Help(guide) = &self.overlay {
       return guide.frame(self.size);
     }
+    if let Some(frame) = self.session_frame() {
+      return frame;
+    }
     let mut frame = Frame::new(self.size.0, self.size.1);
     if let Some(mode) = &mut self.archive_copy {
       mode.fit(
@@ -2259,8 +2277,6 @@ impl<'a> App<'a> {
     }
     if self.prompt.is_active() {
       frame.command_prompt(&self.prompt);
-    } else if let Overlay::SessionName(entry) = &self.overlay {
-      frame.command_prompt(&entry.input);
     }
     frame
   }
@@ -2269,6 +2285,9 @@ impl<'a> App<'a> {
     if let Overlay::Help(guide) = &mut self.overlay
       && !guide.take_dirty()
     {
+      return Ok(());
+    }
+    if !self.overlay.session_draw_due() {
       return Ok(());
     }
     let frame = self.frame();
@@ -2630,11 +2649,12 @@ impl<'a> App<'a> {
         );
         lines
       }
-      Overlay::None | Overlay::Help(_) => Vec::new(),
+      Overlay::None
+      | Overlay::Help(_)
+      | Overlay::Sessions(_)
+      | Overlay::SessionName(_)
+      | Overlay::KillSession { .. } => Vec::new(),
       Overlay::Kill(_) => vec!["Terminate active pane? y confirms; any other key cancels".into()],
-      Overlay::Sessions(_) | Overlay::SessionName(_) | Overlay::KillSession { .. } => {
-        self.session_overlay_lines()
-      }
     }
   }
 }

@@ -436,8 +436,8 @@ async fn retry_blocked_terminal(tui: &mut Tui, use_picker: bool) -> Result<()> {
     tui
       .wait_screen("session picker for explicit reconnect", |screen| {
         screen.contains("Sessions —")
-          && screen.contains("Enter opens")
-          && screen.contains("broker-reconnect")
+          && footer(screen).contains("Enter Open")
+          && screen.contains("> broker-reconnect [current]")
       })
       .await?;
   }
@@ -845,7 +845,13 @@ async fn check_resume_picker(entrypoint: &str) -> Result<()> {
   let mut tui = Tui::spawn(command, 120, 13)?;
   tui
     .wait_screen("existing-session startup picker", |screen| {
-      screen.contains("existing-work")
+      screen.contains("> existing-work") && footer(screen).contains("/ Search")
+    })
+    .await?;
+  tui.send(b"/EXISTING")?;
+  tui
+    .wait_screen("resume can search before opening an attachment", |screen| {
+      footer(screen).contains("Search:EXISTING") && screen.contains("> existing-work")
     })
     .await?;
   assert_eq!(proxy.attachments(), 0, "resume must wait for a selection");

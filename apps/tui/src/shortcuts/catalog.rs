@@ -105,24 +105,24 @@ pub(super) fn terminal(prefix: &str, in_workspace: bool) -> Page {
           ],
         ),
         group(
-          "History and access",
+          "History",
           [
             ("[", "Open copy mode"),
             ("PgUp", "Open history one page back"),
             ("]", "Paste copied text"),
             ("A", "Browse archives"),
-            ("I", "Take, release or reclaim input"),
-            ("R", "Toggle resize control"),
           ],
         ),
         group(
           "Session list · after s or w",
           [
-            ("↑ ↓", "Select a session"),
-            ("Enter", "Open selection"),
-            ("n / r", "Create / rename session"),
+            ("↑ ↓ / Enter", "Select / open session"),
+            ("/", "Search by name or ID"),
+            ("Tab / Esc", "Keep / clear search"),
+            ("n / +", "Create session"),
+            ("r", "Rename session"),
             ("x then y", "Terminate session"),
-            ("Esc", "Leave session list"),
+            ("Esc / q", "Leave session list"),
           ],
         ),
       ],
@@ -146,6 +146,8 @@ pub(super) fn terminal(prefix: &str, in_workspace: bool) -> Page {
         group(
           "Controls",
           [
+            ("I", "Take or release input"),
+            ("R", "Toggle resize control"),
             (":", "Open command prompt"),
             ("r", "Redraw screen"),
             ("?", "Show shortcuts"),

@@ -1,4 +1,4 @@
-use super::{App, Overlay};
+use super::App;
 use crate::{Result, keys::KeyState};
 use crossterm::event::{KeyCode, KeyEvent};
 use ctmux_proto::ViewInfo;
@@ -223,24 +223,6 @@ impl App<'_> {
       self.focus_pane(id);
     }
     Ok(true)
-  }
-
-  pub(super) fn open_sessions(&mut self) {
-    self.overlay = Overlay::Sessions(
-      self
-        .sessions
-        .get(self.session_index())
-        .map(|session| session.session_id.clone()),
-    );
-  }
-
-  pub(super) fn picker_index(&self, selected: Option<&str>) -> Option<usize> {
-    selected.and_then(|id| {
-      self
-        .sessions
-        .iter()
-        .position(|session| session.session_id == id)
-    })
   }
 }
 

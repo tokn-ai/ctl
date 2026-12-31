@@ -202,7 +202,7 @@ impl Prompt {
     self.draft.clear();
   }
 
-  fn submit(&mut self) -> Event {
+  pub fn submit(&mut self) -> Event {
     self.active = false;
     self.history_index = None;
     if self.command_mode && !self.text.trim().is_empty() && self.history.back() != Some(&self.text)

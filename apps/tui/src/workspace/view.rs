@@ -3,7 +3,7 @@ use super::{
   model::Activity,
   overview::{Mode, Overview, Row, Target},
 };
-use crate::render::{Frame, fit};
+use crate::render::{Frame, column, fit};
 use ctl_core::presence::display_label;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -11,12 +11,6 @@ const HEADING: &str = "\x1b[1;36m";
 const MUTED: &str = "\x1b[2m";
 const SELECTED: &str = "\x1b[7m";
 const WARNING: &str = "\x1b[1;33m";
-
-fn column(text: &str, width: usize) -> String {
-  let mut text = fit(text, width);
-  text.push_str(&" ".repeat(width.saturating_sub(text.width())));
-  text
-}
 
 fn directory(path: &str, width: usize) -> String {
   let path = display_label(path);

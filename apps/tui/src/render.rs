@@ -54,6 +54,13 @@ pub(crate) fn fit(text: &str, width: usize) -> String {
   output
 }
 
+/// Pad a clipped label to its terminal cell width, including wide characters.
+pub(crate) fn column(text: &str, width: usize) -> String {
+  let mut text = fit(text, width);
+  text.push_str(&" ".repeat(width.saturating_sub(text.width())));
+  text
+}
+
 #[derive(PartialEq, Eq)]
 pub struct Frame {
   columns: u16,

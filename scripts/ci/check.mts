@@ -20,12 +20,18 @@ if (![...scopes, "all"].includes(requested) || options.some((option) => {
 
 function run(command: string, args: string[], cwd = root, rust_toolchain = toolchain): void {
   console.log(`\nChecking: ${command} ${args.join(" ")}`);
+  // OpenVPN Core includes the TAP declarations even with a userspace tunnel.
+  // Limit the additional MSVC include path to workspace builds containing vpnd.
+  const env: NodeJS.ProcessEnv = { ...process.env, RUSTUP_TOOLCHAIN: rust_toolchain };
+  if (process.platform === "win32" && command === "cargo" && args.includes("--workspace")) {
+    env.CL = [env.CL, `/I"${resolve(root, "vpnd/windows")}"`].filter(Boolean).join(" ");
+  }
   const result = spawnSync(command, args, {
     cwd,
     stdio: "inherit",
     // Packaged-source validation runs outside the checkout, where rustup cannot
     // discover its toolchain file. Keep those builds on the same compiler too.
-    env: { ...process.env, RUSTUP_TOOLCHAIN: rust_toolchain },
+    env,
     shell: process.platform === "win32" && command === "pnpm",
   });
   if (result.error) throw result.error;

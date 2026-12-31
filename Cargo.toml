@@ -42,6 +42,8 @@ members = [
   "task/cli",
   "task/client",
   "task/store",
+  "vpnd",
+  "vpnd/tsnet",
 ]
 resolver = "3"
 
@@ -125,6 +127,11 @@ zeroize = { version = "1.9.2", features = ["serde"] }
 # Managed development binaries verify their installation before opening sockets.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# CMake's Debug configuration links the MSVC debug CRT, which conflicts
+# with Rust's CRT. MinSizeRel uses the same runtime as Rust in dev and test.
+[profile.dev.package.openvpn-connect-sys]
+opt-level = "s"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

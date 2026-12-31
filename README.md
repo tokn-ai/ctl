@@ -7,6 +7,7 @@ The root Cargo workspace includes these tools.
 - `ctmux` provides persistent local terminal sessions.
 - `ctl` provides local and SSH-authorized access to terminal sessions and managed tasks.
 - `ctream` discovers, streams, and controls X11 and Wayland sessions independently of `ctld`.
+- [`vpnd`](vpnd/README.md) runs one userspace VPN profile behind a loopback SOCKS5 proxy.
 
 The desktop app and `ctl` support local and SSH sessions. On Windows, local
 ConPTY sessions can run Command Prompt, Windows PowerShell, PowerShell, WSL or

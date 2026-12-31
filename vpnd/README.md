@@ -16,7 +16,7 @@ cargo test --locked -p vpnd
 target/debug/vpnd --help
 ```
 
-On Windows with MSVC, put MinGW-w64 GCC and GNU objcopy on PATH for the Go archive. For example, use the MSYS2 UCRT64 toolchain. Then add the bundled [TAP header](windows/tap-windows.h) to the compiler include path. OpenVPN Core includes these declarations even with an external packet interface. No TAP driver is installed or required.
+On Windows with MSVC, put MinGW-w64 GCC and GNU objcopy on PATH for the Go archive. For example, use the MSYS2 UCRT64 toolchain. On Windows 11 Arm, install the x64 Rust target with `rustup target add x86_64-pc-windows-msvc` and use the x64 C/C++ build tools. The desktop scripts build the VPN worker for x64 under emulation and keep the app and broker native. Then add the bundled [TAP header](windows/tap-windows.h) to the compiler include path. OpenVPN Core includes these declarations even with an external packet interface. No TAP driver is installed or required.
 
 ```powershell
 $env:CL = "$env:CL /I`"$PWD\vpnd\windows`""

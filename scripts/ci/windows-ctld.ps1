@@ -129,7 +129,10 @@ try {
 
   $inventory = Invoke-Ctl -Arguments @('vpn', 'list', '--json')
   Assert-EmptyVpnInventory $inventory
-  if (-not $inventory.supports_multiple -or @($inventory.discovery_warnings).Count -ne 0) {
+  # The JSON contract omits an empty warning list. Strict mode rejects a
+  # direct read of an absent property.
+  $warnings = $inventory.PSObject.Properties['discovery_warnings']
+  if (-not $inventory.supports_multiple -or ($null -ne $warnings -and @($warnings.Value).Count -ne 0)) {
     throw 'A running owner should report an empty VPN registry without discovery warnings'
   }
 

@@ -65,7 +65,7 @@ async function fixture(t: TestContext, settings: {
     }
     if (command === "fixture-rustc") return { stdout: `host: ${native}\n`, stderr: "" };
     if (command === "cargo" && args.includes("vpnd")) {
-      assert.equal(args[args.indexOf("--target") + 1], native);
+      assert.equal(args[args.indexOf("--target") + 1], windows ? "x86_64-pc-windows-msvc" : native);
       assert.equal(args[args.indexOf("--target-dir") + 1], cache);
       if (windows) assert.ok(context.env.CL?.includes(join(workspace, "vpnd", "windows")));
       await writeFile(worker, "vpn worker", { mode: 0o755 });

@@ -156,6 +156,7 @@ export async function buildDaemons(
   const child = spawn("cargo", args, {
     cwd,
     env,
+    windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
   let diagnostic_tail = "";

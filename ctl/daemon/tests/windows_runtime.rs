@@ -133,7 +133,7 @@ impl Drop for Owner {
 }
 
 #[tokio::test]
-async fn detached_owner_serves_vpn_status_without_a_container_engine_and_releases_its_pipe() {
+async fn detached_owner_serves_passive_vpn_status_and_releases_its_pipe() {
   timeout(DEADLINE * 4, async {
     let mut owner = Owner::start(None).await;
     assert!(matches!(
@@ -154,10 +154,9 @@ async fn detached_owner_serves_vpn_status_without_a_container_engine_and_release
       .unwrap();
     assert!(inventory.supports_multiple);
     assert_eq!(inventory.connections, [] as [ctl_ipc::VpnStatus; 0]);
-    assert_ne!(inventory.discovery_warnings, [] as [String; 0]);
+    assert!(inventory.discovery_warnings.is_empty());
     let mut stream = owner.connect().await;
-    // A missing optional container engine leaves the broker usable and returns
-    // discovery diagnostics. Current contracts permit repeated status requests.
+    // Repeated passive requests need neither a running worker nor a PATH lookup.
     for _ in 0..2 {
       ctl_ipc::write_frame(&mut stream, &ClientMessage::VpnStatus)
         .await
@@ -171,7 +170,7 @@ async fn detached_owner_serves_vpn_status_without_a_container_engine_and_release
       };
       assert!(!status.running);
       assert_eq!(snapshot.connections, [] as [ctl_ipc::VpnStatus; 0]);
-      assert_ne!(snapshot.discovery_warnings, [] as [String; 0]);
+      assert!(snapshot.discovery_warnings.is_empty());
     }
     drop(stream);
     owner.stop().await;

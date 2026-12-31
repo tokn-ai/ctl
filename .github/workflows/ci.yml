@@ -257,7 +257,13 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.99.0
         with:
-          targets: ${{ matrix.target }}
+          # The desktop and daemon stay native. Windows Arm runs the x64 VPN worker.
+          targets: x86_64-pc-windows-msvc
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: vpnd/tsnet/go.mod
+          cache-dependency-path: vpnd/tsnet/go.sum
 
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@v2

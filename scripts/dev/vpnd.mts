@@ -11,7 +11,10 @@ export async function nativeVpnWorker(
 ): Promise<string> {
   if (env.CTL_BUNDLE_VPND) return env.CTL_BUNDLE_VPND;
   const selected = selectDaemonBuildArguments(cargo_args);
-  const args = ["build", "--manifest-path", join(workspace, "Cargo.toml"), "--package", "vpnd", "--target", host, "--target-dir", cache,
+  // The available MinGW cgo toolchain targets x64. Match the release packages
+  // on Windows 11 Arm and keep the broker and app native.
+  const target = host === "aarch64-pc-windows-msvc" ? "x86_64-pc-windows-msvc" : host;
+  const args = ["build", "--manifest-path", join(workspace, "Cargo.toml"), "--package", "vpnd", "--target", target, "--target-dir", cache,
     "--message-format=json-render-diagnostics", selected.includes("--frozen") ? "--frozen" : "--locked"];
   // A native GNU worker can also be embedded in the development musl broker.
   // Keep the user's Cargo config, download policy and parallelism.
@@ -23,7 +26,7 @@ export async function nativeVpnWorker(
   const workerEnv: NodeJS.ProcessEnv = {
     ...env, CARGO_PROFILE_DEV_DEBUG: "0", CARGO_PROFILE_DEV_STRIP: "debuginfo", CARGO_PROFILE_RELEASE_STRIP: "debuginfo",
   };
-  if (host.endsWith("-windows-msvc")) {
+  if (target.endsWith("-windows-msvc")) {
     workerEnv.CL = [env.CL, `/I"${join(workspace, "vpnd", "windows")}"`].filter(Boolean).join(" ");
   }
   const { stdout } = await run("cargo", args, { cwd, env: workerEnv, stream_stderr: true });

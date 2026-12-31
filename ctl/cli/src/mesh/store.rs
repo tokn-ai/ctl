@@ -32,7 +32,7 @@ pub(super) fn directory(path: &Path, create: bool) -> Result<(), Error> {
   Ok(())
 }
 
-fn root(create: bool) -> Result<PathBuf, Error> {
+pub(super) fn root(create: bool) -> Result<PathBuf, Error> {
   let root = paths::directory()?.join("mesh");
   let anchor = paths::managed_storage_anchor(&root)?;
   let dirs = root
@@ -168,11 +168,22 @@ pub(super) fn save(previous: Option<&State>, state: &State) -> Result<(), Error>
     return Err(Error::Invalid("The local mesh directory is full."));
   }
   let root = root(true)?;
-  let _lock = lock(&root.join("state.lock"))?;
+  let _lock = guard(previous)?;
+  #[cfg(unix)]
+  if let Some(old) = previous.and_then(|s| s.trust.as_ref())
+    && let Some(new) = &state.trust
+  {
+    super::keys::reconcile(old, new)?;
+  }
+  replace(&root.join("state.json"), &bytes)
+}
+
+pub(super) fn guard(previous: Option<&State>) -> Result<File, Error> {
+  let held = lock(&root(false)?.join("state.lock"))?;
   if existing()?.as_ref() != previous {
     return Err(Error::Conflict);
   }
-  replace(&root.join("state.json"), &bytes)
+  Ok(held)
 }
 
 pub(super) fn verify_account(account: Uuid) -> Result<(), Error> {

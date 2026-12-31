@@ -1,4 +1,4 @@
-//! Per-file VPN encryption keys. Callers hold the corresponding writer or
+//! Per-file VPN encryption and mesh signing keys. Callers hold the corresponding writer or
 //! identity lock while creating or forgetting a key. A key reference can be
 //! moved with the encrypted document, without changing the keyring account.
 
@@ -61,11 +61,11 @@ fn read_reference(path: &Path) -> io::Result<Option<Zeroizing<String>>> {
   Ok(Some(value))
 }
 
-fn entry(id: &str) -> io::Result<keyring::Entry> {
+fn entry(service: &str, id: &str) -> io::Result<keyring::Entry> {
   if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
     return Err(unavailable());
   }
-  keyring::Entry::new(SERVICE, id).map_err(|_| unavailable())
+  keyring::Entry::new(service, id).map_err(|_| unavailable())
 }
 
 fn decode(secret: &str) -> io::Result<Key> {
@@ -80,7 +80,7 @@ fn decode(secret: &str) -> io::Result<Key> {
   Ok(key)
 }
 
-fn resolve(value: &str) -> io::Result<Key> {
+fn resolve(service: &str, value: &str) -> io::Result<Key> {
   // Integration tests run the CLI as a separate process. Only test builds
   // understand their pre-provisioned keys. Production never accepts this prefix.
   #[cfg(feature = "test-fixtures")]
@@ -92,7 +92,11 @@ fn resolve(value: &str) -> io::Result<Key> {
     return decode(secret);
   }
   let id = value.strip_prefix("keyring:").ok_or_else(unavailable)?;
-  let secret = Zeroizing::new(entry(id)?.get_password().map_err(|_| unavailable())?);
+  let secret = Zeroizing::new(
+    entry(service, id)?
+      .get_password()
+      .map_err(|_| unavailable())?,
+  );
   decode(&secret)
 }
 
@@ -111,9 +115,26 @@ fn headless() -> bool {
 /// # Errors
 /// Returns a fixed diagnostic if the file or credential store is inaccessible.
 pub fn key(path: &Path, create: bool) -> io::Result<Key> {
+  scoped_key(SERVICE, path, create)
+}
+
+/// Fetch a device-local mesh signing seed. Keep these entries separate from
+/// VPN secrets even if a reference is moved between profiles.
+///
+/// # Errors
+/// Returns a fixed diagnostic if the file or credential store is inaccessible.
+pub fn mesh_key(path: &Path, create: bool) -> io::Result<Key> {
+  scoped_key("dev.tokn-ai.ctl.mesh", path, create).map_err(|_| {
+    io::Error::other(
+      "Cannot access the mesh signing key. Check the profile and unlock the credential store.",
+    )
+  })
+}
+
+fn scoped_key(service: &str, path: &Path, create: bool) -> io::Result<Key> {
   let path = reference(path);
   if let Some(value) = read_reference(&path)? {
-    return resolve(&value);
+    return resolve(service, &value);
   }
   if !create {
     return Err(unavailable());
@@ -130,11 +151,13 @@ pub fn key(path: &Path, create: bool) -> io::Result<Key> {
     return Ok(key);
   }
   let id = uuid::Uuid::new_v4().simple().to_string();
-  let vault = entry(&id)?;
+  let vault = entry(service, &id)?;
   vault.set_password(&secret).map_err(|_| unavailable())?;
   let value = format!("keyring:{id}");
   // Check that the native store can return the value before migrating data.
-  if !resolve(&value).is_ok_and(|stored| stored == key) || save_reference(&path, &value).is_err() {
+  if !resolve(service, &value).is_ok_and(|stored| stored == key)
+    || save_reference(&path, &value).is_err()
+  {
     let _ = vault.delete_credential();
     return Err(unavailable());
   }
@@ -191,12 +214,12 @@ pub fn forget(path: &Path) -> io::Result<()> {
     return Ok(());
   };
   if let Some(id) = value.strip_prefix("keyring:") {
-    match entry(id)?.delete_credential() {
+    match entry(SERVICE, id)?.delete_credential() {
       Ok(()) | Err(keyring::Error::NoEntry) => {}
       Err(_) => return Err(unavailable()),
     }
   } else {
-    resolve(&value)?;
+    resolve(SERVICE, &value)?;
   }
   fs::remove_file(path).map_err(|_| unavailable())
 }

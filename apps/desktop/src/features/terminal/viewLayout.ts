@@ -13,6 +13,12 @@ export function paneRect({ terminal_id, left, top, columns, rows }: SessionView[
   return { terminal_id, left, top, width: columns, height: rows, visible: true };
 }
 
+export function tiledPanes(view: SessionView): PaneRect[] {
+  const stack = view.layout.kind === "layers" ? view.layout.floating : [];
+  const floating = new Set(stack.map((pane) => pane.terminal_id));
+  return view.panes.filter((pane) => !floating.has(pane.terminal_id)).map(paneRect);
+}
+
 export interface ViewDivider {
   path: string;
   split_path: number[];
@@ -42,6 +48,7 @@ export function balancedDividerPosition(divider: ViewDivider): number | null {
 export function viewDividers(layout: ViewLayout, panes: readonly PaneRect[]) {
   const dividers: ViewDivider[] = [];
   function visit(node: ViewLayout, split_path: number[]): Omit<PaneRect, "terminal_id" | "visible"> | undefined {
+    if (node.kind === "layers") return node.tiled ? visit(node.tiled, split_path) : undefined;
     if (node.kind === "terminal") return panes.find((pane) => pane.terminal_id === node.terminal_id && pane.visible);
     const children = node.children.map((child, index) => visit(child, [...split_path, index]));
     const visible = children.filter((rect) => rect !== undefined);
@@ -98,12 +105,16 @@ export function adjacentPane(panes: readonly PaneRect[], terminal_id: string, di
 }
 
 export function swapPanes(layout: ViewLayout, first: string, second: string): ViewLayout {
+  if (layout.kind === "layers") return { ...layout, tiled: layout.tiled && swapPanes(layout.tiled, first, second) };
   if (layout.kind === "terminal") return { ...layout, terminal_id: layout.terminal_id === first ? second : layout.terminal_id === second ? first : layout.terminal_id };
   return { ...layout, children: layout.children.map((child) => swapPanes(child, first, second)) };
 }
 
 /** Structure only: resizing weights must not invalidate an active drag. */
 export function layoutTopology(layout: ViewLayout): string {
-  const shape = (node: ViewLayout): unknown => node.kind === "terminal" ? node.terminal_id : [node.axis, ...node.children.map(shape)];
+  const shape = (node: ViewLayout): unknown => {
+    if (node.kind === "layers") return [node.tiled && shape(node.tiled), node.floating, node.detached];
+    return node.kind === "terminal" ? node.terminal_id : [node.axis, ...node.children.map(shape)];
+  };
   return JSON.stringify(shape(layout));
 }

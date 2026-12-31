@@ -271,7 +271,7 @@ impl Daemon {
     };
     let task = tokio::spawn(ctmuxd::run(config));
     timeout(Duration::from_secs(5), async {
-      while !socket_path.exists() {
+      while tokio::net::UnixStream::connect(&socket_path).await.is_err() {
         sleep(Duration::from_millis(10)).await;
       }
     })
@@ -706,4 +706,296 @@ async fn event_cli_flushes_a_pending_approval_then_exits_with_its_terminal() {
   })
   .await
   .expect("JSON pipeline stalled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undo_accepts_one_private_receipt_on_stdin_and_rejects_replay_without_echoing_it() {
+  use std::{io::Write as _, process::Stdio};
+  let daemon = Daemon::start().await;
+  daemon.success(&["new", "-ds", "work", "--", "/bin/sh"]);
+  let original = daemon.view(&["view", "work"]);
+  let id = &original.terminals[0].terminal_id;
+  let receipt = daemon.success(&["close-pane", id]);
+  let ticket = serde_json::from_str::<ctmux_proto::PaneReceipt>(&receipt)
+    .unwrap()
+    .undo
+    .unwrap()
+    .ticket;
+  for expected in [true, false] {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ctmux"))
+      .arg("-S")
+      .arg(daemon.directory.join("ctmux.sock"))
+      .args(["undo-close", "--stdin"])
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
+      .spawn()
+      .unwrap();
+    child
+      .stdin
+      .take()
+      .unwrap()
+      .write_all(receipt.as_bytes())
+      .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.success(), expected);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(&ticket));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(&ticket));
+  }
+  assert_eq!(daemon.view(&["view", "work"]).layout, original.layout);
+  daemon.success(&["kill", "work"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_pane_commands_keep_identity_status_and_last_pane_undo() {
+  use ctmux_proto::PaneReceipt;
+  let daemon = Daemon::start().await;
+  daemon.success(&["new", "-ds", "logs", "--", "/bin/sh"]);
+  let target = daemon.view(&["view", "logs"]);
+  let anchor = &target.terminals[0].terminal_id;
+  daemon.success(&[
+    "new",
+    "-ds",
+    "tests",
+    "--",
+    "/bin/sh",
+    "-c",
+    r"printf '\033]7501;state=blocked:kind=permission:id=deploy\007'; IFS= read -r next",
+  ]);
+  let initial = daemon.view(&["view", "tests"]);
+  let mover = &initial.terminals[0].terminal_id;
+  let edit = |args: &[&str]| -> PaneReceipt {
+    let json = daemon.success(args);
+    assert!(!json.contains("\"layout\""));
+    serde_json::from_str(&json).unwrap()
+  };
+
+  let detached = edit(&["detach-pane", mover]);
+  let parked = daemon.view(&["view", "tests"]);
+  assert_eq!(parked.revision, detached.revision);
+  assert_eq!(parked.panes, []);
+  assert_eq!(parked.layout.detached(), std::slice::from_ref(mover));
+  wait_for_approval(&daemon, mover).await;
+  let closed = edit(&["close-pane", mover]);
+  assert!(!daemon.command(&["view", "tests"]).status.success());
+  let ticket = &closed.undo.as_ref().unwrap().ticket;
+  assert!(
+    !daemon
+      .command(&["undo-close", mover, "unrelated"])
+      .status
+      .success()
+  );
+  let restored = edit(&["undo", mover, ticket]);
+  assert_eq!(restored.view_id, initial.view_id);
+  assert_eq!(daemon.view(&["view", "tests"]).layout, parked.layout);
+  assert!(
+    !daemon
+      .command(&["undo-close", mover, ticket])
+      .status
+      .success()
+  );
+  assert!(
+    !daemon
+      .command(&["move-pane", mover, "--left", anchor, "--right", anchor])
+      .status
+      .success()
+  );
+  let receipt = edit(&[
+    "move-pane",
+    mover,
+    "--below",
+    anchor,
+    "--percent",
+    "35",
+    "--view-id",
+    &restored.view_id,
+    "--revision",
+    &restored.revision.to_string(),
+    "--destination-view-id",
+    &target.view_id,
+    "--destination-revision",
+    &target.revision.to_string(),
+  ]);
+  assert_eq!(receipt.terminal_id, *mover);
+  assert_eq!(receipt.session_id, target.session_id);
+  assert!(!daemon.command(&["view", "tests"]).status.success());
+  assert!(
+    daemon
+      .success(&["state", mover, "--json"])
+      .contains("deploy")
+  );
+  edit(&[
+    "float-pane",
+    mover,
+    "--left",
+    "20",
+    "--top",
+    "10",
+    "--width",
+    "40",
+    "--height",
+    "50",
+  ]);
+  let floating = daemon.view(&["view", "logs"]);
+  assert_eq!(floating.layout.floating()[0].bounds.width, 40);
+  assert_eq!(floating.panes[0].columns, floating.canvas_size.columns);
+  edit(&["dock-pane", mover]);
+  assert_eq!(daemon.view(&["view", "logs"]).layout.floating(), []);
+  daemon.success(&["kill", "logs"]);
+}
+
+async fn wait_for_approval(daemon: &Daemon, mover: &str) {
+  timeout(Duration::from_secs(3), async {
+    loop {
+      if daemon
+        .success(&["state", mover, "--json"])
+        .contains("deploy")
+      {
+        break;
+      }
+      sleep(Duration::from_millis(10)).await;
+    }
+  })
+  .await
+  .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn capture_pane_reads_rendered_rows_and_scrollback_without_opening_a_viewer() {
+  use ctmux_proto::{CaptureBuffer, PaneCapture};
+  let daemon = Daemon::start().await;
+  daemon.success(&[
+    "new",
+    "-ds",
+    "log",
+    "--",
+    "/bin/sh",
+    "-c",
+    r"i=1; while [ $i -le 100 ]; do printf 'line %d\n' $i; i=$((i+1)); done
+      printf '%0256d\n' 1
+      printf 'stale\r\033[2K\033[31mready 界\033[0m\n\n  end   \n'
+      printf '\033]7501;state=blocked:kind=permission:id=deploy\007'
+      IFS= read -r next",
+  ]);
+  wait_for_approval(&daemon, "log").await;
+  let view = daemon.view(&["view", "log"]);
+  let terminal = &view.terminals[0];
+  assert_eq!(daemon.usage("log").unused(), Some(true));
+  let visible = daemon.success(&["capture-pane", "log"]);
+  assert_eq!(
+    visible,
+    daemon.success(&["capture", "-t", &view.session_id])
+  );
+  assert!(visible.ends_with("1\nready 界\n\n  end\n"), "{visible:?}");
+  let joined = daemon.success(&["capture", "log", "-J"]);
+  assert!(joined.ends_with(&format!("line 100\n{:0256}\nready 界\n\n  end\n", 1)));
+  assert_ne!(visible, joined);
+  assert!(!visible.contains("line 1\n"));
+  assert!(!visible.contains(['\u{1b}', '\r', '\u{7}']));
+  assert!(!visible.contains("stale") && !visible.contains("deploy"));
+  let tail = |count: &str| -> PaneCapture {
+    serde_json::from_str(&daemon.success(&[
+      "capture-pane",
+      &terminal.terminal_id,
+      "--lines",
+      count,
+      "--json",
+    ]))
+    .unwrap()
+  };
+  let short = tail("3");
+  assert_eq!(short.text, "ready 界\n\n  end");
+  assert!(short.truncated);
+  assert_eq!(short.row_count, 3);
+  assert_eq!(short.next_sequence, terminal.next_sequence);
+  assert_eq!(short.terminal_size, terminal.terminal_size);
+  assert_eq!(short.buffer, CaptureBuffer::Primary);
+  assert_eq!(short.session_id, view.session_id);
+  assert_eq!(short.view_id, view.view_id);
+  assert_eq!(short.terminal_id, terminal.terminal_id);
+  let all = tail("10000");
+  assert!(all.text.starts_with("line 1\nline 2\n"));
+  assert_eq!(
+    all.row_count,
+    103 + 256_u16.div_ceil(terminal.terminal_size.columns)
+  );
+  assert!(!all.truncated);
+  assert_eq!(daemon.success(&["capture", "log", "-n", "1"]), "  end\n");
+  assert_eq!(daemon.usage("log").unused(), Some(true));
+  assert_eq!(daemon.view(&["view", "log"]), view);
+  assert!(!daemon.directory.join("client-archives").exists());
+  daemon.success(&["kill", "log"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn capture_pane_tracks_a_terminal_across_moves_detach_and_undo() {
+  let daemon = Daemon::start().await;
+  daemon.success(&[
+    "new",
+    "-ds",
+    "work",
+    "--",
+    "/bin/sh",
+    "-c",
+    r"printf 'editor\033]7501;state=blocked:kind=permission:id=deploy\007'; IFS= read -r next",
+  ]);
+  wait_for_approval(&daemon, "work").await;
+  let root = daemon.view(&["view", "work"]);
+  let anchor = &root.terminals[0].terminal_id;
+  let split = daemon.view(&[
+    "split",
+    anchor,
+    "--",
+    "/bin/sh",
+    "-c",
+    r"printf 'secondary\033]7501;state=blocked:kind=permission:id=deploy\007'; IFS= read -r next",
+  ]);
+  let id = &split.terminals[1].terminal_id;
+  wait_for_approval(&daemon, id).await;
+  assert_eq!(daemon.success(&["capture", "work"]), "editor\n");
+  for action in ["float-pane", "detach-pane"] {
+    daemon.success(&[action, id]);
+    assert_eq!(daemon.success(&["capture", id]), "secondary\n");
+  }
+  daemon.success(&["new", "-ds", "logs", "--", "/bin/sh"]);
+  let logs = daemon.view(&["view", "logs"]);
+  daemon.success(&["move-pane", id, "--below", &logs.terminals[0].terminal_id]);
+  let moved: ctmux_proto::PaneCapture =
+    serde_json::from_str(&daemon.success(&["capture-pane", "-t", id, "--json"])).unwrap();
+  assert_eq!(moved.terminal_id, *id);
+  assert_eq!(moved.view_id, logs.view_id);
+  assert_eq!(moved.session_id, logs.session_id);
+  assert_eq!(moved.text, "secondary");
+  let receipt: ctmux_proto::PaneReceipt =
+    serde_json::from_str(&daemon.success(&["close-pane", id])).unwrap();
+  let hidden = daemon.command(&["capture", id]);
+  assert!(!hidden.status.success());
+  assert_eq!(hidden.stdout, b"");
+  daemon.success(&["undo-close", id, &receipt.undo.unwrap().ticket]);
+  assert_eq!(daemon.success(&["capture", id]), "secondary\n");
+  daemon.success(&["kill", "work"]);
+  daemon.success(&["kill", "logs"]);
+}
+
+#[test]
+fn capture_pane_rejects_ambiguous_selectors_and_invalid_limits_before_connecting() {
+  let socket = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+  for args in [
+    &[][..],
+    &["work", "-t", "other"],
+    &["work", "-n", "0"],
+    &["work", "--lines", "10001"],
+    &["work", "--lines", "-1"],
+  ] {
+    let output = Command::new(env!("CARGO_BIN_EXE_ctmux"))
+      .arg("-S")
+      .arg(&socket)
+      .arg("capture-pane")
+      .args(args)
+      .output()
+      .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{args:?}");
+    assert_eq!(output.stdout, b"");
+    assert!(!socket.exists());
+  }
 }

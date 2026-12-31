@@ -31,6 +31,10 @@ impl Failure for SessionManagerError {
       Self::InvalidName { .. } => ("session_name_invalid", Level::Warn),
       Self::AlreadyExists { .. } => ("session_exists", Level::Warn),
       Self::NotFound { .. } => ("session_not_found", Level::Warn),
+      Self::PaneUnavailable => ("pane_unavailable", Level::Warn),
+      Self::InputLeaseHeld => ("input_lease_held", Level::Warn),
+      Self::PaneWrite(_) => ("pane_write_failed", Level::Error),
+      Self::PaneUndoUnavailable => ("pane_undo_unavailable", Level::Warn),
       Self::Pty(_) => ("pty_failed", Level::Error),
       Self::Spawn(_) => ("pane_spawn_failed", Level::Error),
       #[cfg(unix)]
@@ -108,11 +112,13 @@ impl Terminal {
 
   #[cfg(all(test, unix))]
   pub fn create_attachment(&self, input: bool, layout: bool) -> super::AttachmentRegistration {
-    self.create_peer_attachment(
-      input,
-      layout,
-      super::presence::AttachmentPeer::legacy("unknown", "unknown"),
-    )
+    self
+      .create_peer_attachment(
+        input,
+        layout,
+        super::presence::AttachmentPeer::legacy("unknown", "unknown"),
+      )
+      .expect("test terminal is public")
   }
 
   pub(crate) fn create_peer_attachment(
@@ -120,7 +126,7 @@ impl Terminal {
     input: bool,
     layout: bool,
     peer: super::presence::AttachmentPeer,
-  ) -> super::AttachmentRegistration {
+  ) -> Option<super::AttachmentRegistration> {
     let mut operation = Operation::diagnostic_at(
       "8a84f0e8-15f0-420a-b4ff-c3af1bbe89b5",
       Event::AttachmentCreate,
@@ -128,8 +134,12 @@ impl Terminal {
       self.log_context(None),
     );
     let result = self.create_attachment_inner(input, layout, peer);
-    operation.set_context(self.log_context(Some(&result.attachment_id)));
-    operation.finish(Outcome::Succeeded, None, None);
+    if let Some(registration) = &result {
+      operation.set_context(self.log_context(Some(&registration.attachment_id)));
+      operation.finish(Outcome::Succeeded, None, None);
+    } else {
+      operation.finish(Outcome::Missing, Some("pane_closed"), None);
+    }
     result
   }
 

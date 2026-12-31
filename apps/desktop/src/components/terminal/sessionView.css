@@ -109,3 +109,83 @@
 .view-divider-handle:hover + .view-divider-hint { visibility: visible; transition: visibility 0s 450ms; }
 .view-divider-handle:focus + .view-divider-hint { visibility: visible; transition: none; }
 .view-divider-preview { position: absolute; z-index: 4; pointer-events: none; background: var(--muted); }
+
+.view-panes > .view-pane[data-floating] {
+  overflow: visible;
+  background: var(--surface-0);
+  box-shadow: 0 0 0 1px var(--muted), 0 10px 28px rgb(0 0 0 / 35%);
+}
+.view-no-panes {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  height: 100%;
+  color: var(--muted);
+}
+.pane-undo {
+  position: fixed;
+  right: 18px;
+  bottom: 38px;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(440px, 85vw);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  box-shadow: 0 5px 18px rgb(0 0 0 / 22%);
+}
+.pane-undo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pane-undo button { flex: none; }
+
+/* Keep the grips outside terminal cells wherever the canvas has room. */
+.view-pane > :is(.float-grip, .float-resize) {
+  display: grid;
+  place-content: center;
+  position: absolute;
+  z-index: 6;
+  min-width: 0;
+  padding: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--muted);
+  color: var(--muted);
+  opacity: 0;
+  touch-action: none;
+  user-select: none;
+}
+.view-pane:hover > :is(.float-grip, .float-resize),
+.view-pane > :is(.float-grip, .float-resize):is(:focus-visible, :active) { opacity: 1; }
+.view-pane > :is(.float-grip, .float-resize):is(:hover, :focus-visible) {
+  background: var(--selection);
+  color: var(--text);
+}
+.view-pane > .float-grip {
+  cursor: grab;
+  width: min(56px, 100%);
+  height: 18px;
+  top: -18px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 6px 6px 0 0;
+}
+.view-pane > .float-grip:active { cursor: grabbing; }
+.view-pane > .float-grip[data-inside] { top: 0; border-radius: 0 0 6px 6px; }
+.view-pane > .float-resize {
+  cursor: nwse-resize;
+  width: 17px;
+  height: 17px;
+  bottom: -8px;
+  right: -8px;
+  border-radius: 4px;
+}
+.view-pane > .float-resize[data-right] { right: 0; }
+.view-pane > .float-resize[data-bottom] { bottom: 0; }
+.float-preview {
+  position: absolute;
+  pointer-events: none;
+  z-index: 75;
+  border: 2px solid var(--accent-strong);
+  background: color-mix(in srgb, var(--accent-strong) 10%, transparent);
+}

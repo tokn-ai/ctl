@@ -170,6 +170,18 @@ export async function requestSessionResizeControl(
   await primary.requestResizeControl(true);
 }
 
+const departure_listeners = new Set<(previous: SessionSummary) => void>();
+
+/** A moved or revoked attachment does not have a final screen to dismiss. */
+export function subscribePaneDepartures(listener: (previous: SessionSummary) => void): () => void {
+  departure_listeners.add(listener);
+  return () => { departure_listeners.delete(listener); };
+}
+
+export function publishPaneDeparture(previous: SessionSummary): void {
+  for (const listener of departure_listeners) listener(previous);
+}
+
 export function subscribeSessionViews(listener: (event: SessionViewChange) => void): () => void {
   view_listeners.add(listener);
   return () => { view_listeners.delete(listener); };

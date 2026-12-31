@@ -25,6 +25,13 @@ read the daemon records even if no desktop has been open. Contract `1.5.30`
 adds [compact history and optional Zstandard](rex-wire.md#history-transfers-in-ctmux-1530).
 Contract `1.5.31` adds [read-only event subscriptions](rex-wire.md#event-subscriptions-in-ctmux-1531).
 
+Contract `1.5.32` adds [anchored moves, floating panes, detachment and undo](rex-panes.md).
+The panes still belong to one view per session. Contract `1.5.33` adds
+[read-only pane capture](rex-wire.md#pane-capture-in-ctmux-1533). Contract `1.5.34` adds
+[one-shot input](ctmux-protocol.md#pane-input-in-1534). Scripts can use
+[`ctl session` and `ctl pane`](../ctl/cli/README.md#sessions-and-panes)
+on local and SSH targets.
+
 ## Architecture
 
 Consider a project with an editor, tests and logs on a build machine. These
@@ -58,10 +65,11 @@ See [Rex's object model](https://www.superlogical.com/rex/docs/what-is-rex).
 The ctmux protocol also specifies [output flow control](ctmux-protocol.md#presentation-flow-control),
 checkpoints and [incremental history](ctmux-protocol.md#incremental-history-in-1426).
 A reconnect can continue after the last safely applied bytes or restore a
-checkpoint. Background clients can accept coalesced redraws. A follow-up
-[wire comparison](rex-wire.md) measures both Linux servers. It covers
-screen updates, input, status events, layout changes and history transfer,
-with a proposal for a read-only ctmux event subscription.
+checkpoint. Background clients can accept coalesced redraws. The
+[wire comparison](rex-wire.md) measures both Linux servers, including
+read-only subscriptions. The [pane comparison](rex-panes.md) follows one
+running job across layouts and tests what happens when the last pane leaves
+a window, a user undoes a close, or the server restarts.
 
 ## What survives a restart
 
@@ -80,7 +88,7 @@ reboot ends the original process in both products.
 
 | Goal | Rex | ctl and ctmux |
 | --- | --- | --- |
-| Run tests beside an editor | [`rex run`, `wait`, `capture` and `send`](https://www.superlogical.com/rex/docs/automate/shell-scripting) let a script start work, inspect a live pane and interact with it. `rex events` streams changes. | [`ctl ctmux split`](../ctmux/cli/src/lib.rs) can start a command beside a shell. Use `ctl exec` for a one-off result, or [`ctl task`](../README.md#managed-tasks) for named jobs, lifecycle controls and background logs. The CLI exposes layout and shell metadata without general live-pane capture or send commands. |
+| Run tests beside an editor | [`rex run`, `wait`, `capture` and `send`](https://www.superlogical.com/rex/docs/automate/shell-scripting) let a script start work, inspect a live pane and interact with it. `rex events` streams changes. | [`ctl pane split`](../ctl/cli/src/terminal.rs) can start a command beside a shell. Use `ctl exec` for a one-off result, or [`ctl task`](../README.md#managed-tasks) for named jobs, lifecycle controls and background logs. Use `ctl pane watch` for changes, `ctl pane capture` for rendered text and [`ctl pane send`](../ctmux/cli/README.md#send-pane-input) for explicit input by terminal ID. |
 | Reach a service on a private host | [Forward a port](https://www.superlogical.com/rex/docs/reference/mac-actions) and use SSH or a tailnet to reach the Rex server. | Save several SSH methods and gateways per host, route through [OpenConnect, OpenVPN or Tailscale](../README.md#managed-vpn), and manage [TCP and UDP forwards](../README.md#managed-port-forwards). Tailscale here can supply the route for SSH. |
 | Move a file or inspect a failure | [Drop a file or paste a screenshot](https://www.superlogical.com/rex) into a remote workflow. The server 1.1 preview adds browser and viewer blocks. | Open [source links at a line or column](../apps/desktop/README.md#visual-preview) on the originating host, preview Markdown and images, download the full file or transfer it with [`ctl scp`](../README.md#shells-commands-and-file-copies). |
 | Work from another device | [Mac, iPhone and iPad apps, Windows beta](https://www.superlogical.com/rex/docs/installation). Linux and FreeBSD can host servers. | [Desktop](../apps/desktop/README.md) on macOS, Linux and Windows, plus a keyboard-driven TUI over local IPC or SSH. The checkout includes [Windows shell profiles and Local WSL](../README.md#windows-shells-and-local-wsl). |
@@ -103,7 +111,9 @@ The difference is easiest to see when several jobs run at once.
   in the sidebar. Its [dark workbench](../apps/desktop/src/App.css) uses
   [host colors](../apps/desktop/src/features/workspace/hostColor.ts) and short
   folder paths to distinguish similar tabs. Tabs can mix a local shell, a
-  remote split view and a task.
+  remote split view and a task. [Arrange pane…](../apps/desktop/README.md#arrange-running-panes)
+  moves a shell into another layout on the same host, floats it above
+  the grid or detaches it for all viewers.
   The [tab switcher](../apps/desktop/src/features/tabs/recentTabs.ts) uses
   recent order and context such as host, command and path. A tab can show a
   Codex approval shield, a Cargo progress ring or an htop CPU graph. The
@@ -132,7 +142,9 @@ APIs. The current design assumes trusted, bundled code.
 The repository also has a [ctream TypeScript SDK](../ctream/sdk/README.md).
 It targets a display or window and works with screenshots and input events.
 Rex's pane operations target a block ID and can read terminal text directly,
-even when the corresponding tab is out of sight.
+even when the corresponding tab is out of sight. With ctmux 1.5.33, scripts
+can target a terminal ID and read its active screen even while detached.
+They can include recent primary scrollback in the same request.
 
 ### OSC 7501 before and after the change
 
@@ -155,17 +167,20 @@ reads CPU meters. Rex's [OSC 7577](https://www.superlogical.com/rex/docs/build/p
 serves a separate purpose, describing how a program can restart. A status
 report alone never authorizes a relaunch.
 
-## Priorities for ctl
+## Reading a live prompt
 
-1. **Navigate to requests for input.** Add a “Next pane needing input” action
-   that selects the exact split. Test with two simultaneous approvals and
-   replayed output. Opening history should produce no fresh alert.
-2. **Give scripts a read-only view of live work.** Use
-   `ctmux state SESSION --json` for a snapshot or
-   [`ctmux events SESSION --json`](program-status.md#watch-live-activity)
-   for ongoing activity. Bounded pane capture could complement the stream.
-   Keep input subject to the existing lease rules.
-3. **Decide what a project must share before adding new pane types.** A local
+Use `ctmux state SESSION --json` for a status snapshot or
+[`ctmux events SESSION --json`](program-status.md#watch-live-activity)
+for ongoing activity. When a program requests input, use its terminal ID
+with `ctmux capture-pane "$terminal_id" --lines 20` to inspect the current
+prompt. A later capture may see newer text than the triggering event.
+
+## Open questions for ctl
+
+1. **Navigation between requests for input is deferred.** A future design
+   needs to handle simultaneous approvals and replayed output. Opening
+   history should produce no fresh alert.
+2. **Decide what a project must share before adding new pane types.** A local
    named group can reopen tabs across hosts. Having another client discover
    the same ordered group requires shared membership and ownership rules.
    That choice affects desktop, CLI and TUI behavior and is independent of

@@ -37,6 +37,7 @@ use tokio::{sync::mpsc, time::Instant};
 enum Overlay {
   None,
   Help,
+  PaneList,
   Sessions(Option<String>),
   SessionName(Box<sessions::NameEntry>),
   KillSession {
@@ -98,6 +99,7 @@ pub struct App<'a> {
   mouse_capture: Option<MouseCapture>,
   divider_drag: Option<Drag>,
   pane_move: Option<moves::PendingMove>,
+  pane_undo: lifecycle::UndoStack,
   migrated_panes: BTreeSet<String>,
   prompt: Prompt,
   copy_buffer: Option<String>,
@@ -140,6 +142,7 @@ impl<'a> App<'a> {
       mouse_capture: None,
       divider_drag: None,
       pane_move: None,
+      pane_undo: lifecycle::UndoStack::default(),
       migrated_panes: BTreeSet::new(),
       prompt: Prompt::default(),
       copy_buffer: None,
@@ -445,16 +448,16 @@ impl<'a> App<'a> {
     self.detach().await;
     let remembered = self.remembered_focus(&view.session_id);
     self.focused = view
-      .terminals
+      .panes
       .iter()
       .find(|pane| session != view.session_id && pane.terminal_id == session)
       .or_else(|| {
         view
-          .terminals
+          .panes
           .iter()
           .find(|pane| Some(&pane.terminal_id) == remembered)
       })
-      .or_else(|| view.terminals.first())
+      .or_else(|| view.panes.first())
       .map_or_else(String::new, |pane| pane.terminal_id.clone());
     self.view = Some(view);
     self.overlay = Overlay::None;
@@ -486,7 +489,7 @@ impl<'a> App<'a> {
       return Ok(());
     };
     let ids: Vec<_> = view
-      .terminals
+      .panes
       .iter()
       .map(|pane| pane.terminal_id.clone())
       .collect();
@@ -623,7 +626,7 @@ impl<'a> App<'a> {
     if self.ended.is_some() || self.archive_only {
       return;
     }
-    if !self.panes.is_empty() && self.panes.values().all(|pane| pane.ended.is_some()) {
+    if self.all_members_ended() {
       self.mark_session_ended();
       return;
     }
@@ -664,7 +667,9 @@ impl<'a> App<'a> {
         },
         |pane| pane.reconnect_leases,
       ),
-      token: old.map(|pane| pane.token.clone()),
+      token: old
+        .filter(|pane| !pane.revoked)
+        .map(|pane| pane.token.clone()),
     }
   }
 
@@ -690,12 +695,10 @@ impl<'a> App<'a> {
               .panes
               .get(&id)
               .is_none_or(|current| current.ended.is_none())
-            && self.view.as_ref().is_some_and(|view| {
-              view
-                .terminals
-                .iter()
-                .any(|terminal| terminal.terminal_id == id)
-            }) =>
+            && self
+              .view
+              .as_ref()
+              .is_some_and(|view| view.panes.iter().any(|terminal| terminal.terminal_id == id)) =>
         {
           if self
             .divider_drag
@@ -719,7 +722,7 @@ impl<'a> App<'a> {
     }
     if let Some(view) = &self.view {
       let ids = view
-        .terminals
+        .panes
         .iter()
         .map(|pane| pane.terminal_id.clone())
         .collect::<Vec<_>>();
@@ -769,6 +772,9 @@ impl<'a> App<'a> {
           pane.connected = false;
           notices.push((NoticeKind::Connection, error.to_string()));
         }
+      }
+      if pane.revoked {
+        self.migrated_panes.insert(id.clone());
       }
       if let Some(view) = pane.view_update.take() {
         if let Some(pending) = &mut self.pane_move {
@@ -894,7 +900,7 @@ impl<'a> App<'a> {
     if self.ended.is_some() {
       return Ok(());
     }
-    if !self.panes.is_empty() && self.panes.values().all(|pane| pane.ended.is_some()) {
+    if self.all_members_ended() {
       let outcome = self
         .panes
         .get(&self.focused)
@@ -1536,34 +1542,52 @@ impl<'a> App<'a> {
       .get(&self.focused)
       .is_some_and(|pane| pane.ended.is_some())
     {
-      if let Some(pane) = self.panes.get_mut(&self.focused) {
-        pane.finish_ended_history().await;
-      }
-      self.save_archive()?;
-      if let Some(mut pane) = self.panes.remove(&self.focused) {
-        self
-          .archived_panes
-          .push(ctmux_client::archive::ArchivedPane {
-            terminal_id: self.focused.clone(),
-            reason: pane.ended.clone().unwrap_or_default(),
-            lines: pane.model.copy_lines(),
-            history_gap: pane.history_gap(),
-          });
-        pane.close().await;
-      }
-      if self.panes.is_empty() {
-        return Ok(true);
-      }
-      self.focused = self.panes.keys().next().cloned().unwrap_or_default();
-      self.remember_focus();
-      self.refresh().await?;
-      return Ok(false);
+      return self.dismiss_ended_pane().await;
     }
     if self.reconnect_key(key) {
       return Ok(false);
     }
     self.send_key(key).await?;
     Ok(false)
+  }
+
+  async fn dismiss_ended_pane(&mut self) -> Result<bool> {
+    if let Some(pane) = self.panes.get_mut(&self.focused) {
+      pane.finish_ended_history().await;
+    }
+    self.save_archive()?;
+    if let Some(mut pane) = self.panes.remove(&self.focused) {
+      self
+        .archived_panes
+        .push(ctmux_client::archive::ArchivedPane {
+          terminal_id: self.focused.clone(),
+          reason: pane.ended.clone().unwrap_or_default(),
+          lines: pane.model.copy_lines(),
+          history_gap: pane.history_gap(),
+        });
+      pane.close().await;
+    }
+    if self.panes.is_empty()
+      && self
+        .view
+        .as_ref()
+        .is_none_or(|view| view.layout.detached().is_empty())
+    {
+      return Ok(true);
+    }
+    self.focused = self.panes.keys().next().cloned().unwrap_or_default();
+    self.remember_focus();
+    self.refresh().await?;
+    Ok(false)
+  }
+
+  fn all_members_ended(&self) -> bool {
+    !self.panes.is_empty()
+      && self.panes.values().all(|pane| pane.ended.is_some())
+      && self
+        .view
+        .as_ref()
+        .is_none_or(|view| view.layout.detached().is_empty())
   }
 
   fn reconnect_key(&mut self, key: KeyEvent) -> bool {
@@ -1654,6 +1678,8 @@ impl<'a> App<'a> {
     match command {
       PromptCommand::Action(action) => return self.execute(action).await,
       PromptCommand::SelectPane(number) => self.select_pane_number(number).await?,
+      PromptCommand::ListPanes => self.overlay = Overlay::PaneList,
+      PromptCommand::Pane(edit) if !self.read_only => self.edit_pane(edit).await?,
       PromptCommand::NewSession(name) if !self.read_only => self.create_named(name).await?,
       PromptCommand::RenameSession { target, name } if !self.read_only => {
         let target = self.resolve_session_target(target.as_deref()).await?;
@@ -1692,6 +1718,7 @@ impl<'a> App<'a> {
       PromptCommand::NewSession(_)
       | PromptCommand::RenameSession { .. }
       | PromptCommand::KillSession(_)
+      | PromptCommand::Pane(_)
       | PromptCommand::BreakPane { .. }
       | PromptCommand::RespondInput(_)
       | PromptCommand::Lease { .. } => {
@@ -2097,7 +2124,7 @@ impl<'a> App<'a> {
         KeyCode::Esc => self.overlay = Overlay::Archives(0),
         _ => {}
       },
-      Overlay::Help => self.overlay = Overlay::None,
+      Overlay::Help | Overlay::PaneList => self.overlay = Overlay::None,
       Overlay::None => {}
     }
     Ok(false)
@@ -2129,6 +2156,18 @@ impl<'a> App<'a> {
       } else {
         frame.canvas(view, &self.panes, &self.copies, &self.focused);
       }
+      if view.panes.is_empty() {
+        frame.text(
+          0,
+          0,
+          &format!(
+            "{} detached · {} :dock-pane to restore · :list-panes for IDs",
+            view.layout.detached().len(),
+            self.prefix.label
+          ),
+          false,
+        );
+      }
       frame.overlay(&self.overlay_lines());
       if let Some(labels) = &self.pane_labels {
         let offset = viewport_offset(
@@ -2144,6 +2183,11 @@ impl<'a> App<'a> {
     } else {
       let instructions = if let Some(ended) = &self.ended {
         ended.clone()
+      } else if self.pane_undo.available() {
+        format!(
+          "Pane closed · {} :undo-close to restore · {} d to exit",
+          self.prefix.label, self.prefix.label
+        )
       } else if self.read_only {
         format!("No running sessions. {} d detaches.", self.prefix.label)
       } else {
@@ -2446,6 +2490,7 @@ impl<'a> App<'a> {
 
   fn overlay_lines(&self) -> Vec<String> {
     match &self.overlay {
+      Overlay::PaneList => self.pane_list(),
       Overlay::Archives(index) => {
         let mut lines =
           vec!["Archived sessions (read only) — arrows choose, Enter opens, Esc closes".into()];
@@ -2512,6 +2557,9 @@ impl<'a> App<'a> {
         "Prompt panes: split-window, select-pane, resize-pane, kill-pane".into(),
         "Prompt navigation: last-pane, select-pane -t NUMBER, display-panes".into(),
         "Prompt moves: swap-pane -U/-D [-d], break-pane [-d] [-n NAME]".into(),
+        "move-pane -L|-R|-U|-D NUMBER|SESSION:NUMBER · list-panes".into(),
+        "float-pane [LEFT TOP WIDTH HEIGHT] in % · detach-pane · dock-pane [NUMBER]".into(),
+        "close-pane · undo-close (60 seconds)".into(),
         "Prompt sessions: new-session, switch-client, list-sessions, rename-session, kill-session"
           .into(),
         "Prompt ownership: take-input/release-input, take-resize/release-resize".into(),
@@ -2573,6 +2621,9 @@ fn adjacent(
 #[cfg(all(test, unix))]
 #[path = "app_tests.rs"]
 mod tests;
+
+#[path = "lifecycle.rs"]
+mod lifecycle;
 
 #[path = "moves.rs"]
 mod moves;

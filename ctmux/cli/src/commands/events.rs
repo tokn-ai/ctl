@@ -21,6 +21,32 @@ pub struct Events {
   #[arg(long, value_name = "ID")]
   terminal: Option<String>,
 
+  #[command(flatten)]
+  options: EventOptions,
+}
+
+/// A pane-oriented event feed treats a positional argument as a terminal ID.
+#[derive(Debug, Args)]
+pub struct WatchPane {
+  /// Follow this terminal across moves. Omit to watch every pane on the host.
+  terminal_id: Option<String>,
+  #[command(flatten)]
+  options: EventOptions,
+}
+
+impl From<WatchPane> for Events {
+  fn from(watch: WatchPane) -> Self {
+    Self {
+      target: None,
+      session: None,
+      terminal: watch.terminal_id,
+      options: watch.options,
+    }
+  }
+}
+
+#[derive(Debug, Args)]
+struct EventOptions {
   /// Comma-separated topics. Terminal membership accompanies every feed.
   #[arg(
     long = "topic",
@@ -53,7 +79,7 @@ impl Events {
       EventScope::Host
     };
     let mut topics = Vec::new();
-    for topic in self.topics {
+    for topic in self.options.topics {
       let topic = match topic {
         Topic::Status => EventTopic::Status,
         Topic::Lifecycle => EventTopic::Lifecycle,
@@ -68,7 +94,7 @@ impl Events {
     let mut subscription =
       EventStream::subscribe(stream, &client_identity(connector), scope, topics).await?;
     while let Some(frame) = subscription.next().await? {
-      let line = if self.json {
+      let line = if self.options.json {
         serde_json::to_string(&frame)?
       } else {
         format!("{}\t{}", frame.seq, summary(&frame.event))

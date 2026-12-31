@@ -35,7 +35,7 @@ can reclaim a live loan. Automatic reconnect remains passive.
 
 An older writer can veto either request by typing during the five-second
 window. It receives no prompt. If it stays quiet, the request succeeds. With a
-daemon older than [ctmux 1.5.32](../../docs/ctmux-protocol.md#input-handoff-in-1532),
+daemon older than [ctmux 1.5.35](../../docs/ctmux-protocol.md#input-handoff-in-1535),
 `acquire_input` can claim a free pane and borrowing returns
 `InputHandoffUnavailable`.
 

@@ -1514,7 +1514,28 @@ export type TaskLogEvent =
   | { event_type: "finished" }
   | { event_type: "error"; message: string };
 
+export interface FloatBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export type PaneAction =
+  | { kind: "move"; side: "above" | "below" | "left" | "right"; percent: number; anchor_id: string }
+  | { kind: "float"; bounds: FloatBounds }
+  | { kind: "dock" | "detach" | "close" }
+  | { kind: "undo"; ticket: string };
+export interface PaneReceipt {
+  session_id: string;
+  view_id: string;
+  terminal_id: string;
+  revision: string;
+  undo: { ticket: string; expires_at_ms: number } | null;
+}
+
 export type ViewLayout =
+  | { kind: "layers"; tiled: ViewLayout | null; floating: { terminal_id: string; bounds: FloatBounds }[]; detached: string[] }
   | { kind: "terminal"; terminal_id: string }
   | { kind: "split"; axis: "horizontal" | "vertical"; children: ViewLayout[]; weights?: number[] };
 

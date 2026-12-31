@@ -1,5 +1,6 @@
 #[cfg(unix)]
 mod attachment_checkpoint;
+mod capture;
 #[cfg(any(unix, test))]
 mod checkpoint;
 mod diagnostics;
@@ -11,6 +12,7 @@ pub(crate) mod handoff;
 mod handoff_tests;
 mod input;
 pub(crate) use input::InputAction;
+mod panes;
 mod path;
 pub(crate) mod presence;
 mod program_status;
@@ -801,48 +803,56 @@ impl Terminal {
     request_input_lease: bool,
     request_layout_lease: bool,
     peer: presence::AttachmentPeer,
-  ) -> AttachmentRegistration {
-    let attachment_id = Uuid::new_v4().to_string();
-    let (superseded, receiver) = watch::channel(0_u64);
-    let attachment_token = {
-      let mut attachments = lock(&self.attachments);
-      let mut candidate = Uuid::new_v4().simple().to_string();
-      while attachments.contains_key(&candidate) {
-        candidate = Uuid::new_v4().simple().to_string();
+  ) -> Option<AttachmentRegistration> {
+    // Input writes can block. Acquire their lock before the registry, then
+    // admit the attachment and both leases in one topology transaction.
+    self.change_input(|input, now| {
+      let manager = self.manager.upgrade()?;
+      let mut registry = lock(&manager.registry);
+      if !registry.terminals.contains_key(&self.id) {
+        return None;
       }
-      attachments.insert(
-        candidate.clone(),
-        AttachmentRecord {
-          attachment_id: attachment_id.clone(),
-          attached_sent: false,
-          peer,
-          generation: 0,
-          reconnect_deadline: None,
-          superseded,
-        },
-      );
-      self.publish_presence(&attachments);
-      candidate
-    };
-    let leases = AttachmentLeases {
-      input: if request_input_lease {
-        self.acquire_input_if_free(&attachment_id)
-      } else {
-        self.change_input(|leases, now| leases.status(&attachment_id, now))
-      },
-      layout: self.change_view_leases(|leases| {
-        leases
-          .request_initial(&attachment_id, false, request_layout_lease)
-          .layout
-      }),
-    };
-    AttachmentRegistration {
-      attachment_id,
-      attachment_token,
-      generation: 0,
-      leases,
-      superseded: receiver,
-    }
+      let attachment_id = Uuid::new_v4().to_string();
+      let (superseded, receiver) = watch::channel(0_u64);
+      let attachment_token = {
+        let mut attachments = lock(&self.attachments);
+        let mut candidate = Uuid::new_v4().simple().to_string();
+        while attachments.contains_key(&candidate) {
+          candidate = Uuid::new_v4().simple().to_string();
+        }
+        attachments.insert(
+          candidate.clone(),
+          AttachmentRecord {
+            attachment_id: attachment_id.clone(),
+            attached_sent: false,
+            peer,
+            generation: 0,
+            reconnect_deadline: None,
+            superseded,
+          },
+        );
+        self.publish_presence(&attachments);
+        candidate
+      };
+      if request_input_lease {
+        input.acquire(&attachment_id);
+      }
+      let leases = AttachmentLeases {
+        input: input.status(&attachment_id, now),
+        layout: self.change_view_leases_locked(&mut registry, |leases| {
+          leases
+            .request_initial(&attachment_id, false, request_layout_lease)
+            .layout
+        }),
+      };
+      Some(AttachmentRegistration {
+        attachment_id,
+        attachment_token,
+        generation: 0,
+        leases,
+        superseded: receiver,
+      })
+    })
   }
 
   /// Rebinds a replacement transport and invalidates the previous generation.
@@ -979,10 +989,28 @@ impl Terminal {
   }
 
   fn acquire_lease_inner(&self, attachment_id: &str, lease: LeaseKind) -> LeaseStatus {
-    if lease == LeaseKind::Layout {
-      return self.change_view_leases(|leases| leases.acquire(attachment_id, lease));
+    // A queued command from an attachment revoked by an undoable close
+    // must not reclaim either lease after the pane returns.
+    let attached = || {
+      lock(&self.attachments)
+        .values()
+        .any(|record| record.attachment_id == attachment_id)
+    };
+    match lease {
+      LeaseKind::Layout => self.change_view_leases(|leases| {
+        if attached() {
+          leases.acquire(attachment_id, lease)
+        } else {
+          leases.status(attachment_id, lease)
+        }
+      }),
+      LeaseKind::Input => self.change_input(|input, now| {
+        if attached() {
+          input.acquire(attachment_id);
+        }
+        input.status(attachment_id, now)
+      }),
     }
-    self.acquire_input_if_free(attachment_id)
   }
 
   fn release_lease_inner(&self, attachment_id: &str, lease: LeaseKind) -> LeaseStatus {
@@ -1346,7 +1374,7 @@ impl Terminal {
       ));
     }
     if let Some(id) = &terminal_id {
-      if !root.view.layout.terminal_ids().contains(id) {
+      if !root.view.layout.contains_terminal(id) || root.view.layout.detached().contains(id) {
         return Err(SessionControlError::InvalidView(
           "zoom terminal must belong to the attached view".into(),
         ));
@@ -1783,6 +1811,7 @@ fn attach_shell_report_target(target: &Arc<Mutex<ShellReportTarget>>, session: &
 }
 
 struct SessionRegistry {
+  held: HashMap<String, panes::HeldPane>,
   terminals: HashMap<String, Arc<Terminal>>,
   sessions: HashMap<String, Session>,
   pending_names: HashSet<String>,
@@ -1804,6 +1833,7 @@ impl SessionRegistry {
     Self {
       sessions,
       terminals,
+      held: HashMap::new(),
       pending_names: HashSet::new(),
       // Saved workspaces and handoffs can omit the counter or store null.
       // It only hints where to start looking. Live and pending names decide availability.
@@ -2173,9 +2203,11 @@ impl SessionManager {
   }
 
   pub(crate) fn snapshot_for_cooperative_restart(&self) -> Vec<Arc<Terminal>> {
-    lock(&self.inner.registry)
+    let registry = lock(&self.inner.registry);
+    registry
       .terminals
       .values()
+      .chain(registry.held.values().map(|held| &held.terminal))
       .cloned()
       .collect()
   }
@@ -2196,6 +2228,53 @@ impl SessionManager {
       })
   }
 
+  /// Write to a live terminal ID only. Never interpret a session selector as
+  /// permission to send input to whichever pane happens to be first.
+  pub(crate) fn send_pane(
+    &self,
+    id: &str,
+    data: &[u8],
+    if_idle: bool,
+  ) -> Result<(), SessionManagerError> {
+    let terminal = lock(&self.inner.registry)
+      .terminals
+      .get(id)
+      .cloned()
+      .ok_or(SessionManagerError::PaneUnavailable)?;
+
+    // Match the attachment input lock order. Hold the lease lock through the
+    // write so an idle check cannot race a claim, even during reconnect grace.
+    // Expire any due loan first. A one-shot send is not owner activity:
+    // it neither vetoes a handoff nor extends the borrower's idle timer.
+    terminal.change_input(|leases, _| {
+      if if_idle && leases.owner().is_some() {
+        return Err(SessionManagerError::InputLeaseHeld);
+      }
+      let mut writer = lock(&terminal.writer);
+      {
+        // Revalidate after waiting for another write. A pane held for undo is
+        // no longer live. Never hold the registry across blocking PTY I/O.
+        let registry = lock(&self.inner.registry);
+        if !registry
+          .terminals
+          .get(id)
+          .is_some_and(|current| Arc::ptr_eq(current, &terminal))
+          || !terminal.is_running()
+          || registry
+            .sessions
+            .get(&lock(&terminal.owner).session_id)
+            .is_none_or(|session| session.closing)
+        {
+          return Err(SessionManagerError::PaneUnavailable);
+        }
+      }
+      writer
+        .write_all(data)
+        .and_then(|()| writer.flush())
+        .map_err(SessionManagerError::PaneWrite)
+    })
+  }
+
   pub fn session_count(&self) -> usize {
     let managed = lock(&self.inner.managed);
     let registry = lock(&self.inner.registry);
@@ -2208,7 +2287,7 @@ impl SessionManager {
         ManagedRun::Retired => false,
       })
       .count();
-    registry.terminals.len() + retained
+    registry.terminals.len() + registry.held.len() + retained
   }
 
   pub fn ever_had_session(&self) -> bool {
@@ -2416,8 +2495,13 @@ fn finish_terminal(
     {
       let mut registry = lock(&manager.registry);
       if let Some(hub) = lock(&manager.events).upgrade() {
-        hub.exited(&terminal.id, exit_code);
+        hub.removed(
+          &terminal.id,
+          ctmux_proto::TerminalRemoval::Exited,
+          exit_code,
+        );
       }
+      registry.held.remove(&terminal.id);
       registry.remove_terminal(&terminal.id);
     }
     manager.changed.notify_one();
@@ -2435,6 +2519,14 @@ pub enum SessionManagerError {
   AlreadyExists { name: String },
   #[error("session '{selector}' was not found")]
   NotFound { selector: String },
+  #[error("no live pane with that terminal ID")]
+  PaneUnavailable,
+  #[error("the pane's input lease is held")]
+  InputLeaseHeld,
+  #[error("could not finish writing pane input: {0}")]
+  PaneWrite(std::io::Error),
+  #[error("pane undo ticket is invalid or expired")]
+  PaneUndoUnavailable,
   #[error("could not create PTY: {0}")]
   Pty(String),
   #[error("could not spawn child process: {0}")]
@@ -3124,6 +3216,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(all(test, unix))]
 mod tests {
+  mod lifecycle;
   mod subscriptions;
   use super::*;
   use ctmux_proto::TerminalHistoryRow;
@@ -3503,6 +3596,7 @@ mod tests {
             swap(child, left, right);
           }
         }
+        ctmux_proto::ViewLayout::Layers { .. } => unreachable!("tiled fixture"),
         ctmux_proto::ViewLayout::Terminal { .. } => {}
       }
     }
@@ -3635,11 +3729,13 @@ mod tests {
       client_name: "fixture-client".into(),
       client_version: "1".into(),
     };
-    let attachment = terminal.create_peer_attachment(
-      true,
-      true,
-      presence::AttachmentPeer::Process(identity.clone()),
-    );
+    let attachment = terminal
+      .create_peer_attachment(
+        true,
+        true,
+        presence::AttachmentPeer::Process(identity.clone()),
+      )
+      .unwrap();
     assert!(AttachmentCheckpoint::capture(terminal).is_err());
     let deadline = Instant::now() + std::time::Duration::from_secs(30);
     let token = &attachment.attachment_token;

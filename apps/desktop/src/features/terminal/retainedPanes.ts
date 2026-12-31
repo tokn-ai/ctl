@@ -1,6 +1,12 @@
 import type { SessionView, ViewLayout } from "../../lib/types";
 
 function withoutPane(layout: ViewLayout, id: string): ViewLayout | null {
+  if (layout.kind === "layers") {
+    const tiled = layout.tiled && withoutPane(layout.tiled, id);
+    const detached = layout.detached.filter((member) => member !== id);
+    const floating = layout.floating.filter((pane) => pane.terminal_id !== id);
+    return floating.length || detached.length ? { kind: "layers", tiled, floating, detached } : tiled;
+  }
   if (layout.kind === "terminal") return layout.terminal_id === id ? null : layout;
   const branches = layout.children.map((child) => withoutPane(child, id));
   const children = branches.filter((child) => child !== null);
@@ -18,7 +24,9 @@ export function retainedPanes(display: SessionView | null, live: SessionView | n
   if (!display || (live && (display.session_id !== live.session_id || display.view_id !== live.view_id))) return null;
   const live_ids = new Set(live?.terminals.map((terminal) => terminal.terminal_id));
   const remaining = display.terminals.filter((item) => item.terminal_id !== dismissed);
-  const ended_ids = new Set(remaining.map((item) => item.terminal_id).filter((id) => !live_ids.has(id)));
+  // An unplaced member has no final renderer or dismissal control.
+  const ended_ids = new Set(display.panes.map((pane) => pane.terminal_id)
+    .filter((id) => id !== dismissed && !live_ids.has(id)));
   if (!ended_ids.size) return null;
   const layout = dismissed ? withoutPane(display.layout, dismissed) : display.layout;
   if (!layout) return null;

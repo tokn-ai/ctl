@@ -1,3 +1,4 @@
+use super::panes::Layers;
 use super::{
   PaneMoveError, SessionControlError, SessionLifecycle, SessionManager, SessionManagerError,
   SessionRegistry, Terminal, TerminalOwner, lock, unix_time_ms,
@@ -37,6 +38,15 @@ pub(super) trait LayoutExt {
 impl LayoutExt for ViewLayout {
   fn first_terminal(&self) -> &str {
     match self {
+      Self::Layers {
+        tiled,
+        floating,
+        detached,
+      } => tiled
+        .as_deref()
+        .map(Self::first_terminal)
+        .or_else(|| floating.first().map(|pane| pane.terminal_id.as_str()))
+        .unwrap_or_else(|| &detached[0]),
       Self::Terminal { terminal_id } => terminal_id,
       Self::Split { children, .. } => children[0].first_terminal(),
     }
@@ -44,6 +54,16 @@ impl LayoutExt for ViewLayout {
 
   fn terminal_ids(&self) -> Vec<String> {
     match self {
+      Self::Layers {
+        tiled,
+        floating,
+        detached,
+      } => tiled
+        .iter()
+        .flat_map(|grid| grid.terminal_ids())
+        .chain(floating.iter().map(|pane| pane.terminal_id.clone()))
+        .chain(detached.iter().cloned())
+        .collect(),
       Self::Terminal { terminal_id } => vec![terminal_id.clone()],
       Self::Split { children, .. } => children.iter().flat_map(Self::terminal_ids).collect(),
     }
@@ -51,6 +71,13 @@ impl LayoutExt for ViewLayout {
 
   fn remove_terminal(self, id: &str) -> Option<Self> {
     match self {
+      Self::Layers { .. } => {
+        let mut layers = Layers::from_layout(Some(self));
+        layers.tiled = layers.tiled.and_then(|grid| grid.remove_terminal(id));
+        layers.floating.retain(|pane| pane.terminal_id != id);
+        layers.detached.retain(|terminal| terminal != id);
+        layers.layout()
+      }
       Self::Terminal { ref terminal_id } => (terminal_id != id).then_some(self),
       Self::Split {
         axis,
@@ -83,6 +110,11 @@ impl LayoutExt for ViewLayout {
 
   fn split_terminal(&mut self, id: &str, new_id: &str, axis: SplitAxis) {
     match self {
+      Self::Layers { tiled, .. } => {
+        if let Some(grid) = tiled {
+          grid.split_terminal(id, new_id, axis);
+        }
+      }
       Self::Terminal { terminal_id } if terminal_id == id => {
         *self = Self::Split {
           axis,
@@ -152,7 +184,7 @@ fn attached_pane_target<'a>(
   Ok(root)
 }
 
-fn running_movable_terminal(
+pub(super) fn running_movable_terminal(
   registry: &SessionRegistry,
   id: &str,
 ) -> Result<(), SessionControlError> {
@@ -173,6 +205,11 @@ fn running_movable_terminal(
 
 fn swap_terminal_ids(layout: &mut ViewLayout, left: &str, right: &str) {
   match layout {
+    ViewLayout::Layers { tiled, .. } => {
+      if let Some(grid) = tiled {
+        swap_terminal_ids(grid, left, right);
+      }
+    }
     ViewLayout::Terminal { terminal_id } if terminal_id == left => {
       right.clone_into(terminal_id);
     }
@@ -197,7 +234,10 @@ impl Terminal {
   ) -> Result<ViewInfo, SessionControlError> {
     self.resize_layout(attachment_id, |view, registry| {
       attached_pane_target(registry, self, attachment_id, target)?;
-      let ids = view.layout.terminal_ids();
+      let ids = view
+        .layout
+        .tiled()
+        .map_or_else(Vec::new, LayoutExt::terminal_ids);
       if ids.len() < 2 {
         return Err(SessionControlError::InvalidView(
           "session has only one pane".into(),
@@ -206,7 +246,9 @@ impl Terminal {
       let index = ids
         .iter()
         .position(|id| id == &target.terminal_id)
-        .expect("validated pane");
+        .ok_or_else(|| {
+          SessionControlError::InvalidView("only tiled panes can be swapped".into())
+        })?;
       let adjacent = if previous {
         (index + ids.len() - 1) % ids.len()
       } else {
@@ -453,6 +495,14 @@ impl SessionRegistry {
       ));
     }
     let mut layout = root.view.layout.clone();
+    if !layout
+      .tiled()
+      .is_some_and(|grid| grid.contains_terminal(target_id))
+    {
+      return Err(SessionManagerError::InvalidView(
+        "dock the pane before splitting it".into(),
+      ));
+    }
     layout.split_terminal(target_id, new_id, axis);
     validate_layout(&layout, 0)?;
     layout
@@ -529,7 +579,7 @@ impl SessionRegistry {
         session.view.zoomed_terminal_id = None;
         session.view.revision += 1;
       } else {
-        self.sessions.remove(&owner_id);
+        self.retire_session(&owner_id);
       }
     }
     // Lease changes are committed independently of fallible PTY reflow.
@@ -728,22 +778,17 @@ impl SessionManager {
         }
       }
     }
-    let merged_layout = ViewLayout::Split {
-      axis: SplitAxis::Horizontal,
-      weights: Vec::new(),
-      children: vec![
-        registry.sessions[&destination_id].view.layout.clone(),
-        registry.sessions[&source_id].view.layout.clone(),
-      ],
-    };
+    let mut layers =
+      Layers::from_layout(Some(registry.sessions[&destination_id].view.layout.clone()));
+    layers.append(Layers::from_layout(Some(
+      registry.sessions[&source_id].view.layout.clone(),
+    )));
+    let merged_layout = layers.layout().expect("both sessions contain members");
     validate_layout(&merged_layout, 0)?;
     merged_layout
       .pane_geometry(&registry.sessions[&destination_id].view.canvas_size)
       .map_err(SessionManagerError::InvalidView)?;
-    let source = registry
-      .sessions
-      .remove(&source_id)
-      .expect("validated source");
+    let source = registry.retire_session(&source_id);
     let created_at_ms = lock(
       &registry.terminals[registry.sessions[&destination_id]
         .view
@@ -791,12 +836,17 @@ impl SessionManager {
       self.inner.mark_workspace_dirty();
     }
     let ids = root.view.layout.terminal_ids();
-    Ok(
-      ids
-        .iter()
-        .filter_map(|id| registry.terminals.get(id).cloned())
-        .collect(),
-    )
+    let mut terminals: Vec<_> = ids
+      .iter()
+      .filter_map(|id| registry.terminals.get(id).cloned())
+      .collect();
+    for held in registry.held.values_mut() {
+      if lock(&held.terminal.owner).session_id == root_id {
+        held.deadline = tokio::time::Instant::now();
+        terminals.push(Arc::clone(&held.terminal));
+      }
+    }
+    Ok(terminals)
   }
 }
 
@@ -815,6 +865,24 @@ pub(super) fn validate_layout(
     ));
   }
   match layout {
+    ViewLayout::Layers {
+      tiled,
+      floating,
+      detached,
+    } => {
+      if depth != 0
+        || floating.is_empty() && detached.is_empty()
+        || floating.iter().any(|pane| !pane.bounds.is_valid())
+      {
+        return Err(SessionManagerError::InvalidView(
+          "invalid pane layers or floating bounds".into(),
+        ));
+      }
+      if let Some(grid) = tiled {
+        validate_layout(grid, depth + 1)?;
+      }
+      Ok(())
+    }
     ViewLayout::Terminal { .. } => Ok(()),
     ViewLayout::Split {
       children, weights, ..
@@ -849,6 +917,21 @@ fn preserve_layout_weights(
   )
   };
   match (next, previous) {
+    (
+      ViewLayout::Layers {
+        tiled: Some(grid),
+        floating,
+        detached,
+      },
+      ViewLayout::Layers {
+        tiled: Some(previous_grid),
+        floating: stack,
+        detached: hidden,
+      },
+    ) if floating == stack && detached == hidden => preserve_layout_weights(grid, previous_grid),
+    (ViewLayout::Layers { .. }, _) | (_, ViewLayout::Layers { .. }) => Err(
+      SessionManagerError::InvalidView("use edit_pane to change floating or detached panes".into()),
+    ),
     (
       ViewLayout::Split {
         axis,

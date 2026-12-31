@@ -78,6 +78,7 @@ import { WorkspaceTabActions } from "../components/tabs/WorkspaceTabActions";
 import { Icon } from "../components/ui/Icon";
 import { useDeferredFocus } from "../components/ui/controlFocus";
 import { RecentTabSwitcher } from "../components/tabs/RecentTabSwitcher";
+import { usePaneUndo } from "../components/terminal/usePaneUndo";
 import { TerminalWorkspaceCanvas } from "../components/terminal/TerminalWorkspaceCanvas";
 import type { PaneTermination } from "../components/terminal/PaneTerminationDialog";
 import type { FocusedPane } from "../features/terminal/useFocusedPane";
@@ -1256,6 +1257,29 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     },
     [captureDaemonOperation, activateTab, renderer, workspace.ready, workspace.isClosing, workspace.viewRef, rememberSession, insertAfter],
   );
+
+  const paneUndo = usePaneUndo({
+    views: session_layouts.views,
+    disabled: !workspace.ready || workspace.closing || restartingDaemon,
+    failed: (error) => notifyFailure(message("pane.undo_failed"), message("pane.category"), error),
+    restored: async (owner, view, terminal_id) => {
+      const terminal = view.terminals[0];
+      if (!terminal) return;
+      const session = { ...owner, ...terminal, name: view.session_name, session_id: view.session_id, view_id: view.view_id };
+      await rememberSession(session);
+      session_layouts.observeView(session, view);
+      await activateTab(session, { exact_session_id: true });
+      setPaneFocusRequest({ session_key: sessionKey(session), terminal_id });
+    },
+  });
+
+  async function removeEmptySession(session: SessionSummary) {
+    refreshGuardRef.current.recordMutation();
+    await closeArchivedTab(session);
+    setSessions((current) => removeSession(current, sessionKey(session)));
+    setSessionShellStates((current) => forgetShellState(current, sessionKey(session)));
+    await persistWorkspace();
+  }
 
   const rememberPromotedSession = useCallback(
     async (session: SessionSummary) => {
@@ -2830,6 +2854,11 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
                 task_workspace={taskWorkspace}
                 selected_session_key={attachment.selected_session_key}
                 focus_request={pane_focus_request}
+                pane_management={{
+                  views: session_layouts.views,
+                  on_close: paneUndo.remember,
+                  on_empty: removeEmptySession,
+                }}
                 pane_termination={{
                   pending: pane_termination,
                   show: setPaneTermination,
@@ -2857,6 +2886,7 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
                 on_input={handleTerminalInput}
                 on_ready={setRenderer}
               />
+            {paneUndo.notice}
             <CredentialsPage
               visible={utility_page === "credentials"}
               targets={credential_targets}

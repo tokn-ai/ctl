@@ -612,7 +612,7 @@ struct TrackedPresentation {
 pub enum AttachmentCommandError {
   #[error("this attachment does not own the input lease")]
   InputLeaseRequired,
-  #[error("input borrowing and handoff decisions require ctmux contract 1.5.32")]
+  #[error("input borrowing and handoff decisions require ctmux contract 1.5.35")]
   InputHandoffUnavailable,
   #[error("input borrowing requires a positive timeout")]
   InvalidBorrowTimeout,
@@ -1284,7 +1284,19 @@ pub async fn request<S>(
 where
   S: AsyncRead + AsyncWrite + Unpin,
 {
-  handshake(&mut stream, identity).await?;
+  // A one-shot write may contain sensitive input. Check compatibility here
+  // so raw request callers have the same protection as the typed client.
+  if matches!(&message, ClientMessage::SendPane { data, .. } if !data.is_valid()) {
+    return Err(ClientError::InvalidPaneInput);
+  }
+  let negotiated = handshake(&mut stream, identity).await?;
+  if matches!(message, ClientMessage::SendPane { .. })
+    && !ctmux_proto::supports_pane_send(negotiated.protocol_version)
+  {
+    return Err(ClientError::UnsupportedPaneSend(
+      negotiated.protocol_version,
+    ));
+  }
   write_frame(&mut stream, &message).await?;
   read_response(&mut stream).await
 }
@@ -3532,6 +3544,26 @@ pub enum ClientError {
   Io(#[from] io::Error),
   #[error("daemon closed the connection before responding")]
   UnexpectedEof,
+  #[error("pane edits require ctmux 1.5.32, daemon negotiated {0}")]
+  UnsupportedPaneEdit(ctl_core::protocol::ProtocolVersion),
+  #[error("pane input requires ctmux 1.5.34, daemon negotiated {0}")]
+  UnsupportedPaneSend(ctl_core::protocol::ProtocolVersion),
+  #[error(
+    "pane input must contain 1 to {} UTF-8 bytes",
+    ctmux_proto::MAX_PANE_INPUT_BYTES
+  )]
+  InvalidPaneInput,
+  #[error("pane input acknowledgement did not match the request")]
+  InvalidPaneReceipt,
+  #[error("pane capture requires ctmux 1.5.33, daemon negotiated {0}")]
+  UnsupportedPaneCapture(ctl_core::protocol::ProtocolVersion),
+  #[error(
+    "capture lines must be between 1 and {}",
+    ctmux_proto::MAX_CAPTURE_LINES
+  )]
+  InvalidCaptureLimit,
+  #[error("invalid pane capture response")]
+  InvalidPaneCapture,
   #[error("event subscriptions require ctmux 1.5.31, daemon negotiated {0}")]
   UnsupportedEvents(ctl_core::protocol::ProtocolVersion),
   #[error("invalid event stream data or sequence")]
@@ -3749,7 +3781,7 @@ mod tests {
   async fn legacy_input_is_passive_and_borrow_never_becomes_acquire() {
     let (client, mut peer) = tokio::io::duplex(4096);
     let mut attached = attached_session(0, None, ShellState::default());
-    attached.handshake_info.protocol_version = ctmux_proto::CONTRACT_V1_5_31;
+    attached.handshake_info.protocol_version = ctmux_proto::CONTRACT_V1_5_34;
     attached.input_lease = LeaseStatus {
       held: true,
       owned_by_client: true,

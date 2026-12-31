@@ -256,6 +256,54 @@ async fn older_lenders_can_veto_a_borrow_but_typing_does_not_reclaim_an_active_l
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_shot_sends_from_1_5_34_do_not_veto_or_claim_an_input_handoff() -> TestResult {
+  let _guard = pty_test_lock().await;
+  let directory = TestDirectory::new();
+  let socket = directory.path.join("ctmux.sock");
+  let daemon = spawn_daemon(&socket, 64 * 1024, 4 * 1024);
+  let session = create_shell_session(
+    &socket,
+    "send-during-handoff",
+    r#"while IFS= read -r line; do printf 'received:%s\n' "$line"; done"#,
+  )
+  .await?;
+  let (mut owner, _) = attach_session(&socket, &session.session_id, None, true, false).await?;
+  let (mut agent, _) = attach_session(&socket, &session.session_id, None, false, false).await?;
+  let borrow = InputRequest::Borrow {
+    timeout: BorrowTimeout::IdleMs(30_000),
+  };
+  let id = proposal(&request(&mut agent, borrow, 0).await?, true);
+  let send = |if_idle| {
+    historical_view_request(
+      &socket,
+      ctmux_proto::CONTRACT_V1_5_34,
+      ClientMessage::SendPane {
+        terminal_id: session.terminal_id.clone(),
+        data: ctmux_proto::PaneInput("one-shot\r".into()),
+        if_idle,
+      },
+    )
+  };
+  assert!(matches!(send(false).await?, ServerMessage::PaneSent { .. }));
+  read_output_until(&mut owner, b"received:one-shot").await?;
+  let lent = decide(&mut owner, id, InputDecision::Allow).await?;
+  assert!(lent.input_control.unwrap().borrowed.unwrap().lent_by_client);
+  let grant = notification(&mut agent).await?;
+  assert!(grant.owned_by_client);
+  assert!(matches!(
+    send(true).await?,
+    ServerMessage::Error {
+      code: ErrorCode::InputLeaseHeld,
+      ..
+    }
+  ));
+  type_line(&mut agent, grant.input_revision(), b"borrowed\n").await?;
+  read_output_until(&mut owner, b"received:borrowed").await?;
+  kill_shell_session(&socket, &session.session_id).await?;
+  wait_for_daemon_exit(daemon, "pane input daemon did not exit").await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disconnected_requesters_cancel_and_disconnected_borrowers_keep_their_deadline()
 -> TestResult {
   let _guard = pty_test_lock().await;

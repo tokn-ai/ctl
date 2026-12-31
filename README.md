@@ -66,8 +66,9 @@ Cargo package names and installed command names are intentionally separate:
 | `ctream-wayland-input` | `ctream-wayland-input`, `ctream-wayland-window` (Linux) |
 
 For example, `cargo build -p ctl-cli -p ctmux-cli` builds `ctl` and `ctmux`.
-The terminal subcommand is `ctl ctmux`; task-daemon maintenance remains
-`ctl taskd restart`. Library crates use names such as `ctl-client`, `ctl-ipc`,
+Use `ctl session` and `ctl pane` for terminal operations. `ctl ctmux` exposes
+the full ctmux command set. Use `ctl taskd restart` for task-daemon maintenance.
+Library crates use names such as `ctl-client`, `ctl-ipc`,
 `ctl-task-client`, and `ctmux-client`.
 
 This is a clean break from the development names. No old-name aliases or data
@@ -511,6 +512,27 @@ Without `--name`, `ctmuxd` assigns a short name such as `session-1`, increasing
 monotonically for that daemon lifetime. Explicit names remain available for
 scripts and stable workflows.
 
+For scripts, `ctl session create` always starts detached. Use `ctl pane list`
+to find a terminal ID, then reuse it as the pane moves. Keep the same host
+selection on every command. Omit `-H build` for local work.
+
+```sh
+ctl -H build session create work --cwd /srv/app
+ctl -H build pane list work --json
+# Use terminal_id from the list as $id.
+ctl -H build pane capture "$id" --lines 50
+ctl -H build pane send "$id" 'cargo test' --enter --if-idle
+ctl -H build pane watch "$id" --json
+```
+
+[Sending pane input](ctmux/cli/README.md#send-pane-input) requires ctmux
+1.5.34. Text is literal. `--enter` appends a carriage return. An explicit
+send can write alongside a viewer without taking their input lease.
+`--if-idle` refuses while the lease is held, including during reconnect.
+A running program may still be busy even when nobody holds the lease.
+See [session and pane commands](ctl/cli/README.md#sessions-and-panes)
+for placement, undo and compatibility with `ctl ctmux`.
+
 List and attach to sessions:
 
 ```sh
@@ -537,11 +559,19 @@ Promotion and merging preserve terminal IDs, processes, history, and existing
 attachments. `ctmux list` shows roots only; `ctmux kill work` terminates every
 terminal in that root. These commands also work through `ctl ctmux`.
 
-The desktop renders the server layout with **Split right**, **Split below**,
-**Move to new session**, and **Terminate pane** controls. Its merge selector
-combines remembered sessions on the same host. Protocol version 10 requires
-updating both the client and daemon; existing version 9 daemons are not migrated
-while running.
+With ctmux 1.5.32, use `ctmux move-pane "$tests_id" --below "$log_id"`
+to place a running terminal beside a tiled pane on the same daemon.
+`float-pane` positions a pane above the grid. `detach-pane` hides it for all
+viewers while its process keeps running. Use `dock-pane` to bring it back.
+`close-pane` returns a ticket for `undo-close` that lasts up to 60 seconds.
+[See the commands and receipt format](ctmux/cli/README.md#arrange-running-panes).
+
+On desktop, open [**Pane actions → Arrange pane…**](apps/desktop/README.md#arrange-running-panes).
+Drag the top grip to move a floating pane or its lower-right corner to
+resize. **Undo close** stays available after the last pane's tab disappears.
+**Terminate pane** stops a process immediately. Closing a desktop tab
+disconnects this client. The [TUI command prompt](apps/tui/README.md#rearranging-panes)
+also supports placement and undo.
 
 On macOS and Linux, `ctmuxd` observes the managed shell's physical cwd and
 foreground job on a background worker, including while detached. The reusable
@@ -585,6 +615,18 @@ ctmux events --terminal <terminal-id> --json
 ctl -H build ctmux events --topic status,layout --json
 ```
 
+With ctmux protocol 1.5.33, [capture a live pane](ctmux/cli/README.md#capture-pane-text)
+without attaching. Pass a terminal ID from `view` or `events` to target a
+specific split. A session name selects the first pane in layout order.
+
+```sh
+ctmux capture-pane work
+ctl -H build ctmux capture-pane "$terminal_id" --lines 40 --join-wrapped --json
+```
+
+The default reads the active screen. `--lines` can include recent primary
+scrollback. Captured text can expose echoed commands or secrets.
+
 `ctmux state` never prints an editable command buffer. The protocol lets an
 input-owning GUI request it explicitly, but the initial desktop client
 deliberately leaves it redacted.
@@ -610,7 +652,7 @@ The TUI requests the shared view resize lease and fits the canvas when available
 Use uppercase `I` and `R` after the prefix to take or release input and resize
 ownership. Read-only attachment requests neither lease.
 
-With ctmux 1.5.32, explicitly requesting occupied input gives the writer
+With ctmux 1.5.35, explicitly requesting occupied input gives the writer
 five seconds to decline by typing or pressing **Ctrl+B I**. An older
 writer sees no prompt but can still decline by typing. The requester can
 cancel with the same shortcut. [Agents](ctmux/client/README.md#choosing-how-to-take-input)

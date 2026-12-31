@@ -41,6 +41,8 @@ pub enum StatusRemoval {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalRemoval {
+  /// Closed with a recovery window. This does not imply process exit.
+  Closed,
   Exited,
   Moved,
 }

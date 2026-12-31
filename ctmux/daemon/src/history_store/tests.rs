@@ -476,3 +476,33 @@ fn pending_and_published_history_are_bounded_and_loss_is_reported() {
   assert_eq!(remaining, "456");
   assert_eq!(truncated, Some(true));
 }
+
+#[test]
+fn a_live_undo_window_protects_committed_rows_without_putting_a_pane_in_the_workspace() {
+  let scratch = Scratch::new();
+  let store = scratch.open();
+  store
+    .record(
+      b"before",
+      &[update(2, &[row("oldest"), row("older")], &[row("tail")])],
+    )
+    .unwrap();
+  store
+    .record_retaining(b"closed", &[], &HashSet::from(["pane".to_owned()]))
+    .unwrap();
+  assert_eq!(
+    read(&store, "session").unwrap().0,
+    ["oldest", "older", "tail"]
+  );
+  let incoming = [row("tail")];
+  let live = [row("current")];
+  let mut moved = update(3, &incoming, &live);
+  moved.session_id = "destination";
+  store.record(b"restored", &[moved]).unwrap();
+  assert_eq!(
+    read(&store, "destination").unwrap().0,
+    ["oldest", "older", "tail", "current"]
+  );
+  store.record(b"expired", &[]).unwrap();
+  assert!(read(&store, "destination").is_none());
+}

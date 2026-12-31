@@ -247,6 +247,8 @@ async fn windows_targets_use_private_masters_for_plain_shell_exec_and_services()
       &["shell", "--plain"][..],
       &["exec", "--", "cmd.exe", "/D", "/C", "exit 29"],
       &["ctmux", "list"],
+      &["session", "list"],
+      &["pane", "send", "test-terminal", "private input", "--enter"],
       &["task", "list"],
     ] {
       let fixture = Fixture::new();
@@ -300,6 +302,7 @@ async fn windows_targets_use_private_masters_for_plain_shell_exec_and_services()
           "if exist {path} ({path} connect{service} --identity) else (ctl-agent.exe connect{service} --identity)"
         );
         assert_eq!(args.last(), Some(&expected));
+        assert!(!args.iter().any(|arg| arg.contains("private input")));
       }
     }
   }

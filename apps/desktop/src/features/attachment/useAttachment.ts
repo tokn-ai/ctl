@@ -48,7 +48,7 @@ import {
   interruptedAttachmentState,
   reconnectSequenceAfterError,
 } from "./attachmentRecovery";
-import { publishLayoutOwnerChange, publishPaneResizeResult, publishSessionView, registerAttachmentControl, resizeSessionViewport, sessionLayoutOwned, sessionResizeWithWindow, subscribeLayoutOwners } from "./componentActions";
+import { publishLayoutOwnerChange, publishPaneDeparture, publishPaneResizeResult, publishSessionView, registerAttachmentControl, resizeSessionViewport, sessionLayoutOwned, sessionResizeWithWindow, subscribeLayoutOwners } from "./componentActions";
 import { initialAttachmentState, isResizeControlNotice, resizeControlNotice, transitionAttachment, type ConnectionIntent } from "./attachmentState";
 import { ConnectionIntentQueue } from "./ConnectionIntentQueue";
 import { HistoryRecovery } from "./HistoryRecovery";
@@ -594,6 +594,7 @@ export function useAttachment(
             setState((current) => ({ ...current, session }));
             attachmentCanvasRef.current = event.view.canvas_size;
             resizeCoordinatorRef.current?.setAuthoritative(event.view.canvas_size);
+            if (previous.session_id !== session.session_id) publishPaneDeparture(previous);
             publishSessionView({ session, attachment_id: event.attachment_id, view: event.view });
           }
           break;
@@ -885,6 +886,9 @@ export function useAttachment(
           setState((current) => transitionAttachment(current, { type: "ended", exit_code: event.exit_code }));
           break;
         case "attachment_exited":
+          // Local detach closes the channel first. A Detach received on
+          // the live channel means the daemon revoked this attachment.
+          if (event.reason === "detached" && stateRef.current.session) publishPaneDeparture(stateRef.current.session);
           historyRecovery.pause();
           // A normal exit stops new output; already received history can
           // finish staging and fill the final screen's scrollback.

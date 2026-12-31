@@ -42,6 +42,19 @@ impl ReconnectLeases {
     }
   }
 
+  fn attach_request(self, terminal_id: &str, size: TerminalSize) -> AttachRequest {
+    AttachRequest {
+      session: terminal_id.into(),
+      resume_from: None,
+      terminal_size: size,
+      request_input_lease: self.input,
+      request_layout_lease: self.layout,
+      request_command_line: false,
+      request_running_command: false,
+      presentation_window_bytes: DEFAULT_PRESENTATION_WINDOW_BYTES,
+    }
+  }
+
   pub const fn requested(self, lease: LeaseKind) -> bool {
     match lease {
       LeaseKind::Input => self.input,
@@ -66,6 +79,9 @@ pub struct Pane {
   pub control: AttachmentControl,
   pub connected: bool,
   pub ended: Option<String>,
+  /// An unsolicited Detach revokes the token. A sibling view can then
+  /// remove this pane without waiting for a final PTY exit.
+  pub revoked: bool,
   pub view_update: Option<ViewInfo>,
   /// Results for locally queued requests, including acknowledgement timeouts.
   pub resize_results: VecDeque<(String, PaneResizeOutcome)>,
@@ -177,16 +193,7 @@ impl Pane {
   ) -> Result<Self> {
     let (stream, mut history_cache) =
       deadline::connect_pane(transport, "open terminal", mode).await?;
-    let request = AttachRequest {
-      session: terminal_id.into(),
-      resume_from: None,
-      terminal_size: size,
-      request_input_lease: leases.input,
-      request_layout_lease: leases.layout,
-      request_command_line: false,
-      request_running_command: false,
-      presentation_window_bytes: DEFAULT_PRESENTATION_WINDOW_BYTES,
-    };
+    let request = leases.attach_request(terminal_id, size);
     let resuming = token.is_some();
     let attached = deadline::request(transport, "attach terminal", async {
       Ok(if let Some(token) = token {
@@ -252,6 +259,7 @@ impl Pane {
       control,
       connected: true,
       ended: None,
+      revoked: false,
       view_update: None,
       resize_results: VecDeque::new(),
       move_result: None,
@@ -620,12 +628,7 @@ impl Pane {
       AttachmentEvent::PaneMoveResult {
         request_id,
         outcome,
-      } => {
-        if self.pending_move.as_deref() == Some(request_id.as_str()) {
-          self.pending_move = None;
-          self.move_result = Some(outcome);
-        }
-      }
+      } => self.apply_move_result(&request_id, outcome),
       AttachmentEvent::PaneResizeResult {
         request_id,
         outcome,
@@ -643,7 +646,10 @@ impl Pane {
           |code| format!("Exited (code {code})"),
         ));
       }
-      AttachmentEvent::Exited { .. } => self.connected = false,
+      AttachmentEvent::Exited { exit } => {
+        self.connected = false;
+        self.revoked = exit.reason == ctmux_client::AttachExitReason::Detached;
+      }
       _ => {}
     }
     Ok(None)
@@ -729,6 +735,13 @@ impl Pane {
         chunks,
       )
     }));
+  }
+
+  fn apply_move_result(&mut self, request_id: &str, outcome: PaneMoveOutcome) {
+    if self.pending_move.as_deref() == Some(request_id) {
+      self.pending_move = None;
+      self.move_result = Some(outcome);
+    }
   }
 
   fn apply_resize_result(

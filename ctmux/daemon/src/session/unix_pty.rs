@@ -237,6 +237,10 @@ impl UnixChild {
     self.signal(Signal::HUP)
   }
 
+  pub(super) fn force_kill(&self) -> io::Result<()> {
+    self.signal(Signal::KILL)
+  }
+
   /// Worker creation failed before any thread could own the child.
   pub(super) fn abort_start(&self) -> io::Result<Option<u32>> {
     self.signal(Signal::KILL)?;

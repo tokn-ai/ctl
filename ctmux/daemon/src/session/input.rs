@@ -342,13 +342,6 @@ impl Terminal {
     })
   }
 
-  pub(super) fn acquire_input_if_free(&self, id: &str) -> LeaseStatus {
-    self.change_input(|leases, now| {
-      leases.acquire(id);
-      leases.status(id, now)
-    })
-  }
-
   pub(super) fn release_input(&self, id: &str) -> LeaseStatus {
     self.change_input(|leases, now| {
       leases.release(id);

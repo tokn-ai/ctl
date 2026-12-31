@@ -103,6 +103,28 @@ impl App<'_> {
 
 fn retain_layout(layout: &ViewLayout, removed: &BTreeSet<String>) -> Option<ViewLayout> {
   match layout {
+    ViewLayout::Layers {
+      tiled,
+      floating,
+      detached,
+    } => {
+      let grid = tiled
+        .as_deref()
+        .and_then(|grid| retain_layout(grid, removed));
+      let mut floating = floating.clone();
+      floating.retain(|pane| !removed.contains(&pane.terminal_id));
+      let mut detached = detached.clone();
+      detached.retain(|id| !removed.contains(id));
+      if floating.is_empty() && detached.is_empty() {
+        grid
+      } else {
+        Some(ViewLayout::Layers {
+          tiled: grid.map(Box::new),
+          floating,
+          detached,
+        })
+      }
+    }
     ViewLayout::Terminal { terminal_id } => {
       (!removed.contains(terminal_id)).then(|| layout.clone())
     }

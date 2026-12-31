@@ -7,9 +7,9 @@ use clap::{Subcommand, ValueEnum};
 use ctl_core::windows_shell::WindowsShell;
 
 pub use commands::{
-  CommandError, ConnectFuture, Connector, Events, LocalConnector, attach_session, new_session,
-  new_session_with_shell, resolve_session, run, run_tui, run_tui_with_startup,
-  run_tui_with_startup_and_settings,
+  CapturePane, CommandError, ConnectFuture, Connector, Events, ListPanes, LocalConnector,
+  PaneCommand, SendPane, WatchPane, attach_session, new_session, new_session_with_shell, panes,
+  resolve_session, run, run_tui, run_tui_with_startup, run_tui_with_startup_and_settings,
 };
 pub use ctmux_tui::{Settings, StartupMode};
 
@@ -78,6 +78,9 @@ pub enum Command {
   /// Open a retained session archive by ID.
   Archive { session_id: String },
 
+  /// List stable terminal IDs across sessions, including detached panes.
+  ListPanes(ListPanes),
+
   /// Inspect the server-owned layout and terminal IDs.
   View { session: String },
 
@@ -100,6 +103,9 @@ pub enum Command {
     command: Vec<String>,
   },
 
+  #[command(flatten)]
+  Panes(PaneCommand),
+
   /// Move a terminal into a new top-level session.
   Promote {
     terminal_id: String,
@@ -115,6 +121,17 @@ pub enum Command {
 
   /// Watch terminal activity without attaching. Defaults to all sessions on this host.
   Events(Events),
+
+  /// Write literal input to one terminal without attaching or taking its lease.
+  ///
+  /// Send 1–65,536 UTF-8 bytes. A viewer can be typing at the same time.
+  /// Use --if-idle to require an unheld input lease.
+  #[command(visible_alias = "send")]
+  SendPane(SendPane),
+
+  /// Print the rendered text of a live terminal without attaching.
+  #[command(visible_alias = "capture")]
+  CapturePane(CapturePane),
 
   /// Show shell metadata and program status for a session or terminal.
   State {

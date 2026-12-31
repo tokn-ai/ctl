@@ -58,6 +58,21 @@ pub(super) async fn serve(
       }
       event = subscription.next(sessions) => event,
     };
+    let mut event = event;
+    if !ctmux_proto::supports_pane_lifecycle(version)
+      && let SubscriptionEvent::TerminalRemoved {
+        terminal_id,
+        reason: ctmux_proto::TerminalRemoval::Closed,
+        ..
+      } = event.as_ref()
+    {
+      // Legacy feeds understand removal without exit as a move out of scope.
+      event = std::sync::Arc::new(SubscriptionEvent::TerminalRemoved {
+        terminal_id: terminal_id.clone(),
+        reason: ctmux_proto::TerminalRemoval::Moved,
+        exit_code: None,
+      });
+    }
     seq += 1;
     let ended = matches!(*event, SubscriptionEvent::ScopeEnded);
     write_data_frame(

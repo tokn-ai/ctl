@@ -1172,6 +1172,37 @@ async fn handle_session_request(
     ClientMessage::SubscribeEvents { scope, topics } => {
       return events::serve(stream, &sessions, protocol_version, scope, topics).await;
     }
+    ClientMessage::SendPane {
+      terminal_id,
+      data,
+      if_idle,
+    } => {
+      handle_pane_send(
+        &mut stream,
+        sessions,
+        &restart,
+        terminal_id,
+        data,
+        if_idle,
+        protocol_version,
+      )
+      .await?;
+    }
+    ClientMessage::CapturePane {
+      session,
+      lines,
+      join_wrapped,
+    } => {
+      handle_capture_pane(
+        &mut stream,
+        sessions,
+        session,
+        lines,
+        join_wrapped,
+        protocol_version,
+      )
+      .await?;
+    }
     ClientMessage::GetShellState { session } => {
       handle_shell_state_request(&mut stream, &sessions, session, protocol_version).await?;
     }
@@ -1214,7 +1245,10 @@ async fn send_session_archive(
       return Ok(());
     }
   };
-  let data = match workspace.archive(sessions, id).await {
+  let data = match workspace
+    .archive(sessions, id, ctmux_proto::supports_pane_lifecycle(version))
+    .await
+  {
     Ok(data) if data.len() <= MAX_ARCHIVE_TRANSFER_BYTES => data,
     Ok(_) => {
       send_error(
@@ -1292,6 +1326,130 @@ async fn handle_rename_session_request(
   Ok(())
 }
 
+async fn handle_pane_send(
+  stream: &mut Stream,
+  sessions: SessionManager,
+  restart: &RestartCoordinator,
+  terminal_id: String,
+  data: ctmux_proto::PaneInput,
+  if_idle: bool,
+  version: ctl_core::protocol::ProtocolVersion,
+) -> Result<(), ConnectionError> {
+  if !ctmux_proto::supports_pane_send(version) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "pane input requires contract 1.5.34",
+    )
+    .await?;
+  } else if !data.is_valid() {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      &format!(
+        "pane input must contain 1 to {} UTF-8 bytes",
+        ctmux_proto::MAX_PANE_INPUT_BYTES
+      ),
+    )
+    .await?;
+  } else {
+    match restart
+      .run_blocking_while_accepting(MutationKind::Other, move || {
+        sessions.send_pane(&terminal_id, data.0.as_bytes(), if_idle)?;
+        Ok(ctmux_proto::PaneSent {
+          terminal_id,
+          bytes_written: data.0.len(),
+        })
+      })
+      .await?
+    {
+      Some(Ok(receipt)) => write_data_frame(stream, &ServerMessage::PaneSent { receipt }).await?,
+      Some(Err(error)) => send_session_manager_error(stream, &error).await?,
+      None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
+    }
+  }
+  Ok(())
+}
+
+async fn handle_capture_pane(
+  stream: &mut Stream,
+  sessions: SessionManager,
+  session: String,
+  lines: Option<u16>,
+  join_wrapped: bool,
+  version: ctl_core::protocol::ProtocolVersion,
+) -> Result<(), ConnectionError> {
+  if !ctmux_proto::supports_pane_capture(version) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "pane capture requires contract 1.5.33",
+    )
+    .await?;
+  } else if lines.is_some_and(|n| !(1..=ctmux_proto::MAX_CAPTURE_LINES).contains(&n)) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "capture lines must be between 1 and 10000",
+    )
+    .await?;
+  } else {
+    let result = tokio::task::spawn_blocking(move || {
+      sessions
+        .resolve(&session)
+        .map(|terminal| terminal.capture_pane(lines, join_wrapped))
+    })
+    .await?;
+    match result {
+      Ok(capture) => tokio::time::timeout(
+        Duration::from_secs(30),
+        write_data_frame(stream, &ServerMessage::PaneCaptured { capture }),
+      )
+      .await
+      .map_err(io::Error::from)??,
+      Err(error) => send_session_manager_error(stream, &error).await?,
+    }
+  }
+  Ok(())
+}
+
+async fn handle_pane_edit(
+  stream: &mut Stream,
+  sessions: &SessionManager,
+  restart: &RestartCoordinator,
+  edit: ctmux_proto::PaneEdit,
+  protocol_version: ctl_core::protocol::ProtocolVersion,
+) -> Result<(), ConnectionError> {
+  if !ctmux_proto::supports_pane_lifecycle(protocol_version) {
+    send_error(
+      stream,
+      ErrorCode::InvalidRequest,
+      "pane edits require contract 1.5.32",
+    )
+    .await?;
+    return Ok(());
+  }
+  let manager = sessions.clone();
+  let workspace = restart.workspace.clone();
+  match restart
+    .run_blocking_while_accepting(MutationKind::Other, move || {
+      manager.edit_pane_and_save(edit, || {
+        workspace.map_or(Ok(()), |store| store.flush(&manager))
+      })
+    })
+    .await?
+  {
+    Some(Ok(receipt)) => {
+      write_data_frame(stream, &ServerMessage::PaneEdited { receipt }).await?;
+    }
+    Some(Err(PaneMoveError::Control(error))) => send_control_error(stream, &error).await?,
+    Some(Err(PaneMoveError::Manager(error))) => send_session_manager_error(stream, &error).await?,
+    None => send_error(stream, ErrorCode::InvalidRequest, DAEMON_DRAINING_MESSAGE).await?,
+  }
+
+  Ok(())
+}
+
 async fn handle_view_request(
   mut stream: Stream,
   sessions: SessionManager,
@@ -1324,6 +1482,9 @@ async fn handle_view_request(
         .await?
         .unwrap_or_else(|| Err(draining_view_error()));
       write_view_result(&mut stream, result, protocol_version).await?;
+    }
+    ClientMessage::EditPane { edit } => {
+      handle_pane_edit(&mut stream, &sessions, &restart, *edit, protocol_version).await?;
     }
     ClientMessage::PromoteTerminal { terminal_id, name } => {
       let result = restart
@@ -1401,6 +1562,31 @@ fn view_for_contract(
   mut view: ctmux_proto::ViewInfo,
   protocol_version: ctl_core::protocol::ProtocolVersion,
 ) -> ctmux_proto::ViewInfo {
+  if !ctmux_proto::supports_pane_lifecycle(protocol_version)
+    && let ctmux_proto::ViewLayout::Layers { tiled, .. } = &view.layout
+  {
+    // Older clients know only a nonempty split tree. Show the grid, or
+    // one full-size member if the session has no grid.
+    view.layout = tiled
+      .as_deref()
+      .cloned()
+      .unwrap_or_else(|| ctmux_proto::ViewLayout::Terminal {
+        terminal_id: view
+          .zoomed_terminal_id
+          .clone()
+          .unwrap_or_else(|| view.terminals[0].terminal_id.clone()),
+      });
+    view
+      .terminals
+      .retain(|terminal| view.layout.contains_terminal(&terminal.terminal_id));
+    view.panes = view
+      .layout
+      .pane_geometry(&view.canvas_size)
+      .unwrap_or_default();
+    view.zoomed_terminal_id = view
+      .zoomed_terminal_id
+      .filter(|id| view.layout.contains_terminal(id));
+  }
   if !ctmux_proto::supports_view_zoom(protocol_version) {
     view.zoomed_terminal_id = None;
   }
@@ -1440,7 +1626,7 @@ async fn handle_kill_terminal_request(
   terminal_id: &str,
 ) -> Result<(), ConnectionError> {
   match restart.run_while_accepting(|| {
-    let terminal = sessions.resolve(terminal_id)?;
+    let terminal = sessions.resolve_for_kill(terminal_id)?;
     if terminal.info().terminal_id != terminal_id {
       return Ok(None);
     }
@@ -1761,11 +1947,13 @@ fn prepare_attachment(
   // `subscribe_events` reports that fact instead of returning a permanently
   // silent receiver.
   let events = session.subscribe_events()?;
-  let registration = session.create_peer_attachment(
-    request.request_input_lease,
-    request.request_layout_lease,
-    request.peer.clone(),
-  );
+  let registration = session
+    .create_peer_attachment(
+      request.request_input_lease,
+      request.request_layout_lease,
+      request.peer.clone(),
+    )
+    .ok_or(None)?;
   let shell_state_updates = session.subscribe_shell_state();
   Ok(prepared_attachment(
     session,
@@ -2324,10 +2512,9 @@ async fn drive_attachment(
     }
     // Like terminal events, shared view metadata gets one bounded turn even
     // while presentation acknowledgements or history requests stay ready.
-    if !driver.send_pending_metadata(&mut io.writer).await? {
-      return Ok(AttachmentExit::Disconnected);
-    }
-    if driver.send_session_end_if_drained(&mut io.writer).await? {
+    if !driver.send_pending_metadata(&mut io.writer).await?
+      || driver.send_session_end_if_drained(&mut io.writer).await?
+    {
       return Ok(AttachmentExit::Disconnected);
     }
     let output_flush_at = driver.output_flush_at.unwrap_or(driver.deadline);
@@ -2335,7 +2522,11 @@ async fn drive_attachment(
       biased;
       () = sleep_until(driver.deadline) => return Ok(AttachmentExit::Disconnected),
       changed = io.superseded.changed() => {
-        let _ = changed;
+        // Dropping the registration permanently revokes this transport.
+        // An ordinary generation change leaves its replacement in charge.
+        if changed.is_err() {
+          let _ = write_before_deadline(&mut io.writer, &ServerMessage::Detached, driver.deadline).await;
+        }
         return Ok(AttachmentExit::Superseded);
       }
       () = sleep_until(output_flush_at), if driver.output_flush_at.is_some() => {
@@ -2526,7 +2717,7 @@ impl AttachmentDriver {
 
   async fn process_input_action(&mut self, message: ClientMessage) -> ControlEffect {
     if !ctmux_proto::supports_input_handoff(self.attachment.protocol_version) {
-      return ControlEffect::invalid("input handoff requires contract 1.5.32");
+      return ControlEffect::invalid("input handoff requires contract 1.5.35");
     }
     let action = match message {
       ClientMessage::RequestInput {
@@ -2709,7 +2900,7 @@ impl AttachmentControl for AttachmentDriver {
         self.process_input_action(action).await
       }
       ClientMessage::InputForLease { .. } if !ctmux_proto::supports_input_handoff(version) => {
-        ControlEffect::invalid("revisioned input requires contract 1.5.32")
+        ControlEffect::invalid("revisioned input requires contract 1.5.35")
       }
       ClientMessage::RequestCheckpoint | ClientMessage::HistoryRequest { .. }
         if version == ctmux_proto::CONTRACT_V1_0_13 =>
@@ -3595,7 +3786,7 @@ async fn process_pane_resize(
       .await?;
     match result {
       Ok(view) => ctmux_proto::PaneResizeOutcome::Applied {
-        view: Box::new(view),
+        view: Box::new(view_for_contract(view, protocol_version)),
       },
       Err(error) => ctmux_proto::PaneResizeOutcome::Rejected {
         code: control_error_code(&error),
@@ -3654,15 +3845,15 @@ async fn process_pane_move(
             PaneMoveAction::Swap { previous } => session
               .swap_pane(&attachment_id, &target, previous)
               .map(|view| ctmux_proto::PaneMoveOutcome::Swapped {
-                view: Box::new(view),
+                view: Box::new(view_for_contract(view, protocol_version)),
               })
               .map_err(PaneMoveError::from),
             PaneMoveAction::Break { name } => session
               .break_pane(&attachment_id, &target, name)
               .map(
                 |(view, source_view)| ctmux_proto::PaneMoveOutcome::Promoted {
-                  view: Box::new(view),
-                  source_view: Box::new(source_view),
+                  view: Box::new(view_for_contract(view, protocol_version)),
+                  source_view: Box::new(view_for_contract(source_view, protocol_version)),
                 },
               ),
           })
@@ -3723,10 +3914,14 @@ fn session_manager_error_code(error: &SessionManagerError) -> ErrorCode {
     SessionManagerError::InvalidView(_) => ErrorCode::InvalidRequest,
     SessionManagerError::InvalidName { .. } => ErrorCode::InvalidSessionName,
     SessionManagerError::AlreadyExists { .. } => ErrorCode::SessionAlreadyExists,
-    SessionManagerError::NotFound { .. } => ErrorCode::SessionNotFound,
+    SessionManagerError::InputLeaseHeld => ErrorCode::InputLeaseHeld,
+    SessionManagerError::NotFound { .. }
+    | SessionManagerError::PaneUnavailable
+    | SessionManagerError::PaneUndoUnavailable => ErrorCode::SessionNotFound,
     #[cfg(unix)]
     SessionManagerError::ShellReporter(_) => ErrorCode::Internal,
     SessionManagerError::Pty(_)
+    | SessionManagerError::PaneWrite(_)
     | SessionManagerError::Spawn(_)
     | SessionManagerError::ReaderThread(_)
     | SessionManagerError::WaiterThread(_) => ErrorCode::Internal,
@@ -3988,6 +4183,50 @@ mod tests {
   };
   use sha2::{Digest, Sha256};
   use tokio::time::timeout;
+
+  #[test]
+  fn old_view_contracts_get_a_complete_grid_or_a_single_fallback_member() {
+    use ctmux_proto::{CONTRACT_V1_5_31, TerminalInfo, TerminalSize, ViewInfo, ViewLayout};
+    let size = TerminalSize::default();
+    for id in [Some("grid"), None] {
+      let layout = ViewLayout::Layers {
+        tiled: id.map(|id| {
+          Box::new(ViewLayout::Terminal {
+            terminal_id: id.into(),
+          })
+        }),
+        floating: vec![],
+        detached: vec!["parked".into()],
+      };
+      let view = ViewInfo {
+        session_name: "session".into(),
+        session_id: "root".into(),
+        view_id: "view".into(),
+        revision: 3,
+        zoomed_terminal_id: None,
+        canvas_size: size.clone(),
+        terminals: id
+          .into_iter()
+          .chain(["parked"])
+          .map(|id| TerminalInfo {
+            terminal_id: id.into(),
+            name: id.into(),
+            terminal_size: size.clone(),
+            next_sequence: 0,
+            created_at_ms: 0,
+          })
+          .collect(),
+        panes: layout.pane_geometry(&size).unwrap(),
+        layout,
+      };
+      assert_eq!(view_for_contract(view.clone(), PROTOCOL_VERSION), view);
+      let projected = view_for_contract(view, CONTRACT_V1_5_31);
+      assert_eq!(projected.terminals.len(), 1);
+      assert_eq!(projected.panes.len(), 1);
+      assert_eq!(projected.panes[0].terminal_id, id.unwrap_or("parked"));
+      assert!(matches!(projected.layout, ViewLayout::Terminal { .. }));
+    }
+  }
 
   fn history_fixture(rows: &[TerminalHistoryRow]) -> TerminalHistorySnapshot {
     let lines = normalize_history_rows(rows);

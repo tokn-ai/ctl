@@ -161,7 +161,20 @@ impl App<'_> {
 
   pub(super) async fn swap_pane(&mut self, previous: bool, stay: bool) -> Result<()> {
     let (owner, target) = self.move_target()?;
-    let ids = &self.view.as_ref().expect("validated view").terminals;
+    let view = self.view.as_ref().expect("validated view");
+    let ids = view
+      .terminals
+      .iter()
+      .filter(|member| {
+        view
+          .layout
+          .tiled()
+          .is_some_and(|grid| grid.contains_terminal(&member.terminal_id))
+      })
+      .collect::<Vec<_>>();
+    if ids.len() < 2 {
+      return Err("Swapping requires two tiled panes".into());
+    }
     let index = ids
       .iter()
       .position(|terminal| terminal.terminal_id == self.focused)

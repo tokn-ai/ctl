@@ -26,7 +26,15 @@ pub fn print() -> io::Result<()> {
 /// # Errors
 /// Returns an error if the metadata cannot be serialized or written.
 pub fn print_with_build_date(built_at: &str) -> io::Result<()> {
-  let component = ComponentInfo::from_contracts(&CONTRACTS);
+  print_contracts(&CONTRACTS, built_at)
+}
+
+/// Writes the calling executable's contracts and build date as JSON.
+///
+/// # Errors
+/// Returns an error if the metadata cannot be serialized or written.
+pub fn print_contracts(contracts: &[ProtocolContract], built_at: &str) -> io::Result<()> {
+  let component = ComponentInfo::from_contracts(contracts);
   print_json(&component.with_build_date(built_at))
 }
 

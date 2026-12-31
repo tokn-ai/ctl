@@ -37,6 +37,7 @@ fn validate_local_command_target(arguments: &Arguments) -> Result<(), CliError> 
     Command::Setup(_) => CliError::SetupTarget,
     Command::Skill(_) => CliError::SkillTarget,
     Command::Passwords { .. } => CliError::PasswordsTarget,
+    Command::Mesh { .. } => CliError::MeshTarget,
     Command::Logs(_) | Command::Audit(_) => CliError::HistoryTarget,
     Command::Who { .. } => CliError::WhoTarget,
     _ => return Ok(()),
@@ -126,6 +127,7 @@ pub async fn run(arguments: Arguments) -> Result<i32, CliError> {
       crate::host::run(command, arguments.method.as_deref()).await?;
       return Ok(0);
     }
+    Command::Mesh { command } => return Ok(crate::mesh::run(command).await?),
     Command::Passwords { command, json } => {
       crate::passwords::run(command, json).await?;
       return Ok(0);
@@ -228,6 +230,7 @@ async fn run_selected(
     | Command::Setup(_)
     | Command::Skill(_)
     | Command::Host { .. }
+    | Command::Mesh { .. }
     | Command::Passwords { .. }
     | Command::Ssh { .. }
     | Command::Scp { .. } => {
@@ -633,6 +636,12 @@ enum CtlConnectError {
 
 #[derive(Debug, Error)]
 pub enum CliError {
+  #[error(
+    "Use ctl mesh with its own machine and route selectors. Omit --host, --destination, --method and --remote-platform."
+  )]
+  MeshTarget,
+  #[error(transparent)]
+  Mesh(#[from] crate::mesh::Error),
   #[error(
     "Run ctl who on the account that owns the connections. Omit --host, --destination, --method, and --remote-platform."
   )]

@@ -1,6 +1,8 @@
 //! Bounded SSH greeting checks that never authenticate or create a connection master.
 
 mod config;
+#[cfg(all(feature = "cli", any(windows, test)))]
+mod windows;
 
 use std::future::Future;
 use std::io;
@@ -74,6 +76,24 @@ impl SshReachability {
 /// This never authenticates, runs SSH commands, starts a daemon or VPN, or
 /// falls back to a direct route when a configured route cannot be checked.
 pub async fn probe(target: &SshTarget) -> SshReachability {
+  probe_with(target, config::resolve(target)).await
+}
+
+/// Check a route explicitly requested by a CLI user. Windows delegates
+/// configuration expansion to OpenSSH, which can evaluate local Match exec
+/// directives. Passive host status must continue to use [`probe`].
+#[cfg(feature = "cli")]
+pub async fn probe_for_connection(target: &SshTarget) -> SshReachability {
+  #[cfg(windows)]
+  return probe_with(target, windows::resolve(target)).await;
+  #[cfg(not(windows))]
+  probe(target).await
+}
+
+async fn probe_with(
+  target: &SshTarget,
+  endpoint: impl Future<Output = Result<config::Endpoint, SshReachability>>,
+) -> SshReachability {
   let checking_service = AtomicBool::new(false);
   within_deadline(PROBE_TIMEOUT, &checking_service, async {
     // The queue is part of the deadline, so a large catalog cannot leave a
@@ -84,7 +104,7 @@ pub async fn probe(target: &SshTarget) -> SshReachability {
     if let Err(result) = preflight_route(&target.gateways) {
       return result;
     }
-    let endpoint = match config::resolve(target).await {
+    let endpoint = match endpoint.await {
       Ok(endpoint) => endpoint,
       Err(result) => return result,
     };

@@ -14,11 +14,31 @@ enum StringControl {
   Escape,
 }
 
+/// Coverage of the requested window. Intentionally deferred rows are available
+/// on demand and do not make a live projection incomplete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryCoverage {
+  Syncing,
+  Complete,
+  Limited,
+  Incomplete,
+}
+
+impl HistoryCoverage {
+  pub fn verified(limited: bool) -> Self {
+    if limited {
+      Self::Limited
+    } else {
+      Self::Complete
+    }
+  }
+}
+
 /// A PTY-sized emulator. Host viewport changes never resize this model.
 pub struct Model {
   pub vt: avt::Vt,
   pub bracketed_paste: bool,
-  pub history_gap: bool,
+  pub coverage: HistoryCoverage,
   pub input_modes: TerminalInputModes,
   /// Negotiated daemon support, independent of the host terminal's keyboard.
   pub extended_keys: bool,
@@ -45,7 +65,7 @@ impl Model {
         .scrollback_limit(usize::from(DEFAULT_SCROLLBACK_LIMIT))
         .build(),
       bracketed_paste: false,
-      history_gap: false,
+      coverage: HistoryCoverage::Complete,
       input_modes: TerminalInputModes::default(),
       extended_keys: false,
       buffer_parser: avt::parser::Parser::default(),
@@ -88,6 +108,7 @@ impl Model {
   }
 
   fn clear_history(&mut self) {
+    self.coverage = HistoryCoverage::Complete;
     self.history.clear();
     self.legacy_history_rows = 0;
     self.scrollback_preview.clear();
@@ -109,6 +130,17 @@ impl Model {
     )
   }
 
+  /// Capture a range of saved physical rows, excluding the live grid.
+  pub(super) fn saved_rows(&self, range: std::ops::Range<usize>) -> Vec<TerminalHistoryRow> {
+    self
+      .vt
+      .primary_lines()
+      .take(range.end.min(self.scrollback_stamp().0))
+      .skip(range.start)
+      .map(|line| ctmux_core::history::capture_row(line, line.is_wrapped()))
+      .collect()
+  }
+
   pub(super) fn capture_scrollback(
     &self,
     sequence: u64,
@@ -119,13 +151,7 @@ impl Model {
     let retained = self.vt.primary_lines().count().saturating_sub(height);
     let limit = usize::try_from(scrollback_limit).unwrap_or(usize::MAX);
     let first_row = retained.saturating_sub(limit);
-    let rows = self
-      .vt
-      .primary_lines()
-      .take(retained)
-      .skip(first_row)
-      .map(|line| ctmux_core::history::capture_row(line, line.is_wrapped()))
-      .collect();
+    let rows = self.saved_rows(first_row..retained);
     CachedScrollback {
       checkpoint: TerminalCheckpoint {
         format: TERMINAL_CHECKPOINT_FORMAT.into(),
@@ -143,7 +169,9 @@ impl Model {
       generation,
       rows,
       scrollback_limit,
-      history_gap: self.history_gap || first_row != 0 || !self.history.is_empty(),
+      history_gap: self.coverage != HistoryCoverage::Complete
+        || first_row != 0
+        || !self.history.is_empty(),
     }
   }
 
@@ -162,7 +190,7 @@ impl Model {
     &mut self,
     vt: avt::Vt,
     pending: Vec<u8>,
-    history_gap: bool,
+    coverage: HistoryCoverage,
   ) -> bool {
     if vt.dump() != self.vt.dump() || pending != self.pending {
       return false;
@@ -170,7 +198,7 @@ impl Model {
     self.vt = vt;
     self.pending = pending;
     self.clear_history();
-    self.history_gap = history_gap;
+    self.coverage = coverage;
     true
   }
 
@@ -216,18 +244,37 @@ impl Model {
       .sum();
   }
 
+  pub fn primary_active(&self) -> bool {
+    self.buffer_state.active_buffer_type() == avt::terminal::BufferType::Primary
+  }
+
+  /// Physical rows before a frozen copy view. Never include the live grid.
+  pub fn older_rows(&self, count: usize) -> Vec<TerminalHistoryRow> {
+    let mut unwrapper = avt::util::TextUnwrapper::new();
+    self
+      .vt
+      .primary_lines()
+      .take(count.min(self.scrollback_stamp().0))
+      .map(|line| {
+        trim_unpainted_padding(ctmux_core::history::capture_row(
+          line,
+          unwrapper.push(line).is_none(),
+        ))
+      })
+      .collect()
+  }
+
   /// Freeze the active buffer without reflowing its physical screen rows.
   ///
   /// Legacy history is logical text preceding the primary buffer. It must
   /// never appear behind the independent alternate screen of a full-screen app.
   pub fn copy_snapshot(&self) -> (Vec<String>, Vec<TerminalHistoryRow>) {
-    let primary = self.buffer_state.active_buffer_type() == avt::terminal::BufferType::Primary;
+    let primary = self.primary_active();
     let prefix = if primary && self.scrollback_preview.is_empty() {
       self.history.clone()
     } else {
       Vec::new()
     };
-    let mut unwrapper = avt::util::TextUnwrapper::new();
     let cached = if primary {
       self.scrollback_preview.as_slice()
     } else {
@@ -236,13 +283,19 @@ impl Model {
     let rows = cached
       .iter()
       .cloned()
-      .chain(self.vt.lines().map(|line| {
-        let wrapped = unwrapper.push(line).is_none();
-        ctmux_core::history::capture_row(line, wrapped)
-      }))
       .map(trim_unpainted_padding)
+      .chain(self.physical_copy_rows())
       .collect();
     (prefix, rows)
+  }
+
+  /// Physical rows known at the live cursor, excluding any provisional prefix.
+  pub fn physical_copy_rows(&self) -> impl Iterator<Item = TerminalHistoryRow> {
+    let mut unwrapper = avt::util::TextUnwrapper::new();
+    self.vt.lines().map(move |line| {
+      let wrapped = unwrapper.push(line).is_none();
+      trim_unpainted_padding(ctmux_core::history::capture_row(line, wrapped))
+    })
   }
 
   pub fn resize(&mut self, size: &TerminalSize) {
@@ -255,7 +308,7 @@ impl Model {
       .is_some()
     {
       self.clear_history();
-      self.history_gap = true;
+      self.coverage = HistoryCoverage::Limited;
     }
     self.count_legacy_history_rows();
   }
@@ -309,7 +362,7 @@ impl Model {
       // Once local rows are evicted, the checkpoint's older history is no
       // longer contiguous with this buffer. Keep only the retained suffix.
       self.clear_history();
-      self.history_gap = true;
+      self.coverage = HistoryCoverage::Limited;
     }
   }
 
@@ -545,6 +598,9 @@ mod tests {
     model.feed("row\r\n".repeat(2_100).as_bytes());
     assert!(!model.copy_lines().join("\n").contains("old-checkpoint"));
     assert!(model.copy_lines().len() <= 2_003);
+    assert_eq!(model.coverage, HistoryCoverage::Limited);
+    model.feed(b"\x1b[3J");
+    assert_eq!(model.coverage, HistoryCoverage::Complete);
   }
 
   #[test]
@@ -847,13 +903,13 @@ mod tests {
     model.feed(b"-new");
     let stale = ctmux_client::history::restore_projection(&checkpoint, &rows, 10).unwrap();
     let current_dump = model.vt.dump();
-    assert!(!model.adopt_history_projection(stale, Vec::new(), false));
+    assert!(!model.adopt_history_projection(stale, Vec::new(), HistoryCoverage::Complete));
     assert_eq!(model.vt.dump(), current_dump);
     let mut caught_up = ctmux_client::history::restore_projection(&checkpoint, &rows, 10).unwrap();
     drop(caught_up.feed_str("-new"));
-    assert!(model.adopt_history_projection(caught_up, Vec::new(), true));
+    assert!(model.adopt_history_projection(caught_up, Vec::new(), HistoryCoverage::Limited));
     assert_eq!(model.vt.dump(), current_dump);
     assert!(model.copy_lines().join("\n").starts_with("old\none"));
-    assert!(model.history_gap);
+    assert_eq!(model.coverage, HistoryCoverage::Limited);
   }
 }

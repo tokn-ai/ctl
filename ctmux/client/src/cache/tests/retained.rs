@@ -58,8 +58,8 @@ fn interrupted_sync_preserves_the_full_file_until_verified_replay_commits() -> i
   assert_eq!(pending.checkpoint.sequence, end);
   assert_eq!(fs::read(&old)?, original);
   let mut incomplete = synced.clone();
-  if let AttachmentEvent::HistorySynced { rows, .. } = &mut incomplete {
-    rows.pop();
+  if let AttachmentEvent::HistoryReady { rows, .. } = &mut incomplete {
+    *rows = rows[..rows.len() - 1].into();
   }
   assert!(fixture.store.apply(&fixture.identity, &incomplete).is_err());
   assert_eq!(reopen(&fixture)?.history, expected);
@@ -232,5 +232,36 @@ fn rotation_reclaims_oldest_saved_rows_before_seed_or_replay() -> io::Result<()>
   trim_live_history(&directory, u64::MAX)?;
   assert_eq!(reopen(&fixture)?.history, Vec::<String>::new());
   assert!(fixture.current()?.retained_history.is_none());
+  Ok(())
+}
+
+#[test]
+fn shallow_window_preserves_a_verified_deeper_projection_only_at_the_same_base() -> io::Result<()> {
+  for (generation, sequence, keep) in [(0, 100, true), (1, 100, false), (0, 101, false)] {
+    let fixture = saved("older\r\nsame\r\nscreen\r\nprompt")?;
+    let (mut replace, ready) =
+      checkpoint_pair("same\r\nscreen\r\nprompt", sequence, "short", generation)?;
+    let AttachmentEvent::Replace {
+      history_manifest: Some(manifest),
+      ..
+    } = &mut replace
+    else {
+      unreachable!()
+    };
+    manifest.deferred_rows = 1;
+    fixture.store.apply(&fixture.identity, &replace)?;
+    fixture.store.apply(&fixture.identity, &ready)?;
+    let saved = reopen(&fixture)?;
+    assert!(!saved.history_gap && !saved.history_limited);
+    assert_eq!(
+      saved.history,
+      if keep {
+        vec!["older", "same"]
+      } else {
+        vec!["same"]
+      }
+    );
+    assert_eq!(fixture.archive()?.history_gap, !keep);
+  }
   Ok(())
 }

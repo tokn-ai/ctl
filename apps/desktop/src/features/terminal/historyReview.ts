@@ -1,6 +1,7 @@
 import type { IBuffer, Terminal } from "@xterm/xterm";
 
-// Search only near the expected position if a full buffer rolled over.
+// Only a legacy or unaligned preview needs a text anchor. Verified windows
+// at one live cursor share an exact distance from the bottom.
 const ANCHOR_RADIUS = 256;
 
 function rowShift(before: IBuffer, after: IBuffer, row: number): number {
@@ -34,7 +35,7 @@ function rowShift(before: IBuffer, after: IBuffer, row: number): number {
   return match === undefined ? shift : match - row;
 }
 
-export function captureHistorySelection(terminal: Terminal) {
+export function captureHistorySelection(terminal: Terminal, aligned = false) {
   const buffer = terminal.buffer.active;
   const selection = terminal.getSelectionPosition();
   if (buffer.type !== "normal" || !selection || selection.end.y >= buffer.baseY) return;
@@ -44,7 +45,8 @@ export function captureHistorySelection(terminal: Terminal) {
     const after = next.buffer.active;
     // An in-place resize mutates the buffer. Only reuse those exact cells
     // if their contents survived reflow. Swapped buffers can also be aligned.
-    const shift = terminal === next ? 0 : rowShift(buffer, after, start.y);
+    const shift = terminal === next ? 0
+      : aligned ? after.baseY - buffer.baseY : rowShift(buffer, after, start.y);
     if (after.type !== "normal" || start.y + shift < 0 || end.y + shift >= after.baseY ||
       start.x >= next.cols || end.x > next.cols) return;
     const length = (end.y - start.y) * next.cols + end.x - start.x;
@@ -55,13 +57,13 @@ export function captureHistorySelection(terminal: Terminal) {
 }
 
 /** Carry the user's latest navigation across the off-screen terminal swap. */
-export function restoreHistoryReview(previous: Terminal, next: Terminal, offset: number): number {
+export function restoreHistoryReview(previous: Terminal, next: Terminal, offset: number, aligned = false): number {
   const before = previous.buffer.active;
   const after = next.buffer.active;
   if (previous.cols !== next.cols || before.type !== "normal" || after.type !== "normal") return offset;
 
-  captureHistorySelection(previous)?.(next);
+  captureHistorySelection(previous, aligned)?.(next);
   // Clipped previews already carry a position beyond their available rows.
-  if (!offset || offset !== before.baseY - before.viewportY) return offset;
+  if (aligned || !offset || offset !== before.baseY - before.viewportY) return offset;
   return after.baseY - before.viewportY - rowShift(before, after, before.viewportY);
 }

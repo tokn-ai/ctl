@@ -1190,6 +1190,12 @@ the same actions from the keyboard. **Escape** returns to the pane.
 **Paste** reads the clipboard only when chosen. Switching panes, typing,
 or losing input control cancels a pending clipboard read. If clipboard
 access is unavailable, use the system paste shortcut.
+With [ctmux 1.5.36](../../docs/ctmux-protocol.md#on-demand-scrollback-in-1536)
+the app starts with two screens or 64 recent history rows, whichever is
+larger. Scroll near the top to load older rows while the terminal continues
+to run. Search and select-all request the entire retained window. An offline
+pane can use only the history saved on this device.
+
 Choose **Pane actions → Select all output** or press **⌘A** on macOS or
 **Ctrl+Shift+A** on Linux and Windows to select the focused pane’s loaded
 output, including scrollback. In a full-screen program using the alternate

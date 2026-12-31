@@ -1,4 +1,5 @@
-import type { OutputEvent, TerminalHistoryManifest, TerminalHistoryRow, TerminalSize } from "../../lib/types";
+import type { AdvanceEvent, TerminalHistoryRow, TerminalSize } from "../../lib/types";
+import type { WindowCoverage } from "./HistoryWindow";
 import { historyRowAnsi } from "./historyStyle";
 
 const HISTORY_BATCH_BYTES = 16 * 1024;
@@ -45,8 +46,9 @@ export interface TerminalAdapter {
   refresh?(): void;
   copyLines?(): string[];
   copyPrimaryRows?(): TerminalHistoryRow[];
+  copyHistoryPrefix?(suffix: number, available: number): TerminalHistoryRow[];
   historyBytes?(): number;
-  activate?(scrollback_offset?: number): void;
+  activate?(scrollback_offset?: number, aligned?: boolean): void;
   viewportOffset?(): number;
   scrollbackDepth?(): number | null;
   write(data: Uint8Array, callback: () => void, live_output?: boolean): void;
@@ -74,8 +76,13 @@ export interface HistoryPresentation {
   scrollback_limit: string;
 }
 
+export type HistoryReady = Pick<HistoryPresentation, "snapshot_id" | "rows">;
+type HistoryBase = Omit<HistoryPresentation, "rows"> & {
+  prefix?: TerminalHistoryRow[];
+};
+
 export type HistoryCoverage =
-  | Pick<TerminalHistoryManifest, "generation" | "total_rows">
+  | WindowCoverage
   | { preview_terminal_id: string; generation?: string; total_rows?: never };
 
 interface HistoryStage {
@@ -129,8 +136,11 @@ export class TerminalPresenter {
   private terminalSize: TerminalSize;
   private sequence: bigint | null = null;
   private checkpointSequence: bigint | null = null;
-  private snapshotId: string | null = null;
+  private historyBase: HistoryBase | null = null;
   private historyGeneration: string | undefined;
+  // True only while every row after the last verified projection has
+  // arrived through contiguous advances on the same grid and timeline.
+  private alignedHistory = false;
   private replay = new Uint8Array();
   private replayBytes = 0;
   private stage: HistoryStage | null = null;
@@ -142,12 +152,22 @@ export class TerminalPresenter {
     this.adapter = factory(initialSize);
   }
 
-  write(data: Uint8Array, sequence_end?: string, sequence_start?: string, kind: OutputEvent["event_type"] = "output"): Promise<void> {
+  write(data: Uint8Array, sequence_end?: string, sequence_start?: string, kind?: AdvanceEvent["kind"]): Promise<void> {
     return this.enqueue(async () => {
       const preview = this.previewPosition;
+      // Reject broken ranges before the parser can change its screen or emit a reply.
+      if (kind !== undefined && sequence_start !== undefined && sequence_end !== undefined) {
+        const start = BigInt(sequence_start);
+        const range = BigInt(sequence_end) - start;
+        if ((this.sequence !== null && start !== this.sequence) ||
+          (kind === "repaint" ? !data.length || range <= BigInt(data.length) : range !== BigInt(data.length))) {
+          this.cancelHistory();
+          throw new Error("Invalid terminal advance range");
+        }
+      }
       await this.writeBytes(this.adapter, data, true);
       if (data.length) this.has_content = true;
-      this.recordReplay(data, kind, sequence_end, sequence_start);
+      this.recordReplay(data, sequence_end, sequence_start);
       // With no preview rows xterm initially follows the live edge. Pin the
       // first available row once, so a later jump to latest takes precedence.
       if (preview?.awaiting_rows && preview === this.previewPosition) {
@@ -186,6 +206,12 @@ export class TerminalPresenter {
       );
       const matches = snapshot_id !== null && coverage?.generation !== undefined &&
         !replaced && this.historyGeneration === coverage.generation && this.sequence !== null;
+      this.alignedHistory &&= matches && next === this.sequence && sameGeometry(terminalSize, this.terminalSize);
+      // Locally scrolled rows can already reach farther back than a
+      // routine refresh. Take only the disjoint prefix at this exact base.
+      const deferred = coverage && "deferred_rows" in coverage ? Number(coverage.deferred_rows) : 0;
+      const prefix = this.alignedHistory && deferred > 0
+        ? this.adapter.copyHistoryPrefix?.(Number(coverage?.total_rows), deferred) : undefined;
       const retain = matches && (this.adapter.scrollbackDepth?.() ?? 0) > 0;
       const viewport_offset = replaced ? 0 : this.viewportOffset(previous);
       // With a bottom-aligned cursor xterm moves lines between the grid and
@@ -199,7 +225,12 @@ export class TerminalPresenter {
       this.sequence = next;
       this.historyGeneration = coverage?.generation;
       this.checkpointSequence = this.sequence;
-      this.snapshotId = generation === this.generation ? snapshot_id : null;
+      // Keep the decoded base exactly once until its verified rows are installed.
+      this.historyBase = snapshot_id !== null && generation === this.generation ? {
+        snapshot_id, sequence, terminal_size: terminalSize, payload, input_prefix: inputPrefix, prefix,
+        scrollback_limit: coverage && "scrollback_limit" in coverage && coverage.scrollback_limit !== undefined
+          ? coverage.scrollback_limit : String(MAX_HISTORY_ROWS),
+      } : null;
       // An incremental checkpoint can omit every preview row. Keep the actual
       // scrollback until the verified replacement catches up. Appending its
       // recent tail here would duplicate rows already visible to the user.
@@ -241,9 +272,10 @@ export class TerminalPresenter {
     return this.inlineHistory;
   }
 
-  syncHistory(snapshot: HistoryPresentation): Promise<boolean> {
-    if (this.snapshotId === null || snapshot.snapshot_id !== this.snapshotId) return Promise.resolve(false);
-    return this.startHistory(snapshot);
+  syncHistory({ snapshot_id, rows }: HistoryReady): Promise<boolean> {
+    const base = this.historyBase;
+    if (!base || base.snapshot_id !== snapshot_id) return Promise.resolve(false);
+    return this.startHistory({ ...base, rows: base.prefix?.length ? [...base.prefix, ...rows] : rows });
   }
 
   /** Honor explicit navigation even when the preview has no rows to scroll. */
@@ -251,10 +283,15 @@ export class TerminalPresenter {
     this.previewPosition = null;
   }
 
+  invalidateLiveHistory(): void {
+    this.alignedHistory = false;
+    this.cancelLiveHistory();
+  }
+
   cancelLiveHistory(): void {
     // A failed open cannot invalidate a disk-only preview. Replacing the
     // checkpoint or disposing its pane still cancels all pending writes.
-    if (this.stage?.preview_rows && this.snapshotId === null) return;
+    if (this.stage?.preview_rows && this.historyBase === null) return;
     this.cancelHistory();
   }
 
@@ -264,7 +301,7 @@ export class TerminalPresenter {
     this.stage = null;
     this.inlineHistory = null;
     this.previewPosition = null;
-    this.snapshotId = null;
+    this.historyBase = null;
     this.replay = new Uint8Array();
     this.replayBytes = 0;
     this.checkpointSequence = this.sequence;
@@ -280,12 +317,14 @@ export class TerminalPresenter {
       this.sequence = null;
       this.checkpointSequence = null;
       this.historyGeneration = undefined;
+      this.alignedHistory = false;
     });
   }
 
   resize(terminalSize: TerminalSize): Promise<void> {
     this.cancelHistory();
     return this.enqueue(() => {
+      this.alignedHistory = false;
       this.terminalSize = terminalSize;
       this.adapter.resize(terminalSize.columns, terminalSize.rows);
     });
@@ -315,26 +354,25 @@ export class TerminalPresenter {
     return data.length ? new Promise((resolve) => adapter.write(data, resolve, live_output)) : Promise.resolve();
   }
 
-  private recordReplay(data: Uint8Array, kind: OutputEvent["event_type"], sequence_end?: string, sequence_start?: string): void {
+  private recordReplay(data: Uint8Array, sequence_end?: string, sequence_start?: string): void {
     if (sequence_end === undefined) {
       this.cancelHistory();
       this.sequence = null;
+      this.alignedHistory = false;
       return;
     }
     const end = BigInt(sequence_end);
     const start = sequence_start === undefined ? end - BigInt(data.length) : BigInt(sequence_start);
-    const valid = kind === "screen_delta"
-      ? data.length > 0 && end - start > BigInt(data.length)
-      : end - start === BigInt(data.length);
-    if (start !== this.sequence || !valid) {
+    if (start !== this.sequence) {
       this.cancelHistory();
       this.historyGeneration = undefined;
+      this.alignedHistory = false;
       this.sequence = end;
       this.checkpointSequence = end;
       return;
     }
     this.sequence = end;
-    if (!data.length || (this.snapshotId === null && !this.stage)) return;
+    if (!data.length || (this.historyBase === null && !this.stage)) return;
     // Replay always starts at the matching checkpoint. Append complete VT
     // writes, including deltas, without treating raw sequence numbers as
     // byte offsets. Many tiny repaints cost only their bytes.
@@ -418,18 +456,19 @@ export class TerminalPresenter {
           const previous = this.adapter;
           const offset = this.viewportOffset(this.previewPosition);
           try {
-            stage.adapter.activate?.(offset);
+            stage.adapter.activate?.(offset, this.alignedHistory);
           } catch (error) {
             previous.activate?.(previous.viewportOffset?.());
             throw error;
           }
           this.adapter = stage.adapter;
+          this.alignedHistory = !preview && snapshot.snapshot_id !== "";
           this.previewPosition = null;
           this.stage = null;
           // A preview staged after attach still owes the live snapshot
           // every byte received since its checkpoint.
-          if (!preview || this.snapshotId === null) {
-            this.snapshotId = null;
+          if (!preview || this.historyBase === null) {
+            this.historyBase = null;
             this.replay = new Uint8Array();
             this.replayBytes = 0;
           }

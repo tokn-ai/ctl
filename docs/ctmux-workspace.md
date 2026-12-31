@@ -508,7 +508,7 @@ batches output writes and serializes access with a cross-process lock.
   and committed file ranges. Readers ignore uncommitted bytes.
 - `rows-*.jsonl` stores the bounded scrollback with styles and wrapping.
 - `history-*.jsonl` stores the recent lines from a checkpoint and subsequent
-  output while the full history is in flight. Older `history.jsonl` records
+  output while requested history is in flight. Older `history.jsonl` records
   remain readable.
 
 Opening a saved pane shows its local preview while the desktop requests a
@@ -517,6 +517,12 @@ verified row file for the same pane and history generation. If the app exits,
 the next launch can still show those rows with the latest screen. The short
 checkpoint preview may overlap the saved rows, so only output received after
 the checkpoint is appended to that view. The history stays marked incomplete.
+
+The client can read a verified suffix from a deeper local file. If the
+same checkpoint and history generation return, a shallow transfer can keep
+a deeper valid projection. A local archive fallback flags incomplete
+coverage if older rows were deferred. A live daemon archive still uses
+its own history independently of viewer demand.
 
 An exact match can reuse the saved rows immediately. Otherwise the client
 checks the incoming history, replays intervening output and verifies the

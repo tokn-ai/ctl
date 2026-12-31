@@ -141,15 +141,11 @@ impl Renderer {
     let passive = self.projection.apply(&event);
     if passive
       && matches!(self.display, Display::Hidden(_))
-      && let AttachmentEvent::Output {
+      && let AttachmentEvent::Advance {
         sequence_start,
         sequence_end,
         data,
-      }
-      | AttachmentEvent::ScreenDelta {
-        sequence_start,
-        sequence_end,
-        data,
+        ..
       } = &event
     {
       let replay = self.replay.get_or_insert_with(|| Replay {
@@ -179,10 +175,9 @@ impl Renderer {
     // Control replies unrelated to the screen need no renderer work.
     if matches!(
       event,
-      AttachmentEvent::Output { .. }
-        | AttachmentEvent::ScreenDelta { .. }
-        | AttachmentEvent::Checkpoint { .. }
-        | AttachmentEvent::HistorySynced { .. }
+      AttachmentEvent::Advance { .. }
+        | AttachmentEvent::Replace { .. }
+        | AttachmentEvent::HistoryReady { .. }
         | AttachmentEvent::PtyGeometryChanged { .. }
         | AttachmentEvent::ShellStateChanged { .. }
         | AttachmentEvent::SessionEnded { .. }

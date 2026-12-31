@@ -678,13 +678,14 @@ an owner-only endpoint lock, so a losing candidate cannot unlink a socket that
 another candidate has just bound.
 
 Each attachment actor in a window sends events through a Tauri channel.
-Each presentation event has an opaque event ID. Each actor allows only one
-unacknowledged checkpoint, output, screen delta, catch-up or geometry event
-across the WebView bridge. The frontend acknowledges output and catch-up
-only after xterm's asynchronous write callback
-and acknowledges checkpoints only after recreating a clean renderer and
-feeding the normalized history and both checkpoint byte fields. This keeps the
-bridge bounded without tying attachment heartbeats to webview rendering speed.
+A presentation event has an opaque ID. Each actor allows one
+unacknowledged `replace`, `advance`, `renderer_catch_up` or legacy geometry
+event on this channel at a time. The frontend acknowledges an advance or
+catch-up after xterm's asynchronous write callback. It acknowledges a
+replacement after applying the screen, preview and parser prefix. A
+verified `history_ready` names the replacement and supplies the rows.
+It needs no presentation credit. The renderer can install these rows
+off-screen while input, live output and heartbeats continue.
 
 The desktop normally uses one native window and one WebView. The frontend
 tracks open sessions by host and session ID. Selecting an already attached
@@ -765,7 +766,7 @@ runs use one popup backed by the same window-local notification-center entry.
 Normal session exits, explicit cancellation, and routine saves stay local.
 Operations with retained result dialogs show their outcome there; standalone
 maintenance completions notify after their initiating confirmation closes.
-When a pane has loaded all retained scrollback, session details indicate if
+When a pane has loaded its requested scrollback, session details indicate if
 older lines are outside the retained window. Incomplete restoration after
 recovery attempts shows a history gap in terminal status and the notification
 center without a popup. Retry
@@ -1027,25 +1028,38 @@ resize the user's terminal.
 
 The daemon's bounded terminal emulator owns the current screen and primary
 scrollback. Raw PTY output remains the ordered delta and short replay journal.
-At a checkpoint boundary, the daemon freezes physical scrollback rows together
-with live state and a small recent logical tail. The client presents the screen
-and recent tail immediately, then fetches the frozen rows in the background.
+At a checkpoint boundary the daemon freezes primary scrollback, the grid,
+parser state and a recent logical preview. Desktop and TUI viewers request
+the newest two screens or 64 physical rows, whichever is larger, under
+[ctmux 1.5.36](ctmux-protocol.md#on-demand-scrollback-in-1536). Only
+1 KiB of recent logical lines can appear in the uncompressed preview for
+a bounded window. Approaching the top of the loaded rows can grow that viewer's window fourfold. Search
+and desktop select-all can request full retained history. A viewer can keep
+local rows produced by live output up to the full emulator limit. A deferred
+prefix does not create a history gap or schedule background backfill.
+The raw CLI relies on host scrollback and requests the minimum one row.
 
-Historical lines have already interpreted terminal controls, merge soft wraps,
-and exclude alternate-screen output. Version 1 stores text only; style runs are
-deliberately deferred. `RIS` and erase-saved-lines start a new generation. A
-resize may move the live/history boundary, so every geometry change replaces the
-checkpoint and history snapshot. Snapshot IDs distinguish replacements even at
-the same raw byte sequence. Page offsets and a SHA-256 hash verify each frozen
-window without stable line IDs or text-overlap guesses.
+The shared client normalizes wire messages into three presentation events.
+`Replace` restores a screen at its raw offset and starts independent history
+work. `Advance` applies a contiguous raw write or an atomic VT repaint.
+`HistoryReady` supplies the snapshot ID and verified physical rows. A
+consumer holds the base until installation or supersession. The desktop
+channel transmits the checkpoint once and leaves normalized logical lines
+out of `history_ready`. The native writer and renderer bridge share one
+immutable allocation for the decoded rows. The presenter stages the rows off-screen and replays
+successive writes without repeating live side effects. Only a caught-up
+stage for the current attachment and snapshot can replace the visible grid.
+A replay overflow requires a fresh checkpoint. Verification, renderer credit
+and disk commits complete independently.
 
-Selection ranges, search indexes, viewport position, and any retention beyond
-the daemon bound remain client-local presentation data. Scrolling never becomes
-a daemon viewport command. The active local history projects the bounded remote
-window. A completed transfer is reconstructed off-view, replayed through newer
-raw output, and published only at the current presentation boundary. It never
-rewinds the live renderer or resume cursor. Resizing or clearing invalidates
-older jobs; losing a coherent replay baseline requests a fresh checkpoint.
+Physical rows preserve style runs and soft wraps. The alternate screen has
+no separate scrollback. `RIS` and erase-saved-lines start a new generation.
+A resize can move the history boundary and requires a replacement even at
+an unchanged raw offset. Page offsets and a SHA-256 hash verify each window.
+Selection, search indexes and viewport position remain local. A TUI viewer
+can prepend older rows to a frozen copy view when the generation, geometry
+and intervening scroll count still establish its position.
+
 The UI shows missing or incomplete history explicitly. Desktop disk persistence
 runs in order behind a bounded queue so slow storage cannot hold up live
 presentation. A legacy local archive stays readable after its bounded projection

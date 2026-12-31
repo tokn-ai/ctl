@@ -67,7 +67,9 @@ checkpoints and [incremental history](ctmux-protocol.md#incremental-history-in-1
 A reconnect can continue after the last safely applied bytes or restore a
 checkpoint. Background clients can accept coalesced redraws. The
 [wire comparison](rex-wire.md) measures both Linux servers, including
-read-only subscriptions. The [pane comparison](rex-panes.md) follows one
+read-only subscriptions. The [PTY and history comparison](rex-pty.md)
+traces the same output through a full-screen program, a missed replay,
+scrollback eviction and a cold restart. The [pane comparison](rex-panes.md) follows one
 running job across layouts and tests what happens when the last pane leaves
 a window, a user undoes a close, or the server restarts.
 

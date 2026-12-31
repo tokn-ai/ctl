@@ -37,7 +37,7 @@ impl Observations {
     // inspection could make the frontend discard it as an older saved size.
     let immediate = matches!(
       event,
-      AttachmentEvent::Checkpoint { .. }
+      AttachmentEvent::Replace { .. }
         | AttachmentEvent::PtyGeometryChanged { .. }
         | AttachmentEvent::SessionEnded { .. }
         | AttachmentEvent::ServerError { .. }
@@ -77,7 +77,7 @@ mod tests {
         terminal_size: size.clone(),
         observed_sequence: 0,
       },
-      AttachmentEvent::Checkpoint {
+      AttachmentEvent::Replace {
         checkpoint: ctmux_proto::TerminalCheckpoint {
           format: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT.into(),
           format_version: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT_VERSION,

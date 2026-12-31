@@ -250,7 +250,7 @@ async fn stalled_initial_checkpoint_reports_preparation_phase_and_closes_attachm
           )
           .await;
         }
-        ClientMessage::RequestCheckpoint => {}
+        ClientMessage::RequestCheckpoint { history_rows: None } => {}
         other => panic!("unexpected checkpoint fixture request: {other:?}"),
       }
     }

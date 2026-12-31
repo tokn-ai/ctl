@@ -78,7 +78,7 @@ frame_types! {
     HistoryDeltaRequest { .. } => "history_delta_request",
     HistoryZstdRequest { .. } => "history_zstd_request",
     HistoryReceived { .. } => "history_received",
-    RequestCheckpoint => "request_checkpoint",
+    RequestCheckpoint { .. } => "request_checkpoint",
     Detach => "detach",
     SetDeliveryMode { .. } => "set_delivery_mode",
     SubscribeEvents { .. } => "subscribe_events",

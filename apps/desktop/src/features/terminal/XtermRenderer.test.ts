@@ -177,10 +177,7 @@ describe("retained terminal content", () => {
       renderer.scrollOutput("ArrowDown");
       renderer.scrollOutput("ArrowUp");
     }
-    expect(await renderer.syncHistory({
-      terminal_size: size, rows: history.map((text) => ({ text, wrapped: false })),
-      payload, input_prefix: empty, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "128",
-    })).toBe(true);
+    expect(await renderer.syncHistory({ snapshot_id: "snapshot", rows: history.map((text) => ({ text, wrapped: false })) })).toBe(true);
     const buffer = activeTerminal().buffer.active;
     expect(buffer.viewportY).toBe(history.length - preview.length);
     expect(on_input).not.toHaveBeenCalled();
@@ -531,8 +528,7 @@ describe("terminal links", () => {
     await renderer.restoreCheckpoint(size, [], encoder.encode(url), new Uint8Array(), "0", "links");
     const previous = activeTerminal();
     const dispose = vi.spyOn(previous, "dispose");
-    expect(await renderer.syncHistory({ terminal_size: size, rows: [{ text: url, wrapped: false }],
-      payload: encoder.encode(url), input_prefix: new Uint8Array(), sequence: "0", snapshot_id: "links", scrollback_limit: "10000" })).toBe(true);
+    expect(await renderer.syncHistory({ snapshot_id: "links", rows: [{ text: url, wrapped: false }] })).toBe(true);
     const terminal = activeTerminal();
     expect(terminal).not.toBe(previous);
     expect(dispose).toHaveBeenCalledOnce();
@@ -597,10 +593,7 @@ describe("terminal context menu", () => {
     await renderer.restoreCheckpoint(size, [], payload, input_prefix, "0", "snapshot");
     renderer.focus();
     const input = renderer.contextMenuTarget()!.input;
-    const pending = renderer.syncHistory({
-      terminal_size: size, rows: [{ text: "history", wrapped: false }],
-      payload, input_prefix, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "128",
-    });
+    const pending = renderer.syncHistory({ snapshot_id: "snapshot", rows: [{ text: "history", wrapped: false }] });
     expect(renderer.contextMenuTarget()?.input).toBe(input);
     expect(await pending).toBe(true);
     const replacement = renderer.contextMenuTarget()!.input;
@@ -681,10 +674,7 @@ describe("copying a native terminal selection", () => {
     const changes: boolean[] = [];
     renderer.subscribeSelection(() => changes.push(renderer.canCopySelection()));
     renderer.selectAllOutput();
-    expect(await renderer.syncHistory({
-      terminal_size: size, rows: [{ text: "history", wrapped: false }],
-      payload, input_prefix, sequence: "0", snapshot_id: "snapshot", scrollback_limit: "128",
-    })).toBe(true);
+    expect(await renderer.syncHistory({ snapshot_id: "snapshot", rows: [{ text: "history", wrapped: false }] })).toBe(true);
     expect(changes).toEqual([true, false]);
     renderer.selectAllOutput();
     renderer.dispose();
@@ -1294,6 +1284,96 @@ describe("modified terminal selection", () => {
   });
 });
 
+describe("expanding a verified scrollback window", () => {
+  function replace(id: string, depth: number) {
+    const coverage = {
+      generation: "3", total_rows: String(depth), deferred_rows: String(320 - depth), scrollback_limit: "10000",
+    };
+    return renderer.restoreCheckpoint(size, [], encoder.encode("live"), new Uint8Array(), "0", id, coverage);
+  }
+
+  async function install(id: string, depth: number) {
+    const rows = Array.from({ length: depth }, (_, index) => ({
+      text: depth === 320 && !index ? "needle" : "prompt",
+      wrapped: false,
+    }));
+    expect(await renderer.syncHistory({ snapshot_id: id, rows })).toBe(true);
+  }
+
+  it.each(["same", "generation", "cursor", "invalidated"])("retains extra rows from contiguous output only for a matching refresh (%s)", async (change) => {
+    const request = vi.fn().mockResolvedValue(undefined);
+    renderer.bindHistoryRequest(request);
+    await replace("initial", 64);
+    const rows = Array.from({ length: 64 }, (_, i) => ({ text: "row " + i, wrapped: false }));
+    expect(await renderer.syncHistory({ snapshot_id: "initial", rows })).toBe(true);
+    const output = encoder.encode("\r\nnext\r\nnewest");
+    await renderer.write(output, String(output.length), "0", "raw");
+    expect(activeTerminal().buffer.normal.baseY).toBe(65);
+    if (change === "invalidated") renderer.invalidateResumeSequence();
+    const coverage = {
+      generation: change === "generation" ? "4" : "3",
+      total_rows: "64", deferred_rows: "256", scrollback_limit: "10000",
+    };
+    const sequence = String(output.length + Number(change === "cursor"));
+    await renderer.restoreCheckpoint(size, [], encoder.encode("next\r\nnewest"), new Uint8Array(), sequence, "new", coverage);
+    const suffix = [...rows.slice(1), { text: "live", wrapped: false }];
+    expect(await renderer.syncHistory({ snapshot_id: "new", rows: suffix })).toBe(true);
+    const current = activeTerminal().buffer.normal;
+    expect(current.baseY).toBe(change === "same" ? 65 : 64);
+    expect(current.getLine(0)?.translateToString(true)).toBe(change === "same" ? "row 0" : "row 1");
+    expect(current.getLine(current.baseY - 1)?.translateToString(true)).toBe("live");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("keeps exact coordinates even when every prompt matches and avoids activation demand", async () => {
+    const request = vi.fn().mockResolvedValue(undefined);
+    renderer.bindHistoryRequest(request);
+    await replace("initial", 64);
+    await install("initial", 64);
+    await replace("automatic", 64);
+    await install("automatic", 64);
+    expect(request).not.toHaveBeenCalled();
+    const previous = activeTerminal();
+    previous.scrollToLine(2);
+    previous.select(0, 3, 6);
+    expect(request).toHaveBeenCalledExactlyOnceWith(256);
+    await replace("larger", 256);
+    await install("larger", 256);
+    const current = activeTerminal();
+    expect(current.buffer.active.viewportY).toBe(194);
+    expect(current.getSelectionPosition()?.start.y).toBe(195);
+    expect(current.getSelection()).toBe("prompt");
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it.each(["search", "select", "clear"])("handles full-depth %s while a smaller window is in flight", async (action) => {
+    const request = vi.fn().mockResolvedValue(undefined);
+    renderer.bindHistoryRequest(request);
+    await replace("initial", 64);
+    await install("initial", 64);
+    activeTerminal().scrollToTop();
+    expect(request).toHaveBeenCalledExactlyOnceWith(256);
+    await replace("larger", 256);
+    if (action === "search") renderer.find({ term: "needle" });
+    else renderer.selectAllOutput();
+    expect(request).toHaveBeenCalledOnce();
+    await install("larger", 256);
+    expect(request.mock.calls).toEqual([[256], [10_000]]);
+    if (action === "clear") activeTerminal().clearSelection();
+    await replace("all", 320);
+    await install("all", 320);
+    if (action === "search") {
+      await vi.waitFor(() => expect(renderer.getFindStatus().total).toBe(1));
+    } else if (action === "select") {
+      expect(activeTerminal().getSelection()).toMatch(/^needle/);
+      expect(activeTerminal().getSelection()).toContain("live");
+    } else {
+      expect(activeTerminal().hasSelection()).toBe(false);
+    }
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("resizing with history", () => {
   it("measures rendered live history once per changed adapter and keeps primary history in alternate screen", async () => {
     await renderer.write(encoder.encode("one\r\ntwo\r\nlive"), "14", "0");
@@ -1316,8 +1396,7 @@ describe("resizing with history", () => {
   it("measures the committed history adapter and invalidates measurements on resize", async () => {
     await renderer.restoreCheckpoint(size, [], encoder.encode("live"), new Uint8Array(), "0", "snapshot");
     expect(renderer.historyBytes()).toBe(0);
-    expect(await renderer.syncHistory({ terminal_size: size, rows: [{ text: "older", wrapped: false }], payload: encoder.encode("live"),
-      input_prefix: new Uint8Array(), sequence: "0", snapshot_id: "snapshot", scrollback_limit: "10000" })).toBe(true);
+    expect(await renderer.syncHistory({ snapshot_id: "snapshot", rows: [{ text: "older", wrapped: false }] })).toBe(true);
     expect(renderer.historyBytes()).toBe(6);
     const buffer = activeTerminal().buffer.normal;
     const read = vi.spyOn(buffer, "getLine");
@@ -1343,10 +1422,7 @@ describe("resizing with history", () => {
     expect(terminal.buffer.normal.getLine(24)?.translateToString(true)).toBe("turn 24");
     expect(terminal.buffer.normal.getLine(25)?.translateToString(true)).toBe("online");
     expect(terminal.getSelection()).toBe("turn 4");
-    await renderer.syncHistory({
-      terminal_size: live, rows: lines.map((text) => ({ text, wrapped: false })), payload: encoder.encode("online"),
-      input_prefix: prefix, sequence: "8", snapshot_id: "live", scrollback_limit: "10000",
-    });
+    await renderer.syncHistory({ snapshot_id: "live", rows: lines.map((text) => ({ text, wrapped: false })) });
     expect(activeTerminal().getSelection()).toBe("turn 4");
     expect(activeTerminal().buffer.active.viewportY).toBe(3);
   });
@@ -1368,10 +1444,7 @@ describe("resizing with history", () => {
     await restore("new", next.length, []);
     expect(previous.getSelection()).toBe("turn 4");
     expect(previous.buffer.active.viewportY).toBe(3);
-    expect(await renderer.syncHistory({
-      terminal_size: size, rows: next.map((text) => ({ text, wrapped: false })), payload,
-      input_prefix: prefix, sequence: "0", snapshot_id: "new", scrollback_limit: "10000",
-    })).toBe(true);
+    expect(await renderer.syncHistory({ snapshot_id: "new", rows: next.map((text) => ({ text, wrapped: false })) })).toBe(true);
     const current = activeTerminal();
     expect(current).not.toBe(previous);
     expect(current.buffer.active.viewportY).toBe(next.indexOf("turn 3"));
@@ -1387,8 +1460,7 @@ describe("resizing with history", () => {
       const payload = encoder.encode(prompt);
       const snapshot_id = `snapshot-${index}`;
       await renderer.restoreCheckpoint(current_size, history.map((row) => row.text), payload, new Uint8Array(), "0", snapshot_id);
-      expect(await renderer.syncHistory({ terminal_size: current_size, rows: history, payload, input_prefix: new Uint8Array(),
-        sequence: "0", snapshot_id, scrollback_limit: "10000" })).toBe(true);
+      expect(await renderer.syncHistory({ snapshot_id, rows: history })).toBe(true);
       await vi.waitFor(expectVisibleRows);
       let terminal = activeTerminal();
       const screen = container.querySelector<HTMLElement>(".xterm-screen")!;
@@ -1560,8 +1632,7 @@ describe("terminal font measurement", () => {
   it("keeps the latest font when a history replay started at the old size becomes visible", async () => {
     const payload = encoder.encode("live");
     await renderer.restoreCheckpoint(size, [], payload, new Uint8Array(), "4", "snapshot");
-    const pending = renderer.syncHistory({ terminal_size: size, rows: [{ text: "older", wrapped: false }],
-      payload, input_prefix: new Uint8Array(), sequence: "4", snapshot_id: "snapshot", scrollback_limit: "10000" });
+    const pending = renderer.syncHistory({ snapshot_id: "snapshot", rows: [{ text: "older", wrapped: false }] });
     expect(document.querySelector(".terminal-measurement")).not.toBeNull();
     renderer.setFontSize(15);
     expect(await pending).toBe(true);
@@ -1590,8 +1661,7 @@ describe("terminal font measurement", () => {
   it("measures staged history without adding visual spaces when it becomes live", async () => {
     await renderer.restoreCheckpoint(size, [], encoder.encode("live"), new Uint8Array(), "0", "snapshot");
     const previous = rowContainer();
-    const pending = renderer.syncHistory({ terminal_size: size, rows: [{ text: "older", wrapped: false }],
-      payload: encoder.encode("live"), input_prefix: new Uint8Array(), sequence: "0", snapshot_id: "snapshot", scrollback_limit: "10000" });
+    const pending = renderer.syncHistory({ snapshot_id: "snapshot", rows: [{ text: "older", wrapped: false }] });
     expect(rowContainer()).toBe(previous);
     expect(await pending).toBe(true);
     expect(rowContainer()).not.toBe(previous);
@@ -1620,8 +1690,7 @@ describe("terminal font measurement", () => {
     const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
     renderer.focus();
     container.hidden = true;
-    const pending = renderer.syncHistory({ terminal_size: size, rows: [{ text: "older", wrapped: false }],
-      payload: encoder.encode("live"), input_prefix: new Uint8Array(), sequence: "0", snapshot_id: "snapshot", scrollback_limit: "10000" });
+    const pending = renderer.syncHistory({ snapshot_id: "snapshot", rows: [{ text: "older", wrapped: false }] });
     const host = document.querySelector<HTMLElement>(".terminal-measurement")!;
     expect(host.parentElement).toBe(document.body);
     expect(host.style.visibility).toBe("hidden");
@@ -1637,8 +1706,7 @@ describe("terminal font measurement", () => {
   it.each(["cancel", "dispose"])("removes a pending history measurement host on %s", async (transition) => {
     await renderer.restoreCheckpoint(size, [], encoder.encode("live"), new Uint8Array(), "0", "snapshot");
     const previous = rowContainer();
-    const pending = renderer.syncHistory({ terminal_size: size, rows: [{ text: "older", wrapped: false }],
-      payload: encoder.encode("live"), input_prefix: new Uint8Array(), sequence: "0", snapshot_id: "snapshot", scrollback_limit: "10000" });
+    const pending = renderer.syncHistory({ snapshot_id: "snapshot", rows: [{ text: "older", wrapped: false }] });
     expect(document.querySelectorAll(".terminal-measurement")).toHaveLength(1);
     if (transition === "cancel") renderer.cancelHistory();
     else renderer.dispose();
@@ -1653,8 +1721,7 @@ describe("terminal font measurement", () => {
     const background = renderer.sessionRenderer(session);
     await background.restoreCheckpoint(size, [], encoder.encode("background"), new Uint8Array(), "0", "snapshot");
     expect(container.querySelector<HTMLElement>(".terminal-session[hidden]")).not.toBeNull();
-    const pending = background.syncHistory!({ terminal_size: size, rows: [{ text: "older", wrapped: false }],
-      payload: encoder.encode("background"), input_prefix: new Uint8Array(), sequence: "0", snapshot_id: "snapshot", scrollback_limit: "10000" });
+    const pending = background.syncHistory!({ snapshot_id: "snapshot", rows: [{ text: "older", wrapped: false }] });
     expect(await pending).toBe(true);
     renderer.selectSession(session);
     const selected = container.querySelector<HTMLElement>(".terminal-session:not([hidden]) .xterm-rows")!;

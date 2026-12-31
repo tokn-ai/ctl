@@ -147,6 +147,14 @@ impl Current {
       .filter(|manifest| !self.history_synced && manifest.snapshot_id == snapshot_id)
   }
 
+  fn archive_history_gap(&self) -> bool {
+    self.history_gap
+      || self
+        .history_manifest
+        .as_ref()
+        .is_some_and(|manifest| !self.history_synced || manifest.deferred_rows != 0)
+  }
+
   fn interrupt_history(&mut self) {
     // A resize or a dropped event invalidates catch-up, but never changes
     // which generation the already committed rows came from. A later
@@ -1022,28 +1030,18 @@ fn sync_history(
   directory: &Path,
   event: &AttachmentEvent,
 ) -> io::Result<bool> {
-  let AttachmentEvent::HistorySynced {
-    snapshot_id,
-    checkpoint,
-    history: snapshot,
-    rows,
-    scrollback_limit,
-    ..
-  } = event
-  else {
+  let AttachmentEvent::HistoryReady { snapshot_id, rows } = event else {
     return Err(invalid("Unexpected history synchronization event"));
   };
   let Some(manifest) = current.pending_history(snapshot_id) else {
     return Ok(false);
   };
-  if !snapshot.is_supported()
-    || current.history_checkpoint.as_ref() != Some(checkpoint)
-    || manifest.sequence != snapshot.sequence
-    || manifest.generation != snapshot.generation
-    || manifest.revision != snapshot.revision
-    || manifest.scrollback_limit != *scrollback_limit
-    || manifest.total_rows != rows.len() as u64
-  {
+  let checkpoint = current
+    .history_checkpoint
+    .as_ref()
+    .ok_or_else(|| invalid("Missing history checkpoint"))?;
+  let scrollback_limit = manifest.scrollback_limit;
+  if manifest.sequence != checkpoint.sequence || manifest.total_rows != rows.len() as u64 {
     return Err(invalid("Completed history differs from its checkpoint"));
   }
   if current.replay_truncated {
@@ -1051,7 +1049,7 @@ fn sync_history(
       "History catch-up has a gap; request a new checkpoint",
     ));
   }
-  let mut projected = crate::history::restore_projection(checkpoint, rows, *scrollback_limit)?;
+  let mut projected = crate::history::restore_projection(checkpoint, rows, scrollback_limit)?;
   let mut pending = checkpoint.input_prefix.clone();
   let mut sequence = checkpoint.sequence;
   let mut evicted = false;
@@ -1080,8 +1078,8 @@ fn sync_history(
   let retained = crate::history::projection_rows(projected);
   // The verified snapshot and contiguous catch-up supersede the raw replay
   // gap and the short seed. Archives still record any older rows evicted.
-  current.history_gap = snapshot.truncated || manifest.truncated || evicted;
-  replace_rows(directory, current, &retained, *scrollback_limit)?;
+  current.history_gap = manifest.truncated || evicted;
+  replace_rows(directory, current, &retained, scrollback_limit)?;
   current.retained_history = None;
   current.history_synced = true;
   current.history_checkpoint = None;
@@ -1113,7 +1111,7 @@ fn update_current(
   let mut appended = HistoryDelta::default();
   let event = &events[0];
   match event {
-    AttachmentEvent::Checkpoint {
+    AttachmentEvent::Replace {
       checkpoint,
       history: snapshot,
       history_manifest,
@@ -1132,16 +1130,18 @@ fn update_current(
         && (manifest.sequence != checkpoint.sequence
           || manifest.generation != snapshot.generation
           || manifest.revision != snapshot.revision
-          || manifest.scrollback_limit > MAX_PROJECTION_ROWS)
+          || manifest.scrollback_limit > MAX_PROJECTION_ROWS
+          || manifest.total_rows > manifest.scrollback_limit
+          || manifest.deferred_rows > manifest.scrollback_limit - manifest.total_rows)
       {
         return Err(invalid("Checkpoint history manifest differs"));
       }
       current.version = 2;
-      let reusable = current.prepare_history(
-        directory,
-        &checkpoint.terminal_size,
-        history_manifest.as_ref().filter(|_| has_previous),
-      );
+      let incoming = history_manifest.as_ref().filter(|_| has_previous);
+      let deeper =
+        incoming.and_then(|manifest| current.deeper_window(directory, checkpoint, manifest));
+      let reusable =
+        deeper.is_some() || current.prepare_history(directory, &checkpoint.terminal_size, incoming);
       if reusable {
         // A matching digest verifies the full window even if replay or the
         // checkpoint's recent seed could not cover it.
@@ -1155,7 +1155,7 @@ fn update_current(
       }
       current.identity.terminal_size = checkpoint.terminal_size.clone();
       current.pending_utf8.clone_from(&checkpoint.input_prefix);
-      current.history_manifest.clone_from(history_manifest);
+      current.history_manifest = deeper.or_else(|| history_manifest.clone());
       current.history_synced = reusable || history_manifest.is_none();
       current.history_checkpoint = (!current.history_synced).then(|| checkpoint.clone());
       current.replay.clear();
@@ -1164,12 +1164,12 @@ fn update_current(
       *vt = emulator(&checkpoint.terminal_size);
       drop(vt.feed_str(std::str::from_utf8(&checkpoint.payload).map_err(io::Error::other)?));
     }
-    AttachmentEvent::HistorySynced { .. } => {
+    AttachmentEvent::HistoryReady { .. } => {
       if !sync_history(current, directory, event)? {
         return Ok(None);
       }
     }
-    AttachmentEvent::Output { .. } | AttachmentEvent::ScreenDelta { .. } => {
+    AttachmentEvent::Advance { .. } => {
       return update_outputs(current, vt, directory, events, has_previous);
     }
     AttachmentEvent::PtyGeometryChanged {
@@ -1230,16 +1230,12 @@ fn update_outputs(
   let mut control_parser = avt::parser::Parser::default();
   let mut started = false;
   for event in events {
-    let (AttachmentEvent::Output {
+    let AttachmentEvent::Advance {
       sequence_start: start,
       sequence_end: end,
       data,
-    }
-    | AttachmentEvent::ScreenDelta {
-      sequence_start: start,
-      sequence_end: end,
-      data,
-    }) = event
+      ..
+    } = event
     else {
       return Err(invalid("Only output events may share a cache commit"));
     };
@@ -1255,7 +1251,13 @@ fn update_outputs(
       ));
     }
     let offset = usize::try_from(current.sequence - start).map_err(io::Error::other)?;
-    let delta = matches!(event, AttachmentEvent::ScreenDelta { .. });
+    let delta = matches!(
+      event,
+      AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Repaint,
+        ..
+      }
+    );
     if delta {
       if offset != 0
         || !(has_previous || started)
@@ -1487,6 +1489,36 @@ fn select_primary(root: &Path, selected: &Path) -> io::Result<()> {
   Ok(())
 }
 
+// A batch is either a single state transition or a run of raw output.
+fn cache_event(events: &[AttachmentEvent]) -> io::Result<Option<&AttachmentEvent>> {
+  let Some(event) = events.first() else {
+    return Ok(None);
+  };
+  if events.len() > 1
+    && events.iter().any(|e| {
+      !matches!(
+        e,
+        AttachmentEvent::Advance {
+          kind: crate::AdvanceKind::Raw,
+          ..
+        }
+      )
+    })
+  {
+    return Err(invalid("Only output events may share a cache commit"));
+  }
+  if !matches!(
+    event,
+    AttachmentEvent::Replace { .. }
+      | AttachmentEvent::HistoryReady { .. }
+      | AttachmentEvent::Advance { .. }
+      | AttachmentEvent::PtyGeometryChanged { .. }
+  ) {
+    return Ok(None);
+  }
+  Ok(Some(event))
+}
+
 impl CacheStore {
   /// # Errors
   /// Returns an error when the current user's home directory is unavailable.
@@ -1637,26 +1669,9 @@ impl CacheStore {
     events: &[AttachmentEvent],
     mut scope: Option<&mut CacheWriteScope>,
   ) -> io::Result<()> {
-    let Some(event) = events.first() else {
+    let Some(event) = cache_event(events)? else {
       return Ok(());
     };
-    if events.len() > 1
-      && events
-        .iter()
-        .any(|e| !matches!(e, AttachmentEvent::Output { .. }))
-    {
-      return Err(invalid("Only output events may share a cache commit"));
-    }
-    if !matches!(
-      event,
-      AttachmentEvent::Checkpoint { .. }
-        | AttachmentEvent::HistorySynced { .. }
-        | AttachmentEvent::Output { .. }
-        | AttachmentEvent::ScreenDelta { .. }
-        | AttachmentEvent::PtyGeometryChanged { .. }
-    ) {
-      return Ok(());
-    }
     if identity.session_id.starts_with(ARCHIVE_ID_PREFIX) {
       return Err(invalid("Read-only archive cannot be resumed"));
     }
@@ -1666,7 +1681,7 @@ impl CacheStore {
     lock.recover_archive(&archived)?;
     let pane = key(&identity.terminal_id);
     let directory = root.join(&pane);
-    let checkpoint = matches!(event, AttachmentEvent::Checkpoint { .. });
+    let checkpoint = matches!(event, AttachmentEvent::Replace { .. });
     let resume = !root.exists() && archived.exists() && !compact_archive::is_compact(&archived);
     let previous = if resume {
       read_current(&archived.join(pane))?
@@ -1681,7 +1696,7 @@ impl CacheStore {
     }
     // A checkpoint can already have verified and retained the full window.
     // A late history event must not restore the screen or touch its files.
-    if let AttachmentEvent::HistorySynced { snapshot_id, .. } = event
+    if let AttachmentEvent::HistoryReady { snapshot_id, .. } = event
       && previous
         .as_ref()
         .and_then(|current| current.pending_history(snapshot_id))
@@ -1708,7 +1723,7 @@ impl CacheStore {
     if !checkpoint {
       drop(vt.feed_str(&current.payload));
     }
-    let rewound = matches!(event, AttachmentEvent::Checkpoint { checkpoint, .. }
+    let rewound = matches!(event, AttachmentEvent::Replace { checkpoint, .. }
       if scope.as_ref().and_then(|scope| scope.rewind_from)
         .is_some_and(|previous| checkpoint.sequence < previous));
     if rewound {
@@ -1944,12 +1959,12 @@ impl CacheStore {
           expires_at_ms: 0,
           terminals: Vec::new(),
         });
+        let history_gap = current.archive_history_gap();
         record.terminals.push(ArchivedPane {
           terminal_id: current.identity.terminal_id,
           reason: current.reason.unwrap_or_else(|| "Tab closed".into()),
           lines: Vec::new(),
-          history_gap: current.history_gap
-            || (current.history_manifest.is_some() && !current.history_synced),
+          history_gap,
         });
       }
       if let Some(archive) = archive {
@@ -2032,8 +2047,7 @@ impl CacheStore {
       lines,
       styles: Vec::new(),
       next_offset,
-      history_gap: current.history_gap
-        || (current.history_manifest.is_some() && !current.history_synced),
+      history_gap: current.archive_history_gap(),
     }))
   }
 
@@ -2095,7 +2109,8 @@ mod tests {
       let end = start + u64::try_from(text.len()).map_err(io::Error::other)?;
       self.store.apply(
         &self.identity,
-        &AttachmentEvent::Output {
+        &AttachmentEvent::Advance {
+          kind: crate::AdvanceKind::Raw,
           sequence_start: start,
           sequence_end: end,
           data: text.as_bytes().to_vec(),
@@ -2111,7 +2126,7 @@ mod tests {
     }
 
     fn checkpoint_event(&self, sequence: u64, text: &str, lines: &[&str]) -> AttachmentEvent {
-      AttachmentEvent::Checkpoint {
+      AttachmentEvent::Replace {
         history_manifest: None,
         checkpoint: TerminalCheckpoint {
           format: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT.into(),
@@ -2224,6 +2239,7 @@ mod tests {
       encoded.push(b'\n');
     }
     let manifest = TerminalHistoryManifest {
+      deferred_rows: 0,
       snapshot_id: snapshot_id.into(),
       sequence,
       generation,
@@ -2240,19 +2256,15 @@ mod tests {
     let mut seed = history.clone();
     seed.lines.drain(..seed.lines.len().saturating_sub(1));
     Ok((
-      AttachmentEvent::Checkpoint {
+      AttachmentEvent::Replace {
         checkpoint: checkpoint.clone(),
         history: seed,
         history_manifest: Some(manifest),
         history_gap: false,
       },
-      AttachmentEvent::HistorySynced {
+      AttachmentEvent::HistoryReady {
         snapshot_id: snapshot_id.into(),
-        checkpoint,
-        history,
-        rows,
-        scrollback_limit,
-        history_gap: false,
+        rows: rows.into(),
       },
     ))
   }
@@ -2270,7 +2282,8 @@ mod tests {
     let data = "\r\n\x1b[31m界\x1b[0m\r\nnext";
     let frames: Vec<_> = (10..)
       .zip(data.bytes())
-      .map(|(start, byte)| AttachmentEvent::Output {
+      .map(|(start, byte)| AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_start: start,
         sequence_end: start + 1,
         data: vec![byte],
@@ -2299,7 +2312,8 @@ mod tests {
   }
 
   fn raw_output(start: u64, text: &str) -> AttachmentEvent {
-    AttachmentEvent::Output {
+    AttachmentEvent::Advance {
+      kind: crate::AdvanceKind::Raw,
       sequence_start: start,
       sequence_end: start + text.len() as u64,
       data: text.as_bytes().to_vec(),
@@ -2315,7 +2329,8 @@ mod tests {
     fixture.store.apply(&fixture.identity, &checkpoint)?;
     let raw = "\r\x1b[2Kprogress 1\r\x1b[2Kprogress 2";
     let end = 10 + raw.len() as u64;
-    let delta = AttachmentEvent::ScreenDelta {
+    let delta = AttachmentEvent::Advance {
+      kind: crate::AdvanceKind::Repaint,
       sequence_start: 10,
       sequence_end: end,
       data: b"\r\x1b[2Kprogress 2".to_vec(),
@@ -2350,7 +2365,8 @@ mod tests {
   fn screen_delta_requires_an_exact_and_compatible_baseline() -> io::Result<()> {
     let fixture = Fixture::new();
     let source = avt::Vt::new(20, 2);
-    let delta = |sequence_start, data: &[u8]| AttachmentEvent::ScreenDelta {
+    let delta = |sequence_start, data: &[u8]| AttachmentEvent::Advance {
+      kind: crate::AdvanceKind::Repaint,
       sequence_start,
       sequence_end: 64,
       data: data.to_vec(),
@@ -2471,7 +2487,8 @@ mod tests {
     };
     fixture.store.apply(
       &second,
-      &AttachmentEvent::Output {
+      &AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_start: 0,
         sequence_end: 3,
         data: b"two".to_vec(),
@@ -2529,7 +2546,8 @@ mod tests {
     fixture.checkpoint(0, "", &[])?;
     fixture.store.apply(
       &fixture.identity,
-      &AttachmentEvent::Output {
+      &AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_start: 0,
         sequence_end: 1,
         data: vec![0xc3],
@@ -2538,7 +2556,8 @@ mod tests {
     let reopened = CacheStore::new(fixture.store.directory.clone());
     reopened.apply(
       &fixture.identity,
-      &AttachmentEvent::Output {
+      &AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_start: 1,
         sequence_end: 2,
         data: vec![0xa9],
@@ -2548,7 +2567,8 @@ mod tests {
     assert_eq!(fixture.presentation()?.history[0], "éabcdef");
     let gap = fixture.store.apply(
       &fixture.identity,
-      &AttachmentEvent::Output {
+      &AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_start: 1000,
         sequence_end: 1001,
         data: vec![b'x'],
@@ -2789,7 +2809,8 @@ mod tests {
     assert_eq!(recovered.history, ["saved history"]);
     fixture.store.apply_from_attachment(
       &fixture.identity,
-      &AttachmentEvent::Output {
+      &AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_start: 60,
         sequence_end: 65,
         data: b" live".to_vec(),
@@ -2825,7 +2846,8 @@ mod tests {
 
     fixture.store.apply_from_attachment(
       &fixture.identity,
-      &AttachmentEvent::Output {
+      &AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_start: 120,
         sequence_end: 121,
         data: vec![b'x'],
@@ -2954,7 +2976,7 @@ mod tests {
     for limited in [false, true] {
       let fixture = Fixture::new();
       let mut inline = fixture.checkpoint_event(20, "prompt", &["retained"]);
-      if let AttachmentEvent::Checkpoint {
+      if let AttachmentEvent::Replace {
         history,
         history_gap,
         ..
@@ -2980,23 +3002,14 @@ mod tests {
       let fixture = Fixture::new();
       let mut source = avt::Vt::builder().size(20, 2).scrollback_limit(10).build();
       drop(source.feed_str("first\r\nsecond\r\nscreen\r\nprompt"));
-      let (mut checkpoint, mut synced) = snapshot_events(&source, 40, "first", 7, 1, 10, vec![])?;
-      if let AttachmentEvent::Checkpoint {
+      let (mut checkpoint, synced) = snapshot_events(&source, 40, "first", 7, 1, 10, vec![])?;
+      if let AttachmentEvent::Replace {
         history_manifest: Some(manifest),
         history_gap,
         ..
       } = &mut checkpoint
       {
         manifest.truncated = limited;
-        *history_gap = true;
-      }
-      if let AttachmentEvent::HistorySynced {
-        history,
-        history_gap,
-        ..
-      } = &mut synced
-      {
-        history.truncated = limited;
         *history_gap = true;
       }
       fixture.store.apply(&fixture.identity, &checkpoint)?;
@@ -3061,7 +3074,7 @@ mod tests {
     assert_eq!(fixture.presentation()?.history_generation, None);
     drop(source.feed_str("\rnew"));
     let (mut next, delayed) = snapshot_events(&source, 44, "fresh", 1, 3, 10, vec![])?;
-    if let AttachmentEvent::Checkpoint { history, .. } = &mut next {
+    if let AttachmentEvent::Replace { history, .. } = &mut next {
       history.truncated = true;
     }
     fixture.store.apply(&fixture.identity, &next)?;
@@ -3200,7 +3213,8 @@ mod tests {
     let continuation = &newer.as_bytes()[1..];
     fixture.store.apply(
       &fixture.identity,
-      &AttachmentEvent::Output {
+      &AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_start: 10,
         sequence_end: 10 + continuation.len() as u64,
         data: continuation.to_vec(),
@@ -3557,7 +3571,8 @@ mod tests {
         .store
         .apply(
           &readonly_identity,
-          &AttachmentEvent::Output {
+          &AttachmentEvent::Advance {
+            kind: crate::AdvanceKind::Raw,
             sequence_start: 0,
             sequence_end: 1,
             data: vec![b'x'],
@@ -3586,7 +3601,8 @@ mod tests {
     };
     fixture.store.apply(
       &replacement,
-      &AttachmentEvent::Output {
+      &AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_start: 0,
         sequence_end: 3,
         data: b"new".to_vec(),
@@ -3598,7 +3614,8 @@ mod tests {
     };
     fixture.store.apply(
       &reconnected,
-      &AttachmentEvent::Output {
+      &AttachmentEvent::Advance {
+        kind: crate::AdvanceKind::Raw,
         sequence_start: 3,
         sequence_end: 4,
         data: b"!".to_vec(),

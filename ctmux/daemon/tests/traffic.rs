@@ -146,7 +146,17 @@ impl Wire {
   }
 
   async fn checkpoint(&mut self, stream: &mut UnixStream) -> TestResult<TerminalHistoryManifest> {
-    self.send(stream, ClientMessage::RequestCheckpoint).await?;
+    self.checkpoint_depth(stream, None).await
+  }
+
+  async fn checkpoint_depth(
+    &mut self,
+    stream: &mut UnixStream,
+    history_rows: Option<u64>,
+  ) -> TestResult<TerminalHistoryManifest> {
+    self
+      .send(stream, ClientMessage::RequestCheckpoint { history_rows })
+      .await?;
     loop {
       if let ServerMessage::Checkpoint {
         checkpoint,
@@ -798,6 +808,79 @@ async fn assert_stale_request_preserves_current_page(
   assert_eq!(page.len(), 1);
   assert_eq!(next_offset, Some(1));
   Ok(())
+}
+
+/// Compare the same snapshot in both encodings. Include the screen, preview
+/// and delta metadata in the cost of each refresh, even when the screen is idle.
+async fn measure_window(
+  wire: &mut Wire,
+  stream: &mut UnixStream,
+  depth: Option<u64>,
+  baseline: Option<&str>,
+) -> TestResult<(TerminalHistoryManifest, Vec<u8>, u64, u64)> {
+  let sent = |wire: &Wire, name: &str| wire.sent.get(name).map_or(0, |count| count.bytes);
+  let before = sent(wire, "checkpoint");
+  let manifest = wire.checkpoint_depth(stream, depth).await?;
+  let checkpoint = sent(wire, "checkpoint") - before;
+  let before = sent(wire, "history_page");
+  let local = download_history(wire, stream, &manifest, baseline, false).await?;
+  let compact = sent(wire, "history_page") - before;
+  let remote = download_history(wire, stream, &manifest, baseline, true).await?;
+  let compressed = sent(wire, "history_page") - before - compact;
+  assert_eq!(local, remote);
+  eprintln!(
+    "rows={} deferred={} canonical={} literal={} checkpoint={checkpoint} compact={compact} zstd={compressed}",
+    manifest.total_rows,
+    manifest.deferred_rows,
+    manifest.total_bytes,
+    local.len()
+  );
+  Ok((
+    manifest,
+    local,
+    checkpoint + compact,
+    checkpoint + compressed,
+  ))
+}
+
+#[tokio::test]
+async fn bounded_transfers_reduce_local_and_remote_bytes_then_expand_from_the_same_baseline()
+-> TestResult {
+  let daemon = Daemon::start().await?;
+  let mut wire = Wire::default();
+  let (session_id, mut stream, _) = attach_mock(&daemon, &mut wire, INCREMENTAL_COMMAND).await?;
+  run_mock_prompt(&mut wire, &mut stream, "seed").await?;
+  // Do not acknowledge the reference transfer as a reusable baseline.
+  let (full, all, local_bytes, remote_bytes) =
+    measure_window(&mut wire, &mut stream, None, None).await?;
+  let (small, suffix, initial_local, initial_remote) =
+    measure_window(&mut wire, &mut stream, Some(64), None).await?;
+  assert_eq!(small.total_rows, 64);
+  assert_eq!(small.total_rows + small.deferred_rows, full.total_rows);
+  assert_eq!(small.sequence, full.sequence);
+  assert!(all.ends_with(&suffix));
+  assert!(initial_local < local_bytes);
+  assert!(initial_remote < remote_bytes);
+  confirm_history(&mut wire, &mut stream, &small, &suffix).await?;
+  let (expanded, literal, more_local, more_remote) =
+    measure_window(&mut wire, &mut stream, Some(256), Some(&small.content_hash)).await?;
+  assert_eq!(expanded.total_rows, 256);
+  assert_eq!(expanded.sequence, small.sequence);
+  let delta = expanded
+    .delta
+    .as_ref()
+    .ok_or("missing window expansion delta")?;
+  assert_eq!(
+    delta.literal_bytes + small.total_bytes,
+    expanded.total_bytes
+  );
+  let rebuilt = assemble_delta(&suffix, &literal, delta)?;
+  assert!(all.ends_with(&rebuilt));
+  assert!(initial_local + more_local < local_bytes);
+  assert!(initial_remote + more_remote < remote_bytes);
+  confirm_history(&mut wire, &mut stream, &expanded, &rebuilt).await?;
+  wire.detach(&mut stream).await?;
+  kill_mock(&daemon, &mut wire, session_id).await
 }
 
 #[tokio::test]

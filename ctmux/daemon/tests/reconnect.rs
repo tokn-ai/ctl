@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+#[path = "reconnect/history_window.rs"]
+mod history_window;
 #[path = "reconnect/input.rs"]
 mod input;
 mod support;
@@ -87,6 +89,7 @@ async fn historical_viewer_is_counted_without_exposing_a_reconnect_token_or_new_
     write_frame(
       &mut invalid,
       &ctmux_proto::OpeningRequest {
+        history_rows: None,
         request: request.clone(),
         client_identity: Some(ctl_core::presence::ClientIdentity {
           instance_id: id.into(),
@@ -658,7 +661,11 @@ async fn history_page_in_flight_does_not_block_resize_for_another_viewer() -> Te
     return Err("expected a viewer checkpoint".into());
   };
   acknowledge_output(&mut viewer, view.sequence).await?;
-  write_frame(&mut owner, &ClientMessage::RequestCheckpoint).await?;
+  write_frame(
+    &mut owner,
+    &ClientMessage::RequestCheckpoint { history_rows: None },
+  )
+  .await?;
   let (checkpoint, manifest) = raw_checkpoint(&mut owner).await?;
   acknowledge_output(&mut owner, checkpoint.sequence).await?;
   let max_bytes = ctmux_proto::history_page_bytes(PROTOCOL_VERSION) as u64;
@@ -846,7 +853,11 @@ async fn frozen_styled_history_pages_survive_exit_and_geometry_replaces_the_snap
   // Recovery requests need no lease and produce a fresh identity even when
   // no output has changed. This also proves the replacement cannot be
   // mistaken for the older window solely because its byte sequence is equal.
-  write_frame(&mut viewer, &ClientMessage::RequestCheckpoint).await?;
+  write_frame(
+    &mut viewer,
+    &ClientMessage::RequestCheckpoint { history_rows: None },
+  )
+  .await?;
   let (fresh_checkpoint, manifest) = raw_checkpoint(&mut viewer).await?;
   assert_eq!(fresh_checkpoint.sequence, geometry_checkpoint.sequence);
   assert_ne!(manifest.snapshot_id, geometry_manifest.snapshot_id);
@@ -3589,7 +3600,11 @@ async fn read_output_until(stream: &mut UnixStream, expected: &[u8]) -> TestResu
   // The initial screen may already contain the marker in Attached. Request
   // its authoritative current presentation instead of relying on the shell
   // racing the initial attachment with another raw output frame.
-  write_if_connected(stream, &ClientMessage::RequestCheckpoint).await?;
+  write_if_connected(
+    stream,
+    &ClientMessage::RequestCheckpoint { history_rows: None },
+  )
+  .await?;
   read_output_until_from(stream, expected, Vec::new(), 0, required_message).await
 }
 

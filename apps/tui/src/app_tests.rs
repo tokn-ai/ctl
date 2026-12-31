@@ -991,7 +991,7 @@ async fn history_status_follows_focus_and_keeps_copy_counts_frozen_during_reconn
   let pane = app.panes.get_mut(&first).unwrap();
   pane.model.feed(&b"more output\r\n".repeat(80));
   pane.connected = false;
-  pane.model.history_gap = true;
+  pane.model.coverage = crate::model::HistoryCoverage::Incomplete;
   let status = app.status();
   assert!(
     status.starts_with(" reconnecting | history 1,217–1,240 / 1,264"),

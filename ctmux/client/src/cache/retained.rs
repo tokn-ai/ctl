@@ -52,6 +52,45 @@ impl Current {
     self.retained_history.as_ref().map(|saved| &saved.rows)
   }
 
+  /// A shallower attachment at exactly the same checkpoint need not
+  /// discard verified older rows. Require both the incoming suffix digest
+  /// and the prior whole-file digest (checked by `prepare_history`).
+  pub(super) fn deeper_window(
+    &self,
+    directory: &Path,
+    checkpoint: &ctmux_proto::TerminalCheckpoint,
+    incoming: &TerminalHistoryManifest,
+  ) -> Option<TerminalHistoryManifest> {
+    let previous = self.history_manifest.as_ref()?;
+    let physical = self.physical_history.as_ref()?;
+    if incoming.deferred_rows == 0
+      || self.replay_truncated
+      || self.projection_generation()? != incoming.generation
+      || self.sequence != incoming.sequence
+      || previous.sequence != incoming.sequence
+      || previous.revision != incoming.revision
+      || previous.scrollback_limit != incoming.scrollback_limit
+      || previous.truncated != incoming.truncated
+      || previous.total_rows <= incoming.total_rows
+      || previous.total_rows.checked_add(previous.deferred_rows)?
+        != incoming.total_rows.checked_add(incoming.deferred_rows)?
+      || self.identity.terminal_size != checkpoint.terminal_size
+      || self.payload.as_bytes() != checkpoint.payload
+      || self.pending_utf8 != checkpoint.input_prefix
+    {
+      return None;
+    }
+    let mut suffix = physical.clone();
+    suffix.start = suffix.end.checked_sub(incoming.total_bytes)?;
+    if suffix.start < physical.start
+      || !matches_digest(directory, &suffix, &incoming.content_hash).ok()?
+      || !matches_projection(directory, physical, previous).ok()?
+    {
+      return None;
+    }
+    Some(previous.clone())
+  }
+
   /// A hash hit is already a complete replacement. Otherwise retain one
   /// compatible snapshot across any number of interrupted transfers.
   pub(super) fn prepare_history(

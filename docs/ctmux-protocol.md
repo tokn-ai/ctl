@@ -1,4 +1,4 @@
-# ctmux published protocol 1.5.35
+# ctmux published protocol 1.5.36
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -887,17 +887,21 @@ the half-open range `[sequence_start, sequence_end)`, where
 `sequence_end = sequence_start + data.len()`. A
 [screen delta](#background-screen-updates-in-1427) carries its raw end explicitly.
 
-The first output byte has sequence zero. Sequence values never move backwards
-or reset during a session.
+The first output byte has sequence zero. Offsets never move backwards within
+one running terminal. [Cold recovery](daemon-hotreload.md#recover-sessions-on-startup)
+can preserve the session and terminal IDs while starting a fresh PTY and
+sequence. Discard the old renderer cursor on a rewind.
 
-An attaching client may provide `resume_from`:
+The daemon selects a starting point from the optional `resume_from` byte offset.
 
-- omitted: restore the latest compatible checkpoint and replay raw output
-  after it;
-- within the retained range: replay from that byte;
-- older than retained history: replay from the earliest retained byte and set
-  `history_gap`;
-- greater than the next sequence: reject the attach request.
+- With no offset, a fresh attach receives a current checkpoint and history.
+- Within the raw journal, replay starts at the requested byte unless a
+  [replacement boundary](#pty-geometry-transitions) requires a checkpoint.
+- Before the start of the raw journal, the daemon sends a compatible
+  checkpoint with paired history and sets `history_gap`. Replay starts at
+  the checkpoint's `sequence` (`replay_from`), which can be later than
+  `earliest_sequence`.
+- An offset beyond the next sequence is rejected.
 
 ## PTY geometry transitions
 
@@ -934,12 +938,14 @@ and small recent history tail, then processes output from `replay_from` forward
 while fetching full history pages. A checkpoint and history snapshot are
 invalid unless both are present and their sequences match.
 
-`history_gap` means the restored presentation is not complete back to the
-client's requested position. It can be caused by bounded journal eviction, a
-geometry-safe checkpoint fallback, or eviction of the oldest normalized
-history lines. The live terminal state remains complete when a compatible
-checkpoint was supplied, but clients must expose the history discontinuity
-rather than invent missing lines.
+The daemon sets `history_gap` if `replay_from` exceeds the requested offset or
+the checkpoint's paired history is truncated. A checkpoint can skip missed
+redraws while preserving every scrollback row. Conversely, older rows can
+fall out of the history window while the raw journal still covers the
+requested offset. Use the manifest's `truncated` field to identify that
+window limit when a manifest is present. The live screen can still be
+complete. Clients must expose unresolved discontinuities and avoid inventing
+missing lines.
 
 The version-1 checkpoint format is:
 
@@ -1029,7 +1035,8 @@ sequence:        raw boundary shared with checkpoint and recent history
 generation:      saved-history clear/reset epoch
 revision:        rolling history window revision
 scrollback_limit: physical rows retained by the paired terminal emulator
-total_rows:      number of physical primary-scrollback rows
+total_rows:      physical primary-scrollback rows selected for transfer
+deferred_rows:   available rows before the selected suffix (1.5.36, omitted if zero)
 total_bytes:     byte length of canonical JSONL
 total_lines:     completed normalized logical lines, after the 4 MiB cap
 first_line:      start index of the inline recent logical tail
@@ -1080,8 +1087,10 @@ retain their existing shapes and semantics. All earlier major-1 contracts remain
 supported.
 
 The inline recent tail is bounded by 64 logical lines and 16 KiB of encoded
-line content. It does not imply that older history is missing. Clients display
-the screen immediately and acknowledge it independently of history transfer.
+line content. With an explicit row budget in 1.5.36, the encoded preview
+array is capped at 1 KiB. A short preview does not imply that older history
+is missing. Clients display the screen immediately and acknowledge it
+independently of history transfer.
 
 `history_request { snapshot_id, offset, max_bytes }` is valid only on an
 attachment stream and requires no lease. `offset` is a JSONL byte offset;
@@ -1112,6 +1121,40 @@ Normal child exit retains its pinned history transfer until complete within
 the existing fixed drain deadline, then delivers `session_ended`. Explicit
 detach, transport loss, or deadline expiry can interrupt backfill; clients must
 show the incomplete-history state rather than treat the recent tail as complete.
+
+### On-demand scrollback in 1.5.36
+
+After negotiating `1.5.36`, a viewer can include `history_rows` on
+`attach_session` or `resume_attachment`. This optional integer selects the
+newest 1 through 10,000 physical primary rows, subject to the daemon's usual
+row and encoded byte limits. Omission at open keeps the full transfer.
+A compatible raw resume can still omit the checkpoint. Its budget applies
+when a checkpoint is next needed.
+
+A viewer can send `{"type":"request_checkpoint","history_rows":256}`
+without an input or layout lease. This sets the depth for that attachment
+and requests a fresh screen with its matching history. A recovery request
+without `history_rows` keeps the current depth. Invalid bounds and use of
+the field under earlier contracts return `invalid_request`. The setting has
+no effect on other viewers, PTY geometry, terminal storage or archives.
+
+`history_manifest.deferred_rows` counts transferable rows before the
+selected suffix. An absent field means zero. The row count plus this value
+cannot exceed `scrollback_limit`, which remains the terminal's capacity.
+`truncated` describes source retention and the encoded byte bound. Both
+flags can apply to one window. The logical preview, counts, JSONL digest,
+pages, delta and `history_received` all refer to the selected rows. An
+acknowledged window completes the transfer, including at child exit.
+With a row budget, the daemon limits the uncompressed preview to the
+newest complete logical lines that fit the 1 KiB array. The physical
+rows in the pages still include styling, padding and soft wraps.
+
+For example, a viewer can fetch 64 of 10,000 rows and receive
+`total_rows=64` and `deferred_rows=9936`. With no intervening output a
+request for 256 rows can copy those same 64 verified rows and transmit
+192 older rows. The replacement has a new `snapshot_id` even at the same
+byte offset. A new attachment must verify its own baseline. Earlier
+contracts retain their existing frame shapes and full-window behavior.
 
 ### Incremental history in 1.4.26
 

@@ -46,7 +46,7 @@ describe("page terminal statistics", () => {
     const primary = Symbol(), hidden = Symbol();
     store.update(primary, source("primary"));
     store.update(hidden, source("hidden", { session: { ...session, session_id: "background" } }));
-    store.received({ event_type: "output", attachment_id: "primary", event_id: "1", sequence_start: "0", sequence_end: "1", data_base64: "eA==" });
+    store.received({ event_type: "advance", kind: "raw", attachment_id: "primary", event_id: "1", sequence_start: "0", sequence_end: "1", data_base64: "eA==" });
     store.received({ event_type: "session_observed", attachment_id: "primary", last_seen_at_ms: 1 });
     store.received(sample("primary"));
     store.sample(primary, sample("primary"));
@@ -73,7 +73,7 @@ describe("page terminal statistics", () => {
     store.update(second, source("second"));
     function burst() {
       for (let i = 0; i < 100; i++) {
-        store.received({ event_type: "output", attachment_id: i % 2 ? "first" : "second", event_id: String(i),
+        store.received({ event_type: "advance", kind: "raw", attachment_id: i % 2 ? "first" : "second", event_id: String(i),
           sequence_start: "0", sequence_end: "1", data_base64: "eA==" });
       }
     }

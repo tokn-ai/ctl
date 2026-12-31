@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use std::{
   borrow::Borrow,
   fs::{self, File},
-  io::{self, BufRead as _, BufReader, BufWriter, Read, Seek as _, SeekFrom, Write as _},
+  io::{self, BufRead as _, BufReader, BufWriter, Read, Seek, SeekFrom, Write as _},
   path::{Component, Path, PathBuf},
   time::SystemTime,
 };
@@ -112,9 +112,13 @@ impl HistoryCache {
       return Ok(None);
     }
     let _retention = self.lock_for_read()?;
-    if let Some(file) = self.open_record(session_id, terminal_id, Record::Snapshot)?
-      && file.metadata()?.len() == expected_bytes
+    // A bounded attach can verify just the suffix of a deeper cache.
+    // Leave the complete file intact for a later expansion.
+    if let Some(mut file) = self.open_record(session_id, terminal_id, Record::Snapshot)?
+      && let Some(start) = file.metadata()?.len().checked_sub(expected_bytes)
+      && start <= MAX_ENCODED_HISTORY_BYTES as u64 - expected_bytes
     {
+      file.seek(SeekFrom::Start(start))?;
       let mut bytes = Vec::new();
       file.take(expected_bytes + 1).read_to_end(&mut bytes)?;
       if matches_snapshot(&bytes, expected_hash, expected_bytes) {
@@ -174,6 +178,33 @@ impl HistoryCache {
       scrollback_limit: header.scrollback_limit,
       history_gap: header.history_gap,
     }))
+  }
+
+  /// Keep a deeper presentation only at the same checkpoint, generation and
+  /// geometry when its physical suffix agrees with every newly verified row.
+  ///
+  /// # Errors
+  /// Returns storage errors or invalid presentation data.
+  pub fn save_window(
+    &self,
+    session_id: &str,
+    terminal_id: &str,
+    presentation: &CachedScrollback,
+    deferred_rows: u64,
+  ) -> io::Result<()> {
+    if deferred_rows > 0
+      && !presentation.rows.is_empty()
+      && let Ok(Some(previous)) = self.load_presentation(session_id, terminal_id)
+      && previous.generation == presentation.generation
+      && previous.checkpoint == presentation.checkpoint
+      && previous.scrollback_limit == presentation.scrollback_limit
+      && previous.rows.len() > presentation.rows.len()
+      && (previous.rows.len() - presentation.rows.len()) as u64 <= deferred_rows
+      && previous.rows.ends_with(&presentation.rows)
+    {
+      return Ok(());
+    }
+    self.save_presentation(session_id, terminal_id, presentation)
   }
 
   /// Atomically saves a bounded suffix of the scrollback and the current screen.
@@ -531,7 +562,7 @@ fn is_record_path(path: &Path, record: Record) -> bool {
 }
 
 fn read_presentation_file(
-  file: impl Read,
+  file: impl Read + Seek,
   file_bytes: u64,
   expected_bytes: Option<u64>,
 ) -> io::Result<Option<StoredPresentation>> {
@@ -546,7 +577,7 @@ fn read_presentation_file(
   let rows_size = file_bytes
     .checked_sub(header.len() as u64)
     .ok_or_else(|| invalid("cached scrollback is truncated"))?;
-  if expected_bytes.is_some_and(|expected| expected != rows_size) {
+  if expected_bytes.is_some_and(|expected| expected > rows_size) {
     return Ok(None);
   }
   if rows_size > MAX_ENCODED_HISTORY_BYTES as u64 {
@@ -554,6 +585,8 @@ fn read_presentation_file(
   }
   let header: PresentationHeader<TerminalCheckpoint> = serde_json::from_slice(&header)?;
   validate_presentation(&header)?;
+  let rows_size = expected_bytes.unwrap_or(rows_size);
+  reader.seek(SeekFrom::Start(file_bytes - rows_size))?;
   let mut bytes = Vec::new();
   reader.take(rows_size + 1).read_to_end(&mut bytes)?;
   if bytes.len() as u64 != rows_size {
@@ -763,6 +796,44 @@ mod tests {
       scrollback_limit: 100,
       history_gap: true,
     }
+  }
+
+  #[test]
+  fn shallow_cache_hits_read_only_a_verified_suffix_and_keep_the_deeper_file() -> io::Result<()> {
+    let fixture = Fixture::new();
+    let cache = fixture.cache("remote");
+    let mut deeper = styled_preview("current");
+    deeper.rows.insert(0, styled_row("older"));
+    let short = styled_preview("current");
+    let full: Vec<u8> = deeper.rows.iter().flat_map(canonical_row).collect();
+    let suffix = canonical_row(&short.rows[0]);
+    let hash = hex::encode(Sha256::digest(&suffix));
+    let size = suffix.len() as u64;
+    cache.save("session", "data", &full)?;
+    cache.save_presentation("session", "view", &deeper)?;
+    for id in ["data", "view"] {
+      assert_eq!(
+        cache.load("session", id, &hash, size)?,
+        Some(suffix.clone())
+      );
+      assert!(cache.load("session", id, &"0".repeat(64), size)?.is_none());
+      assert_eq!(
+        cache.load(
+          "session",
+          id,
+          &hex::encode(Sha256::digest(&full)),
+          full.len() as u64
+        )?,
+        Some(full.clone())
+      );
+    }
+    cache.save_window("session", "view", &short, 1)?;
+    assert_eq!(cache.load_presentation("session", "view")?, Some(deeper));
+    let mut cleared = short;
+    cleared.generation += 1;
+    cache.save_window("session", "view", &cleared, 1)?;
+    assert_eq!(cache.load_presentation("session", "view")?, Some(cleared));
+    Ok(())
   }
 
   #[test]

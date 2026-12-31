@@ -21,14 +21,14 @@ use tokio::time::timeout;
 
 use crate::dto::{
   AcknowledgeAttachmentEventRequestDto, AttachmentEventDto, AttachmentLeaseRequestDto,
-  AttachmentRequestDto, CachePreviewCursorDto, ConnectionTargetDto, CreateSessionRequestDto,
-  KillSessionRequestDto, LeaseKindDto, OpenAttachmentRequestDto, OpenAttachmentResponseDto,
-  RenameSessionRequestDto, ResizeAttachmentDividerRequestDto, ResizeAttachmentPaneRequestDto,
-  ResizeAttachmentRequestDto, RespondAttachmentInputRequestDto, RestartLocalDaemonResponseDto,
-  SaveSshConfigHostRequestDto, SaveSshConfigHostResponseDto, SendInputRequestDto, SessionDto,
-  SessionListDto, SetAttachmentDeliveryModeRequestDto, SetAttachmentViewZoomRequestDto,
-  ShellStateDto, SshConfigHostCatalogDto, SshConfigHostDto, TargetRequestDto, decode_input,
-  observation_timestamp_ms, parse_sequence,
+  AttachmentRequestDto, CachePreviewCursorDto, CheckpointRequestDto, ConnectionTargetDto,
+  CreateSessionRequestDto, KillSessionRequestDto, LeaseKindDto, OpenAttachmentRequestDto,
+  OpenAttachmentResponseDto, RenameSessionRequestDto, ResizeAttachmentDividerRequestDto,
+  ResizeAttachmentPaneRequestDto, ResizeAttachmentRequestDto, RespondAttachmentInputRequestDto,
+  RestartLocalDaemonResponseDto, SaveSshConfigHostRequestDto, SaveSshConfigHostResponseDto,
+  SendInputRequestDto, SessionDto, SessionListDto, SetAttachmentDeliveryModeRequestDto,
+  SetAttachmentViewZoomRequestDto, ShellStateDto, SshConfigHostCatalogDto, SshConfigHostDto,
+  TargetRequestDto, decode_input, observation_timestamp_ms, parse_sequence,
 };
 use crate::error::{CommandErrorDto, CommandResult};
 use crate::local_transport;
@@ -358,6 +358,26 @@ pub async fn cancel_attachment_open(
   Ok(())
 }
 
+fn attachment_options(stream: &ctl_client::Transport) -> AttachmentControllerOptions {
+  AttachmentControllerOptions {
+    history_compression: match stream {
+      ctl_client::Transport::Ssh(_) => ctmux_client::HistoryCompression::Zstd,
+      ctl_client::Transport::Local(_) => ctmux_client::HistoryCompression::None,
+    },
+    // This bridge is paired with the GUI's xterm presenter, which always
+    // creates a renderer at the authoritative attached grid before draining
+    // queued events. An initial checkpoint still invalidates the cursor until
+    // the frontend applies and acknowledges that checkpoint.
+    renderer_starts_compatible: true,
+    // Lease buttons express the user's current intent. Automatic reacquire
+    // would immediately undo an explicit release on the next heartbeat.
+    reacquire_input_lease: false,
+    reacquire_layout_lease: false,
+    resize_after_layout_reacquire: None,
+    ..AttachmentControllerOptions::default()
+  }
+}
+
 async fn open_reserved_attachment(
   state: AppState,
   window_label: String,
@@ -374,6 +394,13 @@ async fn open_reserved_attachment(
     &request.target,
     request.resume_attachment_id.as_deref(),
     AttachRequest {
+      history_rows: Some(
+        request
+          .history_rows
+          .unwrap_or_default()
+          .max(ctmux_proto::initial_history_rows(terminal_size.rows))
+          .min(ctmux_proto::MAX_HISTORY_ROWS),
+      ),
       session: request.session,
       resume_from,
       terminal_size,
@@ -385,23 +412,7 @@ async fn open_reserved_attachment(
     },
   )
   .await?;
-  let options = AttachmentControllerOptions {
-    history_compression: match &stream {
-      ctl_client::Transport::Ssh(_) => ctmux_client::HistoryCompression::Zstd,
-      ctl_client::Transport::Local(_) => ctmux_client::HistoryCompression::None,
-    },
-    // This bridge is paired with the GUI's xterm presenter, which always
-    // creates a renderer at the authoritative attached grid before draining
-    // queued events. An initial checkpoint still invalidates the cursor until
-    // the frontend applies and acknowledges that checkpoint.
-    renderer_starts_compatible: true,
-    // Lease buttons express the user's current intent. Automatic reacquire
-    // would immediately undo an explicit release on the next heartbeat.
-    reacquire_input_lease: false,
-    reacquire_layout_lease: false,
-    resize_after_layout_reacquire: None,
-    ..AttachmentControllerOptions::default()
-  };
+  let options = attachment_options(&stream);
   let remote_observation = match &stream {
     ctl_client::Transport::Ssh(stream) => {
       stream.remote_identity.as_deref().cloned().map(|identity| {
@@ -693,14 +704,14 @@ pub async fn acknowledge_attachment_event(
 pub async fn request_attachment_checkpoint(
   window: WebviewWindow,
   state: State<'_, AppState>,
-  request: AttachmentRequestDto,
+  request: CheckpointRequestDto,
 ) -> CommandResult<()> {
   let actor = state.actor(window.label(), &request.attachment_id)?;
-  actor
-    .control
-    .request_checkpoint()
-    .await
-    .map_err(CommandErrorDto::attachment_command)
+  match request.history_rows {
+    Some(rows) => actor.control.request_history_rows(rows).await,
+    None => actor.control.request_checkpoint().await,
+  }
+  .map_err(CommandErrorDto::attachment_command)
 }
 
 #[tauri::command]
@@ -930,6 +941,7 @@ mod tests {
       stream,
       &client_identity(),
       AttachRequest {
+        history_rows: None,
         session: created.session_id.clone(),
         resume_from: None,
         terminal_size: ctmux_proto::TerminalSize::default(),

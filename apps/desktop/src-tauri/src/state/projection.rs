@@ -25,7 +25,7 @@ impl Projection {
   /// True means the native model can present this whole range on its own.
   pub(super) fn apply(&mut self, event: &AttachmentEvent) -> bool {
     match event {
-      AttachmentEvent::Checkpoint { checkpoint, .. } => {
+      AttachmentEvent::Replace { checkpoint, .. } => {
         self.screen = Screen::restore(checkpoint).map(Box::new);
         false
       }
@@ -34,20 +34,22 @@ impl Projection {
         self.screen = None;
         false
       }
-      AttachmentEvent::Output {
+      AttachmentEvent::Advance {
         sequence_start,
         sequence_end,
         data,
-      }
-      | AttachmentEvent::ScreenDelta {
-        sequence_start,
-        sequence_end,
-        data,
+        ..
       } => {
         let Some(screen) = self.screen.as_mut() else {
           return false;
         };
-        let delta = matches!(event, AttachmentEvent::ScreenDelta { .. });
+        let delta = matches!(
+          event,
+          AttachmentEvent::Advance {
+            kind: ctmux_client::AdvanceKind::Repaint,
+            ..
+          }
+        );
         if let Some(native) = screen.advance(*sequence_start, *sequence_end, data, delta) {
           return native;
         }
@@ -55,7 +57,7 @@ impl Projection {
         self.screen = None;
         false
       }
-      // HistorySynced can carry a much older checkpoint. Never rewind to it.
+      // Verified history belongs to the saved replacement and never moves this cursor.
       _ => false,
     }
   }
@@ -207,7 +209,7 @@ mod tests {
   use ctmux_proto::{TerminalHistorySnapshot, TerminalSize};
 
   fn checkpoint(columns: u16, rows: u16, text: &str) -> AttachmentEvent {
-    AttachmentEvent::Checkpoint {
+    AttachmentEvent::Replace {
       checkpoint: TerminalCheckpoint {
         format: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT.into(),
         format_version: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT_VERSION,
@@ -238,7 +240,8 @@ mod tests {
   fn write(projection: &mut Projection, data: impl AsRef<[u8]>) -> bool {
     let sequence_start = projection.screen.as_ref().unwrap().sequence;
     let data = data.as_ref().to_vec();
-    projection.apply(&AttachmentEvent::Output {
+    projection.apply(&AttachmentEvent::Advance {
+      kind: ctmux_client::AdvanceKind::Raw,
       sequence_start,
       sequence_end: sequence_start + data.len() as u64,
       data,
@@ -249,12 +252,14 @@ mod tests {
   fn follows_styled_deltas_at_raw_offsets_without_retaining_scrollback() {
     let mut projection = Projection::default();
     assert!(!projection.apply(&checkpoint(80, 3, "old\r\nCPU 23%\r\nworking")));
-    assert!(projection.apply(&AttachmentEvent::ScreenDelta {
+    assert!(projection.apply(&AttachmentEvent::Advance {
+      kind: ctmux_client::AdvanceKind::Repaint,
       sequence_start: 10,
       sequence_end: 500,
       data: b"\x1b[2;6H\x1b[0;32m4\x1b[0m\x1b[3;1H".to_vec(),
     }));
-    assert!(projection.apply(&AttachmentEvent::Output {
+    assert!(projection.apply(&AttachmentEvent::Advance {
+      kind: ctmux_client::AdvanceKind::Raw,
       sequence_start: 500,
       sequence_end: 502,
       data: b"\r\n".to_vec(),
@@ -336,7 +341,7 @@ mod tests {
   fn split_utf8_and_ambiguous_widths_require_streaming_until_aligned() {
     let mut projection = Projection::default();
     let mut seed = checkpoint(80, 2, "");
-    if let AttachmentEvent::Checkpoint { checkpoint, .. } = &mut seed {
+    if let AttachmentEvent::Replace { checkpoint, .. } = &mut seed {
       checkpoint.input_prefix = vec![0xe2];
     }
     projection.apply(&seed);
@@ -359,23 +364,12 @@ mod tests {
     let baseline = checkpoint(80, 2, "past");
     projection.apply(&baseline);
     assert!(write(&mut projection, "\rnow "));
-    let AttachmentEvent::Checkpoint {
-      checkpoint,
-      history,
-      ..
-    } = baseline
-    else {
-      unreachable!()
-    };
-    assert!(!projection.apply(&AttachmentEvent::HistorySynced {
+    assert!(!projection.apply(&AttachmentEvent::HistoryReady {
       snapshot_id: "late".into(),
-      checkpoint,
-      history,
-      rows: Vec::new(),
-      scrollback_limit: 100,
-      history_gap: false,
+      rows: [].into(),
     }));
-    assert!(projection.apply(&AttachmentEvent::Output {
+    assert!(projection.apply(&AttachmentEvent::Advance {
+      kind: ctmux_client::AdvanceKind::Raw,
       sequence_start: 15,
       sequence_end: 20,
       data: b"ready".to_vec(),
@@ -386,7 +380,8 @@ mod tests {
   #[test]
   fn only_a_checkpoint_recovers_a_missing_or_invalid_grid() {
     let mut projection = Projection::default();
-    let delta = AttachmentEvent::ScreenDelta {
+    let delta = AttachmentEvent::Advance {
+      kind: ctmux_client::AdvanceKind::Repaint,
       sequence_start: 10,
       sequence_end: 100,
       data: b"\x1b[1;1Htest".to_vec(),
@@ -394,17 +389,20 @@ mod tests {
     for event in [
       checkpoint(0, 1, ""),
       checkpoint(u16::MAX, u16::MAX, ""),
-      AttachmentEvent::Output {
+      AttachmentEvent::Advance {
+        kind: ctmux_client::AdvanceKind::Raw,
         sequence_start: 11,
         sequence_end: 12,
         data: vec![b'x'],
       },
-      AttachmentEvent::Output {
+      AttachmentEvent::Advance {
+        kind: ctmux_client::AdvanceKind::Raw,
         sequence_start: 10,
         sequence_end: 12,
         data: vec![b'x'],
       },
-      AttachmentEvent::ScreenDelta {
+      AttachmentEvent::Advance {
+        kind: ctmux_client::AdvanceKind::Repaint,
         sequence_start: 10,
         sequence_end: 50,
         data: b"\x1b[3;1Hx".to_vec(),

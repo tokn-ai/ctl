@@ -7,7 +7,7 @@ use base64::prelude::{BASE64_STANDARD, Engine as _};
 use ctmux_client::{AttachmentController, AttachmentControllerOptions};
 use ctmux_proto::{
   ClientMessage, DeliveryMode, PROTOCOL_VERSION, ServerMessage, TerminalCheckpoint,
-  TerminalHistorySnapshot, read_frame, write_server_frame,
+  TerminalHistoryManifest, TerminalHistorySnapshot, read_frame, write_server_frame,
 };
 use serde_json::Value;
 use std::time::Duration;
@@ -80,7 +80,7 @@ impl Pane {
       renderer,
       bridge,
     };
-    let checkpoint = pane.event("checkpoint").await;
+    let checkpoint = pane.event("replace").await;
     pane.acknowledge(&checkpoint).await;
     pane.applied(0).await;
     pane
@@ -156,6 +156,106 @@ impl Pane {
   }
 }
 
+#[tokio::test]
+async fn verified_history_waits_for_hidden_replay_without_releasing_credit_twice() {
+  use sha2::{Digest, Sha256};
+  let mut pane = Pane::hidden().await;
+  let rows = b"{\"text\":\"older\",\"wrapped\":false}\n";
+  let hash = hex::encode(Sha256::digest(rows));
+  let snapshot_id = "page".to_owned();
+  write_server_frame(
+    &mut pane.peer,
+    &ServerMessage::Checkpoint {
+      checkpoint: TerminalCheckpoint {
+        format: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT.into(),
+        format_version: ctmux_proto::TERMINAL_CHECKPOINT_FORMAT_VERSION,
+        sequence: 0,
+        terminal_size: ctmux_proto::TerminalSize::default(),
+        payload: b"live\r\n".to_vec(),
+        input_prefix: Vec::new(),
+      },
+      history: Box::new(TerminalHistorySnapshot {
+        format: ctmux_proto::TERMINAL_HISTORY_FORMAT.into(),
+        format_version: ctmux_proto::TERMINAL_HISTORY_FORMAT_VERSION,
+        sequence: 0,
+        generation: 1,
+        revision: 1,
+        retained_bytes: 6,
+        truncated: false,
+        lines: Vec::new(),
+      }),
+      history_manifest: Some(Box::new(TerminalHistoryManifest {
+        snapshot_id: snapshot_id.clone(),
+        sequence: 0,
+        generation: 1,
+        revision: 1,
+        total_rows: 1,
+        deferred_rows: 99,
+        total_bytes: rows.len() as u64,
+        total_lines: 1,
+        first_line: 1,
+        truncated: false,
+        content_hash: hash.clone(),
+        scrollback_limit: 100,
+        delta: None,
+      })),
+      history_gap: false,
+    },
+    PROTOCOL_VERSION,
+  )
+  .await
+  .unwrap();
+  let replacement = pane.event("replace").await;
+  assert_eq!(replacement["history_manifest"]["deferred_rows"], "99");
+  pane.acknowledge(&replacement).await;
+  pane.applied(0).await;
+  pane
+    .command(ClientMessage::HistoryRequest {
+      snapshot_id: snapshot_id.clone(),
+      offset: 0,
+      max_bytes: ctmux_proto::history_page_bytes(PROTOCOL_VERSION) as u64,
+    })
+    .await;
+  let end = pane.output(0, b"new").await;
+  pane.applied(end).await;
+  pane.event("hidden_activity").await;
+  write_server_frame(
+    &mut pane.peer,
+    &ServerMessage::HistoryPage {
+      snapshot_id: snapshot_id.clone(),
+      offset: 0,
+      data: rows.to_vec(),
+      next_offset: None,
+    },
+    PROTOCOL_VERSION,
+  )
+  .await
+  .unwrap();
+  pane
+    .command(ClientMessage::HistoryReceived {
+      snapshot_id,
+      content_hash: hash,
+    })
+    .await;
+  let replay = pane.event("renderer_catch_up").await;
+  assert_eq!(replay["sequence_end"], end.to_string());
+  assert!(pane.renderer.is_empty());
+  pane.acknowledge(&replay).await;
+  let ready = pane.event("history_ready").await;
+  assert_eq!(ready["snapshot_id"], "page");
+  assert_eq!(ready["rows"][0]["text"], "older");
+  assert!(ready.get("checkpoint").is_none());
+  assert!(ready.get("event_id").is_none());
+  assert!(!pane.actor.has_pending_presentation().await);
+  let last = pane.output(end, b"!").await;
+  pane.applied(last).await;
+  pane.event("hidden_activity").await;
+  pane.peer.shutdown().await.unwrap();
+  let replay = pane.event("renderer_catch_up").await;
+  pane.acknowledge(&replay).await;
+  pane.finish(last).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn quiet_pane_resamples_locally_and_reveals_the_whole_acknowledged_range_once() {
   let mut pane = Pane::hidden().await;
@@ -216,7 +316,7 @@ async fn quiet_pane_resamples_locally_and_reveals_the_whole_acknowledged_range_o
   // A second controller acknowledgement for the replay would fail the
   // transport or precede the next real presentation on the wire.
   let live_end = pane.output(end, b" live").await;
-  let live = pane.event("output").await;
+  let live = pane.event("advance").await;
   assert_eq!(live["sequence_start"], end.to_string());
   assert_eq!(pane.actor.control.state().resume_sequence(), Some(end));
   pane.acknowledge(&live).await;
@@ -287,7 +387,7 @@ async fn osc_waits_for_the_renderer_to_apply_earlier_hidden_bytes() {
       .is_err()
   );
   pane.acknowledge(&replay).await;
-  let title = pane.event("output").await;
+  let title = pane.event("advance").await;
   assert_eq!(title["data_base64"], BASE64_STANDARD.encode(osc));
   assert_eq!(pane.actor.control.state().resume_sequence(), Some(end));
   pane.acknowledge(&title).await;

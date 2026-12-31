@@ -2,6 +2,20 @@
 use ctmux_proto::{TerminalCheckpoint, TerminalHistoryRow};
 use std::io;
 
+/// Memory held by a shared decoded window, including reserved style and text storage.
+/// Each consumer charges its own budget even though it shares the immutable rows.
+#[must_use]
+pub fn decoded_rows_bytes(rows: &[TerminalHistoryRow]) -> usize {
+  rows.iter().fold(size_of_val(rows), |bytes, row| {
+    bytes.saturating_add(row.text.capacity()).saturating_add(
+      row
+        .styles
+        .capacity()
+        .saturating_mul(size_of::<ctmux_proto::TerminalHistoryStyleSpan>()),
+    )
+  })
+}
+
 fn invalid(message: &str) -> io::Error {
   io::Error::new(io::ErrorKind::InvalidData, message)
 }

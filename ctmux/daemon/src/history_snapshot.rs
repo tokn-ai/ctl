@@ -17,11 +17,44 @@ pub(crate) struct PhysicalHistory {
   legacy_encoded: OnceLock<Result<EncodedHistory, (io::ErrorKind, String)>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct EncodedHistory {
   pub data: Arc<Vec<u8>>,
   pub content_hash: String,
   pub first_row: usize,
+}
+
+impl EncodedHistory {
+  /// Select a suffix of the already byte-bounded encoding. Each validated
+  /// record ends with one LF, including the last. Embedded LFs are escaped.
+  pub fn window(&self, row_count: usize, budget: Option<u64>) -> (Self, u64) {
+    let transferable = row_count - self.first_row;
+    let depth = budget
+      .and_then(|rows| usize::try_from(rows).ok())
+      .unwrap_or(transferable);
+    if depth >= transferable {
+      return (self.clone(), 0);
+    }
+    let start = self
+      .data
+      .iter()
+      .enumerate()
+      .rev()
+      .filter(|(_, byte)| **byte == b'\n')
+      .nth(depth)
+      .expect("one newline per encoded history row")
+      .0
+      + 1;
+    let data = &self.data[start..];
+    (
+      Self {
+        data: Arc::new(data.to_vec()),
+        first_row: row_count - depth,
+        content_hash: hex::encode(Sha256::digest(data)),
+      },
+      (transferable - depth) as u64,
+    )
+  }
 }
 
 impl PhysicalHistory {

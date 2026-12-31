@@ -24,6 +24,85 @@ async fn request_mode(
 }
 
 #[tokio::test]
+async fn invalid_replacement_coverage_cannot_advance_or_invalidate_the_applied_cursor() {
+  let (client, mut daemon) = tokio::io::duplex(4096);
+  let attached = attached_session(5, None, ShellState::default());
+  let (controller, _control, mut events) =
+    AttachmentController::new(client, &attached, controller_options()).unwrap();
+  let state = controller.state();
+  let runner = tokio::spawn(controller.run());
+  let (mut manifest, checkpoint, history, _) = history_sync::tests::fixture(
+    10,
+    "malformed",
+    &[TerminalHistoryRow {
+      text: "row".into(),
+      wrapped: false,
+      styles: vec![],
+    }],
+  );
+  manifest.deferred_rows = manifest.scrollback_limit;
+  write_frame(
+    &mut daemon,
+    &ServerMessage::Checkpoint {
+      checkpoint,
+      history: Box::new(history),
+      history_manifest: Some(Box::new(manifest)),
+      history_gap: false,
+    },
+  )
+  .await
+  .unwrap();
+  assert!(matches!(
+    runner.await.unwrap(),
+    Err(ClientError::InvalidHistorySnapshot(_))
+  ));
+  assert_eq!(events.recv().await, None);
+  assert_eq!(state.received_sequence(), 5);
+  assert_eq!(state.resume_sequence(), Some(5));
+}
+
+#[tokio::test]
+async fn window_requests_are_bounded_and_negotiated_independently_of_repair() {
+  for version in [ctmux_proto::CONTRACT_V1_5_35, PROTOCOL_VERSION] {
+    let (client, mut daemon) = tokio::io::duplex(4096);
+    let mut attached = attached_session(0, None, ShellState::default());
+    attached.handshake_info.protocol_version = version;
+    let (controller, control, _events) =
+      AttachmentController::new(client, &attached, controller_options()).unwrap();
+    let runner = tokio::spawn(controller.run());
+    for rows in [0, ctmux_proto::MAX_HISTORY_ROWS + 1] {
+      assert!(matches!(
+        control.request_history_rows(rows).await,
+        Err(AttachmentCommandError::InvalidHistoryWindow)
+      ));
+      assert!(!control.try_request_history_rows(rows));
+    }
+    if version == PROTOCOL_VERSION {
+      control.request_history_rows(256).await.unwrap();
+      assert_eq!(
+        next_client_message(&mut daemon).await,
+        ClientMessage::RequestCheckpoint {
+          history_rows: Some(256)
+        }
+      );
+    } else {
+      assert!(matches!(
+        control.request_history_rows(256).await,
+        Err(AttachmentCommandError::InvalidHistoryWindow)
+      ));
+      assert!(!control.try_request_history_rows(256));
+    }
+    control.request_checkpoint().await.unwrap();
+    assert_eq!(
+      next_client_message(&mut daemon).await,
+      ClientMessage::RequestCheckpoint { history_rows: None }
+    );
+    drop(daemon);
+    runner.await.unwrap().unwrap();
+  }
+}
+
+#[tokio::test]
 async fn a_delta_in_flight_after_returning_to_stream_advances_only_on_application() {
   let (client, mut daemon) = tokio::io::duplex(4096);
   let attached = attached_session(0, None, ShellState::default());
@@ -39,7 +118,8 @@ async fn a_delta_in_flight_after_returning_to_stream_advances_only_on_applicatio
     .unwrap();
   assert_eq!(
     next_attachment_event(&mut events).await,
-    AttachmentEvent::ScreenDelta {
+    AttachmentEvent::Advance {
+      kind: crate::AdvanceKind::Repaint,
       sequence_start: 0,
       sequence_end: 64,
       data: REDRAW.to_vec(),
@@ -63,7 +143,8 @@ async fn a_delta_in_flight_after_returning_to_stream_advances_only_on_applicatio
   .unwrap();
   assert!(matches!(
     next_attachment_event(&mut events).await,
-    AttachmentEvent::Output {
+    AttachmentEvent::Advance {
+      kind: crate::AdvanceKind::Raw,
       sequence_end: 65,
       ..
     }
@@ -105,7 +186,7 @@ async fn an_unrequested_delta_is_rejected_and_old_contracts_never_send_mode_chan
       control.request_checkpoint().await.unwrap();
       assert_eq!(
         next_client_message(&mut daemon).await,
-        ClientMessage::RequestCheckpoint
+        ClientMessage::RequestCheckpoint { history_rows: None }
       );
     }
     write_sized_server_frame(&mut daemon, &screen_delta(), PROTOCOL_VERSION)
@@ -137,7 +218,10 @@ async fn the_replacement_length_is_never_an_acknowledgement_boundary() {
     .unwrap();
   assert!(matches!(
     next_attachment_event(&mut events).await,
-    AttachmentEvent::ScreenDelta { .. }
+    AttachmentEvent::Advance {
+      kind: crate::AdvanceKind::Repaint,
+      ..
+    }
   ));
   assert!(matches!(
     control.acknowledge_output(REDRAW.len() as u64).await,
@@ -168,7 +252,8 @@ async fn a_delta_cannot_make_an_incompatible_renderer_resumable() {
     .unwrap();
   assert!(matches!(
     next_attachment_event(&mut events).await,
-    AttachmentEvent::ScreenDelta {
+    AttachmentEvent::Advance {
+      kind: crate::AdvanceKind::Repaint,
       sequence_end: 64,
       ..
     }

@@ -283,9 +283,9 @@ describe("TerminalPresenter", () => {
     const presenter = new TerminalPresenter(headlessFactory(instances), terminalSize(20, 2));
     const encoder = new TextEncoder();
     await presenter.restoreCheckpoint(terminalSize(20, 2), [], encoder.encode("live"), new Uint8Array(), "0", "snapshot");
-    await presenter.write(encoder.encode("\r\x1b[2Kprogress 42"), "200", "0", "screen_delta");
+    await presenter.write(encoder.encode("\r\x1b[2Kprogress 42"), "200", "0", "repaint");
     await presenter.write(encoder.encode("!"), "201", "200");
-    expect(await presenter.syncHistory(historySnapshot("live", { sequence: "2" }))).toBe(false);
+    expect(await presenter.syncHistory(historySnapshot("live", { snapshot_id: "superseded" }))).toBe(false);
     expect(await presenter.syncHistory(historySnapshot("live"))).toBe(true);
     const restored = instances[instances.length - 1];
     expect(visibleLine(restored, restored.buffer.normal.baseY)).toBe("progress 42!");
@@ -318,7 +318,7 @@ describe("TerminalPresenter", () => {
       const raw = encoder.encode(redraw(43, "⠙"));
       const patch = encoder.encode("\u001b[1;6H\u001b[0;32m43\u001b[2;1H\u001b[0;36m⠙\u001b[3;3H\u001b[0m");
       await stream(raw);
-      await presenter.write(patch, String(raw.length), "0", "screen_delta");
+      await presenter.write(patch, String(raw.length), "0", "repaint");
       const live = screen(instances[0]);
       expect(live).toEqual(screen(reference));
       const lines = live.rows.map((row) => row.text);
@@ -341,14 +341,15 @@ describe("TerminalPresenter", () => {
   });
 
   it.each([
-    { kind: "output", text: "!", end: "3" },
-    { kind: "screen_delta", text: "!", end: "1" },
-    { kind: "screen_delta", text: "", end: "3" },
+    { kind: "raw", text: "!", end: "3" },
+    { kind: "repaint", text: "!", end: "1" },
+    { kind: "repaint", text: "", end: "3" },
   ] as const)("rejects invalid $kind replay ranges ending at $end", async ({ kind, text, end }) => {
     const presenter = new TerminalPresenter(headlessFactory([]), terminalSize(20, 2));
     const encoder = new TextEncoder();
     await presenter.restoreCheckpoint(terminalSize(20, 2), [], encoder.encode("live"), new Uint8Array(), "0", "snapshot");
-    await presenter.write(encoder.encode(text), end, "0", kind);
+    await expect(presenter.write(encoder.encode(text), end, "0", kind)).rejects.toThrow("Invalid terminal advance range");
+    expect(await presenter.copyLines()).toEqual(["live", ""]);
     expect(await presenter.syncHistory(historySnapshot("live"))).toBe(false);
     presenter.dispose();
   });
@@ -697,7 +698,7 @@ describe("TerminalPresenter", () => {
       const data = new TextEncoder().encode(`\r\x1b[2KWorking ${n}`);
       const start = sequence;
       sequence += data.length + (n % 2 ? 30 : 0);
-      await presenter.write(data, String(sequence), String(start), n % 2 ? "screen_delta" : "output");
+      await presenter.write(data, String(sequence), String(start), n % 2 ? "repaint" : "raw");
     }
     const pending = presenter.syncHistory(snapshot);
     await presenter.write(new TextEncoder().encode("!"), String(sequence + 1), String(sequence));

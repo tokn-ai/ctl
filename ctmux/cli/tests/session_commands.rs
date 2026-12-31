@@ -139,6 +139,7 @@ async fn clients_group_live_panes_and_keep_reconnect_grace_separate_from_use() {
 
 fn viewer_request(id: &str) -> ctmux_client::AttachRequest {
   ctmux_client::AttachRequest {
+    history_rows: None,
     session: id.into(),
     resume_from: None,
     terminal_size: ctmux_proto::TerminalSize::default(),
@@ -223,6 +224,7 @@ impl Daemon {
     write_frame(
       &mut stream,
       &OpeningRequest {
+        history_rows: None,
         client_identity,
         request: ClientMessage::AttachSession {
           session: name.into(),

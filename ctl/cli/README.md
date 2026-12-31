@@ -183,8 +183,10 @@ ctl pane capture "$tests" --lines 50
 snapshot including hidden members. A watch follows an ID across sessions
 or watches all terminals on that host if you omit the ID. Placement and
 undo require 1.5.32, capture requires 1.5.33, and send requires 1.5.34.
-Only send requires the newest daemon. If `--if-idle` is set, an input
-lease held by a connected or reconnecting viewer blocks the write.
+With `--if-idle`, any input owner blocks the write, including a borrower
+or a reconnecting viewer. A one-shot send neither declines a pending
+[handoff](../../docs/ctmux-protocol.md#input-handoff-in-1535) nor extends
+an idle loan.
 
 ## Persistent shells
 

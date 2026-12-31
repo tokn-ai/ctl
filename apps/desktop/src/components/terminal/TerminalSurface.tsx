@@ -41,7 +41,7 @@ interface TerminalSurfaceProps {
   input_owned?: boolean;
   hasSession: boolean;
   has_cached_content: boolean;
-  onInput(data: Uint8Array): void;
+  onInput(data: Uint8Array, terminal_reply?: boolean): void;
   onReady(renderer: XtermRenderer | null): void;
   file_context?: { target: ConnectionTarget; cwd: string | null };
 }
@@ -169,7 +169,7 @@ export function TerminalSurface({
     };
     const renderer = new XtermRenderer(
       container,
-      (data) => inputRef.current(data),
+      (...args) => inputRef.current(...args),
       INITIAL_SIZE,
       (url) => { if (!disposed) void trackLink(openExternalUrl(url)); },
       (text) => { void copyText(text); },

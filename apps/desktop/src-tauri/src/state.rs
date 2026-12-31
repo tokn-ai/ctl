@@ -1054,10 +1054,12 @@ mod tests {
           input_lease: LeaseStatus {
             held: false,
             owned_by_client: false,
+            input_control: None,
           },
           layout_lease: LeaseStatus {
             held: false,
             owned_by_client: false,
+            input_control: None,
           },
           shell_state: ShellState::default(),
         },
@@ -1588,6 +1590,7 @@ mod tests {
       attached.layout_lease = ctmux_proto::LeaseStatus {
         held: true,
         owned_by_client: owns,
+        input_control: None,
       };
       let (_, control, _) =
         AttachmentController::new(client, &attached, AttachmentControllerOptions::default())

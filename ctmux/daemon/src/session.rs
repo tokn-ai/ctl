@@ -10,6 +10,8 @@ mod events;
 pub(crate) mod handoff;
 #[cfg(all(test, unix))]
 mod handoff_tests;
+mod input;
+pub(crate) use input::InputAction;
 mod panes;
 mod path;
 pub(crate) mod presence;
@@ -166,7 +168,7 @@ pub struct Terminal {
   created_at_ms: u64,
   state: Mutex<TerminalState>,
   checkpoint_interval_bytes: u64,
-  leases: Mutex<AttachmentLeaseRegistry>,
+  leases: Mutex<input::InputLeases>,
   attachments: Mutex<HashMap<String, AttachmentRecord>>,
   #[cfg(windows)]
   master: Mutex<Option<Box<dyn MasterPty + Send>>>,
@@ -184,6 +186,7 @@ pub struct Terminal {
   shell_state_publisher: ShellStatePublisher,
   view_updates: watch::Sender<Option<ctmux_proto::ViewInfo>>,
   layout_lease_updates: watch::Sender<()>,
+  input_lease_updates: watch::Sender<()>,
   #[cfg(unix)]
   shell_reporter: Mutex<Option<ShellReporter>>,
   process_observation_enabled: AtomicBool,
@@ -191,6 +194,8 @@ pub struct Terminal {
 
 struct AttachmentRecord {
   attachment_id: String,
+  /// The current transport has been sent its initial `attached` frame.
+  attached_sent: bool,
   peer: presence::AttachmentPeer,
   generation: u64,
   reconnect_deadline: Option<Instant>,
@@ -598,7 +603,7 @@ impl Terminal {
       created_at_ms: creation.created_at_ms,
       state: Mutex::new(state),
       checkpoint_interval_bytes: manager.checkpoint_interval_bytes as u64,
-      leases: Mutex::new(AttachmentLeaseRegistry::default()),
+      leases: Mutex::new(input::InputLeases::default()),
       attachments: Mutex::new(HashMap::new()),
       master: Mutex::new(Some(pty.master)),
       writer: Mutex::new(pty.writer),
@@ -613,6 +618,7 @@ impl Terminal {
       shell_state_publisher: ShellStatePublisher::new(shell_state),
       view_updates: watch::channel(None).0,
       layout_lease_updates: watch::channel(()).0,
+      input_lease_updates: watch::channel(()).0,
       #[cfg(unix)]
       shell_reporter: Mutex::new(pty.shell_reporter),
       process_observation_enabled: AtomicBool::new(creation.process_observation_enabled),
@@ -785,9 +791,7 @@ impl Terminal {
   }
 
   pub fn owns_input_lease(&self, attachment_id: &str) -> bool {
-    lock(&self.leases)
-      .status(attachment_id, LeaseKind::Input)
-      .owned_by_client
+    self.change_input(|leases, _| leases.owner() == Some(attachment_id))
   }
 
   /// Registers a logical attachment and grants any unheld requested leases.
@@ -802,48 +806,52 @@ impl Terminal {
   ) -> Option<AttachmentRegistration> {
     // Input writes can block. Acquire their lock before the registry, then
     // admit the attachment and both leases in one topology transaction.
-    let mut input = lock(&self.leases);
-    let manager = self.manager.upgrade()?;
-    let mut registry = lock(&manager.registry);
-    if !registry.terminals.contains_key(&self.id) {
-      return None;
-    }
-    let attachment_id = Uuid::new_v4().to_string();
-    let (superseded, receiver) = watch::channel(0_u64);
-    let attachment_token = {
-      let mut attachments = lock(&self.attachments);
-      let mut candidate = Uuid::new_v4().simple().to_string();
-      while attachments.contains_key(&candidate) {
-        candidate = Uuid::new_v4().simple().to_string();
+    self.change_input(|input, now| {
+      let manager = self.manager.upgrade()?;
+      let mut registry = lock(&manager.registry);
+      if !registry.terminals.contains_key(&self.id) {
+        return None;
       }
-      attachments.insert(
-        candidate.clone(),
-        AttachmentRecord {
-          attachment_id: attachment_id.clone(),
-          peer,
-          generation: 0,
-          reconnect_deadline: None,
-          superseded,
-        },
-      );
-      self.publish_presence(&attachments);
-      candidate
-    };
-    let leases = input.request_initial(&attachment_id, request_input_lease, false);
-    let leases = AttachmentLeases {
-      input: leases.input,
-      layout: self.change_view_leases_locked(&mut registry, |leases| {
-        leases
-          .request_initial(&attachment_id, false, request_layout_lease)
-          .layout
-      }),
-    };
-    Some(AttachmentRegistration {
-      attachment_id,
-      attachment_token,
-      generation: 0,
-      leases,
-      superseded: receiver,
+      let attachment_id = Uuid::new_v4().to_string();
+      let (superseded, receiver) = watch::channel(0_u64);
+      let attachment_token = {
+        let mut attachments = lock(&self.attachments);
+        let mut candidate = Uuid::new_v4().simple().to_string();
+        while attachments.contains_key(&candidate) {
+          candidate = Uuid::new_v4().simple().to_string();
+        }
+        attachments.insert(
+          candidate.clone(),
+          AttachmentRecord {
+            attachment_id: attachment_id.clone(),
+            attached_sent: false,
+            peer,
+            generation: 0,
+            reconnect_deadline: None,
+            superseded,
+          },
+        );
+        self.publish_presence(&attachments);
+        candidate
+      };
+      if request_input_lease {
+        input.acquire(&attachment_id);
+      }
+      let leases = AttachmentLeases {
+        input: input.status(&attachment_id, now),
+        layout: self.change_view_leases_locked(&mut registry, |leases| {
+          leases
+            .request_initial(&attachment_id, false, request_layout_lease)
+            .layout
+        }),
+      };
+      Some(AttachmentRegistration {
+        attachment_id,
+        attachment_token,
+        generation: 0,
+        leases,
+        superseded: receiver,
+      })
     })
   }
 
@@ -863,6 +871,7 @@ impl Terminal {
         return None;
       }
       record.generation = record.generation.checked_add(1)?;
+      record.attached_sent = false;
       if let Some(peer) = peer {
         record.peer = peer;
       }
@@ -876,7 +885,10 @@ impl Terminal {
       self.publish_presence(&attachments);
       registration
     };
-    let input = lock(&self.leases).status(&attachment_id, LeaseKind::Input);
+    let input = self.change_input(|leases, now| {
+      leases.cancel_pending(&attachment_id);
+      leases.status(&attachment_id, now)
+    });
     let leases = AttachmentLeases {
       input,
       layout: self.with_view_leases(|leases| leases.status(&attachment_id, LeaseKind::Layout)),
@@ -907,7 +919,10 @@ impl Terminal {
       return false;
     }
     record.reconnect_deadline = Some(deadline);
+    let id = record.attachment_id.clone();
     self.publish_presence(&attachments);
+    drop(attachments);
+    self.change_input(|leases, _| leases.cancel_pending(&id));
     true
   }
 
@@ -959,7 +974,7 @@ impl Terminal {
     // A PTY write can hold the input lease lock. Do not block other views
     // while waiting to release this terminal's input lease.
     drop(registry);
-    lock(&self.leases).release_attachment(&attachment_id);
+    self.change_input(|leases, _| leases.detach(&attachment_id));
     true
   }
 
@@ -974,29 +989,35 @@ impl Terminal {
   }
 
   fn acquire_lease_inner(&self, attachment_id: &str, lease: LeaseKind) -> LeaseStatus {
-    let acquire = |leases: &mut AttachmentLeaseRegistry| {
-      // A command already queued when an undoable close revoked this
-      // attachment cannot reclaim either lease after the pane returns.
-      if lock(&self.attachments)
+    // A queued command from an attachment revoked by an undoable close
+    // must not reclaim either lease after the pane returns.
+    let attached = || {
+      lock(&self.attachments)
         .values()
         .any(|record| record.attachment_id == attachment_id)
-      {
-        leases.acquire(attachment_id, lease)
-      } else {
-        leases.status(attachment_id, lease)
-      }
     };
-    if lease == LeaseKind::Layout {
-      return self.change_view_leases(acquire);
+    match lease {
+      LeaseKind::Layout => self.change_view_leases(|leases| {
+        if attached() {
+          leases.acquire(attachment_id, lease)
+        } else {
+          leases.status(attachment_id, lease)
+        }
+      }),
+      LeaseKind::Input => self.change_input(|input, now| {
+        if attached() {
+          input.acquire(attachment_id);
+        }
+        input.status(attachment_id, now)
+      }),
     }
-    acquire(&mut lock(&self.leases))
   }
 
   fn release_lease_inner(&self, attachment_id: &str, lease: LeaseKind) -> LeaseStatus {
     if lease == LeaseKind::Layout {
       return self.change_view_leases(|leases| leases.release(attachment_id, lease));
     }
-    lock(&self.leases).release(attachment_id, lease)
+    self.release_input(attachment_id)
   }
 
   pub fn snapshot_for_attach(
@@ -1162,20 +1183,9 @@ impl Terminal {
     self.snapshot_for_delivery(&lock(&self.state), None, None)
   }
 
+  #[cfg(all(test, unix))]
   pub fn write_input(&self, attachment_id: &str, data: &[u8]) -> Result<(), SessionControlError> {
-    let leases = lock(&self.leases);
-    if !leases
-      .status(attachment_id, LeaseKind::Input)
-      .owned_by_client
-    {
-      return Err(SessionControlError::InputLeaseRequired);
-    }
-    let mut writer = lock(&self.writer);
-    writer.write_all(data)?;
-    writer.flush()?;
-    drop(writer);
-    drop(leases);
-    Ok(())
+    self.write_input_for_lease(attachment_id, None, data, false)
   }
 
   fn resize_inner(
@@ -2234,32 +2244,35 @@ impl SessionManager {
 
     // Match the attachment input lock order. Hold the lease lock through the
     // write so an idle check cannot race a claim, even during reconnect grace.
-    let leases = lock(&terminal.leases);
-    if if_idle && leases.lease_owner(LeaseKind::Input).is_some() {
-      return Err(SessionManagerError::InputLeaseHeld);
-    }
-    let mut writer = lock(&terminal.writer);
-    {
-      // Revalidate after waiting for another write. A pane held for undo is
-      // no longer live. Never hold the registry across blocking PTY I/O.
-      let registry = lock(&self.inner.registry);
-      if !registry
-        .terminals
-        .get(id)
-        .is_some_and(|current| Arc::ptr_eq(current, &terminal))
-        || !terminal.is_running()
-        || registry
-          .sessions
-          .get(&lock(&terminal.owner).session_id)
-          .is_none_or(|session| session.closing)
-      {
-        return Err(SessionManagerError::PaneUnavailable);
+    // Expire any due loan first. A one-shot send is not owner activity:
+    // it neither vetoes a handoff nor extends the borrower's idle timer.
+    terminal.change_input(|leases, _| {
+      if if_idle && leases.owner().is_some() {
+        return Err(SessionManagerError::InputLeaseHeld);
       }
-    }
-    writer
-      .write_all(data)
-      .and_then(|()| writer.flush())
-      .map_err(SessionManagerError::PaneWrite)
+      let mut writer = lock(&terminal.writer);
+      {
+        // Revalidate after waiting for another write. A pane held for undo is
+        // no longer live. Never hold the registry across blocking PTY I/O.
+        let registry = lock(&self.inner.registry);
+        if !registry
+          .terminals
+          .get(id)
+          .is_some_and(|current| Arc::ptr_eq(current, &terminal))
+          || !terminal.is_running()
+          || registry
+            .sessions
+            .get(&lock(&terminal.owner).session_id)
+            .is_none_or(|session| session.closing)
+        {
+          return Err(SessionManagerError::PaneUnavailable);
+        }
+      }
+      writer
+        .write_all(data)
+        .and_then(|()| writer.flush())
+        .map_err(SessionManagerError::PaneWrite)
+    })
   }
 
   pub fn session_count(&self) -> usize {
@@ -2533,6 +2546,8 @@ pub enum SessionControlError {
   InvalidView(String),
   #[error("this attachment does not own the session input lease")]
   InputLeaseRequired,
+  #[error("input was queued before the latest handoff")]
+  StaleInput,
   #[error("this attachment does not own the session layout lease")]
   LayoutLeaseRequired,
   #[error("I/O error: {0}")]
@@ -3622,6 +3637,86 @@ mod tests {
     assert!(root.owns_input_lease(&owner.attachment_id));
   }
 
+  #[tokio::test]
+  async fn borrowed_input_survives_hot_reload_with_its_lender_revision_and_deadline() {
+    use attachment_checkpoint::AttachmentCheckpoint;
+    use ctmux_proto::{BorrowTimeout, InputDecision, InputRequest};
+
+    let fixture = PtyViewFixture::new();
+    let source = &fixture.terminals[1];
+    let lender = source.create_attachment(true, false);
+    let borrower = source.create_attachment(false, false);
+    for participant in [&lender, &borrower] {
+      source.mark_attached(&participant.attachment_token, participant.generation);
+    }
+    let request = InputRequest::Borrow {
+      timeout: BorrowTimeout::IdleMs(10000),
+    };
+    let requested = source
+      .input_action(
+        &borrower.attachment_token,
+        borrower.generation,
+        InputAction::Request {
+          request,
+          expected_revision: 0,
+        },
+      )
+      .unwrap();
+    let request_id = requested.input_control.unwrap().pending.unwrap().request_id;
+    let granted = source
+      .input_action(
+        &lender.attachment_token,
+        lender.generation,
+        InputAction::Respond {
+          request_id,
+          decision: InputDecision::Allow,
+        },
+      )
+      .unwrap();
+    let deadline = lock(&source.leases).loan.as_ref().unwrap().deadline;
+    let grace = Instant::now() + std::time::Duration::from_secs(30);
+    for participant in [&lender, &borrower] {
+      assert!(source.suspend_attachment_inner(
+        &participant.attachment_token,
+        participant.generation,
+        grace
+      ));
+    }
+    let checkpoint = AttachmentCheckpoint::capture(source).unwrap();
+    let encoded = serde_json::to_vec(&checkpoint).unwrap();
+    let checkpoint: AttachmentCheckpoint = serde_json::from_slice(&encoded).unwrap();
+    let restored = &fixture.terminals[2];
+    assert_eq!(checkpoint.restore(restored).unwrap(), Vec::<String>::new());
+    restored.rearm_attachment_deadlines();
+    let resumed = restored
+      .resume_attachment(&borrower.attachment_token)
+      .unwrap();
+    assert!(resumed.leases.input.owned_by_client);
+    assert_eq!(
+      resumed.leases.input.input_revision(),
+      granted.input_revision()
+    );
+    let restored_deadline = lock(&restored.leases).loan.as_ref().unwrap().deadline;
+    let tolerance = std::time::Duration::from_millis(10);
+    assert!((deadline - tolerance..=deadline + tolerance).contains(&restored_deadline));
+    let original = restored
+      .resume_attachment(&lender.attachment_token)
+      .unwrap();
+    assert!(
+      original
+        .leases
+        .input
+        .input_control
+        .unwrap()
+        .borrowed
+        .unwrap()
+        .lent_by_client
+    );
+    restored.release_lease(&resumed.attachment_id, LeaseKind::Input);
+    let status = restored.take_input_update(&original.attachment_id);
+    assert!(status.owned_by_client && status.input_revision() > granted.input_revision());
+  }
+
   #[test]
   fn suspended_attachment_checkpoint_keeps_identity_and_fences_stale_cleanup() {
     use attachment_checkpoint::AttachmentCheckpoint;
@@ -3896,7 +3991,8 @@ mod tests {
       moved.layout_lease_status(&owner.attachment_id),
       LeaseStatus {
         held: true,
-        owned_by_client: false
+        owned_by_client: false,
+        input_control: None,
       }
     );
     assert!(

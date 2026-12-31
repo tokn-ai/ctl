@@ -886,9 +886,32 @@ export interface TerminalSize {
   pixel_height: number | null;
 }
 
+export type InputDecision = "allow" | "decline" | "cancel";
+type BorrowTimeout = { idle_ms: number } | { duration_ms: number };
+
+export interface InputControl {
+  revision: number;
+  pending?: {
+    request_id: number;
+    request: { mode: "acquire" } | { mode: "borrow"; timeout: BorrowTimeout };
+    requester: string;
+    by_client: boolean;
+    remaining_ms: number;
+    /** Window-local monotonic deadline, retained across tab or pane switches. */
+    deadline_ms?: number;
+  };
+  borrowed?: {
+    timeout: BorrowTimeout;
+    lent_by_client: boolean;
+    remaining_ms: number;
+  };
+  outcome?: "busy" | "unavailable" | "stale" | "declined" | "owner_active" | "cancelled" | "reclaimed" | "timed_out";
+}
+
 export interface LeaseStatus {
   held: boolean;
   owned_by_client: boolean;
+  input_control?: InputControl;
 }
 
 export type LeaseKind = "input" | "layout";
@@ -1129,6 +1152,13 @@ export interface AttachmentDeliveryRequest extends AttachmentIdRequest {
 
 export interface AttachmentInputRequest extends AttachmentIdRequest {
   data_base64: string;
+  input_revision?: number;
+  terminal_reply?: boolean;
+}
+
+export interface AttachmentInputDecisionRequest extends AttachmentIdRequest {
+  request_id: number;
+  decision: InputDecision;
 }
 
 export interface AttachmentResizeRequest extends AttachmentIdRequest {

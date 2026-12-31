@@ -100,6 +100,7 @@ const api = vi.hoisted(() => ({
   requestAttachmentCheckpoint: vi.fn(),
   setAttachmentDeliveryMode: vi.fn(),
   acquireAttachmentLease: vi.fn(),
+  respondAttachmentInput: vi.fn(),
   releaseAttachmentLease: vi.fn(),
   resizeAttachment: vi.fn(),
   resizeAttachmentPane: vi.fn(),
@@ -314,6 +315,32 @@ describe("terminal input delivery", () => {
     await act(async () => finish());
     await act(async () => input("next"));
     expect(sent()).toEqual(["before", "after", "next"]);
+    expect(result.current.state.phase).toBe("attached");
+    expect(api.detachAttachment).not.toHaveBeenCalled();
+  });
+
+  it("discards a queued paste when a loan and its return arrive as one update", async () => {
+    const { result, attachment_id, input, sent } = await mountInput();
+    let finish!: () => void;
+    api.sendInput.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    input("before");
+    input("old paste");
+    await emit({ event_type: "lease_status", attachment_id, lease: "input", notification: true,
+      status: { held: true, owned_by_client: true, input_control: { revision: 4 } } });
+    input("after");
+    await act(async () => finish());
+    expect(sent()).toEqual(["before", "after"]);
+    expect(api.sendInput.mock.lastCall![0].input_revision).toBe(4);
+    expect(result.current.state.phase).toBe("attached");
+  });
+
+  it("keeps the connection live when native input loses ownership before the window sees it", async () => {
+    const { result, input, lease, sent } = await mountInput();
+    api.sendInput.mockRejectedValueOnce({ code: "input_lease_required", message: "Stale input" });
+    await act(async () => { input("before"); input("queued"); });
+    await lease(false, true);
+    input("read-only");
+    expect(sent()).toEqual(["before"]);
     expect(result.current.state.phase).toBe("attached");
     expect(api.detachAttachment).not.toHaveBeenCalled();
   });
@@ -2605,6 +2632,60 @@ describe("connection evidence and transitions", () => {
 
     expect(api.openAttachment.mock.lastCall?.[0]).toMatchObject({ resume_attachment_id: attachment_id });
     expect(result.current.state.phase).toBe("attached");
+  });
+
+  it("addresses only the displayed request and never forwards lender keystrokes", async () => {
+    const store = new NotificationStore();
+    const { result } = renderHook(() => {
+      const attachment = useAttachment(renderer);
+      useAttachmentNotifications(attachment);
+      return attachment;
+    }, { wrapper: ({ children }) => <NotificationProvider store={store}>{children}</NotificationProvider> });
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    const base = { event_type: "lease_status", attachment_id, lease: "input", notification: true } as const;
+    const pending = { request_id: 41, requester: "agent", by_client: false, remaining_ms: 4900,
+      request: { mode: "borrow", timeout: { duration_ms: 20000 } } } as const;
+    const initial = { held: true, owned_by_client: true, input_control: { revision: 2, pending } };
+    await emit({ ...base, status: initial });
+    expect(store.snapshot().entries[0]).toMatchObject({ toast_visible: true, title: { id: "pane.input_borrow_duration" } });
+    const firstDecision = result.current.toggleInputLease;
+    await act(async () => { await firstDecision(); });
+    expect(api.respondAttachmentInput).toHaveBeenLastCalledWith({ attachment_id, request_id: 41, decision: "decline" });
+    await emit({ ...base, status: { ...initial, input_control: { revision: 2, pending: { ...pending, request_id: 42 } } } });
+    await act(async () => { await firstDecision("allow"); });
+    expect(api.respondAttachmentInput).toHaveBeenCalledOnce();
+    await act(async () => { await result.current.toggleInputLease("allow"); });
+    expect(api.respondAttachmentInput).toHaveBeenLastCalledWith({ attachment_id, request_id: 42, decision: "allow" });
+    await emit({ ...base, status: { held: true, owned_by_client: false, input_control: {
+      revision: 3, borrowed: { lent_by_client: true, timeout: pending.request.timeout, remaining_ms: 20000 },
+    } } });
+    expect(store.snapshot().entries[0].toast_visible).toBe(false);
+    act(() => result.current.handleInput(Uint8Array.of(97)));
+    expect(api.sendInput).not.toHaveBeenCalled();
+    expect(api.acquireAttachmentLease).not.toHaveBeenCalled();
+    await act(async () => { await result.current.toggleInputLease(); });
+    expect(api.acquireAttachmentLease).toHaveBeenCalledExactlyOnceWith({ attachment_id, lease: "input" });
+    await emit({ ...base, notification: false, status: { ...initial, input_control: { revision: 4 } } });
+    act(() => result.current.handleInput(Uint8Array.of(98), true));
+    expect(api.sendInput).toHaveBeenCalledExactlyOnceWith({ attachment_id, data_base64: "Yg==", input_revision: 4, terminal_reply: true });
+    expect(api.releaseAttachmentLease).not.toHaveBeenCalled();
+  });
+
+  it("makes a pending takeover cancellable without treating the acknowledgement as a denial", async () => {
+    const { result } = renderHook(() => useAttachment(renderer));
+    await act(async () => { await result.current.connect(first); });
+    const attachment_id = result.current.state.attachment_id!;
+    const base = { event_type: "lease_status", attachment_id, lease: "input" } as const;
+    const status = { held: true, owned_by_client: false };
+    await emit({ ...base, status, notification: true });
+    await act(async () => { await result.current.toggleInputLease(); });
+    const pending = { request_id: 5, requester: "me", by_client: true, remaining_ms: 5000, request: { mode: "acquire" } } as const;
+    await emit({ ...base, status: { ...status, input_control: { revision: 0, pending } } });
+    expect(result.current.state.input_lease_request).toBeUndefined();
+    await act(async () => { await result.current.toggleInputLease(); });
+    expect(api.respondAttachmentInput).toHaveBeenCalledExactlyOnceWith({ attachment_id, request_id: 5, decision: "cancel" });
+    expect(api.acquireAttachmentLease).toHaveBeenCalledOnce();
   });
 
   it("keeps explicit input denials at the input control and allows a new request after the reply", async () => {

@@ -1300,9 +1300,25 @@ guard. The daemon replies with `pane_sent` carrying the terminal ID and
 byte count. The new `input_lease_held` error reports a rejected guarded
 write. Attached input still requires ownership.
 
-Clients send the new request only under 1.5.34. Earlier contracts remain
+Clients send the new request under 1.5.34 or later. Earlier contracts remain
 negotiable with their existing behavior. The grouped CLI commands reuse
 existing operations for listing, watching, capture, session and layout
 changes. `ctmux_control` stays at `1.1.4` (build 4) and its statistics maps
 can include `send_pane` and `pane_sent`. Other named protocols and product
 version `0.2.0` are unchanged.
+
+## Negotiated ctmux input ownership
+
+`ctmux` advances from `1.5.34` (build 34) to `1.5.35` (build 35).
+[Input handoff](ctmux-protocol.md#input-handoff-in-1535) adds `request_input`
+for acquisition and timed borrowing, `respond_input` for decisions and
+`input_for_lease` for revision-checked writes and automatic terminal replies.
+Input lease snapshots can include `input_control` and changes can arrive as
+unsolicited `lease_status` notifications. Earlier major-1 clients keep their
+existing wire shapes and passive acquisition. A connected older writer
+receives no prompt. Its nonempty input vetoes a request during the same
+five-second window, and silence allows the transfer. The private daemon
+reload checkpoint preserves an active loan and its monotonic deadline.
+`ctmux_control` stays at `1.1.4` (build 4). Its statistics maps can include
+the three new frame names. Other named contracts and product version `0.2.0`
+are unchanged.

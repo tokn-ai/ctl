@@ -112,6 +112,22 @@
   color: var(--warning);
 }
 
+.pane-input-countdown {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--warning);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.pane-input-countdown > span {
+  max-width: min(26vw, 320px);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  line-height: 1.4;
+}
+
 /* The focused pane supplies a more specific exit reason beside Close. */
 .status-bar:has(.pane-exit-reason) [data-alert="connection"] {
   display: none;

@@ -22,12 +22,12 @@ use tokio::time::timeout;
 use crate::dto::{
   AcknowledgeAttachmentEventRequestDto, AttachmentEventDto, AttachmentLeaseRequestDto,
   AttachmentRequestDto, CachePreviewCursorDto, ConnectionTargetDto, CreateSessionRequestDto,
-  KillSessionRequestDto, OpenAttachmentRequestDto, OpenAttachmentResponseDto,
+  KillSessionRequestDto, LeaseKindDto, OpenAttachmentRequestDto, OpenAttachmentResponseDto,
   RenameSessionRequestDto, ResizeAttachmentDividerRequestDto, ResizeAttachmentPaneRequestDto,
-  ResizeAttachmentRequestDto, RestartLocalDaemonResponseDto, SaveSshConfigHostRequestDto,
-  SaveSshConfigHostResponseDto, SendInputRequestDto, SessionDto, SessionListDto,
-  SetAttachmentDeliveryModeRequestDto, SetAttachmentViewZoomRequestDto, ShellStateDto,
-  SshConfigHostCatalogDto, SshConfigHostDto, TargetRequestDto, decode_input,
+  ResizeAttachmentRequestDto, RespondAttachmentInputRequestDto, RestartLocalDaemonResponseDto,
+  SaveSshConfigHostRequestDto, SaveSshConfigHostResponseDto, SendInputRequestDto, SessionDto,
+  SessionListDto, SetAttachmentDeliveryModeRequestDto, SetAttachmentViewZoomRequestDto,
+  ShellStateDto, SshConfigHostCatalogDto, SshConfigHostDto, TargetRequestDto, decode_input,
   observation_timestamp_ms, parse_sequence,
 };
 use crate::error::{CommandErrorDto, CommandResult};
@@ -547,7 +547,7 @@ pub async fn send_input(
   let data = decode_input(&request.data_base64)?;
   actor
     .control
-    .input(data)
+    .input_for_lease(data, request.input_revision, request.terminal_reply)
     .await
     .map_err(CommandErrorDto::attachment_command)
 }
@@ -639,9 +639,28 @@ pub async fn acquire_attachment_lease(
   request: AttachmentLeaseRequestDto,
 ) -> CommandResult<()> {
   let actor = state.actor(window.label(), &request.attachment_id)?;
+  match request.lease {
+    LeaseKindDto::Input => actor.control.acquire_input().await,
+    LeaseKindDto::Layout => {
+      actor
+        .control
+        .request_lease(ctmux_proto::LeaseKind::Layout)
+        .await
+    }
+  }
+  .map_err(CommandErrorDto::attachment_command)
+}
+
+#[tauri::command]
+pub async fn respond_attachment_input(
+  window: WebviewWindow,
+  state: State<'_, AppState>,
+  request: RespondAttachmentInputRequestDto,
+) -> CommandResult<()> {
+  let actor = state.actor(window.label(), &request.attachment_id)?;
   actor
     .control
-    .request_lease(request.lease.into())
+    .respond_input(request.request_id, request.decision)
     .await
     .map_err(CommandErrorDto::attachment_command)
 }

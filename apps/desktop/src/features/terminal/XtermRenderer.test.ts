@@ -19,7 +19,7 @@ let container: HTMLElement;
 let renderer: XtermRenderer;
 let terminals: Terminal[];
 let link_providers: Map<Terminal, ILinkProvider[]>;
-let on_input: ReturnType<typeof vi.fn<(data: Uint8Array) => void>>;
+let on_input: ReturnType<typeof vi.fn<(data: Uint8Array, terminal_reply?: boolean) => void>>;
 let on_open_link: ReturnType<typeof vi.fn<(url: string) => void>>;
 let on_copy_text: ReturnType<typeof vi.fn<(text: string) => void>>;
 
@@ -135,6 +135,14 @@ function expectNoSelection(terminal: Terminal): void {
 }
 
 describe("retained terminal content", () => {
+  it("distinguishes automatic cursor reports from a paste of the same bytes", async () => {
+    await renderer.write(encoder.encode("\x1b[6n"), "4", "0");
+    const report = "\x1b[1;1R";
+    expect(on_input).toHaveBeenLastCalledWith(encoder.encode(report), true);
+    activeTerminal().paste(report);
+    expect(on_input).toHaveBeenLastCalledWith(encoder.encode(report));
+  });
+
   it("scrolls by line, page and boundary without losing a selection or sending input", async () => {
     await renderer.resize({ ...size, rows: 4 });
     const lines = Array.from({ length: 12 }, (_, index) => `line ${index}`);

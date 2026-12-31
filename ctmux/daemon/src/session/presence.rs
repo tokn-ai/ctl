@@ -12,6 +12,13 @@ pub(crate) enum AttachmentPeer {
 }
 
 impl AttachmentPeer {
+  pub(super) fn input_label(&self) -> String {
+    match self {
+      Self::Process(identity) => ctl_core::presence::display_label(&identity.client_name),
+      Self::Legacy { name, .. } => ctl_core::presence::display_label(name),
+    }
+  }
+
   pub(crate) fn legacy(name: &str, version: &str) -> Self {
     Self::Legacy {
       name: bounded_label(name, 64).unwrap_or_else(|| "unknown".into()),

@@ -80,6 +80,7 @@ command registry/parser; related UI flows may still use the operation.
 | `attachment.detach` | Interactive detach | `session.disconnect` | `detach-client` | ctmuxd + client cleanup |
 | `attachment.reconnect` | Interactive recovery | `terminal.reconnect` | No direct command | Client transport + ctmuxd |
 | `attachment.lease.request/release` | Attachment options request leases | `terminal.toggle_input`; `terminal.toggle_resize_control` | `take-input/release-input`; `take-resize/release-resize` | ctmuxd |
+| `attachment.input` | Agent API chooses `acquire_input` or `borrow_input` | Take, keep, allow, cancel or reclaim input | `acquire-input`, `allow-input`, `decline-input`, `cancel-input` | ctmuxd |
 | `task.create/list/show/start/stop/restart/remove` | `task …` | Task views/flows; supported subset | No direct command | ctl-taskd |
 | `task.register/update` | No direct command | Run/recreate or apply a saved definition | No direct command | ctl-taskd |
 | `task.logs/attach` | `task logs/attach` | Task views/flows | No direct command | ctl-taskd + stream adapter |
@@ -321,6 +322,9 @@ close/wait or cancel it through their existing cleanup paths.
 ```rust
 // AttachmentControl methods:
 async fn request_lease(&self, kind: LeaseKind) -> Result<(), AttachmentCommandError>;
+async fn acquire_input(&self) -> Result<(), AttachmentCommandError>;
+async fn borrow_input(&self, timeout: BorrowTimeout) -> Result<(), AttachmentCommandError>;
+async fn respond_input(&self, request_id: u64, decision: InputDecision) -> Result<(), AttachmentCommandError>;
 async fn release_lease(&self, kind: LeaseKind) -> Result<(), AttachmentCommandError>;
 async fn detach(&self) -> Result<(), AttachmentCommandError>;
 ```
@@ -329,6 +333,15 @@ async fn detach(&self) -> Result<(), AttachmentCommandError>;
 queue; authoritative lease outcomes arrive through `AttachmentEvent::LeaseStatus`.
 The API does not return a cached status as if it acknowledged that request.
 The legacy `acquire_lease` spelling remains as a compatibility alias.
+
+`request_lease` is passive. Explicit `acquire_input` and `borrow_input`
+start the [negotiated handoff](ctmux-protocol.md#input-handoff-in-1535)
+when another client owns the pane. Only the agent API initiates a borrow.
+Use `BorrowTimeout::IdleMs` for an inactivity limit or
+`BorrowTimeout::DurationMs` for a fixed limit. `respond_input` accepts
+`Allow` and `Decline` from the writer and `Cancel` from the requester.
+The lender calls `acquire_input` to reclaim. The borrower calls
+`release_lease(LeaseKind::Input)` to return input early.
 
 `detach` requests graceful closure without killing the session or disconnecting
 SSH. It retains the existing cloneable control endpoint; unlike the earlier

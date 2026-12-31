@@ -1,4 +1,4 @@
-# ctmux published protocol 1.5.34
+# ctmux published protocol 1.5.35
 
 The protocol is independent of local IPC and future remote transport. Internal build
 11 introduced length-prefixed JSON frames. Each frame begins with a four-byte
@@ -320,7 +320,7 @@ daemons need replacement; this does not migrate their running sessions.
 
 ### Pane input in 1.5.34
 
-After negotiating `1.5.34` (build 34), a client can send one `send_pane`
+After negotiating `1.5.34` (build 34) or later, a client can send one `send_pane`
 on a fresh connection. The daemon returns `pane_sent` or an error and closes
 that connection. The client checks the selected contract before sending any
 input. It never falls back to attaching, taking a lease or retrying a write.
@@ -350,6 +350,10 @@ input. It never falls back to attaching, taking a lease or retrying a write.
   reply may mean partial or complete delivery. Clients check both the ID and
   the UTF-8 byte count and must avoid automatic replay. A receipt contains
   no input text. The PTY itself may echo input into output and history.
+
+A one-shot send neither vetoes a [pending handoff](#input-handoff-in-1535)
+nor extends an idle loan. The `if_idle` guard checks the current owner after
+applying any due timeout, including a return to the lender.
 
 The attached `input` message still requires the attachment's input lease.
 A send creates no attachment, checkpoint, history transfer or program-status
@@ -505,11 +509,12 @@ attachment:
 - daemon to client: `attached` (including a complete `shell_state` snapshot),
   an optional checkpoint/history pair, replayed `output`, then live `output`
   or negotiated `screen_delta`,
-  replacing `checkpoint`, requested `history_page`, and `shell_state_changed`;
+  replacing `checkpoint`, requested `history_page`, `lease_status` and `shell_state_changed`.
 - client to daemon: `input`, `resize`, `set_view_zoom`, `resize_pane`,
-  `resize_divider`, lease acquire/release, `heartbeat`, `set_delivery_mode`,
+  `resize_divider`, lease acquire/release, [`request_input`, `respond_input` and
+  `input_for_lease`](#input-handoff-in-1535), `heartbeat`, `set_delivery_mode`,
   `presentation_applied`, `history_request`, `history_delta_request`,
-  `history_zstd_request`, `history_received`, `request_checkpoint`, or `detach`;
+  `history_zstd_request`, `history_received`, `request_checkpoint`, or `detach`.
 - daemon to client: `heartbeat_ack`, `detached` after an explicit detach is
   processed, and `session_ended` when the child exits.
 
@@ -655,6 +660,108 @@ independent: the client must still supply only its renderer-applied
 The two requested leases are intentionally independent. A desktop client can
 retain input while a separate client owns layout, and a viewer can attach
 without requesting either capability.
+
+### Input handoff in 1.5.35
+
+An agent should attach with `request_input_lease: false` and choose an
+explicit request. `acquire` transfers input until release, detach, expiry of
+the attachment or another successful handoff. `borrow` temporarily transfers
+input and remembers the previous writer. The following are alternative
+requests on an attached connection.
+
+```json
+{"type":"request_input","expected_revision":0,"request":{"mode":"acquire"}}
+```
+
+```json
+{"type":"request_input","expected_revision":0,"request":{"mode":"borrow","timeout":{"idle_ms":30000}}}
+```
+
+```json
+{"type":"request_input","expected_revision":0,"request":{"mode":"borrow","timeout":{"duration_ms":60000}}}
+```
+
+Use the last observed `input_control.revision`, or zero if absent, as
+`expected_revision`. A free pane grants immediately. When another attachment
+owns input, the daemon reserves one request per terminal and starts a
+five-second countdown. The current writer keeps input during the countdown.
+Other requests receive `busy`. Repeating the same request from the requester
+keeps the existing deadline. Passive attach, reconnect, `acquire_lease` and
+layout operations never initiate a handoff.
+
+The direct reply is `lease_status` for `input`. Changes also reach other
+negotiated attachments as `lease_status` with `notification: true`. These
+snapshots can coalesce. `attached.input_lease` and `lease_status.status` carry
+the same optional `input_control` object. A pending reply is an acknowledgement.
+Wait for `owned_by_client: true` before sending input.
+
+```json
+{"type":"lease_status","lease":"input","notification":true,"status":{"held":true,"owned_by_client":true,"input_control":{"revision":0,"pending":{"request_id":2,"request":{"mode":"borrow","timeout":{"idle_ms":30000}},"requester":"agent","by_client":false,"remaining_ms":4998}}}
+```
+
+`requester` is an untrusted client display label. `by_client` identifies
+the requester to itself. The current writer may send `allow` to grant
+immediately or `decline` to keep input. Only the requester may send `cancel`.
+The daemon checks the request ID and role for every response.
+
+```json
+{"type":"respond_input","request_id":2,"decision":"decline"}
+```
+
+Nonempty user input from the current writer automatically declines the
+pending request and the same bytes reach the PTY. A transport interruption
+or replacement involving either participant cancels a pending request.
+If the countdown ends without a conflict, the daemon grants input.
+
+During a loan, `borrowed` carries `timeout`, `lent_by_client` and a snapshot of
+`remaining_ms`. Choose exactly one timeout from 1 to 4,294,967,295 milliseconds.
+Both clocks start at grant. Only the borrower's nonempty user input restarts
+`idle_ms`. A `duration_ms` deadline stays fixed. Output, terminal replies and
+heartbeats leave both clocks unchanged. An active loan rejects further
+requests except `acquire` from the lender, which reclaims input immediately.
+Lender typing is rejected and never replayed. The borrower can return input
+with `release_lease` for `input` or detach. Otherwise the loan times out.
+Transport loss preserves the loan during reconnect grace and keeps the
+original deadline. Expiry of the borrower's attachment also releases input.
+If the lender has detached or expired, or the pane was free when borrowed,
+return leaves input unheld.
+
+Moving, floating or hiding a pane keeps its attachments, handoff and loan
+deadline. Closing a pane for undo revokes the attachments. Undo restores
+the terminal without its previous owner, pending request or loan.
+
+On grant and return the ownership revision changes. Bind each queued input
+to the revision observed when accepting those bytes. The original `input`
+frame represents revision zero. Use `input_for_lease` for later revisions
+and for automatic terminal replies. Set `terminal_reply: true` only for
+generated replies. The default is false. Old input cannot be delivered
+after a loan returns to the same writer.
+
+```json
+{"type":"input_for_lease","revision":3,"data":[108,115,13]}
+```
+
+`input_control.outcome` describes a refusal or ended turn for the affected
+client. Possible values are `busy`, `unavailable`, `stale`, `declined`,
+`owner_active`, `cancelled`, `reclaimed` and `timed_out`. A stale request
+or response leaves the current negotiation intact. A stale input frame
+from a current writer gets `invalid_request`. A non-owner gets
+`input_lease_required`. Neither closes the attachment.
+
+Only the requester and daemon need 1.5.35 to start a handoff. A connected
+writer on a contract through 1.5.34 has the same five seconds to veto
+`acquire` or `borrow` by typing. It receives no prompt or unsolicited input
+status and cannot explicitly answer. Every nonempty `input` frame from
+that writer counts, including automatic replies it cannot mark separately.
+Silence grants the request. A writer still attaching or waiting to reconnect
+keeps input and the requester receives `unavailable`.
+
+Older clients keep their original input frames, passive acquisition and
+lease status shape. They receive `invalid_request` for the three new
+operations. After a transfer their writes receive `input_lease_required`
+until they own input again. A loan returns to a surviving older lender
+on release or timeout. A client that cached a lost lease can refresh it
+with `acquire_lease` for input.
 
 ## Shell awareness
 

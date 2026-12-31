@@ -16,6 +16,7 @@ impl Failure for SessionControlError {
     match self {
       Self::InvalidView(_) => ("view_invalid", Level::Warn),
       Self::InputLeaseRequired => ("input_lease_required", Level::Warn),
+      Self::StaleInput => ("stale_input", Level::Warn),
       Self::LayoutLeaseRequired => ("layout_lease_required", Level::Warn),
       Self::Io(_) => ("terminal_io_failed", Level::Error),
       Self::Pty(_) => ("pty_failed", Level::Error),

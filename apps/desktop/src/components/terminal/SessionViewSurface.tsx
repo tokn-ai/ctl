@@ -13,7 +13,7 @@ import { keybindingText } from "../../features/commands/keybindings";
 import { resizeSessionPane, setSessionViewZoom, subscribePaneDepartures, subscribeSessionViews } from "../../features/attachment/componentActions";
 import { useAttachmentNotifications } from "../../features/notifications/useAttachmentNotifications";
 import { useNotificationEnvironment } from "../../features/notifications/NotificationContext";
-import { InlineFeedback } from "../feedback/InlineFeedback";
+import { InputLeaseButton, inputActionTitle } from "./InputLeaseButton";
 import { adjacentPane, paneRect, swapPanes, tiledPanes } from "../../features/terminal/viewLayout";
 import { NO_EXITED_PANES, useSessionViewCache, type ViewObservation } from "../../features/terminal/useSessionViewCache";
 import { useViewportPosition } from "../../features/terminal/useViewportPosition";
@@ -31,12 +31,11 @@ import { terminalPaneTitle } from "../../lib/shellState";
 import { editPane, sessionView } from "../../lib/tauri";
 import { FloatingPaneHandles } from "./FloatingPaneHandles";
 import { PaneArrangement, type PaneManagement } from "./PaneArrangement";
-import type { AttachmentViewState, PaneAction, ResizeDirection, SessionSummary, SessionView, ShellStateSummary, ViewAction } from "../../lib/types";
+import type { AttachmentViewState, InputControl, InputDecision, PaneAction, ResizeDirection, SessionSummary, SessionView, ShellStateSummary, ViewAction } from "../../lib/types";
 import { PaneActions } from "./PaneActions";
 import { paneEditShortcuts } from "./paneEditShortcuts";
 import { PanePicker, type PanePickerControl } from "./PanePicker";
 import { PaneTerminationDialog, type PaneTerminationControl } from "./PaneTerminationDialog";
-import { Icon } from "../ui/Icon";
 import { focusMovedFrom } from "../ui/controlFocus";
 import { TerminalSurface } from "./TerminalSurface";
 import { useTerminalContextMenu } from "./TerminalContextMenu";
@@ -60,8 +59,9 @@ type RegisterPickerShell = (id: string, shell: ShellStateSummary) => () => void;
 type PaneInput = {
   key: string;
   owned: boolean;
+  control?: InputControl;
   request?: AttachmentViewState["input_lease_request"];
-  toggle(): void;
+  toggle(decision?: InputDecision): void;
 };
 const noLatestOutputSubscription = () => () => {};
 const atLatestOutput = () => AT_LATEST_OUTPUT;
@@ -107,8 +107,9 @@ interface Props extends SurfaceProps {
   shell_state?: ShellStateSummary | null;
   renderer?: XtermRenderer | null;
   input_request?: AttachmentViewState["input_lease_request"];
+  input_control?: InputControl;
   input_feedback?: DisplayText | null;
-  on_toggle_input?(): void;
+  on_toggle_input?: PaneInput["toggle"];
   on_select_terminal(session: SessionSummary, focus_on_connect?: boolean): Promise<void>;
   on_promoted(session: SessionSummary): Promise<void>;
   prefix_settings?: { document: KeybindingsDocument; bindings: ReadonlyMap<string, Keybinding>; platform: ShortcutPlatform };
@@ -125,7 +126,7 @@ interface Props extends SurfaceProps {
 
 export function SessionViewSurface({
   controls_container, center_canvas, session, selected_session_key, focus_request, pane_picker, pane_termination, pane_management, open_session_keys,
-  shell_state, renderer, input_owned, input_request, input_feedback, on_toggle_input,
+  shell_state, renderer, input_owned, input_request, input_control, input_feedback, on_toggle_input,
   on_select_terminal, on_promoted, prefix_settings, shortcuts_enabled = true, input_enabled = true,
   input_blocked = false, pane_visible = true, on_command, on_pane_commands, on_live_output, on_focused_pane, on_view, ...surface
 }: Props) {
@@ -164,8 +165,8 @@ export function SessionViewSurface({
   const pane_inputs = useRef(new Map<string, (data: Uint8Array) => void>());
   const primary_input = useRef({ enabled: input_enabled, on_input: surface.onInput });
   primary_input.current.on_input = surface.onInput;
-  const handlePrimaryInput = useCallback((data: Uint8Array) => {
-    if (primary_input.current.enabled) primary_input.current.on_input(data);
+  const handlePrimaryInput = useCallback((...args: Parameters<SurfaceProps["onInput"]>) => {
+    if (primary_input.current.enabled) primary_input.current.on_input(...args);
   }, []);
   const [view_observation, setViewObservation] = useState<ViewObservation | null>(null);
   const observed_view = view_observation?.session_key === key ? view_observation : null;
@@ -887,18 +888,20 @@ export function SessionViewSurface({
   const primary_focused = focused === primary_id;
   const input_ready = layout_ready || (!current_view && !!primary_id && primary_focused);
   const lease = primary_focused
-    ? surface.phase === "attached" ? { owned: input_owned, request: input_request, toggle: on_toggle_input } : null
+    ? surface.phase === "attached" ? { owned: input_owned, request: input_request, control: input_control, toggle: on_toggle_input } : null
     : secondary_input?.key === paneKey(key, focused) ? secondary_input : null;
-  const input_title = lease ? inputActionTitle(lease.owned, lease.request) : "pane.toggle_input";
+  const input_title = lease ? inputActionTitle(lease.owned, lease.request, lease.control) : "pane.toggle_input";
+  const observing = !lease?.owned && (lease?.control?.pending?.by_client === false || lease?.control?.borrowed?.lent_by_client === false);
   const input_target = pane_visible && key === selected_key && input_ready && !takeover_id && !input_blocked &&
-    !focused_ended && lease?.request?.status !== "pending" ? lease?.toggle : undefined;
-  const toggle_focused = useRef<(target?: PaneInput["toggle"]) => void>(() => {});
-  toggle_focused.current = (target) => {
+    !focused_ended && !observing && lease?.request?.status !== "pending" ? lease?.toggle : undefined;
+  const toggle_focused = useRef<(target?: PaneInput["toggle"], decision?: InputDecision) => void>(() => {});
+  toggle_focused.current = (target, decision) => {
     if (!target || target !== input_target) return;
     schedulePaneFocus();
-    target();
+    if (decision) target(decision);
+    else target();
   };
-  const toggle_input = input_enabled && input_target ? () => toggle_focused.current(input_target) : undefined;
+  const toggle_input = input_enabled && input_target ? (decision?: InputDecision) => toggle_focused.current(input_target, decision) : undefined;
   useEffect(() => {
     if (!on_pane_commands) return;
     const category = message("pane.category");
@@ -1122,7 +1125,7 @@ export function SessionViewSurface({
   const dismiss_primary = () => void dismissPane(primary_id);
   const primary_control = primary_exit
     ? <PaneExit reason={primary_exit} pending={closing} terminal_id={primary_id} on_dismiss={dismiss_primary} />
-    : <InputLeaseButton live={surface.phase === "attached"} owned={input_owned} request={input_request} feedback={input_feedback} on_toggle={toggle_input} />;
+    : <InputLeaseButton live={surface.phase === "attached"} owned={input_owned} request={input_request} control={input_control} feedback={input_feedback} on_toggle={toggle_input} />;
   const pane_controls = (
     <div className="view-controls" ref={setControlsHost}>
       {primary_id && focused === primary_id && controls(primary_id, shell_state, primary_control)}
@@ -1250,31 +1253,6 @@ function PaneExit({ reason, terminal_id, pending, on_dismiss }: {
   </>;
 }
 
-function inputActionTitle(owned: boolean | undefined, request: PaneInput["request"]) {
-  if (request?.status === "pending") return request.acquire ? "pane.input_request" : "pane.release_request";
-  if (request?.status === "denied") return "pane.input_in_use_request";
-  return owned ? "pane.release_input" : "pane.take_input";
-}
-
-function InputLeaseButton({ live, owned = false, request, feedback, on_toggle }: {
-  live: boolean;
-  owned?: boolean;
-  request?: AttachmentViewState["input_lease_request"];
-  feedback?: DisplayText | null;
-  on_toggle?(): void;
-}) {
-  const { t, formatText } = useLocale();
-  const pending = live && request?.status === "pending";
-  const denied = live && request?.status === "denied";
-  const label = t(inputActionTitle(owned, live ? request : undefined));
-  return <><button className="pane-input" data-read-only={(live && !owned) || undefined}
-    disabled={!live || pending || !on_toggle} aria-busy={pending} onClick={on_toggle} onKeyDown={guardButtonPress}
-    aria-label={label}
-    title={pending ? label : denied ? t("pane.input_occupied_hint") : owned ? t("pane.input_enabled_hint") : t("pane.read_only_hint")}>
-    <Icon name="keyboard" />{pending ? label : denied ? t("pane.input_in_use") : !owned && t("pane.read_only")}
-  </button>{live && feedback ? <InlineFeedback severity="warning">{formatText(feedback)}</InlineFeedback> : null}</>;
-}
-
 function AdditionalTerminal({
   visible, fitted_size, input_enabled, on_ended, on_dismiss, closing, confirmed_missing, session, on_live_output, on_focused_pane, on_split_ready,
   detach_registry, input_registry, report_input, on_toggle_input, register_renderer, register_picker_shell, render_controls,
@@ -1291,7 +1269,7 @@ function AdditionalTerminal({
   closing: PaneDismissal | null;
   confirmed_missing: boolean;
   report_input?(input: PaneInput | null): void;
-  on_toggle_input?(): void;
+  on_toggle_input?: PaneInput["toggle"];
   register_renderer(pane_key: string, renderer: XtermRenderer): () => void;
   register_picker_shell?: RegisterPickerShell;
   render_controls(state: ShellStateSummary | null, input_control: ReactNode): ReactNode;
@@ -1336,20 +1314,21 @@ function AdditionalTerminal({
   actions.current = attachment;
   const input_allowed = useRef(false);
   input_allowed.current = input_enabled && visible;
-  const handleInput = useCallback((data: Uint8Array) => {
-    if (input_allowed.current) actions.current.handleInput(data);
+  const handleInput = useCallback((...args: Parameters<SurfaceProps["onInput"]>) => {
+    if (input_allowed.current) actions.current.handleInput(...args);
   }, []);
   const session_ref = useRef(session);
   session_ref.current = session;
   const key = paneKey(sessionKey(session), session.terminal_id!);
   const owned = attachment.state.input_lease.owned_by_client;
+  const control = attachment.state.input_lease.input_control;
   const request = attachment.state.input_lease_request;
   const toggle = attachment.toggleInputLease;
   useLayoutEffect(() => {
     if (!report_input || phase !== "attached") return;
-    report_input({ key, owned, request, toggle });
+    report_input({ key, owned, request, control, toggle });
     return () => report_input(null);
-  }, [report_input, phase, key, owned, request, toggle]);
+  }, [report_input, phase, key, owned, request, control, toggle]);
   useEffect(() => {
     if (renderer) return register_renderer(key, renderer);
   }, [key, register_renderer, renderer]);
@@ -1371,7 +1350,7 @@ function AdditionalTerminal({
   return <>
     {render_controls(attachment.state.shell_state, ended_message
       ? <PaneExit reason={ended_message} pending={closing} terminal_id={session.terminal_id} on_dismiss={on_dismiss} />
-      : <InputLeaseButton live={phase === "attached"} owned={owned} request={request}
+      : <InputLeaseButton live={phase === "attached"} owned={owned} request={request} control={control}
         feedback={attachment.state.message_kind === "input" ? attachment.state.message : null}
         on_toggle={on_toggle_input} />)}
     <TerminalSurface ended_message={ended_message} on_dismiss={on_dismiss} phase={attachment.state.phase} hasSession={true}

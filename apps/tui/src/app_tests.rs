@@ -1252,6 +1252,80 @@ async fn wait_for_lease(app: &mut App<'_>, lease: LeaseKind, expected: bool) -> 
   Ok(())
 }
 
+async fn wait_for_input_notice(app: &mut App<'_>, text: &str) -> Result<()> {
+  timeout(Duration::from_secs(3), async {
+    loop {
+      app.drain().await;
+      if app.status().contains(text) {
+        return;
+      }
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+  })
+  .await?;
+  Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn input_handoff_can_be_vetoed_cancelled_and_explicitly_reclaimed() -> Result<()> {
+  let daemon = Daemon::start().await?;
+  let mut owner = daemon.app(false);
+  let session = create_shell(&owner).await?;
+  owner.start(Some(session.clone())).await?;
+  let mut other = daemon.app(false);
+  other.start(Some(session)).await?;
+  let pane = owner.focused.clone();
+  let agent = other.panes[&pane].control.clone();
+
+  other.toggle_lease(LeaseKind::Input).await?;
+  wait_for_input_notice(&mut owner, "to decline").await?;
+  wait_for_input_notice(&mut other, "to cancel").await?;
+  other.toggle_lease(LeaseKind::Input).await?;
+  wait_for_input_notice(&mut other, "request cancelled").await?;
+  other.toggle_lease(LeaseKind::Input).await?;
+  wait_for_input_notice(&mut owner, "take input").await?;
+  owner.toggle_lease(LeaseKind::Input).await?;
+  wait_for_input_notice(&mut other, "request declined").await?;
+  wait_for_lease(&mut owner, LeaseKind::Input, true).await?;
+
+  agent
+    .borrow_input(ctmux_client::BorrowTimeout::IdleMs(30000))
+    .await?;
+  wait_for_input_notice(&mut owner, "borrow input (30s idle)").await?;
+  owner.panes[&pane]
+    .respond_input(InputDecision::Allow)
+    .await?;
+  wait_for_lease(&mut other, LeaseKind::Input, true).await?;
+  wait_for_input_notice(&mut owner, "to reclaim").await?;
+  assert!(owner.paste("discarded".into()).await.is_err());
+  agent.input(b"borrower\n".to_vec()).await?;
+  wait_for_text(&mut owner, &pane, "echo:borrower").await?;
+  assert!(
+    !owner.panes[&pane]
+      .control
+      .state()
+      .leases()
+      .input
+      .owned_by_client
+  );
+  owner.toggle_lease(LeaseKind::Input).await?;
+  wait_for_lease(&mut owner, LeaseKind::Input, true).await?;
+  wait_for_lease(&mut other, LeaseKind::Input, false).await?;
+  owner.paste("owner\n".into()).await?;
+  wait_for_text(&mut owner, &pane, "echo:owner").await?;
+  assert!(
+    !owner.panes[&pane]
+      .model
+      .vt
+      .text()
+      .join("\n")
+      .contains("discarded")
+  );
+  other.detach().await;
+  owner.detach().await;
+  Ok(())
+}
+
 async fn assert_lease_handoff(daemon: &Daemon, owner: &mut App<'_>, session: &str) -> Result<()> {
   let mut other = daemon.app(false);
   other.size = (60, 20);

@@ -359,6 +359,110 @@ async fn close_hides_the_process_revokes_old_attachments_and_restores_exactly_on
 }
 
 #[tokio::test]
+async fn moving_a_loan_preserves_its_deadline_and_undo_restores_no_owners() {
+  use crate::session::InputAction;
+  use ctmux_proto::{BorrowTimeout, InputDecision, InputRequest};
+
+  let fixture = PtyViewFixture::new();
+  let manager = &fixture.manager;
+  let pane = &fixture.terminals[1];
+  let anchor = &fixture.terminals[0];
+  manager
+    .promote_terminal(&anchor.id, Some("logs".into()))
+    .unwrap();
+  let lender = pane.create_attachment(true, false);
+  let agent = pane.create_attachment(false, false);
+  for viewer in [&lender, &agent] {
+    pane.mark_attached(&viewer.attachment_token, viewer.generation);
+  }
+  let pending = pane
+    .input_action(
+      &agent.attachment_token,
+      agent.generation,
+      InputAction::Request {
+        request: InputRequest::Borrow {
+          timeout: BorrowTimeout::IdleMs(30_000),
+        },
+        expected_revision: 0,
+      },
+    )
+    .unwrap();
+  let request_id = pending.input_control.unwrap().pending.unwrap().request_id;
+  pane
+    .input_action(
+      &lender.attachment_token,
+      lender.generation,
+      InputAction::Respond {
+        request_id,
+        decision: InputDecision::Allow,
+      },
+    )
+    .unwrap();
+  let deadline = || lock(&pane.leases).loan.as_ref().unwrap().deadline;
+  let original = deadline();
+  manager
+    .edit_pane(&request(&pane.id, beside(&anchor.id)))
+    .unwrap();
+  manager
+    .edit_pane(&request(&pane.id, PaneAction::Detach))
+    .unwrap();
+  manager.send_pane(&pane.id, b"one-shot\r", false).unwrap();
+  assert_eq!(deadline(), original);
+  assert!(pane.owns_input_lease(&agent.attachment_id));
+
+  let close = manager
+    .edit_pane(&request(&pane.id, PaneAction::Close))
+    .unwrap();
+  manager
+    .edit_pane(&undo(&pane.id, &close.undo.unwrap().ticket))
+    .unwrap();
+  assert!(lock(&pane.leases).loan.is_none());
+  for viewer in [&lender, &agent] {
+    assert!(pane.resume_attachment(&viewer.attachment_token).is_none());
+  }
+  manager.send_pane(&pane.id, b"after undo\r", true).unwrap();
+  assert!(
+    pane
+      .create_attachment(true, false)
+      .leases
+      .input
+      .owned_by_client
+  );
+}
+
+#[tokio::test]
+async fn guarded_send_observes_a_due_loan_before_the_timer_task_runs() {
+  use crate::session::{InputAction, SessionManagerError};
+  use ctmux_proto::{BorrowTimeout, InputRequest};
+
+  let fixture = PtyViewFixture::new();
+  let pane = &fixture.terminals[0];
+  let agent = pane.create_attachment(false, false);
+  pane.mark_attached(&agent.attachment_token, agent.generation);
+  let grant = pane
+    .input_action(
+      &agent.attachment_token,
+      agent.generation,
+      InputAction::Request {
+        request: InputRequest::Borrow {
+          timeout: BorrowTimeout::DurationMs(30_000),
+        },
+        expected_revision: 0,
+      },
+    )
+    .unwrap();
+  assert!(grant.owned_by_client);
+  let send = || fixture.manager.send_pane(&pane.id, b"guarded\r", true);
+  assert!(matches!(send(), Err(SessionManagerError::InputLeaseHeld)));
+
+  // No lender and no yield to the deadline task. The write itself must
+  // finish the due return before evaluating the guard.
+  lock(&pane.leases).loan.as_mut().unwrap().deadline = tokio::time::Instant::now();
+  send().unwrap();
+  assert!(!pane.owns_input_lease(&agent.attachment_id));
+}
+
+#[tokio::test]
 async fn undo_after_an_intervening_edit_leaves_the_new_grid_intact() {
   let fixture = PtyViewFixture::new();
   let manager = &fixture.manager;

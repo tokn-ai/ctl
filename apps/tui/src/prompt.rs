@@ -1,6 +1,6 @@
 use crate::actions::{Action, Direction};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ctmux_proto::{LeaseKind, ResizeDirection, SplitAxis};
+use ctmux_proto::{InputDecision, LeaseKind, ResizeDirection, SplitAxis};
 use std::collections::VecDeque;
 use unicode_width::UnicodeWidthChar;
 
@@ -33,6 +33,9 @@ const COMMAND_NAMES: &[&str] = &[
   "detach-client",
   "list-keys",
   "take-input",
+  "allow-input",
+  "decline-input",
+  "cancel-input",
   "release-input",
   "take-resize",
   "release-resize",
@@ -370,6 +373,7 @@ pub(crate) enum Command {
     kind: LeaseKind,
     requested: bool,
   },
+  RespondInput(InputDecision),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -546,7 +550,10 @@ fn command_name(name: &str) -> Option<&'static str> {
     "refresh-client" | "refresh" => "refresh-client",
     "detach-client" | "detach" => "detach-client",
     "list-keys" | "lsk" => "list-keys",
-    "take-input" => "take-input",
+    "take-input" | "acquire-input" => "take-input",
+    "allow-input" => "allow-input",
+    "decline-input" => "decline-input",
+    "cancel-input" => "cancel-input",
     "release-input" => "release-input",
     "take-resize" => "take-resize",
     "release-resize" => "release-resize",
@@ -663,6 +670,9 @@ fn no_argument_command(name: &str, args: &[String]) -> Result<Command, String> {
     "refresh-client" => Action::Refresh,
     "detach-client" => Action::Detach,
     "list-keys" => Action::Help,
+    "allow-input" => return Ok(Command::RespondInput(InputDecision::Allow)),
+    "decline-input" => return Ok(Command::RespondInput(InputDecision::Decline)),
+    "cancel-input" => return Ok(Command::RespondInput(InputDecision::Cancel)),
     "take-input" | "release-input" | "take-resize" | "release-resize" => {
       return Ok(Command::Lease {
         kind: if name.ends_with("input") {
@@ -880,12 +890,22 @@ mod tests {
     }
     for (name, kind, requested) in [
       ("take-input", LeaseKind::Input, true),
+      ("acquire-input", LeaseKind::Input, true),
       ("release-input", LeaseKind::Input, false),
       ("take-resize", LeaseKind::Layout, true),
       ("release-resize", LeaseKind::Layout, false),
     ] {
       assert_eq!(parse(name), Ok(Command::Lease { kind, requested }));
     }
+    for (name, decision) in [
+      ("allow-input", InputDecision::Allow),
+      ("decline-input", InputDecision::Decline),
+      ("cancel-input", InputDecision::Cancel),
+    ] {
+      assert_eq!(parse(name), Ok(Command::RespondInput(decision)));
+      assert!(parse(&format!("{name} 1")).is_err());
+    }
+    assert!(parse("borrow-input").is_err());
     for amount in ["0", "-1", "65536", "1.5", "ten"] {
       assert!(
         parse(&format!("resizep -R {amount}"))

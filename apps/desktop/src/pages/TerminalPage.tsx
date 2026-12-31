@@ -2304,9 +2304,9 @@ function TerminalWorkbench({ activity }: { activity: TabActivityStore }) {
     executeCommandById(command.id);
 
   const handleTerminalInput = useCallback(
-    (data: Uint8Array) => {
+    (...args: Parameters<typeof attachment.handleInput>) => {
       if (!utility_page && !dialogOpen && !quick_navigation_open && !daemonRestartBlocksInteractions()) {
-        attachment.handleInput(data);
+        attachment.handleInput(...args);
       }
     },
     [attachment, utility_page, daemonRestartBlocksInteractions, dialogOpen, quick_navigation_open],
